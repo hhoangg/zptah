@@ -11,6 +11,15 @@ use crate::{
 };
 use monocode_core::mono::{chief as core_chief, files, memory};
 
+/// What the Chief's chat runs at when no effort is chosen (`Monos::ensure_chief_chat`).
+const DEFAULT_EFFORT: &str = "low";
+
+fn home_dir() -> String {
+    std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .unwrap_or_else(|_| ".".into())
+}
+
 /// A dropdown that is open: its menu, where it hangs and how wide it is.
 struct Open {
     menu: Entity<Menu>,
@@ -32,6 +41,8 @@ pub(crate) struct ChiefSettings {
     model_anchor: AnchorSlot,
     effort_anchor: AnchorSlot,
     account_anchor: AnchorSlot,
+    /// The catalog whose lookup was started, so it is asked for once.
+    discovered: Option<(Kind, monocode_core::accounts::Profile)>,
     error: Option<String>,
     /// The history rows shown in full, by proposal id.
     pub(super) expanded: HashSet<String>,
@@ -56,7 +67,10 @@ impl ChiefSettings {
         let stand_in = core_chief::stand_in(&chief);
         let look = cx.new(|cx| LookEditor::for_settings(stand_in, cx));
         let events = vec![
-            cx.observe(&monos, |_, _, cx| cx.notify()),
+            cx.observe(&monos, |this, _, cx| {
+                this.discover(cx);
+                cx.notify();
+            }),
             cx.subscribe(&name, |this, input, _: &input::Changed, cx| {
                 let name: String = input.read(cx).content.chars().take(40).collect();
                 this.update(|c| c.name = name, cx);
@@ -85,11 +99,13 @@ impl ChiefSettings {
             model_anchor: AnchorSlot::default(),
             effort_anchor: AnchorSlot::default(),
             account_anchor: AnchorSlot::default(),
+            discovered: None,
             error: None,
             expanded: HashSet::new(),
             _events: events,
         };
         this.reload_files(cx);
+        this.discover(cx);
         this
     }
 
@@ -235,21 +251,9 @@ impl ChiefSettings {
 
     fn open_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chief = self.chief(cx);
-        let profile = crate::accounts::get(cx)
-            .map(|center| {
-                center
-                    .read(cx)
-                    .profile(chief.account.as_deref().unwrap_or_default())
-            })
-            .unwrap_or_default();
-        let home = std::env::var("HOME")
-            .or_else(|_| std::env::var("USERPROFILE"))
-            .unwrap_or_else(|_| ".".into());
-        let kind = chief
-            .harness
-            .as_deref()
-            .and_then(Kind::parse)
-            .unwrap_or(Kind::Claude);
+        let kind = self.monos.read(cx).chief_kind();
+        let profile = self.profile(&chief, kind, cx);
+        let home = home_dir();
         let list = cx.new(|cx| ModelList::new_for(kind, chief.model.clone(), &home, profile, cx));
         let focus = list.read(cx).search_focus(cx);
         let picked = cx.subscribe(&list, |this, _, picked: &ModelPicked, cx| {
@@ -276,31 +280,97 @@ impl ChiefSettings {
         self.show(menu, self.model_anchor.clone(), 400., vec![picked], cx);
     }
 
+    /// The account the Chief's chat runs on: the one it names; else, for an existing chat, the
+    /// account it saved at creation; else the one a new chat on its harness picks
+    /// (`Conversation::new`, from the provider's selected account).
+    fn profile(
+        &self,
+        chief: &core_chief::Chief,
+        kind: Kind,
+        cx: &App,
+    ) -> monocode_core::accounts::Profile {
+        let center = crate::accounts::get(cx);
+        if let Some(id) = chief.account.as_deref() {
+            return center
+                .map(|center| center.read(cx).profile(id))
+                .unwrap_or_default();
+        }
+        if let Some(chat) = self.monos.read(cx).chief_chat() {
+            return chat.read(cx).settings.account.clone();
+        }
+        center
+            .map(|center| center.read(cx).selected(kind, &home_dir()))
+            .unwrap_or_default()
+    }
+
+    /// Looks the Chief's model catalog up in the background when it is not cached yet, so the
+    /// effort list fills in once it is known. Never starts a provider CLI in tests or while the
+    /// Chief is off.
+    fn discover(&mut self, cx: &mut Context<Self>) {
+        if cfg!(test) || !self.monos.read(cx).chief_enabled() {
+            return;
+        }
+        let chief = self.chief(cx);
+        let kind = self.monos.read(cx).chief_kind();
+        let profile = self.profile(&chief, kind, cx);
+        let key = (kind, profile.clone());
+        if self.discovered.as_ref() == Some(&key)
+            || monocode_core::catalog::cached_models_for(kind, &profile).is_some()
+        {
+            return;
+        }
+        self.discovered = Some(key);
+        let work = cx.background_executor().spawn(async move {
+            if monocode_core::provider::resolve(kind).is_none() {
+                return Err("The provider is not installed".to_owned());
+            }
+            monocode_core::catalog::models_for(kind, &profile)
+        });
+        cx.spawn(async move |this, cx| {
+            // A failed lookup stays marked, so Monos updates do not start it again; the page
+            // is rebuilt on every Settings open, which asks again.
+            let _ = work.await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+    }
+
+    /// The effort levels of the Chief's model, from the same catalog the Mono and session
+    /// pickers read. The default "low" is the first row of the menu, so it is not repeated.
     fn efforts(&self, chief: &core_chief::Chief, cx: &App) -> Vec<(String, String)> {
-        let profile = crate::accounts::get(cx)
-            .map(|center| {
-                center
-                    .read(cx)
-                    .profile(chief.account.as_deref().unwrap_or_default())
-            })
-            .unwrap_or_default();
-        let models =
-            monocode_core::catalog::cached_models_for(Kind::Claude, &profile).unwrap_or_default();
-        let entry = chief
-            .model
+        let kind = self.monos.read(cx).chief_kind();
+        let profile = self.profile(chief, kind, cx);
+        let models = monocode_core::catalog::cached_models_for(kind, &profile).unwrap_or_default();
+        // Like the chat: the Chief's own model, else the app's default for its harness.
+        let wanted = chief.model.clone().or_else(|| {
+            self.monos
+                .read(cx)
+                .prefs
+                .default_models
+                .get(kind.id())
+                .cloned()
+        });
+        let entry = wanted
             .as_deref()
-            .and_then(|id| models.iter().find(|m| m.id == id))
+            .and_then(|id| {
+                models
+                    .iter()
+                    .find(|m| m.id == id || m.alias_target.as_deref() == Some(id))
+            })
             .or_else(|| models.iter().find(|m| m.default).or(models.first()));
         entry
-            .map(|m| monocode_core::app_access::effort_choices(Kind::Claude, m))
+            .map(|m| monocode_core::app_access::effort_choices(kind, m))
             .unwrap_or_default()
+            .into_iter()
+            .filter(|(value, _)| value != DEFAULT_EFFORT)
+            .collect()
     }
 
     fn open_effort(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chief = self.chief(cx);
         let mut items: Vec<MenuItem> = vec![
             MenuAction::new("effort:", "Low (default)")
-                .checked(chief.effort.is_none())
+                .checked(chief.effort.as_deref().is_none_or(|e| e == DEFAULT_EFFORT))
                 .into(),
         ];
         items.extend(self.efforts(&chief, cx).into_iter().map(|(value, name)| {
@@ -407,11 +477,7 @@ impl gpui::Render for ChiefSettings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let chief = self.chief(cx);
         let status = self.monos.read(cx).chief_status.clone();
-        let kind = chief
-            .harness
-            .as_deref()
-            .and_then(Kind::parse)
-            .unwrap_or(Kind::Claude);
+        let kind = self.monos.read(cx).chief_kind();
         let model = chief.model.clone().unwrap_or_else(|| "App default".into());
         let effort = match &chief.effort {
             Some(value) => self
@@ -420,6 +486,11 @@ impl gpui::Render for ChiefSettings {
                 .find(|(v, _)| v == value)
                 .map_or_else(|| value.clone(), |(_, name)| name),
             None => "Low (default)".into(),
+        };
+        let effort = if chief.effort.as_deref() == Some(DEFAULT_EFFORT) {
+            "Low (default)".into()
+        } else {
+            effort
         };
         let accounts = self.accounts(cx);
         let account = chief
