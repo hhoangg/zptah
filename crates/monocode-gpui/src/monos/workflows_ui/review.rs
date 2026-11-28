@@ -18,7 +18,7 @@ pub(in crate::monos) struct Review {
     pub(super) id: String,
     pub(super) intent: ReviewIntent,
     /// Where Back and a finished approval go: the workflow page, or the overview.
-    pub(super) back: Option<Route>,
+    pub(super) back: Option<WfRoute>,
     /// What is on screen is what approving applies to.
     pub(super) shown: Workflow,
     /// The fingerprint of the stored definition last looked at.
@@ -94,6 +94,8 @@ pub(in crate::monos) fn session_detail(preview: &ImportPreview, node: &Node) -> 
         return None;
     };
     let where_ = match checkout {
+        Checkout::Run => "Run worktree".to_string(),
+        Checkout::Existing(path) => format!("Folder {}", visible(path)),
         Checkout::Root => "Project folder".to_string(),
         Checkout::NewWorktree => "New worktree".to_string(),
         Checkout::WorktreeOf(of) => {
@@ -115,7 +117,7 @@ pub(in crate::monos) fn session_detail(preview: &ImportPreview, node: &Node) -> 
         match (model, harness) {
             (Some(model), _) => visible(model),
             (None, Some(_)) => "its default".to_string(),
-            (None, None) => "Mono default".to_string(),
+            (None, None) => "App default".to_string(),
         }
     ));
     if let Some(effort) = effort.as_deref().filter(|e| !e.is_empty()) {
@@ -141,6 +143,63 @@ fn trigger_label(preview: &ImportPreview) -> String {
         }) => schedule.label(),
         Some(_) => "Manual".into(),
     }
+}
+
+/// Whether something in the workflow asks the AI to decide: an If or a Switch that is not given
+/// a condition or a value, or a loop the AI decides. Only then does `decisionModel` matter.
+pub(super) fn has_ai_decision(w: &Workflow) -> bool {
+    use monocode_core::mono::workflows::{model::Decide, parse::is_ai_decide};
+    w.nodes.iter().any(|n| {
+        matches!(
+            &n.kind,
+            NodeKind::If {
+                decide: Some(Decide::Ai),
+                ..
+            } | NodeKind::Switch {
+                decide: Some(Decide::Ai),
+                ..
+            }
+        )
+    }) || w.edges.iter().any(|e| {
+        e.loop_spec
+            .as_ref()
+            .is_some_and(|l| is_ai_decide(&l.decide))
+    })
+}
+
+/// The lines of the review that the fingerprint covers beyond the steps: the model for AI
+/// decisions (only when the workflow has an AI decision) and where the run summary goes. `mono`
+/// is the name of the Mono in `reportTo`.
+pub(super) fn summary_and_decisions_text(
+    w: &Workflow,
+    mono: Option<&str>,
+) -> (Option<String>, String) {
+    let decisions = has_ai_decision(w).then(|| match &w.decision_model {
+        Some(model) => {
+            let mut text = match model.model.as_deref() {
+                Some(id) => format!("{} {}", visible(&model.harness), visible(id)),
+                None => format!("{} (its default model)", visible(&model.harness)),
+            };
+            if let Some(effort) = model.effort.as_deref().filter(|e| !e.is_empty()) {
+                text.push_str(&format!(" ({})", visible(effort)));
+            }
+            text
+        }
+        None => "The model of the step before it".to_string(),
+    });
+    // Every run ends with a summary: on its page, in a notification, to the Mono named in
+    // `reportTo` and to the Mono that started the run.
+    let mut to = vec!["the run page".to_string(), "a notification".to_string()];
+    if let Some(name) = mono {
+        to.push(format!("Mono {}", visible(name)));
+    }
+    to.push("the Mono that starts the run".to_string());
+    let last = to.pop().unwrap_or_default();
+    let mut summary_to = format!("{} and {last}", to.join(", "));
+    if let Some(first) = summary_to.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    (decisions, summary_to)
 }
 
 /// Text exactly as the file has it, in the monospace the app uses for code.
@@ -195,13 +254,13 @@ fn loop_row(preview: &ImportPreview, from: &str, to: &str, rounds: f64, decide: 
             step_name(preview, to),
             monocode_core::mono::workflows::ordered::js_number_text(rounds),
         ),
-        if decide == "mono" {
+        if monocode_core::mono::workflows::parse::is_ai_decide(decide) {
             div()
                 .px_0p5()
                 .text_size(px(12.))
                 .line_height(px(20.))
                 .text_color(content(0.75))
-                .child("The Mono decides each time whether it repeats.")
+                .child("The AI decides each time whether it repeats.")
         } else {
             verbatim(decide)
         },
@@ -281,6 +340,41 @@ impl Monos {
                     .when(!problems_hint.is_empty(), |d| {
                         d.child(hint(problems_hint.to_string()))
                     })
+                    .into_any_element(),
+            );
+        }
+        // Advice that never blocks: shown so the user can accept the risk knowingly (D51).
+        let warnings = monocode_core::mono::workflows::yaml::draft_warnings(&preview.workflow);
+        if !warnings.is_empty() {
+            let amber = gpui::Hsla::from(rgb(0xfbbf24));
+            out.push(
+                section("Warnings", None)
+                    .id("mono-workflow-warnings")
+                    .debug_selector(|| "mono-workflow-warnings".into())
+                    .child(div().px_2().flex().flex_col().gap_1().children(
+                        warnings.iter().map(|issue| {
+                            div()
+                                .flex()
+                                .items_start()
+                                .gap_1p5()
+                                .text_size(px(11.))
+                                .line_height(px(16.))
+                                .text_color(amber.opacity(0.85))
+                                .child(
+                                    div()
+                                        .mt(px(6.))
+                                        .size(px(6.))
+                                        .flex_shrink_0()
+                                        .rounded_full()
+                                        .bg(amber.opacity(0.8)),
+                                )
+                                .child(div().min_w_0().child(visible(&issue.message)))
+                        }),
+                    ))
+                    .child(hint(
+                        "Warnings do not stop the workflow from running; they name a risk you may accept."
+                            .to_string(),
+                    ))
                     .into_any_element(),
             );
         }
@@ -418,15 +512,40 @@ impl Monos {
         out
     }
 
+    /// What the fingerprint covers besides the steps: the model that makes the AI decisions and
+    /// who gets the run summary. The summary template itself is listed with the prompts.
+    fn summary_and_decisions(&self, w: &Workflow) -> AnyElement {
+        let mono = w
+            .report_to
+            .as_ref()
+            .and_then(|r| r.mono.as_deref())
+            .filter(|m| !m.is_empty())
+            .map(|id| self.roster.get(id).map_or(id, |m| m.name.as_str()));
+        let (decisions, summary_to) = summary_and_decisions_text(w, mono);
+        section("Summary and decisions", None)
+            .id("mono-workflow-summary-decisions")
+            .debug_selector(|| "mono-workflow-summary-decisions".into())
+            .child(
+                div()
+                    .px_2()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .children(decisions.map(|d| property("AI decisions use", d)))
+                    .child(property("Run summary goes to", summary_to)),
+            )
+            .into_any_element()
+    }
+
     /// Opens the review a flagged workflow needs before it can run or be enabled.
     pub(in crate::monos) fn open_workflow_review(
         &mut self,
         id: &str,
         intent: ReviewIntent,
-        back: Option<Route>,
+        back: Option<WfRoute>,
         cx: &mut Context<Self>,
     ) {
-        let Some(workflow) = self.mono_workflow(id).cloned() else {
+        let Some(workflow) = self.global_workflow(id).cloned() else {
             return;
         };
         self.wf.page_notice = None;
@@ -442,8 +561,21 @@ impl Monos {
             busy: false,
             preview: None,
         });
-        self.route = Some(Route::WorkflowReview(id.to_string(), intent));
+        self.wf.route = Some(WfRoute::Review(id.to_string(), intent));
         self.review_preview(cx);
+        cx.notify();
+    }
+
+    /// Whether a review is on screen.
+    pub(crate) fn wf_review_open(&self) -> bool {
+        self.wf.open && matches!(self.wf.route, Some(WfRoute::Review(..)))
+    }
+
+    /// Cancels the review: back to where it was opened from (the board keeps its edits).
+    pub(crate) fn wf_review_cancel(&mut self, cx: &mut Context<Self>) {
+        let back = self.wf.review.take().and_then(|r| r.back);
+        self.wf.route = back;
+        self.refresh_workflows(cx);
         cx.notify();
     }
 
@@ -452,7 +584,7 @@ impl Monos {
         let Some(review) = &self.wf.review else {
             return;
         };
-        let Some(stored) = self.mono_workflow(&review.id).cloned() else {
+        let Some(stored) = self.global_workflow(&review.id).cloned() else {
             return;
         };
         let incoming = definition_fingerprint(&stored);
@@ -483,7 +615,7 @@ impl Monos {
         }
         let shown = review.shown.clone();
         let id = review.id.clone();
-        let probe = self.workflow_live.probe();
+        let probe = self.workflow_probes(cx).probe();
         let work = cx.background_executor().spawn(async move {
             let catalog = ModelCatalog::for_harnesses(&harnesses_used(&shown), probe);
             review_of(&shown, &catalog)
@@ -539,8 +671,8 @@ impl Monos {
                 match result {
                     Approval::Done => {
                         this.wf.review = None;
-                        if matches!(this.route, Some(Route::WorkflowReview(..))) {
-                            this.route = back;
+                        if matches!(this.wf.route, Some(WfRoute::Review(..))) {
+                            this.wf.route = back;
                         }
                     }
                     Approval::Changed(stored) => {
@@ -570,15 +702,19 @@ impl Monos {
         let back = review.back.clone();
         let can_approve = !review.busy && review.ready_preview().is_some();
         let notice = review.notice.clone();
+        let shown = review.shown.clone();
         let sections = match review.ready_preview().cloned() {
-            Some(preview) => self.review_sections(
-                &preview,
-                "It cannot be enabled or run until these are fixed.",
-                cx,
-            ),
+            Some(preview) => {
+                let mut sections = self.review_sections(
+                    &preview,
+                    "It cannot be enabled or run until these are fixed.",
+                    cx,
+                );
+                sections.push(self.summary_and_decisions(&shown));
+                sections
+            }
             None => Vec::new(),
         };
-        let go_back = back.clone();
         div()
             .size_full()
             .min_w_0()
@@ -590,12 +726,7 @@ impl Monos {
                 self.workflow_header("Review workflow", back, cx)
                     .child(
                         header_button("mono-workflow-review-cancel", "Cancel", false, true)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.wf.review = None;
-                                this.route = go_back.clone();
-                                this.refresh_workflows(cx);
-                                cx.notify();
-                            })),
+                            .on_click(cx.listener(|this, _, _, cx| this.wf_review_cancel(cx))),
                     )
                     .child(
                         header_button(

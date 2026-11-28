@@ -1,7 +1,8 @@
-//! The workflow definition and run state: a graph of nodes a Mono runs for the user.
+//! The workflow definition and run state: a graph of nodes the app runs for the user.
 //!
 //! Field names and shapes match the React app's `workflow.ts`, so `workflows.json` and the run
 //! files are shared between both apps. Definitions never hold absolute paths or session ids.
+use super::event::EventTrigger;
 use super::ordered::{serialize_number, serialize_opt_number, write_number, Json, OrderedMap};
 use super::parse;
 use crate::mono::habits::Schedule;
@@ -15,7 +16,8 @@ pub type NodeId = String;
 /// "" for top level, `<forEachId>#<index>` inside a group, archived `<forEachId>#<index>@r<round>`.
 pub type BranchKey = String;
 
-pub const WORKFLOWS_MAX: usize = 20;
+/// The most workflows the global store holds.
+pub const WORKFLOWS_MAX: usize = 100;
 /// The longest time limit a session or command node may have: 24 hours.
 pub const MAX_TIMEOUT_MINUTES: u32 = 1440;
 pub const WORKFLOW_RUNS_KEPT: usize = 20;
@@ -23,6 +25,14 @@ pub const WORKFLOW_RUNS_KEPT: usize = 20;
 pub const MAX_PARALLEL_LIMIT: u32 = 10;
 /// How many run at once when `maxParallel` is unset.
 pub const DEFAULT_MAX_PARALLEL: u32 = 3;
+/// The most runs of one workflow that go at the same time (`concurrency.max`).
+pub const CONCURRENCY_LIMIT: u32 = 10;
+/// How many runs of one workflow go at once when `concurrency` is unset.
+pub const DEFAULT_CONCURRENCY: u32 = 3;
+/// The most runs of one workflow that may wait in the queue.
+pub const QUEUED_RUNS_MAX: usize = 50;
+/// The branch a run worktree starts from when `workspace.baseBranch` is unset.
+pub const DEFAULT_BASE_BRANCH: &str = "main";
 /// The most passes a loop edge may allow (`maxRounds`).
 pub const MAX_ROUNDS_LIMIT: u32 = 10;
 pub const DEFAULT_SESSION_TIMEOUT_MINUTES: u32 = 120;
@@ -32,9 +42,20 @@ pub const WORKFLOW_NAME_MAX: usize = 80;
 pub const WORKFLOW_DESCRIPTION_MAX: usize = 1_000;
 pub const WORKFLOW_DEFINITION_MAX_BYTES: usize = 512 * 1024;
 
-pub const NODE_TYPES: [&str; 9] = [
-    "schedule", "manual", "session", "command", "askMono", "if", "switch", "forEach", "report",
+pub const NODE_TYPES: [&str; 8] = [
+    "schedule", "manual", "event", "session", "command", "if", "switch", "forEach",
 ];
+
+/// The access modes a session node may name (`access`). `read-only` is not offered.
+pub const SESSION_ACCESS_IDS: [&str; 4] =
+    ["supervised", "auto-accept-edits", "auto", "full-access"];
+/// The access a session node uses when it names none.
+pub const DEFAULT_SESSION_ACCESS: &str = "auto-accept-edits";
+/// The access that lets an agent run anything without asking.
+pub const FULL_ACCESS: &str = "full-access";
+
+/// The most trigger nodes a workflow may have. Any of them can start a run.
+pub const TRIGGERS_MAX: usize = 5;
 
 /// The handle a switch sends the run down when no case matches. Not allowed as a case.
 pub const SWITCH_DEFAULT: &str = "default";
@@ -103,12 +124,73 @@ impl OutputField {
     }
 }
 
+/// How a session node ends.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SessionMode {
+    /// The node finishes when the first turn ends.
+    #[default]
+    Auto,
+    /// The first turn ends, then the user chats on and continues or fails the step.
+    WaitForMe,
+}
+
+impl SessionMode {
+    pub const ALL: [(&str, Self); 2] = [("auto", Self::Auto), ("waitForMe", Self::WaitForMe)];
+    /// Absent means `auto`; None for a value that is not a mode.
+    pub fn parse(text: Option<&str>) -> Option<Self> {
+        match text {
+            None => Some(Self::Auto),
+            Some(text) => Self::ALL
+                .iter()
+                .find(|(name, _)| *name == text)
+                .map(|(_, mode)| *mode),
+        }
+    }
+}
+
+/// How a session node is shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SessionSurface {
+    #[default]
+    Chat,
+    /// The provider's own CLI in a terminal pane (core `Surface::Tui`).
+    Terminal,
+}
+
+impl SessionSurface {
+    pub const ALL: [(&str, Self); 2] = [("chat", Self::Chat), ("terminal", Self::Terminal)];
+    /// Absent means `chat`; None for a value that is not a surface.
+    pub fn parse(text: Option<&str>) -> Option<Self> {
+        match text {
+            None => Some(Self::Chat),
+            Some(text) => Self::ALL
+                .iter()
+                .find(|(name, _)| *name == text)
+                .map(|(_, surface)| *surface),
+        }
+    }
+    pub fn is_terminal(self) -> bool {
+        self == Self::Terminal
+    }
+    /// The surface the app opens the session in.
+    pub fn core(self) -> crate::surface::Surface {
+        match self {
+            Self::Chat => crate::surface::Surface::Chat,
+            Self::Terminal => crate::surface::Surface::Tui,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Checkout {
+    /// The run's own worktree (the project folder when the workspace makes none). The default.
+    Run,
     Root,
     NewWorktree,
     WorktreeOf(NodeId),
+    /// A folder the user names, which must be a worktree of the step's project.
+    Existing(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -213,6 +295,113 @@ impl Serialize for Requirement {
     }
 }
 
+/// Where a run works.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WorkspaceMode {
+    /// The run makes one worktree of `workspace.project` and its steps work in it.
+    #[default]
+    PerRun,
+    /// The run makes no worktree: steps work where their own checkout says.
+    None,
+}
+
+impl WorkspaceMode {
+    pub const ALL: [(&str, Self); 2] = [("perRun", Self::PerRun), ("none", Self::None)];
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::PerRun => "perRun",
+            Self::None => "none",
+        }
+    }
+}
+
+/// `workspace` of a workflow: whether a run gets a worktree, and from which project and branch.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Workspace {
+    pub mode: WorkspaceMode,
+    /// A project path or `{{inputs.<name>}}`. Empty when the workflow names none.
+    pub project: String,
+    /// The branch the run worktree starts from; `main` when unset.
+    pub base_branch: Option<String>,
+}
+
+impl Workspace {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+    /// The branch a run worktree starts from.
+    pub fn base(&self) -> &str {
+        self.base_branch
+            .as_deref()
+            .map(str::trim)
+            .filter(|b| !b.is_empty())
+            .unwrap_or(DEFAULT_BASE_BRANCH)
+    }
+    /// Whether a run makes a worktree of its own.
+    pub fn per_run(&self) -> bool {
+        self.mode == WorkspaceMode::PerRun && !self.project.trim().is_empty()
+    }
+}
+
+impl Serialize for Workspace {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = s.serialize_map(None)?;
+        map.serialize_entry("mode", self.mode.name())?;
+        if !self.project.is_empty() {
+            map.serialize_entry("project", &self.project)?;
+        }
+        if let Some(base) = &self.base_branch {
+            map.serialize_entry("baseBranch", base)?;
+        }
+        map.end()
+    }
+}
+
+/// `concurrency` of a workflow: how many of its runs go at the same time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Concurrency {
+    /// 1 to 10 (as written, so validation can name a bad value).
+    pub max: f64,
+}
+
+impl Default for Concurrency {
+    fn default() -> Self {
+        Self {
+            max: f64::from(DEFAULT_CONCURRENCY),
+        }
+    }
+}
+
+impl Concurrency {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+    /// The number of live runs allowed, whatever was written.
+    pub fn limit(&self) -> usize {
+        if !self.max.is_finite() {
+            return DEFAULT_CONCURRENCY as usize;
+        }
+        (self.max.round() as i64).clamp(1, i64::from(CONCURRENCY_LIMIT)) as usize
+    }
+}
+
+impl Serialize for Concurrency {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = s.serialize_map(Some(1))?;
+        map.serialize_entry("max", &SerNumber(self.max))?;
+        map.end()
+    }
+}
+
+struct SerNumber(f64);
+impl Serialize for SerNumber {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        serialize_number(&self.0, s)
+    }
+}
+
 /// Board position, kept so an exported file opens with the same layout.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Ui {
@@ -222,10 +411,182 @@ pub struct Ui {
     pub y: f64,
 }
 
+/// Workflow-level board settings, kept so a file opens laid out the same way. `direction` is
+/// "lr" once the board has laid the workflow out left to right; a file without it holds
+/// top-to-bottom positions and is laid out once on open.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct WorkflowUi {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub direction: Option<String>,
+}
+
+/// The `ui.direction` value of a workflow laid out left to right.
+pub const DIRECTION_LR: &str = "lr";
+
+impl WorkflowUi {
+    /// The marker of a left-to-right workflow.
+    pub fn lr() -> Self {
+        Self {
+            direction: Some(DIRECTION_LR.into()),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Decide {
-    #[serde(rename = "mono")]
+    /// A one-shot AI call with no tools. Files written before this name read `"mono"` as `"ai"`.
+    #[serde(rename = "ai")]
+    Ai,
+}
+
+/// The `decide` value of a loop edge that asks the AI (the same word as `Decide::Ai`).
+pub const DECIDE_AI: &str = "ai";
+
+/// A model to run a one-shot call with: the harness, its model id and an optional effort. A
+/// missing `model` means that harness's default model, resolved when the run starts (like a
+/// session step that names only a harness).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DecisionModel {
+    pub harness: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+/// Who gets the run summary besides the run page.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportTo {
+    /// The Mono whose chat gets the summary.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mono: Option<String>,
+}
+
+/// What started a run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CallerKind {
+    Manual,
+    Schedule,
+    Event,
     Mono,
+}
+
+impl CallerKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Schedule => "schedule",
+            Self::Event => "event",
+            Self::Mono => "mono",
+        }
+    }
+}
+
+/// One run asked for while another request was still waiting to be claimed.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct RunRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caller: Option<RunCaller>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub values: Option<OrderedMap<InputValue>>,
+}
+
+impl Workflow {
+    /// Asks for one more run: it becomes the pending request, or waits behind the ones already
+    /// asked for, so a request is never overwritten.
+    pub fn push_run_request(&mut self, request: RunRequest) {
+        if self.run_requested {
+            self.run_backlog.push(request);
+        } else {
+            self.run_requested = true;
+            self.run_caller = request.caller;
+            self.run_values = request.values;
+        }
+    }
+
+    /// How many requested runs no claim has answered yet.
+    pub fn pending_requests(&self) -> usize {
+        usize::from(self.run_requested) + self.run_backlog.len()
+    }
+
+    /// How many requested runs were asked for by `mono` (the user's have no Mono).
+    pub fn pending_requests_of(&self, mono: &str) -> usize {
+        let own = |caller: &Option<RunCaller>| {
+            caller.as_ref().and_then(|c| c.mono_id.as_deref()) == Some(mono)
+        };
+        usize::from(self.run_requested && own(&self.run_caller))
+            + self.run_backlog.iter().filter(|r| own(&r.caller)).count()
+    }
+
+    /// Drops the requests `mono` asked for, and no one else's; the next one left becomes the
+    /// pending request. Returns how many were dropped.
+    pub fn cancel_requests_of(&mut self, mono: &str) -> usize {
+        let own = |caller: &Option<RunCaller>| {
+            caller.as_ref().and_then(|c| c.mono_id.as_deref()) == Some(mono)
+        };
+        let mut all: Vec<RunRequest> = Vec::new();
+        if self.run_requested {
+            all.push(RunRequest {
+                caller: self.run_caller.take(),
+                values: self.run_values.take(),
+            });
+        }
+        all.append(&mut self.run_backlog);
+        let before = all.len();
+        all.retain(|r| !own(&r.caller));
+        let dropped = before - all.len();
+        self.run_requested = false;
+        for request in all {
+            self.push_run_request(request);
+        }
+        dropped
+    }
+
+    /// Drops every request that was not claimed. Returns how many there were.
+    pub fn cancel_requests(&mut self) -> usize {
+        let n = self.pending_requests();
+        self.run_requested = false;
+        self.run_caller = None;
+        self.run_values = None;
+        self.run_backlog.clear();
+        n
+    }
+}
+
+/// Who or what started a run, and through which trigger node. It replaces the old `RunTrigger`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunCaller {
+    pub kind: CallerKind,
+    /// The Mono that started the run, when `kind` is `mono`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mono_id: Option<String>,
+    /// The trigger node that fired.
+    pub trigger_node: NodeId,
+    /// The item an event run is about (`source`, `kind`, `ref`, `title`, `url`, `repo`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<Json>,
+}
+
+impl RunCaller {
+    pub fn new(kind: CallerKind, trigger_node: impl Into<NodeId>) -> Self {
+        Self {
+            kind,
+            mono_id: None,
+            trigger_node: trigger_node.into(),
+            item: None,
+        }
+    }
+
+    pub fn mono(mono_id: impl Into<String>, trigger_node: impl Into<NodeId>) -> Self {
+        Self {
+            mono_id: Some(mono_id.into()),
+            ..Self::new(CallerKind::Mono, trigger_node)
+        }
+    }
 }
 
 /// Where a session node runs when it is not on this computer.
@@ -302,13 +663,26 @@ pub enum NodeKind {
         schedule: Schedule,
     },
     Manual,
+    /// Starts a run for an Inbox item that matches the filter.
+    Event(EventTrigger),
     #[serde(rename_all = "camelCase")]
     Session {
-        /// Always `{{inputs.<name>}}` naming a `project` input.
+        /// A project path or `{{inputs.<name>}}`. Empty means `workspace.project`.
+        #[serde(skip_serializing_if = "String::is_empty")]
         project: String,
         prompt: String,
         checkout: Checkout,
+        /// The fields the node declares (`outputs` in the file; `output` is read too). They
+        /// reach the run through `workflow.output` or the app's fallback extraction.
+        #[serde(rename = "outputs")]
         output: OrderedMap<OutputField>,
+        /// `auto` (default: the node ends when the turn ends) or `waitForMe`. Kept as written
+        /// so validation can name a value it does not know; see `SessionMode`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        mode: Option<String>,
+        /// `chat` (default) or `terminal`; see `SessionSurface`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        surface: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         harness: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -334,13 +708,31 @@ pub enum NodeKind {
         /// with a new instance takes one (validation refuses the rest).
         #[serde(skip_serializing_if = "Option::is_none")]
         account: Option<String>,
+        /// `supervised`, `auto-accept-edits` (default), `auto` or `full-access`. Kept as written
+        /// so validation can name a value it does not know; see `NodeKind::session_access`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        access: Option<String>,
+        /// A session folder id the session is filed in; it overrides the workflow's own folder.
+        /// Local sessions only. A deleted folder falls back to the workflow's folder.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        folder: Option<String>,
+        /// Link the session to the work item of the trigger item (local only, no remote write).
+        /// Needs an event trigger upstream.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        link_work_item: Option<bool>,
     },
     #[serde(rename_all = "camelCase")]
     Command {
+        /// A project path or `{{inputs.<name>}}`. Empty means `workspace.project`.
+        #[serde(skip_serializing_if = "String::is_empty")]
         project: String,
         command: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         cwd: Option<Cwd>,
+        /// `fail` (default) or `continue`: with `continue` a non-zero exit finishes the node with
+        /// `exitCode`, `stdout` and `stderr`. Kept as written so validation can name a bad value.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        on_failure: Option<String>,
         /// Default 10.
         #[serde(
             skip_serializing_if = "Option::is_none",
@@ -348,11 +740,7 @@ pub enum NodeKind {
         )]
         timeout_minutes: Option<f64>,
     },
-    AskMono {
-        question: String,
-        answers: Vec<String>,
-    },
-    /// Either `condition` or `decide: "mono"` (with an optional `question`).
+    /// Either `condition` or `decide: "ai"` (with an optional `question`).
     If {
         #[serde(skip_serializing_if = "Option::is_none")]
         condition: Option<String>,
@@ -362,7 +750,7 @@ pub enum NodeKind {
         question: Option<String>,
     },
     /// Routes to the out edge whose handle equals `value` after rendering, or to `default`.
-    /// Either `value` or `decide: "mono"` (with an optional `question`).
+    /// Either `value` or `decide: "ai"` (with an optional `question`).
     Switch {
         #[serde(skip_serializing_if = "Option::is_none")]
         value: Option<String>,
@@ -387,25 +775,56 @@ pub enum NodeKind {
         )]
         max_parallel: Option<f64>,
     },
-    Report {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        template: Option<String>,
-    },
 }
 
 impl NodeKind {
+    /// A session node's mode; `auto` for anything else, and for a value validation reports.
+    pub fn session_mode(&self) -> SessionMode {
+        match self {
+            Self::Session { mode, .. } => SessionMode::parse(mode.as_deref()).unwrap_or_default(),
+            _ => SessionMode::Auto,
+        }
+    }
+    /// A session node's surface; `chat` for anything else, and for a value validation reports.
+    pub fn session_surface(&self) -> SessionSurface {
+        match self {
+            Self::Session { surface, .. } => {
+                SessionSurface::parse(surface.as_deref()).unwrap_or_default()
+            }
+            _ => SessionSurface::Chat,
+        }
+    }
+    /// A session node's access id as it runs: the default when unset or not known.
+    pub fn session_access(&self) -> &str {
+        match self {
+            Self::Session {
+                access: Some(access),
+                ..
+            } if SESSION_ACCESS_IDS.contains(&access.as_str()) => access,
+            _ => DEFAULT_SESSION_ACCESS,
+        }
+    }
+    /// Whether a session node links the trigger item's work item.
+    pub fn links_work_item(&self) -> bool {
+        matches!(
+            self,
+            Self::Session {
+                link_work_item: Some(true),
+                ..
+            }
+        )
+    }
     /// The `type` tag as written in the file.
     pub fn type_name(&self) -> &'static str {
         match self {
             Self::Schedule { .. } => "schedule",
             Self::Manual => "manual",
+            Self::Event(_) => "event",
             Self::Session { .. } => "session",
             Self::Command { .. } => "command",
-            Self::AskMono { .. } => "askMono",
             Self::If { .. } => "if",
             Self::Switch { .. } => "switch",
             Self::ForEach { .. } => "forEach",
-            Self::Report { .. } => "report",
         }
     }
 }
@@ -435,7 +854,10 @@ impl Node {
         }
     }
     pub fn is_trigger(&self) -> bool {
-        matches!(self.kind, NodeKind::Schedule { .. } | NodeKind::Manual)
+        matches!(
+            self.kind,
+            NodeKind::Schedule { .. } | NodeKind::Manual | NodeKind::Event(_)
+        )
     }
 }
 
@@ -480,7 +902,7 @@ pub struct LoopSpec {
     /// 1 to 10.
     #[serde(serialize_with = "serialize_number")]
     pub max_rounds: f64,
-    /// "mono", or a condition such as `{{review.verdict}} != "approve"`.
+    /// "ai", or a condition such as `{{review.verdict}} != "approve"`.
     pub decide: String,
 }
 
@@ -528,10 +950,18 @@ pub struct Workflow {
     pub run_values: Option<OrderedMap<InputValue>>,
     pub nodes: Vec<Node>,
     pub edges: Vec<Edge>,
+    /// Board settings (the layout direction). Not part of the definition: it never changes
+    /// `definition_fingerprint`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ui: Option<WorkflowUi>,
     pub enabled: bool,
     pub created_at: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_run_at: Option<u64>,
+    /// The next time of each schedule trigger, by node id. Only used when a workflow has several
+    /// schedule triggers; `next_run_at` then holds the earliest of them.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub next_run_at_by_node: BTreeMap<NodeId, u64>,
     #[serde(skip_serializing_if = "is_false")]
     pub run_requested: bool,
     /// Requests made from another window, kept in the file because only the main window drives
@@ -544,11 +974,46 @@ pub struct Workflow {
     pub last_run_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub imported_from: Option<String>,
-    /// Set on a workflow made from a file (by the Mono through the CLI, or imported in the UI).
-    /// Only the user, in the panel, may enable or run it, and only an approval of this exact
-    /// version clears the mark. Never exported.
+    /// Set on a workflow made from a file (by the Mono through the CLI, or imported in the UI),
+    /// on one a Mono adds, and on one a Mono redefines (its steps, prompts, commands, projects,
+    /// models or report settings change). Only the user, in the panel, may enable or run it, and
+    /// only an approval of this exact version clears the mark. Never exported.
     #[serde(skip_serializing_if = "is_false")]
     pub needs_review: bool,
+    /// The model an If, Switch or loop edge that decides with AI asks. Without it the harness and
+    /// model of the nearest upstream session node are used (see `decision_model_for`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decision_model: Option<DecisionModel>,
+    /// Who else gets the run summary.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report_to: Option<ReportTo>,
+    /// Shapes the run summary. Without it the app writes the default one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary_template: Option<String>,
+    /// Who asked for the pending `run_requested` run. App-managed, never exported.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_caller: Option<RunCaller>,
+    /// Runs asked for behind the pending `run_requested` one (a Mono or habit that calls
+    /// `workflows.run` several times in one turn), oldest first. Each is promoted to the pending
+    /// request when the one before it was claimed, so none is dropped. App-managed, never exported.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub run_backlog: Vec<RunRequest>,
+    /// Whether a run gets a worktree, and from which project and branch.
+    #[serde(skip_serializing_if = "Workspace::is_default")]
+    pub workspace: Workspace,
+    /// How many runs go at the same time.
+    #[serde(skip_serializing_if = "Concurrency::is_default")]
+    pub concurrency: Concurrency,
+    /// Runs asked to stop by id (`workflows.stop` with `runId`). App-managed, never exported.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub stop_run_ids: Vec<String>,
+    /// How many runs were numbered so far; the next run is this plus one. App-managed.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub run_counter: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 impl Workflow {
@@ -564,22 +1029,44 @@ impl Workflow {
             run_values: None,
             nodes: Vec::new(),
             edges: Vec::new(),
+            ui: None,
             enabled: false,
             created_at: 0,
             next_run_at: None,
+            next_run_at_by_node: BTreeMap::new(),
             run_requested: false,
             stop_requested: false,
             resume_run_id: None,
             last_run_id: None,
             imported_from: None,
             needs_review: false,
+            decision_model: None,
+            report_to: None,
+            summary_template: None,
+            run_caller: None,
+            run_backlog: Vec::new(),
+            workspace: Workspace::default(),
+            concurrency: Concurrency::default(),
+            stop_run_ids: Vec::new(),
+            run_counter: 0,
         }
     }
     pub fn node(&self, id: &str) -> Option<&Node> {
         self.nodes.iter().find(|n| n.id == id)
     }
-    /// The workflow's trigger node, when it has one.
-    pub fn trigger(&self) -> Option<&Node> {
+    /// Whether the saved node positions are left to right (the `ui.direction` marker).
+    pub fn is_lr(&self) -> bool {
+        self.ui
+            .as_ref()
+            .and_then(|ui| ui.direction.as_deref())
+            .is_some_and(|d| d == DIRECTION_LR)
+    }
+    /// The workflow's trigger nodes, in definition order. Any of them can start a run.
+    pub fn triggers(&self) -> Vec<&Node> {
+        self.nodes.iter().filter(|n| n.is_trigger()).collect()
+    }
+    /// The first trigger node, when there is one.
+    pub fn first_trigger(&self) -> Option<&Node> {
         self.nodes.iter().find(|n| n.is_trigger())
     }
 }
@@ -594,11 +1081,6 @@ pub fn with_run_values(w: &Workflow) -> Workflow {
         }
     }
     out
-}
-
-/// The workflow's trigger node, when it has one.
-pub fn trigger_of(w: &Workflow) -> Option<&Node> {
-    w.trigger()
 }
 
 // A workflow (or part of one) read from a run file is parsed as leniently as workflows.json is.
@@ -681,6 +1163,39 @@ pub fn definition_fingerprint(w: &Workflow) -> String {
         "edges".into(),
         serde_json::to_value(&w.edges).unwrap_or(Value::Null),
     );
+    // What the AI decisions run on, who is told and what the summary says all reach a model or
+    // a person, so a change to one needs a new review.
+    if let Some(model) = &w.decision_model {
+        root.insert(
+            "decisionModel".into(),
+            serde_json::to_value(model).unwrap_or(Value::Null),
+        );
+    }
+    if let Some(report_to) = w.report_to.as_ref().filter(|r| r.mono.is_some()) {
+        root.insert(
+            "reportTo".into(),
+            serde_json::to_value(report_to).unwrap_or(Value::Null),
+        );
+    }
+    if let Some(template) = w.summary_template.as_deref().filter(|t| !t.is_empty()) {
+        root.insert(
+            "summaryTemplate".into(),
+            Value::String(template.to_string()),
+        );
+    }
+    // Where runs work and how many go at once decide what a run can touch.
+    if !w.workspace.is_default() {
+        root.insert(
+            "workspace".into(),
+            serde_json::to_value(&w.workspace).unwrap_or(Value::Null),
+        );
+    }
+    if !w.concurrency.is_default() {
+        root.insert(
+            "concurrency".into(),
+            serde_json::to_value(w.concurrency).unwrap_or(Value::Null),
+        );
+    }
     stable_json(&Value::Object(root))
 }
 
@@ -690,6 +1205,9 @@ pub enum NodeStatus {
     Pending,
     Running,
     WaitingApproval,
+    /// A "Wait for me" session whose first turn ended: the user chats on and then continues or
+    /// fails the step. Not the same as `WaitingApproval` (a tool permission).
+    WaitingForUser,
     Done,
     Failed,
     Skipped,
@@ -790,6 +1308,10 @@ pub struct NodeRun {
     /// Key order is kept as written (a prompt shows it), so this is not a serde_json map.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<OrderedMap<Json>>,
+    /// What the node's session wrote through `workflow.output` this round, last value per field.
+    /// Cleared when the node starts a round; the runner merges it into `output` at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_output: Option<OrderedMap<Json>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -816,6 +1338,7 @@ impl NodeRun {
             reuse_session_id: None,
             interrupted_sessions: None,
             output: None,
+            pending_output: None,
             error: None,
             decision: None,
             started_at: None,
@@ -829,20 +1352,38 @@ impl NodeRun {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum RunStatus {
+    /// Waiting for a free slot (`concurrency.max` runs are going). Starts on its own, first in,
+    /// first out.
+    Queued,
     Running,
     Done,
     DoneWithFailures,
     Failed,
     Stopped,
     Interrupted,
+    /// Never started: the queue was full (an event over the cap). `error` says why.
+    Skipped,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// The worktree a run (or one For each branch of it) works in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum RunTrigger {
-    Schedule,
-    Manual,
-    Cli,
+pub struct RunWorktree {
+    pub path: String,
+    pub branch: String,
+    /// The commit the worktree started from, to tell what the run changed.
+    pub base: String,
+    /// When the user removed the folder. The record stays, so the run page still names the branch
+    /// (its commits are kept).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_at: Option<u64>,
+}
+
+impl RunWorktree {
+    /// Whether the folder is gone (removed from the run page).
+    pub fn is_removed(&self) -> bool {
+        self.removed_at.is_some()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -856,14 +1397,14 @@ pub struct WorkflowRun {
     pub started_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<u64>,
-    pub trigger: RunTrigger,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub folder_id: Option<String>,
+    /// Who started the run and through which trigger node.
+    pub caller: RunCaller,
     /// The lists For each nodes expanded, by node id (`<id>@r<round>` for an archived round).
     #[serde(default)]
     pub items: BTreeMap<NodeId, Vec<Json>>,
     #[serde(default)]
     pub nodes: Vec<NodeRun>,
+    /// When the run summary was delivered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report_posted_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -872,6 +1413,29 @@ pub struct WorkflowRun {
     /// interrupted and never resumed still says what it left running. Old records have none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cloud_instances: Vec<RunInstance>,
+    /// The summary the run ended with (what `compose_report` made of it), kept for the run page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<RunSummary>,
+    /// The run's number in its workflow (the `<n>` of `wf/<slug>-<n>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u64>,
+    /// When the run was queued; set while it waits and kept after it starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queued_at: Option<u64>,
+    /// The run's own worktree (`workspace.mode = perRun`). The run owns it: it is kept after the
+    /// run and removed only by the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<RunWorktree>,
+    /// The worktree of each For each branch (`<forEach>#<index>`), forked from the run's.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub branch_worktrees: BTreeMap<BranchKey, RunWorktree>,
+}
+
+/// The summary of a finished run: a title line and Markdown text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunSummary {
+    pub title: String,
+    pub text: String,
 }
 
 /// One cloud instance a run used. The app never stops or deletes it on its own.

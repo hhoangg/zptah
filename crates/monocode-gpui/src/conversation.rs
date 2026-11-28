@@ -302,6 +302,9 @@ pub(crate) struct Conversation {
     #[cfg(test)]
     pub(super) launched_marks: Vec<(bool, bool)>,
     notification_cancelled: bool,
+    /// How many turns have finished in this conversation (a workflow run tells a turn that ran
+    /// from a conversation that is only idle).
+    turns_done: u64,
     /// The store's saved-draft flag, until the conversation loads its own.
     pub(crate) draft_hint: bool,
     /// The provider model for the next turn; `None` uses its configured default.
@@ -815,6 +818,7 @@ impl Conversation {
             #[cfg(test)]
             launched_marks: Vec::new(),
             notification_cancelled: false,
+            turns_done: 0,
             draft_hint: false,
             model: std::env::var(format!(
                 "MONOCODE_{}_MODEL",
@@ -1816,6 +1820,7 @@ impl Conversation {
                             this.summary.updated_at = monocode_core::time::now_ms();
                             this.busy = false;
                             this.stopping = false;
+                            this.turns_done += 1;
                             this.clear_background();
                             if this.is_remote() {
                                 this.refresh_remote_snapshot(cx);
@@ -2100,6 +2105,21 @@ impl Conversation {
         self.settings = settings;
         self.context = None;
         self.status = "Worktree deleted".into();
+        self.refresh_git(cx);
+        cx.emit(SessionChanged);
+        cx.notify();
+    }
+    /// The worktree this session worked in is back (a workflow run made it again from its
+    /// branch): the session works there again.
+    pub(crate) fn worktree_restored(
+        &mut self,
+        summary: Session,
+        settings: Settings,
+        cx: &mut Context<Self>,
+    ) {
+        self.summary = summary;
+        self.settings = settings;
+        self.status = String::new();
         self.refresh_git(cx);
         cx.emit(SessionChanged);
         cx.notify();
@@ -3126,16 +3146,13 @@ impl Conversation {
         )
     }
     #[cfg(test)]
-    pub(crate) fn set_status_for_test(&mut self, status: &str) {
-        self.status = status.into();
-    }
-    #[cfg(test)]
     pub(crate) fn account_switching_for_test(&self) -> bool {
         self.account_switching
     }
     #[cfg(test)]
     pub(crate) fn finish_for_test(&mut self, status: &str) {
         self.busy = false;
+        self.turns_done += 1;
         self.status = status.into();
     }
     /// Escape closes this conversation's own transient surfaces before it

@@ -27,8 +27,8 @@ fn dir(root: &std::path::Path) -> MonoDir {
 fn workflow_with(id: &str, extra: serde_json::Value) -> Workflow {
     let mut v = json!({
         "id": id, "name": "Daily", "inputs": {}, "inputValues": {},
-        "nodes": [{"id": "trigger", "type": "manual"}, {"id": "report", "type": "report"}],
-        "edges": [{"from": "trigger", "to": "report"}],
+        "nodes": [{"id": "start", "type": "manual"}],
+        "edges": [],
         "enabled": true, "createdAt": 1
     });
     for (k, x) in extra.as_object().unwrap() {
@@ -42,7 +42,12 @@ fn workflow() -> Workflow {
 }
 
 fn run(id: &str) -> WorkflowRun {
-    let mut run = start_run(&workflow(), RunTrigger::Manual, 1, id);
+    let mut run = start_run(
+        &workflow(),
+        RunCaller::new(CallerKind::Manual, "start"),
+        1,
+        id,
+    );
     run.status = RunStatus::Done;
     run.nodes.clear();
     run
@@ -314,6 +319,89 @@ fn the_runs_kept_for_their_instances_are_bounded() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+fn with_tree(id: &str, status: RunStatus, removed: Option<u64>) -> WorkflowRun {
+    let mut r = run(id);
+    r.status = status;
+    r.worktree = Some(RunWorktree {
+        path: format!("/code/app-worktrees/{id}"),
+        branch: format!("wf/{id}"),
+        base: "abc".into(),
+        removed_at: removed,
+    });
+    r
+}
+
+#[test]
+fn a_run_whose_worktree_is_still_on_disk_is_kept_past_the_newest_20() {
+    let root = temp_root();
+    let disk = dir(&root);
+    let mut all: Vec<WorkflowRun> = (0..20).map(|i| run(&format!("new{i}"))).collect();
+    // Older: one that still has its folder, one whose folder was removed, one with a branch's.
+    all.push(with_tree("old-kept", RunStatus::Done, None));
+    all.push(with_tree("old-removed", RunStatus::Done, Some(9)));
+    let mut branch = run("old-branch");
+    branch.branch_worktrees.insert(
+        "each#0".into(),
+        RunWorktree {
+            path: "/code/app-worktrees/b".into(),
+            branch: "wf/b".into(),
+            base: "abc".into(),
+            removed_at: None,
+        },
+    );
+    all.push(branch);
+    update_runs(&disk, ID, |_| Ok((all.clone(), ()))).unwrap();
+    let kept = ids(&text(&disk, RUNS));
+    assert_eq!(kept.len(), 22);
+    assert!(kept.contains(&"old-kept".to_string()));
+    assert!(kept.contains(&"old-branch".to_string()));
+    assert!(!kept.contains(&"old-removed".to_string()));
+    // The record still names the worktree.
+    let loaded = load_runs(&disk, ID).unwrap();
+    assert_eq!(loaded[20].worktree.as_ref().unwrap().branch, "wf/old-kept");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn the_runs_kept_for_their_worktrees_are_bounded() {
+    let root = temp_root();
+    let disk = dir(&root);
+    let mut all: Vec<WorkflowRun> = (0..20).map(|i| run(&format!("new{i}"))).collect();
+    all.extend(
+        (0..WORKTREE_RUNS_KEPT + 5).map(|i| with_tree(&format!("t{i}"), RunStatus::Done, None)),
+    );
+    update_runs(&disk, ID, |_| Ok((all.clone(), ()))).unwrap();
+    let kept = ids(&text(&disk, RUNS));
+    assert_eq!(kept.len(), 20 + WORKTREE_RUNS_KEPT);
+    assert_eq!(
+        kept.last().unwrap(),
+        &format!("t{}", WORKTREE_RUNS_KEPT - 1)
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn running_and_queued_runs_are_never_trimmed_with_the_history() {
+    let root = temp_root();
+    let disk = dir(&root);
+    let mut all: Vec<WorkflowRun> = (0..25).map(|i| run(&format!("new{i}"))).collect();
+    all.push({
+        let mut r = run("old-running");
+        r.status = RunStatus::Running;
+        r
+    });
+    all.push({
+        let mut r = run("old-queued");
+        r.status = RunStatus::Queued;
+        r
+    });
+    update_runs(&disk, ID, |_| Ok((all.clone(), ()))).unwrap();
+    let kept = ids(&text(&disk, RUNS));
+    assert!(kept.contains(&"old-running".to_string()), "{kept:?}");
+    assert!(kept.contains(&"old-queued".to_string()), "{kept:?}");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn under_the_size_budget_ordinary_runs_go_before_one_that_names_instances() {
     let root = temp_root();
@@ -474,7 +562,7 @@ fn update_workflows_refuses_a_list_that_would_pass_the_file_cap_with_a_clear_mes
     let error = update_workflows(&disk, |_| Ok((vec![big.clone()], ()))).unwrap_err();
     assert_eq!(
         error,
-        "The workflows are too large to save (over 2 MiB in total). Remove a workflow or shorten its steps."
+        "The workflows are too large to save (over 8 MiB in total). Remove a workflow or shorten its steps."
     );
     assert_eq!(files::content_hash(&text(&disk, "workflows.json")), before);
     std::fs::remove_dir_all(root).unwrap();
@@ -486,7 +574,7 @@ fn update_workflows_keeps_an_entry_it_cannot_read_untouched() {
     let disk = dir(&root);
     let strange = json!({
         "id": "wf-strange01", "name": "From a newer app",
-        "nodes": [{"id": "trigger", "type": "manual"}, {"id": "x", "type": "teleport", "beam": [1, 2]}],
+        "nodes": [{"id": "start", "type": "manual"}, {"id": "x", "type": "teleport", "beam": [1, 2]}],
         "edges": [], "futureField": {"keep": true}
     });
     put(
@@ -681,24 +769,25 @@ fn update_workflows_drops_a_duplicate_id_leftover_together_with_the_removed_work
 
 // ---- Cross-app parity ---------------------------------------------------------------------
 
-/// What the TS store writes for the same list (generated by running `readWorkflowFile` and
-/// `JSON.stringify(list, null, 2)` over the input): every node kind, an unreadable entry from a
+/// What the Rust store writes for a list (regenerated from the Rust output, so it pins that
+/// output; it no longer comes from the React app): every node kind, an unreadable entry from a
 /// newer app, non-object leftovers, odd numbers.
-const TS_WORKFLOWS: &str = include_str!("fixtures/store_workflows.json");
-/// A runs file as the TS store writes it: two runs and an entry it could not read.
-const TS_RUNS: &str = include_str!("fixtures/store_runs.json");
+const PINNED_WORKFLOWS: &str = include_str!("fixtures/store_workflows.json");
+/// A runs file as the Rust store writes it (pins the Rust output): two runs and an entry it
+/// could not read.
+const PINNED_RUNS: &str = include_str!("fixtures/store_runs.json");
 
 #[test]
 fn a_file_written_by_the_ts_store_round_trips_byte_identical() {
     let root = temp_root();
     let disk = dir(&root);
-    put(&disk, "workflows.json", TS_WORKFLOWS);
+    put(&disk, "workflows.json", PINNED_WORKFLOWS);
     let loaded = load_workflows(&disk).unwrap();
     assert_eq!(loaded.workflows.len(), 1);
     assert_eq!(loaded.unreadable.len(), 4);
-    assert_eq!(loaded.hash, files::content_hash(TS_WORKFLOWS));
+    assert_eq!(loaded.hash, files::content_hash(PINNED_WORKFLOWS));
     update_workflows(&disk, |list| Ok((list, ()))).unwrap();
-    assert_eq!(text(&disk, "workflows.json"), TS_WORKFLOWS);
+    assert_eq!(text(&disk, "workflows.json"), PINNED_WORKFLOWS);
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -706,7 +795,7 @@ fn a_file_written_by_the_ts_store_round_trips_byte_identical() {
 fn a_runs_file_written_by_the_ts_store_round_trips_byte_identical() {
     let root = temp_root();
     let disk = dir(&root);
-    put(&disk, RUNS, TS_RUNS);
+    put(&disk, RUNS, PINNED_RUNS);
     let runs = load_runs(&disk, ID).unwrap();
     assert_eq!(
         runs.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
@@ -715,14 +804,14 @@ fn a_runs_file_written_by_the_ts_store_round_trips_byte_identical() {
     assert_eq!(runs[0].nodes[1].history.as_ref().map(Vec::len), Some(1));
     assert_eq!(runs[0].items["each"].len(), 2);
     update_runs(&disk, ID, |runs| Ok((runs, ()))).unwrap();
-    assert_eq!(text(&disk, RUNS), TS_RUNS);
+    assert_eq!(text(&disk, RUNS), PINNED_RUNS);
     // Changing one run leaves the others exactly as they were written.
     update_runs(&disk, ID, |mut runs| {
         runs[1].error = Some("changed".into());
         Ok((runs, ()))
     })
     .unwrap();
-    let before: serde_json::Value = serde_json::from_str(TS_RUNS).unwrap();
+    let before: serde_json::Value = serde_json::from_str(PINNED_RUNS).unwrap();
     let after: serde_json::Value = serde_json::from_str(&text(&disk, RUNS)).unwrap();
     assert_eq!(after[0], before[0]);
     assert_eq!(after[1]["error"], "changed");
@@ -807,10 +896,9 @@ fn a_schedule_is_written_in_the_ts_key_order() {
     let w = workflow_with(
         ID,
         json!({"nodes": [
-            {"id": "trigger", "type": "schedule", "schedule": {
+            {"id": "start", "type": "schedule", "schedule": {
                 "scheduleKind": "interval", "time": "09:30", "minute": 5, "dayOfWeek": 2,
-                "intervalHours": 4, "intervalFrom": "2026-01-01"}},
-            {"id": "report", "type": "report"}
+                "intervalHours": 4, "intervalFrom": "2026-01-01"}}
         ]}),
     );
     let order = "\"scheduleKind\": \"interval\",\n";
@@ -930,4 +1018,127 @@ fn last_run_of_tells_never_ran_from_unreadable() {
     let h = d.read(RUNS).unwrap().hash;
     d.save(RUNS, "[{\"junk\": true}]", Some(&h)).unwrap();
     assert!(last_run_of(&d, ID).is_err());
+}
+
+#[test]
+fn load_runs_checked_tells_a_missing_file_from_one_that_is_not_a_list() {
+    let root = temp_root();
+    let d = dir(&root);
+    // No file: never ran.
+    assert_eq!(load_runs_checked(&d, ID), Ok(Vec::new()));
+    // Not a list: the history is unknown.
+    d.save(RUNS, "{ not json", None).unwrap();
+    assert!(load_runs_checked(&d, ID).is_err());
+    // Valid runs come back newest first.
+    let h = d.read(RUNS).unwrap().hash;
+    d.save(RUNS, "[]", Some(&h)).unwrap();
+    update_runs(&d, ID, |_| Ok((vec![run("new"), run("old")], ()))).unwrap();
+    let ids: Vec<String> = load_runs_checked(&d, ID)
+        .unwrap()
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(ids, ["new", "old"]);
+}
+
+#[test]
+fn a_run_file_whose_definition_uses_the_old_output_key_still_loads() {
+    let root = temp_root();
+    let disk = dir(&root);
+    let mut old = serde_json::to_value(run("old")).unwrap();
+    old["definition"]["nodes"] = json!([
+        {"id": "start", "type": "manual"},
+        {"id": "dev", "type": "session", "project": "{{inputs.project}}", "prompt": "Go",
+         "checkout": "root", "output": {"verdict": {"type": "string"}}},
+    ]);
+    old["definition"]["edges"] = json!([{"from": "start", "to": "dev"}]);
+    put(&disk, RUNS, &json!([old]).to_string());
+    let runs = load_runs(&disk, ID).unwrap();
+    assert_eq!(runs.len(), 1);
+    let Some(NodeKind::Session { output, .. }) = runs[0].definition.node("dev").map(|n| &n.kind)
+    else {
+        panic!("the session node was lost")
+    };
+    assert_eq!(output.keys().cloned().collect::<Vec<_>>(), ["verdict"]);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+fn waiting(id: &str, at: u64) -> WorkflowRun {
+    super::queue::queued_run(
+        &workflow(),
+        RunCaller::new(CallerKind::Manual, "start"),
+        at,
+        id,
+        at,
+    )
+}
+
+#[test]
+fn queued_runs_are_pinned_outside_the_twenty_run_history() {
+    let root = temp_root();
+    let disk = dir(&root);
+    // 30 ordinary runs, with queued ones among the oldest and the newest.
+    let mut all: Vec<WorkflowRun> = vec![waiting("q-new", 9)];
+    all.extend((0..30).map(|i| run(&format!("done{i}"))));
+    all.push(waiting("q-old", 1));
+    update_runs(&disk, ID, |_| Ok((all.clone(), ()))).unwrap();
+    let kept = ids(&text(&disk, RUNS));
+    // The 20 newest ordinary runs, and both queued runs, wherever they sit.
+    assert_eq!(kept.len(), 22);
+    assert_eq!(kept[0], "q-new");
+    assert!(kept.contains(&"q-old".to_string()));
+    assert!(kept.contains(&"done19".to_string()));
+    assert!(!kept.contains(&"done20".to_string()));
+    let loaded = load_runs(&disk, ID).unwrap();
+    assert_eq!(
+        loaded
+            .iter()
+            .filter(|r| r.status == RunStatus::Queued)
+            .count(),
+        2
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn queued_runs_are_never_dropped_for_the_size_budget() {
+    let root = temp_root();
+    let disk = dir(&root);
+    let mut all: Vec<WorkflowRun> = (0..5).map(|i| waiting(&format!("q{i}"), i + 1)).collect();
+    // Ordinary runs that together overflow the budget.
+    all.extend((0..6).map(|i| fat(&format!("fat{i}"), 900_000)));
+    update_runs(&disk, ID, |_| Ok((all.clone(), ()))).unwrap();
+    let written = text(&disk, RUNS);
+    assert!(written.len() <= RUNS_FILE_BUDGET, "{}", written.len());
+    let kept = ids(&written);
+    for i in 0..5 {
+        assert!(
+            kept.contains(&format!("q{i}")),
+            "q{i} was trimmed: {kept:?}"
+        );
+    }
+    assert!(kept.len() < 11, "the ordinary runs went first");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_take_requests_hands_over_a_stop_by_run_id_and_clears_it() {
+    let root = temp_root();
+    let disk = dir(&root);
+    let mut w = workflow();
+    w.stop_run_ids = vec!["run-a".into(), "run-b".into()];
+    update_workflows(&disk, |_| Ok((vec![w.clone()], ()))).unwrap();
+    // A stop by id is handed over whether or not anything is going: the run may still be queued.
+    let taken = take_requests(&disk, |_| false).unwrap();
+    assert_eq!(
+        taken.stop_runs,
+        vec![
+            (ID.to_string(), "run-a".to_string()),
+            (ID.to_string(), "run-b".to_string())
+        ]
+    );
+    assert!(load_workflows(&disk).unwrap().workflows[0]
+        .stop_run_ids
+        .is_empty());
+    std::fs::remove_dir_all(root).unwrap();
 }

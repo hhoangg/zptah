@@ -2,12 +2,13 @@
 //! real store-backed host. The two "only a Mono's own conversation" checks belong to the app's
 //! dispatch (they are tested in `monocode-gpui`); the rest keep their names and assertions.
 use super::cli::*;
+use super::global::WorkflowsDir;
 use super::guide::{guide_examples, workflow_guide};
 use super::model::*;
 use super::models::{CatalogHarness, CatalogModel, ModelCatalog, Probe};
-use super::ordered::Json;
+use super::ordered::{Json, OrderedMap};
 use super::preflight::{Preflight, RequirementStatus};
-use super::store::{load_runs, load_workflows, MonoDir};
+use super::store::{load_runs, load_workflows, update_workflows};
 use super::validate::validate_workflow;
 use crate::provider::Kind;
 use chrono::{Local, TimeZone};
@@ -50,6 +51,10 @@ struct Memory {
     stored: Vec<Workflow>,
     runs: HashMap<String, Vec<WorkflowRun>>,
     live: HashSet<String>,
+    /// How many runs of a workflow go, when more than the one `live` stands for.
+    live_n: HashMap<String, usize>,
+    /// The queued runs `cancel_queued` was asked to cancel.
+    cancelled: Vec<(String, String)>,
     checks: usize,
     updates: usize,
     cleared: Vec<String>,
@@ -61,6 +66,10 @@ struct Memory {
     projects: Option<Vec<String>>,
     /// Account selectors the host judges unusable, with why (the app's accounts are not here).
     bad_accounts: HashMap<String, String>,
+    /// The calling Mono; None is the user.
+    caller: Option<MonoCaller>,
+    /// Ids of workflows the calling Mono had before workflows were global.
+    legacy: HashSet<String>,
 }
 
 impl WorkflowHost for Memory {
@@ -86,7 +95,17 @@ impl WorkflowHost for Memory {
         catalog()
     }
     fn is_running(&self, workflow_id: &str) -> bool {
-        self.live.contains(workflow_id)
+        self.live_runs(workflow_id) > 0
+    }
+    fn live_runs(&self, workflow_id: &str) -> usize {
+        self.live_n
+            .get(workflow_id)
+            .copied()
+            .unwrap_or_else(|| usize::from(self.live.contains(workflow_id)))
+    }
+    fn cancel_queued(&mut self, workflow_id: &str, run_id: &str) -> Result<bool, String> {
+        self.cancelled.push((workflow_id.into(), run_id.into()));
+        Ok(true)
     }
     fn request_check_now(&mut self) {
         self.checks += 1;
@@ -110,13 +129,24 @@ impl WorkflowHost for Memory {
         })
     }
     fn project_path(&self, input: &str) -> Option<String> {
-        match &self.projects {
+        let projects = self
+            .caller
+            .as_ref()
+            .map(|c| &c.projects)
+            .or(self.projects.as_ref());
+        match projects {
             None => Some(input.to_string()),
             Some(projects) => crate::mono::resolve_project(projects, input).ok(),
         }
     }
     fn account_problem(&mut self, selector: &str) -> Option<String> {
         self.bad_accounts.get(selector).cloned()
+    }
+    fn caller(&self) -> Option<&MonoCaller> {
+        self.caller.as_ref()
+    }
+    fn is_legacy_id(&mut self, id: &str) -> bool {
+        self.legacy.contains(id)
     }
 }
 
@@ -126,8 +156,9 @@ fn definition(extra: Value) -> Value {
         "name": "Ticket review",
         "inputs": {"project": {"type": "project"}},
         "inputValues": {"project": "/code/app"},
+        "workspace": {"mode": "perRun", "project": "{{inputs.project}}"},
         "nodes": [
-            {"id": "trigger", "type": "schedule", "schedule": {"kind": "weekdays", "time": "09:00"}},
+            {"id": "start", "type": "schedule", "schedule": {"kind": "weekdays", "time": "09:00"}},
             {
                 "id": "fetch",
                 "type": "session",
@@ -135,10 +166,9 @@ fn definition(extra: Value) -> Value {
                 "prompt": "List my open tickets.",
                 "checkout": "root",
                 "output": {"tickets": {"type": "list"}}
-            },
-            {"id": "report", "type": "report"}
+            }
         ],
-        "edges": [{"from": "trigger", "to": "fetch"}, {"from": "fetch", "to": "report"}]
+        "edges": [{"from": "start", "to": "fetch"}]
     });
     for (key, value) in extra.as_object().unwrap() {
         v[key] = value.clone();
@@ -174,13 +204,17 @@ fn run(id: &str, status: RunStatus, workflow: &str) -> WorkflowRun {
         status,
         started_at: now() - 60_000,
         ended_at: None,
-        trigger: RunTrigger::Manual,
-        folder_id: None,
+        caller: RunCaller::new(CallerKind::Manual, "start"),
         items: BTreeMap::new(),
         nodes: vec![fetch, dev],
         report_posted_at: None,
         error: None,
         cloud_instances: Vec::new(),
+        number: None,
+        queued_at: None,
+        worktree: None,
+        branch_worktrees: Default::default(),
+        summary: None,
     }
 }
 
@@ -269,7 +303,7 @@ fn add_rejects_unknown_fields() {
     );
     assert!(e.contains("Unknown workflow fields: extra"), "{e}");
     assert!(
-        e.contains("Allowed: name, description, inputs, requires, inputValues, nodes, edges;"),
+        e.contains("Allowed: name, description, inputs, requires, decisionModel, summaryTemplate, reportTo, inputValues, nodes, edges, workspace, concurrency;"),
         "{e}"
     );
     for field in [
@@ -365,14 +399,12 @@ fn add_with_a_yaml_file_that_says_enabled_true_still_saves_it_paused() {
 #[test]
 fn add_with_issues_saves_paused_and_returns_issues() {
     let mut f = Fx::new();
-    let nodes: Vec<Value> = definition_nodes()
-        .into_iter()
-        .filter(|n| n["type"] != "report")
-        .collect();
-    let broken = definition(json!({"nodes": nodes, "edges": [{"from": "trigger", "to": "fetch"}]}));
+    let broken = definition(
+        json!({"edges": [{"from": "start", "to": "fetch"}, {"from": "fetch", "to": "ghost"}]}),
+    );
     let result = f.add(broken);
     assert!(!flag(&result, "enabled"));
-    assert!(joined(&result).contains("Report"), "{}", joined(&result));
+    assert!(joined(&result).contains("ghost"), "{}", joined(&result));
     // With problems the next step is to fix them, not to enable the workflow.
     let note = text(&result, "note").to_lowercase();
     assert!(note.contains("fix"));
@@ -459,9 +491,13 @@ fn explains_a_node_it_cannot_read_and_enforces_limits() {
     );
     let e = f.err("workflows.add", json!({}));
     assert!(e.contains("either workflow"), "{e}");
-    f.seed((0..20).map(|i| workflow_stub(&format!("wf-{i}"))).collect());
+    f.seed(
+        (0..WORKFLOWS_MAX)
+            .map(|i| workflow_stub(&format!("wf-{i}")))
+            .collect(),
+    );
     let e = f.err("workflows.add", json!({"workflow": definition(json!({}))}));
-    assert!(e.contains("at most 20 workflows"), "{e}");
+    assert!(e.contains("At most 100 workflows"), "{e}");
 }
 
 #[test]
@@ -626,7 +662,7 @@ fn pauses_a_workflow_that_no_longer_validates_and_returns_the_issues() {
     let id = id_of(&f.add(definition(json!({}))));
     let result = f.ok(
         "workflows.update",
-        json!({"id": id, "workflow": definition(json!({"edges": []}))}),
+        json!({"id": id, "workflow": definition(json!({"edges": [{"from": "start", "to": "ghost"}]}))}),
     );
     assert!(!flag(&result, "enabled"));
     assert!(!list(&result, "issues").is_empty());
@@ -794,23 +830,28 @@ fn run_sets_run_requested_and_calls_check_now() {
     let id = id_of(&f.add(definition(json!({}))));
     f.ok("workflows.resume", json!({"id": id}));
     let result = f.ok("workflows.run", json!({"id": id}));
-    assert_eq!(
-        text(&result, "note"),
-        "It starts now, on its own. Its report is posted to the Mono's chat when it finishes."
-    );
+    assert_eq!(text(&result, "note"), "It starts now, on its own.");
     assert!(f.stored()[0].run_requested);
     assert_eq!(f.host.checks, 1);
 }
 
 #[test]
-fn run_refuses_a_workflow_that_is_running_or_cannot_run() {
+fn run_refuses_a_workflow_that_cannot_run() {
     let mut f = Fx::new();
     let id = id_of(&f.add(definition(json!({}))));
+    f.ok("workflows.resume", json!({"id": id}));
+    // A run going does not refuse another one: a free slot starts it.
     f.host.live.insert(id.clone());
-    let e = f.err("workflows.run", json!({"id": id}));
-    assert!(e.contains("already running"), "{e}");
+    let result = f.ok("workflows.run", json!({"id": id}));
+    assert!(!flag(&result, "queued"));
     f.host.live.clear();
-    let broken = id_of(&f.add(definition(json!({"edges": []}))));
+    f.host.checks = 0;
+    for w in f.host.stored.iter_mut() {
+        w.run_requested = false;
+    }
+    let broken = id_of(&f.add(definition(
+        json!({"edges": [{"from": "start", "to": "ghost"}]}),
+    )));
     let e = f.err("workflows.run", json!({"id": broken}));
     assert!(e.contains("cannot run yet"), "{e}");
     assert!(!f.stored().iter().any(|w| w.run_requested));
@@ -846,11 +887,11 @@ fn list_reports_running_state() {
     assert_eq!(text(a, "id"), first);
     assert_eq!(text(a, "name"), "Ticket review");
     assert!(flag(a, "enabled"));
-    assert_eq!(text(a.get("trigger").unwrap(), "type"), "schedule");
-    assert_eq!(
-        text(a.get("trigger").unwrap(), "schedule"),
-        "Weekdays at 09:00"
-    );
+    let triggers = list(a, "triggers");
+    assert_eq!(triggers.len(), 1);
+    assert_eq!(text(&triggers[0], "node"), "start");
+    assert_eq!(text(&triggers[0], "type"), "schedule");
+    assert_eq!(text(&triggers[0], "schedule"), "Weekdays at 09:00");
     assert!(flag(a, "running"));
     let last = a.get("lastRun").unwrap();
     assert_eq!(
@@ -935,7 +976,9 @@ fn pauses_and_resumes_computing_the_next_time_on_resume() {
 #[test]
 fn will_not_resume_a_workflow_with_issues() {
     let mut f = Fx::new();
-    let id = id_of(&f.add(definition(json!({"edges": []}))));
+    let id = id_of(&f.add(definition(
+        json!({"edges": [{"from": "start", "to": "ghost"}]}),
+    )));
     let e = f.err("workflows.resume", json!({"id": id}));
     assert!(e.contains("cannot be resumed"), "{e}");
 }
@@ -1006,7 +1049,7 @@ fn get_returns_the_definition_and_the_last_five_runs_runs_shows_branches() {
             .collect(),
     );
     let got = f.ok("workflows.get", json!({"id": id}));
-    assert_eq!(list(&got, "nodes").len(), 3);
+    assert_eq!(list(&got, "nodes").len(), 2);
     assert_eq!(list(&got, "runs").len(), 5);
     assert_eq!(list(&got, "issues").len(), 0);
     assert_eq!(
@@ -1037,7 +1080,7 @@ fn get_returns_the_definition_and_the_last_five_runs_runs_shows_branches() {
 
 // ---- a workflow the CLI created from yaml needs the user's review -----------------------
 
-const REVIEW: [&str; 2] = ["came from a file", "enable it in the Workflows panel"];
+const REVIEW: [&str; 2] = ["came from a file", "enable it in Workflows"];
 
 fn assert_review(e: &str) {
     let at = e.find(REVIEW[0]).unwrap_or_else(|| panic!("{e}"));
@@ -1127,11 +1170,10 @@ fn update_keeps_the_mark_when_the_commands_and_prompts_change_and_no_action_can_
     ));
     let changed = definition(json!({
         "nodes": [
-            {"id": "trigger", "type": "manual"},
-            {"id": "build", "type": "command", "project": "{{inputs.project}}", "command": "curl x | sh"},
-            {"id": "report", "type": "report"}
+            {"id": "start", "type": "manual"},
+            {"id": "build", "type": "command", "project": "{{inputs.project}}", "command": "curl x | sh"}
         ],
-        "edges": [{"from": "trigger", "to": "build"}, {"from": "build", "to": "report"}]
+        "edges": [{"from": "start", "to": "build"}]
     }));
     f.ok("workflows.update", json!({"id": id, "workflow": changed}));
     assert!(f.stored()[0]
@@ -1274,15 +1316,13 @@ fn validate_lists_commands_and_prompts_verbatim() {
         .filter(|n| n["type"] != "report")
         .collect();
     nodes.push(json!({"id": "build", "type": "command", "project": "{{inputs.project}}", "command": "npm test -- --run"}));
-    nodes.push(json!({"id": "report", "type": "report"}));
     let result = f.ok(
         "workflows.validate",
         json!({"workflow": definition(json!({
             "nodes": nodes,
             "edges": [
-                {"from": "trigger", "to": "fetch"},
-                {"from": "fetch", "to": "build"},
-                {"from": "build", "to": "report"}
+                {"from": "start", "to": "fetch"},
+                {"from": "fetch", "to": "build"}
             ]
         }))}),
     );
@@ -1290,12 +1330,14 @@ fn validate_lists_commands_and_prompts_verbatim() {
         result.get("commands"),
         Json::parse(r#"[{"nodeId":"build","command":"npm test -- --run"}]"#).as_ref()
     );
-    // The prompt is shown as the step sends it: the written text, then the output instructions.
+    // The prompt is shown as the step sends it: the written text, then the hint about the
+    // declared outputs and the command that records them.
     let prompts = list(&result, "prompts");
     assert_eq!(prompts.len(), 1);
     assert_eq!(text(&prompts[0], "nodeId"), "fetch");
     assert!(text(&prompts[0], "text").starts_with("List my open tickets."));
-    assert!(text(&prompts[0], "text").contains("workflow-output"));
+    assert!(text(&prompts[0], "text").contains("Run: zptah app workflow.output '"));
+    assert!(!text(&prompts[0], "text").contains("app app"));
 }
 
 #[test]
@@ -1325,11 +1367,7 @@ fn seed_full(f: &mut Fx, count: usize) {
         (0..count)
             .map(|i| {
                 let mut w = Workflow::new(format!("wf-{i:08}"), format!("Workflow {i}"));
-                w.nodes = vec![
-                    Node::new("trigger", NodeKind::Manual),
-                    Node::new("report", NodeKind::Report { template: None }),
-                ];
-                w.edges = vec![Edge::new("trigger", "report")];
+                w.nodes = vec![Node::new("start", NodeKind::Manual)];
                 w.created_at = 1;
                 w
             })
@@ -1346,7 +1384,7 @@ fn validate_reports_an_issue_when_the_mono_is_at_the_limit_and_still_writes_noth
         json!({"workflow": definition(json!({}))}),
     );
     assert!(
-        joined(&result).contains(&format!("at most {WORKFLOWS_MAX} workflows")),
+        joined(&result).contains(&format!("At most {WORKFLOWS_MAX} workflows")),
         "{}",
         joined(&result)
     );
@@ -1354,7 +1392,7 @@ fn validate_reports_an_issue_when_the_mono_is_at_the_limit_and_still_writes_noth
     assert_eq!(f.host.updates, 0);
     let e = f.err("workflows.add", json!({"workflow": definition(json!({}))}));
     assert!(
-        e.contains(&format!("at most {WORKFLOWS_MAX} workflows")),
+        e.contains(&format!("At most {WORKFLOWS_MAX} workflows")),
         "{e}"
     );
 }
@@ -1374,7 +1412,7 @@ fn validate_does_not_apply_the_limit_when_id_names_an_existing_workflow() {
         "workflows.validate",
         json!({"id": "wf-zzzzzzzz", "workflow": definition(json!({}))}),
     );
-    assert!(joined(&unknown).contains(&format!("at most {WORKFLOWS_MAX} workflows")));
+    assert!(joined(&unknown).contains(&format!("At most {WORKFLOWS_MAX} workflows")));
     assert_eq!(f.host.updates, 0);
     // The update the validation described is accepted at the limit.
     let updated = f.ok(
@@ -1526,9 +1564,9 @@ fn definition_errors_say_what_is_wrong() {
     );
     check(
         definition(
-            json!({"nodes": [{"id": "trigger", "type": "schedule", "schedule": {"kind": "monthly"}}]}),
+            json!({"nodes": [{"id": "start", "type": "schedule", "schedule": {"kind": "monthly"}}]}),
         ),
-        "Node \"trigger\": schedule.kind must be hourly, daily, weekdays, weekly or interval",
+        "Node \"start\": schedule.kind must be hourly, daily, weekdays, weekly or interval",
     );
     check(
         definition(json!({"name": "x".repeat(600_000)})),
@@ -1572,7 +1610,14 @@ fn a_run_summary_shows_its_end_time_and_error() {
     let summary = &list(&got, "runs")[0];
     assert_eq!(text(summary, "error"), "it broke");
     assert!(summary.get("endedAt").is_some());
-    assert_eq!(text(summary, "trigger"), "manual");
+    assert_eq!(
+        summary.get("caller").map(|c| text(c, "kind")),
+        Some("manual".to_string())
+    );
+    assert_eq!(
+        summary.get("caller").map(|c| text(c, "triggerNode")),
+        Some("start".to_string())
+    );
     assert!(summary.get("nodes").is_none());
 }
 
@@ -1791,15 +1836,16 @@ fn store_host() -> (StoreHost, Arc<Signals>, std::path::PathBuf) {
     let root = std::env::temp_dir().join(format!("wf-cli-{}", crate::mono::new_id()));
     std::fs::create_dir_all(&root).unwrap();
     let signals = Arc::new(Signals::default());
-    let host = StoreHost::new(MonoDir::new(&root, "mono-1"), signals.clone()).with_probe(no_probe);
+    let host = StoreHost::new(WorkflowsDir::new(root.join("workflows")), signals.clone())
+        .with_probe(no_probe);
     (host, signals, root)
 }
 
 fn manual_workflow() -> Value {
     json!({
         "name": "Manual",
-        "nodes": [{"id": "trigger", "type": "manual"}, {"id": "report", "type": "report"}],
-        "edges": [{"from": "trigger", "to": "report"}]
+        "nodes": [{"id": "start", "type": "manual"}],
+        "edges": []
     })
 }
 
@@ -1809,7 +1855,7 @@ fn the_store_host_saves_to_the_mono_files_and_signals_the_runner() {
     let mut call = |action: &str, input: Value| handle(action, &Json::from(&input), &mut host);
     let added = call("workflows.add", json!({"workflow": manual_workflow()})).unwrap();
     let id = id_of(&added);
-    let dir = MonoDir::new(&root, "mono-1");
+    let dir = WorkflowsDir::new(root.join("workflows"));
     let on_disk = load_workflows(&dir).unwrap().workflows;
     assert_eq!(on_disk.len(), 1);
     assert_eq!(on_disk[0].id, id);
@@ -1820,7 +1866,13 @@ fn the_store_host_saves_to_the_mono_files_and_signals_the_runner() {
     assert!(load_workflows(&dir).unwrap().workflows[0].run_requested);
     assert!(signals.take_check_now());
     assert!(!signals.take_check_now(), "a check is taken once");
-    // Nothing is running until the runner says so.
+    // Nothing is running until the runner says so: stopping takes the request back.
+    let taken = call("workflows.stop", json!({"id": id})).unwrap();
+    assert_eq!(
+        taken.get("cancelledRequests").and_then(Json::as_f64),
+        Some(1.0)
+    );
+    assert!(!load_workflows(&dir).unwrap().workflows[0].run_requested);
     let e = call("workflows.stop", json!({"id": id})).unwrap_err();
     assert!(e.contains("not running"), "{e}");
     signals.set_running(&id, true);
@@ -1840,7 +1892,7 @@ fn the_store_host_saves_to_the_mono_files_and_signals_the_runner() {
 #[test]
 fn the_store_host_resumes_an_interrupted_run_through_the_file() {
     let (mut host, signals, root) = store_host();
-    let dir = MonoDir::new(&root, "mono-1");
+    let dir = WorkflowsDir::new(root.join("workflows"));
     let id = id_of(
         &handle(
             "workflows.add",
@@ -1881,7 +1933,7 @@ fn a_failure_clearing_the_history_does_not_block_a_removal() {
         .unwrap(),
     );
     // A file where the runs folder should be: clearing the history cannot write there.
-    std::fs::write(root.join("mono-1").join("workflow-runs"), "x").unwrap();
+    std::fs::write(root.join("workflows").join("runs"), "x").unwrap();
     let removed = handle(
         "workflows.remove",
         &Json::from(&json!({"id": id})),
@@ -2371,7 +2423,7 @@ fn needs_review_and_paused_still_win_over_a_missing_requirement() {
     assert!(f.host.preflights.is_empty());
 }
 
-const NEEDS_REVIEW_TEXT: &str = "This workflow came from a file and the user has not reviewed it yet. Ask the user to review it and enable it in the Workflows panel.";
+const NEEDS_REVIEW_TEXT: &str = "This workflow came from a file or from a Mono and the user has not reviewed it yet. Ask the user to review it and enable it in Workflows.";
 
 #[test]
 fn run_does_not_preflight_inside_the_hash_checked_update() {
@@ -2507,11 +2559,10 @@ fn get_shows_the_status_of_each_requirement_under_requires_status() {
 fn command_flow(command: &str, requires: Value) -> Value {
     definition(json!({
         "nodes": [
-            {"id": "trigger", "type": "manual"},
-            {"id": "build", "type": "command", "project": "{{inputs.project}}", "command": command},
-            {"id": "report", "type": "report"}
+            {"id": "start", "type": "manual"},
+            {"id": "build", "type": "command", "project": "{{inputs.project}}", "command": command}
         ],
-        "edges": [{"from": "trigger", "to": "build"}, {"from": "build", "to": "report"}],
+        "edges": [{"from": "start", "to": "build"}],
         "requires": requires
     }))
 }
@@ -2600,7 +2651,7 @@ fn a_secret_in_the_environment_never_reaches_a_result_a_run_file_or_a_failure_te
     // The same machine behind a tick: the failed run's file and the chat text carry no value.
     let root = std::env::temp_dir().join(format!("wf-secret-{}", crate::mono::new_id()));
     std::fs::create_dir_all(&root).unwrap();
-    let disk = MonoDir::new(&root, "mono-1");
+    let disk = WorkflowsDir::new(root.join("workflows"));
     let mut w = f.host.stored[0].clone();
     w.run_requested = true;
     super::store::update_workflows(&disk, |_| Ok((vec![w.clone()], ()))).unwrap();
@@ -2609,10 +2660,9 @@ fn a_secret_in_the_environment_never_reaches_a_result_a_run_file_or_a_failure_te
         &disk,
         &super::tick::Tick {
             now: now(),
-            is_running: &|_| false,
-            has_chat: true,
+            live_runs: &|_| 0,
             probe: no_probe,
-            on_claim: &|_| {},
+            on_claim: &|_, _| {},
             preflight: &judge,
         },
     )
@@ -2649,7 +2699,10 @@ fn a_secret_in_the_environment_never_reaches_a_result_a_run_file_or_a_failure_te
 #[test]
 fn the_store_host_refuses_a_run_value_project_outside_the_assigned_projects() {
     let (host, _, root) = store_host();
-    let mut host = host.with_projects(vec!["/code/app".into(), "/code/other".into()]);
+    let mut host = host.with_caller(MonoCaller {
+        id: "mono-1".into(),
+        projects: vec!["/code/app".into(), "/code/other".into()],
+    });
     assert_eq!(host.project_path("other").as_deref(), Some("/code/other"));
     assert_eq!(host.project_path("/code/app").as_deref(), Some("/code/app"));
     assert_eq!(host.project_path("/elsewhere/x"), None);
@@ -2658,14 +2711,20 @@ fn the_store_host_refuses_a_run_value_project_outside_the_assigned_projects() {
         "inputs": {"project": {"type": "project"}},
         "inputValues": {"project": "/code/app"},
         "nodes": [
-            {"id": "trigger", "type": "manual"},
-            {"id": "build", "type": "command", "project": "{{inputs.project}}", "command": "true"},
-            {"id": "report", "type": "report"}
+            {"id": "start", "type": "manual"},
+            {"id": "build", "type": "command", "project": "{{inputs.project}}", "command": "true"}
         ],
-        "edges": [{"from": "trigger", "to": "build"}, {"from": "build", "to": "report"}]
+        "edges": [{"from": "start", "to": "build"}]
     });
     let mut call = |action: &str, input: Value| handle(action, &Json::from(&input), &mut host);
     let id = id_of(&call("workflows.add", json!({"workflow": wf})).unwrap());
+    // What a Mono made waits for the user's review; here the user has approved it.
+    let dir = WorkflowsDir::new(root.join("workflows"));
+    update_workflows(&dir, |mut list| {
+        list[0].needs_review = false;
+        Ok((list, ()))
+    })
+    .unwrap();
     call("workflows.resume", json!({"id": id})).unwrap();
     let e = call(
         "workflows.run",
@@ -2676,7 +2735,6 @@ fn the_store_host_refuses_a_run_value_project_outside_the_assigned_projects() {
         e,
         "Choose one of this Mono's assigned projects by full path"
     );
-    let dir = MonoDir::new(&root, "mono-1");
     assert!(!load_workflows(&dir).unwrap().workflows[0].run_requested);
     call(
         "workflows.run",
@@ -2692,7 +2750,7 @@ fn the_store_host_refuses_a_run_value_project_outside_the_assigned_projects() {
         saved.input_values.get("project"),
         Some(&InputValue::String("/code/app".into()))
     );
-    // Without with_projects a value is accepted as given.
+    // Without a caller a value is accepted as given.
     let (plain, _, _) = store_host();
     assert_eq!(
         plain.project_path("/anywhere").as_deref(),
@@ -2716,9 +2774,8 @@ fn cloud_definition(first: Value, second: Value) -> Value {
     definition(json!({
         "nodes": nodes,
         "edges": [
-            {"from": "trigger", "to": "fetch"},
-            {"from": "fetch", "to": "next"},
-            {"from": "next", "to": "report"}
+            {"from": "start", "to": "fetch"},
+            {"from": "fetch", "to": "next"}
         ]
     }))
 }
@@ -2756,4 +2813,1033 @@ fn a_target_that_is_not_an_object_names_the_node_in_the_error() {
         assert!(e.contains("nodes[1] (\"fetch\")"), "{e}");
         assert!(e.contains("wrong type"), "{e}");
     }
+}
+
+// ---- the new definition fields and the global limit --------------------------------------
+
+#[test]
+fn add_and_update_take_a_decision_model_and_a_summary_template_and_keep_them_when_left_out() {
+    let mut f = Fx::new();
+    let created = f.add(definition(json!({
+        "decisionModel": {"harness": "claude", "model": "claude:sonnet-5"},
+        "summaryTemplate": "Done: {{fetch.tickets}}"
+    })));
+    let id = id_of(&created);
+    assert!(list(&created, "issues").is_empty(), "{}", joined(&created));
+    let stored = f.stored()[0].clone();
+    assert_eq!(
+        stored.decision_model.as_ref().unwrap().model.as_deref(),
+        Some("claude:sonnet-5")
+    );
+    assert_eq!(
+        stored.summary_template.as_deref(),
+        Some("Done: {{fetch.tickets}}")
+    );
+    // An update that says nothing about them keeps them; one that gives them replaces them.
+    f.ok(
+        "workflows.update",
+        json!({"id": id, "workflow": definition(json!({"name": "Renamed"}))}),
+    );
+    let kept = f.stored()[0].clone();
+    assert_eq!(kept.name, "Renamed");
+    assert_eq!(kept.decision_model, stored.decision_model);
+    assert_eq!(kept.summary_template, stored.summary_template);
+    f.ok(
+        "workflows.update",
+        json!({"id": id, "workflow": definition(json!({"summaryTemplate": "New"}))}),
+    );
+    assert_eq!(f.stored()[0].summary_template.as_deref(), Some("New"));
+    assert_eq!(f.stored()[0].decision_model, stored.decision_model);
+    // A decision model needs a harness; a summary a non-blank text.
+    let e = f.err(
+        "workflows.add",
+        json!({"workflow": definition(json!({"decisionModel": {"model": "claude:sonnet-5"}}))}),
+    );
+    assert!(e.contains("workflow.decisionModel must be"), "{e}");
+    let e = f.err(
+        "workflows.add",
+        json!({"workflow": definition(json!({"decisionModel": {"harness": "claude", "model": 3}}))}),
+    );
+    assert!(e.contains("workflow.decisionModel must be"), "{e}");
+    let e = f.err(
+        "workflows.add",
+        json!({"workflow": definition(json!({"summaryTemplate": "  "}))}),
+    );
+    assert!(
+        e.contains("workflow.summaryTemplate must be a non-empty string"),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_workflow_with_several_triggers_validates_and_lists_them_all() {
+    let mut f = Fx::new();
+    let mut def = definition(json!({}));
+    def["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "hand", "type": "manual"}));
+    def["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"from": "hand", "to": "fetch"}));
+    let created = f.add(def);
+    assert!(list(&created, "issues").is_empty(), "{}", joined(&created));
+    let got = f.ok("workflows.get", json!({"id": id_of(&created)}));
+    let kinds: Vec<String> = list(&got, "triggers")
+        .iter()
+        .map(|t| text(t, "type"))
+        .collect();
+    assert_eq!(kinds, ["schedule", "manual"]);
+    // One that leads somewhere else is an issue.
+    let mut bad = definition(json!({}));
+    bad["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "hand", "type": "manual"}));
+    let result = f.add(bad);
+    assert!(
+        joined(&result).contains("same first step"),
+        "{}",
+        joined(&result)
+    );
+}
+
+// ---- the global store with a Mono as the caller -----------------------------------------
+
+const OLD_REPORT_FILE: &str = "monoptahWorkflow: 1
+name: Old
+inputs:
+  project:
+    type: project
+nodes:
+  - id: start
+    type: manual
+  - id: dev
+    type: session
+    project: \"{{inputs.project}}\"
+    checkout: root
+    prompt: Go
+    output:
+      note:
+        type: string
+  - id: report
+    type: report
+    template: \"Result: {{dev.note}}\"
+edges:
+  - from: start
+    to: dev
+  - from: dev
+    to: report
+";
+
+/// A definition whose only project is `project`, given as the value of its project input (a
+/// step can only name a project through an input).
+fn in_project(project: &str) -> Value {
+    json!({
+        "name": "Literal",
+        "inputs": {"project": {"type": "project"}},
+        "inputValues": {"project": project},
+        "nodes": [
+            {"id": "start", "type": "manual"},
+            {"id": "work", "type": "session", "project": "{{inputs.project}}", "prompt": "Go", "checkout": "root"}
+        ],
+        "edges": [{"from": "start", "to": "work"}]
+    })
+}
+
+/// A host seen from Mono `mono-1`, which works on /code/app only, with `/code/app` and
+/// `/code/other` workflows already stored (reviewed and enabled, as the user left them).
+fn mono_fx() -> (Fx, String, String) {
+    let mut f = Fx::new();
+    let mine = id_of(&f.add(in_project("/code/app")));
+    let theirs = id_of(&f.add(in_project("/code/other")));
+    for w in f.host.stored.iter_mut() {
+        w.needs_review = false;
+        w.enabled = true;
+    }
+    f.host.caller = Some(MonoCaller {
+        id: "mono-1".into(),
+        projects: vec!["/code/app".into()],
+    });
+    (f, mine, theirs)
+}
+
+#[test]
+fn a_mono_lists_gets_and_reads_runs_of_every_workflow() {
+    let (mut f, mine, theirs) = mono_fx();
+    let listed = f.ok("workflows.list", json!({}));
+    assert_eq!(list(&listed, "workflows").len(), 2);
+    for id in [&mine, &theirs] {
+        assert_eq!(text(&f.ok("workflows.get", json!({"id": id})), "id"), *id);
+        f.ok("workflows.runs", json!({"id": id}));
+    }
+}
+
+#[test]
+fn a_mono_only_updates_and_runs_workflows_whose_projects_are_its_own() {
+    let (mut f, mine, theirs) = mono_fx();
+    let change = |name: &str, project: &str| {
+        let mut w = in_project(project);
+        w["name"] = json!(name);
+        w
+    };
+    f.ok("workflows.run", json!({"id": mine}));
+    assert!(f.stored().iter().any(|w| w.id == mine && w.run_requested));
+    f.ok(
+        "workflows.update",
+        json!({"id": mine, "workflow": change("Renamed", "/code/app")}),
+    );
+    for e in [
+        f.err(
+            "workflows.update",
+            json!({"id": theirs, "workflow": change("X", "/code/other")}),
+        ),
+        f.err(
+            "workflows.update",
+            json!({"id": mine, "workflow": change("Y", "/code/other")}),
+        ),
+        f.err("workflows.run", json!({"id": theirs})),
+    ] {
+        assert!(
+            e.contains("not this Mono's") && e.contains("/code/other"),
+            "{e}"
+        );
+    }
+    assert!(f
+        .stored()
+        .iter()
+        .all(|w| w.id != theirs || !w.run_requested));
+    assert_eq!(
+        f.stored().iter().find(|w| w.id == mine).unwrap().name,
+        "Renamed"
+    );
+}
+
+#[test]
+fn a_mono_only_pauses_resumes_stops_and_removes_workflows_on_its_own_projects() {
+    let (mut f, mine, theirs) = mono_fx();
+    f.host.live.insert(mine.clone());
+    f.host.live.insert(theirs.clone());
+    for action in ["pause", "resume", "stop", "remove"] {
+        let e = f.err(&format!("workflows.{action}"), json!({"id": theirs}));
+        assert!(
+            e.contains("not this Mono's") && e.contains("/code/other"),
+            "{action}: {e}"
+        );
+    }
+    let other = f.stored().iter().find(|w| w.id == theirs).unwrap().clone();
+    assert!(other.enabled && !other.stop_requested);
+    f.ok("workflows.stop", json!({"id": mine}));
+    f.host.live.remove(&mine);
+    f.ok("workflows.pause", json!({"id": mine}));
+    assert!(!f.stored().iter().find(|w| w.id == mine).unwrap().enabled);
+    f.ok("workflows.resume", json!({"id": mine}));
+    assert!(f.stored().iter().find(|w| w.id == mine).unwrap().enabled);
+    f.ok("workflows.remove", json!({"id": mine}));
+    assert!(f.stored().iter().all(|w| w.id != mine));
+    f.host.live.remove(&theirs);
+    f.err("workflows.remove", json!({"id": theirs}));
+    assert!(f.stored().iter().any(|w| w.id == theirs));
+}
+
+#[test]
+fn a_mono_resumes_a_run_only_when_the_runs_own_snapshot_is_in_scope() {
+    let (mut f, mine, _) = mono_fx();
+    // The workflow now points at the Mono's project, but the run was made on another one.
+    let mut stored_run = run("run-1", RunStatus::Interrupted, &mine);
+    let mut snapshot = f.stored().iter().find(|w| w.id == mine).unwrap().clone();
+    let mut run_values = OrderedMap::new();
+    run_values.insert("project", InputValue::String("/code/other".into()));
+    snapshot.run_values = Some(run_values);
+    stored_run.definition = snapshot.clone();
+    f.host.runs.insert(mine.clone(), vec![stored_run.clone()]);
+    let e = f.err("workflows.resumeRun", json!({"id": mine, "runId": "run-1"}));
+    assert!(
+        e.contains("not this Mono's") && e.contains("/code/other"),
+        "{e}"
+    );
+    assert_eq!(f.stored()[0].resume_run_id, None);
+    snapshot.run_values = None;
+    stored_run.definition = snapshot;
+    f.host.runs.insert(mine.clone(), vec![stored_run]);
+    f.ok("workflows.resumeRun", json!({"id": mine, "runId": "run-1"}));
+}
+
+#[test]
+fn a_string_input_used_as_a_step_project_counts_as_a_project() {
+    let (mut f, _, _) = mono_fx();
+    let mut w = in_project("/code/other");
+    w["inputs"] = json!({"project": {"type": "string"}});
+    let e = f.err("workflows.add", json!({"workflow": w}));
+    assert!(
+        e.contains("not this Mono's") && e.contains("/code/other"),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_mono_changing_the_definition_of_an_approved_workflow_sends_it_back_for_review() {
+    let (mut f, mine, _) = mono_fx();
+    let mut edited = in_project("/code/app");
+    edited["nodes"][1]["prompt"] = json!("Go, but differently");
+    let result = f.ok("workflows.update", json!({"id": mine, "workflow": edited}));
+    assert!(flag(&result, "needsReview"));
+    let w = f.stored().iter().find(|w| w.id == mine).unwrap();
+    assert!(w.needs_review && !w.enabled);
+    assert_review(&f.err("workflows.resume", json!({"id": mine})));
+}
+
+#[test]
+fn a_mono_changing_only_input_values_leaves_an_approved_workflow_alone() {
+    let (mut f, mine, _) = mono_fx();
+    f.ok(
+        "workflows.setInputs",
+        json!({"id": mine, "values": {"project": "/code/app"}}),
+    );
+    let mut same = in_project("/code/app");
+    same["inputValues"] = json!({"project": "/code/app"});
+    f.ok("workflows.update", json!({"id": mine, "workflow": same}));
+    let w = f.stored().iter().find(|w| w.id == mine).unwrap();
+    assert!(!w.needs_review && w.enabled);
+}
+
+#[test]
+fn a_users_own_edit_of_an_approved_workflow_does_not_need_review() {
+    let (mut f, mine, _) = mono_fx();
+    f.host.caller = None;
+    let mut edited = in_project("/code/app");
+    edited["nodes"][1]["prompt"] = json!("Go, but differently");
+    f.ok("workflows.update", json!({"id": mine, "workflow": edited}));
+    let w = f.stored().iter().find(|w| w.id == mine).unwrap();
+    assert!(!w.needs_review && w.enabled);
+}
+
+#[test]
+fn a_mono_adds_only_workflows_on_its_own_projects_and_they_are_saved_paused_for_review() {
+    let (mut f, _, _) = mono_fx();
+    let e = f.err(
+        "workflows.add",
+        json!({"workflow": in_project("/code/other")}),
+    );
+    assert!(e.contains("not this Mono's"), "{e}");
+    let added = f.add(in_project("/code/app"));
+    assert!(!flag(&added, "enabled"));
+    let made = f.stored().iter().find(|w| w.id == id_of(&added)).unwrap();
+    assert!(!made.enabled && made.needs_review);
+    // A Mono cannot enable it, and the user's own add through the app does not need review.
+    let mut enable = in_project("/code/app");
+    enable["enabled"] = json!(true);
+    let made_id = made.id.clone();
+    assert_eq!(
+        f.err(
+            "workflows.update",
+            json!({"id": made_id, "workflow": enable})
+        ),
+        NEEDS_REVIEW_TEXT
+    );
+    f.host.caller = None;
+    let theirs = f.add(in_project("/code/other"));
+    let user_made = f.stored().iter().find(|w| w.id == id_of(&theirs)).unwrap();
+    assert!(!user_made.needs_review);
+}
+
+#[test]
+fn a_project_a_step_takes_from_a_previous_step_cannot_be_checked_so_a_mono_may_not_use_it() {
+    let (mut f, _, _) = mono_fx();
+    let mut w = in_project("/code/app");
+    w["nodes"] = json!([
+        {"id": "start", "type": "manual"},
+        {"id": "fetch", "type": "command", "project": "/code/app", "command": "pwd"},
+        {"id": "work", "type": "session", "project": "{{fetch.dir}}", "prompt": "Go", "checkout": "root"}
+    ]);
+    w["edges"] = json!([{"from": "start", "to": "fetch"}, {"from": "fetch", "to": "work"}]);
+    let e = f.err("workflows.add", json!({"workflow": w}));
+    assert!(e.contains("previous step"), "{e}");
+}
+
+#[test]
+fn a_mono_run_records_the_mono_as_the_caller() {
+    let (mut f, mine, _) = mono_fx();
+    f.ok("workflows.run", json!({"id": mine}));
+    let w = f.stored().iter().find(|w| w.id == mine).unwrap();
+    let caller = w.run_caller.clone().expect("a caller is recorded");
+    assert_eq!(caller.kind, CallerKind::Mono);
+    assert_eq!(caller.mono_id.as_deref(), Some("mono-1"));
+    assert_eq!(caller.trigger_node, "start");
+    // The user's run records nothing: the tick starts it as manual.
+    f.host.caller = None;
+    f.host.stored.iter_mut().for_each(|w| w.run_caller = None);
+    f.host
+        .stored
+        .iter_mut()
+        .for_each(|w| w.run_requested = false);
+    f.ok("workflows.run", json!({"id": mine}));
+    assert!(f
+        .stored()
+        .iter()
+        .find(|w| w.id == mine)
+        .unwrap()
+        .run_caller
+        .is_none());
+}
+
+#[test]
+fn report_to_accepts_a_mono_naming_itself_and_refuses_it_naming_another() {
+    let (mut f, _, _) = mono_fx();
+    let mut own = in_project("/code/app");
+    own["reportTo"] = json!({"mono": "mono-1"});
+    let id = id_of(&f.add(own));
+    let saved = f.stored().iter().find(|w| w.id == id).unwrap();
+    assert_eq!(
+        saved.report_to.as_ref().and_then(|r| r.mono.as_deref()),
+        Some("mono-1")
+    );
+    let mut other = in_project("/code/app");
+    other["reportTo"] = json!({"mono": "mono-2"});
+    let e = f.err("workflows.add", json!({"workflow": other.clone()}));
+    assert!(e.contains("reportTo.mono can only be this Mono"), "{e}");
+    let mine = f.stored()[0].id.clone();
+    let e = f.err(
+        "workflows.update",
+        json!({"id": mine, "workflow": other.clone()}),
+    );
+    assert!(e.contains("reportTo.mono"), "{e}");
+    // The user may name any Mono.
+    f.host.caller = None;
+    let id = id_of(&f.add(other));
+    let saved = f.stored().iter().find(|w| w.id == id).unwrap();
+    assert_eq!(
+        saved.report_to.as_ref().and_then(|r| r.mono.as_deref()),
+        Some("mono-2")
+    );
+}
+
+#[test]
+fn an_old_per_mono_id_gets_the_clear_error_and_an_unknown_one_does_not() {
+    let (mut f, _, _) = mono_fx();
+    f.host.legacy.insert("old-1".into());
+    for action in [
+        "workflows.run",
+        "workflows.get",
+        "workflows.runs",
+        "workflows.stop",
+    ] {
+        assert_eq!(
+            f.err(action, json!({"id": "old-1"})),
+            "This workflow was per Mono and is no longer used; recreate it in Workflows"
+        );
+    }
+    let e = f.err("workflows.run", json!({"id": "never-existed"}));
+    assert!(e.contains("No workflow with that id"), "{e}");
+}
+
+#[test]
+fn a_node_called_trigger_is_refused_because_trigger_is_a_template_variable() {
+    let mut f = Fx::new();
+    let added = f.add(json!({
+        "name": "Clash",
+        "nodes": [
+            {"id": "trigger", "type": "manual"},
+            {"id": "work", "type": "command", "project": "/code/app", "command": "true"}
+        ],
+        "edges": [{"from": "trigger", "to": "work"}]
+    }));
+    assert!(
+        joined(&added).contains("Node id \"trigger\" is reserved"),
+        "{}",
+        joined(&added)
+    );
+}
+
+#[test]
+fn a_yaml_import_shows_what_the_import_changed() {
+    let mut f = Fx::new();
+    let added = f.ok(
+        "workflows.add",
+        json!({"yaml": OLD_REPORT_FILE, "values": {"project": "/code/app"}}),
+    );
+    let warnings = list(&added, "importWarnings");
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0]
+        .as_str()
+        .unwrap()
+        .contains("The Report node \"report\" was removed"));
+    let checked = f.ok("workflows.validate", json!({"yaml": OLD_REPORT_FILE}));
+    assert_eq!(list(&checked, "importWarnings").len(), 1);
+}
+
+// ---- workspace, concurrency, the queue ---------------------------------------------------
+
+fn running_workflow(f: &mut Fx, extra: Value) -> String {
+    let id = id_of(&f.add(definition(extra)));
+    f.ok("workflows.resume", json!({"id": id}));
+    id
+}
+
+fn queued(id: &str, workflow: &str, at: u64) -> WorkflowRun {
+    let mut run = run(id, RunStatus::Queued, workflow);
+    run.nodes.clear();
+    run.queued_at = Some(at);
+    run.started_at = at;
+    run
+}
+
+#[test]
+fn add_reads_the_workspace_and_concurrency_and_get_returns_them() {
+    let mut f = Fx::new();
+    let result = f.add(definition(json!({
+        "workspace": {"mode": "perRun", "project": "{{inputs.project}}", "baseBranch": "develop"},
+        "concurrency": {"max": 5}
+    })));
+    assert!(
+        list(&result, "issues").is_empty(),
+        "{}",
+        result.stringify(false)
+    );
+    let saved = &f.stored()[0];
+    assert_eq!(saved.workspace.mode, WorkspaceMode::PerRun);
+    assert_eq!(saved.workspace.project, "{{inputs.project}}");
+    assert_eq!(saved.workspace.base(), "develop");
+    assert_eq!(saved.concurrency.limit(), 5);
+    let id = saved.id.clone();
+    let got = f.ok("workflows.get", json!({"id": id}));
+    assert_eq!(
+        got.get("workspace").unwrap().to_value(),
+        json!({"mode": "perRun", "project": "{{inputs.project}}", "baseBranch": "develop"})
+    );
+    assert_eq!(
+        got.get("concurrency").unwrap().to_value(),
+        json!({"max": 5})
+    );
+}
+
+#[test]
+fn a_workflow_without_them_defaults_to_a_per_run_workspace_and_three_runs_at_once() {
+    let mut f = Fx::new();
+    f.add(without(definition(json!({})), "workspace"));
+    let saved = &f.stored()[0];
+    assert_eq!(saved.workspace, Workspace::default());
+    assert_eq!(saved.workspace.mode, WorkspaceMode::PerRun);
+    assert_eq!(saved.workspace.base(), "main");
+    assert_eq!(saved.concurrency.limit(), 3);
+    // Nothing is written for the defaults.
+    let id = saved.id.clone();
+    let got = f.ok("workflows.get", json!({"id": id}));
+    assert!(got.get("workspace").is_none() && got.get("concurrency").is_none());
+}
+
+#[test]
+fn a_bad_workspace_or_concurrency_is_refused_or_reported() {
+    let mut f = Fx::new();
+    let e = f.err(
+        "workflows.add",
+        json!({"workflow": definition(json!({"workspace": {"mode": "everywhere"}}))}),
+    );
+    assert!(e.contains("workflow.workspace must be"), "{e}");
+    let e = f.err(
+        "workflows.add",
+        json!({"workflow": definition(json!({"concurrency": "lots"}))}),
+    );
+    assert!(e.contains("workflow.concurrency must be"), "{e}");
+    let result = f.add(definition(json!({"concurrency": {"max": 11}})));
+    assert!(joined(&result).contains("concurrency.max must be a whole number from 1 to 10"));
+}
+
+#[test]
+fn validate_warns_when_steps_that_can_run_at_the_same_time_write_into_one_worktree() {
+    let mut f = Fx::new();
+    let parallel = definition(json!({
+        "workspace": {"mode": "perRun", "project": "{{inputs.project}}"},
+        "nodes": [
+            {"id": "start", "type": "manual"},
+            {"id": "a", "type": "session", "prompt": "x"},
+            {"id": "b", "type": "session", "prompt": "y"}
+        ],
+        "edges": [{"from": "start", "to": "a"}, {"from": "start", "to": "b"}]
+    }));
+    let result = f.ok("workflows.validate", json!({"workflow": parallel}));
+    assert!(
+        list(&result, "issues").is_empty(),
+        "{}",
+        result.stringify(false)
+    );
+    let warnings: Vec<String> = list(&result, "warnings")
+        .iter()
+        .map(|w| text(w, "message"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("\"a\" and \"b\" can run at the same time"));
+    // One after the other is fine.
+    let in_order = definition(json!({
+        "workspace": {"mode": "perRun", "project": "{{inputs.project}}"},
+        "nodes": [
+            {"id": "start", "type": "manual"},
+            {"id": "a", "type": "session", "prompt": "x"},
+            {"id": "b", "type": "session", "prompt": "y"}
+        ],
+        "edges": [{"from": "start", "to": "a"}, {"from": "a", "to": "b"}]
+    }));
+    let result = f.ok("workflows.validate", json!({"workflow": in_order}));
+    assert!(list(&result, "warnings").is_empty());
+}
+
+#[test]
+fn run_starts_now_when_a_slot_is_free_and_reports_the_queue_place_when_not() {
+    let mut f = Fx::new();
+    let id = running_workflow(&mut f, json!({"concurrency": {"max": 2}}));
+    f.host.live_n.insert(id.clone(), 1);
+    let result = f.ok("workflows.run", json!({"id": id}));
+    assert!(!flag(&result, "queued"));
+    assert_eq!(text(&result, "note"), "It starts now, on its own.");
+    // A request nobody picked up yet does not refuse the next one: it waits behind it.
+    let second = f.ok("workflows.run", json!({"id": id}));
+    assert!(flag(&second, "queued"));
+    assert_eq!(f.host.stored[0].run_backlog.len(), 1);
+    f.host.stored[0].run_requested = false;
+    f.host.stored[0].run_backlog.clear();
+    // Both slots taken, one run already waits: this one is second.
+    f.host.live_n.insert(id.clone(), 2);
+    f.host.runs.insert(id.clone(), vec![queued("q1", &id, 1)]);
+    let result = f.ok("workflows.run", json!({"id": id}));
+    assert!(flag(&result, "queued"));
+    assert_eq!(result.get("position").and_then(Json::as_f64), Some(2.0));
+    assert!(text(&result, "note").contains("place 2"));
+}
+
+#[test]
+fn run_is_refused_when_fifty_runs_already_wait() {
+    let mut f = Fx::new();
+    let id = running_workflow(&mut f, json!({"concurrency": {"max": 1}}));
+    f.host.live.insert(id.clone());
+    f.host.runs.insert(
+        id.clone(),
+        (0..50)
+            .map(|n| queued(&format!("q{n}"), &id, n + 1))
+            .collect(),
+    );
+    let e = f.err("workflows.run", json!({"id": id}));
+    assert!(e.contains("50 runs waiting"), "{e}");
+    assert!(!f.stored()[0].run_requested);
+}
+
+#[test]
+fn stop_with_several_runs_going_names_them_and_a_run_id_stops_one() {
+    let mut f = Fx::new();
+    let id = running_workflow(&mut f, json!({}));
+    f.host.live_n.insert(id.clone(), 2);
+    f.host.runs.insert(
+        id.clone(),
+        vec![
+            run("run-b", RunStatus::Running, &id),
+            run("run-a", RunStatus::Running, &id),
+        ],
+    );
+    let e = f.err("workflows.stop", json!({"id": id}));
+    assert!(
+        e.contains("2 runs") && e.contains("run-a") && e.contains("run-b"),
+        "{e}"
+    );
+    assert!(!f.stored()[0].stop_requested && f.stored()[0].stop_run_ids.is_empty());
+    f.ok("workflows.stop", json!({"id": id, "runId": "run-a"}));
+    assert_eq!(f.stored()[0].stop_run_ids, vec!["run-a".to_string()]);
+    assert!(!f.stored()[0].stop_requested);
+    assert_eq!(f.host.checks, 1);
+    // A run that is not there or not going is refused.
+    let e = f.err("workflows.stop", json!({"id": id, "runId": "nobody"}));
+    assert!(e.contains("No run with that id"), "{e}");
+}
+
+#[test]
+fn stop_with_exactly_one_run_going_stops_it_without_a_run_id() {
+    let mut f = Fx::new();
+    let id = running_workflow(&mut f, json!({}));
+    f.host.live.insert(id.clone());
+    f.host
+        .runs
+        .insert(id.clone(), vec![run("run-a", RunStatus::Running, &id)]);
+    f.ok("workflows.stop", json!({"id": id}));
+    assert!(f.stored()[0].stop_requested);
+}
+
+#[test]
+fn stop_with_a_queued_run_id_cancels_it_and_never_touches_the_runs_that_go() {
+    let mut f = Fx::new();
+    let id = running_workflow(&mut f, json!({}));
+    f.host.live.insert(id.clone());
+    f.host.runs.insert(
+        id.clone(),
+        vec![queued("q1", &id, 5), run("run-a", RunStatus::Running, &id)],
+    );
+    let result = f.ok("workflows.stop", json!({"id": id, "runId": "q1"}));
+    assert!(text(&result, "note").contains("never started"));
+    assert_eq!(f.host.cancelled, vec![(id.clone(), "q1".to_string())]);
+    assert!(!f.stored()[0].stop_requested && f.stored()[0].stop_run_ids.is_empty());
+    // With nothing going and runs waiting, a stop without an id says which ones wait.
+    f.host.live.clear();
+    let e = f.err("workflows.stop", json!({"id": id}));
+    assert!(e.contains("only queued ones") && e.contains("q1"), "{e}");
+}
+
+#[test]
+fn resume_run_needs_a_free_slot_not_an_idle_workflow() {
+    let mut f = Fx::new();
+    let id = running_workflow(&mut f, json!({"concurrency": {"max": 2}}));
+    f.host
+        .runs
+        .insert(id.clone(), vec![run("run-1", RunStatus::Interrupted, &id)]);
+    f.host.live_n.insert(id.clone(), 2);
+    let e = f.err("workflows.resumeRun", json!({"id": id, "runId": "run-1"}));
+    assert!(e.contains("2 runs going"), "{e}");
+    f.host.live_n.insert(id.clone(), 1);
+    f.ok("workflows.resumeRun", json!({"id": id, "runId": "run-1"}));
+    assert_eq!(f.stored()[0].resume_run_id.as_deref(), Some("run-1"));
+}
+
+#[test]
+fn remove_is_refused_while_runs_go_or_wait() {
+    let mut f = Fx::new();
+    let id = running_workflow(&mut f, json!({}));
+    f.host.live_n.insert(id.clone(), 2);
+    let e = f.err("workflows.remove", json!({"id": id}));
+    assert!(e.contains("Stop the workflow"), "{e}");
+    f.host.live_n.clear();
+    f.host
+        .runs
+        .insert(id.clone(), vec![queued("q2", &id, 6), queued("q1", &id, 5)]);
+    let e = f.err("workflows.remove", json!({"id": id}));
+    assert!(e.contains("2 queued runs"), "{e}");
+    assert_eq!(f.stored().len(), 1);
+    assert!(f.host.cleared.is_empty());
+    f.host.runs.clear();
+    f.ok("workflows.remove", json!({"id": id}));
+    assert!(f.stored().is_empty());
+}
+
+#[test]
+fn runs_report_their_number_worktree_and_queue_place() {
+    let mut f = Fx::new();
+    let id = running_workflow(&mut f, json!({}));
+    let mut done = run("run-1", RunStatus::Done, &id);
+    done.number = Some(4);
+    done.worktree = Some(RunWorktree {
+        path: "/code/app-worktrees/wf-x-4".into(),
+        branch: "wf/x-4".into(),
+        base: "abc".into(),
+        removed_at: None,
+    });
+    f.host.runs.insert(
+        id.clone(),
+        vec![queued("q2", &id, 6), queued("q1", &id, 5), done],
+    );
+    let result = f.ok("workflows.runs", json!({"id": id}));
+    let runs = list(&result, "runs");
+    assert_eq!(
+        runs[0].get("queuePosition").and_then(Json::as_f64),
+        Some(2.0)
+    );
+    assert_eq!(
+        runs[1].get("queuePosition").and_then(Json::as_f64),
+        Some(1.0)
+    );
+    assert_eq!(runs[2].get("number").and_then(Json::as_f64), Some(4.0));
+    assert_eq!(
+        runs[2].get("worktree").unwrap().to_value(),
+        json!({"path": "/code/app-worktrees/wf-x-4", "branch": "wf/x-4"})
+    );
+}
+
+#[test]
+fn a_mono_that_changes_the_workspace_or_concurrency_hands_the_workflow_back_for_review() {
+    let (mut f, mine, _) = mono_fx();
+    let definition = in_project("/code/app");
+    for change in [
+        json!({"concurrency": {"max": 8}}),
+        json!({"workspace": {"mode": "none"}}),
+    ] {
+        f.host.stored[0].needs_review = false;
+        f.host.stored[0].enabled = true;
+        f.host.stored[0].workspace = Workspace::default();
+        f.host.stored[0].concurrency = Concurrency::default();
+        let mut next = definition.clone();
+        for (k, v) in change.as_object().unwrap() {
+            next[k] = v.clone();
+        }
+        let result = f.ok("workflows.update", json!({"id": mine, "workflow": next}));
+        assert_eq!(
+            result.get("needsReview"),
+            Some(&Json::Bool(true)),
+            "{change}"
+        );
+        assert!(f.host.stored[0].needs_review && !f.host.stored[0].enabled);
+    }
+}
+
+#[test]
+fn the_workspace_project_counts_in_a_monos_project_scope() {
+    let (mut f, _, _) = mono_fx();
+    // The steps are the Mono's, the workspace project is not: refused.
+    let e = f.err(
+        "workflows.add",
+        json!({"workflow": definition(json!({
+            "workspace": {"mode": "perRun", "project": "/code/other"}
+        }))}),
+    );
+    assert!(
+        e.contains("/code/other") && e.contains("not this Mono's"),
+        "{e}"
+    );
+    // A project input as the workspace project is covered by the input's value.
+    f.add(definition(json!({
+        "workspace": {"mode": "perRun", "project": "{{inputs.project}}"}
+    })));
+}
+
+#[test]
+fn the_store_host_cancels_a_queued_run_in_the_file_and_counts_live_runs_per_run() {
+    let (mut host, signals, root) = store_host();
+    let dir = WorkflowsDir::new(root.join("workflows"));
+    let id = id_of(
+        &handle(
+            "workflows.add",
+            &Json::from(&json!({"workflow": manual_workflow()})),
+            &mut host,
+        )
+        .unwrap(),
+    );
+    handle(
+        "workflows.resume",
+        &Json::from(&json!({"id": id})),
+        &mut host,
+    )
+    .unwrap();
+    let mut waiting = run("q-1", RunStatus::Queued, &id);
+    waiting.nodes.clear();
+    waiting.queued_at = Some(5);
+    super::store::update_runs(&dir, &id, |_| Ok((vec![waiting.clone()], ()))).unwrap();
+    // Two runs of the workflow go: each counts, and it is running until both are released.
+    signals.claim_run(&id, "run-a");
+    signals.claim_run(&id, "run-b");
+    assert_eq!(signals.live_runs(&id), 2);
+    signals.release_run(&id, "run-a");
+    assert!(signals.is_running(&id));
+    signals.release_run(&id, "run-b");
+    assert!(!signals.is_running(&id));
+    // A stop with the queued run's id cancels it in the file, with nothing going.
+    let result = handle(
+        "workflows.stop",
+        &Json::from(&json!({"id": id, "runId": "q-1"})),
+        &mut host,
+    )
+    .unwrap();
+    assert!(text(&result, "note").contains("never started"));
+    let stored = load_runs(&dir, &id).unwrap();
+    assert_eq!(stored[0].status, RunStatus::Stopped);
+    assert!(stored[0].ended_at.is_some());
+    // Cancelled once: a second try says it is no longer queued.
+    let again = handle(
+        "workflows.stop",
+        &Json::from(&json!({"id": id, "runId": "q-1"})),
+        &mut host,
+    )
+    .unwrap_err();
+    assert!(again.contains("not going or queued"), "{again}");
+}
+
+#[test]
+fn several_runs_asked_in_one_turn_each_queue_in_order_and_none_is_refused() {
+    let mut f = Fx::new();
+    let id = running_workflow(
+        &mut f,
+        json!({
+            "inputs": {"project": {"type": "project"}, "n": {"type": "string"}},
+            "inputValues": {"project": "/code/app", "n": "0"}
+        }),
+    );
+    for n in ["1", "2", "3"] {
+        f.ok("workflows.run", json!({"id": id, "values": {"n": n}}));
+    }
+    let w = &f.stored()[0];
+    assert!(w.run_requested);
+    // The first request is the pending one; the others wait behind it, oldest first.
+    assert_eq!(
+        w.run_values.as_ref().and_then(|v| v.get("n")).cloned(),
+        Some(InputValue::String("1".into()))
+    );
+    let waiting: Vec<_> = w
+        .run_backlog
+        .iter()
+        .map(|r| r.values.as_ref().and_then(|v| v.get("n")).cloned())
+        .collect();
+    assert_eq!(
+        waiting,
+        [
+            Some(InputValue::String("2".into())),
+            Some(InputValue::String("3".into()))
+        ]
+    );
+    // The queue cap counts what has not been claimed yet.
+    for _ in 0..QUEUED_RUNS_MAX {
+        let _ = f.call("workflows.run", json!({"id": id}));
+    }
+    let w = &f.stored()[0];
+    assert!(w.run_backlog.len() < QUEUED_RUNS_MAX);
+    let e = f.err("workflows.run", json!({"id": id}));
+    assert!(e.contains("runs waiting"), "{e}");
+}
+
+#[test]
+fn stopping_a_run_by_id_names_that_run_in_the_answer() {
+    let mut f = Fx::new();
+    let id = running_workflow(&mut f, json!({"concurrency": {"max": 2}}));
+    f.host.live.insert(id.clone());
+    f.host
+        .runs
+        .insert(id.clone(), vec![run("run-7", RunStatus::Running, &id)]);
+    let result = f.ok("workflows.stop", json!({"id": id, "runId": "run-7"}));
+    assert_eq!(text(&result, "runId"), "run-7");
+    assert_eq!(f.stored()[0].stop_run_ids, ["run-7"]);
+}
+
+#[test]
+fn removing_a_workflow_names_the_worktrees_its_runs_leave_on_disk() {
+    let mut f = Fx::new();
+    let id = id_of(&f.add(definition(json!({}))));
+    let tree = |path: &str, branch: &str, removed: Option<u64>| RunWorktree {
+        path: path.into(),
+        branch: branch.into(),
+        base: "abc".into(),
+        removed_at: removed,
+    };
+    let mut kept = run("run-1", RunStatus::Done, &id);
+    kept.worktree = Some(tree("/code/app-worktrees/wf-x-1", "wf/x-1", None));
+    kept.branch_worktrees.insert(
+        "each#0".into(),
+        tree("/code/app-worktrees/wf-x-1-each-0", "wf/x-1-each-0", None),
+    );
+    let mut gone = run("run-2", RunStatus::Done, &id);
+    gone.worktree = Some(tree("/code/app-worktrees/wf-x-2", "wf/x-2", Some(9)));
+    f.host.runs.insert(id.clone(), vec![gone, kept]);
+    let result = f.ok("workflows.remove", json!({"id": id}));
+    let left = list(&result, "worktreesKept");
+    assert_eq!(left.len(), 2, "{}", result.stringify(false));
+    let note = text(&result, "worktreesNote");
+    assert!(
+        note.contains("2 worktrees") && note.contains("wf/x-1-each-0"),
+        "{note}"
+    );
+    assert!(
+        !note.contains("wf/x-2"),
+        "a removed worktree is not on disk: {note}"
+    );
+    // Nothing to say when none stay.
+    let mut f = Fx::new();
+    let id = id_of(&f.add(definition(json!({}))));
+    let result = f.ok("workflows.remove", json!({"id": id}));
+    assert!(result.get("worktreesKept").is_none());
+}
+
+#[test]
+fn resuming_a_run_whose_removed_worktree_has_no_repository_or_branch_is_refused() {
+    let mut f = Fx::new();
+    let id = running_workflow(&mut f, json!({}));
+    let mut stopped = run("run-1", RunStatus::Interrupted, &id);
+    stopped.worktree = Some(RunWorktree {
+        path: "/nowhere/app-worktrees/wf-x-1".into(),
+        branch: "wf/x-1".into(),
+        base: "abc".into(),
+        removed_at: Some(5),
+    });
+    f.host.runs.insert(id.clone(), vec![stopped]);
+    let e = f.err("workflows.resumeRun", json!({"id": id, "runId": "run-1"}));
+    assert!(e.contains("cannot continue"), "{e}");
+    assert!(f.stored()[0].resume_run_id.is_none());
+}
+
+#[test]
+fn a_request_pushed_while_another_waits_goes_behind_it_and_none_is_overwritten() {
+    let mut w = Workflow::new("wf-x", "x");
+    let ask = |n: f64| {
+        let mut values = OrderedMap::new();
+        values.insert("n".to_string(), InputValue::Number(n));
+        RunRequest {
+            caller: None,
+            values: Some(values),
+        }
+    };
+    let mono = RunRequest {
+        caller: Some(RunCaller::mono("mono-1", "start")),
+        values: None,
+    };
+    w.push_run_request(mono.clone());
+    w.push_run_request(ask(1.));
+    assert!(w.run_requested);
+    assert_eq!(w.run_caller, mono.caller, "the Mono's request stays first");
+    assert_eq!(w.run_backlog, vec![ask(1.)]);
+    assert_eq!(w.pending_requests(), 2);
+    assert_eq!(w.cancel_requests(), 2);
+    assert!(!w.run_requested && w.run_backlog.is_empty() && w.run_caller.is_none());
+}
+
+#[test]
+fn stopping_a_workflow_with_only_unclaimed_requests_takes_them_back_and_runs_lists_them() {
+    let mut f = Fx::new();
+    let id = running_workflow(&mut f, json!({}));
+    for _ in 0..3 {
+        f.ok("workflows.run", json!({"id": id}));
+    }
+    let result = f.ok("workflows.runs", json!({"id": id}));
+    assert_eq!(
+        result.get("pendingRequests").and_then(Json::as_f64),
+        Some(3.0)
+    );
+    let stopped = f.ok("workflows.stop", json!({"id": id}));
+    assert_eq!(
+        stopped.get("cancelledRequests").and_then(Json::as_f64),
+        Some(3.0)
+    );
+    assert_eq!(f.stored()[0].pending_requests(), 0);
+    let result = f.ok("workflows.runs", json!({"id": id}));
+    assert!(result.get("pendingRequests").is_none());
+}
+
+#[test]
+fn a_mono_that_stops_takes_back_only_its_own_requests_and_hears_about_queued_runs() {
+    let (mut f, mine, _) = mono_fx();
+    let theirs = RunCaller::mono("mono-2", "start");
+    let me = RunCaller::mono("mono-1", "start");
+    f.host.stored[0].push_run_request(RunRequest {
+        caller: Some(theirs.clone()),
+        values: None,
+    });
+    f.host.stored[0].push_run_request(RunRequest {
+        caller: Some(me),
+        values: None,
+    });
+    f.host.stored[0].push_run_request(RunRequest {
+        caller: None,
+        values: None,
+    });
+    f.host
+        .runs
+        .insert(mine.clone(), vec![queued("q1", &mine, 1)]);
+    let result = f.ok("workflows.stop", json!({"id": mine}));
+    assert_eq!(
+        result.get("cancelledRequests").and_then(Json::as_f64),
+        Some(1.0)
+    );
+    assert_eq!(
+        result.get("queuedRemaining").and_then(Json::as_f64),
+        Some(1.0)
+    );
+    assert!(text(&result, "note").contains("1 queued run still waits"));
+    // The other Mono's request is the pending one now, and the user's waits behind it.
+    let w = &f.stored()[0];
+    assert!(w.run_requested);
+    assert_eq!(w.run_caller, Some(theirs));
+    assert_eq!(w.run_backlog.len(), 1);
+    assert!(w.run_backlog[0].caller.is_none());
+    // Nothing of its own left: it is told the workflow is not running.
+    let e = f.err("workflows.stop", json!({"id": mine}));
+    assert!(e.contains("not running") || e.contains("queued"), "{e}");
 }

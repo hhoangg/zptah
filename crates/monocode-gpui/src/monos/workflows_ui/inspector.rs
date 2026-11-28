@@ -1,5 +1,6 @@
-//! The page that slides over the board: one node's setup, or the workflow's own settings
-//! (`NodeInspector.tsx`, `LoopForm`, `ProjectPicker`, the model picker).
+//! The inspector docked beside the board canvas: one form for the picked node, its fields in
+//! sections that are easy to extend (`NodeInspector.tsx`, `LoopForm`, `ProjectPicker`, the model
+//! picker). The workflow's own settings are the Settings mode of the page, not an inspector.
 use super::super::scheduler::{habit_field, habit_icon_button};
 use super::super::*;
 use super::Pick;
@@ -11,7 +12,8 @@ use gpui::{Div, FontWeight};
 use monocode_core::mono::workflows::{
     board_edit::*,
     model::{
-        InputType, InputValue, LoopSpec, Node, NodeKind, OutputFieldType, RequirementKind, Workflow,
+        InputType, InputValue, LoopSpec, Node, NodeKind, OutputFieldType, ReportTo,
+        RequirementKind, Workflow,
     },
     models::stored_model_id,
     ordered::js_number_text,
@@ -88,7 +90,7 @@ impl Monos {
             };
         };
         let mono_kind = self.board_mono_kind(cx);
-        let mono_model = self.chat().and_then(|c| c.read(cx).mono_model());
+        let mono_model = self.wf.scope.default_model.clone();
         let from_model = model
             .as_deref()
             .and_then(|m| m.split_once(':'))
@@ -115,83 +117,72 @@ impl Monos {
         }
     }
 
+    /// The docked inspector: the form of the picked node, or a line saying to pick one.
     pub(super) fn board_inspector(
         &mut self,
-        mono: &Mono,
-        view: InspectorView,
+        scope: &Scope,
+        view: Option<InspectorView>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(b) = self.wf.board.as_ref() else {
-            return div().into_any_element();
+        let node = match (&view, self.wf.board.as_ref()) {
+            (Some(InspectorView::Node(id)), Some(b)) => {
+                b.current().node(id).cloned().map(|n| (b.current(), n))
+            }
+            _ => None,
         };
-        let w = b.current();
-        let (title, node) = match &view {
-            InspectorView::Settings => ("Workflow settings".to_string(), None),
-            InspectorView::Node(id) => match w.node(id) {
-                Some(n) => (node_label(&n.kind).to_string(), Some(n.clone())),
-                None => return div().into_any_element(),
-            },
-        };
+        let title = node.as_ref().map_or("Inspector".to_string(), |(_, n)| {
+            node_label(&n.kind).to_string()
+        });
         let mut header = div()
             .h(px(40.))
             .flex_shrink_0()
             .border_b_1()
             .border_color(content(0.1))
-            .pl_1p5()
-            .pr_3()
+            .pl_4()
+            .pr_2()
             .flex()
             .items_center()
             .gap_1()
             .child(
                 div()
-                    .id("wf-inspector-back")
-                    .debug_selector(|| "wf-inspector-back".into())
-                    .role(Role::Button)
-                    .aria_label("Back to board")
-                    .cursor_pointer()
-                    .h(px(24.))
-                    .pl_1()
-                    .pr_2()
-                    .rounded_md()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .text_size(px(12.))
-                    .text_color(content(0.6))
-                    .hover(|s| s.bg(content(0.05)).text_color(content(1.)))
-                    .child(icon("chevron-left", 14.))
-                    .child("Back to board")
-                    .on_click(cx.listener(|this, _, _, cx| this.board_view(None, cx))),
-            )
-            .child(
-                div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_right()
-                    .text_size(px(11.))
-                    .text_color(content(0.4))
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(content(0.7))
                     .child(title),
             );
-        let body = match &node {
-            None => self.board_settings(mono, &w, window, cx),
-            Some(n) => {
+        let body = match node {
+            None => div()
+                .id("wf-inspector-empty")
+                .debug_selector(|| "wf-inspector-empty".into())
+                .px_4()
+                .py_4()
+                .text_size(px(12.))
+                .line_height(px(18.))
+                .text_color(content(0.45))
+                .child("Pick a node on the canvas to set it up.")
+                .into_any_element(),
+            Some((w, n)) => {
                 let id = n.id.clone();
                 header = header.child(
                     icon_button("wf-inspector-delete", "Delete node", "trash")
                         .debug_selector(|| "wf-inspector-delete".into())
                         .on_click(cx.listener(move |this, _, _, cx| this.board_remove(&id, cx))),
                 );
-                self.board_node_body(mono, &w, n, window, cx)
+                self.board_node_body(scope, &w, &n, window, cx)
             }
         };
         div()
             .id("wf-inspector")
             .debug_selector(|| "wf-inspector".into())
-            .absolute()
-            .inset_0()
-            .occlude()
+            .w(px(super::layout::INSPECTOR_W))
+            .flex_shrink_0()
+            .h_full()
+            .border_l_1()
+            .border_color(content(0.1))
             .bg(floating_fill())
             .flex()
             .flex_col()
@@ -377,7 +368,7 @@ impl Monos {
     ) -> Div {
         let rounds: Vec<(String, String)> =
             (1..=10).map(|n| (n.to_string(), n.to_string())).collect();
-        let by_mono = spec.decide == "mono";
+        let by_mono = monocode_core::mono::workflows::parse::is_ai_decide(&spec.decide);
         let mut form = div()
             .flex()
             .flex_col()
@@ -392,7 +383,7 @@ impl Monos {
             .child(self.choice_row(
                 "Decided by",
                 BoardPick::Decider(node.clone()),
-                choices(&[("mono", "Mono decides"), ("condition", "A condition")]),
+                choices(&[("mono", "AI decides"), ("condition", "A condition")]),
                 if by_mono { "mono" } else { "condition" },
                 cx,
             ));
@@ -413,7 +404,7 @@ impl Monos {
 
     pub(super) fn board_node_body(
         &mut self,
-        mono: &Mono,
+        scope: &Scope,
         w: &Workflow,
         node: &Node,
         window: &mut Window,
@@ -447,9 +438,9 @@ impl Monos {
             .unwrap_or_default();
         let results = matches!(
             node.kind,
-            NodeKind::Session { .. } | NodeKind::Command { .. } | NodeKind::AskMono { .. }
+            NodeKind::Session { .. } | NodeKind::Command { .. }
         );
-        let fields = self.board_node_fields(mono, w, node, window, cx);
+        let fields = self.board_node_fields(scope, w, node, window, cx);
         let loop_out = w
             .edges
             .iter()
@@ -558,7 +549,7 @@ impl Monos {
 
     pub(super) fn board_node_fields(
         &mut self,
-        mono: &Mono,
+        scope: &Scope,
         w: &Workflow,
         node: &Node,
         window: &mut Window,
@@ -590,9 +581,10 @@ impl Monos {
                 .line_height(px(20.))
                 .text_color(content(0.55))
                 .child(
-                    "Starts when you use Run now, or when the Mono runs it. Values it needs are set under Workflow settings.",
+                    "Starts when you use Run now, or when a Mono runs it. Values it needs are set in the Settings mode.",
                 )
                 .into_any_element(),
+            NodeKind::Event(event) => self.board_event_fields(scope, w, node, event, window, cx),
             NodeKind::Session {
                 prompt,
                 checkout,
@@ -604,7 +596,7 @@ impl Monos {
                 account,
                 ..
             } => {
-                let project_row = self.board_project_row(mono, w, &id, cx);
+                let project_row = self.board_project_row(scope, w, &id, cx);
                 let model = self.board_model_rows(node, cx);
                 // Read-only: the target is edited in the workflow's file or through the Mono.
                 let target_row = target.as_ref().map(|target| {
@@ -620,7 +612,14 @@ impl Monos {
                         .debug_selector(|| "wf-account".to_string())
                 });
                 let others = sessions_except(w, &id);
-                let mut worktrees = choices(&[("root", "Project folder"), ("newWorktree", "New worktree")]);
+                let mut worktrees = choices(&[
+                    ("run", "Run worktree"),
+                    ("root", "Project folder"),
+                    ("newWorktree", "New worktree"),
+                ]);
+                if let monocode_core::mono::workflows::model::Checkout::Existing(path) = checkout {
+                    worktrees.push((format!("existing:{path}"), format!("Folder {path}")));
+                }
                 worktrees.extend(others.iter().map(|s| {
                     (format!("worktree:{}", s.id), format!("Worktree of {}", node_title(s)))
                 }));
@@ -677,7 +676,11 @@ impl Monos {
                     window,
                     cx,
                 );
+                let variables = self.board_variables(w, &id, BoardField::Prompt(id.clone()), cx);
                 let outputs = self.board_outputs(&id, output, window, cx);
+                let how = self.board_session_how(w, node, cx);
+                let policy = self.board_session_policy(scope, w, node, cx);
+                let warnings = self.board_node_warnings(&id);
                 div()
                     .flex()
                     .flex_col()
@@ -691,8 +694,12 @@ impl Monos {
                             .child(nest_row)
                             .child(limit),
                     )
+                    .child(how)
+                    .child(policy)
+                    .children(warnings)
                     .children(reuse.map(|r| div().px_2().child(r)))
                     .child(prompt_section)
+                    .children(variables)
                     .child(outputs)
                     .into_any_element()
             }
@@ -702,8 +709,8 @@ impl Monos {
                 timeout_minutes,
                 ..
             } => {
-                let project_row = self.board_project_row(mono, w, &id, cx);
-                let mut runs = choices(&[("root", "Project folder")]);
+                let project_row = self.board_project_row(scope, w, &id, cx);
+                let mut runs = choices(&[("run", "Run worktree"), ("root", "Project folder")]);
                 runs.extend(sessions_except(w, &id).iter().map(|s| {
                     (format!("worktree:{}", s.id), format!("Worktree of {}", node_title(s)))
                 }));
@@ -729,6 +736,7 @@ impl Monos {
                     window,
                     cx,
                 );
+                let variables = self.board_variables(w, &id, BoardField::Command(id.clone()), cx);
                 let mut out = div()
                     .flex()
                     .flex_col()
@@ -736,92 +744,14 @@ impl Monos {
                     .child(command_section)
                     .child(hint(
                         "Fills in from {{ }} are quoted for the shell. It reports exitCode, stdout and stderr.",
-                    ));
+                    ))
+                    .children(variables);
                 if cfg!(windows) {
                     out = out.child(hint(
                         "Command nodes are not supported on Windows yet, so this step will fail when it runs.",
                     ));
                 }
                 out.into_any_element()
-            }
-            NodeKind::AskMono { question, answers } => {
-                let q = self.long_text(
-                    "Question",
-                    BoardField::Question(id.clone()),
-                    question,
-                    "What the Mono should decide. Use {{node.field}} to include results.",
-                    window,
-                    cx,
-                );
-                let rows: Vec<AnyElement> = answers
-                    .iter()
-                    .enumerate()
-                    .map(|(at, answer)| {
-                        let spec = BoardField::Answer(id.clone(), at);
-                        let selector = spec.key();
-                        let field =
-                            self.board_field(spec, "Answer", "", answer, false, None, window, cx);
-                        let (node_id, remove_id) = (id.clone(), format!("wf-answer-remove-{at}"));
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .child(
-                                div().flex_1().min_w_0().child(
-                                    habit_field(field)
-                                        .id(SharedString::from(selector.clone()))
-                                        .debug_selector(move || selector.clone())
-                                        .h(px(28.))
-                                        .bg(content(0.1)),
-                                ),
-                            )
-                            .child(
-                                habit_icon_button(
-                                    SharedString::from(remove_id.clone()),
-                                    "Remove answer",
-                                    "close",
-                                )
-                                .debug_selector(move || remove_id.clone())
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.board_node_edit(
-                                        &node_id,
-                                        |n| {
-                                            if let NodeKind::AskMono { answers, .. } = &mut n.kind
-                                                && at < answers.len()
-                                            {
-                                                answers.remove(at);
-                                            }
-                                        },
-                                        cx,
-                                    )
-                                })),
-                            )
-                            .into_any_element()
-                    })
-                    .collect();
-                let add_id = id.clone();
-                let add = Self::section_button("wf-answer-add", "Add answer", "plus").on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.board_node_edit(
-                            &add_id,
-                            |n| {
-                                if let NodeKind::AskMono { answers, .. } = &mut n.kind {
-                                    answers.push(String::new());
-                                }
-                            },
-                            cx,
-                        )
-                    }),
-                );
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(q)
-                    .child(
-                        section("Answers", Some(add.into_any_element()))
-                            .child(div().px_1().flex().flex_col().gap_1().children(rows)),
-                    )
-                    .into_any_element()
             }
             NodeKind::Switch {
                 value,
@@ -833,7 +763,7 @@ impl Monos {
                 let decider = self.choice_row(
                     "Decided by",
                     BoardPick::SwitchDecider(id.clone()),
-                    choices(&[("value", "A value"), ("mono", "Mono decides")]),
+                    choices(&[("value", "A value"), ("mono", "AI decides")]),
                     if by_mono { "mono" } else { "value" },
                     cx,
                 );
@@ -853,7 +783,7 @@ impl Monos {
                         "Question",
                         BoardField::SwitchQuestion(id.clone()),
                         question.as_deref().unwrap_or(""),
-                        "What the Mono should check before choosing a case.",
+                        "What the AI should check before choosing a case.",
                         window,
                         cx,
                     )
@@ -880,7 +810,7 @@ impl Monos {
                 let decider = self.choice_row(
                     "Decided by",
                     BoardPick::IfDecider(id.clone()),
-                    choices(&[("condition", "A condition"), ("mono", "Mono decides")]),
+                    choices(&[("condition", "A condition"), ("mono", "AI decides")]),
                     if by_mono { "mono" } else { "condition" },
                     cx,
                 );
@@ -900,7 +830,7 @@ impl Monos {
                         "Question",
                         BoardField::IfQuestion(id.clone()),
                         question.as_deref().unwrap_or(""),
-                        "What the Mono should check before choosing true or false.",
+                        "What the AI should check before choosing true or false.",
                         window,
                         cx,
                     )
@@ -948,16 +878,6 @@ impl Monos {
                     .child(hint("Drag nodes into the frame on the board to run them once per item."))
                     .into_any_element()
             }
-            NodeKind::Report { template } => self
-                .long_text(
-                    "Report",
-                    BoardField::Template(id.clone()),
-                    template.as_deref().unwrap_or(""),
-                    "Leave empty for a summary of every branch, or write your own with {{node.field}}.",
-                    window,
-                    cx,
-                )
-                .into_any_element(),
         }
     }
 
@@ -982,14 +902,14 @@ impl Monos {
 
     pub(super) fn board_project_row(
         &mut self,
-        mono: &Mono,
+        scope: &Scope,
         w: &Workflow,
         id: &str,
         cx: &mut Context<Self>,
     ) -> Div {
         let node = w.node(id);
         let current = node.and_then(|n| project_path(w, n)).unwrap_or_default();
-        let mut options: Vec<(String, String)> = mono
+        let mut options: Vec<(String, String)> = scope
             .projects
             .iter()
             .map(|p| (p.clone(), basename(p)))
@@ -1177,6 +1097,49 @@ impl Monos {
                     cx,
                 );
             }
+            BoardPick::WorkspaceMode => self.board_meta_edit(
+                |m| {
+                    m.workspace.mode = if v == "none" {
+                        monocode_core::mono::workflows::model::WorkspaceMode::None
+                    } else {
+                        monocode_core::mono::workflows::model::WorkspaceMode::PerRun
+                    }
+                },
+                cx,
+            ),
+            BoardPick::WorkspaceProject => {
+                self.board_meta_edit(|m| m.workspace.project = v.clone(), cx)
+            }
+            BoardPick::Concurrency => {
+                let max = v.parse::<f64>().unwrap_or(1.);
+                self.board_meta_edit(
+                    |m| m.concurrency = monocode_core::mono::workflows::model::Concurrency { max },
+                    cx,
+                )
+            }
+            BoardPick::DecisionEffort => self.board_meta_edit(
+                |m| {
+                    if let Some(model) = m.decision_model.as_mut() {
+                        model.effort = Some(v.clone());
+                    }
+                },
+                cx,
+            ),
+            BoardPick::ReportTo => self.board_meta_edit(
+                |m| {
+                    m.report_to = (!v.is_empty()).then(|| ReportTo {
+                        mono: Some(v.clone()),
+                    })
+                },
+                cx,
+            ),
+            BoardPick::Access(_) | BoardPick::Folder(_) => {
+                self.board_policy_picked(pick, value, cx)
+            }
+            BoardPick::EventSource(_)
+            | BoardPick::EventKind(_)
+            | BoardPick::EventProject(_)
+            | BoardPick::EventSpace(_) => self.board_event_picked(pick, value, cx),
             BoardPick::NewInputType => {
                 if let Some(b) = self.wf.board.as_mut() {
                     b.new_input_type = v;

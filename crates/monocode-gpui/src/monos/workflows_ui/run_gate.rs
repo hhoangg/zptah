@@ -32,7 +32,7 @@ pub(super) struct RunGate {
     /// Whether a notice goes under a page's header rather than under the list.
     pub(super) page: bool,
     /// Where it was opened; it is shown only there.
-    pub(super) route: Option<Route>,
+    pub(super) route: Option<WfRoute>,
     /// The workflow whose requirements are checked: the stored one for a run, the run's own
     /// definition with the workflow's requirements added for a resume.
     pub(super) subject: Workflow,
@@ -122,7 +122,7 @@ impl Monos {
         page: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(w) = self.mono_workflow(id).cloned() else {
+        let Some(w) = self.global_workflow(id).cloned() else {
             return false;
         };
         if w.inputs.is_empty() && w.requires.is_empty() {
@@ -132,7 +132,7 @@ impl Monos {
             workflow_id: id.to_string(),
             mode: GateMode::Run,
             page,
-            route: self.route.clone(),
+            route: self.wf.route.clone(),
             inputs: w
                 .inputs
                 .iter()
@@ -169,7 +169,7 @@ impl Monos {
         page: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(w) = self.mono_workflow(id).cloned() else {
+        let Some(w) = self.global_workflow(id).cloned() else {
             return false;
         };
         let mut subject = self
@@ -184,7 +184,7 @@ impl Monos {
             workflow_id: id.to_string(),
             mode: GateMode::Resume(run.to_string()),
             page,
-            route: self.route.clone(),
+            route: self.wf.route.clone(),
             subject,
             inputs: Vec::new(),
             stored: OrderedMap::new(),
@@ -235,7 +235,12 @@ impl Monos {
 
     /// Whether the dialog is open on the page in view.
     pub(crate) fn wf_gate_shown(&self) -> bool {
-        self.active.is_some() && self.wf.gate.as_ref().is_some_and(|g| g.route == self.route)
+        self.wf.open
+            && self
+                .wf
+                .gate
+                .as_ref()
+                .is_some_and(|g| g.route == self.wf.route)
     }
 
     pub(crate) fn wf_gate_close(&mut self, cx: &mut Context<Self>) {
@@ -245,11 +250,9 @@ impl Monos {
     /// Opens the Run dialog of `w` as a click on Run would.
     #[cfg(test)]
     pub(crate) fn open_gate_for_test(&mut self, w: Workflow, cx: &mut Context<Self>) -> bool {
-        let Some(mono) = self.active.clone() else {
-            return false;
-        };
         let id = w.id.clone();
-        self.wf.loaded.insert(mono, vec![w]);
+        self.wf.open = true;
+        self.wf.loaded = Some(vec![w]);
         self.run_gate_for_run(&id, false, cx)
     }
 
@@ -413,7 +416,7 @@ impl Monos {
     /// One input of the form: a project picker, an on/off picker, or a text box.
     fn run_gate_input(
         &mut self,
-        mono: &Mono,
+        scope: &Scope,
         name: &str,
         input: &WorkflowInput,
         cx: &mut Context<Self>,
@@ -432,7 +435,7 @@ impl Monos {
                     Some(InputValue::String(path)) => path.clone(),
                     _ => String::new(),
                 };
-                let mut options: Vec<(String, String)> = mono
+                let mut options: Vec<(String, String)> = scope
                     .projects
                     .iter()
                     .map(|path| (path.clone(), basename(path)))
@@ -485,14 +488,20 @@ impl Monos {
     /// The dialog, when it was opened on the page being drawn.
     pub(super) fn run_gate_dialog(
         &mut self,
-        mono: &Mono,
+        scope: &Scope,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.wf.gate.as_ref().is_some_and(|g| g.route != self.route) {
+        if self
+            .wf
+            .gate
+            .as_ref()
+            .is_some_and(|g| g.route != self.wf.route)
+        {
             // Another page is on screen; the dialog belonged to the one that was left.
             return None;
         }
+        let run_anchor = self.wf.run_anchor.clone();
         let gate = self.wf.gate.as_mut()?;
         if gate.focus_pending
             && let Some(focus) = gate.focus.clone()
@@ -502,6 +511,7 @@ impl Monos {
         }
         let focus = gate.focus.clone();
         let submitting = gate.submitting.is_some();
+        let on_page = gate.page;
         let gate = &*gate;
         let (title, verb) = match &gate.mode {
             GateMode::Run => (format!("Run {}", gate.subject.name), "Run"),
@@ -519,13 +529,113 @@ impl Monos {
 
         let mut fields = div().flex().flex_col().gap_0p5();
         for (name, input) in &inputs {
-            let widget = self.run_gate_input(mono, name, input, cx);
+            let widget = self.run_gate_input(scope, name, input, cx);
             fields = fields.child(property(name.clone(), widget));
         }
         let size = window.viewport_size();
         let weak = cx.weak_entity();
         let width = 420f32.min(size.width.as_f32() - 24.);
         let tall = (size.height.as_f32() - 48.).max(160.);
+        let card = div()
+            .id("wf-run-gate")
+            .debug_selector(|| "wf-run-gate".into())
+            .role(Role::Dialog)
+            .aria_label(title.clone())
+            .max_h(px(tall))
+            .flex()
+            .flex_col()
+            .when_some(focus, |d, focus| d.track_focus(&focus))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px_4()
+                    .pt_4()
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(content(1.))
+                    .truncate()
+                    .child(title),
+            )
+            .child(
+                div()
+                    .id("wf-gate-body")
+                    .debug_selector(|| "wf-gate-body".into())
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px_4()
+                    .py_3()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .when(!inputs.is_empty(), |d| {
+                        d.child(fields)
+                            .children(problems.first().map(|p| line(p.clone(), true)))
+                    })
+                    .when(has_requires, |d| {
+                        d.child(requirements_block(
+                            rows,
+                            checking,
+                            checking || submitting,
+                            cx,
+                        ))
+                    })
+                    .children(notice.map(|n| line(n, true))),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px_4()
+                    .pb_4()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        crate::modal::ghost_button("wf-gate-cancel", "Cancel")
+                            .debug_selector(|| "wf-gate-cancel".into())
+                            .on_click(cx.listener(|this, _, _, cx| this.run_gate_close(cx))),
+                    )
+                    .child(
+                        crate::modal::disabled(
+                            crate::modal::primary_button(
+                                "wf-gate-submit",
+                                if submitting { "Starting\u{2026}" } else { verb },
+                            )
+                            .debug_selector(|| "wf-gate-submit".into()),
+                            !ready,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if ready {
+                                this.run_gate_submit(cx);
+                            }
+                        })),
+                    ),
+            );
+        let dismiss = move |_: &mut Window, cx: &mut App| {
+            let _ = weak.update(cx, |this, cx| {
+                // A press in a drop-down of the dialog is outside the card, but not outside the
+                // dialog.
+                if this.picker.is_none() {
+                    this.run_gate_close(cx);
+                }
+            });
+        };
+        // On a workflow's page the form is a popover under its Run button; on the list it is a
+        // dialog over everything.
+        if on_page {
+            return Some(
+                popover("wf-run-gate-modal", Anchor::Slot(run_anchor))
+                    .align(crate::popover::Align::End)
+                    .width(width)
+                    .gap(6.)
+                    .priority(80)
+                    .max_height(tall)
+                    .on_dismiss(dismiss)
+                    .child(card)
+                    .into_any_element(),
+            );
+        }
         Some(
             div()
                 .absolute()
@@ -551,102 +661,8 @@ impl Monos {
                         .gap(0.)
                         .priority(80)
                         .max_height(tall)
-                        .on_dismiss(move |_, cx| {
-                            let _ = weak.update(cx, |this, cx| {
-                                // A press in a drop-down of the dialog is outside the card, but
-                                // not outside the dialog.
-                                if this.picker.is_none() {
-                                    this.run_gate_close(cx);
-                                }
-                            });
-                        })
-                        .child(
-                            div()
-                                .id("wf-run-gate")
-                                .debug_selector(|| "wf-run-gate".into())
-                                .role(Role::Dialog)
-                                .aria_label(title.clone())
-                                .max_h(px(tall))
-                                .flex()
-                                .flex_col()
-                                .when_some(focus, |d, focus| d.track_focus(&focus))
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .px_4()
-                                        .pt_4()
-                                        .text_size(px(14.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(content(1.))
-                                        .truncate()
-                                        .child(title),
-                                )
-                                .child(
-                                    div()
-                                        .id("wf-gate-body")
-                                        .debug_selector(|| "wf-gate-body".into())
-                                        .flex_1()
-                                        .min_h_0()
-                                        .overflow_y_scroll()
-                                        .px_4()
-                                        .py_3()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_3()
-                                        .when(!inputs.is_empty(), |d| {
-                                            d.child(fields).children(
-                                                problems.first().map(|p| line(p.clone(), true)),
-                                            )
-                                        })
-                                        .when(has_requires, |d| {
-                                            d.child(requirements_block(
-                                                rows,
-                                                checking,
-                                                checking || submitting,
-                                                cx,
-                                            ))
-                                        })
-                                        .children(notice.map(|n| line(n, true))),
-                                )
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .px_4()
-                                        .pb_4()
-                                        .flex()
-                                        .items_center()
-                                        .justify_end()
-                                        .gap_2()
-                                        .child(
-                                            crate::modal::ghost_button("wf-gate-cancel", "Cancel")
-                                                .debug_selector(|| "wf-gate-cancel".into())
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.run_gate_close(cx)
-                                                })),
-                                        )
-                                        .child(
-                                            crate::modal::disabled(
-                                                crate::modal::primary_button(
-                                                    "wf-gate-submit",
-                                                    if submitting {
-                                                        "Starting\u{2026}"
-                                                    } else {
-                                                        verb
-                                                    },
-                                                )
-                                                .debug_selector(|| "wf-gate-submit".into()),
-                                                !ready,
-                                            )
-                                            .on_click(
-                                                cx.listener(move |this, _, _, cx| {
-                                                    if ready {
-                                                        this.run_gate_submit(cx);
-                                                    }
-                                                }),
-                                            ),
-                                        ),
-                                ),
-                        ),
+                        .on_dismiss(dismiss)
+                        .child(card),
                 )
                 .into_any_element(),
         )

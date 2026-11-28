@@ -1,13 +1,18 @@
 //! Full validation of a workflow definition. Issue messages are copied verbatim from the React
 //! app: the Mono and the workflow guide read them.
 use super::condition::condition_syntax_problem;
+use super::event::{check_event, EventTrigger};
 use super::model::{
     is_node_id, Checkout, Cwd, Handle, Node, NodeId, NodeKind, Requirement, RequirementKind,
-    SessionTarget, TargetInstance, Workflow, MAX_PARALLEL_LIMIT, MAX_ROUNDS_LIMIT,
-    MAX_TIMEOUT_MINUTES, SWITCH_DEFAULT, TEMPLATABLE_TARGET_OPTIONS,
+    SessionMode, SessionSurface, SessionTarget, TargetInstance, Workflow, WorkspaceMode,
+    CONCURRENCY_LIMIT, DEFAULT_MAX_PARALLEL, FULL_ACCESS, MAX_PARALLEL_LIMIT, MAX_ROUNDS_LIMIT,
+    MAX_TIMEOUT_MINUTES, SESSION_ACCESS_IDS, SWITCH_DEFAULT, TEMPLATABLE_TARGET_OPTIONS,
+    TRIGGERS_MAX,
 };
-use super::parse::{is_map_key, is_name};
+use super::output::{is_builtin_name, session_builtins, COMMAND_BUILTINS};
+use super::parse::{is_ai_decide, is_map_key, is_name};
 use super::template::{js_space, js_trim, shell_template_problems, template_vars};
+use crate::inbox::is_tracker;
 use crate::mono::habits::Schedule;
 use serde_json::json;
 use std::cell::RefCell;
@@ -19,13 +24,15 @@ pub struct WorkflowIssue {
     pub message: String,
 }
 
-const RUN_VARS: [&str; 3] = ["round", "id", "startedAt"];
+/// `worktree` and `branch` are the run worktree's path and branch (empty without one).
+pub(super) const RUN_VARS: [&str; 5] = ["round", "id", "startedAt", "worktree", "branch"];
 /// Template variables a node output must not shadow.
-const RESERVED_NODE_IDS: [&str; 3] = ["run", "inputs", "results"];
-/// Extra `run` fields only a report template gets (see `compose_report`).
+const RESERVED_NODE_IDS: [&str; 4] = ["run", "inputs", "results", "trigger"];
+/// Extra `run` fields only the summary template gets (see `compose_report`).
 const REPORT_RUN_VARS: [&str; 4] = ["name", "status", "statusLabel", "endedAt"];
-const COMMAND_FIELDS: [&str; 3] = ["exitCode", "stdout", "stderr"];
-const ASK_FIELDS: [&str; 2] = ["answer", "reason"];
+/// The fields of `{{trigger.*}}`: the trigger node that fired, what kind of caller started the run
+/// and, for an event run, the item. "trigger" is a reserved node id, so nothing else shares it.
+pub(super) const TRIGGER_VARS: [&str; 3] = ["node", "kind", "item"];
 const FOR_EACH_FIELDS: [&str; 1] = ["results"];
 const PATH_ROOTS: [&str; 14] = [
     "Users",
@@ -233,21 +240,96 @@ impl<'a> Graph<'a> {
     }
 }
 
+/// Why a terminal step cannot run: it is the provider's own CLI, so it needs Claude (the only
+/// harness that takes a first prompt there), this computer (no cloud target, no remote project)
+/// and, off Windows, the hooks that tell when a turn ended. Empty when it can. `project` is the
+/// path the step's project resolves to; `windows` is a parameter so the rule is tested everywhere.
+pub fn terminal_problems(
+    project: Option<&str>,
+    harness: Option<&str>,
+    model: Option<&str>,
+    cloud: bool,
+    windows: bool,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    if cloud {
+        out.push(
+            "A terminal step runs on this computer: it cannot have a cloud target".to_string(),
+        );
+    }
+    // A project on another machine has no local terminal to run the CLI in.
+    if project.is_some_and(crate::surface::is_remote) {
+        out.push(
+            "A terminal step runs on this computer: its project is on another machine, so use a chat step"
+                .to_string(),
+        );
+    }
+    if windows {
+        out.push("A terminal step is not available on Windows: use a chat step".to_string());
+    }
+    if let Some(h) = harness.filter(|h| !h.is_empty() && *h != "claude") {
+        out.push(format!("harness \"{h}\": a terminal step runs Claude only"));
+    } else if let Some(owner) = model
+        .and_then(super::models::id_harness)
+        .filter(|h| *h != "claude")
+    {
+        out.push(format!(
+            "model: a terminal step runs Claude only, but the model belongs to \"{owner}\""
+        ));
+    }
+    out
+}
+
 struct Checker<'a> {
     w: &'a Workflow,
+    /// Whether the app runs on Windows, where a terminal session has no hooks to tell when its
+    /// turn ended. A parameter so the rule is tested on every platform.
+    windows: bool,
     g: Graph<'a>,
     issues: Vec<WorkflowIssue>,
     ancestors_cache: RefCell<HashMap<String, HashSet<&'a str>>>,
     descendants_cache: RefCell<HashMap<String, HashSet<&'a str>>>,
 }
 
-fn output_fields(node: &Node) -> Vec<String> {
+/// The names `{{node.<name>}}` may use for `node`: the built-in outputs and what a session
+/// declares.
+pub(super) fn output_fields(node: &Node) -> Vec<String> {
     match &node.kind {
-        NodeKind::Session { output, .. } => output.keys().cloned().collect(),
-        NodeKind::Command { .. } => COMMAND_FIELDS.iter().map(|s| s.to_string()).collect(),
-        NodeKind::AskMono { .. } => ASK_FIELDS.iter().map(|s| s.to_string()).collect(),
+        NodeKind::Session { output, target, .. } => {
+            let mut fields: Vec<String> =
+                session_builtins(node.kind.session_surface(), target.is_some())
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect();
+            fields.extend(output.keys().filter(|k| !is_builtin_name(k)).cloned());
+            fields
+        }
+        NodeKind::Command { .. } => COMMAND_BUILTINS
+            .iter()
+            .map(|(name, _)| name.to_string())
+            .collect(),
         NodeKind::ForEach { .. } => FOR_EACH_FIELDS.iter().map(|s| s.to_string()).collect(),
         _ => Vec::new(),
+    }
+}
+
+/// Why a session node lacks a built-in field it would have elsewhere, for the issue message.
+fn builtin_gap(node: &Node, field: &str) -> Option<&'static str> {
+    let NodeKind::Session { target, .. } = &node.kind else {
+        return None;
+    };
+    if !super::output::SESSION_BUILTINS
+        .iter()
+        .any(|(n, _)| *n == field)
+    {
+        return None;
+    }
+    if target.is_some() {
+        Some("a cloud step has only the reply and sessionId built-ins")
+    } else if field == "reply" {
+        Some("only a chat session has a reply")
+    } else {
+        None
     }
 }
 
@@ -268,6 +350,17 @@ fn json_has_template(value: &super::ordered::Json) -> bool {
         Json::Object(map) => map.values().any(json_has_template),
         _ => false,
     }
+}
+
+fn builtin_list() -> String {
+    let mut names: Vec<&str> = super::output::SESSION_BUILTINS
+        .iter()
+        .chain(COMMAND_BUILTINS.iter())
+        .map(|(name, _)| *name)
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names.join(", ")
 }
 
 fn is_whole(n: f64) -> bool {
@@ -402,6 +495,23 @@ impl<'a> Checker<'a> {
                         node_id,
                     );
                 }
+            } else if head == "trigger"
+                && field.is_some_and(|f| TRIGGER_VARS.contains(&f))
+                && (path.len() == 2 || field == Some("item"))
+            {
+                // `trigger.item` holds whatever the event brought; its shape is not declared.
+            } else if head == "trigger" {
+                self.add(
+                    format!(
+                        "{label} is not a trigger variable (use {})",
+                        TRIGGER_VARS
+                            .iter()
+                            .map(|f| format!("trigger.{f}"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                    node_id,
+                );
             } else if item_names.contains(head) {
                 // Any path under the loop variable is allowed; the items' shape is not declared.
             } else if let Some(node) = self.g.by_id.get(head).copied() {
@@ -415,11 +525,12 @@ impl<'a> Checker<'a> {
                         .iter()
                         .any(|f| Some(f.as_str()) == field)
                 {
+                    let missing = field.unwrap_or("");
+                    let why = builtin_gap(node, missing)
+                        .map(|why| format!(" ({why})"))
+                        .unwrap_or_default();
                     self.add(
-                        format!(
-                            "{label}: \"{head}\" has no output field \"{}\"",
-                            field.unwrap_or("")
-                        ),
+                        format!("{label}: \"{head}\" has no output field \"{missing}\"{why}"),
                         node_id,
                     );
                 }
@@ -450,7 +561,7 @@ impl<'a> Checker<'a> {
         self.check_vars(text, Some(&node.id), &scope, &item_names);
     }
 
-    fn check_text_in(&mut self, node: &Node, label: &str, text: &str, strict: bool) {
+    fn check_text_in(&mut self, node_id: Option<&str>, label: &str, text: &str, strict: bool) {
         let found = if strict {
             find_command_path(text)
         } else {
@@ -459,7 +570,7 @@ impl<'a> Checker<'a> {
         if let Some(path) = found {
             self.add(
                 format!("{label} contains an absolute path (\"{path}\"); use a project input or a relative path"),
-                Some(&node.id),
+                node_id,
             );
         }
     }
@@ -481,7 +592,7 @@ impl<'a> Checker<'a> {
                     fields.push(("schedule.intervalFrom".into(), from, false));
                 }
             }
-            NodeKind::Manual => {}
+            NodeKind::Manual | NodeKind::Event(_) => {}
             NodeKind::Session {
                 prompt,
                 checkout,
@@ -498,7 +609,7 @@ impl<'a> Checker<'a> {
                 }
                 for (name, field) in output.iter() {
                     if let Some(d) = &field.description {
-                        fields.push((format!("output.{name}.description"), d, false));
+                        fields.push((format!("outputs.{name}.description"), d, false));
                     }
                 }
                 for (label, value) in [
@@ -516,12 +627,6 @@ impl<'a> Checker<'a> {
                 fields.push(("command".into(), command, true));
                 if let Some(Cwd::WorktreeOf(id)) = cwd {
                     fields.push(("cwd.worktreeOf".into(), id, false));
-                }
-            }
-            NodeKind::AskMono { question, answers } => {
-                fields.push(("question".into(), question, false));
-                for a in answers {
-                    fields.push(("answers".into(), a, false));
                 }
             }
             NodeKind::If {
@@ -556,40 +661,215 @@ impl<'a> Checker<'a> {
                     fields.push(("as".into(), item, false));
                 }
             }
-            NodeKind::Report { template } => {
-                if let Some(t) = template {
-                    fields.push(("template".into(), t, false));
-                }
-            }
         }
         for (label, text, strict) in fields {
-            self.check_text_in(node, &label, text, strict);
+            self.check_text_in(Some(&node.id), &label, text, strict);
         }
     }
 
-    fn check_project(&mut self, node: &Node, project: &str) {
-        match project_ref(project) {
-            None => {
-                let message = if find_absolute_path(project).is_some() || project.starts_with('/') {
-                    "project is an absolute path; it must be {{inputs.<name>}} naming a project input"
-                } else {
-                    "project must be exactly {{inputs.<name>}} naming a project input"
-                };
-                self.add(message, Some(&node.id));
+    /// An event trigger: a known source and event, and a project that is a path or a project
+    /// input. Items from a code host belong to a project, so such a trigger needs one (its own or
+    /// the workflow's); a tracker item that carries no project matches any.
+    fn check_event_trigger(&mut self, node: &Node, event: &EventTrigger) {
+        let at = Some(node.id.as_str());
+        if let Err(problem) = check_event(&event.source, &event.event) {
+            self.add(problem, at);
+            return;
+        }
+        let project = event.project.as_deref().map(js_trim).unwrap_or_default();
+        if !project.is_empty() {
+            if let Some(problem) = self.project_text_problem("project", project) {
+                self.add(problem, at);
             }
+        } else if !is_tracker(&event.source) && js_trim(&self.w.workspace.project).is_empty() {
+            self.add(
+                "project is not set: give the trigger a project or the workflow a workspace.project",
+                at,
+            );
+        }
+    }
+
+    /// A session's `access`, `folder` and `linkWorkItem`.
+    fn check_session_access_and_links(
+        &mut self,
+        node: &Node,
+        access: Option<&str>,
+        folder: Option<&str>,
+        link_work_item: Option<bool>,
+        cloud: bool,
+    ) {
+        let at = Some(node.id.as_str());
+        if let Some(access) = access.filter(|a| !SESSION_ACCESS_IDS.contains(a)) {
+            self.add(
+                format!(
+                    "access \"{access}\" is not valid: use {}",
+                    SESSION_ACCESS_IDS.join(", ")
+                ),
+                at,
+            );
+        }
+        if folder.is_some() && cloud {
+            self.add(
+                "folder only applies to a local step: a cloud session is filed by its instance",
+                at,
+            );
+        }
+        if link_work_item == Some(true) && cloud {
+            self.add(
+                "linkWorkItem only applies to a local step: a cloud session is not linked to a work item",
+                at,
+            );
+        }
+        if link_work_item == Some(true) && !self.has_event_ancestor(&node.id) {
+            self.add(
+                "linkWorkItem needs an event trigger before this step: only a run started by an event has an item to link",
+                at,
+            );
+        }
+    }
+
+    /// Whether an event trigger leads to `id`.
+    fn has_event_ancestor(&self, id: &str) -> bool {
+        self.ancestors(id).iter().any(|a| {
+            self.g
+                .by_id
+                .get(a)
+                .is_some_and(|n| matches!(n.kind, NodeKind::Event(_)))
+        })
+    }
+
+    /// A step's `project`: empty (the workflow's `workspace.project`), a project path, or exactly
+    /// `{{inputs.<name>}}` naming a project input.
+    fn check_project(&mut self, node: &Node, project: &str) {
+        let at = Some(node.id.as_str());
+        if js_trim(project).is_empty() {
+            if js_trim(&self.w.workspace.project).is_empty() {
+                self.add(
+                    "project is not set: give the step a project or the workflow a workspace.project",
+                    at,
+                );
+            }
+            return;
+        }
+        if let Some(problem) = self.project_text_problem("project", project) {
+            self.add(problem, at);
+        }
+    }
+
+    /// Why `project` is not a project path or `{{inputs.<name>}}`, if it is not.
+    fn project_text_problem(&self, label: &str, project: &str) -> Option<String> {
+        if !project.contains("{{") && !project.contains("}}") {
+            return None;
+        }
+        match project_ref(project) {
+            None => Some(format!(
+                "{label} must be a project path or exactly {{{{inputs.<name>}}}} naming a project input"
+            )),
             Some(name) => {
                 let declared = self
                     .w
                     .inputs
                     .get(name)
                     .is_some_and(|i| i.ty == super::model::InputType::Project);
-                if !declared {
+                (!declared).then(|| format!("{project} is not a declared project input"))
+            }
+        }
+    }
+
+    /// The folder a step's `project` names: a path as written, or the value of the project input
+    /// it names. `None` when it names an input that has no value yet.
+    fn resolved_project(&self, project: &str) -> Option<String> {
+        let project = js_trim(project);
+        match project_ref(project) {
+            Some(name) => match self.w.input_values.get(name) {
+                Some(super::model::InputValue::String(path)) if !js_trim(path).is_empty() => {
+                    Some(js_trim(path).trim_end_matches('/').to_string())
+                }
+                _ => None,
+            },
+            None => Some(project.trim_end_matches('/').to_string()),
+        }
+    }
+
+    /// Whether two `project` texts name the same folder: the same text, or texts that resolve
+    /// (through the input values) to the same path.
+    fn same_project(&self, a: &str, b: &str) -> bool {
+        if js_trim(a) == js_trim(b) {
+            return true;
+        }
+        matches!((self.resolved_project(a), self.resolved_project(b)), (Some(a), Some(b)) if a == b)
+    }
+
+    /// `workspace` and `concurrency`.
+    fn check_workspace(&mut self) {
+        let workspace = &self.w.workspace;
+        if !js_trim(&workspace.project).is_empty() {
+            if let Some(problem) =
+                self.project_text_problem("workspace.project", &workspace.project)
+            {
+                self.add(problem, None);
+            }
+        }
+        // A worktree is made with the Git of this computer, in a folder next to the project.
+        if workspace.mode == WorkspaceMode::PerRun
+            && self
+                .resolved_project(&workspace.project)
+                .is_some_and(|path| path.starts_with("remote://"))
+        {
+            self.add(
+                "workspace.project is on a remote machine, and a run worktree is made on this computer only: use a local project, or workspace mode none",
+                None,
+            );
+        }
+        if let Some(branch) = &workspace.base_branch {
+            let bad = js_trim(branch).is_empty()
+                || branch.starts_with(['-', '/', '@'])
+                || branch.ends_with(['/', '.'])
+                || branch.contains("..")
+                || branch.contains("{{")
+                || branch
+                    .chars()
+                    .any(|c| js_space(c) || c.is_control() || "~^:?*[\\".contains(c));
+            if bad {
+                self.add(
+                    format!("workspace.baseBranch \"{branch}\" is not a valid branch name"),
+                    None,
+                );
+            }
+        }
+        let max = self.w.concurrency.max;
+        if !(is_whole(max) && max >= 1.0 && max <= f64::from(CONCURRENCY_LIMIT)) {
+            self.add(
+                format!("concurrency.max must be a whole number from 1 to {CONCURRENCY_LIMIT}"),
+                None,
+            );
+        }
+    }
+
+    /// `checkout` of a local session step: what the step needs from the workflow's workspace.
+    fn check_checkout(&mut self, node: &Node, project: &str, checkout: &Checkout) {
+        let at = Some(node.id.as_str());
+        match checkout {
+            Checkout::Run => {
+                let workspace = &self.w.workspace;
+                let another = workspace.per_run()
+                    && !js_trim(project).is_empty()
+                    && !self.same_project(project, &workspace.project);
+                if another {
                     self.add(
-                        format!("{project} is not a declared project input"),
-                        Some(&node.id),
+                        format!(
+                            "checkout run works in the run worktree of the workspace project ({}), but this step's project is {}: use checkout root, newWorktree or existing, or the workspace project",
+                            js_trim(&workspace.project),
+                            js_trim(project)
+                        ),
+                        at,
                     );
                 }
             }
+            Checkout::Existing(path) if js_trim(path).is_empty() => {
+                self.add("checkout existing needs a folder", at);
+            }
+            _ => {}
         }
     }
 
@@ -648,6 +928,14 @@ impl<'a> Checker<'a> {
         }
         match checkout {
             Checkout::Root => {}
+            Checkout::Run => self.add(
+                "A cloud session works in its instance's own checkout: use checkout \"root\" (checkout \"run\" is the run worktree on this computer)",
+                at,
+            ),
+            Checkout::Existing(_) => self.add(
+                "A cloud session cannot use checkout existing: it works in its instance's own checkout, so use checkout \"root\"",
+                at,
+            ),
             Checkout::NewWorktree => self.add(
                 "A cloud session works in its instance's own checkout: use checkout \"root\" and target.branch instead of newWorktree",
                 at,
@@ -814,6 +1102,60 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// A node that decides with AI needs a model to ask: the workflow's, or the nearest upstream
+    /// session's.
+    fn check_decision_model(&mut self, node_id: &str, who: &str) {
+        if decision_model_for(self.w, node_id).is_none() {
+            self.add(
+                format!("{who} decides with AI but no model is set: set the workflow's decisionModel, or put a session step before it"),
+                Some(node_id),
+            );
+        }
+    }
+
+    /// `mode` and `surface` of a session node. A terminal session is the provider's own CLI: only
+    /// Claude takes a first prompt there, it is local, and it needs the hooks that tell when a
+    /// turn ended, which Windows has not.
+    fn check_mode_and_surface(
+        &mut self,
+        node: &Node,
+        harness: Option<&str>,
+        model: Option<&str>,
+        cloud: bool,
+    ) {
+        let NodeKind::Session { mode, surface, .. } = &node.kind else {
+            return;
+        };
+        let at = Some(node.id.as_str());
+        if SessionMode::parse(mode.as_deref()).is_none() {
+            self.add(
+                format!(
+                    "mode \"{}\" is not valid: use auto or waitForMe",
+                    mode.as_deref().unwrap_or("")
+                ),
+                at,
+            );
+        }
+        match SessionSurface::parse(surface.as_deref()) {
+            None => self.add(
+                format!(
+                    "surface \"{}\" is not valid: use chat or terminal",
+                    surface.as_deref().unwrap_or("")
+                ),
+                at,
+            ),
+            Some(SessionSurface::Terminal) => {
+                let project = super::board_edit::project_path(self.w, node);
+                for problem in
+                    terminal_problems(project.as_deref(), harness, model, cloud, self.windows)
+                {
+                    self.add(problem, at);
+                }
+            }
+            Some(SessionSurface::Chat) => {}
+        }
+    }
+
     fn check_timeout(&mut self, node: &Node, timeout: Option<f64>) {
         let Some(t) = timeout else { return };
         // Parsed numbers are finite, so `<=` is the negation of `>` here.
@@ -849,6 +1191,7 @@ impl<'a> Checker<'a> {
                 }
             }
             NodeKind::Manual => {}
+            NodeKind::Event(event) => self.check_event_trigger(node, event),
             NodeKind::Session {
                 project,
                 prompt,
@@ -860,9 +1203,22 @@ impl<'a> Checker<'a> {
                 timeout_minutes,
                 target,
                 account,
+                access,
+                folder,
+                link_work_item,
                 ..
             } => {
                 self.check_project(node, project);
+                self.check_session_access_and_links(
+                    node,
+                    access.as_deref(),
+                    folder.as_deref(),
+                    *link_work_item,
+                    target.is_some(),
+                );
+                if target.is_none() {
+                    self.check_checkout(node, project, checkout);
+                }
                 self.check_text(prompt, node);
                 for name in output.keys() {
                     if !is_map_key(name) {
@@ -870,8 +1226,19 @@ impl<'a> Checker<'a> {
                             format!("Invalid output field name \"{name}\": use letters, digits and underscores"),
                             Some(&node.id),
                         );
+                    } else if is_builtin_name(name) {
+                        self.add(
+                            format!("Output field \"{name}\" is a built-in output (the built-ins are {}); use another name", builtin_list()),
+                            Some(&node.id),
+                        );
                     }
                 }
+                self.check_mode_and_surface(
+                    node,
+                    harness.as_deref(),
+                    model.as_deref(),
+                    target.is_some(),
+                );
                 if let Checkout::WorktreeOf(of) = checkout {
                     self.check_session_ref(of, "checkout worktreeOf", node);
                     if target.is_none() && self.runs_in_cloud(of) {
@@ -895,7 +1262,7 @@ impl<'a> Checker<'a> {
                     // account of a local session). A workflow step does not offer that: its
                     // account is the one a new cloud instance runs with.
                     self.add(
-                        "account only applies to a cloud step (one with a target); a local step runs with the Mono's own account",
+                        "account only applies to a cloud step (one with a target); a local step runs with the default account",
                         Some(&node.id),
                     );
                 }
@@ -909,8 +1276,18 @@ impl<'a> Checker<'a> {
                 command,
                 cwd,
                 timeout_minutes,
+                on_failure,
             } => {
                 self.check_project(node, project);
+                if let Some(value) = on_failure
+                    .as_deref()
+                    .filter(|v| !matches!(*v, "fail" | "continue"))
+                {
+                    self.add(
+                        format!("onFailure \"{value}\" is not valid: use fail or continue"),
+                        Some(&node.id),
+                    );
+                }
                 self.check_text(command, node);
                 // Commands are shell text, so quoting problems are security problems.
                 for problem in shell_template_problems(command) {
@@ -927,12 +1304,6 @@ impl<'a> Checker<'a> {
                 }
                 self.check_timeout(node, *timeout_minutes);
             }
-            NodeKind::AskMono { question, answers } => {
-                self.check_text(question, node);
-                if answers.is_empty() {
-                    self.add("An Ask Mono node needs at least one answer", Some(&node.id));
-                }
-            }
             NodeKind::If {
                 condition,
                 decide,
@@ -941,9 +1312,12 @@ impl<'a> Checker<'a> {
                 let has_condition = condition.as_deref().is_some_and(|c| !js_trim(c).is_empty());
                 if has_condition == decide.is_some() {
                     self.add(
-                        "An If node needs either a condition or decide \"mono\", not both or neither",
+                        "An If node needs either a condition or decide \"ai\", not both or neither",
                         Some(&node.id),
                     );
+                }
+                if decide.is_some() {
+                    self.check_decision_model(&node.id, &format!("The If node \"{}\"", node.id));
                 }
                 if has_condition {
                     if let Some(problem) = condition.as_deref().and_then(condition_syntax_problem) {
@@ -966,8 +1340,14 @@ impl<'a> Checker<'a> {
                 let has_value = value.as_deref().is_some_and(|v| !js_trim(v).is_empty());
                 if has_value == decide.is_some() {
                     self.add(
-                        "A Switch node needs either a value or decide \"mono\", not both or neither",
+                        "A Switch node needs either a value or decide \"ai\", not both or neither",
                         Some(&node.id),
+                    );
+                }
+                if decide.is_some() {
+                    self.check_decision_model(
+                        &node.id,
+                        &format!("The Switch node \"{}\"", node.id),
                     );
                 }
                 if cases.is_empty() {
@@ -1029,24 +1409,13 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            NodeKind::Report { template } => {
-                if node.parent.is_some() {
-                    self.add(
-                        "The Report node cannot be inside a For each",
-                        Some(&node.id),
-                    );
-                }
-                if let Some(template) = template.as_deref().filter(|t| !t.is_empty()) {
-                    self.check_report_template(node, template);
-                }
-            }
         }
     }
 
-    /// The report is rendered with `inputs`, `run`, `results` and the outputs of top-level nodes
-    /// (see `compose_report`). Steps inside a For each, and its loop variable, are not in that
-    /// scope: their outputs reach the report through `results`.
-    fn check_report_template(&mut self, node: &Node, template: &str) {
+    /// The summary is rendered with `inputs`, `run`, `trigger`, `results` and the outputs of
+    /// top-level nodes (see `compose_report`). Steps inside a For each, and its loop variable, are
+    /// not in that scope: their outputs reach the summary through `results`.
+    fn check_summary_template(&mut self, template: &str) {
         let loop_names: HashSet<String> = self.w.nodes.iter().filter_map(item_name).collect();
         let mut readable: Vec<String> = Vec::new();
         for v in template_vars(template) {
@@ -1058,9 +1427,9 @@ impl<'a> Checker<'a> {
             if let Some(parent) = target.and_then(|t| t.parent.as_deref()) {
                 self.add(
                     format!(
-                        "The report cannot read \"{v}\": steps inside a For each are listed in {{{{results}}}} (or use {{{{{parent}.results}}}})."
+                        "The summary cannot read \"{v}\": steps inside a For each are listed in {{{{results}}}} (or use {{{{{parent}.results}}}})."
                     ),
-                    Some(&node.id),
+                    None,
                 );
             } else if target.is_none()
                 && head != "inputs"
@@ -1069,9 +1438,9 @@ impl<'a> Checker<'a> {
             {
                 self.add(
                     format!(
-                        "The report cannot read \"{v}\": the loop variable only exists inside a For each; use {{{{results}}}}."
+                        "The summary cannot read \"{v}\": the loop variable only exists inside a For each; use {{{{results}}}}."
                     ),
-                    Some(&node.id),
+                    None,
                 );
             } else {
                 readable.push(v);
@@ -1082,14 +1451,15 @@ impl<'a> Checker<'a> {
             .chain(REPORT_RUN_VARS.iter())
             .copied()
             .collect();
-        let scope = self.scope_of(&node.id);
-        self.check_var_list(
-            &readable,
-            Some(&node.id),
-            &scope,
-            &HashSet::new(),
-            &run_vars,
-        );
+        // Every top-level node has run by the time the summary is written.
+        let scope: HashSet<String> = self
+            .w
+            .nodes
+            .iter()
+            .filter(|n| n.parent.is_none())
+            .map(|n| n.id.clone())
+            .collect();
+        self.check_var_list(&readable, None, &scope, &HashSet::new(), &run_vars);
     }
 }
 
@@ -1189,9 +1559,39 @@ fn requirement_problem(r: &Requirement) -> Option<String> {
     None
 }
 
+/// What a template in node `node_id` may refer to, by the same rules `validate_workflow` applies
+/// to it: the nodes whose output is in scope and the loop variable names (innermost first).
+/// `None` when the workflow has no such node. The variable list of the inspector is built on this
+/// so it can never offer what validation would refuse.
+pub(super) fn node_scope(w: &Workflow, node_id: &str) -> Option<(HashSet<String>, Vec<String>)> {
+    let c = Checker {
+        w,
+        windows: false,
+        g: Graph::new(w),
+        issues: Vec::new(),
+        ancestors_cache: RefCell::default(),
+        descendants_cache: RefCell::default(),
+    };
+    let node = c.g.by_id.get(node_id).copied()?;
+    // Innermost first; a name an inner loop shares with an outer one is the inner loop's.
+    let mut items: Vec<String> = Vec::new();
+    for name in c.parent_chain(node).iter().filter_map(|p| item_name(p)) {
+        if !items.contains(&name) {
+            items.push(name);
+        }
+    }
+    Some((c.scope_of(node_id), items))
+}
+
 pub fn validate_workflow(w: &Workflow) -> Vec<WorkflowIssue> {
+    validate_workflow_on(w, cfg!(windows))
+}
+
+/// `validate_workflow` for an app that runs on Windows or not.
+pub fn validate_workflow_on(w: &Workflow, windows: bool) -> Vec<WorkflowIssue> {
     let mut c = Checker {
         w,
+        windows,
         g: Graph::new(w),
         issues: Vec::new(),
         ancestors_cache: RefCell::default(),
@@ -1200,35 +1600,53 @@ pub fn validate_workflow(w: &Workflow) -> Vec<WorkflowIssue> {
 
     // --- structure ---------------------------------------------------------------------------
     let triggers: Vec<&Node> = w.nodes.iter().filter(|n| n.is_trigger()).collect();
-    if triggers.len() != 1 {
+    if triggers.is_empty() {
+        c.add("A workflow needs at least one trigger (found 0)", None);
+    } else if triggers.len() > TRIGGERS_MAX {
         c.add(
             format!(
-                "A workflow needs exactly one trigger (found {})",
+                "A workflow can have at most {TRIGGERS_MAX} triggers (found {})",
                 triggers.len()
             ),
             None,
         );
     }
-    let reports: Vec<&Node> = w
-        .nodes
-        .iter()
-        .filter(|n| matches!(n.kind, NodeKind::Report { .. }))
-        .collect();
-    if reports.len() != 1 {
-        c.add(
-            format!(
-                "A workflow needs exactly one Report node (found {})",
-                reports.len()
-            ),
-            None,
-        );
-    } else if triggers.len() == 1 {
-        let reachable = reach(&triggers[0].id, &c.g.next);
-        if !reachable.contains(reports[0].id.as_str()) {
-            c.add(
-                "The Report node must be reachable from the trigger",
-                Some(&reports[0].id),
-            );
+    if triggers.len() > 1 {
+        // Any trigger can start a run, so each must lead to the same first step.
+        let all: Vec<Vec<String>> = triggers
+            .iter()
+            .map(|t| {
+                let mut next: Vec<String> =
+                    c.g.next
+                        .get(t.id.as_str())
+                        .map(|n| n.iter().map(|s| s.to_string()).collect())
+                        .unwrap_or_default();
+                next.sort_unstable();
+                next.dedup();
+                next
+            })
+            .collect();
+        for (trigger, steps) in triggers.iter().zip(&all) {
+            if steps.is_empty() {
+                c.add(
+                    format!(
+                        "Trigger \"{}\" is not connected: every trigger must lead to the same first step",
+                        trigger.id
+                    ),
+                    Some(&trigger.id),
+                );
+            } else if *steps != all[0] {
+                c.add(
+                    format!(
+                        "Trigger \"{}\" leads to {}, but \"{}\" leads to {}: every trigger must lead to the same first step",
+                        trigger.id,
+                        steps.join(", "),
+                        triggers[0].id,
+                        all[0].join(", ")
+                    ),
+                    Some(&trigger.id),
+                );
+            }
         }
     }
 
@@ -1313,6 +1731,8 @@ pub fn validate_workflow(w: &Workflow) -> Vec<WorkflowIssue> {
             None,
         );
     }
+
+    c.check_workspace();
 
     // --- per node, in the order the user reads them ------------------------------------------
     for node in &w.nodes {
@@ -1399,27 +1819,17 @@ pub fn validate_workflow(w: &Workflow) -> Vec<WorkflowIssue> {
                 None => {}
             }
         }
-        if from.is_some_and(|n| matches!(n.kind, NodeKind::Report { .. })) && e.loop_spec.is_none()
-        {
-            c.add(
-                format!(
-                    "Edge {} -> {} leaves the Report node; the Report node must be the end",
-                    e.from, e.to
-                ),
-                Some(&e.from),
-            );
-        }
         let (Some(spec), Some(from), Some(to)) = (&e.loop_spec, from, to) else {
             continue;
         };
 
         if !matches!(
             from.kind,
-            NodeKind::Session { .. } | NodeKind::Command { .. } | NodeKind::AskMono { .. }
+            NodeKind::Session { .. } | NodeKind::Command { .. }
         ) {
             c.add(
                 format!(
-                    "Loop edge {} -> {}: a loop can only start from a session, command or Ask Mono node",
+                    "Loop edge {} -> {}: a loop can only start from a session or command node",
                     e.from, e.to
                 ),
                 Some(&e.from),
@@ -1467,11 +1877,13 @@ pub fn validate_workflow(w: &Workflow) -> Vec<WorkflowIssue> {
                 Some(&e.from),
             );
         }
-        if spec.decide != "mono" {
+        if is_ai_decide(&spec.decide) {
+            c.check_decision_model(&e.from, &format!("Loop edge {} -> {}", e.from, e.to));
+        } else {
             if js_trim(&spec.decide).is_empty() {
                 c.add(
                     format!(
-                        "Loop edge {} -> {}: decide must be \"mono\" or a condition",
+                        "Loop edge {} -> {}: decide must be \"ai\" or a condition",
                         e.from, e.to
                     ),
                     Some(&e.from),
@@ -1491,5 +1903,344 @@ pub fn validate_workflow(w: &Workflow) -> Vec<WorkflowIssue> {
         }
     }
 
+    if let Some(template) = w.summary_template.as_deref().filter(|t| !t.is_empty()) {
+        c.check_text_in(None, "summaryTemplate", template, false);
+        c.check_summary_template(template);
+    }
+
     c.issues
+}
+
+// --- warnings ------------------------------------------------------------------------------
+
+/// What a step with a checkout of its own shares with other steps: steps with the same key write
+/// into the same folder. `None` for a step that is not on this computer or writes nowhere shared.
+fn worktree_key(w: &Workflow, g: &Graph, node: &Node, depth: usize) -> Option<String> {
+    let project = |own: &str| {
+        let own = js_trim(own);
+        if own.is_empty() {
+            js_trim(&w.workspace.project).to_string()
+        } else {
+            own.to_string()
+        }
+    };
+    let run_key = |own: &str| {
+        if w.workspace.per_run() {
+            // One worktree per run, and one per branch of a For each.
+            format!("run:{}", node.parent.as_deref().unwrap_or(""))
+        } else {
+            format!("root:{}", project(own))
+        }
+    };
+    match &node.kind {
+        NodeKind::Session {
+            project: own,
+            checkout,
+            target: None,
+            ..
+        } => match checkout {
+            Checkout::Run => Some(run_key(own)),
+            Checkout::Root => Some(format!("root:{}", project(own))),
+            Checkout::Existing(path) => Some(format!("path:{path}")),
+            Checkout::NewWorktree => Some(format!("own:{}", node.id)),
+            Checkout::WorktreeOf(other) if depth < 8 => g
+                .by_id
+                .get(other.as_str())
+                .and_then(|n| worktree_key(w, g, n, depth + 1)),
+            Checkout::WorktreeOf(_) => None,
+        },
+        NodeKind::Command {
+            project: own, cwd, ..
+        } => match cwd {
+            None => Some(run_key(own)),
+            Some(Cwd::Root) => Some(format!("root:{}", project(own))),
+            Some(Cwd::WorktreeOf(other)) if depth < 8 => g
+                .by_id
+                .get(other.as_str())
+                .and_then(|n| worktree_key(w, g, n, depth + 1)),
+            Some(Cwd::WorktreeOf(_)) => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether `a` and `b` sit on different sides of one If or Switch, so only one of them runs.
+fn exclusive(g: &Graph, w: &Workflow, a: &str, b: &str) -> bool {
+    let side = |to: &str| -> HashSet<String> {
+        let mut set: HashSet<String> = reach(to, &g.next).into_iter().map(str::to_string).collect();
+        set.insert(to.to_string());
+        set
+    };
+    for node in &w.nodes {
+        if !matches!(node.kind, NodeKind::If { .. } | NodeKind::Switch { .. }) {
+            continue;
+        }
+        let outs: Vec<(&str, &str)> = w
+            .edges
+            .iter()
+            .filter(|e| e.loop_spec.is_none() && e.from == node.id)
+            .filter_map(|e| e.handle.as_ref().map(|h| (h.as_str(), e.to.as_str())))
+            .collect();
+        for (h1, t1) in &outs {
+            for (h2, t2) in &outs {
+                if h1 == h2 {
+                    continue;
+                }
+                let (s1, s2) = (side(t1), side(t2));
+                if s1.contains(a) && s2.contains(b) && !s2.contains(a) && !s1.contains(b) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// The steps and the workspace that name a project the app does not have (D3: projects resolve
+/// against the app's projects only). A project that is `{{inputs.<name>}}` is judged by the value
+/// the input holds, when it has one; empty means the workspace project. `projects` are the app's
+/// project paths.
+pub fn unknown_project_issues(w: &Workflow, projects: &[String]) -> Vec<WorkflowIssue> {
+    let known = |text: &str| -> Option<bool> {
+        let text = js_trim(text);
+        if text.is_empty() {
+            return None;
+        }
+        let path = match project_ref(text) {
+            Some(name) => match w.input_values.get(name) {
+                Some(super::model::InputValue::String(path)) if !js_trim(path).is_empty() => {
+                    path.clone()
+                }
+                _ => return None,
+            },
+            None if text.contains("{{") => return None,
+            None => text.to_string(),
+        };
+        Some(crate::mono::resolve_project(projects, &path).is_ok())
+    };
+    let mut out = Vec::new();
+    if known(&w.workspace.project) == Some(false) {
+        out.push(WorkflowIssue {
+            node_id: None,
+            message: format!(
+                "workspace.project \"{}\" is not one of the app's projects: add it to the app or pick another",
+                js_trim(&w.workspace.project)
+            ),
+        });
+    }
+    for node in &w.nodes {
+        let project = match &node.kind {
+            NodeKind::Session { project, .. } | NodeKind::Command { project, .. } => project,
+            NodeKind::Event(EventTrigger {
+                project: Some(project),
+                ..
+            }) => project,
+            _ => continue,
+        };
+        if known(project) == Some(false) {
+            out.push(WorkflowIssue {
+                node_id: Some(node.id.clone()),
+                message: format!(
+                    "project \"{}\" is not one of the app's projects: add it to the app or pick another",
+                    js_trim(project)
+                ),
+            });
+        }
+    }
+    out
+}
+
+/// Advice about a definition that never blocks a save or a run: a risk the user may accept.
+/// Today it covers steps that can run at the same time in one worktree (D25 included).
+pub fn workflow_warnings(w: &Workflow) -> Vec<WorkflowIssue> {
+    let g = Graph::new(w);
+    let mut out = Vec::new();
+    let writers: Vec<(&Node, String)> = w
+        .nodes
+        .iter()
+        .filter_map(|n| worktree_key(w, &g, n, 0).map(|key| (n, key)))
+        .collect();
+    let mut ancestors: HashMap<&str, HashSet<&str>> = HashMap::new();
+    for (n, _) in &writers {
+        ancestors.insert(n.id.as_str(), reach(n.id.as_str(), &g.prev));
+    }
+    for (i, (a, key_a)) in writers.iter().enumerate() {
+        for (b, key_b) in &writers[i + 1..] {
+            if key_a != key_b || a.id == b.id {
+                continue;
+            }
+            let ordered = ancestors[a.id.as_str()].contains(b.id.as_str())
+                || ancestors[b.id.as_str()].contains(a.id.as_str());
+            if ordered || exclusive(&g, w, &a.id, &b.id) {
+                continue;
+            }
+            let place = if key_a.starts_with("run:") {
+                "the run worktree".to_string()
+            } else if let Some(project) = key_a.strip_prefix("root:") {
+                format!("the project folder {project}")
+            } else if let Some(path) = key_a.strip_prefix("path:") {
+                format!("the folder {path}")
+            } else {
+                "the same worktree".to_string()
+            };
+            out.push(WorkflowIssue {
+                node_id: Some(b.id.clone()),
+                message: format!(
+                    "Steps \"{}\" and \"{}\" can run at the same time and both write into {place}: connect one after the other, or give one a checkout of its own (newWorktree)",
+                    a.id, b.id
+                ),
+            });
+        }
+    }
+    // The items of a For each go in parallel: a step that writes into a folder shared by every
+    // item (the project folder or a named one) races with itself.
+    for (node, key) in &writers {
+        if !(key.starts_with("root:") || key.starts_with("path:")) {
+            continue;
+        }
+        let parallel = std::iter::successors(node.parent.as_deref(), |id| {
+            g.by_id.get(id).and_then(|n| n.parent.as_deref())
+        })
+        .filter_map(|id| g.by_id.get(id))
+        .find_map(|n| match &n.kind {
+            NodeKind::ForEach { max_parallel, .. } => {
+                Some(max_parallel.unwrap_or(f64::from(DEFAULT_MAX_PARALLEL)))
+            }
+            _ => None,
+        });
+        if parallel.is_some_and(|p| p > 1.0) {
+            let place = match key.strip_prefix("root:") {
+                Some(project) => format!("the project folder {project}"),
+                None => format!("the folder {}", key.trim_start_matches("path:")),
+            };
+            out.push(WorkflowIssue {
+                node_id: Some(node.id.clone()),
+                message: format!(
+                    "Step \"{}\" runs for several items at the same time and every item writes into {place}: lower maxParallel to 1, or give each item a worktree of its own (checkout run with a perRun workspace, or newWorktree)",
+                    node.id
+                ),
+            });
+        }
+    }
+    // Issue and PR text from outside people goes straight into the prompt of a step downstream
+    // of an event trigger, so full access there lets a stranger steer an unattended agent.
+    for node in &w.nodes {
+        if node.kind.session_access() == FULL_ACCESS
+            && reach(node.id.as_str(), &g.prev).iter().any(|a| {
+                g.by_id
+                    .get(a)
+                    .is_some_and(|n| matches!(n.kind, NodeKind::Event(_)))
+            })
+        {
+            out.push(WorkflowIssue {
+                node_id: Some(node.id.clone()),
+                message: format!(
+                    "Step \"{}\" has full access and runs after an event trigger: text from an issue or pull request, which anyone may write, reaches its prompt and the agent could run commands unattended. Use auto-accept-edits or auto instead",
+                    node.id
+                ),
+            });
+        }
+    }
+    // Without a worktree per run (mode none, or perRun with no workspace.project, which makes
+    // none), runs that go at once write into the same project folder.
+    let shared_root =
+        |key: &str| key.starts_with("root:") || (key.starts_with("run:") && !w.workspace.per_run());
+    let concurrent = w.concurrency.limit() > 1;
+    if concurrent && !w.workspace.per_run() && writers.iter().any(|(_, key)| shared_root(key)) {
+        let why = if w.workspace.mode == WorkspaceMode::None {
+            "with workspace mode none"
+        } else {
+            "with no workspace project, so no run worktree is made"
+        };
+        out.push(WorkflowIssue {
+            node_id: None,
+            message: format!(
+                "Up to {} runs of this workflow can go at the same time and, {why}, its steps write into the project folder itself: set concurrency.max to 1, or let each run work in its own worktree (workspace mode perRun with a project)",
+                w.concurrency.limit()
+            ),
+        });
+    }
+    out
+}
+
+/// Where the model an AI decision runs on came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DecisionModelSource {
+    /// The workflow's `decisionModel`.
+    Workflow,
+    /// The nearest upstream session node.
+    Session(NodeId),
+}
+
+/// The harness, model and effort an AI decision is asked with. From a session node, a field the
+/// node leaves unset is `None`: the runner then uses the app's default for a new session, as that
+/// node would.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedDecisionModel {
+    pub source: DecisionModelSource,
+    pub harness: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+/// The model the AI decision of `node_id` (an If, a Switch, or the source node of a loop edge)
+/// runs on: the workflow's `decisionModel` when it is set, otherwise the harness and model of the
+/// nearest upstream session node (the node itself counts, for a loop edge on a session). `None`
+/// when neither exists, which validation reports. Pure: the runner calls it too.
+pub fn decision_model_for(w: &Workflow, node_id: &str) -> Option<ResolvedDecisionModel> {
+    if let Some(model) = &w.decision_model {
+        return Some(ResolvedDecisionModel {
+            source: DecisionModelSource::Workflow,
+            harness: Some(model.harness.clone()),
+            model: model.model.clone(),
+            effort: model.effort.clone(),
+        });
+    }
+    let g = Graph::new(w);
+    g.by_id.get(node_id)?;
+    let position: HashMap<&str, usize> =
+        g.order.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+    let mut seen: HashSet<&str> = HashSet::from([node_id]);
+    let mut level: Vec<&str> = vec![node_id];
+    while !level.is_empty() {
+        // The nearest wins; among equals the one defined first.
+        let nearest = level
+            .iter()
+            .copied()
+            .filter(|id| {
+                g.by_id
+                    .get(id)
+                    .is_some_and(|n| matches!(n.kind, NodeKind::Session { .. }))
+            })
+            .min_by_key(|id| position.get(id).copied().unwrap_or(usize::MAX));
+        if let Some(id) = nearest {
+            if let Some(NodeKind::Session {
+                harness,
+                model,
+                effort,
+                ..
+            }) = g.by_id.get(id).map(|n| &n.kind)
+            {
+                let set = |v: &Option<String>| v.clone().filter(|v| !v.is_empty());
+                return Some(ResolvedDecisionModel {
+                    source: DecisionModelSource::Session(id.to_string()),
+                    harness: set(harness),
+                    model: set(model),
+                    effort: set(effort),
+                });
+            }
+        }
+        let mut next: Vec<&str> = Vec::new();
+        for id in &level {
+            let node = g.by_id.get(id).copied();
+            let parent = node.and_then(|n| n.parent.as_deref());
+            for before in g.prev.get(id).into_iter().flatten().copied().chain(parent) {
+                if g.by_id.contains_key(before) && seen.insert(before) {
+                    next.push(before);
+                }
+            }
+        }
+        level = next;
+    }
+    None
 }

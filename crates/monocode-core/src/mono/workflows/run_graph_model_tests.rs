@@ -90,7 +90,7 @@ fn node_ids(nodes: &[&FlowNode]) -> Vec<String> {
 fn linear() -> Workflow {
     let mut w = workflow();
     w.nodes = vec![manual(), session("dev", json!({})), report()];
-    w.edges = vec![Edge::new("trigger", "dev"), Edge::new("dev", "report")];
+    w.edges = vec![Edge::new("start", "dev"), Edge::new("dev", "report")];
     w
 }
 
@@ -107,10 +107,12 @@ fn each_workflow() -> Workflow {
         report(),
     ];
     w.edges = vec![
-        Edge::new("trigger", "each"),
+        Edge::new("start", "each"),
         Edge::new("dev", "review"),
         Edge::new("each", "report"),
     ];
+    // Positions given in the tests below are left to right ones, so they are kept.
+    w.ui = Some(WorkflowUi::lr());
     w
 }
 
@@ -128,7 +130,7 @@ fn node_status(s: RunNodeStatus) -> NodeStatus {
 
 fn each_run(statuses: &[RunNodeStatus]) -> WorkflowRun {
     let mut nodes = vec![
-        nr("trigger"),
+        nr("start"),
         NodeRun {
             status: NodeStatus::Running,
             ..nr("each")
@@ -157,6 +159,7 @@ fn pending(count: usize) -> WorkflowRun {
 }
 
 fn move_node(w: &mut Workflow, id: &str, x: f64, y: f64) {
+    w.ui = Some(WorkflowUi::lr());
     w.nodes.iter_mut().find(|m| m.id == id).unwrap().ui = Some(Ui { x, y });
 }
 
@@ -174,7 +177,7 @@ fn linear_run_maps_statuses_and_labels() {
     let r = WorkflowRun {
         definition: linear(),
         nodes: vec![
-            nr("trigger"),
+            nr("start"),
             NodeRun {
                 started_at: Some(1000),
                 ended_at: Some(13000),
@@ -185,14 +188,14 @@ fn linear_run_maps_statuses_and_labels() {
         ..run()
     };
     let RunGraph { nodes, edges } = graph(&r, RunView::Lanes);
-    assert_eq!(state_of_node(&nodes, "trigger").status, Done);
+    assert_eq!(state_of_node(&nodes, "start").status, Done);
     assert_eq!(state_of_node(&nodes, "dev").status, Done);
     assert!(state_of_node(&nodes, "dev").label.starts_with("Done"));
     assert!(state_of_node(&nodes, "dev").label.contains("12s"));
     assert_eq!(state_of_node(&nodes, "dev").node_run_key, "dev|");
     assert_eq!(state_of_node(&nodes, "report").status, Pending);
     assert_eq!(
-        edge_of(&edges, "trigger", "dev", None).run,
+        edge_of(&edges, "start", "dev", None).run,
         Some(RunEdgeState::Taken)
     );
     // Spec 5.1: a done source takes its edge even though the target has not started.
@@ -207,7 +210,7 @@ fn an_edge_out_of_a_done_node_is_taken_whether_its_target_is_pending_or_skipped(
     for target in [NodeStatus::Pending, NodeStatus::Skipped] {
         let r = WorkflowRun {
             definition: linear(),
-            nodes: vec![nr("trigger"), nr("dev"), nr_in("report", "", target)],
+            nodes: vec![nr("start"), nr("dev"), nr_in("report", "", target)],
             ..run()
         };
         let g = graph(&r, RunView::Lanes);
@@ -219,7 +222,7 @@ fn an_edge_out_of_a_done_node_is_taken_whether_its_target_is_pending_or_skipped(
     let not_done = WorkflowRun {
         definition: linear(),
         nodes: vec![
-            nr("trigger"),
+            nr("start"),
             nr_in("dev", "", NodeStatus::Failed),
             nr_in("report", "", NodeStatus::Pending),
         ],
@@ -242,14 +245,14 @@ fn if_marks_only_the_taken_side() {
         session("no", json!({})),
     ];
     w.edges = vec![
-        Edge::new("trigger", "check"),
+        Edge::new("start", "check"),
         super::fixtures::edge(r#"{"from": "check", "to": "yes", "handle": "true"}"#),
         super::fixtures::edge(r#"{"from": "check", "to": "no", "handle": "false"}"#),
     ];
     let r = WorkflowRun {
         definition: w,
         nodes: vec![
-            nr("trigger"),
+            nr("start"),
             NodeRun {
                 decision: Some(Decision {
                     value: "true".into(),
@@ -287,7 +290,7 @@ fn keeps_the_duration_next_to_a_decision_a_failure_or_a_stop() {
                 }),
                 started_at: Some(0),
                 ended_at: Some(12_000),
-                ..nr("trigger")
+                ..nr("start")
             },
             NodeRun {
                 error: Some("Exit code 2".into()),
@@ -305,7 +308,7 @@ fn keeps_the_duration_next_to_a_decision_a_failure_or_a_stop() {
     };
     let RunGraph { nodes, .. } = graph(&r, RunView::Lanes);
     assert_eq!(
-        state_of_node(&nodes, "trigger").label,
+        state_of_node(&nodes, "start").label,
         "Done · loop: needs tests · 12s"
     );
     assert_eq!(
@@ -322,7 +325,7 @@ fn running_node_and_active_edge() {
         definition: linear(),
         status: RunStatus::Running,
         nodes: vec![
-            nr("trigger"),
+            nr("start"),
             NodeRun {
                 started_at: Some(now - 180_000),
                 ..nr_in("dev", "", NodeStatus::Running)
@@ -335,7 +338,7 @@ fn running_node_and_active_edge() {
     assert_eq!(state_of_node(&nodes, "dev").status, Running);
     assert_eq!(state_of_node(&nodes, "dev").label, "Running 3m");
     assert_eq!(
-        edge_of(&edges, "trigger", "dev", None).run,
+        edge_of(&edges, "start", "dev", None).run,
         Some(RunEdgeState::Active)
     );
 }
@@ -346,7 +349,7 @@ fn asking_a_loop_question_shows_waiting() {
         definition: linear(),
         status: RunStatus::Running,
         nodes: vec![
-            nr("trigger"),
+            nr("start"),
             NodeRun {
                 started_at: Some(1),
                 ended_at: Some(2),
@@ -358,7 +361,7 @@ fn asking_a_loop_question_shows_waiting() {
     };
     let RunGraph { nodes, .. } = graph(&r, RunView::Lanes);
     assert_eq!(state_of_node(&nodes, "dev").status, RunNodeStatus::Waiting);
-    assert_eq!(state_of_node(&nodes, "dev").label, "Asking the Mono");
+    assert_eq!(state_of_node(&nodes, "dev").label, "Asking the AI");
 }
 
 #[test]
@@ -367,7 +370,7 @@ fn waiting_for_approval_and_a_failure_show_their_own_state() {
         definition: linear(),
         status: RunStatus::Running,
         nodes: vec![
-            nr("trigger"),
+            nr("start"),
             NodeRun {
                 error: Some("Exit code 2".into()),
                 ..nr_in("dev", "", NodeStatus::Failed)
@@ -421,47 +424,62 @@ fn lanes_view_fans_a_for_each_into_one_lane_per_item() {
     let one = pending(1);
     let lone_graph = graph(&one, RunView::Lanes);
     let lone = lone_graph.nodes.iter().find(|n| n.id == "each").unwrap();
-    assert!(group.width > lone.width);
-    // Lanes sit side by side without overlapping.
-    let xs: Vec<f32> = (0..4)
-        .map(|i| {
-            nodes
-                .iter()
-                .find(|n| n.id == format!("dev@each#{i}"))
-                .unwrap()
-                .position
-                .x
-        })
-        .collect();
-    for i in 1..xs.len() {
-        assert!(xs[i] - xs[i - 1] >= LANE_CARD_W + LANE_GAP);
+    assert!(group.height > lone.height);
+    assert_eq!(group.width, lone.width);
+    // Lanes are titled rows stacked top to bottom without overlapping, all at the same x.
+    let at = |i: usize| {
+        nodes
+            .iter()
+            .find(|n| n.id == format!("dev@each#{i}"))
+            .unwrap()
+            .position
+    };
+    for i in 1..4 {
+        assert_eq!(at(i).x, at(0).x);
+        assert!(at(i).y - at(i - 1).y >= NODE_H + LANE_HEADER + LANE_GAP);
     }
 }
 
 #[test]
-fn lanes_view_is_compact_four_lanes_of_two_nodes_fit_a_narrow_panel() {
+fn a_loop_inside_the_lanes_leaves_room_for_its_line_before_the_next_title() {
+    let mut r = each_run(&[Done, Running]);
+    let gap = |r: &WorkflowRun| {
+        let nodes = graph(r, RunView::Lanes).nodes;
+        let y = |id: &str| nodes.iter().find(|n| n.id == id).unwrap().position.y;
+        y("dev@each#1") - y("dev@each#0")
+    };
+    let plain = gap(&r);
+    r.definition.edges.push(super::fixtures::edge(
+        r#"{"from": "review", "to": "dev", "loop": {"maxRounds": 3, "decide": "mono"}}"#,
+    ));
+    assert_eq!(gap(&r), plain + GROUP_LOOP);
+}
+
+#[test]
+fn lanes_view_stacks_four_rows_of_the_boards_own_cards() {
     let r = each_run(&[Done, Running, Failed, Pending]);
-    let RunGraph { nodes, edges } = graph(&r, RunView::Lanes);
+    let RunGraph { nodes, .. } = graph(&r, RunView::Lanes);
     let group = nodes.iter().find(|n| n.id == "each").unwrap();
-    assert!(group.width <= 500.0);
+    let one = graph(&pending(1), RunView::Lanes);
+    let lone = one.nodes.iter().find(|n| n.id == "each").unwrap();
+    // The frame keeps its width and grows by one titled row for each lane after the first.
+    assert_eq!(group.width, lone.width);
+    assert!(
+        (group.height - lone.height - 3.0 * (NODE_H + LANE_HEADER + LANE_GAP)).abs() < 0.01,
+        "{} vs {}",
+        group.height,
+        lone.height
+    );
     let kids = children(&nodes);
-    assert!(kids
-        .iter()
-        .all(|n| n.width == LANE_CARD_W && n.data.compact));
+    assert!(kids.iter().all(|n| n.width == NODE_W));
     // Every card stays inside the group box.
     for k in &kids {
         assert!(k.position.x + k.width <= group.width);
+        assert!(k.position.y + k.height <= group.height);
     }
-    assert!(edges
-        .iter()
-        .filter(|e| e.source.starts_with("dev@"))
-        .all(|e| e.compact));
-    // One lane or the single view keeps the board's cards.
+    // The single view shows one row, as before.
     let single = graph(&r, RunView::Single);
-    assert!(children(&single.nodes)
-        .iter()
-        .all(|n| n.width == NODE_W && !n.data.compact));
-    assert!(single.edges.iter().all(|e| !e.compact));
+    assert_eq!(children(&single.nodes).len(), 2);
 }
 
 #[test]
@@ -610,7 +628,7 @@ fn empty_and_failed_for_each_have_no_lanes() {
         definition: each_workflow(),
         items: BTreeMap::new(),
         nodes: vec![
-            nr("trigger"),
+            nr("start"),
             NodeRun {
                 error: Some("Expected a list for {{trigger.tickets}}".into()),
                 ..nr_in("each", "", NodeStatus::Failed)
@@ -644,10 +662,10 @@ fn places_nodes_without_positions_like_the_board() {
 }
 
 #[test]
-fn keeps_a_widened_group_clear_of_a_sibling_beside_it() {
+fn a_group_with_lanes_stays_as_wide_so_a_sibling_beside_it_stays_clear_and_in_place() {
     let mut w = each_workflow();
     move_node(&mut w, "each", 0.0, 100.0);
-    move_node(&mut w, "report", 300.0, 100.0);
+    move_node(&mut w, "report", 700.0, 100.0);
     let r = WorkflowRun {
         definition: w,
         ..each_run(&[Done, Done, Done])
@@ -656,6 +674,7 @@ fn keeps_a_widened_group_clear_of_a_sibling_beside_it() {
     let group = g.nodes.iter().find(|n| n.id == "each").unwrap();
     let report = g.nodes.iter().find(|n| n.id == "report").unwrap();
     assert!(report.position.x >= group.position.x + group.width);
+    assert_eq!(report.position, Point { x: 700.0, y: 100.0 });
 }
 
 #[test]
@@ -665,7 +684,7 @@ fn renders_a_run_saved_before_history_existed() {
         definition: each_workflow(),
         items: BTreeMap::new(),
         nodes: vec![
-            nr("trigger"),
+            nr("start"),
             nr_in("each", "", NodeStatus::Pending),
             nr_in("report", "", NodeStatus::Pending),
         ],
@@ -703,7 +722,7 @@ fn shows_the_round_on_a_node_that_looped_and_a_loop_edge_as_taken() {
         session("review", json!({})),
     ];
     w.edges = vec![
-        Edge::new("trigger", "dev"),
+        Edge::new("start", "dev"),
         Edge::new("dev", "review"),
         super::fixtures::edge(
             r#"{"from": "review", "to": "dev", "loop": {"maxRounds": 3, "decide": "mono"}}"#,
@@ -713,7 +732,7 @@ fn shows_the_round_on_a_node_that_looped_and_a_loop_edge_as_taken() {
         definition: w,
         status: RunStatus::Running,
         nodes: vec![
-            nr("trigger"),
+            nr("start"),
             NodeRun {
                 round: 2,
                 started_at: Some(NOW),
@@ -760,7 +779,7 @@ fn a_for_each_in_a_loop_whose_current_round_failed_shows_that_round() {
         definition: each_workflow(),
         items: items(json!({"each@r1": [{"title": "Old A"}]})),
         nodes: vec![
-            nr("trigger"),
+            nr("start"),
             NodeRun {
                 round: 2,
                 error: Some("Expected a list for {{trigger.tickets}}".into()),
@@ -802,7 +821,7 @@ fn no_items_is_only_for_a_for_each_that_expanded_to_an_empty_list() {
             definition: each_workflow(),
             items: BTreeMap::new(),
             nodes: vec![
-                nr("trigger"),
+                nr("start"),
                 NodeRun {
                     error: error.map(str::to_string),
                     ..nr_in("each", "", status)
@@ -815,7 +834,7 @@ fn no_items_is_only_for_a_for_each_that_expanded_to_an_empty_list() {
     let no_record = WorkflowRun {
         definition: each_workflow(),
         items: BTreeMap::new(),
-        nodes: vec![nr("trigger")],
+        nodes: vec![nr("start")],
         ..run()
     };
     assert_eq!(views(&no_record)[0].summary, "Not started");
@@ -825,22 +844,24 @@ fn no_items_is_only_for_a_for_each_that_expanded_to_an_empty_list() {
     let empty = WorkflowRun {
         definition: each_workflow(),
         items: items(json!({"each": []})),
-        nodes: vec![nr("trigger"), nr("each")],
+        nodes: vec![nr("start"), nr("each")],
         ..run()
     };
     assert_eq!(views(&empty)[0].summary, "No items");
 }
 
 #[test]
-fn defaults_to_single_view_when_the_children_sit_side_by_side() {
+fn a_long_row_of_children_keeps_the_lanes_view_because_the_rows_stack() {
     let mut w = each_workflow();
     move_node(&mut w, "dev", 16.0, 32.0);
-    move_node(&mut w, "review", 300.0, 32.0);
+    move_node(&mut w, "review", 16.0 + 3.0 * (232.0 + 72.0), 32.0);
     let r = WorkflowRun {
         definition: w,
         ..pending(2)
     };
-    assert_eq!(default_run_view(&r), RunView::Single);
+    assert_eq!(default_run_view(&r), RunView::Lanes);
+    // Many items or many nodes still ask for one lane at a time.
+    assert_eq!(default_run_view(&pending(5)), RunView::Single);
 }
 
 #[test]
@@ -857,7 +878,7 @@ fn moves_everything_a_grown_group_would_cover_cascading() {
         json!({"ui": {"x": 0, "y": 300.0 + 48.0 + 4.0}}),
     ));
     move_node(&mut w, "each", 0.0, 0.0);
-    move_node(&mut w, "trigger", 600.0, 400.0);
+    move_node(&mut w, "start", 600.0, 400.0);
     move_node(&mut w, "report", 600.0, 500.0);
     let r = WorkflowRun {
         definition: w,
@@ -892,12 +913,12 @@ fn moves_each_node_below_or_beside_a_widened_group_exactly_once() {
         put(
             &mut w,
             format!("side{i}"),
-            300.0 + i as f64 * (232.0 + 10.0),
+            700.0 + i as f64 * (232.0 + 10.0),
             50.0,
         );
     }
     move_node(&mut w, "each", 0.0, 0.0);
-    move_node(&mut w, "trigger", 700.0, 3000.0);
+    move_node(&mut w, "start", 700.0, 3000.0);
     move_node(&mut w, "report", 700.0, 3100.0);
     let r = WorkflowRun {
         definition: w.clone(),
@@ -910,9 +931,10 @@ fn moves_each_node_below_or_beside_a_widened_group_exactly_once() {
         .find(|n| n.id == "each")
         .unwrap()
         .width;
-    let dx = (2.0 * 16.0 + 3.0 * LANE_CARD_W + 2.0 * LANE_GAP + 12.0 - base).max(0.0);
-    assert!(dx > 0.0);
-    let dy = LANE_HEADER;
+    // Three lanes stack as rows: the frame grows taller only, so what is under it moves down by
+    // exactly that and what is beside it stays.
+    assert_eq!(g.nodes.iter().find(|n| n.id == "each").unwrap().width, base);
+    let dy = LANE_HEADER + 2.0 * (NODE_H + LANE_HEADER + LANE_GAP);
     for i in [0, 1, 2, 5] {
         let down = g.nodes.iter().find(|n| n.id == format!("down{i}")).unwrap();
         let (x, y) = at[&format!("down{i}")];
@@ -928,7 +950,7 @@ fn moves_each_node_below_or_beside_a_widened_group_exactly_once() {
         assert_eq!(
             side.position,
             Point {
-                x: x as f32 + dx,
+                x: x as f32,
                 y: y as f32
             }
         );
@@ -1019,7 +1041,7 @@ fn a_loop_edge_whose_source_is_asking_is_active_and_one_not_looped_is_idle() {
         session("review", json!({})),
     ];
     w.edges = vec![
-        Edge::new("trigger", "dev"),
+        Edge::new("start", "dev"),
         Edge::new("dev", "review"),
         super::fixtures::edge(
             r#"{"from": "review", "to": "dev", "loop": {"maxRounds": 3, "decide": "mono"}}"#,
@@ -1028,7 +1050,7 @@ fn a_loop_edge_whose_source_is_asking_is_active_and_one_not_looped_is_idle() {
     let asking = WorkflowRun {
         definition: w.clone(),
         nodes: vec![
-            nr("trigger"),
+            nr("start"),
             nr("dev"),
             NodeRun {
                 started_at: Some(1),
@@ -1045,7 +1067,7 @@ fn a_loop_edge_whose_source_is_asking_is_active_and_one_not_looped_is_idle() {
     );
     let quiet = WorkflowRun {
         definition: w,
-        nodes: vec![nr("trigger"), nr("dev"), nr("review")],
+        nodes: vec![nr("start"), nr("dev"), nr("review")],
         ..run()
     };
     let g = graph(&quiet, RunView::Lanes);
@@ -1058,7 +1080,7 @@ fn a_loop_edge_whose_source_is_asking_is_active_and_one_not_looped_is_idle() {
 #[test]
 fn an_edge_between_a_lane_and_the_outside_is_left_out() {
     let mut w = each_workflow();
-    w.edges.push(Edge::new("trigger", "dev"));
+    w.edges.push(Edge::new("start", "dev"));
     let r = WorkflowRun {
         definition: w,
         ..each_run(&[Done, Done])
@@ -1067,16 +1089,16 @@ fn an_edge_between_a_lane_and_the_outside_is_left_out() {
     assert!(g
         .edges
         .iter()
-        .all(|e| !(e.source == "trigger" && e.target.starts_with("dev"))));
+        .all(|e| !(e.source == "start" && e.target.starts_with("dev"))));
 }
 
 #[test]
-fn a_node_below_the_widened_part_of_a_group_moves_down() {
+fn a_node_below_a_group_grown_by_its_lanes_moves_down_by_as_much() {
     let mut w = each_workflow();
     w.nodes
-        .push(session("corner", json!({"ui": {"x": 350, "y": 400}})));
+        .push(session("corner", json!({"ui": {"x": 300, "y": 400}})));
     move_node(&mut w, "each", 0.0, 0.0);
-    move_node(&mut w, "trigger", 700.0, 3000.0);
+    move_node(&mut w, "start", 700.0, 3000.0);
     move_node(&mut w, "report", 700.0, 3100.0);
     let r = WorkflowRun {
         definition: w,
@@ -1087,8 +1109,8 @@ fn a_node_below_the_widened_part_of_a_group_moves_down() {
     assert_eq!(
         corner.position,
         Point {
-            x: 350.0,
-            y: 400.0 + LANE_HEADER
+            x: 300.0,
+            y: 400.0 + LANE_HEADER + 2.0 * (NODE_H + LANE_HEADER + LANE_GAP)
         }
     );
 }
@@ -1177,7 +1199,7 @@ fn a_switch_marks_only_the_edge_of_the_case_or_default_it_took() {
         session("other", json!({})),
     ];
     w.edges = vec![
-        Edge::new("trigger", "route"),
+        Edge::new("start", "route"),
         super::fixtures::edge(r#"{"from": "route", "to": "fix", "handle": "bug"}"#),
         super::fixtures::edge(r#"{"from": "route", "to": "plan", "handle": "feature"}"#),
         super::fixtures::edge(r#"{"from": "route", "to": "other", "handle": "default"}"#),
@@ -1186,7 +1208,7 @@ fn a_switch_marks_only_the_edge_of_the_case_or_default_it_took() {
         let r = WorkflowRun {
             definition: w.clone(),
             nodes: vec![
-                nr("trigger"),
+                nr("start"),
                 NodeRun {
                     decision: Some(Decision {
                         value: decision.into(),
@@ -1218,16 +1240,16 @@ fn a_switch_marks_only_the_edge_of_the_case_or_default_it_took() {
     // A handle on an edge of a node that is not an If or Switch is ignored.
     let mut stray = w.clone();
     stray.edges.push(super::fixtures::edge(
-        r#"{"from": "trigger", "to": "other", "handle": "bug"}"#,
+        r#"{"from": "start", "to": "other", "handle": "bug"}"#,
     ));
     let r = WorkflowRun {
         definition: stray,
-        nodes: vec![nr("trigger"), nr_in("other", "", NodeStatus::Pending)],
+        nodes: vec![nr("start"), nr_in("other", "", NodeStatus::Pending)],
         ..run()
     };
     let RunGraph { edges, .. } = graph(&r, RunView::Lanes);
     assert_eq!(
-        edge_of(&edges, "trigger", "other", Some("bug")).run,
+        edge_of(&edges, "start", "other", Some("bug")).run,
         Some(Taken)
     );
 }

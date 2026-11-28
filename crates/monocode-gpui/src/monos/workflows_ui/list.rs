@@ -1,11 +1,11 @@
-//! The Workflows tab: one row per workflow, with its hover actions (`MonoWorkflows.tsx`).
+//! The Workflows list: one row per workflow, with its hover actions (`MonoWorkflows.tsx`).
 use super::super::scheduler::{duration, habit_icon_button};
 use super::super::*;
 use super::actions::{self, ReviewIntent};
 use super::requirements::missing_requirements_badge;
 use super::view::{needs_review_badge, notice_line};
 use monocode_core::mono::workflows::model::{
-    NodeKind, NodeStatus, WORKFLOWS_MAX, Workflow, WorkflowRun, trigger_of,
+    NodeKind, NodeStatus, WORKFLOWS_MAX, Workflow, WorkflowRun,
 };
 use monocode_core::time::now_ms;
 
@@ -22,25 +22,43 @@ pub(in crate::monos) fn active_branches(run: &WorkflowRun) -> usize {
         .nodes
         .iter()
         .filter(|n| {
-            matches!(n.status, NodeStatus::Running | NodeStatus::WaitingApproval)
-                && !groups.contains(n.node_id.as_str())
+            matches!(
+                n.status,
+                NodeStatus::Running | NodeStatus::WaitingApproval | NodeStatus::WaitingForUser
+            ) && !groups.contains(n.node_id.as_str())
         })
         .map(|n| n.branch.as_str())
         .collect();
     branches.len().max(1)
 }
 
-/// "Weekdays 09:00" for a schedule trigger, "Manual" otherwise.
+/// "Weekdays 09:00" for a schedule trigger, "Manual" for a manual one; several triggers are
+/// joined with a comma, and a workflow with none says "Manual".
 pub(in crate::monos) fn workflow_trigger_label(workflow: &Workflow) -> String {
-    match trigger_of(workflow).map(|n| &n.kind) {
-        Some(NodeKind::Schedule { schedule }) => schedule.label(),
-        _ => "Manual".into(),
+    let mut labels: Vec<String> = Vec::new();
+    for node in workflow.triggers() {
+        let label = match &node.kind {
+            NodeKind::Schedule { schedule } => schedule.label(),
+            _ => "Manual".into(),
+        };
+        if !labels.contains(&label) {
+            labels.push(label);
+        }
+    }
+    if labels.is_empty() {
+        "Manual".into()
+    } else {
+        labels.join(", ")
     }
 }
 
-/// What the empty tab says.
-pub(in crate::monos) fn empty_message(mono: &str) -> String {
-    format!("Ask {mono} to chain sessions into a workflow, or create one with +.")
+/// What the empty list says.
+pub(in crate::monos) const EMPTY_MESSAGE: &str = "Chain sessions, commands and decisions into a workflow. Ask a Mono to build one, or create one here.";
+
+/// "2 running / 1 queued" for a workflow that has several runs going or any waiting; `None` when
+/// the ordinary subtitle says enough (no run, or one run and an empty queue).
+pub(in crate::monos) fn slots_subtitle((running, queued): (usize, usize)) -> Option<String> {
+    (running > 1 || queued > 0).then(|| format!("{running} running / {queued} queued"))
 }
 
 /// What a row says under the name.
@@ -71,7 +89,7 @@ pub(in crate::monos) fn workflow_subtitle(
 }
 
 impl Monos {
-    /// The tab's buttons beside the tabs: Ask Mono, Import and New, the last two off at the limit.
+    /// The buttons of the page header: Ask Mono, Import and New, the last two off at the limit.
     pub(in crate::monos) fn workflow_header_actions(
         &self,
         cx: &mut Context<Self>,
@@ -80,7 +98,7 @@ impl Monos {
         let at_most = count.is_some_and(|n| n >= WORKFLOWS_MAX);
         // Until the list is read the limit is unknown, so adding waits.
         let can_add = count.is_some_and(|n| n < WORKFLOWS_MAX);
-        let can_ask = self.chat().is_some();
+        let can_ask = self.prefs.monos && !self.roster.monos.is_empty();
         vec![
             icon_button_enabled(
                 "mono-workflow-ask",
@@ -89,16 +107,18 @@ impl Monos {
                 can_ask,
             )
             .debug_selector(|| "mono-workflow-ask".into())
+            .relative()
+            .child(self.wf.ask_anchor.probe())
             .on_click(cx.listener(move |this, _, window, cx| {
                 if can_ask {
-                    this.ask_mono_for_workflow(window, cx);
+                    this.open_ask_mono_picker(window, cx);
                 }
             }))
             .into_any_element(),
             icon_button_enabled(
                 "mono-workflow-import",
                 if at_most {
-                    "At most 20 workflows"
+                    "At most 100 workflows"
                 } else {
                     "Import workflow"
                 },
@@ -113,9 +133,26 @@ impl Monos {
             }))
             .into_any_element(),
             icon_button_enabled(
+                "mono-workflow-templates",
+                if at_most {
+                    "At most 100 workflows"
+                } else {
+                    "New from template"
+                },
+                "file-add",
+                can_add,
+            )
+            .debug_selector(|| "mono-workflow-templates".into())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if can_add {
+                    this.open_templates_page(cx);
+                }
+            }))
+            .into_any_element(),
+            icon_button_enabled(
                 "mono-workflow-new",
                 if at_most {
-                    "At most 20 workflows"
+                    "At most 100 workflows"
                 } else {
                     "New workflow"
                 },
@@ -125,7 +162,8 @@ impl Monos {
             .debug_selector(|| "mono-workflow-new".into())
             .on_click(cx.listener(move |this, _, _, cx| {
                 if can_add {
-                    this.open_workflow_route(Route::NewWorkflow, cx);
+                    this.wf.template = None;
+                    this.open_workflow_route(WfRoute::New, cx);
                 }
             }))
             .into_any_element(),
@@ -137,6 +175,14 @@ impl Monos {
         self.workflows.is_running(id)
     }
 
+    /// How many runs of the workflow go and how many wait in its queue.
+    pub(in crate::monos) fn workflow_slots(&self, id: &str) -> (usize, usize) {
+        (
+            self.workflows.live_count(id),
+            self.wf.queued.get(id).copied().unwrap_or(0),
+        )
+    }
+
     /// What the runner knows of the workflow's run: its branches at work and when it started.
     pub(super) fn workflow_glance(&self, id: &str) -> Option<(usize, u64)> {
         self.workflows
@@ -145,13 +191,13 @@ impl Monos {
 
     pub(in crate::monos) fn workflows_list(
         &mut self,
-        mono: &Mono,
+        scope: &Scope,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         self.ensure_workflows(cx);
         let this = &*self;
-        let Some(workflows) = this.wf.loaded.get(&mono.id) else {
+        let Some(workflows) = this.wf.loaded.as_ref() else {
             // Blank for the moment it loads, rather than a line the list replaces.
             return div()
                 .id("mono-workflows-list")
@@ -164,18 +210,34 @@ impl Monos {
                 .id("mono-workflows-list")
                 .debug_selector(|| "mono-workflows-list".into())
                 .size_full()
-                .child(super::super::panels::empty_state(
-                    "git-branch",
-                    &empty_message(&mono.label()),
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .child(super::super::panels::empty_state(
+                            "git-branch",
+                            EMPTY_MESSAGE,
+                        )),
+                )
+                .child(div().flex_shrink_0().pb_6().flex().justify_center().child(
+                    super::templates::empty_templates_button(
+                        cx,
+                        self.workflow_count().is_some_and(|n| n < WORKFLOWS_MAX),
+                    ),
                 ))
                 .into_any_element();
         }
         let rows = workflows
             .iter()
-            .map(|w| this.workflow_row(w, mono, cx))
+            .map(|w| this.workflow_row(w, scope, cx))
             .collect::<Vec<_>>();
         let notice = this.wf.notice.clone();
-        let gate = self.run_gate_dialog(mono, window, cx);
+        let gate = self.run_gate_dialog(scope, window, cx);
+        let stopping = self.stop_ask_dialog(window, cx);
+        let removing = self.remove_ask_dialog(window, cx);
+        let cancelling = self.cancel_ask_dialog(window, cx);
         div()
             .size_full()
             .min_w_0()
@@ -195,14 +257,19 @@ impl Monos {
                     .children(rows),
             )
             .children(gate)
+            .children(stopping)
+            .children(removing)
+            .children(cancelling)
             .into_any_element()
     }
 
-    fn workflow_row(&self, w: &Workflow, mono: &Mono, cx: &mut Context<Self>) -> AnyElement {
+    fn workflow_row(&self, w: &Workflow, scope: &Scope, cx: &mut Context<Self>) -> AnyElement {
         let id = w.id.clone();
         let running = self.workflow_running(&w.id);
         let glance = self.workflow_glance(&w.id);
-        let subtitle = workflow_subtitle(w, glance, running, now_ms());
+        let slots = self.workflow_slots(&w.id);
+        let subtitle = slots_subtitle(slots)
+            .unwrap_or_else(|| workflow_subtitle(w, glance, running, now_ms()));
         let starting = !running && w.run_requested;
         let lit = w.enabled || running;
         div()
@@ -243,7 +310,7 @@ impl Monos {
                             .child(if running {
                                 super::view::running_dot(
                                     SharedString::from(format!("mono-workflow-pulse-{id}")),
-                                    mono.color,
+                                    scope.color,
                                     8.,
                                 )
                             } else {
@@ -288,7 +355,7 @@ impl Monos {
                     .on_click(cx.listener({
                         let id = id.clone();
                         move |this, _, _, cx| {
-                            this.open_workflow_route(Route::Workflow(id.clone()), cx)
+                            this.open_workflow_route(WfRoute::Board(id.clone()), cx)
                         }
                     })),
             )
@@ -360,10 +427,9 @@ impl Monos {
                         let suffix = suffix.clone();
                         move || format!("mono-workflow-stop{suffix}")
                     })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.stop_workflow_run(&stop);
-                        cx.notify();
-                    })),
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.workflow_stop_clicked(&stop, cx)),
+                    ),
                 )
             })
             .child(
@@ -394,20 +460,8 @@ impl Monos {
             )
     }
 
-    /// The workflow page's header actions are the row's, always shown.
-    pub(in crate::monos) fn workflow_page_actions(
-        &self,
-        w: &Workflow,
-        before_remove: Option<AnyElement>,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
-        let running = self.workflow_running(&w.id);
-        let starting = !running && w.run_requested;
-        self.workflow_actions(w, running, starting, true, before_remove, cx)
-    }
-
-    fn workflow_back(&self, page: bool) -> Option<Route> {
-        if page { self.route.clone() } else { None }
+    fn workflow_back(&self, page: bool) -> Option<WfRoute> {
+        if page { self.wf.route.clone() } else { None }
     }
 
     pub(in crate::monos) fn workflow_run_clicked(
@@ -449,10 +503,13 @@ impl Monos {
         );
     }
 
-    pub(in crate::monos) fn workflow_remove_clicked(
+    /// Removes the workflow now; `cancel_queued` first cancels the runs that wait (the user was
+    /// asked and agreed).
+    pub(super) fn workflow_remove_now(
         &mut self,
         id: &str,
         page: bool,
+        cancel_queued: bool,
         cx: &mut Context<Self>,
     ) {
         let id = id.to_string();
@@ -461,16 +518,27 @@ impl Monos {
             move |host| {
                 // Read before the history goes: it is the only place that names them.
                 let left = actions::left_instances(host, &id);
-                (actions::remove(host, &id), left)
+                let notice = if cancel_queued {
+                    actions::remove_cancelling_queue(host, &id)
+                } else {
+                    actions::remove(host, &id)
+                };
+                (notice, left)
             },
             move |this, (notice, left), cx| {
                 let mut page = page;
                 if notice.is_none()
-                    && matches!(&this.route, Some(Route::Workflow(open)) if *open == removed)
+                    && this.wf.board.as_ref().is_some_and(|b| b.base.id == removed)
+                    && this
+                        .wf
+                        .route
+                        .as_ref()
+                        .is_some_and(|r| super::board::is_board(r).is_some() && *r != WfRoute::New)
                 {
                     // Once the workflow is gone, its page closes. A text for the user then
                     // belongs to the list, which is what shows.
-                    this.route = None;
+                    this.board_drop();
+                    this.wf.route = None;
                     page = false;
                 }
                 // A refusal first; otherwise the cloud instances the removed history named.

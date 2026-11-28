@@ -5,12 +5,13 @@
 use monocode_core::mono::workflows::{
     cli::{WorkflowHost, account_issues, checked_run_values},
     model::{
-        InputValue, NodeKind, Workflow, WorkflowInput, definition_fingerprint,
-        interrupted_instances, left_instances_text, trigger_of, with_run_values,
+        InputValue, Workflow, WorkflowInput, definition_fingerprint, interrupted_instances,
+        left_instances_text, with_run_values,
     },
     models::workflow_issues,
     ordered::OrderedMap,
     preflight::{Preflight, union_requires},
+    schedule::{schedule_triggers, scheduled},
     validate::WorkflowIssue,
     yaml::input_value_problems,
 };
@@ -67,12 +68,10 @@ pub(super) fn issues_of(host: &mut impl WorkflowHost, w: &Workflow) -> Vec<Workf
 /// The workflow switched on, its next scheduled run counted from `now`.
 fn enabled_now(mut w: Workflow, now: u64) -> Result<Workflow, String> {
     w.enabled = true;
-    let next = match trigger_of(&w).map(|n| &n.kind) {
-        Some(NodeKind::Schedule { schedule }) => Some(schedule.next(now)?),
-        _ => None,
-    };
-    if next.is_some() {
-        w.next_run_at = next;
+    if !schedule_triggers(&w).is_empty() {
+        let timed = scheduled(&w, now)?;
+        w.next_run_at = timed.next_run_at;
+        w.next_run_at_by_node = timed.next_run_at_by_node;
     }
     Ok(w)
 }
@@ -166,9 +165,12 @@ pub(super) fn run_now(
             return Ok((Some(w), Some(notice)));
         }
         let mut next = w;
-        next.run_requested = true;
-        // Only for the run that starts now; a value left by an earlier request must not leak in.
-        next.run_values = values.clone();
+        // Behind a request a Mono (or an earlier click) left: that one is not overwritten.
+        next.push_run_request(monocode_core::mono::workflows::model::RunRequest {
+            caller: None,
+            // Only for this run; a value left by an earlier request must not leak in.
+            values: values.clone(),
+        });
         Ok((Some(next), None))
     });
     if notice.is_none() {
@@ -294,8 +296,10 @@ pub(super) fn approve(
             approved.needs_review = false;
             let approved = match intent {
                 ReviewIntent::Run => {
-                    approved.run_requested = true;
-                    approved.run_values = None;
+                    approved.push_run_request(monocode_core::mono::workflows::model::RunRequest {
+                        caller: None,
+                        values: None,
+                    });
                     Ok(approved)
                 }
                 ReviewIntent::Enable => enabled_now(approved, host.now()),
@@ -329,11 +333,35 @@ pub(super) fn remove(host: &mut impl WorkflowHost, id: &str) -> Option<String> {
     if host.is_running(id) {
         return Some(STOP_FIRST.into());
     }
+    // A run that waits would start on a workflow that is gone.
+    let waiting =
+        monocode_core::mono::workflows::queue::queued_count(&host.runs(id).unwrap_or_default());
+    if waiting > 0 {
+        return Some(format!(
+            "Cancel its {waiting} queued run{} before removing it.",
+            if waiting == 1 { "" } else { "s" }
+        ));
+    }
     let notice = change(host, id, |_, _| Ok((None, None)));
     if notice.is_none() {
         host.clear_runs(id);
     }
     notice
+}
+
+/// Cancels every run that waits, then removes the workflow (the user agreed to both).
+pub(super) fn remove_cancelling_queue(host: &mut impl WorkflowHost, id: &str) -> Option<String> {
+    // Refused first: a workflow that cannot be removed keeps its waiting runs.
+    if host.is_running(id) {
+        return Some(STOP_FIRST.into());
+    }
+    let runs = host.runs(id).unwrap_or_default();
+    for run in monocode_core::mono::workflows::queue::queued_fifo(&runs) {
+        if let Err(error) = host.cancel_queued(id, &run.id) {
+            return Some(error);
+        }
+    }
+    remove(host, id)
 }
 
 /// The cloud instances the interrupted runs of the workflow left running, named for the user
@@ -358,28 +386,6 @@ pub(super) fn input_problem(
     let mut values = OrderedMap::new();
     values.insert(name.to_string(), value.clone());
     input_value_problems(&inputs, &values).into_iter().next()
-}
-
-/// Keeps `value` for the input `name` of the workflow `id`. The error is the real reason it
-/// could not be saved.
-pub(super) fn save_input(
-    host: &mut impl WorkflowHost,
-    id: &str,
-    name: &str,
-    value: &InputValue,
-) -> Result<(), String> {
-    host.update(|_, list| {
-        let list = list
-            .into_iter()
-            .map(|mut w| {
-                if w.id == id {
-                    w.input_values.insert(name.to_string(), value.clone());
-                }
-                w
-            })
-            .collect();
-        Ok((list, ()))
-    })
 }
 
 /// `Number(text)` for what a user typed into a number input: NaN when it is not a number.

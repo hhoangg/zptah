@@ -158,6 +158,10 @@ pub(super) fn remove_unused_worktree(store: &Database, path: &str) -> Result<(),
     if worktree_in_use(store, path, &[])? {
         return Err("Another session still uses it.".into());
     }
+    // A workflow run owns its worktree: only the run's page removes it.
+    if monocode_core::session_worktree::is_workflow_worktree(&*locked(store)?, path) {
+        return Err("It belongs to a workflow run. Remove it from the run's page.".into());
+    }
     monocode_core::worktree_management::remove_clean(Path::new(path))
 }
 
@@ -427,11 +431,16 @@ impl Shell {
             candidates
                 .into_iter()
                 .filter(|(_, path)| {
-                    // A failed lookup must never offer filesystem cleanup.
-                    worktree_in_use(&store, path, &selected) == Ok(false) && {
-                        let path = Path::new(path);
-                        monocode_core::worktree_management::check(path, path).is_ok()
-                    }
+                    // A failed lookup must never offer filesystem cleanup, and a worktree a workflow
+                    // run owns is never offered: only the run's page removes it.
+                    worktree_in_use(&store, path, &selected) == Ok(false)
+                        && locked(&store).is_ok_and(|db| {
+                            !monocode_core::session_worktree::is_workflow_worktree(&db, path)
+                        })
+                        && {
+                            let path = Path::new(path);
+                            monocode_core::worktree_management::check(path, path).is_ok()
+                        }
                 })
                 .collect::<Vec<_>>()
         });
@@ -1283,6 +1292,53 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_worktree_a_workflow_run_owns_is_never_offered_or_removed_with_a_session(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let (window, a, _, _) = setup(cx);
+        let repo = Repo::new();
+        window
+            .update(cx, |shell, w, cx| {
+                monocode_core::session_worktree::mark_workflow_worktree(
+                    &locked(&shell.store).unwrap(),
+                    &repo.tree,
+                    "run-1",
+                )
+                .unwrap();
+                shell.session_worktrees.insert(a, Some(repo.tree.clone()));
+                shell.request_delete_sessions(vec![a], w, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, w, cx| {
+                let dialog = shell
+                    .delete_dialog
+                    .as_ref()
+                    .expect("opened after the check");
+                // The run owns it: the dialog has no worktree to offer.
+                assert!(dialog.worktrees.is_empty(), "{:?}", dialog.worktrees);
+                // Whatever asked, the direct removal refuses it too.
+                let refused = remove_unused_worktree(&shell.store, &repo.tree).unwrap_err();
+                assert!(refused.contains("workflow run"), "{refused}");
+                shell.confirm_delete_dialog(w, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, _| {
+                assert!(
+                    !shell.session_summaries.contains_key(&a),
+                    "the session went"
+                );
+            })
+            .unwrap();
+        assert!(repo.exists(), "the run's worktree stays");
+        repo.git(&["show-ref", "--verify", "refs/heads/session-wt"]);
+    }
+
+    #[gpui::test]
     fn unchecking_the_worktree_box_keeps_the_worktree(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         let (window, a, _, _) = setup(cx);
@@ -1734,44 +1790,6 @@ mod tests {
                     shell.error.as_deref(),
                     Some("Could not save folders: disk full")
                 );
-            })
-            .unwrap();
-    }
-
-    #[gpui::test]
-    fn an_automation_run_refiles_into_a_folder_removed_since_it_started(cx: &mut TestAppContext) {
-        let (window, _, _, _) = setup(cx);
-        window
-            .update(cx, |shell, _, cx| {
-                let (one, run) = (history_row(shell), history_row(shell));
-                put_folders(shell, &[("f", &[one])]);
-                let automation: monocode_core::automations::Automation =
-                    serde_json::from_value(serde_json::json!({
-                        "id": "a", "name": "n", "prompt": "p", "harness": "codex",
-                        "model": "", "cwd": PROJECT, "workspaceMode": "current",
-                        "sessionFolderId": "f", "reuseSession": false,
-                        "runtimeMode": "auto", "scheduleKind": "daily", "minute": 0,
-                        "time": "09:00", "dayOfWeek": 0, "missedRunGraceMinutes": 0,
-                        "enabled": true, "nextRunAt": 0, "createdAt": 0, "updatedAt": 0,
-                    }))
-                    .unwrap();
-                let snapshot = shell.groups[PROJECT].folder("f").cloned();
-                shell
-                    .groups
-                    .get_mut(PROJECT)
-                    .unwrap()
-                    .remove_deleted_session(one);
-                assert!(shell.groups[PROJECT].folder("f").is_none());
-                shell.place_automation_session(run, &automation, snapshot.as_ref(), cx);
-                assert_eq!(members(shell, "f"), [run]);
-                // A folder already gone when the run started stays gone.
-                shell
-                    .groups
-                    .get_mut(PROJECT)
-                    .unwrap()
-                    .remove_deleted_session(run);
-                shell.place_automation_session(run, &automation, None, cx);
-                assert!(shell.groups[PROJECT].folder("f").is_none());
             })
             .unwrap();
     }

@@ -1,5 +1,6 @@
-//! The board editor (`WorkflowBoard.tsx`): a workflow drawn top to bottom on the graph canvas and
-//! edited in place. Edits stay in `BoardState` until Save; an edit made elsewhere (the Mono's
+//! The board editor (`WorkflowBoard.tsx`): a workflow drawn left to right on the graph canvas and
+//! edited in place. Its state also backs the Runs and Settings modes of the page (`layout.rs`),
+//! so a draft survives a switch of mode. Edits stay in `BoardState` until Save; an edit made elsewhere (the Mono's
 //! CLI) shows up live while there are none and is asked about otherwise. The rules are in core's
 //! `board_edit`; this file holds the state, the canvas events, saving and the field handlers.
 //! All file access and model probing runs off the UI thread.
@@ -11,8 +12,8 @@ use gpui::Pixels;
 use monocode_core::mono::workflows::{
     board_edit::*,
     board_model::{
-        BoardNodeData, Flow, FlowKind, NodeType, Point, absolute, blank_workflow, definition_key,
-        issues_by_node, to_flow,
+        BoardNodeData, Flow, FlowKind, NodeType, Point, absolute, definition_key, issues_by_node,
+        node_height, to_flow,
     },
     model::{
         InputValue, LoopSpec, Node, NodeKind, Requirement, RequirementKind, SWITCH_DEFAULT,
@@ -55,11 +56,11 @@ fn next_case_name(cases: &[String], taken: &[String]) -> String {
     }
 }
 
-/// What the slide-over of the board shows.
+/// What the docked inspector of the board shows: one node's form. (The workflow's own settings
+/// are a mode of the page, not an inspector.)
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum InspectorView {
     Node(String),
-    Settings,
 }
 
 /// The text fields of the board. A `Live` one applies every change; a `Commit` one when it is
@@ -68,10 +69,13 @@ pub(super) enum InspectorView {
 pub(super) enum BoardField {
     Name,
     Description,
+    /// The text of the template the run summary is made from.
+    SummaryTemplate,
+    /// The branch a run worktree starts from (empty: main).
+    BaseBranch,
     Title(String),
     Prompt(String),
     Command(String),
-    Question(String),
     Condition(String),
     IfQuestion(String),
     SwitchValue(String),
@@ -79,9 +83,7 @@ pub(super) enum BoardField {
     List(String),
     EachAs(String),
     AtOnce(String),
-    Template(String),
     Limit(String),
-    Answer(String, usize),
     /// The condition of the loop leaving a node (None: the loop being asked for).
     LoopCondition(Option<String>),
     Time(String),
@@ -96,6 +98,8 @@ pub(super) enum BoardField {
     /// Committed: the name, and the hint, of the requirement at this place.
     RequireName(usize),
     RequireHint(usize),
+    /// Committed as typed: the repositories an event trigger is limited to.
+    EventRepos(String),
 }
 
 impl BoardField {
@@ -137,6 +141,24 @@ pub(in crate::monos) enum BoardPick {
     NewInputType,
     /// The kind of the requirement at this place.
     RequireKind(usize),
+    /// The harness, then the effort, of the model that makes the AI decisions.
+    DecisionEffort,
+    /// The Mono the run summary goes to (empty: none).
+    ReportTo,
+    /// Whether each run works in a worktree of its own (`perRun`) or in the project folder.
+    WorkspaceMode,
+    /// The project a run works in: an app project path or `{{inputs.<name>}}`.
+    WorkspaceProject,
+    /// How many runs go at the same time (1 to 10).
+    Concurrency,
+    /// The source, the event, the project and the ClickUp space of the event trigger.
+    EventSource(String),
+    EventKind(String),
+    EventProject(String),
+    EventSpace(String),
+    /// The access, and the session folder, of a session step.
+    Access(String),
+    Folder(String),
 }
 
 /// The loop being asked for after a connection back up a branch.
@@ -163,6 +185,9 @@ pub(super) struct BoardState {
     pub view: Option<InspectorView>,
     pub loop_ask: Option<LoopAsk>,
     pub leaving: bool,
+    /// Where Discard goes after the leave dialog (None: the list). Set when the dialog was
+    /// opened by switching workflows.
+    pub leave_to: Option<WfRoute>,
     pub saving: bool,
     pub show_issues: bool,
     /// An edit made elsewhere; `true` when it stopped a Save, which then waits for a choice.
@@ -171,13 +196,22 @@ pub(super) struct BoardState {
     catalog_kinds: Vec<monocode_core::provider::Kind>,
     catalog_rev: u64,
     pub issues: Vec<WorkflowIssue>,
+    /// The variables each node may use, computed when first shown and dropped whenever the issues
+    /// are recomputed (they depend on the same draft).
+    pub variables:
+        std::collections::HashMap<String, Vec<monocode_core::mono::workflows::variables::Variable>>,
+    /// Whether the "Available variables" list is folded away; kept while the board is open.
+    pub variables_folded: bool,
+    /// Advice that never blocks a save or a run (see `workflow_warnings`).
+    pub warnings: Vec<WorkflowIssue>,
     pub canvas: Entity<GraphCanvas>,
     /// A new key makes the canvas fit its view again.
     pub fit_gen: u64,
-    pub add_anchor: AnchorSlot,
     pub more_anchor: AnchorSlot,
+    pub switch_anchor: AnchorSlot,
     pub area: AnchorSlot,
     pub model_anchor: AnchorSlot,
+    pub decision_anchor: AnchorSlot,
     /// The type chosen for the next input declared in the settings.
     pub new_input_type: String,
     /// What the settings say is wrong with an input value just typed.
@@ -187,10 +221,12 @@ pub(super) struct BoardState {
     subs: Vec<Subscription>,
 }
 
-fn is_board(route: &Route) -> Option<String> {
+/// The key of the board a page route is drawn from: the workflow's id, or "new". Every mode of
+/// the page (Edit, Runs, Settings) shares the one board of its workflow.
+pub(super) fn is_board(route: &WfRoute) -> Option<String> {
     match route {
-        Route::NewWorkflow => Some("new".into()),
-        Route::WorkflowBoard(id) => Some(id.clone()),
+        WfRoute::New => Some("new".into()),
+        WfRoute::Board(id) | WfRoute::Workflow(id) | WfRoute::Run(id, _) => Some(id.clone()),
         _ => None,
     }
 }
@@ -242,8 +278,8 @@ impl Monos {
     /// workflow it edits is not loaded yet.
     pub(super) fn board_open(
         &mut self,
-        mono: &Mono,
-        route: &Route,
+        scope: &Scope,
+        route: &WfRoute,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(key) = is_board(route) else {
@@ -253,13 +289,15 @@ impl Monos {
             return true;
         }
         let (workflow, is_new) = match route {
-            Route::WorkflowBoard(id) => match self.mono_workflow(id) {
-                Some(w) => (w.clone(), false),
-                None => return false,
-            },
-            _ => (blank_workflow(now_ms()), true),
+            WfRoute::Board(id) | WfRoute::Workflow(id) | WfRoute::Run(id, _) => {
+                match self.global_workflow(id) {
+                    Some(w) => (w.clone(), false),
+                    None => return false,
+                }
+            }
+            _ => (self.new_board_workflow(scope, now_ms()), true),
         };
-        let canvas = cx.new(|_| GraphCanvas::new(mono.color));
+        let canvas = cx.new(|_| GraphCanvas::new(scope.color));
         canvas.update(cx, |c, _| c.set_editable(Rc::new(|_, _, _| false)));
         let events = cx.subscribe(&canvas, |this, _, event: &GraphEvent, cx| {
             this.board_graph_event(event, cx)
@@ -277,6 +315,7 @@ impl Monos {
             view: None,
             loop_ask: None,
             leaving: false,
+            leave_to: None,
             saving: false,
             show_issues: false,
             elsewhere: None,
@@ -284,12 +323,16 @@ impl Monos {
             catalog_kinds: Vec::new(),
             catalog_rev: 0,
             issues: Vec::new(),
+            variables: Default::default(),
+            variables_folded: false,
+            warnings: Vec::new(),
             canvas,
             fit_gen: 0,
-            add_anchor: AnchorSlot::default(),
             more_anchor: AnchorSlot::default(),
+            switch_anchor: AnchorSlot::default(),
             area: AnchorSlot::default(),
             model_anchor: AnchorSlot::default(),
+            decision_anchor: AnchorSlot::default(),
             new_input_type: "string".into(),
             input_problem: None,
             _events: events,
@@ -305,20 +348,30 @@ impl Monos {
         self.fields.retain(|key, _| !key.starts_with("wf-b:"));
     }
 
-    /// The Mono's own provider, which a session without one of its own starts with.
-    pub(super) fn board_mono_kind(&self, cx: &App) -> Option<monocode_core::provider::Kind> {
-        self.chat()
-            .map(|chat| monocode_core::provider::Kind::from_id(&chat.read(cx).summary.provider))
+    /// The app's default harness, which a session without one of its own starts with.
+    pub(super) fn board_mono_kind(&self, _cx: &App) -> Option<monocode_core::provider::Kind> {
+        self.wf.scope.default_kind
     }
 
     /// Draws the board again: the issues, the cards and the lines, and asks which models exist.
     pub(super) fn board_rebuild(&mut self, cx: &mut Context<Self>) {
         let mono_kind = self.board_mono_kind(cx);
+        let projects = self.wf.scope.projects.clone();
         let Some(b) = self.wf.board.as_mut() else {
             return;
         };
         let w = b.current();
         b.issues = problems_of(&w, &b.catalog);
+        b.variables.clear();
+        b.warnings = monocode_core::mono::workflows::validate::workflow_warnings(&w);
+        // A project the app does not have cannot run (D3). The run says so itself, and a draft
+        // naming a project the app lost must still be saveable, so here it is advice, not a
+        // blocking problem. The app's projects are known on this page.
+        if !projects.is_empty() {
+            b.warnings.extend(
+                monocode_core::mono::workflows::validate::unknown_project_issues(&w, &projects),
+            );
+        }
         let by_node = issues_by_node(&b.issues);
         let loops: Vec<(&str, &str)> = w
             .edges
@@ -329,6 +382,10 @@ impl Monos {
         let mut nodes = b.flow.nodes.clone();
         for n in &mut nodes {
             let id = n.id.clone();
+            if n.kind == FlowKind::Board {
+                // A Switch card is as tall as its cases need.
+                n.height = node_height(&n.data.node);
+            }
             n.data = BoardNodeData {
                 issues: by_node.get(&id).cloned().unwrap_or_default(),
                 loop_in: loops.iter().any(|(_, to)| *to == id),
@@ -374,7 +431,7 @@ impl Monos {
             canvas.set_scene(scene, cx);
         });
         if let Some(rev) = probe {
-            let probe = self.workflow_live.probe();
+            let probe = self.workflow_probes(cx).probe();
             let work = cx
                 .background_executor()
                 .spawn(async move { ModelCatalog::for_harnesses(&kinds, probe) });
@@ -523,11 +580,25 @@ impl Monos {
                 let id = id.clone();
                 self.board_flow(|flow, _| select(flow, None, Some(&id)), cx);
             }
-            GraphEvent::PaneClick => self.board_flow(|flow, _| select(flow, None, None), cx),
-            // Not while the inspector is open: Backspace on one of its buttons must not delete a
-            // node.
-            GraphEvent::Delete if self.wf.board.as_ref().is_some_and(|b| b.view.is_none()) => {
-                self.board_flow(|flow, _| delete_selected(flow), cx)
+            GraphEvent::PaneClick => {
+                self.board_flow(|flow, _| select(flow, None, None), cx);
+                self.board_view(None, cx);
+            }
+            // The canvas sends this only while it has the focus, so Backspace in one of the
+            // inspector's fields (beside the canvas, not over it) never gets here.
+            GraphEvent::Delete => {
+                self.board_flow(|flow, _| delete_selected(flow), cx);
+                // A deleted node leaves nothing for the inspector to show.
+                if let Some(InspectorView::Node(id)) =
+                    self.wf.board.as_ref().and_then(|b| b.view.clone())
+                    && self
+                        .wf
+                        .board
+                        .as_ref()
+                        .is_some_and(|b| b.node(&id).is_none())
+                {
+                    self.board_view(None, cx);
+                }
             }
             _ => {}
         }
@@ -613,6 +684,35 @@ impl Monos {
         }
     }
 
+    /// The board laid out again, left to right; the canvas then fits the whole of it.
+    pub(super) fn board_tidy(&mut self, cx: &mut Context<Self>) {
+        self.board_flow(tidy, cx);
+        if let Some(b) = self.wf.board.as_mut() {
+            b.fit_gen += 1;
+            self.board_rebuild(cx);
+        }
+    }
+
+    /// A problem was picked in the bar: its node is selected and its form opens. A problem that
+    /// belongs to no node is about the workflow's own settings, so those open.
+    pub(super) fn board_pick_problem(&mut self, node: Option<String>, cx: &mut Context<Self>) {
+        match node {
+            Some(id)
+                if self
+                    .wf
+                    .board
+                    .as_ref()
+                    .is_some_and(|b| b.node(&id).is_some()) =>
+            {
+                self.wf_set_mode(super::layout::WfMode::Edit, cx);
+                self.board_flow(|flow, _| select(flow, Some(&id), None), cx);
+                self.board_view(Some(InspectorView::Node(id)), cx);
+            }
+            Some(_) => {}
+            None => self.wf_set_mode(super::layout::WfMode::Settings, cx),
+        }
+    }
+
     /// A new case at the end of the Switch `id`, with a name no case has.
     pub(super) fn board_add_case(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(board) = self.wf.board.as_ref() else {
@@ -679,7 +779,10 @@ impl Monos {
         self.wf.seeds.insert(key.clone(), value.to_string());
         let field = cx.new(|cx| {
             let mut f = if multi {
-                Input::markdown_editor(label, cx)
+                let mut f = Input::markdown_editor(label, cx);
+                // A long form scrolls: keep the caret in view after a variable is inserted.
+                f.set_reveal_in_parent(true);
+                f
             } else {
                 Input::field(label.to_string(), label.to_string(), content(0.35), cx)
             };
@@ -734,6 +837,13 @@ impl Monos {
         match spec {
             BoardField::Name => self.board_meta_edit(|m| m.name = text, cx),
             BoardField::Description => self.board_meta_edit(|m| m.description = Some(text), cx),
+            BoardField::SummaryTemplate => {
+                self.board_meta_edit(|m| m.summary_template = some(&text), cx)
+            }
+            BoardField::BaseBranch => {
+                self.board_meta_edit(|m| m.workspace.base_branch = some(text.trim()), cx)
+            }
+            BoardField::EventRepos(id) => self.board_event_repos(id, &text, cx),
             BoardField::Title(id) => self.board_node_edit(id, |n| n.title = some(&text), cx),
             BoardField::Time(id) => self.board_node_edit(
                 id,
@@ -749,17 +859,6 @@ impl Monos {
                 |spec| LoopSpec {
                     decide: text,
                     ..spec.clone()
-                },
-                cx,
-            ),
-            BoardField::Answer(id, at) => self.board_node_edit(
-                id,
-                |n| {
-                    if let NodeKind::AskMono { answers, .. } = &mut n.kind
-                        && let Some(slot) = answers.get_mut(*at)
-                    {
-                        *slot = text;
-                    }
                 },
                 cx,
             ),
@@ -790,21 +889,16 @@ impl Monos {
             }
             BoardField::Prompt(id)
             | BoardField::Command(id)
-            | BoardField::Question(id)
             | BoardField::Condition(id)
             | BoardField::IfQuestion(id)
             | BoardField::SwitchValue(id)
             | BoardField::SwitchQuestion(id)
             | BoardField::List(id)
-            | BoardField::EachAs(id)
-            | BoardField::Template(id) => self.board_node_edit(
+            | BoardField::EachAs(id) => self.board_node_edit(
                 id,
                 |n| match (&spec, &mut n.kind) {
                     (BoardField::Prompt(_), NodeKind::Session { prompt, .. }) => *prompt = text,
                     (BoardField::Command(_), NodeKind::Command { command, .. }) => *command = text,
-                    (BoardField::Question(_), NodeKind::AskMono { question, .. }) => {
-                        *question = text
-                    }
                     (BoardField::Condition(_), NodeKind::If { condition, .. }) => {
                         *condition = Some(text)
                     }
@@ -819,9 +913,6 @@ impl Monos {
                     }
                     (BoardField::List(_), NodeKind::ForEach { list, .. }) => *list = text,
                     (BoardField::EachAs(_), NodeKind::ForEach { item, .. }) => *item = some(&text),
-                    (BoardField::Template(_), NodeKind::Report { template }) => {
-                        *template = some(&text)
-                    }
                     _ => {}
                 },
                 cx,
@@ -1116,6 +1207,14 @@ impl Monos {
                 }
                 b.meta.enabled = saved.enabled;
                 b.base = *saved;
+                // A new workflow that is saved is a stored one: its page takes its route (so
+                // Remove, and the rest that depend on a stored workflow, work).
+                if b.key == "new" {
+                    b.key = b.base.id.clone();
+                    if self.wf.route == Some(WfRoute::New) {
+                        self.wf.route = Some(WfRoute::Board(b.key.clone()));
+                    }
+                }
                 if leave {
                     self.board_back(cx);
                     return;
@@ -1161,7 +1260,7 @@ impl Monos {
         let Some(id) = self.wf.board.as_ref().map(|b| b.current().id) else {
             return;
         };
-        let Some(stored) = self.mono_workflow(&id).cloned() else {
+        let Some(stored) = self.global_workflow(&id).cloned() else {
             return;
         };
         let Some(b) = self.wf.board.as_mut() else {
@@ -1198,46 +1297,55 @@ impl Monos {
     }
 
     pub(super) fn board_request_back(&mut self, cx: &mut Context<Self>) {
+        self.board_request_leave(None, cx);
+    }
+
+    /// Leaves for `to` (None: the list), asking first when edits are unsaved.
+    pub(super) fn board_request_leave(&mut self, to: Option<WfRoute>, cx: &mut Context<Self>) {
         match self.wf.board.as_mut() {
             Some(b) if b.changed() => {
                 b.leaving = true;
+                b.leave_to = to;
                 cx.notify();
             }
-            _ => self.board_back(cx),
+            Some(b) => {
+                b.leave_to = to;
+                self.board_back(cx);
+            }
+            None => self.board_back(cx),
         }
     }
 
-    /// Leaves the board for the page it came from.
+    /// Whether the board editor is in view: its page is open on a board route (not a review).
+    pub(crate) fn wf_board_open(&self) -> bool {
+        self.wf.open
+            && self.wf.board.is_some()
+            && self
+                .wf
+                .route
+                .as_ref()
+                .is_some_and(|r| is_board(r).is_some())
+    }
+
+    /// Back from the board as its Back button does: asks first when edits are unsaved.
+    pub(crate) fn wf_board_back(&mut self, cx: &mut Context<Self>) {
+        self.board_request_back(cx);
+    }
+
+    /// Leaves the page: for the list, or for the workflow the leave dialog was asked about.
     pub(super) fn board_back(&mut self, cx: &mut Context<Self>) {
-        let id = self
-            .wf
-            .board
-            .as_ref()
-            .map(|b| (b.is_new, b.base.id.clone()));
+        let next = self.wf.board.as_mut().and_then(|b| b.leave_to.take());
         self.board_drop();
         self.wf.page_notice = None;
-        self.route = match id {
-            Some((false, id)) => Some(Route::Workflow(id)),
-            _ => None,
-        };
-        self.refresh_workflows(cx);
-        cx.notify();
-    }
-
-    pub(super) fn board_run_now(&mut self, cx: &mut Context<Self>) {
-        let Some(b) = self.wf.board.as_ref() else {
-            return;
-        };
-        let id = b.base.id.clone();
-        if b.base.needs_review {
-            let back = self.route.clone();
-            self.open_workflow_review(&id, super::ReviewIntent::Run, back, cx);
-            return;
+        match next {
+            Some(route) => self.open_workflow_route(route, cx),
+            None => {
+                self.wf.settings = false;
+                self.wf.route = None;
+                self.refresh_workflows(cx);
+                cx.notify();
+            }
         }
-        if self.run_gate_for_run(&id, true, cx) {
-            return;
-        }
-        self.run_workflow_now(&id, None, true, cx);
     }
 
     pub(super) fn board_toggle_enabled(&mut self, cx: &mut Context<Self>) {
@@ -1245,10 +1353,15 @@ impl Monos {
             return;
         };
         if b.base.needs_review && !b.meta.enabled {
-            let (id, back) = (b.base.id.clone(), self.route.clone());
+            let (id, back) = (b.base.id.clone(), self.wf.route.clone());
             self.open_workflow_review(&id, super::ReviewIntent::Enable, back, cx);
             return;
         }
+        // With nothing else unsaved the switch takes effect at once, as the list rows do.
+        let alone = !b.changed() && !b.is_new && !b.saving;
         self.board_meta_edit(|m| m.enabled = !m.enabled, cx);
+        if alone && self.wf.board.as_ref().is_some_and(BoardState::can_save) {
+            self.board_save(false, false, false, cx);
+        }
     }
 }

@@ -33,7 +33,7 @@ fn connecting_validates_with_connection_kind(cx: &mut TestAppContext) {
         .unwrap();
     let before = edges_of(&s, visual);
     // Into a trigger, and across a For each boundary: nothing happens.
-    for (from, to) in [("fetch", "trigger"), ("fetch", "dev")] {
+    for (from, to) in [("fetch", "start"), ("fetch", "dev")] {
         event(
             &s,
             visual,
@@ -50,7 +50,7 @@ fn connecting_validates_with_connection_kind(cx: &mut TestAppContext) {
     // The canvas only lets a valid connection light up.
     let canvas = on_board(&s, visual, |b| b.canvas.clone());
     assert!(!canvas.read_with(visual, |c, _| c.may_connect("report", None, &command)));
-    assert!(!canvas.read_with(visual, |c, _| c.may_connect("fetch", None, "trigger")));
+    assert!(!canvas.read_with(visual, |c, _| c.may_connect("fetch", None, "start")));
     assert!(canvas.read_with(visual, |c, _| c.may_connect("fetch", None, &command)));
     // A forward connection adds the edge.
     event(
@@ -139,7 +139,7 @@ fn the_inspector_edits_and_removes_a_loop(cx: &mut TestAppContext) {
             .map(|l| l.max_rounds)
     });
     assert_eq!(rounds, Some(7.0));
-    click(visual, "wf-loop-remove");
+    click_in_inspector(visual, "wf-loop-remove");
     assert!(!edges_of(&s, visual).iter().any(|e| e.2));
 }
 
@@ -182,7 +182,7 @@ fn dragging_a_node_over_a_for_each_reparents_it_and_out_of_it_unparents_it(
     assert!(
         !edges_of(&s, visual)
             .iter()
-            .any(|e| e.0 == "trigger" && e.1 == "fetch")
+            .any(|e| e.0 == "start" && e.1 == "fetch")
     );
     // And out again.
     event(
@@ -206,7 +206,7 @@ fn dragging_a_node_over_a_for_each_reparents_it_and_out_of_it_unparents_it(
 }
 
 #[gpui::test]
-fn delete_removes_the_selected_node_but_not_while_the_inspector_is_open(cx: &mut TestAppContext) {
+fn delete_removes_the_selected_node_and_closes_its_form(cx: &mut TestAppContext) {
     let s = setup(cx);
     let mut visual = open_board(&s, &ticket(json!({})), cx);
     let visual = &mut visual;
@@ -219,15 +219,14 @@ fn delete_removes_the_selected_node_but_not_while_the_inspector_is_open(cx: &mut
             cx,
         )
     });
-    // Selected by the drag; the inspector is open: Delete does nothing.
+    // Selected by the drag, with its form open beside the canvas: Delete from the canvas takes
+    // the node, and the form closes with it.
     do_with(&s, visual, |m, cx| {
-        m.board_view(Some(InspectorView::Settings), cx)
+        m.board_view(Some(InspectorView::Node("fetch".into())), cx)
     });
     event(&s, visual, GraphEvent::Delete);
-    assert!(node_ids(&s, visual).contains(&"fetch".to_string()));
-    do_with(&s, visual, |m, cx| m.board_view(None, cx));
-    event(&s, visual, GraphEvent::Delete);
     assert!(!node_ids(&s, visual).contains(&"fetch".to_string()));
+    assert_eq!(on_board(&s, visual, |b| b.view.clone()), None);
     assert!(
         !edges_of(&s, visual)
             .iter()
@@ -380,13 +379,12 @@ fn dragging_from_a_handle_draws_a_connection_and_letting_go_on_a_card_connects(
 ) {
     let s = setup(cx);
     let mut w = ticket(json!({}));
-    w.edges
-        .retain(|e| !(e.from == "trigger" && e.to == "fetch"));
+    w.edges.retain(|e| !(e.from == "start" && e.to == "fetch"));
     let mut visual = open_board(&s, &w, cx);
     let visual = &mut visual;
     visual.refresh().unwrap();
     let handle = visual
-        .debug_bounds("wf-handle-trigger-out")
+        .debug_bounds("wf-handle-start-out")
         .expect("a handle");
     let target = visual.debug_bounds("wf-node-fetch").unwrap().center();
     visual.simulate_mouse_down(
@@ -399,7 +397,7 @@ fn dragging_from_a_handle_draws_a_connection_and_letting_go_on_a_card_connects(
     assert!(canvas.read_with(visual, |c, _| c.connecting()));
     visual.simulate_mouse_up(target, gpui::MouseButton::Left, Modifiers::default());
     visual.run_until_parked();
-    assert!(edges_of(&s, visual).contains(&("trigger".into(), "fetch".into(), false)));
+    assert!(edges_of(&s, visual).contains(&("start".into(), "fetch".into(), false)));
     assert!(!canvas.read_with(visual, |c, _| c.connecting()));
 }
 

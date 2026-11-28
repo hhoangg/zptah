@@ -106,6 +106,7 @@ fn command_node(id: &str) -> Node {
             command: "true".into(),
             cwd: None,
             timeout_minutes: None,
+            on_failure: None,
         },
     )
 }
@@ -118,6 +119,8 @@ fn session_node(id: &str) -> Node {
             prompt: "go".into(),
             checkout: super::model::Checkout::Root,
             output: Default::default(),
+            mode: None,
+            surface: None,
             harness: None,
             model: None,
             effort: None,
@@ -126,6 +129,9 @@ fn session_node(id: &str) -> Node {
             timeout_minutes: None,
             target: None,
             account: None,
+            access: None,
+            folder: None,
+            link_work_item: None,
         },
     )
 }

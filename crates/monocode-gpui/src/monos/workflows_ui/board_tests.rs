@@ -8,7 +8,7 @@ use super::tests::{click, open_tab, page_notice, route, settle};
 use super::*;
 use crate::monos::tests::{Setup, setup};
 use gpui::{TestAppContext, VisualTestContext};
-use monocode_core::mono::workflows::model::{NodeKind, Workflow};
+use monocode_core::mono::workflows::model::{NodeKind, WORKFLOWS_MAX, Workflow};
 use serde_json::{Value, json};
 
 /// The ClickUp -> Dev -> Review example, laid out (`ticketWorkflow` of the React fixtures).
@@ -17,6 +17,7 @@ pub(super) fn ticket(extra: Value) -> Workflow {
         "name": "ClickUp -> Dev -> Review",
         "inputs": {"project": {"type": "project"}, "clickupList": {"type": "string"}},
         "inputValues": {"project": "/work/api", "clickupList": "Sprint"},
+        "ui": {"direction": "lr"},
     });
     for (key, value) in extra.as_object().unwrap() {
         if value.is_null() {
@@ -28,25 +29,25 @@ pub(super) fn ticket(extra: Value) -> Workflow {
     build(
         all,
         json!([
-            {"id": "trigger", "type": "schedule", "title": "Weekdays", "ui": {"x": 0, "y": 0},
+            {"id": "start", "type": "schedule", "title": "Weekdays", "ui": {"x": 16, "y": 50},
              "schedule": {"scheduleKind": "weekdays", "time": "09:00", "minute": 0, "dayOfWeek": 1}},
             {"id": "fetch", "type": "session", "title": "Fetch tickets", "project": "{{inputs.project}}",
              "model": "claude:sonnet-5", "checkout": "root", "output": {"tickets": {"type": "list"}},
-             "prompt": "List open tickets assigned to me in {{inputs.clickupList}}.", "ui": {"x": 0, "y": 90}},
+             "prompt": "List open tickets assigned to me in {{inputs.clickupList}}.", "ui": {"x": 336, "y": 42}},
             {"id": "each", "type": "forEach", "title": "Each ticket", "in": "{{fetch.tickets}}",
-             "as": "item", "maxParallel": 3, "ui": {"x": -16, "y": 190}},
+             "as": "item", "maxParallel": 3, "ui": {"x": 640, "y": 0}},
             {"id": "dev", "type": "session", "title": "Dev", "parent": "each", "project": "{{inputs.project}}",
-             "model": "claude:sonnet-5", "checkout": "newWorktree", "ui": {"x": 16, "y": 40},
+             "model": "claude:sonnet-5", "checkout": "newWorktree", "ui": {"x": 16, "y": 32},
              "prompt": "Implement {{item.title}}", "output": {"pr_url": {"type": "string"}, "count": {"type": "number"}}},
             {"id": "review", "type": "session", "title": "Review", "parent": "each", "project": "{{inputs.project}}",
-             "checkout": {"worktreeOf": "dev"}, "nestUnder": "dev", "ui": {"x": 16, "y": 130},
+             "checkout": {"worktreeOf": "dev"}, "nestUnder": "dev", "ui": {"x": 320, "y": 32},
              "prompt": "Review {{dev.pr_url}}.", "output": {"verdict": {"type": "string"}}},
-            {"id": "report", "type": "report", "title": "Report to Mono", "ui": {"x": 0, "y": 480}},
+            {"id": "report", "type": "command", "project": "{{inputs.project}}", "command": "true", "title": "Report to Mono", "ui": {"x": 1324, "y": 42}},
         ]),
         json!([
-            {"from": "trigger", "to": "fetch"}, {"from": "fetch", "to": "each"},
+            {"from": "start", "to": "fetch"}, {"from": "fetch", "to": "each"},
             {"from": "dev", "to": "review"}, {"from": "each", "to": "report"},
-            {"from": "review", "to": "dev", "loop": {"maxRounds": 3, "decide": "mono"}},
+            {"from": "review", "to": "dev", "loop": {"maxRounds": 3, "decide": "ai"}},
         ]),
     )
 }
@@ -57,7 +58,7 @@ pub(super) fn open_board(s: &Setup, w: &Workflow, cx: &mut TestAppContext) -> Vi
     let mut visual = VisualTestContext::from_window(s.window.into(), cx);
     visual.run_until_parked();
     s.manager.update(&mut visual, |m, cx| {
-        m.open_workflow_route(Route::WorkflowBoard(w.id.clone()), cx)
+        m.open_workflow_route(WfRoute::Board(w.id.clone()), cx)
     });
     visual.run_until_parked();
     settle(s, &mut visual);
@@ -96,8 +97,17 @@ pub(super) fn type_in(s: &Setup, visual: &mut VisualTestContext, spec: BoardFiel
     });
 }
 
+/// Renames the workflow in its Settings mode (where the name field is), then goes back to the
+/// mode the page was in.
 pub(super) fn rename(s: &Setup, visual: &mut VisualTestContext, name: &str) {
+    let before = s.manager.read_with(visual, |m, _| m.wf_mode());
+    do_with(s, visual, |m, cx| {
+        m.wf_set_mode(super::layout::WfMode::Settings, cx)
+    });
+    settle(s, visual);
     type_in(s, visual, BoardField::Name, name);
+    do_with(s, visual, |m, cx| m.wf_set_mode(before, cx));
+    settle(s, visual);
 }
 
 pub(super) fn node_ids(s: &Setup, visual: &mut VisualTestContext) -> Vec<String> {
@@ -110,6 +120,34 @@ pub(super) fn node_ids(s: &Setup, visual: &mut VisualTestContext) -> Vec<String>
 
 pub(super) fn can_save(s: &Setup, visual: &mut VisualTestContext) -> bool {
     on_board(s, visual, BoardState::can_save)
+}
+
+/// Clicks a control of the docked inspector, scrolling its body first when the control is out of
+/// view (the form is long: the click would miss it).
+pub(super) fn click_in_inspector(visual: &mut VisualTestContext, selector: &'static str) {
+    for _ in 0..8 {
+        let view = visual.debug_bounds("wf-inspector").expect("the inspector");
+        let target = visual
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is not drawn"));
+        // The header takes the top 40px of the inspector.
+        let (top, bottom) = (view.top() + px(48.), view.bottom() - px(8.));
+        let dy = if target.bottom() > bottom {
+            bottom - target.bottom()
+        } else if target.top() < top {
+            top - target.top()
+        } else {
+            break;
+        };
+        visual.simulate_event(gpui::ScrollWheelEvent {
+            position: view.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), dy)),
+            ..Default::default()
+        });
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+    }
+    super::tests::click(visual, selector);
 }
 
 pub(super) fn event(s: &Setup, visual: &mut VisualTestContext, e: GraphEvent) {
@@ -146,10 +184,10 @@ fn renders_one_card_per_workflow_node(cx: &mut TestAppContext) {
     let visual = &mut visual;
     assert_eq!(
         node_ids(&s, visual),
-        vec!["dev", "each", "fetch", "report", "review", "trigger"]
+        vec!["dev", "each", "fetch", "report", "review", "start"]
     );
     for selector in [
-        "wf-node-trigger",
+        "wf-node-start",
         "wf-node-fetch",
         "wf-node-each",
         "wf-node-dev",
@@ -158,8 +196,8 @@ fn renders_one_card_per_workflow_node(cx: &mut TestAppContext) {
     ] {
         assert!(visual.debug_bounds(selector).is_some(), "{selector}");
     }
-    assert!(visual.debug_bounds("wf-board-name").is_some());
-    assert!(visual.debug_bounds("wf-board-add").is_some());
+    assert!(visual.debug_bounds("wf-switcher").is_some());
+    assert!(visual.debug_bounds("wf-add-session").is_some());
     assert!(visual.debug_bounds("wf-board-more").is_some());
 }
 
@@ -214,8 +252,8 @@ fn a_session_model_the_catalog_lacks_is_flagged_and_blocks_saving_enabled(cx: &m
             *model = Some("claude-sonnet-5-5".into());
         }
     }
-    s.manager.update(cx, |m, _| {
-        m.workflow_live = crate::monos::workflow_runner::Live::new().with_probe(listing)
+    crate::monos::tests::set_probes(&s, cx, |p| {
+        *p = crate::workflows::Probes::new().with_probe(listing)
     });
     let mut visual = open_board(&s, &w, cx);
     let visual = &mut visual;
@@ -272,12 +310,13 @@ fn a_flagged_workflow_is_not_saved_enabled_points_to_the_review_and_keeps_its_ma
     click(visual, "wf-board-review-open");
     assert!(matches!(
         route(&s, visual),
-        Some(Route::WorkflowReview(_, super::ReviewIntent::Enable))
+        Some(WfRoute::Review(_, super::ReviewIntent::Enable))
     ));
     assert!(stored_first(&s).enabled);
     // Back on the board: Save paused keeps the mark.
-    s.manager.update(visual, |m, _| {
-        m.route = Some(Route::WorkflowBoard(A.into()))
+    s.manager.update(visual, |m, cx| {
+        m.wf.route = Some(WfRoute::Board(A.into()));
+        cx.notify();
     });
     visual.run_until_parked();
     settle(&s, visual);
@@ -334,19 +373,20 @@ fn run_now_and_resume_in_the_menu_open_the_review_of_a_flagged_workflow(cx: &mut
         cx,
     );
     let visual = &mut visual;
-    do_with(&s, visual, |m, cx| m.board_run_now(cx));
+    click(visual, "mono-workflow-run");
     assert!(matches!(
         route(&s, visual),
-        Some(Route::WorkflowReview(_, super::ReviewIntent::Run))
+        Some(WfRoute::Review(_, super::ReviewIntent::Run))
     ));
-    s.manager.update(visual, |m, _| {
-        m.route = Some(Route::WorkflowBoard(A.into()))
+    s.manager.update(visual, |m, cx| {
+        m.wf.route = Some(WfRoute::Board(A.into()));
+        cx.notify();
     });
     visual.run_until_parked();
     do_with(&s, visual, |m, cx| m.board_toggle_enabled(cx));
     assert!(matches!(
         route(&s, visual),
-        Some(Route::WorkflowReview(_, super::ReviewIntent::Enable))
+        Some(WfRoute::Review(_, super::ReviewIntent::Enable))
     ));
     // Nothing was switched on, in the draft or in the file.
     assert!(!on_board(&s, visual, |b| b.meta.enabled));
@@ -360,7 +400,7 @@ fn run_now_asks_for_a_run_of_a_saved_board_and_is_off_while_unsaved(cx: &mut Tes
     let s = setup(cx);
     let mut visual = open_board(&s, &ticket(json!({})), cx);
     let visual = &mut visual;
-    do_with(&s, visual, |m, cx| m.board_run_now(cx));
+    click(visual, "mono-workflow-run");
     visual.run_until_parked();
     // The board has inputs, so the Run dialog confirms them first.
     assert!(s.manager.read_with(visual, |m, _| m.wf.gate.is_some()));
@@ -372,10 +412,16 @@ fn run_now_asks_for_a_run_of_a_saved_board_and_is_off_while_unsaved(cx: &mut Tes
         || !super::tests::history(&s, A).is_empty()
         || s.manager.read_with(visual, |m, _| m.workflow_running(A));
     assert!(asked);
-    // Once there is an edit, the menu says to save first.
+    // Once there is an edit, Run says to save first and starts nothing.
+    s.manager.update(visual, |m, cx| m.run_gate_close(cx));
     rename(&s, visual, "Edited");
-    click(visual, "wf-board-more");
-    assert!(s.manager.read_with(visual, |m, _| m.picker.is_some()));
+    click(visual, "mono-workflow-run");
+    assert!(s.manager.read_with(visual, |m, _| m.wf.gate.is_none()));
+    assert!(
+        page_notice(&s, visual)
+            .unwrap()
+            .contains("Save your changes")
+    );
 }
 
 #[gpui::test]
@@ -385,20 +431,20 @@ fn leaving_with_unsaved_changes_asks_to_save_or_discard(cx: &mut TestAppContext)
     let visual = &mut visual;
     // Nothing changed: Back just goes.
     click(visual, "mono-page-back");
-    assert_eq!(route(&s, visual), Some(Route::Workflow(A.into())));
+    assert_eq!(route(&s, visual), None);
     s.manager.update(visual, |m, cx| {
-        m.open_workflow_route(Route::WorkflowBoard(A.into()), cx)
+        m.open_workflow_route(WfRoute::Board(A.into()), cx)
     });
     visual.run_until_parked();
     rename(&s, visual, "Changed");
     click(visual, "mono-page-back");
-    assert_eq!(route(&s, visual), Some(Route::WorkflowBoard(A.into())));
+    assert_eq!(route(&s, visual), Some(WfRoute::Board(A.into())));
     assert!(visual.debug_bounds("wf-board-leave").is_some());
     click(visual, "wf-board-keep-editing");
     assert!(visual.debug_bounds("wf-board-leave").is_none());
     click(visual, "mono-page-back");
     click(visual, "wf-board-discard");
-    assert_eq!(route(&s, visual), Some(Route::Workflow(A.into())));
+    assert_eq!(route(&s, visual), None);
     assert_eq!(stored_first(&s).name, "ClickUp -> Dev -> Review");
     assert!(s.manager.read_with(visual, |m, _| m.wf.board.is_none()));
 }
@@ -413,7 +459,7 @@ fn save_in_the_leave_dialog_saves_then_leaves(cx: &mut TestAppContext) {
     click(visual, "wf-board-leave-save");
     visual.run_until_parked();
     assert_eq!(stored_first(&s).name, "Changed");
-    assert_eq!(route(&s, visual), Some(Route::Workflow(A.into())));
+    assert_eq!(route(&s, visual), None);
 }
 
 #[gpui::test]
@@ -431,9 +477,7 @@ fn a_blocked_workflow_is_saved_paused_from_the_leave_dialog(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-fn a_new_workflow_starts_with_a_manual_trigger_and_a_report_and_is_saved_paused(
-    cx: &mut TestAppContext,
-) {
+fn a_new_workflow_starts_with_a_manual_trigger_and_is_saved_paused(cx: &mut TestAppContext) {
     let s = setup(cx);
     put(&s, vec![]);
     open_tab(&s, cx);
@@ -441,8 +485,8 @@ fn a_new_workflow_starts_with_a_manual_trigger_and_a_report_and_is_saved_paused(
     visual.run_until_parked();
     click(visual, "mono-workflow-new");
     settle(&s, visual);
-    assert_eq!(route(&s, visual), Some(Route::NewWorkflow));
-    assert_eq!(node_ids(&s, visual), vec!["report", "trigger"]);
+    assert_eq!(route(&s, visual), Some(WfRoute::New));
+    assert_eq!(node_ids(&s, visual), vec!["start"]);
     assert_eq!(
         on_board(&s, visual, |b| b.meta.name.clone()),
         "New workflow"
@@ -455,13 +499,13 @@ fn a_new_workflow_starts_with_a_manual_trigger_and_a_report_and_is_saved_paused(
     assert!(w.inputs.is_empty() && w.input_values.is_empty());
     assert!(w.id.starts_with("wf-") && w.id.len() == 11);
     let types: Vec<&str> = w.nodes.iter().map(|n| n.kind.type_name()).collect();
-    assert_eq!(types, vec!["manual", "report"]);
+    assert_eq!(types, vec!["manual"]);
 }
 
 #[gpui::test]
 fn the_twenty_first_workflow_is_refused_when_saved(cx: &mut TestAppContext) {
     let s = setup(cx);
-    let list: Vec<Workflow> = (0..20)
+    let list: Vec<Workflow> = (0..WORKFLOWS_MAX)
         .map(|i| {
             let mut w = ticket(json!({}));
             w.id = format!("wf-{i:08}");
@@ -472,17 +516,16 @@ fn the_twenty_first_workflow_is_refused_when_saved(cx: &mut TestAppContext) {
     open_tab(&s, cx);
     let visual = &mut VisualTestContext::from_window(s.window.into(), cx);
     visual.run_until_parked();
-    s.manager.update(visual, |m, cx| {
-        m.open_workflow_route(Route::NewWorkflow, cx)
-    });
+    s.manager
+        .update(visual, |m, cx| m.open_workflow_route(WfRoute::New, cx));
     visual.run_until_parked();
     settle(&s, visual);
     click(visual, "wf-board-save");
     visual.run_until_parked();
-    assert_eq!(saved(&s).len(), 20);
+    assert_eq!(saved(&s).len(), WORKFLOWS_MAX);
     assert_eq!(
         page_notice(&s, visual).as_deref(),
-        Some("At most 20 workflows.")
+        Some(format!("At most {WORKFLOWS_MAX} workflows.").as_str())
     );
 }
 
@@ -512,26 +555,27 @@ fn clicking_a_card_opens_the_inspector_and_back_to_board_closes_it(cx: &mut Test
         "Fetch everything",
     );
     assert!(can_save(&s, visual));
-    click(visual, "wf-inspector-back");
-    assert!(visual.debug_bounds("wf-inspector").is_none());
+    // The inspector is docked: a click on the empty canvas leaves it with nothing to show.
+    event(&s, visual, GraphEvent::PaneClick);
+    settle(&s, visual);
+    assert!(visual.debug_bounds("wf-inspector").is_some());
+    assert!(visual.debug_bounds("wf-inspector-empty").is_some());
 }
 
 #[gpui::test]
-fn the_add_menu_adds_a_node_and_opens_it(cx: &mut TestAppContext) {
+fn the_rail_adds_a_node_and_opens_it(cx: &mut TestAppContext) {
     let s = setup(cx);
     let mut visual = open_board(&s, &ticket(json!({})), cx);
     let visual = &mut visual;
-    click(visual, "wf-board-add");
-    assert!(s.manager.read_with(visual, |m, _| m.picker.is_some()));
-    do_with(&s, visual, |m, cx| {
-        m.board_menu_picked("Add node", "command".into(), cx)
-    });
+    click(visual, "wf-add-command");
     assert_eq!(node_ids(&s, visual).len(), 7);
     assert!(can_save(&s, visual));
     assert!(matches!(
         on_board(&s, visual, |b| b.view.clone()),
         Some(InspectorView::Node(id)) if id.starts_with("command")
     ));
+    settle(&s, visual);
+    assert!(visual.debug_bounds("wf-inspector-title").is_some());
 }
 
 #[gpui::test]
@@ -683,7 +727,7 @@ fn saving_an_interval_schedule_anchors_it_and_leaves_the_board_clean(cx: &mut Te
     assert!(!can_save(&s, visual));
     click(visual, "mono-page-back");
     assert!(visual.debug_bounds("wf-board-leave").is_none());
-    assert_eq!(route(&s, visual), Some(Route::Workflow(A.into())));
+    assert_eq!(route(&s, visual), None);
 }
 
 #[gpui::test]
@@ -693,7 +737,7 @@ fn shows_the_real_reason_a_save_failed(cx: &mut TestAppContext) {
     let visual = &mut visual;
     // A step too large for the file: the store says so.
     do_with(&s, visual, |m, cx| {
-        let huge = "x".repeat(2 * 1024 * 1024 + 10);
+        let huge = "x".repeat(8 * 1024 * 1024 + 10);
         m.board_node_edit(
             "fetch",
             |n| {
@@ -709,7 +753,7 @@ fn shows_the_real_reason_a_save_failed(cx: &mut TestAppContext) {
     assert_eq!(
         page_notice(&s, visual).as_deref(),
         Some(
-            "The workflows are too large to save (over 2 MiB in total). Remove a workflow or shorten its steps."
+            "The workflows are too large to save (over 8 MiB in total). Remove a workflow or shorten its steps."
         )
     );
     assert_eq!(stored_first(&s).name, "ClickUp -> Dev -> Review");

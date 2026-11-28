@@ -359,7 +359,7 @@ fn a_turn_without_a_peer_entry_routes_nothing(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn habit_runs_heartbeats_and_questions_cannot_message_other_monos(cx: &mut TestAppContext) {
+fn habit_runs_and_heartbeats_cannot_message_other_monos(cx: &mut TestAppContext) {
     let s = setup(cx);
     let peer = add_peer(&s, true, cx);
     let run = super::tests::fake_run(&s, cx);
@@ -380,7 +380,7 @@ fn habit_runs_heartbeats_and_questions_cannot_message_other_monos(cx: &mut TestA
         .unwrap();
         assert_eq!(
             refused,
-            Err("A habit run, heartbeat or workflow question cannot message other Monos".into())
+            Err("A habit run or heartbeat cannot message other Monos".into())
         );
         // Listing stays allowed.
         let listed = super::tests::call_from(

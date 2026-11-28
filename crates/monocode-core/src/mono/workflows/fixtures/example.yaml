@@ -8,7 +8,7 @@ inputs:
     type: string
     description: ClickUp list to pull from
 nodes:
-  - id: trigger
+  - id: start
     type: schedule
     schedule:
       kind: weekdays
@@ -22,7 +22,7 @@ nodes:
     model: claude:sonnet-5
     checkout: root
     prompt: List open tickets assigned to me in {{inputs.clickupList}}.
-    output:
+    outputs:
       tickets:
         type: list
     ui:
@@ -42,7 +42,7 @@ nodes:
     prompt: |
       Implement {{item.title}} ({{item.url}}) and open a PR.
       {{#if review}}Fix these review issues: {{review.issues}}{{/if}}
-    output:
+    outputs:
       pr_url:
         type: string
       summary:
@@ -57,24 +57,20 @@ nodes:
       worktreeOf: dev
     nestUnder: dev
     prompt: Review {{dev.pr_url}}. List blocking issues only.
-    output:
+    outputs:
       verdict:
         type: string
       issues:
         type: list
-  - id: report
-    type: report
 edges:
-  - from: trigger
+  - from: start
     to: fetch
   - from: fetch
     to: each
   - from: dev
     to: review
-  - from: each
-    to: report
   - from: review
     to: dev
     loop:
       maxRounds: 3
-      decide: mono
+      decide: ai

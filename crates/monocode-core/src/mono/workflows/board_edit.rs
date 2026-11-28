@@ -4,18 +4,21 @@
 //! board draws and calls these.
 use super::board_model::{
     auto_place, connection_kind, definition_key, deletion, drop_crossing_edges, drop_nodes,
-    fit_groups, from_flow, groupable, is_group, make_edge, new_node, project_input_for, push_below,
-    settle_drop, BoardNodeData, ConnectionKind, Flow, FlowEdge, FlowKind, FlowNode, NodeType,
-    Point, EMPTY_GROUP_H, GAP_Y, GROUP_PAD, NODE_H, NODE_W,
+    fit_groups, from_flow, groupable, is_group, make_edge, new_node, node_height,
+    project_input_for, push_right, settle_drop, stack_triggers, to_flow, trigger_frame,
+    trigger_frame_size, trigger_slot, BoardNodeData, ConnectionKind, Flow, FlowEdge, FlowKind,
+    FlowNode, NodeType, Point, EMPTY_GROUP_H, EMPTY_GROUP_W, GAP_X, NODE_W,
 };
 use super::engine::looped_node_ids;
 use super::model::{
-    trigger_of, Checkout, Cwd, Decide, Handle, InputValue, LoopSpec, Node, NodeId, NodeKind,
-    OutputField, Requirement, Workflow, WorkflowInput, WORKFLOWS_MAX,
+    Checkout, Concurrency, Cwd, Decide, DecisionModel, Handle, InputValue, LoopSpec, Node, NodeId,
+    NodeKind, OutputField, ReportTo, Requirement, Workflow, WorkflowInput, Workspace, DECIDE_AI,
+    TRIGGERS_MAX, WORKFLOWS_MAX,
 };
 use super::models::{workflow_issues, ModelCatalog};
 use super::ordered::OrderedMap;
 use super::report::field_in_report;
+use super::schedule::{schedule_triggers, scheduled};
 use super::template::js_trim;
 use super::validate::WorkflowIssue;
 use super::yaml::{anchor_node, input_value_problems};
@@ -25,11 +28,11 @@ pub const REVIEW_FIRST: &str = "Review this workflow before enabling it.";
 /// What the board says when the stored copy is not the one it loaded.
 pub const CHANGED_ELSEWHERE: &str = "This workflow changed elsewhere";
 
-/// A loop made by dragging a connection back: three rounds, the Mono decides.
+/// A loop made by dragging a connection back: three rounds, the AI decides.
 pub fn default_loop() -> LoopSpec {
     LoopSpec {
         max_rounds: 3.0,
-        decide: "mono".into(),
+        decide: DECIDE_AI.into(),
     }
 }
 
@@ -42,6 +45,11 @@ pub struct Meta {
     pub inputs: OrderedMap<WorkflowInput>,
     pub input_values: OrderedMap<InputValue>,
     pub requires: Vec<Requirement>,
+    pub decision_model: Option<DecisionModel>,
+    pub report_to: Option<ReportTo>,
+    pub summary_template: Option<String>,
+    pub workspace: Workspace,
+    pub concurrency: Concurrency,
 }
 
 impl Meta {
@@ -53,6 +61,11 @@ impl Meta {
             inputs: w.inputs.clone(),
             input_values: w.input_values.clone(),
             requires: w.requires.clone(),
+            decision_model: w.decision_model.clone(),
+            report_to: w.report_to.clone(),
+            summary_template: w.summary_template.clone(),
+            workspace: w.workspace.clone(),
+            concurrency: w.concurrency,
         }
     }
 }
@@ -66,6 +79,11 @@ pub fn current(base: &Workflow, flow: &Flow, meta: &Meta) -> Workflow {
     w.inputs = meta.inputs.clone();
     w.input_values = meta.input_values.clone();
     w.requires = meta.requires.clone();
+    w.decision_model = meta.decision_model.clone();
+    w.report_to = meta.report_to.clone();
+    w.summary_template = meta.summary_template.clone();
+    w.workspace = meta.workspace.clone();
+    w.concurrency = meta.concurrency;
     w
 }
 
@@ -90,7 +108,7 @@ pub fn problems_of(w: &Workflow, catalog: &ModelCatalog) -> Vec<WorkflowIssue> {
                 .node_id
                 .as_deref()
                 .is_some_and(|id| unset.contains(&id))
-                && issue.message.starts_with("project must be exactly");
+                && issue.message.starts_with("project is not set");
             if missing {
                 WorkflowIssue {
                     message: "Choose a project".into(),
@@ -146,6 +164,11 @@ pub fn merged(stored: Option<&Workflow>, next: &Workflow, now: u64) -> Workflow 
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
     base.requires = next.requires.clone();
+    base.decision_model = next.decision_model.clone();
+    base.report_to = next.report_to.clone();
+    base.summary_template = next.summary_template.clone();
+    base.workspace = next.workspace.clone();
+    base.concurrency = next.concurrency;
     base.nodes = next
         .nodes
         .iter()
@@ -153,21 +176,30 @@ pub fn merged(stored: Option<&Workflow>, next: &Workflow, now: u64) -> Workflow 
         .collect();
     base.edges = next.edges.clone();
     base.enabled = next.enabled;
-    let Some(NodeKind::Schedule { schedule }) = trigger_of(&base).map(|n| &n.kind) else {
-        return base;
-    };
-    if !base.enabled {
+    base.next_run_at_by_node.clear();
+    if schedule_triggers(&base).is_empty() || !base.enabled {
         return base;
     }
-    let before = stored.and_then(trigger_of).map(|n| &n.kind);
-    let same = stored.is_some_and(|s| s.enabled)
-        && matches!(before, Some(NodeKind::Schedule { schedule: old }) if old == schedule)
-        && stored.is_some_and(|s| s.next_run_at.is_some());
-    base.next_run_at = if same {
-        stored.and_then(|s| s.next_run_at)
-    } else {
-        schedule.next(now).ok()
+    let schedules = |w: &Workflow| -> Vec<(String, crate::mono::habits::Schedule)> {
+        schedule_triggers(w)
+            .into_iter()
+            .map(|(node, schedule)| (node.id.clone(), schedule.clone()))
+            .collect()
     };
+    let same = stored
+        .is_some_and(|s| s.enabled && s.next_run_at.is_some() && schedules(s) == schedules(&base));
+    match stored.filter(|_| same) {
+        Some(stored) => {
+            base.next_run_at = stored.next_run_at;
+            base.next_run_at_by_node = stored.next_run_at_by_node.clone();
+        }
+        None => {
+            if let Ok(timed) = scheduled(&base, now) {
+                base.next_run_at = timed.next_run_at;
+                base.next_run_at_by_node = timed.next_run_at_by_node;
+            }
+        }
+    }
     base
 }
 
@@ -220,6 +252,7 @@ pub fn picker_groups() -> &'static [PickerGroup] {
             items: &[
                 (NodeType::Schedule, "Runs on a schedule"),
                 (NodeType::Manual, "Runs when you start it"),
+                (NodeType::Event, "Runs for a new pull request or issue"),
             ],
         },
         PickerGroup {
@@ -227,7 +260,6 @@ pub fn picker_groups() -> &'static [PickerGroup] {
             items: &[
                 (NodeType::Session, "A session works on a project"),
                 (NodeType::Command, "A shell command"),
-                (NodeType::AskMono, "A question for the Mono"),
             ],
         },
         PickerGroup {
@@ -238,22 +270,17 @@ pub fn picker_groups() -> &'static [PickerGroup] {
                 (NodeType::ForEach, "Repeat for each item of a list"),
             ],
         },
-        PickerGroup {
-            title: "End",
-            items: &[(NodeType::Report, "Tells the Mono how it went")],
-        },
     ]
 }
 
 /// Why a type cannot be added now, if it cannot.
-pub fn picker_unavailable(
-    ty: NodeType,
-    has_trigger: bool,
-    has_report: bool,
-) -> Option<&'static str> {
+pub fn picker_unavailable(ty: NodeType, trigger_count: usize) -> Option<&'static str> {
     match ty {
-        NodeType::Schedule | NodeType::Manual if has_trigger => Some("A workflow has one trigger"),
-        NodeType::Report if has_report => Some("A workflow has one Report node"),
+        NodeType::Schedule | NodeType::Manual | NodeType::Event
+            if trigger_count >= TRIGGERS_MAX =>
+        {
+            Some("A workflow has at most 5 triggers")
+        }
         _ => None,
     }
 }
@@ -263,13 +290,12 @@ pub fn type_label(ty: NodeType) -> &'static str {
     match ty {
         NodeType::Schedule => "Schedule",
         NodeType::Manual => "Manual",
+        NodeType::Event => "Event",
         NodeType::Session => "Session",
         NodeType::Command => "Command",
-        NodeType::AskMono => "Ask Mono",
         NodeType::If => "If",
         NodeType::Switch => "Switch",
         NodeType::ForEach => "For each",
-        NodeType::Report => "Report to Mono",
     }
 }
 
@@ -291,20 +317,56 @@ pub fn loop_allowed(w: &Workflow, from: &str, to: &str) -> bool {
     connection_kind(w, from, to, None) == ConnectionKind::Loop
 }
 
-/// The flow with the node (and edge) given selected and nothing else.
+/// The ids of the top-level trigger nodes of a flow.
+pub fn trigger_ids(nodes: &[FlowNode]) -> Vec<&str> {
+    nodes
+        .iter()
+        .filter(|n| n.parent_id.is_none() && n.data.node.is_trigger())
+        .map(|n| n.id.as_str())
+        .collect()
+}
+
+/// Whether every trigger has an edge to `target`. The canvas draws one edge from the trigger
+/// frame for such a target; an edge to a target only some triggers lead to leaves its own trigger.
+pub fn shared_by_all_triggers(nodes: &[FlowNode], edges: &[FlowEdge], target: &str) -> bool {
+    trigger_ids(nodes)
+        .iter()
+        .all(|t| edges.iter().any(|e| e.source == *t && e.target == target))
+}
+
+/// The flow with the node (and edge) given selected and nothing else. The canvas draws one edge
+/// from the trigger frame for all the edges every trigger has to the same step, so selecting such
+/// an edge selects every trigger edge to that step: deleting it removes them all. An edge to a
+/// step only some triggers lead to is its own edge and is selected alone.
 pub fn select(flow: &Flow, node: Option<&str>, edge: Option<&str>) -> Flow {
     let mut out = flow.clone();
     for n in &mut out.nodes {
         n.selected = node == Some(n.id.as_str());
     }
+    let triggers = trigger_ids(&flow.nodes);
+    let framed_target = edge
+        .and_then(|id| flow.edges.iter().find(|e| e.id == id))
+        .filter(|e| triggers.contains(&e.source.as_str()))
+        .filter(|e| shared_by_all_triggers(&flow.nodes, &flow.edges, &e.target))
+        .map(|e| e.target.clone());
     for e in &mut out.edges {
-        e.selected = edge == Some(e.id.as_str());
+        e.selected = edge == Some(e.id.as_str())
+            || framed_target
+                .as_deref()
+                .is_some_and(|target| e.target == target && triggers.contains(&e.source.as_str()));
     }
     out
 }
 
 fn is_trigger_type(ty: NodeType) -> bool {
-    matches!(ty, NodeType::Schedule | NodeType::Manual)
+    match ty {
+        NodeType::Schedule | NodeType::Manual | NodeType::Event => true,
+        NodeType::Session
+        | NodeType::Command
+        | NodeType::If
+        | NodeType::Switch
+        | NodeType::ForEach => false,
+    }
 }
 
 fn sort_parents_first(nodes: Vec<FlowNode>) -> Vec<FlowNode> {
@@ -314,8 +376,9 @@ fn sort_parents_first(nodes: Vec<FlowNode>) -> Vec<FlowNode> {
 }
 
 /// `w` (the workflow the flow draws) with a new node of type `ty` added to the flow: where
-/// the board puts it (above the trigger, before the Report, in the selected For each, or under
-/// the lowest node of its scope) and wired after the node that led nowhere. Returns the new
+/// the board puts it (above the triggers, in the selected For each, or under the lowest node of
+/// its scope) and wired after the node that led nowhere. A new trigger is wired to the same
+/// first step as the triggers already there. Returns the new
 /// flow, the new node selected, and its id.
 pub fn add_node(flow: &Flow, w: &Workflow, ty: NodeType) -> (Flow, NodeId) {
     let node = new_node(ty, w);
@@ -329,7 +392,6 @@ pub fn add_node(flow: &Flow, w: &Workflow, ty: NodeType) -> (Flow, NodeId) {
     } else {
         None
     };
-    let step = NODE_H + GAP_Y;
     let to_node = |position: Point, parent_id: Option<NodeId>| -> FlowNode {
         let group = is_group(&node);
         FlowNode {
@@ -340,12 +402,12 @@ pub fn add_node(flow: &Flow, w: &Workflow, ty: NodeType) -> (Flow, NodeId) {
                 FlowKind::Board
             },
             position,
-            width: if group {
-                NODE_W + GROUP_PAD * 2.0
+            width: if group { EMPTY_GROUP_W } else { NODE_W },
+            height: if group {
+                EMPTY_GROUP_H
             } else {
-                NODE_W
+                node_height(&node)
             },
-            height: if group { EMPTY_GROUP_H } else { NODE_H },
             parent_id,
             selected: true,
             data: BoardNodeData::new(node.clone()),
@@ -355,134 +417,107 @@ pub fn add_node(flow: &Flow, w: &Workflow, ty: NodeType) -> (Flow, NodeId) {
     for n in &mut deselected {
         n.selected = false;
     }
-    let report = deselected
-        .iter()
-        .find(|n| matches!(n.data.node.kind, NodeKind::Report { .. }) && n.parent_id.is_none())
-        .cloned();
-    let flowing = matches!(
-        ty,
-        NodeType::Session | NodeType::Command | NodeType::AskMono | NodeType::ForEach
-    );
     let mut edges = flow.edges.clone();
     let nodes: Vec<FlowNode>;
     if is_trigger_type(ty) {
-        let top = deselected
+        // The triggers sit in one column; the new one goes at its end, and the layout
+        // (`stack_triggers`, below) puts it in its slot.
+        let count = deselected
             .iter()
-            .filter(|n| n.parent_id.is_none())
-            .map(|n| n.position.y)
-            .fold(0.0_f32, f32::min);
+            .filter(|n| n.parent_id.is_none() && n.data.node.is_trigger())
+            .count();
+        let at = match trigger_frame(&deselected) {
+            Some((frame, _)) => trigger_slot(frame, count),
+            None => {
+                // No trigger left: the frame goes before everything else.
+                let tops = || deselected.iter().filter(|n| n.parent_id.is_none());
+                let left = tops().map(|n| n.position.x).fold(f32::MAX, f32::min);
+                let top = tops().map(|n| n.position.y).fold(f32::MAX, f32::min);
+                let (left, top) = if left == f32::MAX {
+                    (0.0, 0.0)
+                } else {
+                    (left, top)
+                };
+                trigger_slot(
+                    Point {
+                        x: left - GAP_X - trigger_frame_size(1).width,
+                        y: top,
+                    },
+                    0,
+                )
+            }
+        };
         let mut all = deselected;
-        all.push(to_node(
-            Point {
-                x: 0.0,
-                y: top - step,
-            },
-            None,
-        ));
-        nodes = all;
-    } else if let (None, Some(report), true) = (&parent, &report, flowing) {
-        // Before the Report node, which stays last: it moves down and the edges into it follow.
-        let grow = if ty == NodeType::ForEach {
-            EMPTY_GROUP_H + GAP_Y
-        } else {
-            step
-        };
-        // At the Report's place, or below whatever hangs lowest above it, with a gap.
-        let bottom = deselected
-            .iter()
-            .filter(|n| n.parent_id.is_none() && n.id != report.id)
-            .map(|n| {
-                n.position.y
-                    + if n.kind == FlowKind::Group {
-                        n.height
-                    } else {
-                        NODE_H
-                    }
-            })
-            .fold(f32::NEG_INFINITY, f32::max);
-        let y = report.position.y.max(bottom + GAP_Y);
-        let at = Point {
-            x: if ty == NodeType::ForEach {
-                report.position.x - GROUP_PAD
-            } else {
-                report.position.x
-            },
-            y,
-        };
-        let mut all: Vec<FlowNode> = deselected
-            .into_iter()
-            .map(|mut n| {
-                if n.id == report.id {
-                    n.position = Point {
-                        x: n.position.x,
-                        y: y + grow,
-                    };
-                }
-                n
-            })
-            .collect();
         all.push(to_node(at, None));
         nodes = all;
-        let into: Vec<_> = flow
-            .edges
+        // Any trigger can start a run, so each leads to the same first step.
+        let existing = w
+            .nodes
             .iter()
-            .filter(|e| e.loop_spec.is_none() && e.target == report.id)
-            .cloned()
-            .collect();
-        edges.retain(|e| !(e.loop_spec.is_none() && e.target == report.id));
-        edges.extend(into.iter().map(|e| {
-            make_edge(
-                &e.source,
-                &node.id,
-                handle_of(e.source_handle.as_deref()),
-                None,
-            )
-        }));
-        if !into.is_empty() {
-            edges.push(make_edge(&node.id, &report.id, None, None));
+            .find(|n| n.is_trigger() && n.parent.is_none());
+        if let Some(existing) = existing {
+            let from_existing: Vec<FlowEdge> = flow
+                .edges
+                .iter()
+                .filter(|e| e.loop_spec.is_none() && e.source == existing.id)
+                .cloned()
+                .collect();
+            edges.extend(
+                from_existing
+                    .iter()
+                    .map(|e| make_edge(&node.id, &e.target, None, None)),
+            );
         }
     } else {
         let place = auto_place(w, parent.as_deref());
-        let at = if is_group(&node) && parent.is_none() {
-            Point {
-                x: place.x - GROUP_PAD,
-                y: place.y,
-            }
-        } else {
-            place
-        };
         let mut all = deselected;
-        all.push(to_node(at, parent.clone()));
+        all.push(to_node(place, parent.clone()));
         nodes = all;
-        // Wired after the node that hangs lowest in its scope, when that one leads nowhere yet.
-        let y_of = |n: &Node| n.ui.map_or(0.0, |u| u.y);
+        // Wired after the node that sits furthest right in its scope, when that one leads
+        // nowhere yet.
+        let x_of = |n: &Node| n.ui.map_or(0.0, |u| u.x);
         let mut lowest: Option<&Node> = None;
         for n in w.nodes.iter().filter(|n| n.parent == parent) {
-            if lowest.is_none_or(|low| y_of(n) >= y_of(low)) {
+            if lowest.is_none_or(|low| x_of(n) >= x_of(low)) {
                 lowest = Some(n);
             }
         }
         if let Some(lowest) = lowest {
-            let free = !matches!(
-                lowest.kind,
-                NodeKind::Report { .. } | NodeKind::If { .. } | NodeKind::Switch { .. }
-            ) && !w
-                .edges
-                .iter()
-                .any(|e| e.loop_spec.is_none() && e.from == lowest.id);
+            let free = !matches!(lowest.kind, NodeKind::If { .. } | NodeKind::Switch { .. })
+                && !w
+                    .edges
+                    .iter()
+                    .any(|e| e.loop_spec.is_none() && e.from == lowest.id);
             if free {
                 let mut wider = w.clone();
                 let mut added = node.clone();
                 added.parent = parent.clone();
                 wider.nodes.push(added);
                 if connection_kind(&wider, &lowest.id, &node.id, None) == ConnectionKind::Edge {
-                    edges.push(make_edge(&lowest.id, &node.id, None, None));
+                    // Every trigger leads to the same first step, so all the loose ones go
+                    // to a first step together.
+                    let sources: Vec<&Node> = if lowest.is_trigger() {
+                        w.nodes
+                            .iter()
+                            .filter(|n| n.is_trigger() && n.parent == parent)
+                            .filter(|n| {
+                                !w.edges
+                                    .iter()
+                                    .any(|e| e.loop_spec.is_none() && e.from == n.id)
+                            })
+                            .collect()
+                    } else {
+                        vec![lowest]
+                    };
+                    for source in sources {
+                        edges.push(make_edge(&source.id, &node.id, None, None));
+                    }
                 }
             }
         }
     }
     let placed = sort_parents_first(nodes);
-    let fitted = push_below(&placed, &fit_groups(&placed));
+    let fitted = stack_triggers(push_right(&placed, &fit_groups(&placed)), None);
     (
         Flow {
             nodes: fitted,
@@ -563,7 +598,31 @@ pub fn update_node(flow: &Flow, next: &Node) -> Flow {
     for n in &mut out.nodes {
         if n.id == next.id {
             n.data.node = next.clone();
+            n.height = node_height(next);
         }
+    }
+    out
+}
+
+/// The flow laid out afresh, left to right: every saved position (and the board's own) is
+/// dropped and the layout runs again over `w`, the workflow the flow draws. Selection stays.
+pub fn tidy(flow: &Flow, w: &Workflow) -> Flow {
+    let mut fresh = from_flow(w, &flow.nodes, &flow.edges);
+    for n in &mut fresh.nodes {
+        n.ui = None;
+    }
+    let mut out = to_flow(&fresh);
+    for n in &mut out.nodes {
+        n.selected = flow.nodes.iter().any(|o| o.id == n.id && o.selected);
+        n.data.issues = flow
+            .nodes
+            .iter()
+            .find(|o| o.id == n.id)
+            .map(|o| o.data.issues.clone())
+            .unwrap_or_default();
+    }
+    for e in &mut out.edges {
+        e.selected = flow.edges.iter().any(|o| o.id == e.id && o.selected);
     }
     out
 }
@@ -775,31 +834,43 @@ pub fn toggle_in_report(fields: &OrderedMap<OutputField>, key: &str) -> OrderedM
 
 pub fn checkout_value(checkout: &Checkout) -> String {
     match checkout {
+        Checkout::Run => "run".into(),
         Checkout::Root => "root".into(),
         Checkout::NewWorktree => "newWorktree".into(),
         Checkout::WorktreeOf(id) => format!("worktree:{id}"),
+        Checkout::Existing(path) => format!("existing:{path}"),
     }
 }
 
 pub fn parse_checkout(value: &str) -> Checkout {
-    match value.strip_prefix("worktree:") {
-        Some(id) => Checkout::WorktreeOf(id.to_string()),
-        None if value == "newWorktree" => Checkout::NewWorktree,
-        None => Checkout::Root,
+    if let Some(id) = value.strip_prefix("worktree:") {
+        return Checkout::WorktreeOf(id.to_string());
+    }
+    if let Some(path) = value.strip_prefix("existing:") {
+        return Checkout::Existing(path.to_string());
+    }
+    match value {
+        "run" => Checkout::Run,
+        "newWorktree" => Checkout::NewWorktree,
+        _ => Checkout::Root,
     }
 }
 
+/// No cwd means the run worktree (the project folder when the workspace makes none).
 pub fn cwd_value(cwd: Option<&Cwd>) -> String {
     match cwd {
+        None => "run".into(),
+        Some(Cwd::Root) => "root".into(),
         Some(Cwd::WorktreeOf(id)) => format!("worktree:{id}"),
-        _ => "root".into(),
     }
 }
 
 pub fn parse_cwd(value: &str) -> Option<Cwd> {
-    value
-        .strip_prefix("worktree:")
-        .map(|id| Cwd::WorktreeOf(id.to_string()))
+    match value.strip_prefix("worktree:") {
+        Some(id) => Some(Cwd::WorktreeOf(id.to_string())),
+        None if value == "root" => Some(Cwd::Root),
+        None => None,
+    }
 }
 
 /// The session nodes other than `except`: what a worktree or a nest can be of.
@@ -815,16 +886,16 @@ pub fn in_loop(w: &Workflow, id: &str) -> bool {
     looped_node_ids(w).contains(id)
 }
 
-/// An If node decided by the Mono or by a condition (which starts empty).
-pub fn if_decided_by(node: &Node, mono: bool) -> Node {
+/// An If node decided by the AI or by a condition (which starts empty).
+pub fn if_decided_by(node: &Node, ai: bool) -> Node {
     let mut out = node.clone();
     if let NodeKind::If {
         condition, decide, ..
     } = &mut out.kind
     {
-        if mono {
+        if ai {
             *condition = None;
-            *decide = Some(Decide::Mono);
+            *decide = Some(Decide::Ai);
         } else {
             *decide = None;
             *condition = Some(String::new());
@@ -833,13 +904,13 @@ pub fn if_decided_by(node: &Node, mono: bool) -> Node {
     out
 }
 
-/// A Switch decided by the Mono or by a value (which starts empty).
-pub fn switch_decided_by(node: &Node, mono: bool) -> Node {
+/// A Switch decided by the AI or by a value (which starts empty).
+pub fn switch_decided_by(node: &Node, ai: bool) -> Node {
     let mut out = node.clone();
     if let NodeKind::Switch { value, decide, .. } = &mut out.kind {
-        if mono {
+        if ai {
             *value = None;
-            *decide = Some(Decide::Mono);
+            *decide = Some(Decide::Ai);
         } else {
             *decide = None;
             *value = Some(String::new());
@@ -864,6 +935,7 @@ fn edit_switch(
         return out;
     };
     edit(cases);
+    node.height = node_height(&node.data.node);
     out.edges = flow
         .edges
         .iter()
@@ -941,11 +1013,11 @@ pub fn remove_switch_case(flow: &Flow, id: &str, case: &str) -> Flow {
     )
 }
 
-/// A loop decided by the Mono or by a condition (which starts empty).
-pub fn loop_decided_by(spec: &LoopSpec, mono: bool) -> LoopSpec {
-    let decide = if mono {
-        "mono".to_string()
-    } else if spec.decide == "mono" {
+/// A loop decided by the AI or by a condition (which starts empty).
+pub fn loop_decided_by(spec: &LoopSpec, ai: bool) -> LoopSpec {
+    let decide = if ai {
+        DECIDE_AI.to_string()
+    } else if super::parse::is_ai_decide(&spec.decide) {
         String::new()
     } else {
         spec.decide.clone()

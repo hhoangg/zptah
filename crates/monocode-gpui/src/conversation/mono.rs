@@ -384,9 +384,14 @@ impl Conversation {
             .retain(|id| mono.outbox.iter().any(|m| &m.id == id));
         self.sync_mono_pending(cx);
         // Only a Mono's composer knows `@workflow/`; no other conversation ever gets this.
-        let (mono_root, mono_id) = (root.clone(), mono.id.clone());
+        let workflows = crate::runtime::locked(&self.store)
+            .ok()
+            .map(|store| monocode_core::mono::workflows::global::WorkflowsDir::for_store(&store));
+        let mono_id = mono.id.clone();
         self.completion.update(cx, |completion, cx| {
-            completion.set_mono(mono_root, mono_id, cx)
+            if let Some(workflows) = workflows {
+                completion.set_mono(workflows, mono_id, cx)
+            }
         });
         let browser_database = crate::runtime::locked(&self.store).ok().and_then(|store| {
             monocode_core::mono::browser::MonoBrowserStore::for_store(&store)
@@ -627,11 +632,6 @@ impl Conversation {
     pub(crate) fn mono_settled(&self) -> bool {
         !self.busy && !self.stopping
     }
-    /// Makes the conversation look like a stopped turn is still finishing.
-    #[cfg(test)]
-    pub(crate) fn hold_working_for_test(&mut self, on: bool) {
-        self.stopping = on;
-    }
     /// Gives the conversation a Codex model whose reasoning efforts its settings can pick.
     #[cfg(test)]
     pub(crate) fn seed_mono_model_for_test(&mut self, id: &str, efforts: &[&str]) {
@@ -677,6 +677,11 @@ impl Conversation {
             TurnEnd::Failed(self.status.clone())
         };
         Some(WorkflowTurn { end, reply })
+    }
+    /// How many turns have finished here.
+    /// A remote or cloud conversation is told by its snapshots, not counted here.
+    pub(crate) fn workflow_turns_done(&self) -> Option<u64> {
+        (!self.is_remote() && !self.is_cloud_session()).then_some(self.turns_done)
     }
     /// The last message of the conversation's final turn, for a run reading a reply.
     pub(crate) fn workflow_reply(&self, cx: &App) -> String {

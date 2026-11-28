@@ -13,7 +13,6 @@ mod arcade;
 mod ardia_platform;
 mod assets;
 mod attachment_tray;
-mod automations;
 mod changes;
 mod cli_auth;
 mod cloud_actions;
@@ -110,6 +109,7 @@ mod review;
 mod right_panel;
 mod runtime;
 mod search;
+mod segmented;
 mod send_morph;
 mod session_mark;
 mod session_review;
@@ -120,6 +120,7 @@ mod syntax;
 mod tab_label;
 mod tab_motion;
 mod tab_tile;
+mod template_gallery;
 mod terminal;
 mod theme;
 mod today;
@@ -132,6 +133,7 @@ mod visuals;
 #[cfg(test)]
 mod wheel_glide_tests;
 mod window_state;
+mod workflows;
 mod workspace;
 mod worktree_switcher;
 
@@ -157,7 +159,7 @@ fn quit(cx: &mut App) {
     }
     // Before the processes die, so workflow runs leave their files as they are (the next start
     // interrupts them) instead of failing nodes whose commands were killed.
-    monos::begin_quit(cx);
+    workflows::begin_quit(cx);
     let shutdown = cx
         .background_executor()
         .spawn(async { monocode_core::process::shutdown_all() });
@@ -170,7 +172,7 @@ fn quit(cx: &mut App) {
 
 /// Quit, then relaunch the same app once this process has exited.
 fn restart(cx: &mut App) {
-    monos::begin_quit(cx);
+    workflows::begin_quit(cx);
     let shutdown = cx
         .background_executor()
         .spawn(async { monocode_core::process::shutdown_all() });
@@ -483,6 +485,14 @@ fn main() {
     // Elsewhere there is no watchdog log; keep upstream's file logger.
     #[cfg(not(target_os = "macos"))]
     app_log::init();
+    // The cleanup of the retired Automations data ran during the open, before any logger existed.
+    for note in db
+        .lock()
+        .map(|store| store.take_cleanup_notes())
+        .unwrap_or_default()
+    {
+        log::warn!("{note}");
+    }
     // Kills login CLIs an earlier crashed run left behind and starts recording new ones.
     monocode_core::process::guard::init(&database.with_file_name("orphan-guard"));
     // Quitting and hiding Ardia go through AppKit, not Apple Events.

@@ -1,8 +1,8 @@
 //! `NodeInspector.test.ts` and the fields of the inspector.
-use super::board::{BoardField, BoardPick};
+use super::board::{BoardField, BoardPick, BoardState};
 use super::board_tests::*;
 use super::graph::GraphEvent;
-use super::tests::{click, listing};
+use super::tests::{click, listing, settle};
 use crate::monos::tests::{Setup, setup};
 use gpui::{Focusable, TestAppContext, VisualTestContext};
 use monocode_core::mono::workflows::{
@@ -20,13 +20,13 @@ fn the_in_report_button_stores_the_opposite_of_the_effective_value(cx: &mut Test
     let visual = &mut visual;
     event(&s, visual, GraphEvent::Click("dev".into()));
     // A string field is in the report, a number field is not.
-    click(visual, "wf-output-report-pr_url");
+    click_in_inspector(visual, "wf-output-report-pr_url");
     let node = node_of(&s, visual, "dev");
     let NodeKind::Session { output, .. } = &node.kind else {
         panic!()
     };
     assert_eq!(output.get("pr_url").unwrap().in_report, Some(false));
-    click(visual, "wf-output-report-count");
+    click_in_inspector(visual, "wf-output-report-count");
     let node = node_of(&s, visual, "dev");
     let NodeKind::Session { output, .. } = &node.kind else {
         panic!()
@@ -210,8 +210,8 @@ fn picking_an_effort_fixes_the_model_it_was_chosen_for_and_use_mono_default_clea
         }
     }
     let s = setup(cx);
-    s.manager.update(cx, |m, _| {
-        m.workflow_live = crate::monos::workflow_runner::Live::new().with_probe(efforts)
+    crate::monos::tests::set_probes(&s, cx, |p| {
+        *p = crate::workflows::Probes::new().with_probe(efforts)
     });
     let mut visual = open_board(&s, &ticket(json!({})), cx);
     let visual = &mut visual;
@@ -251,8 +251,8 @@ fn the_inspector_says_why_a_stored_model_is_not_available(cx: &mut TestAppContex
     if let NodeKind::Session { model, .. } = &mut w.nodes[1].kind {
         *model = Some("claude-sonnet-5-5".into());
     }
-    s.manager.update(cx, |m, _| {
-        m.workflow_live = crate::monos::workflow_runner::Live::new().with_probe(listing)
+    crate::monos::tests::set_probes(&s, cx, |p| {
+        *p = crate::workflows::Probes::new().with_probe(listing)
     });
     let mut visual = open_board(&s, &w, cx);
     let visual = &mut visual;
@@ -354,12 +354,12 @@ fn the_switch_decider_value_and_question_write_their_values(cx: &mut TestAppCont
         panic!()
     };
     assert_eq!(value.as_deref(), Some("{{review.verdict}}"));
-    // Mono decides drops the value and shows the question.
+    // AI decides drops the value and shows the question.
     pick(&s, visual, BoardPick::SwitchDecider(route.clone()), "mono");
     let NodeKind::Switch { value, decide, .. } = node_of(&s, visual, &route).kind else {
         panic!()
     };
-    assert_eq!((value, decide), (None, Some(Decide::Mono)));
+    assert_eq!((value, decide), (None, Some(Decide::Ai)));
     type_in(
         &s,
         visual,
@@ -388,14 +388,24 @@ fn switch_cases_can_be_added_renamed_and_removed(cx: &mut TestAppContext) {
         cases[cases.len() - 1].clone(),
     );
     assert_ne!(first, second);
-    // A line leaving by the first new case follows it when it is renamed.
+    // A line leaving by the first new case follows it when it is renamed. The step it goes to is
+    // a new one: the existing ones lead into the switch, and a line back would be a loop.
+    do_with(&s, visual, |m, cx| m.board_add(NodeType::Command, cx));
+    let target = on_board(&s, visual, |b| {
+        b.flow
+            .nodes
+            .iter()
+            .find(|n| matches!(n.data.node.kind, NodeKind::Command { .. }) && n.id != "report")
+            .map(|n| n.id.clone())
+            .expect("a command")
+    });
     event(
         &s,
         visual,
         GraphEvent::Connect {
             source: route.clone(),
             handle: Some(first.clone()),
-            target: "report".into(),
+            target,
             at: at(),
         },
     );
@@ -409,6 +419,11 @@ fn switch_cases_can_be_added_renamed_and_removed(cx: &mut TestAppContext) {
         })
     };
     assert!(leaves_by(&s, visual, &first));
+    // The new step took the inspector; back to the switch.
+    let again = route.clone();
+    do_with(&s, visual, move |m, cx| {
+        m.board_view(Some(super::board::InspectorView::Node(again)), cx)
+    });
     type_in(
         &s,
         visual,
@@ -495,7 +510,7 @@ fn a_new_output_field_can_be_renamed_and_removed(cx: &mut TestAppContext) {
     let mut visual = open_board(&s, &ticket(json!({})), cx);
     let visual = &mut visual;
     event(&s, visual, GraphEvent::Click("fetch".into()));
-    click(visual, "wf-output-add");
+    click_in_inspector(visual, "wf-output-add");
     let NodeKind::Session { output, .. } = node_of(&s, visual, "fetch").kind else {
         panic!()
     };
@@ -514,11 +529,126 @@ fn a_new_output_field_can_be_renamed_and_removed(cx: &mut TestAppContext) {
         m.board_graph_event(&GraphEvent::PaneClick, cx);
     });
     event(&s, visual, GraphEvent::Click("fetch".into()));
-    click(visual, "wf-output-remove-field");
+    click_in_inspector(visual, "wf-output-remove-field");
     let NodeKind::Session { output, .. } = node_of(&s, visual, "fetch").kind else {
         panic!()
     };
     assert_eq!(output.keys().cloned().collect::<Vec<_>>(), vec!["tickets"]);
+}
+
+#[gpui::test]
+fn a_session_step_edits_its_surface_and_mode_and_lists_its_built_in_outputs(
+    cx: &mut TestAppContext,
+) {
+    let s = setup(cx);
+    let mut visual = open_board(&s, &ticket(json!({})), cx);
+    let visual = &mut visual;
+    event(&s, visual, GraphEvent::Click("fetch".into()));
+    let shown =
+        |visual: &mut VisualTestContext, id: &'static str| visual.debug_bounds(id).is_some();
+    assert!(shown(visual, "segmented-wf-surface-chat"));
+    assert!(shown(visual, "segmented-wf-mode-of-step-waitForMe"));
+    assert!(!shown(visual, "wf-surface-reason"));
+    let NodeKind::Session { surface, mode, .. } = node_of(&s, visual, "fetch").kind else {
+        panic!()
+    };
+    assert_eq!((surface, mode), (None, None));
+    // Chat steps list the reply and the git facts as built-ins.
+    assert!(shown(visual, "wf-builtin-outputs"));
+    click(visual, "segmented-wf-mode-of-step-waitForMe");
+    click(visual, "segmented-wf-surface-terminal");
+    let NodeKind::Session { surface, mode, .. } = node_of(&s, visual, "fetch").kind else {
+        panic!()
+    };
+    assert_eq!(surface.as_deref(), Some("terminal"));
+    assert_eq!(mode.as_deref(), Some("waitForMe"));
+    // The built-ins of a terminal step have no reply.
+    use monocode_core::mono::workflows::{model::SessionSurface, output::session_builtins};
+    assert!(!session_builtins(SessionSurface::Terminal, false).contains(&"reply"));
+    assert_eq!(
+        session_builtins(SessionSurface::Chat, true),
+        ["reply", "sessionId"]
+    );
+    // Back to the defaults: nothing is written for them.
+    click(visual, "segmented-wf-mode-of-step-auto");
+    click(visual, "segmented-wf-surface-chat");
+    let NodeKind::Session { surface, mode, .. } = node_of(&s, visual, "fetch").kind else {
+        panic!()
+    };
+    assert_eq!((surface, mode), (None, None));
+}
+
+#[gpui::test]
+fn terminal_is_disabled_with_the_reason_when_the_step_cannot_run_in_a_terminal(
+    cx: &mut TestAppContext,
+) {
+    let s = setup(cx);
+    let mut visual = open_board(&s, &ticket(json!({})), cx);
+    let visual = &mut visual;
+    do_with(&s, visual, |m, cx| {
+        m.board_node_edit(
+            "fetch",
+            |n| {
+                if let NodeKind::Session { harness, model, .. } = &mut n.kind {
+                    *harness = Some("codex".into());
+                    *model = None;
+                }
+            },
+            cx,
+        )
+    });
+    event(&s, visual, GraphEvent::Click("fetch".into()));
+    assert!(visual.debug_bounds("wf-surface-reason").is_some());
+    // Pressing it changes nothing.
+    click(visual, "segmented-wf-surface-terminal");
+    let NodeKind::Session { surface, .. } = node_of(&s, visual, "fetch").kind else {
+        panic!()
+    };
+    assert_eq!(surface, None);
+    // A step that already is a terminal one can still be put back to chat.
+    do_with(&s, visual, |m, cx| {
+        m.board_node_edit(
+            "fetch",
+            |n| {
+                if let NodeKind::Session { surface, .. } = &mut n.kind {
+                    *surface = Some("terminal".into());
+                }
+            },
+            cx,
+        )
+    });
+    click(visual, "segmented-wf-surface-chat");
+    let NodeKind::Session { surface, .. } = node_of(&s, visual, "fetch").kind else {
+        panic!()
+    };
+    assert_eq!(surface, None);
+}
+
+#[gpui::test]
+fn an_output_field_named_like_a_built_in_is_flagged_on_the_step(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let mut visual = open_board(&s, &ticket(json!({})), cx);
+    let visual = &mut visual;
+    event(&s, visual, GraphEvent::Click("fetch".into()));
+    click_in_inspector(visual, "wf-output-add");
+    type_in(
+        &s,
+        visual,
+        BoardField::OutputName("fetch".into(), "field".into()),
+        "reply",
+    );
+    commit(
+        &s,
+        visual,
+        BoardField::OutputName("fetch".into(), "field".into()),
+    );
+    let issues = on_board(&s, visual, |b| b.issues.clone());
+    assert!(
+        issues.iter().any(|i| i.node_id.as_deref() == Some("fetch")
+            && i.message.contains("\"reply\" is a built-in output")),
+        "{issues:?}"
+    );
+    assert!(visual.debug_bounds("wf-inspector-issues").is_some());
 }
 
 #[gpui::test]
@@ -547,10 +677,8 @@ fn the_settings_edit_the_description_and_the_inputs(cx: &mut TestAppContext) {
     let s = setup(cx);
     let mut visual = open_board(&s, &ticket(json!({})), cx);
     let visual = &mut visual;
-    do_with(&s, visual, |m, cx| {
-        m.board_menu_picked("Workflow menu", "settings".into(), cx)
-    });
-    assert!(visual.debug_bounds("wf-inspector").is_some());
+    open_settings(&s, visual);
+    assert!(visual.debug_bounds("wf-settings-page").is_some());
     type_in(&s, visual, BoardField::Description, "What it is for.");
     assert_eq!(
         on_board(&s, visual, |b| b.meta.description.clone()).as_deref(),
@@ -601,10 +729,23 @@ fn the_settings_edit_the_description_and_the_inputs(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_enabled_switch_and_pause_change_the_draft_only_until_saved(cx: &mut TestAppContext) {
+fn the_enabled_switch_saves_at_once_when_nothing_else_is_unsaved(cx: &mut TestAppContext) {
     let s = setup(cx);
     let mut visual = open_board(&s, &ticket(json!({})), cx);
     let visual = &mut visual;
+    assert!(stored_first(&s).enabled);
+    do_with(&s, visual, |m, cx| m.board_toggle_enabled(cx));
+    assert!(!on_board(&s, visual, |b| b.meta.enabled));
+    assert!(!stored_first(&s).enabled);
+    assert!(!on_board(&s, visual, BoardState::changed));
+}
+
+#[gpui::test]
+fn the_enabled_switch_stays_a_draft_edit_beside_other_unsaved_edits(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let mut visual = open_board(&s, &ticket(json!({})), cx);
+    let visual = &mut visual;
+    rename(&s, visual, "Renamed");
     do_with(&s, visual, |m, cx| m.board_toggle_enabled(cx));
     assert!(!on_board(&s, visual, |b| b.meta.enabled));
     assert!(stored_first(&s).enabled);
@@ -614,40 +755,91 @@ fn the_enabled_switch_and_pause_change_the_draft_only_until_saved(cx: &mut TestA
 }
 
 #[gpui::test]
+fn the_header_shows_save_in_runs_mode_once_the_draft_changed(cx: &mut TestAppContext) {
+    use super::layout::WfMode;
+    let s = setup(cx);
+    let mut visual = open_board(&s, &ticket(json!({})), cx);
+    let visual = &mut visual;
+    rename(&s, visual, "Renamed");
+    do_with(&s, visual, |m, cx| m.wf_set_mode(WfMode::Runs, cx));
+    settle(&s, visual);
+    assert!(visual.debug_bounds("wf-board-save").is_some());
+    click(visual, "wf-board-save");
+    visual.run_until_parked();
+    assert_eq!(stored_first(&s).name, "Renamed");
+    settle(&s, visual);
+    assert!(visual.debug_bounds("wf-board-save").is_none());
+}
+
+#[gpui::test]
+fn a_default_decision_model_pick_never_stores_an_invalid_model(cx: &mut TestAppContext) {
+    use monocode_core::provider::Kind;
+    let s = setup(cx);
+    let mut visual = open_board(&s, &ticket(json!({})), cx);
+    let visual = &mut visual;
+    do_with(&s, visual, |m, cx| {
+        m.board_decision_picked(Kind::Claude, Some("claude-sonnet-5".into()), cx)
+    });
+    let model = on_board(&s, visual, |b| b.meta.decision_model.clone()).unwrap();
+    assert_eq!(
+        (model.harness.as_str(), model.model.as_deref()),
+        ("claude", Some("claude:sonnet-5"))
+    );
+    // A harness with no bundled default has no id to store: only the harness is kept, and the
+    // run asks that harness's default model (D44).
+    do_with(&s, visual, |m, cx| {
+        m.board_decision_picked(Kind::Claude, None, cx)
+    });
+    let model = on_board(&s, visual, |b| b.meta.decision_model.clone()).unwrap();
+    assert_eq!(
+        (
+            model.harness.as_str(),
+            model.model.clone(),
+            model.effort.clone()
+        ),
+        ("claude", None, None)
+    );
+    // And the saved file keeps it as `{harness}` with no model key.
+    let saved = serde_json::to_value(&model).unwrap();
+    assert_eq!(saved, json!({"harness": "claude"}));
+    // Pi has one, and the file stores it.
+    do_with(&s, visual, |m, cx| {
+        m.board_decision_picked(Kind::Pi, None, cx)
+    });
+    let model = on_board(&s, visual, |b| b.meta.decision_model.clone()).unwrap();
+    assert_eq!(model.model.as_deref(), Some("pi:default"));
+}
+
+#[gpui::test]
 fn a_schedule_trigger_edits_its_kind_hours_and_time(cx: &mut TestAppContext) {
     let s = setup(cx);
     let mut visual = open_board(&s, &ticket(json!({})), cx);
     let visual = &mut visual;
-    event(&s, visual, GraphEvent::Click("trigger".into()));
+    event(&s, visual, GraphEvent::Click("start".into()));
     pick(
         &s,
         visual,
-        BoardPick::ScheduleKind("trigger".into()),
+        BoardPick::ScheduleKind("start".into()),
         "interval",
     );
-    let NodeKind::Schedule { schedule } = node_of(&s, visual, "trigger").kind else {
+    let NodeKind::Schedule { schedule } = node_of(&s, visual, "start").kind else {
         panic!()
     };
     assert_eq!(
         (schedule.schedule_kind.as_str(), schedule.interval_hours),
         ("interval", Some(4))
     );
-    pick(&s, visual, BoardPick::ScheduleHours("trigger".into()), "6");
-    type_in(&s, visual, BoardField::Time("trigger".into()), "08:30");
-    let NodeKind::Schedule { schedule } = node_of(&s, visual, "trigger").kind else {
+    pick(&s, visual, BoardPick::ScheduleHours("start".into()), "6");
+    type_in(&s, visual, BoardField::Time("start".into()), "08:30");
+    let NodeKind::Schedule { schedule } = node_of(&s, visual, "start").kind else {
         panic!()
     };
     assert_eq!(
         (schedule.interval_hours, schedule.time.as_str()),
         (Some(6), "08:30")
     );
-    pick(
-        &s,
-        visual,
-        BoardPick::ScheduleKind("trigger".into()),
-        "daily",
-    );
-    let NodeKind::Schedule { schedule } = node_of(&s, visual, "trigger").kind else {
+    pick(&s, visual, BoardPick::ScheduleKind("start".into()), "daily");
+    let NodeKind::Schedule { schedule } = node_of(&s, visual, "start").kind else {
         panic!()
     };
     assert_eq!(schedule.interval_hours, None);
@@ -673,7 +865,7 @@ fn focus_field(s: &Setup, visual: &mut VisualTestContext, spec: BoardField) {
 
 fn open_settings(s: &Setup, visual: &mut VisualTestContext) {
     do_with(s, visual, |m, cx| {
-        m.board_menu_picked("Workflow menu", "settings".into(), cx)
+        m.wf_set_mode(super::layout::WfMode::Settings, cx)
     });
     visual.refresh().unwrap();
 }
@@ -703,7 +895,10 @@ fn a_new_input_is_declared_by_enter_or_plus_and_never_by_leaving_the_field(
     assert_eq!(declared(&s, visual, "retries"), None);
     assert!(!on_board(&s, visual, |b| b.changed()));
     // Leaving the page does not declare it either.
-    click(visual, "wf-inspector-back");
+    do_with(&s, visual, |m, cx| {
+        m.wf_set_mode(super::layout::WfMode::Edit, cx)
+    });
+    visual.refresh().unwrap();
     assert_eq!(declared(&s, visual, "retries"), None);
     open_settings(&s, visual);
     // Enter does, with the type chosen.
@@ -747,4 +942,45 @@ fn leaving_an_input_value_as_it_was_shown_changes_nothing(cx: &mut TestAppContex
         Some(InputValue::String("hello".into()))
     );
     assert!(on_board(&s, visual, |b| b.changed()));
+}
+
+#[gpui::test]
+fn text_that_is_not_a_number_shows_the_problem_and_leaves_the_draft(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let mut visual = open_board(&s, &ticket(json!({})), cx);
+    let visual = &mut visual;
+    do_with(&s, visual, |m, cx| {
+        m.board_add_input("retries", "number", cx)
+    });
+    open_settings(&s, visual);
+    let before = on_board(&s, visual, |b| (b.meta.input_values.clone(), b.current()));
+    type_in(
+        &s,
+        visual,
+        BoardField::InputValue("retries".into()),
+        "not a number",
+    );
+    focus_field(&s, visual, BoardField::InputValue("retries".into()));
+    click(visual, "wf-board-name");
+    assert!(on_board(&s, visual, |b| b.input_problem.is_some()));
+    let after = on_board(&s, visual, |b| (b.meta.input_values.clone(), b.current()));
+    assert_eq!(before.0, after.0);
+    assert!(!after.0.contains_key("retries"));
+    assert_eq!(before.1, after.1);
+}
+
+#[gpui::test]
+fn backspace_and_delete_in_an_inspector_field_do_not_delete_the_selected_node(
+    cx: &mut TestAppContext,
+) {
+    let s = setup(cx);
+    let mut visual = open_board(&s, &ticket(json!({})), cx);
+    let visual = &mut visual;
+    event(&s, visual, GraphEvent::Click("dev".into()));
+    let ids = node_ids(&s, visual);
+    focus_field(&s, visual, BoardField::Prompt("dev".into()));
+    visual.simulate_keystrokes("backspace");
+    visual.simulate_keystrokes("delete");
+    assert_eq!(node_ids(&s, visual), ids);
+    assert!(ids.contains(&"dev".to_string()));
 }
