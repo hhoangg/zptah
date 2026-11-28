@@ -17,6 +17,7 @@
 //
 // usage: npm run native:release:mac -- X.Y.Z [--dry-run] [--recheck]
 //          [--since REF] [--notes FILE] [--ci-timeout MINUTES] [--macos-timeout MINUTES]
+//          [--local-check]
 //   --dry-run is optional. A real run is safe on its own: every check, the
 //   build, the package step and the waits for native-macos.yml and native.yml all
 //   happen before anything is tagged, so a failure leaves nothing behind. The
@@ -32,9 +33,15 @@
 //   written highlights on top of the generated release notes.
 //   --ci-timeout MINUTES bounds the wait for native.yml (default 60).
 //   --macos-timeout MINUTES bounds the wait for native-macos.yml (default 120).
+//   --local-check is an escape hatch for when GitHub cannot provide a macOS runner.
+//   It runs npm run native:check on this Mac, before the build, INSTEAD of the macOS
+//   CI check: native-macos.yml is not looked up, dispatched or waited for. It prints
+//   a warning, adds a line to the release notes saying so, and cannot be combined
+//   with --recheck or --macos-timeout. A dry run runs the check too.
 //
 // Right after the preconditions the script looks for a native-macos.yml run
-// (workflow_dispatch) for HEAD: a passed or running one is reused, a missing,
+// (workflow_dispatch or the nightly schedule, on main) for HEAD whose "macOS check"
+// job succeeded (a nightly run can succeed with that job skipped): a passed or running one is reused, a missing,
 // failed or cancelled one is replaced by a new dispatch on main (HEAD is
 // origin/main, checked again right before dispatching). The build and the
 // package step run in parallel with it. The script waits for that run, and then
@@ -79,9 +86,13 @@ export function tagFor(version) {
 export const MACOS_WORKFLOW_FILE = "native-macos.yml";
 
 export const USAGE =
-  "usage: npm run native:release:mac -- X.Y.Z [--dry-run] [--recheck] [--since REF] [--notes FILE] [--ci-timeout MINUTES] [--macos-timeout MINUTES]";
+  "usage: npm run native:release:mac -- X.Y.Z [--dry-run] [--recheck] [--since REF] [--notes FILE] [--ci-timeout MINUTES] [--macos-timeout MINUTES] [--local-check]";
 export const DEFAULT_CI_TIMEOUT_MINUTES = 60;
 export const DEFAULT_MACOS_TIMEOUT_MINUTES = 120;
+// The line --local-check adds to the release notes, and the warning it prints.
+export const LOCAL_CHECK_NOTE = "The macOS check for this release ran on the maintainer's Mac (--local-check), not on CI.";
+export const LOCAL_CHECK_WARNING =
+  "Warning: --local-check. The macOS CI check (native-macos.yml) is SKIPPED: no run is looked up, dispatched or waited for. npm run native:check runs on this Mac instead. Use this only when GitHub cannot provide a macOS runner. " + LOCAL_CHECK_NOTE;
 export const CI_POLL_MS = 30_000;
 
 export function parseArgs(argv) {
@@ -92,6 +103,8 @@ export function parseArgs(argv) {
   let notesFile;
   let ciTimeoutMinutes = DEFAULT_CI_TIMEOUT_MINUTES;
   let macosTimeoutMinutes = DEFAULT_MACOS_TIMEOUT_MINUTES;
+  let macosTimeoutGiven = false;
+  let localCheck = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     // Options with a value: "--name VALUE" or "--name=VALUE".
@@ -111,16 +124,22 @@ export function parseArgs(argv) {
         if (!(minutes > 0) || !Number.isFinite(minutes))
           throw new Error(`${valued[1]} needs a number of minutes above 0, got: ${value}`);
         if (valued[1] === "--ci-timeout") ciTimeoutMinutes = minutes;
-        else macosTimeoutMinutes = minutes;
+        else {
+          macosTimeoutMinutes = minutes;
+          macosTimeoutGiven = true;
+        }
       }
     } else if (arg === "--dry-run") dryRun = true;
     else if (arg === "--recheck") recheck = true;
+    else if (arg === "--local-check") localCheck = true;
     else if (arg.startsWith("-")) throw new Error(`Unknown option: ${arg}`);
     else if (version === undefined) version = arg;
     else throw new Error(`Unexpected extra argument: ${arg}`);
   }
   if (version === undefined) throw new Error(USAGE);
-  return { version: releaseVersion(version), dryRun, recheck, since, notesFile, ciTimeoutMinutes, macosTimeoutMinutes };
+  if (localCheck && (recheck || macosTimeoutGiven))
+    throw new Error(`--local-check replaces the macOS CI check, so it cannot be combined with ${recheck ? "--recheck" : "--macos-timeout"}. ${USAGE}`);
+  return { version: releaseVersion(version), dryRun, recheck, since, notesFile, ciTimeoutMinutes, macosTimeoutMinutes, localCheck };
 }
 
 // The updater public key is the plain text in assets/native/updater.pub (one line).
@@ -255,15 +274,19 @@ export async function waitForCi(io, sha, timeoutMinutes) {
 // passed or running run and dispatches one when there is none or the last one
 // failed. A run it dispatched or reused is never cancelled because of an
 // unrelated failure: the next attempt reuses it.
-export const MACOS_RUN_FIELDS = "databaseId,status,conclusion,url,createdAt,headSha";
+export const MACOS_RUN_FIELDS = "databaseId,status,conclusion,url,createdAt,headSha,headBranch,event";
+// A dispatched or a nightly run on main counts. The nightly one concludes "success" even when
+// its macOS job was skipped, so a success is only accepted after looking at that job.
+export const MACOS_RUN_EVENTS = ["workflow_dispatch", "schedule"];
+export const MACOS_JOB_NAME = "macOS check";
 export const macosRunListArgs = (sha) => [
-  "run", "list", "--repo", REPOSITORY, "--workflow", MACOS_WORKFLOW_FILE, "--event", "workflow_dispatch",
-  "--commit", sha, "--limit", "20", "--json", MACOS_RUN_FIELDS,
+  "run", "list", "--repo", REPOSITORY, "--workflow", MACOS_WORKFLOW_FILE,
+  "--commit", sha, "--limit", "100", "--json", MACOS_RUN_FIELDS,
 ];
 export const macosDispatchArgs = () => ["workflow", "run", MACOS_WORKFLOW_FILE, "--repo", REPOSITORY, "--ref", "main"];
 export const manualMacosDispatch = () => formatCommand({ command: "gh", args: macosDispatchArgs() });
 
-// { runs } (newest first, only runs of exactly `sha`, as { id, status, conclusion, url }) or { error }.
+// { runs } (newest first, only runs of exactly `sha` on main from a dispatch or the nightly schedule, as { id, status, conclusion, url }) or { error }.
 export function readMacosRuns(capture, sha) {
   const result = capture("gh", macosRunListArgs(sha));
   if (result.status !== 0) return { error: (result.stderr || result.error?.message || "gh failed").trim() };
@@ -271,7 +294,7 @@ export function readMacosRuns(capture, sha) {
     const list = JSON.parse(result.stdout);
     if (!Array.isArray(list)) throw new Error("not a run list");
     const runs = list
-      .filter((run) => run.headSha === sha)
+      .filter((run) => run.headSha === sha && run.headBranch === "main" && MACOS_RUN_EVENTS.includes(run.event))
       .sort((a, b) => String(b.createdAt ?? "").localeCompare(String(a.createdAt ?? "")))
       .map((run) => ({ id: run.databaseId, status: run.status, conclusion: run.conclusion ?? null, url: run.url, createdAt: run.createdAt }));
     return { runs };
@@ -295,7 +318,10 @@ const describeMacosRun = (run) => `run ${run.id} (${run.status === "completed" ?
 // when --recheck is given (two runs for one commit never race) and when no run
 // passed yet; a passed one is reused without --recheck.
 export function planMacosRun(runs, recheck) {
-  const running = runs.find((run) => run.status !== "completed");
+  // Among unfinished runs prefer one that is running, then the oldest waiting one (runs are
+  // newest first), so a nightly run queued behind a dispatch does not take its place.
+  const unfinished = runs.filter((run) => run.status !== "completed");
+  const running = unfinished.find((run) => run.status === "in_progress") ?? unfinished[unfinished.length - 1];
   const passed = runs.find((run) => run.status === "completed" && run.conclusion === "success");
   if (running && (recheck || !passed)) return { action: "reuse", verdict: "running", run: running };
   if (passed && !recheck) return { action: "reuse", verdict: "success", run: passed };
@@ -353,12 +379,66 @@ export async function dispatchMacosRun(io, sha) {
   );
 }
 
+// The conclusion of the "macOS check" job of a run: { conclusion } (null while it
+// has none or when the run has no such job, as with a skipped nightly run) or { error }.
+export function readMacosJob(capture, id) {
+  const result = capture("gh", ["run", "view", String(id), "--repo", REPOSITORY, "--json", "jobs"]);
+  if (result.status !== 0) return { error: (result.stderr || result.error?.message || "gh failed").trim() };
+  try {
+    const jobs = JSON.parse(result.stdout)?.jobs;
+    if (!Array.isArray(jobs)) throw new Error("no job list");
+    return { conclusion: jobs.find((job) => job.name === MACOS_JOB_NAME)?.conclusion ?? null };
+  } catch (error) {
+    return { error: `unreadable answer (${error.message})` };
+  }
+}
+
+// readMacosJob with a few retries (a flaky read must not waste a build). Throws, so that
+// nothing is tagged, when the job still cannot be read.
+async function macosJobConclusion(io, run) {
+  let job = readMacosJob(io.capture, run.id);
+  for (let attempt = 1; job.error !== undefined && attempt < 3; attempt++) {
+    await io.sleep(5000);
+    job = readMacosJob(io.capture, run.id);
+  }
+  if (job.error !== undefined)
+    throw new Error(`Could not read the jobs of ${MACOS_WORKFLOW_FILE} run ${run.url}: ${job.error}. Nothing was tagged. Run this script again.`);
+  return job.conclusion;
+}
+
+// Another completed run for `sha` whose "macOS check" job succeeded, or null (also when the
+// runs or jobs cannot be read: the caller then fails, which is safe).
+async function findPassedMacosRun(io, sha, exceptId) {
+  const read = readMacosRuns(io.capture, sha);
+  if (read.error !== undefined) return null;
+  for (const run of read.runs) {
+    if (run.id === exceptId || run.status !== "completed" || run.conclusion !== "success") continue;
+    const job = readMacosJob(io.capture, run.id);
+    if (job.error === undefined && job.conclusion === "success") return run;
+  }
+  return null;
+}
+
+// planMacosRun, but a successful run is only trusted when its "macOS check" job
+// succeeded. One whose job was skipped (a nightly run that found a passed run
+// already) counts as "skipped", and the plan is made again without it.
+export async function resolveMacosPlan(io, runs, recheck) {
+  let list = runs;
+  for (;;) {
+    const plan = planMacosRun(list, recheck);
+    if (plan.action !== "reuse" || plan.verdict !== "success") return { plan, runs: list };
+    const conclusion = await macosJobConclusion(io, plan.run);
+    if (conclusion === "success") return { plan, runs: list };
+    list = list.map((run) => (run.id === plan.run.id ? { ...run, conclusion: "skipped" } : run));
+  }
+}
+
 // Finds, reuses or dispatches the macOS run for `sha`. Returns the run to wait for.
 export async function ensureMacosRun(io, sha, { recheck }) {
   const read = readMacosRuns(io.capture, sha);
   if (read.error !== undefined)
     throw new Error(`Could not read the ${MACOS_WORKFLOW_FILE} runs: ${read.error}. Nothing was started or tagged. Run this script again.`);
-  const plan = planMacosRun(read.runs, recheck);
+  const { plan } = await resolveMacosPlan(io, read.runs, recheck);
   if (plan.action === "reuse") {
     io.log(`macOS check (${MACOS_WORKFLOW_FILE}) ${plan.verdict === "running" ? "is already running" : "already passed"} for ${sha.slice(0, 12)}, reusing it: ${plan.run.url}`);
     // The age of a reused run counts for the stuck-queue check.
@@ -394,7 +474,23 @@ export async function waitForMacosRun(io, run, timeoutMinutes, { sha, ctx = { re
       const state = viewRun(io, current.id);
       if (!state) return { error: `could not read ${current.url}` };
       const text = `${current.url} (${state.status === "completed" ? state.conclusion : state.status})`;
-      if (state.status === "completed") return { verdict: state.conclusion === "success" ? "success" : "failed", text };
+      if (state.status === "completed") {
+        if (state.conclusion !== "success") return { verdict: "failed", text };
+        // A run can succeed with its macOS job skipped (a nightly run that found a passed run).
+        const job = readMacosJob(io.capture, current.id);
+        if (job.error !== undefined) return { error: job.error };
+        if (job.conclusion !== "success") {
+          // Another run for this commit may have passed its macOS job (a nightly run queued
+          // behind a dispatch finishes with the job skipped).
+          const other = await findPassedMacosRun(io, sha, current.id);
+          if (other) {
+            current = other;
+            return { verdict: "success", text: `${other.url} (success; ${text} had its "${MACOS_JOB_NAME}" job ${job.conclusion ?? "skipped"})` };
+          }
+          return { verdict: "failed", text: `${text}, but its "${MACOS_JOB_NAME}" job ${job.conclusion ?? "did not run"}` };
+        }
+        return { verdict: "success", text };
+      }
       const now = io.now();
       if (isStuck(state, jobsCount(io, current.id), since, now)) {
         const minutes = Math.round((now - since) / 60_000);
@@ -891,7 +987,8 @@ export class InterruptedError extends Error {
 // stop, a recheck of HEAD and the tree, the waits for the macOS run and for
 // native.yml, then publish.
 export async function runRelease(argv, io) {
-  const { version, dryRun, recheck, since, notesFile, ciTimeoutMinutes, macosTimeoutMinutes } = parseArgs(argv);
+  const { version, dryRun, recheck, since, notesFile, ciTimeoutMinutes, macosTimeoutMinutes, localCheck } = parseArgs(argv);
+  if (localCheck) io.log(LOCAL_CHECK_WARNING);
   if (io.platform !== "darwin" || io.arch !== "arm64")
     throw new Error(
       "This builds the macOS arm64 app and must run on an Apple silicon Mac, not " + io.platform + "/" + io.arch + ".",
@@ -919,6 +1016,7 @@ export async function runRelease(argv, io) {
     docsText: io.exists(NOTES_FILE) ? io.readText(NOTES_FILE) : "",
     notesFileText: notesFile === undefined ? undefined : io.readText(notesFile),
   });
+  if (localCheck) notes.text = notes.text.trimEnd() + "\n\n" + LOCAL_CHECK_NOTE + "\n";
   io.log(notes.note);
   io.log("Release notes (" + notes.commits + " commits since " + notes.since + "):\n\n" + notes.text);
 
@@ -998,7 +1096,11 @@ export async function runRelease(argv, io) {
   let commands;
   try {
     // The macOS check runs on GitHub while this Mac builds. A dry run only reports it.
-    if (!dryRun) macosRun = await guarded(() => ensureMacosRun(io, sha, { recheck }));
+    if (localCheck) {
+      // The escape hatch: the full check runs here, at the place the old local step was.
+      io.log("Running npm run native:check on this Mac (--local-check)...");
+      io.visible("npm", ["run", "native:check"], env);
+    } else if (!dryRun) macosRun = await guarded(() => ensureMacosRun(io, sha, { recheck }));
     await refreshEarly();
 
     io.log("Building " + version + " for " + TARGET + "...");
@@ -1037,11 +1139,21 @@ export async function runRelease(argv, io) {
     io.log("\nmacOS release files:");
     for (const file of files) io.log("  " + join(dir, file));
     if (dryRun) {
-      const mac = readMacosRuns(io.capture, sha);
-      io.log(
-        "\nmacOS check (" + MACOS_WORKFLOW_FILE + ") for " + sha.slice(0, 12) + ": " +
-          (mac.error !== undefined ? "unknown (" + mac.error + ")" : describeMacosPlan(planMacosRun(mac.runs, recheck), mac.runs, recheck)),
-      );
+      if (localCheck) io.log("\nmacOS check: npm run native:check ran on this Mac (--local-check); " + MACOS_WORKFLOW_FILE + " is not used.");
+      else {
+        const mac = readMacosRuns(io.capture, sha);
+        let report;
+        if (mac.error !== undefined) report = "unknown (" + mac.error + ")";
+        else {
+          try {
+            const resolved = await resolveMacosPlan(io, mac.runs, recheck);
+            report = describeMacosPlan(resolved.plan, resolved.runs, recheck);
+          } catch (error) {
+            report = "unknown (" + error.message + ")";
+          }
+        }
+        io.log("\nmacOS check (" + MACOS_WORKFLOW_FILE + ") for " + sha.slice(0, 12) + ": " + report);
+      }
       const ci = readCiRuns(io.capture, sha);
       io.log(
         "\nCI state of native.yml for " + sha.slice(0, 12) + ": " +
@@ -1065,8 +1177,10 @@ export async function runRelease(argv, io) {
 
     // CI ran in parallel with the check and the build; it must have passed
     // before anything is tagged.
-    io.log("\nWaiting for " + MACOS_WORKFLOW_FILE + " on " + sha.slice(0, 12) + "...");
-    await guarded(() => waitForMacosRun(io, macosRun, macosTimeoutMinutes, { sha, ctx: macosCtx }));
+    if (!localCheck) {
+      io.log("\nWaiting for " + MACOS_WORKFLOW_FILE + " on " + sha.slice(0, 12) + "...");
+      await guarded(() => waitForMacosRun(io, macosRun, macosTimeoutMinutes, { sha, ctx: macosCtx }));
+    }
     // Only the CI wait is left, so the warning counts the time that has really passed.
     if (early) {
       const warning = awaitLimitWarning(io.now() - early.dispatchedAt, ciTimeoutMinutes);

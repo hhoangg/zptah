@@ -224,7 +224,7 @@ zptah (GPUI) ships for macOS arm64 (signed with a stable self-signed certificate
 Windows x86_64 (unsigned installer). It has its own release flow. No macOS job
 runs automatically on GitHub Actions (a burst of pushes once queued about 20 macOS jobs against
 GitHub's limit of 5 concurrent ones, and they sat for 20 to 40 minutes). The one macOS check is
-the dispatch-only `native-macos.yml` (see below); the macOS app itself is built, signed and
+the manual and nightly `native-macos.yml` (see below); the macOS app itself is built, signed and
 packaged on the maintainer's Mac (the signing certificate exists only there), everything else is
 on CI.
 
@@ -236,10 +236,13 @@ no native path changed) and the `CI passed` job is the single check to require f
 (clippy of the macOS-only code that Linux and Windows never compile); when you change macOS-only
 code or tests gated to macOS, also run the tests you touched on macOS. `npm run native:check`
 (the full gate, including the GPUI tests on macOS) runs on GitHub's `macos-latest` in
-`native-macos.yml`, which only starts on `workflow_dispatch` (one job, 120 minute timeout, no
-secrets). `native:release:mac` requires a green run of it for the release commit and dispatches
+`native-macos.yml`, which starts only on `workflow_dispatch` and a nightly schedule (never a PR or
+push; a cheap Linux gate skips the nightly macOS job when that commit already passed; the macOS
+job has a 120 minute timeout and optional sccache on Cloudflare R2, see `docs/native/release-flow.md`).
+`native:release:mac` requires a green run of it for the release commit and dispatches
 it itself when there is none or the last one failed (`gh workflow run native-macos.yml --ref main`
-starts one by hand). How often to run which check while developing is in "Developing the
+starts one by hand); it accepts a run only when its `macOS check` job succeeded. The escape hatch
+`--local-check` runs `native:check` on the Mac instead and notes that in the release notes. How often to run which check while developing is in "Developing the
 native app".
 
 The macOS app is signed with a stable self-signed certificate so the designated requirement
@@ -329,9 +332,10 @@ Things to keep true after merging from upstream or changing repo settings:
   to the release the local script created.
 - `native.yml` and `native-release-monoptah.yml` must not use a macOS runner. The
   `MONOPTAH_MACOS_RUNNER` repository variable is unused now and can be deleted.
-- `native-macos.yml` stays `workflow_dispatch` only (never push, pull_request, schedule or
-  workflow_run: a macOS job per push is what flooded the 5-job limit), one job on the free
-  `macos-latest` label with a `timeout-minutes`, and uses no secrets.
+- `native-macos.yml` stays `workflow_dispatch` plus the nightly `schedule` only (never push,
+  pull_request, pull_request_target or workflow_run: a macOS job per push is what flooded the
+  5-job limit), one macOS job on the free `macos-latest` label with a `timeout-minutes`. Its only
+  secrets are the optional `SCCACHE_R2_*` ones.
 - Every job in `native.yml`, `native-release-monoptah.yml` and `native-macos.yml` keeps a `timeout-minutes`.
 - `native-release-monoptah.yml` keeps its per-tag concurrency group (`native-monoptah-release-<tag>`)
   and the `native-monoptah-publish` group on the `publish` job. Do not turn on `cancel-in-progress`
