@@ -1,0 +1,70 @@
+name: zptah macOS check
+
+# Manual only. Nothing starts this workflow by itself: no push, pull_request,
+# schedule or workflow_run trigger, so a fork PR can never run it (dispatching
+# needs write access). GitHub allows 5 concurrent macOS jobs, and a burst of
+# pushes that each start macOS jobs sat queued for 20 to 40 minutes, so macOS
+# stays out of native.yml. This is the one macOS job: the same checks as
+# `npm run native:check` (native node tests, fmt, clippy -D warnings, core and
+# GPUI tests) on GitHub's macos-latest.
+#
+# `npm run native:release:mac` requires a green run of this workflow for the
+# release commit on main. It looks for one, reuses it, and dispatches it itself
+# when it is missing or failed. To run it by hand before a release:
+#   gh workflow run native-macos.yml --repo hhoangg/zptah --ref main
+#
+# Building, signing and packaging the macOS app stay on the maintainer's Mac
+# (the signing certificate exists only there). No secrets are used here.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# See native.yml: CI builds start from a cache restore, so incremental data only
+# costs time and cache space.
+env:
+  CARGO_INCREMENTAL: "0"
+
+concurrency:
+  group: native-macos-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  macos:
+    name: macOS check
+    # The standard free label only: the -large and -xlarge labels are paid and are
+    # never acquired on a free plan.
+    runs-on: macos-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # native:test:dev includes signing tests that need node_modules/@tauri-apps/cli.
+      - run: npm ci
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.151
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/monocode-gpui
+          shared-key: macos-check
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # GPUI's shaders need the Metal compiler; newer runner images ship it as a
+      # separate component.
+      - name: Install the Metal toolchain when missing
+        run: |
+          if ! xcrun metal --version >/dev/null 2>&1; then
+            sudo xcodebuild -downloadComponent MetalToolchain
+          fi
+      # The same gate as the old local one, so the two cannot drift. The `ci`
+      # nextest profile never retries and reports every failure of a run.
+      - run: npm run native:check
+        env:
+          NEXTEST_PROFILE: ci

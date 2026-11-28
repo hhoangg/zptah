@@ -11,9 +11,10 @@ Mac (script)                                   CI (early run)
 ------------------------------------------     -----------------------------------------
 preconditions, notes generated, toolchain
 dispatch the early run  ------------------->   plan (commit from the sha input)
-npm run native:check (about 20 min)            package linux, windows, rpm (about 20 min)
-cargo build, package                           await-release: waits for the tag, the release
-recheck HEAD and tree                            and the 3 macOS files, then needs a green
+find, reuse or dispatch native-macos.yml       package linux, windows, rpm (about 20 min)
+cargo build, package                           macOS check on macos-latest (native:check)
+recheck HEAD and tree                          await-release: waits for the tag, the release
+wait for native-macos.yml green for HEAD         and the 3 macOS files, then needs a green
 wait for native.yml green for HEAD               native.yml run for the commit
 tag, push the tag, gh release create  ----->   await-release sees them and plans again
 watch that the run started                     publish: sign, verify, upload, feed
@@ -25,7 +26,29 @@ once packaging ends (on success, on failure and in `--dry-run`), so Spotlight an
 list stale copies. Only the archives in the temp release dir are kept.
 
 native.yml runs on the push of the last merge, in parallel with all of this. The script waits
-for it only right before it tags.
+for it, and for the macOS check, only right before it tags.
+
+## The macOS check
+
+`native-macos.yml` runs the full `npm run native:check` (native node tests, fmt, clippy
+`-D warnings`, core and GPUI tests) on `macos-latest`. It only starts on `workflow_dispatch`: a
+macOS job per push once queued about 20 jobs against GitHub's limit of 5 concurrent macOS jobs.
+Right after the preconditions the script lists the runs of that workflow for HEAD:
+
+- a passed run is reused (its URL is logged), a queued or in progress run is reused and waited for;
+- no run, or only failed or cancelled ones, means a new dispatch on main (HEAD is origin/main, and
+  the script checks that again right before dispatching);
+- `--recheck` dispatches a fresh run even when one passed, but never next to a running one, so two
+  runs for one commit never race.
+
+Right before tagging the script waits for that run (`--macos-timeout MINUTES`, default 120). A
+run that stays queued with no job for 10 minutes is cancelled, confirmed and replaced (at most 2
+replacements); a run whose job just waits for a runner is only reported. A failed, cancelled or
+timed out run stops the script with nothing tagged. The macOS run is never cancelled by the
+script on an unrelated failure: a running or green run is reused by the next attempt. If only a
+flaky job failed, re-run the failed jobs on GitHub, then run the script again. Otherwise fix the
+cause on main and run it again for the new commit. Building, signing and packaging stay on the
+Mac.
 
 ## Release notes
 
@@ -147,7 +170,7 @@ version (a feed never goes back to an older version).
 | Where it stops | What is left | What to do |
 |---|---|---|
 | Precondition, notes, toolchain check | Nothing | Fix what the message says, run the script again. |
-| `native:check`, build, package, HEAD moved, tree dirty, CI red, CI wait timeout | Nothing is tagged. The script cancels the early run and says so; if the cancel fails it prints `gh run cancel ID --repo hhoangg/monoptah` | Fix it and run the script again. After a CI timeout, run it again when CI is done: the native:check stamp makes the rerun fast. `--ci-timeout MINUTES` waits longer. |
+| macOS check red, cancelled or timed out, build, package, HEAD moved, tree dirty, CI red, CI wait timeout | Nothing is tagged. The script cancels the early run and says so; if the cancel fails it prints `gh run cancel ID --repo hhoangg/zptah`. A macOS check run is left as it is | Fix it on main and run the script again. After a timeout, run it again when the run or CI is done (a running or green macOS run is reused). `--ci-timeout MINUTES` and `--macos-timeout MINUTES` wait longer. |
 | `git tag` | Nothing was pushed; early run cancelled | Check git status, run the script again. |
 | `git push` of the tag | The tag may be on origin | If not, `git tag -d` and run again (cancel the early run first). If it is, create the release by hand with the printed command; the early run keeps waiting up to 120 minutes and continues by itself. |
 | `gh release create` | Tag on origin, release missing or partial | Create the release or upload the missing files (never replace an uploaded file). The early run continues. |
@@ -166,7 +189,7 @@ A run that GitHub leaves `queued` with no job for more than 10 minutes is stuck 
 `pending` behind its tag's group is only waiting and is not touched).
 
 - The early run is also checked for health (`gh api .../actions/runs/ID/jobs`) after
-  `native:check`, after the build, after the CI wait and once the release exists. A job that
+  the macOS run was found or dispatched, after the build, after the CI wait and once the release exists. A job that
   failed, was cancelled or timed out (even while the run still shows in progress, because
   await-release keeps waiting), or an await-release job that is no longer queued or running,
   loses the run (a successful await-release is healthy). Before the tag a stuck run is cancelled, confirmed and replaced by a new early
@@ -273,7 +296,8 @@ permissions reset. Include the same highlight in that release.
 
 `--dry-run` is optional. A real run is safe on its own because every check, including the wait
 for native.yml, happens before the tag. The dry run exists to test changes to the script: it
-runs the checks, `native:check`, the build and the package step (which signs, so it needs the
+runs the checks, the build and the package step (which signs, so it needs the
 signing identity), prints the generated notes,
-the files, the CI state (once) and the commands it would run. It never dispatches an early
+the files, the state of the macOS run (passed, running, missing or failed, with the dispatch
+command it would run), the CI state (once) and the commands it would run. It never dispatches a
 run, waits for CI, tags, pushes or publishes.
