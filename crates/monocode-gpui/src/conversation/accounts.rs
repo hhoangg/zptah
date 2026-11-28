@@ -6,7 +6,10 @@ use monocode_core::{
 };
 pub(super) const ACCOUNT_UNAVAILABLE: &str =
     "This provider account is no longer signed in. Choose another account to continue.";
-pub(crate) struct UsageResumed;
+pub(crate) struct UsageResumed {
+    /// The app resumed by itself at the reset: nobody typed the prompt.
+    pub(crate) automatic: bool,
+}
 impl EventEmitter<UsageResumed> for Conversation {}
 impl Conversation {
     /// Update notifications refresh the account-specific picker after a CLI update.
@@ -274,13 +277,18 @@ impl Conversation {
             .as_ref()
             .is_some_and(|l| l.resume_due(usage::now_ms(), self.busy))
         {
-            self.resume_usage(cx);
+            self.resume_usage_as(true, cx);
         }
         cx.notify();
     }
     pub(crate) fn resume_usage(&mut self, cx: &mut Context<Self>) {
+        self.resume_usage_as(false, cx);
+    }
+    /// `automatic`: the app resumes at the reset by itself (nobody typed anything), so the prompt
+    /// is not the user's words and cannot lift a browser Stop.
+    pub(crate) fn resume_usage_as(&mut self, automatic: bool, cx: &mut Context<Self>) {
         if self.needs_history_restore() {
-            self.defer_history_action(|this, cx| this.resume_usage(cx), cx);
+            self.defer_history_action(move |this, cx| this.resume_usage_as(automatic, cx), cx);
             return;
         }
         if self.busy
@@ -295,14 +303,16 @@ impl Conversation {
         self.status = "Ready".into();
         self.save_settings(cx);
         if self.settings.mono.is_some() {
-            cx.emit(UsageResumed);
+            cx.emit(UsageResumed { automatic });
             cx.emit(SessionChanged);
             cx.notify();
             return;
         }
         let outer = self.mobile_no_wake;
         self.mobile_no_wake = outer || carried;
+        self.settings.automatic_resume = automatic;
         self.launch_prompt("Continue from where you left off.".into(), cx);
+        self.settings.automatic_resume = false;
         self.mobile_no_wake = outer;
         cx.emit(SessionChanged);
         cx.notify();
@@ -319,7 +329,7 @@ impl Conversation {
         self.save_settings(cx);
         self.save_follow_ups(cx);
         if self.settings.mono.is_some() {
-            cx.emit(UsageResumed);
+            cx.emit(UsageResumed { automatic: false });
         }
         cx.emit(SessionChanged);
         cx.notify();
@@ -430,6 +440,44 @@ impl Conversation {
         })
         .detach();
         cx.notify();
+    }
+    /// Whether the phone may move this conversation to account `id` now. Checked
+    /// before any other part of the request is applied, so a pick refused here
+    /// leaves the model, settings and access as they were. A model pick that
+    /// `apply_model_pick` would refuse is caught by `mobile_model_ready` first.
+    pub(crate) fn mobile_account_ready(&self, id: &str) -> Result<(), String> {
+        if self.settings.account.id != id
+            && (self.busy
+                || self.stopping
+                || self.account_switching
+                || self.editing_last_turn.pending())
+        {
+            return Err("Wait for the reply to finish before changing the account".into());
+        }
+        Ok(())
+    }
+    /// The phone's account pick, applied as the desktop pickers apply it: a
+    /// conversation with history moves in place, a blank one just takes the
+    /// account. Refuses what the desktop would ignore, so the phone never
+    /// hears "ok" for a switch that did not happen.
+    pub(crate) fn mobile_switch_account(
+        &mut self,
+        profile: Profile,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if self.settings.account.id == profile.id {
+            return Ok(());
+        }
+        self.mobile_account_ready(&profile.id)?;
+        if self.summary.has_messages
+            || self.needs_history_restore()
+            || self.account_recovery_limit(cx).is_some()
+        {
+            self.switch_account(profile, cx);
+        } else {
+            self.set_blank_account(profile, cx);
+        }
+        Ok(())
     }
     pub(crate) fn account_unavailable(&mut self, cx: &mut Context<Self>) {
         self.stop_if_busy(cx);
@@ -963,6 +1011,7 @@ mod tests {
                 root: "/fixture".into(),
                 executable: "/fixture/binary".into(),
                 browser_database: None,
+                role: Default::default(),
             });
             v.status = "Usage limit reached: Fixture subscription exhausted".into();
             v.detect_usage_limit(cx);

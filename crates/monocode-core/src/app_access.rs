@@ -42,6 +42,9 @@ pub fn validate_operator(action: &str, input: &Value) -> Result<(), String> {
         if crate::mono::move_api::is_move_action(action) {
             return Err(crate::mono::move_api::MONO_ONLY.into());
         }
+        if action.starts_with("monos.") {
+            return Err(crate::mono::peers::MONO_ONLY.into());
+        }
         if action == "cloud.delete" {
             return Err("Deleting a cloud instance is only available to a Mono".into());
         }
@@ -59,6 +62,9 @@ pub fn validate_operator(action: &str, input: &Value) -> Result<(), String> {
     }
     if input.get("account").is_some() {
         return Err("account is available to Monos only".into());
+    }
+    if input.get("proposalId").is_some() {
+        return Err("proposalId is only available to a Mono relaying an owner command".into());
     }
     Ok(())
 }

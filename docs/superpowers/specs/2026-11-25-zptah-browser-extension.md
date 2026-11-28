@@ -1,5 +1,7 @@
 # zptah Browser: our own Chrome extension for Mono browser use - design
 
+> Superseded by [2026-11-27-ardia-browser.md](2026-11-27-ardia-browser.md) (Mono Browser on Ardia). Kept as history.
+
 Status: design spec. No code. Date: 2026-11-25, revised the same day with the user's answers to
 the open questions (section 18), one new requirement (the in-tab overlay, section 10a), and the M0
 spike results (section 19).
@@ -1015,7 +1017,7 @@ How signals become categories:
   that task does not ask again. In `browser_tabs list all:true`, tabs on sensitive sites show only
   the domain, not the title, until such an approval (titles like "Balance: 52,000,000 ₫" are
   content).
-- **Task domains**: registrable domains the user named in the task messages, domains of tabs the
+- **Task domains**: registrable domains the user named in the task messages (a typed `name.tld`, or the bare name of a site: at least 3 characters, under a common or country TLD, not shared hosting, and bound to the first such site opened, so `vnexpress` names `vnexpress.net` and then not `vnexpress.ru`), domains of tabs the
   user referenced or dragged into the Mono's group, the Mono's `allowed_origins`, and domains the
   user approved in this task.
 - **Unrelated-domain rule**:
