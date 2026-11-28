@@ -1547,7 +1547,8 @@ test("native-macos.yml starts only by dispatch or nightly schedule, never from a
   assert.ok(macosDispatchArgs().includes("native-macos.yml"));
 });
 
-test("the sccache wrapper sends only dependencies outside the checkout through sccache", () => {
+// Shell scripts that run only on the macOS and Linux runners; Windows has no sh to run them.
+test("the sccache wrapper sends only dependencies outside the checkout through sccache", { skip: process.platform === "win32" }, () => {
   const wrapper = join(root, "scripts/ci/sccache-deps-only.sh");
   const dir = mkdtempSync(join(tmpdir(), "wrapper-"));
   writeFileSync(join(dir, "sccache"), "#!/bin/sh\necho \"sccache $*\"\n", { mode: 0o755 });
@@ -1742,7 +1743,7 @@ test("a reused run that finishes with its macOS job skipped does not pass the wa
 });
 
 // ---- the nightly gate job, run against a fake gh -----------------------------------------
-test("the gate job: dispatch always runs, the nightly run skips off main and when the macOS job already passed", () => {
+test("the gate job: dispatch always runs, the nightly run skips off main and when the macOS job already passed", { skip: process.platform === "win32" }, () => {
   const text = read(`.github/workflows/${MACOS_WORKFLOW_FILE}`);
   const match = /- id: decide\n(?:        .*\n)*?        run: \|\n((?:          .*\n|\n)+)/.exec(text);
   assert.ok(match, "the decide step");
