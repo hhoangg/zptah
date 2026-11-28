@@ -1970,8 +1970,8 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.set_enabled
         let wanted = app::text(input, "mono", 200)?;
         let notify = flag(input, "notifyOnReply", true);
         let target = mono::peers::resolve(&self.roster, &sender.id, &wanted)?.clone();
-        // Only the Mono's own chat turn can be one that a peer message started; a habit run,
-        // heartbeat or workflow question starts a fresh exchange.
+        // Only the Mono's own chat turn can be one that a peer message started; a habit run or
+        // heartbeat starts a fresh exchange.
         let inflight = (sender.session_id == Some(session))
             .then(|| self.inflight.get(&sender.id).map(|m| m.id.as_str()))
             .flatten();
