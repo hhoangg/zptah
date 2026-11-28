@@ -2,7 +2,8 @@
 // nothing here runs cargo, pushes to git or calls gh.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -14,7 +15,10 @@ import {
   FEED_URL,
   InterruptedError,
   NOTES_FILE,
-  STAMP_FILE,
+  LOCAL_CHECK_NOTE,
+  LOCAL_CHECK_WARNING,
+  MACOS_JOB_NAME,
+  MACOS_WORKFLOW_FILE,
   WORKFLOW_FILE,
   buildCommand,
   buildEnv,
@@ -44,9 +48,15 @@ import {
   recoveryMessage,
   runRelease,
   sdkProblem,
-  stampContent,
-  stampMatches,
+  USAGE,
   tagFor,
+  describeMacosPlan,
+  macosDispatchArgs,
+  macosRunListArgs,
+  macosVerdict,
+  manualMacosDispatch,
+  planMacosRun,
+  readMacosRuns,
   waitForCi,
 } from "./native-release-macos-local.mjs";
 import { assetNames } from "./package-native-monoptah.mjs";
@@ -60,7 +70,7 @@ const V = "0.40.5";
 const SHA = "a".repeat(40);
 
 test("arguments: a plain version, optional --dry-run, nothing else", () => {
-  const base = { version: V, dryRun: false, recheck: false, since: undefined, notesFile: undefined, ciTimeoutMinutes: 60 };
+  const base = { version: V, dryRun: false, recheck: false, since: undefined, notesFile: undefined, ciTimeoutMinutes: 60, macosTimeoutMinutes: 120, localCheck: false };
   assert.deepEqual(parseArgs([V]), base);
   assert.deepEqual(parseArgs([V, "--dry-run"]), { ...base, dryRun: true });
   assert.deepEqual(parseArgs(["--dry-run", V, "--recheck"]), { ...base, dryRun: true, recheck: true });
@@ -71,6 +81,12 @@ test("arguments: a plain version, optional --dry-run, nothing else", () => {
   });
   assert.equal(parseArgs([V, "--ci-timeout", "90"]).ciTimeoutMinutes, 90);
   assert.equal(parseArgs([V, "--ci-timeout=0.5"]).ciTimeoutMinutes, 0.5);
+  assert.equal(parseArgs([V, "--macos-timeout", "45"]).macosTimeoutMinutes, 45);
+  assert.equal(parseArgs([V, "--macos-timeout=0.5"]).macosTimeoutMinutes, 0.5);
+  assert.equal(parseArgs([V, "--macos-timeout", "45"]).ciTimeoutMinutes, 60);
+  assert.throws(() => parseArgs([V, "--macos-timeout", "0"]), /--macos-timeout needs a number of minutes above 0/);
+  assert.throws(() => parseArgs([V, "--macos-timeout", "abc"]), /--macos-timeout needs a number of minutes above 0/);
+  assert.throws(() => parseArgs([V, "--macos-timeout"]), /--macos-timeout needs a value/);
   assert.throws(() => parseArgs([V, "--ci-timeout", "0"]), /number of minutes above 0/);
   assert.throws(() => parseArgs([V, "--ci-timeout", "abc"]), /number of minutes above 0/);
   assert.throws(() => parseArgs([V, "--since"]), /--since needs a value/);
@@ -398,16 +414,6 @@ test("the CLI refuses bad input before touching anything", () => {
   assert.match(none.stderr, /usage/);
 });
 
-test("the check stamp matches only the same commit and rustc", () => {
-  const text = stampContent(SHA, "rustc 1.90.0 (abc 2026-01-01)\n");
-  assert.ok(stampMatches(text, SHA, "rustc 1.90.0 (abc 2026-01-01)"));
-  assert.ok(!stampMatches(text, "b".repeat(40), "rustc 1.90.0 (abc 2026-01-01)"));
-  assert.ok(!stampMatches(text, SHA, "rustc 1.91.0 (def 2026-02-01)"));
-  assert.ok(!stampMatches("not json", SHA, "x"));
-  assert.ok(!stampMatches("", SHA, ""));
-  assert.match(STAMP_FILE, /^crates\/monocode-gpui\/target\//);
-});
-
 test("an interrupt message names the step and how to continue", () => {
   assert.match(interruptedMessage(null, params), /Nothing was tagged/);
   const m = interruptedMessage("push-tag", params);
@@ -417,12 +423,19 @@ test("an interrupt message names the step and how to continue", () => {
 
 // A fake io that records every command, so the tests can check the order.
 const SIGNING_SHA = "836CA8AA6AB393A7E0356223551C62BED7D95E45";
-function fakeIo({ files = true, headAfter = SHA, dirtyAfter = "", stamp = null, failOn = null, cleanupFails = false, docs = docsNotes, ciRuns = [[run("completed", "success")]], early = {} } = {}) {
+function fakeIo({ files = true, headAfter = SHA, dirtyAfter = "", failOn = null, cleanupFails = false, docs = docsNotes, ciRuns = [[run("completed", "success")]], early = {}, macos = {} } = {}) {
   // Options of the early workflow run: dispatchFails, findable, cancelFails, statusAfterRelease.
   // view(id, call) and jobs(id, call) override the status and the job count of a run.
   // jobList(id, call) overrides the job list, advance maps a command prefix to the ms it takes,
   // signalAtSleep makes the n-th sleep deliver SIGINT to the active handlers.
   let { dispatchFails = 0, findable = true, cancelFails = false, statusAfterRelease = "in_progress", view = null, jobs = null, jobList = null, advance = {}, signalAtSleep = 0, signalName = "SIGINT", viewFails = null } = early;
+  // Options of the macOS check run (native-macos.yml): runs (existing runs for HEAD, oldest first,
+  // as { status, conclusion }; default one green run), dispatchFails, hidden (the new run is not
+  // listed), remoteMain (what git ls-remote says), view(id, call) (override of a run's state; a
+  // dispatched run is green by default).
+  const { runs: macosInitial = [{ status: "completed", conclusion: "success" }], dispatchFails: macosDispatchFails = false, hidden: macosHidden = false, remoteMain = SHA, view: macosView = null, jobs: macosJobs = null } = macos;
+  const macosRuns = macosInitial.map((r, i) => ({ databaseId: 7000 + i, headSha: SHA, headBranch: "main", event: "workflow_dispatch", createdAt: r.ageMs !== undefined ? new Date(-r.ageMs).toISOString() : `2026-11-29T00:00:0${i}Z`, url: `https://example.test/macos/${7000 + i}`, ...r, initial: true }));
+  const macosDispatched = [];
   const handlers = [];
   const exits = [];
   let sleeps = 0;
@@ -432,7 +445,6 @@ function fakeIo({ files = true, headAfter = SHA, dirtyAfter = "", stamp = null, 
   const countCall = (name, id) => (calls[`${name}${id}`] = (calls[`${name}${id}`] ?? 0) + 1);
   let ids = 0;
   const events = [];
-  const written = [];
   const logs = [];
   const texts = {};
   let clock = 0;
@@ -467,6 +479,33 @@ function fakeIo({ files = true, headAfter = SHA, dirtyAfter = "", stamp = null, 
       if (key === "git status --porcelain --untracked-files=no") {
         statuses += 1;
         return { status: 0, stdout: statuses === 1 ? "" : dirtyAfter, stderr: "" };
+      }
+      if (key === "git ls-remote origin refs/heads/main") return { status: 0, stdout: `${remoteMain}\trefs/heads/main\n`, stderr: "" };
+      if (command === "gh" && args[0] === "workflow" && args[2] === MACOS_WORKFLOW_FILE) {
+        if (macosDispatchFails) return { status: 1, stdout: "", stderr: "HTTP 403 no write access" };
+        const id = 7000 + macosRuns.length;
+        macosRuns.push({ databaseId: id, headSha: SHA, headBranch: "main", event: "workflow_dispatch", createdAt: `2026-11-29T01:00:${String(macosRuns.length).padStart(2, "0")}Z`, url: `https://example.test/macos/${id}`, status: "queued", conclusion: null, hiddenRun: macosHidden });
+        macosDispatched.push(id);
+        return { status: 0, stdout: "", stderr: "" };
+      }
+      if (command === "gh" && args[0] === "run" && args[1] === "list" && args.includes(MACOS_WORKFLOW_FILE)) {
+        const sha = args[args.indexOf("--commit") + 1];
+        const list = macosRuns.filter((r) => !r.hiddenRun && r.headSha === sha).reverse();
+        return { status: 0, stdout: JSON.stringify(list), stderr: "" };
+      }
+      if (command === "gh" && args[0] === "run" && args[1] === "view" && Number(args[2]) >= 7000) {
+        const id = Number(args[2]);
+        const n = countCall("view", id);
+        const found = macosRuns.find((r) => r.databaseId === id);
+        if (args.includes("jobs")) {
+          const jobs = macosJobs ? macosJobs(id, n) : found.jobs ?? [{ name: "macOS check", status: "completed", conclusion: "success" }];
+          return jobs === null ? { status: 1, stdout: "", stderr: "HTTP 502" } : { status: 0, stdout: JSON.stringify({ jobs }), stderr: "" };
+        }
+        let state;
+        if (cancelled.has(id)) state = { status: "completed", conclusion: "cancelled" };
+        else if (macosView) state = macosView(id, n);
+        else state = found.initial ? { status: found.status, conclusion: found.conclusion } : { status: "completed", conclusion: "success" };
+        return { status: 0, stdout: JSON.stringify(state), stderr: "" };
       }
       if (command === "gh" && args[0] === "workflow") {
         if (dispatchFails > 0) {
@@ -540,17 +579,13 @@ function fakeIo({ files = true, headAfter = SHA, dirtyAfter = "", stamp = null, 
       }
     },
     readText: (path) => (path === NOTES_FILE ? docs : path === HOST_RELEASE_FILE ? GOOD_PIN : read(path)),
-    exists: (path) => (path === STAMP_FILE ? stamp !== null : true),
+    exists: () => true,
     listDir: () => (files ? ["artifacts-macos-aarch64.json", names.updater, names.zip, names.sha256] : []),
     makeTempDir: () => "/tmp/out",
     removeDir: (dir) => events.push(`remove ${dir}`),
     removeBuiltApp: () => {
       events.push("removeBuiltApp");
       if (cleanupFails) throw new Error("EBUSY");
-    },
-    writeStamp: (text) => {
-      written.push(text);
-      events.push("writeStamp");
     },
     writeText: (path, text) => {
       texts[path] = text;
@@ -578,16 +613,12 @@ function fakeIo({ files = true, headAfter = SHA, dirtyAfter = "", stamp = null, 
     },
     log: (text) => logs.push(text),
   };
-  if (stamp !== null) {
-    const readText = io.readText;
-    io.readText = (path) => (path === STAMP_FILE ? stamp : readText(path));
-  }
-  return { io, events, written, logs, texts, dispatched, handlers, exits };
+  return { io, events, logs, texts, dispatched, macosDispatched, handlers, exits };
 }
 const visible = (events) => events.filter((e) => e.startsWith("visible ")).map((e) => e.slice(8));
 
-test("runRelease: preconditions, toolchain, check, build, package, recheck, then publish in order", async () => {
-  const { io, events, written } = fakeIo();
+test("runRelease: preconditions, toolchain, macOS run, build, package, recheck, then publish in order", async () => {
+  const { io, events } = fakeIo();
   const result = await runRelease([V], io);
   assert.equal(result.dryRun, false);
   const at = (prefix) => events.findIndex((e) => e.startsWith(prefix));
@@ -596,8 +627,7 @@ test("runRelease: preconditions, toolchain, check, build, package, recheck, then
     "capture xcrun --sdk",
     "capture xcrun metal",
     "capture rustc -V",
-    "visible npm run native:check",
-    "writeStamp",
+    "capture gh run list --repo hhoangg/zptah --workflow native-macos.yml",
     "visible cargo build",
     "visible " + process.execPath,
   ].map(at);
@@ -612,10 +642,10 @@ test("runRelease: preconditions, toolchain, check, build, package, recheck, then
   assert.ok(packaged < lastHeadRead && lastHeadRead < tagAt);
   // The tag uses the commit that was verified.
   assert.equal(publish[0], `git tag native-v${V} ${SHA}`);
-  assert.equal(written.length, 1);
   assert.ok(events.includes("remove /tmp/out"));
-  // Nothing before the check ran a publishing command.
+  // Nothing before the tag ran a publishing command, and nothing ran the old local native:check.
   assert.ok(!visible(events).slice(0, -3).some((c) => /^(git tag|git push|gh )/.test(c)));
+  assert.ok(!visible(events).some((c) => c.includes("native:check")));
 });
 
 test("runRelease fails before dispatching anything when the signing identity is missing or not listed", async () => {
@@ -655,32 +685,7 @@ test("runRelease --dry-run performs no publish command and leaves the files", as
   assert.equal(result.dryRun, true);
   assert.ok(visible(events).every((c) => !/^(git tag|git push|gh )/.test(c)));
   assert.ok(!events.some((e) => e.startsWith("remove ")));
-  assert.equal(visible(events).length, 3); // native:check, cargo build, package
-});
-
-test("runRelease skips native:check when the stamp matches, and --recheck forces it", async () => {
-  const stamp = stampContent(SHA, "rustc 1.90.0");
-  const skipped = fakeIo({ stamp });
-  await runRelease([V, "--dry-run"], skipped.io);
-  assert.ok(!visible(skipped.events).some((c) => c.startsWith("npm run native:check")));
-  assert.equal(skipped.written.length, 0);
-  const forced = fakeIo({ stamp });
-  await runRelease([V, "--dry-run", "--recheck"], forced.io);
-  assert.ok(visible(forced.events).some((c) => c.startsWith("npm run native:check")));
-  // A stamp for another commit or rustc is ignored.
-  const other = fakeIo({ stamp: stampContent("c".repeat(40), "rustc 1.90.0") });
-  await runRelease([V, "--dry-run"], other.io);
-  assert.ok(visible(other.events).some((c) => c.startsWith("npm run native:check")));
-});
-
-test("runRelease never records a stamp for a failed check or a dirty tree", async () => {
-  const failed = fakeIo({ failOn: "npm run native:check" });
-  await assert.rejects(runRelease([V], failed.io), /native:check failed/);
-  assert.equal(failed.written.length, 0);
-  assert.ok(!visible(failed.events).some((c) => c.startsWith("cargo")));
-  const dirty = fakeIo({ dirtyAfter: " M src/x.ts" });
-  await runRelease([V, "--dry-run"], dirty.io);
-  assert.equal(dirty.written.length, 0);
+  assert.equal(visible(events).length, 2); // cargo build, package
 });
 
 test("runRelease refuses to tag when HEAD moved or the tree got dirty during the build", async () => {
@@ -690,7 +695,6 @@ test("runRelease refuses to tag when HEAD moved or the tree got dirty during the
   const dirty = fakeIo({ dirtyAfter: " M src/x.ts" });
   await assert.rejects(runRelease([V], dirty.io), /tracked changes after the build.*src\/x\.ts/s);
   assert.ok(!visible(dirty.events).some((c) => /^(git tag|git push|gh )/.test(c)));
-  assert.equal(dirty.written.length, 0);
 });
 
 test("runRelease: off Apple silicon, bad files and failures stop early", async () => {
@@ -703,7 +707,7 @@ test("runRelease: off Apple silicon, bad files and failures stop early", async (
   const capture = sdk.io.capture;
   sdk.io.capture = (c, a) => (a[0] === "--sdk" ? { status: 0, stdout: "15.5\n", stderr: "" } : capture(c, a));
   await assert.rejects(runRelease([V], sdk.io), /pre-macOS 26/);
-  // The toolchain checks run before native:check.
+  // The toolchain checks run before anything else.
   assert.ok(!visible(sdk.events).some((c) => c.startsWith("npm")));
 });
 
@@ -785,7 +789,7 @@ test("runRelease stops before the long checks when a PR cannot be read", async (
   assert.ok(!events.some((e) => e.startsWith("capture xcrun")));
 });
 
-test("runRelease starts native:check and the build without waiting for CI, then waits right before tagging", async () => {
+test("runRelease starts the build without waiting for CI, then waits right before tagging", async () => {
   const { io, events, logs } = fakeIo({
     ciRuns: [[], [run("queued")], [run("in_progress")], [run("completed", "success")]],
   });
@@ -811,7 +815,7 @@ test("runRelease does not tag on a CI timeout and says how to continue", async (
   const { io, events } = fakeIo({ ciRuns: [[run("in_progress")]] });
   await assert.rejects(
     runRelease([V, "--ci-timeout", "2"], io),
-    /did not finish within 2 minutes.*Nothing was tagged.*Run this script again.*stamp/s,
+    /did not finish within 2 minutes.*Nothing was tagged.*Run this script again when CI is done.*--ci-timeout/s,
   );
   assert.ok(!visible(events).some((c) => /^(git tag|git push|gh )/.test(c)));
   assert.equal(events.filter((e) => e === "sleep").length, 4); // 2 min at 30 s
@@ -845,11 +849,11 @@ test("runRelease --dry-run never tags, pushes, creates a release, dispatches or 
 const indexOf = (events, prefix) => events.findIndex((e) => e.startsWith(prefix));
 const cmds = (events) => events.filter((e) => e.startsWith("capture gh ") || e.startsWith("visible ")).map((e) => e.replace(/^\w+ /, ""));
 
-test("the early run is dispatched after the toolchain checks and before native:check, with the commit and a request id", async () => {
+test("the early run is dispatched after the toolchain checks and before the build, with the commit and a request id", async () => {
   const { io, events, logs, dispatched } = fakeIo();
   await runRelease([V], io);
   const dispatch = indexOf(events, "capture gh workflow run");
-  assert.ok(indexOf(events, "capture rustc -V") < dispatch && dispatch < indexOf(events, "visible npm run native:check"));
+  assert.ok(indexOf(events, "capture rustc -V") < dispatch && dispatch < indexOf(events, "visible cargo build"));
   assert.ok(events[dispatch].endsWith(`-f tag=native-v${V} -f sha=${SHA} -f request_id=req-1`));
   assert.deepEqual(dispatched, ["req-1"]);
   assert.ok(logs.some((l) => l.includes("Early CI run") && l.includes("https://example.test/runs/4242")));
@@ -889,23 +893,23 @@ test("without an early run (dispatch refused or run not found) the workflow is d
 });
 
 test("a failure before the tag cancels the early run and says so", async () => {
-  const failed = fakeIo({ failOn: "npm run native:check" });
-  await assert.rejects(runRelease([V], failed.io), /native:check failed.*early CI run https:\/\/example\.test\/runs\/4242 was cancelled/s);
+  const failed = fakeIo({ failOn: "cargo build" });
+  await assert.rejects(runRelease([V], failed.io), /cargo build .* failed.*early CI run https:\/\/example\.test\/runs\/4242 was cancelled/s);
   assert.ok(cmds(failed.events).includes("gh run cancel 4242 --repo hhoangg/zptah"));
-  const build = fakeIo({ failOn: "cargo build" });
-  await assert.rejects(runRelease([V], build.io), /was cancelled/);
+  const pack = fakeIo({ failOn: process.execPath });
+  await assert.rejects(runRelease([V], pack.io), /was cancelled/);
   const moved = fakeIo({ headAfter: "d".repeat(40) });
   await assert.rejects(runRelease([V], moved.io), /HEAD moved.*was cancelled/s);
   const ci = fakeIo({ ciRuns: [[run("completed", "failure", 9)]] });
   await assert.rejects(runRelease([V], ci.io), /native\.yml did not succeed.*was cancelled/s);
   const timeout = fakeIo({ ciRuns: [[run("queued")]] });
   await assert.rejects(runRelease([V, "--ci-timeout", "1"], timeout.io), /did not finish.*was cancelled/s);
-  for (const f of [build, moved, ci, timeout]) assert.ok(cmds(f.events).includes("gh run cancel 4242 --repo hhoangg/zptah"));
+  for (const f of [pack, moved, ci, timeout]) assert.ok(cmds(f.events).includes("gh run cancel 4242 --repo hhoangg/zptah"));
   assert.ok(!cmds(failed.events).some((c) => /^(git tag|git push|gh release)/.test(c)));
 });
 
 test("when the early run cannot be cancelled the exact command is printed", async () => {
-  const { io } = fakeIo({ failOn: "npm run native:check", early: { cancelFails: true } });
+  const { io } = fakeIo({ failOn: "cargo build", early: { cancelFails: true } });
   await assert.rejects(runRelease([V], io), /could not be cancelled \(HTTP 403\)\. Cancel it: gh run cancel 4242 --repo hhoangg\/zptah.*120 minute wait/s);
 });
 
@@ -1097,18 +1101,6 @@ test("awaitLimitWarning and interruptActions are plain decisions", () => {
   assert.deepEqual(interruptActions({ tagPushed: true, early }), { cancel: null, recover: true });
 });
 
-test("a stuck early run is checked after native:check, cancelled, confirmed and replaced before the tag", async () => {
-  const { io, events, dispatched, logs } = fakeIo({ early: { ...stuckEarly, advance: { "npm run native:check": 15 * MIN } } });
-  await runRelease([V], io);
-  const check = indexOf(events, "visible npm run native:check");
-  const cancel = indexAfter(events, check, "capture gh run cancel 4242");
-  assert.ok(cancel > check && cancel < indexOf(events, "visible cargo build"));
-  assert.ok(indexAfter(events, cancel, "capture gh run view 4242") > cancel, "the cancel is confirmed");
-  assert.deepEqual(dispatched, ["req-1", "req-2"]);
-  assert.ok(events.findLastIndex((e) => e.startsWith("capture gh workflow run")) < indexOf(events, "visible git tag"));
-  assert.ok(logs.some((l) => /New early CI run: https:\/\/example\.test\/runs\/4243/.test(l)));
-});
-
 test("a stuck early run is also caught after the build", async () => {
   const { io, events, dispatched } = fakeIo({ early: { ...stuckEarly, advance: { "cargo build": 15 * MIN } } });
   await runRelease([V], io);
@@ -1118,7 +1110,7 @@ test("a stuck early run is also caught after the build", async () => {
 });
 
 test("when the stuck early run cannot be confirmed cancelled the script goes on without it and prints the command", async () => {
-  const { io, logs, dispatched } = fakeIo({ early: { ...stuckEarly, cancelFails: true, advance: { "npm run native:check": 15 * MIN } } });
+  const { io, logs, dispatched } = fakeIo({ early: { ...stuckEarly, cancelFails: true, advance: { "cargo build": 15 * MIN } } });
   await runRelease([V], io);
   assert.ok(logs.some((l) => /Could not confirm that it was cancelled\. Continuing without an early run.*gh run cancel 4242 --repo hhoangg\/zptah/s.test(l)));
   // No replacement before the tag; the fresh run comes after the release.
@@ -1273,4 +1265,540 @@ test("a failing cleanup never hides the packaging error and only warns after a g
   const result = await runRelease([V, "--dry-run"], ok.io);
   assert.equal(result.dryRun, true);
   assert.ok(ok.logs.some((l) => /Warning: could not remove the built app bundle: EBUSY/.test(l)));
+});
+
+// ---- The macOS check run (native-macos.yml) ----------------------------------
+const MACOS_DISPATCH = "gh workflow run native-macos.yml --repo hhoangg/zptah --ref main";
+const macosDispatches = (events) => events.filter((e) => e === `capture ${MACOS_DISPATCH}`).length;
+const macosCancels = (events) => events.filter((e) => /^capture gh run cancel 70\d\d /.test(e));
+const green = { status: "completed", conclusion: "success" };
+const failedRun = { status: "completed", conclusion: "failure" };
+
+test("the macOS run queries and the manual command", () => {
+  assert.equal(MACOS_WORKFLOW_FILE, "native-macos.yml");
+  assert.equal(manualMacosDispatch(), MACOS_DISPATCH);
+  assert.deepEqual(macosDispatchArgs().slice(0, 3), ["workflow", "run", "native-macos.yml"]);
+  const args = macosRunListArgs(SHA);
+  for (const [flag, value] of [["--workflow", "native-macos.yml"], ["--commit", SHA], ["--repo", "hhoangg/zptah"]])
+    assert.equal(args[args.indexOf(flag) + 1], value, flag);
+  // Dispatched and nightly runs both count, so the event is filtered after reading.
+  assert.ok(!args.includes("--event"));
+  assert.match(args[args.indexOf("--json") + 1], /headBranch.*event|event.*headBranch/);
+});
+
+test("readMacosRuns keeps only runs of the exact commit, newest first, and reports unreadable answers", () => {
+  const list = [
+    { databaseId: 1, status: "completed", conclusion: "failure", url: "u1", createdAt: "2026-11-29T00:00:00Z", headSha: SHA, headBranch: "main", event: "workflow_dispatch" },
+    { databaseId: 2, status: "completed", conclusion: "success", url: "u2", createdAt: "2026-11-29T02:00:00Z", headSha: SHA, headBranch: "main", event: "schedule" },
+    { databaseId: 3, status: "completed", conclusion: "success", url: "u3", createdAt: "2026-11-29T03:00:00Z", headSha: "b".repeat(40), headBranch: "main", event: "schedule" },
+    { databaseId: 4, status: "completed", conclusion: "success", url: "u4", createdAt: "2026-11-29T04:00:00Z", headSha: SHA, headBranch: "feature", event: "workflow_dispatch" },
+    { databaseId: 5, status: "completed", conclusion: "success", url: "u5", createdAt: "2026-11-29T05:00:00Z", headSha: SHA, headBranch: "main", event: "push" },
+  ];
+  const ok = readMacosRuns(() => ({ status: 0, stdout: JSON.stringify(list), stderr: "" }), SHA);
+  assert.deepEqual(ok.runs.map((r) => r.id), [2, 1]);
+  assert.match(readMacosRuns(() => ({ status: 1, stdout: "", stderr: "HTTP 502" }), SHA).error, /HTTP 502/);
+  assert.match(readMacosRuns(() => ({ status: 0, stdout: "{}", stderr: "" }), SHA).error, /unreadable answer/);
+});
+
+test("macosVerdict and planMacosRun: reuse passed or running, dispatch otherwise, recheck only replaces a passed run", () => {
+  const r = (status, conclusion = null, id = 1) => ({ id, status, conclusion, url: `u${id}` });
+  assert.equal(macosVerdict([]), "missing");
+  assert.equal(macosVerdict([r("completed", "failure")]), "failed");
+  assert.equal(macosVerdict([r("completed", "cancelled")]), "failed");
+  assert.equal(macosVerdict([r("in_progress", null, 2), r("completed", "failure")]), "running");
+  assert.equal(macosVerdict([r("completed", "failure", 2), r("completed", "success", 1)]), "success");
+  assert.equal(planMacosRun([r("completed", "success", 5)], false).action, "reuse");
+  assert.equal(planMacosRun([r("completed", "success", 5)], false).run.id, 5);
+  assert.equal(planMacosRun([r("queued", null, 6)], false).run.id, 6);
+  assert.equal(planMacosRun([r("completed", "failure")], false).action, "dispatch");
+  assert.equal(planMacosRun([], false).action, "dispatch");
+  assert.equal(planMacosRun([r("completed", "success")], true).action, "dispatch");
+  // A run that is still going is never doubled, not even with --recheck.
+  assert.equal(planMacosRun([r("in_progress", null, 6)], true).action, "reuse");
+  const text = describeMacosPlan(planMacosRun([], false), [], false);
+  assert.match(text, /^missing\..*gh workflow run native-macos\.yml/);
+});
+
+test("runRelease reuses a green macOS run for HEAD and does not dispatch another", async () => {
+  const { io, events, logs, macosDispatched } = fakeIo();
+  await runRelease([V], io);
+  assert.equal(macosDispatches(events), 0);
+  assert.deepEqual(macosDispatched, []);
+  assert.ok(logs.some((l) => /macOS check \(native-macos\.yml\) already passed for aaaaaaaaaaaa, reusing it: https:\/\/example\.test\/macos\/7000/.test(l)));
+  assert.ok(logs.some((l) => /macOS: native-macos\.yml passed for aaaaaaaaaaaa/.test(l)));
+  // The wait comes after packaging and before the tag.
+  const wait = events.findIndex((e) => e.startsWith("capture gh run view 7000") && e.includes("status,conclusion"));
+  assert.ok(wait > indexOf(events, "visible " + process.execPath) && wait < indexOf(events, "visible git tag"));
+});
+
+test("runRelease dispatches the macOS run on main when there is none, right after the early run and before the build", async () => {
+  const { io, events, logs, macosDispatched } = fakeIo({ macos: { runs: [] } });
+  await runRelease([V], io);
+  assert.equal(macosDispatches(events), 1);
+  assert.deepEqual(macosDispatched, [7000]);
+  const early = indexOf(events, "capture gh workflow run native-release-monoptah.yml");
+  const mac = events.indexOf(`capture ${MACOS_DISPATCH}`);
+  assert.ok(early < mac && mac < indexOf(events, "visible cargo build"));
+  assert.ok(logs.some((l) => /no run for this commit, starting one/.test(l)));
+  assert.ok(logs.some((l) => /macOS check run .*https:\/\/example\.test\/macos\/7000/.test(l)));
+  assert.ok(logs.some((l) => /macOS: native-macos\.yml passed/.test(l)));
+});
+
+test("runRelease dispatches a new macOS run when the last one failed or was cancelled", async () => {
+  for (const last of [failedRun, { status: "completed", conclusion: "cancelled" }]) {
+    const { io, events, logs } = fakeIo({ macos: { runs: [last] } });
+    await runRelease([V], io);
+    assert.equal(macosDispatches(events), 1, last.conclusion);
+    assert.ok(logs.some((l) => /the last run did not pass, starting a new one/.test(l)));
+  }
+});
+
+test("runRelease reuses a macOS run that is queued or in progress and waits for it", async () => {
+  const states = [{ status: "queued", conclusion: null }, { status: "in_progress", conclusion: null }, green];
+  const { io, events, logs } = fakeIo({
+    macos: { runs: [{ status: "in_progress", conclusion: null }], view: (id, n) => states[Math.min(n - 1, states.length - 1)] },
+  });
+  await runRelease([V], io);
+  assert.equal(macosDispatches(events), 0);
+  assert.ok(logs.some((l) => /is already running for aaaaaaaaaaaa, reusing it/.test(l)));
+  assert.ok(logs.some((l) => /macOS: waiting for native-macos\.yml, 0 min elapsed: https:\/\/example\.test\/macos\/7000 \(queued\)/.test(l)));
+  assert.ok(events.filter((e) => e === "sleep").length >= 2);
+});
+
+test("--recheck dispatches a fresh macOS run even when one passed, but never doubles a running one", async () => {
+  const forced = fakeIo({ macos: { runs: [green] } });
+  await runRelease([V, "--recheck"], forced.io);
+  assert.equal(macosDispatches(forced.events), 1);
+  assert.ok(forced.logs.some((l) => /--recheck, starting a fresh run/.test(l)));
+  // The wait is on the fresh run (7001), not on the old green one.
+  assert.ok(forced.events.some((e) => e.startsWith("capture gh run view 7001")));
+  assert.ok(!forced.events.some((e) => e.startsWith("capture gh run view 7000")));
+  const running = fakeIo({ macos: { runs: [{ status: "in_progress", conclusion: null }], view: () => green } });
+  await runRelease([V, "--recheck"], running.io);
+  assert.equal(macosDispatches(running.events), 0);
+});
+
+test("a failed macOS run stops before the tag, names the run and is left alone", async () => {
+  const { io, events } = fakeIo({ macos: { runs: [{ status: "in_progress", conclusion: null }], view: () => failedRun } });
+  const err = await runRelease([V], io).catch((e) => e);
+  assert.match(err.message, /native-macos\.yml did not succeed for commit aaaaaaaaaaaa: https:\/\/example\.test\/macos\/7000 \(failure\)\. Nothing was tagged\. Fix the cause on main.*run this script again/s);
+  assert.ok(!visible(events).some((c) => /^(git tag|git push|gh )/.test(c)));
+  // Only the early release run is cancelled; the macOS run is never touched.
+  assert.ok(cmds(events).includes("gh run cancel 4242 --repo hhoangg/zptah"));
+  assert.deepEqual(macosCancels(events), []);
+  assert.match(err.message, /early CI run .* was cancelled/);
+});
+
+test("a cancelled macOS run counts as a failure", async () => {
+  const { io, events } = fakeIo({ macos: { runs: [{ status: "in_progress", conclusion: null }], view: () => ({ status: "completed", conclusion: "cancelled" }) } });
+  await assert.rejects(runRelease([V], io), /did not succeed.*\(cancelled\)\. Nothing was tagged/s);
+  assert.ok(!visible(events).some((c) => /^(git tag|git push|gh )/.test(c)));
+});
+
+test("a macOS run that does not finish in time stops before the tag and is not cancelled", async () => {
+  const { io, events } = fakeIo({ macos: { runs: [{ status: "in_progress", conclusion: null }], view: () => ({ status: "in_progress", conclusion: null }) } });
+  const err = await runRelease([V, "--macos-timeout", "2"], io).catch((e) => e);
+  assert.match(err.message, /native-macos\.yml for commit aaaaaaaaaaaa did not finish within 2 minutes.*Nothing was tagged.*not cancelled.*--macos-timeout/s);
+  assert.ok(!visible(events).some((c) => /^(git tag|git push|gh )/.test(c)));
+  assert.equal(events.filter((e) => e === "sleep").length, 4); // 2 min at 30 s
+  assert.deepEqual(macosCancels(events), []);
+  assert.ok(cmds(events).includes("gh run cancel 4242 --repo hhoangg/zptah"));
+});
+
+test("a macOS run that stays queued is reported once, then waited for until the timeout", async () => {
+  const { io, logs } = fakeIo({ macos: { runs: [{ status: "queued", conclusion: null }], view: () => ({ status: "queued", conclusion: null }) } });
+  await assert.rejects(runRelease([V, "--macos-timeout", "15"], io), /did not finish within 15 minutes/);
+  assert.equal(logs.filter((l) => /has been queued for .* minutes\. GitHub allows 5 concurrent macOS jobs/.test(l)).length, 1);
+});
+
+test("a macOS run stuck with no job is cancelled, confirmed and replaced, at most MAX_REDISPATCH times", async () => {
+  const stuck = { runs: [{ status: "queued", conclusion: null }], view: (id) => ({ status: id >= 7002 ? "completed" : "queued", conclusion: id >= 7002 ? "success" : null }) };
+  const once = fakeIo({ macos: { runs: stuck.runs, view: (id) => ({ status: id >= 7001 ? "completed" : "queued", conclusion: id >= 7001 ? "success" : null }) }, early: { jobs: (id) => (id === 7000 ? 0 : 3) } });
+  await runRelease([V], once.io);
+  assert.ok(once.events.includes("capture gh run cancel 7000 --repo hhoangg/zptah"));
+  assert.equal(macosDispatches(once.events), 1);
+  assert.ok(once.logs.some((l) => /queued with no job for 10 minutes.*Cancelling it/s.test(l) || /stuck queue/.test(l)));
+  assert.ok(once.logs.some((l) => /New macOS run 1 of 2: https:\/\/example\.test\/macos\/7001/.test(l)));
+  // Every new run is stuck too: after MAX_REDISPATCH replacements the script stops.
+  const always = fakeIo({ macos: { runs: stuck.runs, view: () => ({ status: "queued", conclusion: null }) }, early: { jobs: (id) => (id >= 7000 ? 0 : 3) } });
+  await assert.rejects(runRelease([V, "--macos-timeout", "120"], always.io), /2 new macOS runs were already stuck too\. Nothing was tagged/);
+  assert.equal(macosDispatches(always.events), 2);
+  // An unconfirmed cancel never dispatches a second run.
+  const noCancel = fakeIo({ macos: { runs: stuck.runs, view: () => ({ status: "queued", conclusion: null }) }, early: { jobs: (id) => (id === 7000 ? 0 : 3), cancelFails: true } });
+  await assert.rejects(runRelease([V, "--macos-timeout", "120"], noCancel.io), /cancel could not be confirmed.*two runs must not race.*Nothing was tagged/s);
+  assert.equal(macosDispatches(noCancel.events), 0);
+});
+
+test("the macOS dispatch is refused when origin/main is not the release commit, when gh refuses and when the run is lost", async () => {
+  const moved = fakeIo({ macos: { runs: [], remoteMain: "e".repeat(40) } });
+  await assert.rejects(runRelease([V], moved.io), /origin\/main is eeeeeeeeeeee, not the release commit aaaaaaaaaaaa.*Nothing was tagged/s);
+  assert.equal(macosDispatches(moved.events), 0);
+  assert.ok(cmds(moved.events).includes("gh run cancel 4242 --repo hhoangg/zptah"));
+  assert.ok(!visible(moved.events).some((c) => c.startsWith("cargo")));
+  const refused = fakeIo({ macos: { runs: [], dispatchFails: true } });
+  await assert.rejects(runRelease([V], refused.io), /Could not dispatch native-macos\.yml: HTTP 403.*Start it by hand: gh workflow run native-macos\.yml/s);
+  assert.ok(!visible(refused.events).some((c) => c.startsWith("cargo")));
+  const lost = fakeIo({ macos: { runs: [], hidden: true } });
+  await assert.rejects(runRelease([V], lost.io), /was dispatched but its run was not found.*reuses it/s);
+  assert.equal(macosDispatches(lost.events), 1);
+});
+
+test("a macOS run list that cannot be read stops the release before anything is built", async () => {
+  const { io, events } = fakeIo();
+  const capture = io.capture;
+  io.capture = (c, a) => (c === "gh" && a.includes("native-macos.yml") && a[0] === "run" ? { status: 1, stdout: "", stderr: "HTTP 502" } : capture(c, a));
+  await assert.rejects(runRelease([V], io), /Could not read the native-macos\.yml runs: HTTP 502\. Nothing was started or tagged/);
+  assert.ok(!visible(events).some((c) => c.startsWith("cargo")));
+});
+
+test("a failed wait for a flaky read is tolerated, five in a row stop the release", async () => {
+  let reads = 0;
+  const flaky = fakeIo({ macos: { runs: [{ status: "in_progress", conclusion: null }], view: () => green } });
+  const capture = flaky.io.capture;
+  flaky.io.capture = (c, a) => (c === "gh" && a[1] === "view" && a[2] === "7000" && ++reads <= 2 ? { status: 1, stdout: "", stderr: "HTTP 502" } : capture(c, a));
+  await runRelease([V], flaky.io);
+  assert.ok(flaky.logs.some((l) => /macOS: could not read the runs \(could not read/.test(l)));
+  const broken = fakeIo({ macos: { runs: [{ status: "in_progress", conclusion: null }] } });
+  const bcap = broken.io.capture;
+  broken.io.capture = (c, a) => (c === "gh" && a[1] === "view" && a[2] === "7000" ? { status: 1, stdout: "", stderr: "HTTP 502" } : bcap(c, a));
+  await assert.rejects(runRelease([V], broken.io), /five times in a row.*Nothing was tagged/s);
+});
+
+test("--dry-run never dispatches a macOS run and reports its state", async () => {
+  const cases = [
+    [[], /missing\..*A real run would dispatch it: gh workflow run native-macos\.yml --repo hhoangg\/zptah --ref main/],
+    [[green], /passed\. Last run: run 7000 \(success\).*A real run reuses https:\/\/example\.test\/macos\/7000/],
+    [[{ status: "in_progress", conclusion: null }], /running\..*A real run reuses/],
+    [[failedRun], /failed\. Last run: run 7000 \(failure\).*A real run would dispatch it/],
+  ];
+  for (const [runs, expected] of cases) {
+    const { io, events, logs, macosDispatched } = fakeIo({ macos: { runs } });
+    await runRelease([V, "--dry-run"], io);
+    assert.equal(macosDispatches(events), 0);
+    assert.deepEqual(macosDispatched, []);
+    assert.ok(!events.some((e) => e.startsWith("capture gh workflow")));
+    assert.ok(logs.some((l) => /macOS check \(native-macos\.yml\) for aaaaaaaaaaaa: /.test(l) && expected.test(l)), String(expected));
+    assert.ok(!events.some((e) => e.startsWith("capture gh run view 70") && e.includes("status,conclusion")), "a dry run does not wait");
+  }
+  const recheck = fakeIo({ macos: { runs: [green] } });
+  await runRelease([V, "--dry-run", "--recheck"], recheck.io);
+  assert.ok(recheck.logs.some((l) => /would dispatch it again \(--recheck\)/.test(l)));
+  assert.equal(macosDispatches(recheck.events), 0);
+});
+
+test("the native:check stamp is gone from the script", () => {
+  const script = read("scripts/native-release-macos-local.mjs");
+  assert.ok(!/\bstamp\b|writeStamp|STAMP_FILE/i.test(script));
+  assert.ok(!script.includes("native-check-stamp"));
+  assert.ok(!/rustcVersion/.test(script));
+});
+
+test("native-macos.yml starts only by dispatch or nightly schedule, never from a PR, with timeouts and only the sccache secrets", () => {
+  const text = read(`.github/workflows/${MACOS_WORKFLOW_FILE}`);
+  const code = text.replace(/^\s*#.*$/gm, "");
+  const onBlock = /^on:\n((?:  .*\n|\n)+?)(?=\S)/m.exec(code)[1];
+  const triggers = [...onBlock.matchAll(/^  ([a-z_]+):/gm)].map((m) => m[1]).sort();
+  assert.deepEqual(triggers, ["schedule", "workflow_dispatch"]);
+  assert.match(onBlock, /cron: "0 19 \* \* \*"/);
+  assert.ok(!/pull_request|workflow_run|\bpush:|labeled|paths:/.test(onBlock));
+  assert.match(code, /^permissions:\n  contents: read\n/m);
+  // Only the gate job gets actions: read.
+  assert.equal((code.match(/actions: read/g) ?? []).length, 1);
+  assert.match(code, /\n  gate:\n[\s\S]*?permissions:\n      actions: read\n      contents: read\n/);
+  const secrets = [...new Set([...code.matchAll(/secrets\.([A-Z_0-9]+)/g)].map((m) => m[1]))].sort();
+  assert.deepEqual(secrets, ["SCCACHE_R2_ACCESS_KEY_ID", "SCCACHE_R2_BUCKET", "SCCACHE_R2_ENDPOINT", "SCCACHE_R2_SECRET_ACCESS_KEY"]);
+  assert.match(code, /^concurrency:\n  group: native-macos-\$\{\{ github\.sha \}\}\n  cancel-in-progress: false/m);
+  const jobs = [...code.slice(code.indexOf("\njobs:\n")).matchAll(/^  ([a-z][a-z0-9-]*):\s*$/gm)].map((m) => m[1]);
+  assert.deepEqual(jobs, ["gate", "macos"]);
+  // Gate: cheap Linux job; the macOS job needs it and the job name is the one the release script reads.
+  assert.match(code, /\n  gate:\n    name: Gate\n    runs-on: ubuntu-latest\n    timeout-minutes: 5\n/);
+  assert.match(code, /\n    needs: gate\n    if: needs\.gate\.outputs\.run == 'true'\n/);
+  assert.ok(code.includes(`name: ${MACOS_JOB_NAME}\n    needs: gate`));
+  assert.match(code, /\n    runs-on: macos-latest\n/);
+  assert.ok(!/-(large|xlarge)/.test(code));
+  assert.match(code, /\n    timeout-minutes: 120\n/);
+  assert.ok(code.includes("run: npm run native:check"));
+  assert.ok(code.includes("npm ci"));
+  // sccache: pinned action, dependencies only, no secret echo, no tracing.
+  assert.match(code, /mozilla-actions\/sccache-action@v\d+\.\d+\.\d+/);
+  assert.ok(code.includes("RUSTC_WRAPPER=$GITHUB_WORKSPACE/scripts/ci/sccache-deps-only.sh"));
+  assert.ok(!/set -x|SCCACHE_LOG/.test(code));
+  assert.ok(code.includes("SCCACHE_S3_KEY_PREFIX: macos-arm64/native-dev"));
+  assert.ok(code.includes("SCCACHE_S3_RW_MODE: READ_WRITE") && !code.includes("READ_ONLY"));
+  assert.ok(code.includes("SCCACHE_IGNORE_SERVER_IO_ERROR=1") && code.includes("SCCACHE_IDLE_TIMEOUT"));
+  assert.ok(code.includes('::add-mask::$SCCACHE_ENDPOINT') && code.includes('::add-mask::$host') && code.includes('::add-mask::$SCCACHE_BUCKET'));
+  // The credentials live in the env of two steps only (start and size report), never in GITHUB_ENV,
+  // and the start step wires them on main only.
+  const env = code.slice(code.indexOf("echo \"enabled=true\""));
+  assert.ok(!/AWS_|SECRET|SCCACHE_BUCKET|SCCACHE_ENDPOINT/.test(env.slice(0, env.indexOf("GITHUB_ENV") + 10)), "no credential is written to GITHUB_ENV");
+  const stepsWithSecrets = code.split(/\n      - /).filter((step) => /secrets\./.test(step));
+  assert.deepEqual(stepsWithSecrets.map((step) => /name: (.*)/.exec(step)[1]), ["Start sccache", "R2 cache size"]);
+  assert.ok(/AWS_ACCESS_KEY_ID: \$\{\{ github\.ref == 'refs\/heads\/main' && secrets\./.test(code));
+  assert.ok(!/GITHUB_ENV[\s\S]*AWS_/.test(code.slice(code.indexOf("Start sccache"), code.indexOf("name: Disk before"))));
+  assert.match(code, /rust_cache:\n        description: .*\n        type: boolean\n        default: true/);
+  assert.ok(code.includes("if: github.event_name != 'workflow_dispatch' || inputs.rust_cache"));
+  assert.ok(code.includes('CARGO_INCREMENTAL: "0"'));
+  // The same nextest version as native.yml.
+  const nextest = /tool: (nextest@[\d.]+)/.exec(read(".github/workflows/native.yml"))[1];
+  assert.ok(code.includes(`tool: ${nextest}`));
+  // native.yml and the release workflow keep to Linux and Windows.
+  for (const file of ["native.yml", "native-release-monoptah.yml"])
+    assert.ok(!/runs-on:.*macos|os: .*macos|- os: macos/.test(read(`.github/workflows/${file}`)), file);
+  assert.ok(macosDispatchArgs().includes("native-macos.yml"));
+});
+
+// Shell scripts that run only on the macOS and Linux runners; Windows has no sh to run them.
+test("the sccache wrapper sends only dependencies outside the checkout through sccache", { skip: process.platform === "win32" }, () => {
+  const wrapper = join(root, "scripts/ci/sccache-deps-only.sh");
+  const dir = mkdtempSync(join(tmpdir(), "wrapper-"));
+  writeFileSync(join(dir, "sccache"), "#!/bin/sh\necho \"sccache $*\"\n", { mode: 0o755 });
+  const base = { PATH: `${dir}:/usr/bin:/bin` };
+  const run = (env, args = ["echo", "direct"]) => spawnSync(wrapper, args, { encoding: "utf8", env: { ...base, ...env } }).stdout.trim();
+  assert.equal(run({}, ["rustc", "-vV"]), "sccache rustc -vV");
+  assert.equal(run({ CARGO_PRIMARY_PACKAGE: "1" }), "direct");
+  // Workspace and path crates are compiled directly; a sibling directory with the same prefix is not.
+  const ws = { GITHUB_WORKSPACE: "/x/repo/" };
+  assert.equal(run({ ...ws, CARGO_MANIFEST_DIR: "/x/repo/crates/monocode-core" }), "direct");
+  assert.equal(run({ ...ws, CARGO_MANIFEST_DIR: "/x/repo/vendor/gpui-pre" }), "direct");
+  assert.equal(run({ ...ws, CARGO_MANIFEST_DIR: "/x/repo" }), "direct");
+  assert.equal(run({ ...ws, CARGO_MANIFEST_DIR: "/x/repo2/crates/a" }, ["rustc"]), "sccache rustc");
+  assert.equal(run({ GITHUB_WORKSPACE: "/x/repo", CARGO_MANIFEST_DIR: "/Users/r/.cargo/registry/src/serde-1" }, ["rustc"]), "sccache rustc");
+  // Without GITHUB_WORKSPACE only the primary rule applies.
+  assert.equal(run({ CARGO_MANIFEST_DIR: "/x/repo/crates/a" }, ["rustc"]), "sccache rustc");
+  // No sccache binary: the compiler runs directly.
+  const none = spawnSync(wrapper, ["echo", "direct"], { encoding: "utf8", env: { PATH: "/usr/bin:/bin" } });
+  assert.equal(none.stdout.trim(), "direct");
+  assert.ok(statSync(wrapper).mode & 0o111, "executable");
+});
+
+test("--recheck reuses a run that is in progress even when an older run passed, and dispatches nothing", async () => {
+  const r = (status, conclusion, id) => ({ id, status, conclusion, url: `u${id}` });
+  const plan = planMacosRun([r("in_progress", null, 2), r("completed", "success", 1)], true);
+  assert.deepEqual([plan.action, plan.verdict, plan.run.id], ["reuse", "running", 2]);
+  // Without --recheck the passed run wins.
+  assert.equal(planMacosRun([r("in_progress", null, 2), r("completed", "success", 1)], false).run.id, 1);
+  const { io, events } = fakeIo({ macos: { runs: [green, { status: "in_progress", conclusion: null }], view: () => green } });
+  await runRelease([V, "--recheck"], io);
+  assert.equal(macosDispatches(events), 0);
+  assert.ok(events.some((e) => e.startsWith("capture gh run view 7001")));
+});
+
+test("the macOS dispatch needs a successful read of the existing runs first, and never picks an older run", async () => {
+  const listCalls = (fake, okCalls) => {
+    let n = 0;
+    const capture = fake.io.capture;
+    fake.io.capture = (c, a) => (c === "gh" && a[0] === "run" && a[1] === "list" && a.includes("native-macos.yml") && ++n > okCalls ? { status: 1, stdout: "", stderr: "HTTP 502" } : capture(c, a));
+  };
+  // The first read (plan) works, every later one fails: nothing is dispatched.
+  const broken = fakeIo({ macos: { runs: [failedRun] } });
+  listCalls(broken, 1);
+  await assert.rejects(runRelease([V], broken.io), /Could not read the native-macos\.yml runs before dispatching: HTTP 502\. Nothing was dispatched or tagged/);
+  assert.equal(macosDispatches(broken.events), 0);
+  assert.ok(!visible(broken.events).some((c) => c.startsWith("cargo")));
+  // One failed read is retried.
+  const flaky = fakeIo({ macos: { runs: [failedRun] } });
+  let n = 0;
+  const capture = flaky.io.capture;
+  flaky.io.capture = (c, a) => (c === "gh" && a[0] === "run" && a[1] === "list" && a.includes("native-macos.yml") && ++n === 2 ? { status: 1, stdout: "", stderr: "HTTP 502" } : capture(c, a));
+  await runRelease([V], flaky.io);
+  assert.equal(macosDispatches(flaky.events), 1);
+  // The wait is on the new run (7001), not on the old failed one.
+  assert.ok(flaky.events.some((e) => e.startsWith("capture gh run view 7001")));
+  assert.ok(!flaky.events.some((e) => e.startsWith("capture gh run view 7000")));
+});
+
+test("the stuck-queue clock of a reused macOS run starts at its creation, not when the wait starts", async () => {
+  const run15 = { status: "queued", conclusion: null, ageMs: 15 * MIN };
+  const { io, events, logs } = fakeIo({
+    macos: { runs: [run15], view: (id) => ({ status: id >= 7001 ? "completed" : "queued", conclusion: id >= 7001 ? "success" : null }) },
+    early: { jobs: (id) => (id === 7000 ? 0 : 3) },
+  });
+  await runRelease([V], io);
+  const cancel = events.indexOf("capture gh run cancel 7000 --repo hhoangg/zptah");
+  assert.ok(cancel >= 0, "cancelled at once");
+  assert.equal(events.slice(0, cancel).filter((e) => e === "sleep").length, 0);
+  assert.equal(macosDispatches(events), 1);
+  assert.ok(logs.some((l) => /queued with no job for 15 minutes/.test(l)));
+  // A young run is not touched.
+  const young = fakeIo({ macos: { runs: [{ status: "queued", conclusion: null, ageMs: 1 * MIN }], view: () => green }, early: { jobs: (id) => (id === 7000 ? 0 : 3) } });
+  await runRelease([V], young.io);
+  assert.deepEqual(macosCancels(young.events), []);
+});
+
+test("the early run limit warning does not fire with the default timeouts", async () => {
+  const { io, logs } = fakeIo();
+  await runRelease([V], io);
+  assert.ok(!logs.some((l) => /Warning: the early run waits/.test(l)));
+});
+
+// ---- --local-check ------------------------------------------------------------
+const macosGhCalls = (events) => events.filter((e) => /^capture gh (run list .*native-macos\.yml|workflow run native-macos\.yml|run view 70\d\d)/.test(e));
+
+test("--local-check parses, and cannot be combined with --recheck or --macos-timeout", () => {
+  assert.equal(parseArgs([V]).localCheck, false);
+  assert.equal(parseArgs([V, "--local-check"]).localCheck, true);
+  assert.equal(parseArgs(["--local-check", V, "--dry-run"]).localCheck, true);
+  assert.throws(() => parseArgs([V, "--local-check", "--recheck"]), /--local-check.*cannot be combined with --recheck/);
+  assert.throws(() => parseArgs([V, "--recheck", "--local-check"]), /cannot be combined with --recheck/);
+  assert.throws(() => parseArgs([V, "--local-check", "--macos-timeout", "30"]), /cannot be combined with --macos-timeout/);
+  assert.throws(() => parseArgs([V, "--macos-timeout=30", "--local-check"]), /cannot be combined with --macos-timeout/);
+  // --ci-timeout still applies: native.yml is still waited for.
+  assert.equal(parseArgs([V, "--local-check", "--ci-timeout", "5"]).ciTimeoutMinutes, 5);
+  assert.match(USAGE, /\[--local-check\]/);
+});
+
+test("--local-check runs native:check on this Mac instead of the macOS CI run, warns and says so in the notes", async () => {
+  const { io, events, logs, texts } = fakeIo({ macos: { runs: [] } });
+  await runRelease([V, "--local-check"], io);
+  assert.equal(logs[0], LOCAL_CHECK_WARNING);
+  assert.match(LOCAL_CHECK_WARNING, /SKIPPED.*GitHub cannot provide a macOS runner/s);
+  assert.deepEqual(macosGhCalls(events), []);
+  assert.ok(!events.some((e) => e.startsWith("capture git ls-remote origin refs/heads/main")));
+  const check = indexOf(events, "visible npm run native:check");
+  assert.ok(check > indexOf(events, "capture gh workflow run native-release-monoptah.yml") && check < indexOf(events, "visible cargo build"));
+  assert.match(texts[NOTES_OUT], new RegExp(`\n\n${LOCAL_CHECK_NOTE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\n$`));
+  assert.ok(logs.some((l) => l.includes("Release notes") && l.includes(LOCAL_CHECK_NOTE)));
+  assert.ok(!logs.some((l) => /Waiting for native-macos\.yml/.test(l)));
+  // native.yml is still required.
+  assert.ok(events.some((e) => e.includes(`gh api ${ciRunsPath(SHA)}`)));
+  // Without the flag the line is not in the notes.
+  const plain = fakeIo();
+  await runRelease([V], plain.io);
+  assert.ok(!plain.texts[NOTES_OUT].includes(LOCAL_CHECK_NOTE));
+});
+
+test("a failing local native:check stops before the build and the tag and cancels the early run", async () => {
+  const { io, events } = fakeIo({ failOn: "npm run native:check" });
+  const err = await runRelease([V, "--local-check"], io).catch((e) => e);
+  assert.match(err.message, /native:check failed.*early CI run .* was cancelled/s);
+  assert.ok(!visible(events).some((c) => /^(cargo|git tag|git push|gh )/.test(c)));
+  assert.deepEqual(macosGhCalls(events), []);
+});
+
+test("--local-check --dry-run runs native:check, shows the notes line and never touches the macOS run", async () => {
+  const { io, events, logs } = fakeIo();
+  await runRelease([V, "--local-check", "--dry-run"], io);
+  assert.ok(visible(events).some((c) => c === "npm run native:check"));
+  assert.deepEqual(macosGhCalls(events), []);
+  assert.ok(logs.some((l) => l.includes("Release notes") && l.includes(LOCAL_CHECK_NOTE)));
+  assert.ok(logs.some((l) => /npm run native:check ran on this Mac \(--local-check\)/.test(l)));
+});
+
+// ---- nightly runs and the macOS job ------------------------------------------------
+const skippedJobs = [{ name: "Gate", status: "completed", conclusion: "success" }, { name: "macOS check", status: "completed", conclusion: "skipped" }];
+
+test("a nightly (schedule) run on main whose macOS job succeeded is reused like a dispatched one", async () => {
+  const { io, events, logs } = fakeIo({ macos: { runs: [{ ...green, event: "schedule" }] } });
+  await runRelease([V], io);
+  assert.equal(macosDispatches(events), 0);
+  assert.ok(logs.some((l) => /already passed for aaaaaaaaaaaa, reusing it/.test(l)));
+  assert.ok(events.some((e) => e.startsWith("capture gh run view 7000 --repo hhoangg/zptah --json jobs")));
+});
+
+test("a success run whose macOS job was skipped is not accepted: a new run is dispatched and waited for", async () => {
+  const { io, events, logs } = fakeIo({ macos: { runs: [{ ...green, event: "schedule", jobs: skippedJobs }] } });
+  await runRelease([V], io);
+  assert.equal(macosDispatches(events), 1);
+  assert.ok(logs.some((l) => /the last run did not pass, starting a new one/.test(l)));
+  assert.ok(events.some((e) => e.startsWith("capture gh run view 7001") && e.includes("status,conclusion")));
+  // A skipped run next to a real success: the real one is reused.
+  const both = fakeIo({ macos: { runs: [green, { ...green, event: "schedule", jobs: skippedJobs }] }, });
+  await runRelease([V], both.io);
+  assert.equal(macosDispatches(both.events), 0);
+  // The dry run reports it as not passed.
+  const dry = fakeIo({ macos: { runs: [{ ...green, event: "schedule", jobs: skippedJobs }] } });
+  await runRelease([V, "--dry-run"], dry.io);
+  assert.ok(dry.logs.some((l) => /macOS check \(native-macos\.yml\) for aaaaaaaaaaaa: failed\. Last run: run 7000 \(skipped\).*would dispatch/.test(l)));
+  assert.equal(macosDispatches(dry.events), 0);
+});
+
+test("only runs on main from a dispatch or the schedule count", () => {
+  const rows = [
+    { databaseId: 1, status: "completed", conclusion: "success", url: "u", createdAt: "x", headSha: SHA, headBranch: "feature", event: "schedule" },
+    { databaseId: 2, status: "completed", conclusion: "success", url: "u", createdAt: "x", headSha: SHA, headBranch: "main", event: "pull_request" },
+  ];
+  assert.deepEqual(readMacosRuns(() => ({ status: 0, stdout: JSON.stringify(rows), stderr: "" }), SHA).runs, []);
+});
+
+test("job read failures: retried, then the release stops before the build and the tag", async () => {
+  const flaky = fakeIo({ macos: { jobs: (id, n) => (n <= 2 ? null : [{ name: "macOS check", conclusion: "success" }]) } });
+  await runRelease([V], flaky.io);
+  assert.equal(macosDispatches(flaky.events), 0);
+  const broken = fakeIo({ macos: { jobs: () => null } });
+  await assert.rejects(runRelease([V], broken.io), /Could not read the jobs of native-macos\.yml run https:\/\/example\.test\/macos\/7000: HTTP 502\. Nothing was tagged/);
+  assert.ok(!visible(broken.events).some((c) => c.startsWith("cargo")));
+  assert.equal(macosDispatches(broken.events), 0);
+  // The dry run reports the problem instead of failing.
+  const dry = fakeIo({ macos: { jobs: () => null } });
+  await runRelease([V, "--dry-run"], dry.io);
+  assert.ok(dry.logs.some((l) => /for aaaaaaaaaaaa: unknown \(Could not read the jobs/.test(l)));
+});
+
+test("a reused run that finishes with its macOS job skipped does not pass the wait", async () => {
+  const { io, events } = fakeIo({
+    macos: { runs: [{ status: "in_progress", conclusion: null }], view: () => green, jobs: () => skippedJobs },
+  });
+  await assert.rejects(runRelease([V], io), /did not succeed.*"macOS check" job skipped\. Nothing was tagged/s);
+  assert.ok(!visible(events).some((c) => /^(git tag|git push|gh )/.test(c)));
+});
+
+// ---- the nightly gate job, run against a fake gh -----------------------------------------
+test("the gate job: dispatch always runs, the nightly run skips off main and when the macOS job already passed", { skip: process.platform === "win32" }, () => {
+  const text = read(`.github/workflows/${MACOS_WORKFLOW_FILE}`);
+  const match = /- id: decide\n(?:        .*\n)*?        run: \|\n((?:          .*\n|\n)+)/.exec(text);
+  assert.ok(match, "the decide step");
+  const script = match[1].replace(/^ {10}/gm, "");
+  const dir = mkdtempSync(join(tmpdir(), "gate-"));
+  writeFileSync(
+    join(dir, "gh"),
+    `#!/bin/sh
+case "$2" in
+  *"/runs?head_sha="*) [ -n "$FAKE_FAIL" ] && exit 1; for id in $FAKE_IDS; do echo "$id"; done ;;
+  */jobs) id="\${2#*/runs/}"; id="\${id%%/*}"; case " $FAKE_PASS " in *" $id "*) echo 1 ;; *) echo 0 ;; esac ;;
+esac
+`,
+    { mode: 0o755 },
+  );
+  const gate = (extra) => {
+    const out = join(dir, "out");
+    writeFileSync(out, "");
+    const result = spawnSync("bash", ["-c", script], {
+      encoding: "utf8",
+      env: { PATH: `${dir}:/usr/bin:/bin`, GH_TOKEN: "x", EVENT: "schedule", REF: "refs/heads/main", SHA, REPO: "o/r", RUN_ID: "99", GITHUB_OUTPUT: out, ...extra },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return readFileSync(out, "utf8").trim();
+  };
+  assert.equal(gate({ EVENT: "workflow_dispatch", REF: "refs/heads/x", FAKE_IDS: "1", FAKE_PASS: "1" }), "run=true");
+  assert.equal(gate({ FAKE_IDS: "" }), "run=true");
+  assert.equal(gate({ REF: "refs/heads/feature" }), "run=false");
+  assert.equal(gate({ FAKE_IDS: "5 6", FAKE_PASS: "6" }), "run=false");
+  // A success whose macOS job was skipped does not count, nor does this very run.
+  assert.equal(gate({ FAKE_IDS: "5 99", FAKE_PASS: "99" }), "run=true");
+  assert.equal(gate({ FAKE_IDS: "5", FAKE_PASS: "" }), "run=true");
+  // A read error fails open.
+  assert.equal(gate({ FAKE_FAIL: "1" }), "run=true");
+});
+
+test("among unfinished macOS runs a running one wins, then the oldest queued one", async () => {
+  const r = (status, id) => ({ id, status, conclusion: null, url: `u${id}` });
+  // Newest first, as read: a nightly run (3) queued behind a dispatch (2, running) and an older queued one (1).
+  assert.equal(planMacosRun([r("queued", 3), r("in_progress", 2), r("queued", 1)], false).run.id, 2);
+  assert.equal(planMacosRun([r("queued", 3), r("pending", 2), r("queued", 1)], false).run.id, 1);
+  assert.equal(planMacosRun([r("queued", 3), r("queued", 2)], true).run.id, 2);
+});
+
+test("a waited-for run that ends with its macOS job skipped is replaced by another run that passed, else it fails", async () => {
+  const jobsOf = (byId) => (id) => byId[id] ?? [{ name: "macOS check", conclusion: "success" }];
+  // The awaited run 7001 (a nightly run) is skipped; run 7000 passed its job.
+  const ok = fakeIo({
+    macos: { runs: [{ ...green, event: "schedule" }, { status: "in_progress", conclusion: null }], jobs: jobsOf({ 7001: skippedJobs }), view: () => green },
+  });
+  // Plan: 7001 is in progress and is reused over the passed 7000 only with --recheck; use it.
+  await runRelease([V, "--recheck"], ok.io);
+  assert.equal(macosDispatches(ok.events), 0);
+  assert.ok(ok.logs.some((l) => /macOS: native-macos\.yml passed.*example\.test\/macos\/7000.*"macOS check" job skipped/.test(l)));
+  // No other run passed: the release stops.
+  const bad = fakeIo({ macos: { runs: [{ status: "in_progress", conclusion: null }], jobs: () => skippedJobs, view: () => green } });
+  await assert.rejects(runRelease([V], bad.io), /did not succeed.*"macOS check" job skipped/s);
 });

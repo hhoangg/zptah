@@ -1,0 +1,218 @@
+name: zptah macOS check
+
+# Starts by hand (workflow_dispatch) or nightly (schedule, 02:00 UTC+7). Nothing
+# else starts it: no push, pull_request, pull_request_target or workflow_run
+# trigger, so a fork PR can never run it (dispatching needs write access). GitHub
+# allows 5 concurrent macOS jobs, and a burst of pushes that each started macOS
+# jobs sat queued for 20 to 40 minutes, so macOS stays out of native.yml. This is
+# the one macOS job: the same checks as `npm run native:check` (native node tests,
+# fmt, clippy -D warnings, core and GPUI tests) on GitHub's macos-latest.
+#
+# The nightly run only does work when no run of this workflow has already passed
+# its macOS job for the same commit (job `gate`); a manual dispatch always runs.
+# A nightly run whose macOS job was skipped still concludes "success", which is why
+# the release script looks at the conclusion of the `macOS check` job, not the run.
+#
+# `npm run native:release:mac` requires a green run of this workflow for the
+# release commit on main. It looks for one, reuses it, and dispatches it itself
+# when it is missing or failed. To run it by hand before a release:
+#   gh workflow run native-macos.yml --repo hhoangg/zptah --ref main
+#
+# Building, signing and packaging the macOS app stay on the maintainer's Mac
+# (the signing certificate exists only there). The only secrets are the optional
+# R2 credentials of the sccache cache, wired on main only; without them the job runs
+# without sccache.
+on:
+  workflow_dispatch:
+    inputs:
+      rust_cache:
+        description: "Restore and save the rust-cache of the target directory. Set false to measure a warm sccache run."
+        type: boolean
+        default: true
+  schedule:
+    # 19:00 UTC is 02:00 in UTC+7.
+    - cron: "0 19 * * *"
+
+permissions:
+  contents: read
+
+# See native.yml: CI builds start from a cache restore, so incremental data only
+# costs time and cache space.
+env:
+  CARGO_INCREMENTAL: "0"
+
+concurrency:
+  group: native-macos-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    name: Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      # Dispatch always runs. A scheduled run is skipped when the ref is not main or
+      # when a run of this workflow already passed its macOS job for this commit
+      # (any event). A read error fails open: the check then runs.
+      - id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          run=true
+          if [ "$EVENT" = "schedule" ]; then
+            if [ "$REF" != "refs/heads/main" ]; then
+              run=false
+              echo "Skipping: $REF is not main."
+            else
+              ids=$(gh api "repos/$REPO/actions/workflows/native-macos.yml/runs?head_sha=$SHA&status=success&per_page=50" --jq '.workflow_runs[].id') || ids=""
+              for id in $ids; do
+                [ "$id" = "$RUN_ID" ] && continue
+                passed=$(gh api "repos/$REPO/actions/runs/$id/jobs" --jq '[.jobs[] | select(.name == "macOS check" and .conclusion == "success")] | length') || passed=0
+                if [ "${passed:-0}" -gt 0 ]; then
+                  run=false
+                  echo "Skipping: run $id already passed the macOS check for $SHA."
+                  break
+                fi
+              done
+            fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+  macos:
+    name: macOS check
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    # The standard free label only: the -large and -xlarge labels are paid and are
+    # never acquired on a free plan.
+    runs-on: macos-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # native:test:dev includes signing tests that need node_modules/@tauri-apps/cli.
+      - run: npm ci
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.151
+      # Scheduled runs always use it; a dispatch can turn it off (rust_cache=false) to
+      # measure what sccache alone saves.
+      - if: github.event_name != 'workflow_dispatch' || inputs.rust_cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/monocode-gpui
+          shared-key: macos-check
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Optional sccache on Cloudflare R2, for dependencies outside the checkout only (see
+      # scripts/ci/sccache-deps-only.sh). Only on main (nightly and dispatch): the secrets are
+      # wired to nothing else, so a run from another ref never gets a token.
+      # The R2 credentials are in the env of the "Start sccache" step alone. The sccache server
+      # started there keeps them for the whole job (the client only talks to the running
+      # server), so no later step, action or script sees them and none goes to GITHUB_ENV.
+      - name: Install sccache
+        if: github.ref == 'refs/heads/main'
+        continue-on-error: true
+        uses: mozilla-actions/sccache-action@v0.0.9
+      - name: Start sccache
+        id: sccache
+        if: github.ref == 'refs/heads/main'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ github.ref == 'refs/heads/main' && secrets.SCCACHE_R2_ACCESS_KEY_ID || '' }}
+          AWS_SECRET_ACCESS_KEY: ${{ github.ref == 'refs/heads/main' && secrets.SCCACHE_R2_SECRET_ACCESS_KEY || '' }}
+          SCCACHE_ENDPOINT: ${{ github.ref == 'refs/heads/main' && secrets.SCCACHE_R2_ENDPOINT || '' }}
+          SCCACHE_BUCKET: ${{ github.ref == 'refs/heads/main' && secrets.SCCACHE_R2_BUCKET || '' }}
+          SCCACHE_REGION: auto
+          SCCACHE_S3_KEY_PREFIX: macos-arm64/native-dev
+          SCCACHE_S3_RW_MODE: READ_WRITE
+          SCCACHE_IDLE_TIMEOUT: "0"
+        run: |
+          if [ -z "$AWS_ACCESS_KEY_ID" ] || [ -z "$AWS_SECRET_ACCESS_KEY" ] || [ -z "$SCCACHE_ENDPOINT" ] || [ -z "$SCCACHE_BUCKET" ]; then
+            echo "::notice::sccache is off: the R2 secrets are not all set."
+            exit 0
+          fi
+          host="${SCCACHE_ENDPOINT#https://}"
+          host="${host%%/*}"
+          echo "::add-mask::$SCCACHE_ENDPOINT"
+          echo "::add-mask::$host"
+          echo "::add-mask::$SCCACHE_BUCKET"
+          if ! command -v sccache >/dev/null 2>&1 || ! sccache --start-server >/dev/null 2>&1; then
+            echo "::warning::sccache could not be started, so the job runs without it."
+            sccache --stop-server >/dev/null 2>&1 || true
+            exit 0
+          fi
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+          {
+            echo "RUSTC_WRAPPER=$GITHUB_WORKSPACE/scripts/ci/sccache-deps-only.sh"
+            echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1"
+          } >> "$GITHUB_ENV"
+      - name: Disk before
+        run: |
+          {
+            echo "### Disk before native:check"
+            echo '```'
+            df -h /
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      # GPUI's shaders need the Metal compiler; newer runner images ship it as a
+      # separate component.
+      - name: Install the Metal toolchain when missing
+        run: |
+          if ! xcrun metal --version >/dev/null 2>&1; then
+            sudo xcodebuild -downloadComponent MetalToolchain
+          fi
+      # The same gate as the old local one, so the two cannot drift. The `ci`
+      # nextest profile never retries and reports every failure of a run.
+      - run: npm run native:check
+        env:
+          NEXTEST_PROFILE: ci
+      - name: Disk after
+        if: always()
+        run: |
+          {
+            echo "### Disk after native:check"
+            echo '```'
+            df -h /
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: sccache statistics
+        if: always() && steps.sccache.outputs.enabled == 'true'
+        run: sccache --show-stats
+      # Only the two summary lines of the listing are kept: no keys, no endpoint.
+      - name: R2 cache size
+        if: always() && steps.sccache.outputs.enabled == 'true'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.SCCACHE_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_R2_SECRET_ACCESS_KEY }}
+          SCCACHE_ENDPOINT: ${{ secrets.SCCACHE_R2_ENDPOINT }}
+          SCCACHE_BUCKET: ${{ secrets.SCCACHE_R2_BUCKET }}
+          AWS_DEFAULT_REGION: auto
+        run: |
+          size() {
+            aws s3 ls "s3://$SCCACHE_BUCKET/$1" --recursive --summarize --endpoint-url "$SCCACHE_ENDPOINT" 2>/dev/null | grep -E '^ *Total (Objects|Size):' || echo "(could not read the bucket)"
+          }
+          {
+            echo "### sccache R2 usage (free tier: 10 GB)"
+            echo "Prefix macos-arm64/native-dev/ (bytes):"
+            echo '```'
+            size "macos-arm64/native-dev/"
+            echo '```'
+            echo "Whole bucket (bytes):"
+            echo '```'
+            size ""
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

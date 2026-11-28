@@ -11,9 +11,10 @@ Mac (script)                                   CI (early run)
 ------------------------------------------     -----------------------------------------
 preconditions, notes generated, toolchain
 dispatch the early run  ------------------->   plan (commit from the sha input)
-npm run native:check (about 20 min)            package linux, windows, rpm (about 20 min)
-cargo build, package                           await-release: waits for the tag, the release
-recheck HEAD and tree                            and the 3 macOS files, then needs a green
+find, reuse or dispatch native-macos.yml       package linux, windows, rpm (about 20 min)
+cargo build, package                           macOS check on macos-latest (native:check)
+recheck HEAD and tree                          await-release: waits for the tag, the release
+wait for native-macos.yml green for HEAD         and the 3 macOS files, then needs a green
 wait for native.yml green for HEAD               native.yml run for the commit
 tag, push the tag, gh release create  ----->   await-release sees them and plans again
 watch that the run started                     publish: sign, verify, upload, feed
@@ -25,7 +26,94 @@ once packaging ends (on success, on failure and in `--dry-run`), so Spotlight an
 list stale copies. Only the archives in the temp release dir are kept.
 
 native.yml runs on the push of the last merge, in parallel with all of this. The script waits
-for it only right before it tags.
+for it, and for the macOS check, only right before it tags.
+
+## The macOS check
+
+`native-macos.yml` runs the full `npm run native:check` (native node tests, fmt, clippy
+`-D warnings`, core and GPUI tests) on `macos-latest`. It starts on `workflow_dispatch` and
+nightly (cron `0 19 * * *`, 02:00 UTC+7), never from a pull request or a push: a macOS job per
+push once queued about 20 jobs against GitHub's limit of 5 concurrent macOS jobs. A cheap Linux
+`Gate` job decides for the nightly run: it skips the macOS job when the ref is not main or when a
+run of the workflow already passed its `macOS check` job for the same commit (a read error runs
+the check); a dispatch always runs. A red main is therefore re-run every night until it is green,
+with no new commit needed. That is by design.
+Right after the preconditions the script lists the runs of that workflow for HEAD (dispatch or
+nightly, on main). Because a nightly run whose macOS job was skipped still concludes `success`,
+it accepts a run only when its `macOS check` job succeeded (`gh run view ID --json jobs`):
+
+- a passed run is reused (its URL is logged), a queued or in progress run is reused and waited for;
+- no run, or only failed or cancelled ones, means a new dispatch on main (HEAD is origin/main, and
+  the script checks that again right before dispatching);
+- `--recheck` dispatches a fresh run even when one passed, but never next to a running one, so two
+  runs for one commit never race.
+
+Right before tagging the script waits for that run (`--macos-timeout MINUTES`, default 120). A
+run that stays queued with no job for 10 minutes is cancelled, confirmed and replaced (at most 2
+replacements); a run whose job just waits for a runner is only reported. A failed, cancelled or
+timed out run stops the script with nothing tagged. The macOS run is never cancelled by the
+script on an unrelated failure: a running or green run is reused by the next attempt. If only a
+flaky job failed, re-run the failed jobs on GitHub, then run the script again. Otherwise fix the
+cause on main and run it again for the new commit. Building, signing and packaging stay on the
+Mac.
+
+`--local-check` is the escape hatch for when GitHub cannot provide a macOS runner. It runs
+`npm run native:check` on the Mac, before the build, instead of the CI check: `native-macos.yml`
+is not looked up, dispatched or waited for. The script prints a warning, adds the line "The macOS
+check for this release ran on the maintainer's Mac (--local-check), not on CI." to the release
+notes, and refuses `--recheck` and `--macos-timeout` with it. `--dry-run` runs the check too.
+native.yml is still required.
+
+### Optional sccache on Cloudflare R2
+
+The macOS job can cache the compiled dependencies in an R2 bucket with sccache. It is optional:
+the job enables it only on main (nightly and dispatch) and only when all four repository secrets
+exist; otherwise it runs exactly as without it (the rust-cache of the target directory stays).
+
+- Secrets: `SCCACHE_R2_ACCESS_KEY_ID`, `SCCACHE_R2_SECRET_ACCESS_KEY`, `SCCACHE_R2_ENDPOINT`
+  (`https://<account>.r2.cloudflarestorage.com`) and `SCCACHE_R2_BUCKET`. The workflow masks the
+  endpoint, its host and the bucket and never prints a secret. The step "Start sccache" is the only
+  one that carries the credentials (plus the size report step); it starts the sccache server, which
+  keeps them, and nothing is written to `GITHUB_ENV` except `RUSTC_WRAPPER` and
+  `SCCACHE_IGNORE_SERVER_IO_ERROR=1`. The sccache docs do not say outright that the client needs no
+  storage settings once the server runs; this rests on the server being the process that talks to
+  storage and reading its settings at start. If sccache cannot start, the job continues without it.
+- Repo secrets are readable by any workflow run started by someone with write access, including a
+  dispatch on a branch that edits the workflow. That is accepted because only maintainers have
+  write access, and the workflow wires the secrets on main only.
+- Dependencies only: `scripts/ci/sccache-deps-only.sh` is the `RUSTC_WRAPPER`. Cargo sets
+  `CARGO_PRIMARY_PACKAGE` for the packages selected on the command line and not for their
+  dependencies, and the wrapper also compiles anything under `GITHUB_WORKSPACE` (path crates,
+  `vendor/`) directly, because those change with the commit. sccache only caches rustc runs that
+  emit `link`, never bin, dylib, cdylib or proc-macro crates, build scripts, linking or incremental
+  builds, so the clippy pass over dependencies is not cached and the test build is.
+  `SCCACHE_IGNORE_SERVER_IO_ERROR=1` makes an unreachable sccache server fall back to the local
+  compiler. A storage read error is treated by sccache as a miss (not verified in its docs).
+- Keys live under the prefix `macos-arm64/native-dev` (one prefix per platform and profile).
+- Owner setup in Cloudflare (free tier: 10 GB-month Standard storage, 1M Class A and 10M Class B
+  operations, free egress; sccache never evicts from S3 or R2, so the bucket needs a lifecycle):
+  1. Create a bucket and a bucket-scoped API token with "Object Read & Write"; its Access Key ID,
+     Secret Access Key and the account endpoint are the secrets above.
+  2. Add a lifecycle rule that deletes objects older than 14 days. Dashboard: R2 object storage,
+     Overview, the bucket, Settings, Object Lifecycle Rules, Add rule, Save changes. Or with
+     wrangler (https://developers.cloudflare.com/workers/wrangler/commands/r2/):
+     `npx wrangler r2 bucket lifecycle add <BUCKET> [NAME] [PREFIX] --expire-days N`, for example
+     `npx wrangler r2 bucket lifecycle add <BUCKET> expire-14d --expire-days 14` (no prefix means
+     the whole bucket). The docs do not say whether the age counts from upload or last access; it
+     reads as upload, so an object still in use is re-uploaded after it expires (at worst one cold
+     miss per object every 14 days).
+- Measuring: after `native:check` the job prints `sccache --show-stats` and writes the object
+  count and total size of the prefix and of the whole bucket (summary lines only, never keys) and
+  `df -h /` before and after (the runner SSD is about 14 GB) to the step summary. If the cache
+  does not fit in 10 GB, drop sccache.
+- First cold run: `gh workflow run native-macos.yml --repo hhoangg/zptah --ref main`, then
+  `gh run watch` and open the run summary. Read the duration of each step (the build under
+  `npm run native:check` dominates), the sccache hit and miss counts, the R2 size lines and the
+  two disk lines.
+- A second run measures rust-cache, not sccache: after the first main run rust-cache restores the
+  compiled dependencies, so sccache only matters when the rust-cache key misses (a `Cargo.lock` or
+  toolchain change). To measure a warm sccache run on main, skip rust-cache (the nightly run always
+  uses it): `gh workflow run native-macos.yml --repo hhoangg/zptah --ref main -f rust_cache=false`.
 
 ## Release notes
 
@@ -38,7 +126,7 @@ script early.
 - Commits: `git log --first-parent -z` since then (NUL-separated, so no commit text can break
   the parse). The PR number comes from a squash subject
   `title (#N)` or a merge subject `Merge pull request #N from ...`. The title and labels come
-  from `gh api repos/hhoangg/monoptah/pulls/N`. There is no fallback to the commit subject (a
+  from `gh api repos/hhoangg/zptah/pulls/N`. There is no fallback to the commit subject (a
   squash subject can be edited at merge time, a merge subject has no title), so a gh failure
   is an error. A commit without a PR number uses its subject and has no number.
 - Sections by the Conventional Commits type of the title: Breaking changes (a `!` in the
@@ -147,11 +235,11 @@ version (a feed never goes back to an older version).
 | Where it stops | What is left | What to do |
 |---|---|---|
 | Precondition, notes, toolchain check | Nothing | Fix what the message says, run the script again. |
-| `native:check`, build, package, HEAD moved, tree dirty, CI red, CI wait timeout | Nothing is tagged. The script cancels the early run and says so; if the cancel fails it prints `gh run cancel ID --repo hhoangg/monoptah` | Fix it and run the script again. After a CI timeout, run it again when CI is done: the native:check stamp makes the rerun fast. `--ci-timeout MINUTES` waits longer. |
+| macOS check red, cancelled or timed out, build, package, HEAD moved, tree dirty, CI red, CI wait timeout | Nothing is tagged. The script cancels the early run and says so; if the cancel fails it prints `gh run cancel ID --repo hhoangg/zptah`. A macOS check run is left as it is | Fix it on main and run the script again. After a timeout, run it again when the run or CI is done (a running or green macOS run is reused). `--ci-timeout MINUTES` and `--macos-timeout MINUTES` wait longer. |
 | `git tag` | Nothing was pushed; early run cancelled | Check git status, run the script again. |
 | `git push` of the tag | The tag may be on origin | If not, `git tag -d` and run again (cancel the early run first). If it is, create the release by hand with the printed command; the early run keeps waiting up to 120 minutes and continues by itself. |
 | `gh release create` | Tag on origin, release missing or partial | Create the release or upload the missing files (never replace an uploaded file). The early run continues. |
-| Dispatch after the release | Tag and release exist, no running workflow | `gh workflow run native-release-monoptah.yml --repo hhoangg/monoptah --ref main -f tag=native-vX.Y.Z` (safe to repeat). |
+| Dispatch after the release | Tag and release exist, no running workflow | `gh workflow run native-release-monoptah.yml --repo hhoangg/zptah --ref main -f tag=native-vX.Y.Z` (safe to repeat). |
 | A CI package job fails | Release holds only the macOS files | Re-run the failed jobs, or dispatch with the tag only. Nothing more is published until all platforms are in. |
 | Ctrl-C or SIGTERM while the script waits (CI wait, run watching) | Before the tag the early run is cancelled and "Nothing was tagged" is printed; after the push the recovery is printed. Exit 130 | Run the script again (before the tag) or follow the printed commands. |
 | Ctrl-C between two child processes | Nothing is cleaned up | Before the tag: the early run fails by itself at its 120 minute wait and nothing is published; cancel it to save the minutes. After the tag: check `gh release view native-vX.Y.Z` and continue as above. |
@@ -166,7 +254,7 @@ A run that GitHub leaves `queued` with no job for more than 10 minutes is stuck 
 `pending` behind its tag's group is only waiting and is not touched).
 
 - The early run is also checked for health (`gh api .../actions/runs/ID/jobs`) after
-  `native:check`, after the build, after the CI wait and once the release exists. A job that
+  the macOS run was found or dispatched, after the build, after the CI wait and once the release exists. A job that
   failed, was cancelled or timed out (even while the run still shows in progress, because
   await-release keeps waiting), or an await-release job that is no longer queued or running,
   loses the run (a successful await-release is healthy). Before the tag a stuck run is cancelled, confirmed and replaced by a new early
@@ -273,7 +361,8 @@ permissions reset. Include the same highlight in that release.
 
 `--dry-run` is optional. A real run is safe on its own because every check, including the wait
 for native.yml, happens before the tag. The dry run exists to test changes to the script: it
-runs the checks, `native:check`, the build and the package step (which signs, so it needs the
+runs the checks, the build and the package step (which signs, so it needs the
 signing identity), prints the generated notes,
-the files, the CI state (once) and the commands it would run. It never dispatches an early
+the files, the state of the macOS run (passed, running, missing or failed, with the dispatch
+command it would run), the CI state (once) and the commands it would run. It never dispatches a
 run, waits for CI, tags, pushes or publishes.

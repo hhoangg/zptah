@@ -222,8 +222,11 @@ in `host/VERSION` as `X.Y.Z+zptah` (semver build metadata marks the fork flavor)
 
 zptah (GPUI) ships for macOS arm64 (signed with a stable self-signed certificate, not notarized), Linux x86_64 and
 Windows x86_64 (unsigned installer). It has its own release flow. No macOS job
-runs on GitHub Actions (hosted macOS runners are not being acquired): the macOS app is checked,
-built and packaged on the maintainer's Mac, everything else is on CI.
+runs automatically on GitHub Actions (a burst of pushes once queued about 20 macOS jobs against
+GitHub's limit of 5 concurrent ones, and they sat for 20 to 40 minutes). The one macOS check is
+the manual and nightly `native-macos.yml` (see below); the macOS app itself is built, signed and
+packaged on the maintainer's Mac (the signing certificate exists only there), everything else is
+on CI.
 
 What CI checks (`native.yml`): `monocode-core` clippy and tests plus `native:test:dev` on Linux
 and Windows (the Windows core tests run in 3 shards from one nextest archive), GPUI `fmt` and clippy `-D warnings` on Linux, GPUI tests on Linux (built once with
@@ -232,8 +235,14 @@ and Windows (the Windows core tests run in 3 shards from one nextest archive), G
 no native path changed) and the `CI passed` job is the single check to require for merging. During development the local remainder is `npm run native:check:mac`
 (clippy of the macOS-only code that Linux and Windows never compile); when you change macOS-only
 code or tests gated to macOS, also run the tests you touched on macOS. `npm run native:check`
-(the full gate, including the GPUI tests on macOS) still runs locally in `native:release:mac`
-before every release. How often to run which check while developing is in "Developing the
+(the full gate, including the GPUI tests on macOS) runs on GitHub's `macos-latest` in
+`native-macos.yml`, which starts only on `workflow_dispatch` and a nightly schedule (never a PR or
+push; a cheap Linux gate skips the nightly macOS job when that commit already passed; the macOS
+job has a 120 minute timeout and optional sccache on Cloudflare R2, see `docs/native/release-flow.md`).
+`native:release:mac` requires a green run of it for the release commit and dispatches
+it itself when there is none or the last one failed (`gh workflow run native-macos.yml --ref main`
+starts one by hand); it accepts a run only when its `macOS check` job succeeded. The escape hatch
+`--local-check` runs `native:check` on the Mac instead and notes that in the release notes. How often to run which check while developing is in "Developing the
 native app".
 
 The macOS app is signed with a stable self-signed certificate so the designated requirement
@@ -254,14 +263,17 @@ How to release (timeline, notes rules, recovery and stuck runs: [`docs/native/re
    `perf` are patch, a `BREAKING CHANGE` is major.
 2. **One command**, from an up-to-date `main` on the Mac, right after the last PR merges:
    `npm run native:release:mac -- X.Y.Z` (plain `X.Y.Z`; options `--since REF`, `--notes FILE`,
-   `--recheck`, `--ci-timeout MINUTES`). Preconditions and the notes are checked first.
+   `--recheck`, `--ci-timeout MINUTES`, `--macos-timeout MINUTES`). Preconditions and the notes
+   are checked first.
 3. **In parallel.** The script dispatches `native-release-monoptah.yml` for the commit (the
-   early run), so Linux, Windows and rpm build while the Mac runs `npm run native:check` (about
-   20 minutes, remembered per commit and `rustc -V` in
-   `crates/monocode-gpui/target/.native-check-stamp.json`), builds and packages. It waits for a
-   green `native.yml` on main for HEAD only right before tagging (default 60 minutes). Any
-   failure before the tag leaves nothing tagged or published and cancels the early run: fix it
-   and run the script again.
+   early run), so Linux, Windows and rpm build while the Mac builds and packages. It also looks
+   for a `native-macos.yml` run for HEAD: a passed or running one is reused, a missing, failed or
+   cancelled one is replaced by a new dispatch on main (`--recheck` dispatches a fresh run even
+   when one passed). Right before tagging it waits for that run to be green (default 120
+   minutes, `--macos-timeout`) and for a green `native.yml` on main for HEAD (default 60
+   minutes). Any failure before the tag leaves nothing tagged or published and cancels the early
+   run (never the macOS run, which the next attempt reuses): fix it on main and run the script
+   again.
 4. **Publishing.** The script tags, pushes `native-vX.Y.Z` and creates the release with the three
    macOS files and the notes as body. The early run (or a fresh one) then signs every updater
    package in one `publish` job on Ubuntu (the signing key exists on CI only, the local script
@@ -320,7 +332,11 @@ Things to keep true after merging from upstream or changing repo settings:
   to the release the local script created.
 - `native.yml` and `native-release-monoptah.yml` must not use a macOS runner. The
   `MONOPTAH_MACOS_RUNNER` repository variable is unused now and can be deleted.
-- Every job in `native.yml` and `native-release-monoptah.yml` keeps a `timeout-minutes`.
+- `native-macos.yml` stays `workflow_dispatch` plus the nightly `schedule` only (never push,
+  pull_request, pull_request_target or workflow_run: a macOS job per push is what flooded the
+  5-job limit), one macOS job on the free `macos-latest` label with a `timeout-minutes`. Its only
+  secrets are the optional `SCCACHE_R2_*` ones.
+- Every job in `native.yml`, `native-release-monoptah.yml` and `native-macos.yml` keeps a `timeout-minutes`.
 - `native-release-monoptah.yml` keeps its per-tag concurrency group (`native-monoptah-release-<tag>`)
   and the `native-monoptah-publish` group on the `publish` job. Do not turn on `cancel-in-progress`
   there, and do not go back to one global group: the early run waits up to 2 hours for the tag.
