@@ -431,12 +431,12 @@ fn empty(message: &str) -> AnyElement {
         .child(message.to_string())
         .into_any_element()
 }
-struct LookChanged {
-    mono: Mono,
+pub(super) struct LookChanged {
+    pub(super) mono: Mono,
 }
 /// Enter in the name field: MonoMenu commits the name and closes.
 struct LookSubmitted;
-struct LookEditor {
+pub(super) struct LookEditor {
     mono: Mono,
     name: Entity<Input>,
     color: Entity<Input>,
@@ -449,6 +449,12 @@ struct LookEditor {
 impl EventEmitter<LookChanged> for LookEditor {}
 impl EventEmitter<LookSubmitted> for LookEditor {}
 impl LookEditor {
+    /// The mascot and color pickers on their own, as the Mono settings page opens them.
+    pub(super) fn for_settings(mono: Mono, cx: &mut Context<Self>) -> Self {
+        let mut editor = Self::new(mono, cx);
+        editor.settings = true;
+        editor
+    }
     fn new(mono: Mono, cx: &mut Context<Self>) -> Self {
         let name = cx.new(|cx| {
             let mut f = Input::field("Mono name", mono.label(), content(0.45), cx);
@@ -1976,6 +1982,10 @@ impl Monos {
                     .child(self.projects_anchor.probe())
                     .child(div().size(px(32.)).rounded_lg().border_1().border_color(content(0.15)).flex().items_center().justify_center().child(icon("plus",14.)))
                     .child("Add project").on_click(cx.listener(move |this,_,w,cx|this.pick_project(&add,w,cx)))))
+            .child(heading("Other Monos",None))
+            .child(card()
+                .child(switch_setting("Messages from other Monos","Other Monos can hand it a task with monos.send. It works on them only in its own projects, ranks them below your instructions, and they show in its chat.",false,
+                    self.switch("mono-accept-peer-messages",mono.accept_peer_messages,false,|m,on|m.accept_peer_messages=on,cx))))
             .child(heading("Sessions it starts",None))
             .child(card()
                 .child(switch_setting("Show sessions in sidebar","Sessions it starts appear in your project sidebar. Hidden ones stay saved and open from its overview.",false,
