@@ -81,6 +81,9 @@ pub(super) struct State {
     /// Senders that keep the open event streams alive (a send or a drop ends one).
     pub watch_keep: Vec<std::sync::mpsc::Sender<()>>,
     pub watchers_stopped: Arc<AtomicUsize>,
+    /// How many stoppers the watcher took from a stream (it stores each under the controller lock,
+    /// so a shutdown after this count sees them).
+    pub stoppers_handed: Arc<AtomicUsize>,
     /// `settings.get` fails.
     pub settings_fail: bool,
     /// How many event streams were opened.
@@ -582,6 +585,7 @@ impl Runner for FakeRunner {
             hold,
             stop: keep,
             stopped: st.watchers_stopped.clone(),
+            handed: st.stoppers_handed.clone(),
             delay: st.events_delay,
         }))
     }
@@ -593,6 +597,7 @@ struct Lines {
     hold: std::sync::mpsc::Receiver<()>,
     stop: std::sync::mpsc::Sender<()>,
     stopped: Arc<AtomicUsize>,
+    handed: Arc<AtomicUsize>,
     delay: Duration,
 }
 impl LineStream for Lines {
@@ -608,6 +613,7 @@ impl LineStream for Lines {
         None
     }
     fn stopper(&self) -> Box<dyn Fn() + Send + Sync> {
+        self.handed.fetch_add(1, Ordering::SeqCst);
         let stop = Mutex::new(self.stop.clone());
         let stopped = self.stopped.clone();
         Box::new(move || {
@@ -632,6 +638,14 @@ pub(super) struct FakePlatform {
     pub quit_delay: Duration,
     /// A quit is asked but Ardia keeps running (it never goes away).
     pub stays_up: bool,
+    /// When set, a quit announces that it started and then blocks until the test releases it
+    /// (instead of sleeping for `quit_delay`), so a test needs no wall-clock timing.
+    pub quit_gate: Option<QuitGate>,
+}
+/// The two ends a held quit uses: it sends on `started`, then waits on `release`.
+pub(super) struct QuitGate {
+    pub started: Mutex<std::sync::mpsc::Sender<()>>,
+    pub release: Mutex<std::sync::mpsc::Receiver<()>>,
 }
 impl FakePlatform {
     pub fn new(runner: &Arc<FakeRunner>) -> Arc<Self> {
@@ -646,6 +660,7 @@ impl FakePlatform {
             on_hidden: Mutex::new(None),
             quit_delay: Duration::ZERO,
             stays_up: false,
+            quit_gate: None,
         })
     }
 }
@@ -665,6 +680,15 @@ impl Platform for FakePlatform {
     }
     fn quit(&self) -> Result<(), String> {
         std::thread::sleep(self.quit_delay);
+        if let Some(gate) = &self.quit_gate {
+            let _ = gate.started.lock().unwrap().send(());
+            // Bounded so a test that fails before releasing the quit cannot hang.
+            gate.release
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(30))
+                .ok();
+        }
         self.quits.fetch_add(1, Ordering::SeqCst);
         if !self.stays_up {
             self.runner.lock().up = false;
@@ -1908,23 +1932,47 @@ fn a_call_that_starts_just_before_the_idle_quit_is_not_cut_off() {
 
 #[test]
 fn a_call_during_a_quit_waits_for_it_and_finds_ardia_closed() {
-    let r = rig_with(false, |p| p.quit_delay = Duration::from_millis(200));
+    // The quit is held by a gate, so the order of events is fixed by the test, not by sleeps.
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let r = rig_with(false, |p| {
+        p.quit_gate = Some(QuitGate {
+            started: Mutex::new(started_tx),
+            release: Mutex::new(release_rx),
+        });
+    });
     launched(&r);
     let controller = r.controller.clone();
     let quitter = std::thread::spawn(move || controller.quit_now());
-    std::thread::sleep(Duration::from_millis(60));
-    let started = std::time::Instant::now();
-    let guard = r.controller.begin_call("mono-1:0");
+    // The platform is inside its quit, so `quitting` is set.
+    started_rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the quit started");
+    let (returned_tx, returned_rx) = std::sync::mpsc::channel();
+    let caller = std::thread::spawn({
+        let (controller, platform) = (r.controller.clone(), r.platform.clone());
+        move || {
+            let guard = controller.begin_call("mono-1:0");
+            // What the quit had done by the time the call was let in.
+            returned_tx
+                .send(platform.quits.load(Ordering::SeqCst))
+                .unwrap();
+            guard
+        }
+    });
     assert!(
-        started.elapsed() >= Duration::from_millis(80),
-        "it waited for the quit"
+        returned_rx
+            .recv_timeout(Duration::from_millis(150))
+            .is_err(),
+        "the call waits while the quit is running"
     );
-    assert_eq!(
-        r.platform.quits.load(Ordering::SeqCst),
-        1,
-        "the quit was over"
-    );
+    release_tx.send(()).unwrap();
+    let quits_when_let_in = returned_rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the call was let in once the quit ended");
+    assert_eq!(quits_when_let_in, 1, "the quit was over");
     assert!(quitter.join().unwrap().is_ok());
+    let guard = caller.join().unwrap();
     drop(guard);
     // The next live check starts Ardia again.
     r.controller.ensure_live(PROFILE).unwrap();
@@ -2232,8 +2280,13 @@ fn quitting_the_app_asks_a_zptah_ardia_to_quit_first_and_leaves_its_tabs_for_the
     launched(&r);
     let up = upstream(&r, no_limits(), None);
     call(&up, "browser_open", json!({"url": "https://example.com"}));
-    assert!(wait_until(|| r.runner.lock().watch_calls == 1));
-    std::thread::sleep(Duration::from_millis(30));
+    // The watcher has stored its stopper, so `shutdown` can stop it.
+    assert!(wait_until(|| r
+        .runner
+        .lock()
+        .stoppers_handed
+        .load(Ordering::SeqCst)
+        == 1));
     r.controller
         .shutdown(std::time::Instant::now() + Duration::from_secs(5));
     assert_eq!(r.platform.quits.load(Ordering::SeqCst), 1);
@@ -2309,13 +2362,14 @@ fn a_stream_that_ends_while_ardia_is_up_is_started_again_before_it_counts_as_los
 #[test]
 fn a_stream_that_ends_because_ardia_closed_is_not_a_lost_watcher() {
     let r = rig(false);
-    {
-        let mut st = r.runner.lock();
-        st.end_watch = true;
-        st.events_delay = Duration::from_millis(60);
-    }
     launched(&r);
+    assert!(wait_until(|| r.runner.lock().watch_calls == 1));
+    // The stream is held open. Ardia closes first, then the stream ends (no timing involved).
     r.runner.lock().up = false;
+    for keep in r.runner.lock().watch_keep.iter() {
+        let _ = keep.send(());
+    }
+    // Only a wrong restart needs time to show: a late one can only be missed, never invented.
     std::thread::sleep(Duration::from_millis(200));
     assert!(r.controller.watching(), "Ardia is gone, not unwatched");
     assert_eq!(
