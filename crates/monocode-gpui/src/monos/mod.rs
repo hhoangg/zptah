@@ -1837,12 +1837,9 @@ impl Monos {
         }
         let count = roster.len();
         let has = count > 0;
-        // The Chief heads the rail that lists every Mono, above its own divider.
-        let chief = if project.is_none() {
-            self.chief_rail_entry(original, compact, cx)
-        } else {
-            None
-        };
+        // The Chief heads every Monos rail, whether it lists every Mono or only one project's,
+        // above its own divider.
+        let chief = self.chief_rail_entry(original, compact, cx);
         if original && !has && compact && chief.is_none() {
             return div().into_any_element();
         }

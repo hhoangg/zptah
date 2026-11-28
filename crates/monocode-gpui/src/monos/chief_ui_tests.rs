@@ -372,21 +372,76 @@ fn picking_the_chief_in_the_rail_opens_its_chat(cx: &mut TestAppContext) {
     assert!(visual.debug_bounds("floating-mono-button-chief").is_none());
 }
 
+/// Draws the Shell's sidebar in the focus layout (`classic` false) or the classic one.
+fn sidebar(w: &World, classic: bool, cx: &mut TestAppContext) -> VisualTestContext {
+    cx.simulate_window_resize(w.window.into(), gpui::size(px(1500.), px(900.)));
+    w.window
+        .update(cx, |shell, _, cx| {
+            shell.workspace.classic_layout = classic;
+            shell.workspace.sidebar_visible = true;
+            shell.workspace.project_rail_open = true;
+            cx.notify();
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let mut visual = VisualTestContext::from_window(w.window.into(), cx);
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    visual
+}
+
 #[gpui::test]
 fn the_sidebar_rail_pins_the_chief_above_the_monos(cx: &mut TestAppContext) {
     let w = world(cx, "claude");
-    let visual = &mut VisualTestContext::from_window(w.window.into(), cx);
+    for classic in [false, true] {
+        let mut visual = sidebar(&w, classic, cx);
+        let chief = visual
+            .debug_bounds("chief-rail")
+            .unwrap_or_else(|| panic!("the Chief is in the rail (classic: {classic})"));
+        let mono = bounds(&mut visual, format!("mono-rail-{}", w.mono)).unwrap();
+        assert!(chief.top() < mono.top(), "classic: {classic}");
+        assert!(visual.debug_bounds("chief-tag").is_some());
+    }
+}
+
+#[gpui::test]
+fn the_focus_sidebar_lists_the_chief_only_while_it_is_enabled(cx: &mut TestAppContext) {
+    let w = world(cx, "claude");
+    let mut visual = sidebar(&w, false, cx);
+    assert!(visual.debug_bounds("chief-rail").is_some());
+    assert!(visual.debug_bounds("chief-rail-badge").is_none());
+    propose(&w, w.free, None, cx).unwrap();
     visual.run_until_parked();
     visual.refresh().unwrap();
-    let Some(chief) = visual.debug_bounds("chief-rail") else {
-        // The layout does not list the Monos here; the panel test covers the pinning.
-        return;
-    };
-    let mono = visual
-        .debug_bounds(Box::leak(format!("mono-rail-{}", w.mono).into_boxed_str()))
-        .unwrap();
-    assert!(chief.top() < mono.top());
-    assert!(visual.debug_bounds("chief-tag").is_some());
+    assert!(
+        visual.debug_bounds("chief-rail-badge").is_some(),
+        "a proposal waiting for Send shows on the Chief"
+    );
+    w.manager
+        .update(cx, |m, cx| m.update_chief(|c| c.enabled = false, cx));
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("chief-rail").is_none());
+    assert!(visual.debug_bounds("chief-tag").is_none());
+    assert!(
+        bounds(&mut visual, format!("mono-rail-{}", w.mono)).is_some(),
+        "the Monos stay"
+    );
+}
+
+#[gpui::test]
+fn the_focus_sidebar_lists_the_chief_for_a_project_with_no_monos(cx: &mut TestAppContext) {
+    let w = world(cx, "claude");
+    w.manager.update(cx, |m, cx| {
+        m.roster.monos.clear();
+        cx.notify();
+    });
+    let mut visual = sidebar(&w, false, cx);
+    assert!(visual.debug_bounds("chief-rail").is_some());
+    assert!(
+        visual.debug_bounds("new-mono").is_some(),
+        "the empty state still offers a new Mono"
+    );
 }
 
 #[gpui::test]
@@ -694,6 +749,73 @@ fn the_settings_toggles_persist_into_the_roster(cx: &mut TestAppContext) {
     assert!(visual.debug_bounds("chief-soul-editor").is_some());
     assert!(visual.debug_bounds("chief-memory").is_some());
     assert!(visual.debug_bounds("chief-name-field").is_some());
+}
+
+/// A catalog entry for a Claude model with the effort levels of the real one.
+fn model_with_efforts(id: &str, efforts: &[&str]) -> monocode_core::catalog::Model {
+    monocode_core::catalog::Model {
+        id: id.into(),
+        name: id.into(),
+        alias_target: None,
+        efforts: efforts.iter().map(|e| (*e).to_owned()).collect(),
+        default_effort: None,
+        fast: false,
+        thinking: false,
+        default: true,
+        tiers: Vec::new(),
+        controls: Vec::new(),
+    }
+}
+
+#[gpui::test]
+fn the_effort_menu_offers_the_levels_of_the_chiefs_model(cx: &mut TestAppContext) {
+    let w = world(cx, "claude");
+    // The Chief names no account, so the catalog it reads is the one its chat runs on.
+    let profile = cx.update(|cx| {
+        crate::accounts::get(cx)
+            .map(|center| {
+                center.read(cx).selected(
+                    Kind::Claude,
+                    &std::env::var("HOME").unwrap_or_else(|_| ".".into()),
+                )
+            })
+            .unwrap_or_default()
+    });
+    monocode_core::catalog::seed_cached(
+        Kind::Claude,
+        &profile,
+        vec![model_with_efforts("opus", &["low", "medium", "high"])],
+    );
+    w.manager.update(cx, |m, cx| {
+        m.update_chief(
+            |c| {
+                c.model = Some("opus".into());
+                c.account = None;
+            },
+            cx,
+        )
+    });
+    let manager = w.manager.clone();
+    let window = cx.update(|cx| {
+        cx.open_window(Default::default(), |_, cx| {
+            cx.new(|cx| chief_settings::ChiefSettings::new(manager, cx))
+        })
+        .unwrap()
+    });
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    click(visual, "chief-effort");
+    for item in ["effort:", "effort:medium", "effort:high"] {
+        assert!(
+            bounds(visual, format!("menu-action-{item}")).is_some(),
+            "{item} is in the Effort menu"
+        );
+    }
+    assert!(
+        bounds(visual, "menu-action-effort:low".into()).is_none(),
+        "low is the default row, not listed twice"
+    );
 }
 
 // ---- The shortcut ----
