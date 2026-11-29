@@ -1,6 +1,6 @@
 //! The maths of editing on the canvas, with no window in it: where the handles of a card are, how
 //! far a drag moved a node, which card a connection was dropped on and which edge a click was on.
-use super::geometry::{Rect, Seg};
+use super::geometry::Rect;
 use super::scene::{LOOP_IN_AT, LOOP_OUT_AT, RoutedEdge, SceneNode, group_anchor, out_at};
 use monocode_core::mono::workflows::{
     board_model::{FlowKind, GROUP_HEADER, Point, out_handles},
@@ -154,41 +154,18 @@ fn near_segment(p: Point, a: Point, b: Point) -> f32 {
     ((p.x - x).powi(2) + (p.y - y).powi(2)).sqrt()
 }
 
-/// How far `p` is from the drawn path.
-fn path_gap(p: Point, segs: &[Seg]) -> f32 {
-    let mut best = f32::INFINITY;
-    let mut at = Point::default();
-    for seg in segs {
-        match *seg {
-            Seg::Move(to) => at = to,
-            Seg::Line(to) => {
-                best = best.min(near_segment(p, at, to));
-                at = to;
-            }
-            Seg::Quad { ctrl, to } => {
-                let mut last = at;
-                for step in 1..=8 {
-                    let t = step as f32 / 8.;
-                    let u = 1. - t;
-                    let next = Point {
-                        x: u * u * at.x + 2. * u * t * ctrl.x + t * t * to.x,
-                        y: u * u * at.y + 2. * u * t * ctrl.y + t * t * to.y,
-                    };
-                    best = best.min(near_segment(p, last, next));
-                    last = next;
-                }
-                at = to;
-            }
-        }
-    }
-    best
+/// How far `p` is from the flattened path.
+fn path_gap(p: Point, poly: &[Point]) -> f32 {
+    poly.windows(2)
+        .map(|w| near_segment(p, w[0], w[1]))
+        .fold(f32::INFINITY, f32::min)
 }
 
 /// The edge whose line passes within `slop` of `p`, the closest if several do.
 pub(in crate::monos) fn edge_near(p: Point, edges: &[RoutedEdge], slop: f32) -> Option<String> {
     edges
         .iter()
-        .map(|e| (path_gap(p, &e.segs), e))
+        .map(|e| (path_gap(p, &e.poly), e))
         .filter(|(gap, _)| *gap <= slop)
         .min_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, e)| e.id.clone())

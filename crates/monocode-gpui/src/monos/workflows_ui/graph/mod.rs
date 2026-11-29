@@ -15,5 +15,6 @@ mod scene;
 mod scene_tests;
 
 pub(in crate::monos) use canvas::{Connector, GraphCanvas, GraphEvent};
+pub(in crate::monos) use cards::type_tile;
 pub(in crate::monos) use geometry::Rect;
 pub(in crate::monos) use scene::{Bar, BarKind, Scene, TabItem};

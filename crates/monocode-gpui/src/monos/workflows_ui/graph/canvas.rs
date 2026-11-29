@@ -2,9 +2,7 @@
 //! positioned divs, the dots behind and the edges are painted, and the view answers the wheel,
 //! a drag on the background, a pinch and the zoom buttons. It only reports what was picked
 //! ([`GraphEvent`]); the page that owns it decides what a pick means.
-use super::geometry::{
-    Seg, Side, Viewport, fit_scene, rounded, step_points, zoom_about, zoom_in, zoom_out,
-};
+use super::geometry::{Curve, Seg, Viewport, fit_scene, zoom_about, zoom_in, zoom_out};
 use super::hit::{EDGE_SLOP, HandleKind, dragged_to, drop_target, edge_near, past_threshold};
 use super::scene::{RoutedEdge, Scene};
 use crate::monos::*;
@@ -800,8 +798,7 @@ fn stroke_segs(
     for seg in segs {
         match *seg {
             Seg::Move(p) => line.move_to(to(p)),
-            Seg::Line(p) => line.line_to(to(p)),
-            Seg::Quad { ctrl, to: end } => line.curve_to(to(end), to(ctrl)),
+            Seg::Cubic { c1, c2, to: end } => line.cubic_bezier_to(to(end), to(c1), to(c2)),
         }
     }
     if let Ok(path) = line.build() {
@@ -870,14 +867,12 @@ fn paint_connection(
     origin: gpui::Point<Pixels>,
     window: &mut Window,
 ) {
-    let (from, to) = match c.kind {
-        HandleKind::LoopOut | HandleKind::LoopIn => (Side::Bottom, Side::Bottom),
-        _ => (Side::Right, Side::Left),
+    let curve = match c.kind {
+        HandleKind::LoopOut | HandleKind::LoopIn => Curve::loop_back(c.from, c.to),
+        _ => Curve::link(c.from, c.to),
     };
-    let path = step_points(c.from, from, c.to, to, 20.);
-    let segs = rounded(&path.points, 5.);
     stroke_segs(
-        &segs,
+        &curve.segs(),
         view,
         origin,
         1.25,

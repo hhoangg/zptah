@@ -136,6 +136,9 @@ impl Monos {
         let title = node.as_ref().map_or("Inspector".to_string(), |(_, n)| {
             node_label(&n.kind).to_string()
         });
+        let kind_tile = node
+            .as_ref()
+            .map(|(_, n)| super::graph::type_tile(&n.kind, px(24.), px(6.), 13.));
         let mut header = div()
             .h(px(40.))
             .flex_shrink_0()
@@ -146,6 +149,9 @@ impl Monos {
             .flex()
             .items_center()
             .gap_1()
+            .when_some(kind_tile, |d, tile| {
+                d.child(tile.mr_1().debug_selector(|| "wf-inspector-icon".into()))
+            })
             .child(
                 div()
                     .flex_1()

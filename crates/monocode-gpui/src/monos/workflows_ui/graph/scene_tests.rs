@@ -40,7 +40,7 @@ fn first_and_last(edge: &RoutedEdge) -> (Point, Point) {
         other => panic!("{other:?}"),
     };
     let end = match edge.segs.last() {
-        Some(Seg::Line(p)) => *p,
+        Some(Seg::Cubic { to, .. }) => *to,
         other => panic!("{other:?}"),
     };
     (start, end)
@@ -327,11 +327,54 @@ fn a_loop_edge_leaves_the_bottom_of_the_later_card_and_comes_back_into_the_earli
     let label = edge.label.as_ref().expect("a label");
     assert_eq!(label.text, "\u{2264} 3 rounds");
     assert_eq!(label.full, "AI decides \u{b7} max 3");
-    // Centred half way along the run under the cards, 26 pixels below them.
-    let run_y = review.bottom() + 26.;
-    assert!((label.at.y - run_y).abs() < 0.01, "{:?}", label.at);
+    // Centred on the top of the arc, which dips below the cards and sits on the curve.
+    assert!(label.at.y > review.bottom() + 25., "{:?}", label.at);
     assert!((label.at.x + label.width / 2. - (start.x + end.x) / 2.).abs() < 0.01);
+    assert!(
+        edge.poly.iter().any(|p| (p.y - label.at.y).abs() < 0.5
+            && (p.x - (label.at.x + label.width / 2.)).abs() < 0.5),
+        "the pill sits on the arc"
+    );
     assert!(edge.is_loop);
+}
+
+#[test]
+fn a_loop_arcs_outside_the_cards_it_spans_and_a_link_ends_horizontally_on_its_ports() {
+    let w = workflow(
+        json!([{"id": "start", "type": "manual"}, session("dev"), session("review"), session("ship")]),
+        json!([
+            {"from": "start", "to": "dev"},
+            {"from": "dev", "to": "review"},
+            {"from": "review", "to": "ship"},
+            {"from": "ship", "to": "dev", "loop": {"maxRounds": 3, "decide": "ai"}},
+        ]),
+    );
+    let scene = scene_of(&w);
+    let spanned = ["dev", "review", "ship"].map(|id| node(&scene, id).rect);
+    let cards = super::geometry::bounds_of(spanned).unwrap();
+    let edge = scene.edges.iter().find(|e| e.is_loop).unwrap();
+    let label = edge.label.as_ref().unwrap();
+    // Every point of the arc is below the cards' bottom, but for its two ends on the bottom.
+    assert!(edge.poly.iter().all(|p| p.y >= cards.bottom() - 0.001));
+    assert!(edge.poly.iter().any(|p| p.y > cards.bottom() + 25.));
+    // The pill sits at the lowest point of the arc, under the cards, inside their width.
+    let lowest = edge.poly.iter().map(|p| p.y).fold(f32::MIN, f32::max);
+    assert!((label.at.y - lowest).abs() < 0.5, "{} {lowest}", label.at.y);
+    assert!(label.at.y - LABEL_H / 2. > cards.bottom());
+    // A forward link starts on its out and ends on its in, level there.
+    let link = scene
+        .edges
+        .iter()
+        .find(|e| e.id.starts_with("dev->"))
+        .unwrap();
+    let (a, b) = first_and_last(link);
+    assert_eq!(link.poly.first(), Some(&a));
+    assert_eq!(link.poly.last(), Some(&b));
+    let Seg::Cubic { c1, c2, .. } = link.segs[1] else {
+        panic!("{:?}", link.segs)
+    };
+    assert!(c1.y == a.y && c1.x > a.x, "leaves to the right");
+    assert!(c2.y == b.y && c2.x < b.x, "arrives from the left");
 }
 
 #[test]

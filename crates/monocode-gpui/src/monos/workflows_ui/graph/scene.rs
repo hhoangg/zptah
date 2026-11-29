@@ -2,7 +2,7 @@
 //! canvas, the edges already routed from handle to handle, and the strips (lane titles, item
 //! tabs, round selector) that sit above a run's lanes. Built from the pure board and run models,
 //! so the board editor draws from the same thing.
-use super::geometry::{Rect, Seg, Side, arrow_head, bounds_of, rounded, step_points};
+use super::geometry::{Curve, Rect, Seg, bounds_of};
 use monocode_core::mono::workflows::{
     board_edit::{shared_by_all_triggers, trigger_ids},
     board_model::{
@@ -14,13 +14,6 @@ use monocode_core::mono::workflows::{
     template::js_trim,
 };
 
-/// How far a plain edge runs clear of a card before it turns, and how round its corners are
-/// (React Flow's smooth-step defaults).
-const STEP_OFFSET: f32 = 20.;
-const STEP_RADIUS: f32 = 5.;
-/// The loop edge's run beside the cards and its corner radius.
-const LOOP_OFFSET: f32 = 26.;
-const LOOP_RADIUS: f32 = 12.;
 /// Arrowhead of the edges: the closed 12 x 12 marker at the edge's stroke width.
 const ARROW_LENGTH: f32 = 5.;
 const ARROW_HALF: f32 = 3.5;
@@ -74,7 +67,7 @@ pub(in crate::monos) struct SceneNode {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::monos) struct EdgeLabel {
-    /// The left edge of the pill, at its vertical middle: centred on the run of the loop line
+    /// The left edge of the pill, at its vertical middle: centred on the top of the loop's arc
     /// under the cards, so it never covers a card.
     pub at: Point,
     pub text: String,
@@ -91,6 +84,8 @@ pub(in crate::monos) struct RoutedEdge {
     pub is_loop: bool,
     pub state: Option<RunEdgeState>,
     pub segs: Vec<Seg>,
+    /// The path flattened into straight pieces, once per route: what a click is tested against.
+    pub poly: Vec<Point>,
     pub arrow: Option<[Point; 3]>,
     pub label: Option<EdgeLabel>,
     /// The edge picked on the board.
@@ -169,12 +164,8 @@ pub(super) fn group_anchor(rect: &Rect) -> f32 {
 fn route(edge: &FlowEdge, source: &SceneNode, target: &SceneNode) -> RoutedEdge {
     let (s, t) = (source.rect, target.rect);
     let is_loop = edge.kind == EdgeKind::Loop;
-    let (from, to, offset, radius, a, b) = if is_loop {
-        (
-            Side::Bottom,
-            Side::Bottom,
-            LOOP_OFFSET,
-            LOOP_RADIUS,
+    let curve = if is_loop {
+        Curve::loop_back(
             Point {
                 x: s.x + s.w * LOOP_OUT_AT,
                 y: s.bottom(),
@@ -193,11 +184,7 @@ fn route(edge: &FlowEdge, source: &SceneNode, target: &SceneNode) -> RoutedEdge 
             }
         };
         let out = out_at_of(&source.flow.data.node, edge.source_handle.as_deref());
-        (
-            Side::Right,
-            Side::Left,
-            STEP_OFFSET,
-            STEP_RADIUS,
+        Curve::link(
             Point {
                 x: s.right(),
                 y: y(source, out),
@@ -208,17 +195,18 @@ fn route(edge: &FlowEdge, source: &SceneNode, target: &SceneNode) -> RoutedEdge 
             },
         )
     };
-    let path = step_points(a, from, b, to, offset);
     let label = is_loop
         .then_some(edge.loop_spec.as_ref())
         .flatten()
         .map(|spec| {
             let text = loop_label(spec, false);
             let width = text.chars().count() as f32 * LABEL_CHAR + LABEL_PAD;
+            // On the arc, where it is lowest.
+            let top = curve.at(0.5);
             EdgeLabel {
                 at: Point {
-                    x: path.label.x - width / 2.,
-                    y: path.line,
+                    x: top.x - width / 2.,
+                    y: top.y,
                 },
                 text,
                 full: loop_label(spec, true),
@@ -229,8 +217,9 @@ fn route(edge: &FlowEdge, source: &SceneNode, target: &SceneNode) -> RoutedEdge 
         id: edge.id.clone(),
         is_loop,
         state: edge.run,
-        segs: rounded(&path.points, radius),
-        arrow: arrow_head(&path.points, ARROW_LENGTH, ARROW_HALF),
+        segs: curve.segs(),
+        poly: curve.flatten(),
+        arrow: curve.arrow(ARROW_LENGTH, ARROW_HALF),
         label,
         selected: edge.selected,
     }

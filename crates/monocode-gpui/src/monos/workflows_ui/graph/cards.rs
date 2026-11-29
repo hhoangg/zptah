@@ -7,7 +7,9 @@ use super::geometry::Rect;
 use super::hit::{HandleKind, handles_of};
 use super::scene::{Bar, BarKind, EdgeLabel, LABEL_H, SceneNode, TabItem, out_at};
 use crate::monos::*;
-use gpui::{BoxShadow, ClickEvent, Hsla, MouseDownEvent, Role, ScrollHandle, ScrollWheelEvent};
+use gpui::{
+    BoxShadow, ClickEvent, Div, Hsla, MouseDownEvent, Pixels, Role, ScrollHandle, ScrollWheelEvent,
+};
 use monocode_core::mono::workflows::{
     board_model::{FlowKind, GAP_X, GROUP_HEADER, Point, out_handles},
     model::{Decide, Node, NodeKind},
@@ -17,6 +19,8 @@ use monocode_core::mono::workflows::{
 const EMERALD: u32 = 0x34d399;
 const AMBER: u32 = 0xfbbf24;
 const RED: u32 = 0xef4444;
+/// How strong the accent is in the background of a node's icon tile.
+const TILE_ALPHA: f32 = 0.16;
 /// About how wide a character of a port label is, at its 11 pixel size.
 const PORT_CHAR: f32 = 6.;
 /// How far right of its out a port label starts.
@@ -40,6 +44,51 @@ pub(in crate::monos) fn type_icon(kind: &NodeKind) -> &'static str {
         NodeKind::If { .. } | NodeKind::Switch { .. } => "git-branch",
         NodeKind::ForEach { .. } => "refresh-cw",
     }
+}
+
+/// The accent of a node type, `(dark theme, light theme)`: triggers amber, sessions blue, shell
+/// commands neutral, decisions (If, Switch) violet and For each teal. Light themes get the darker
+/// shade so the icon stays readable on a pale tile.
+fn type_accents(kind: &NodeKind) -> (u32, u32) {
+    match kind {
+        NodeKind::Schedule { .. } | NodeKind::Manual | NodeKind::Event(_) => (0xfbbf24, 0xb45309),
+        NodeKind::Session { .. } => (0x60a5fa, 0x2563eb),
+        NodeKind::Command { .. } => (0x9ca3af, 0x4b5563),
+        NodeKind::If { .. } | NodeKind::Switch { .. } => (0xa78bfa, 0x7c3aed),
+        NodeKind::ForEach { .. } => (0x2dd4bf, 0x0f766e),
+    }
+}
+
+/// The accent colour of a node type for the current theme: the one place the card tile and the
+/// inspector header take their tint from.
+pub(in crate::monos) fn type_accent(kind: &NodeKind) -> u32 {
+    let (dark, light) = type_accents(kind);
+    if crate::theme::is_light() {
+        light
+    } else {
+        dark
+    }
+}
+
+/// The icon tile of a node type: the icon at the full accent on a tile of the accent at low
+/// alpha. `size` and `glyph` are in screen pixels, so the card scales them and the inspector
+/// does not.
+pub(in crate::monos) fn type_tile(
+    kind: &NodeKind,
+    size: Pixels,
+    radius: Pixels,
+    glyph: f32,
+) -> Div {
+    let accent = type_accent(kind);
+    div()
+        .size(size)
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(radius)
+        .bg(hue(accent, TILE_ALPHA))
+        .child(icon(type_icon(kind), glyph).text_color(hue(accent, 1.)))
 }
 
 fn first_line(text: &str) -> &str {
@@ -381,15 +430,7 @@ impl GraphCanvas {
             .filter(|r| r.round > 1)
             .map(|r| format!("round {}", r.round));
         let accent = hue(self.color, 1.);
-        let tile = div()
-            .size(self.px(28.))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(self.px(6.))
-            .bg(content(0.06))
-            .child(icon(type_icon(&data.node.kind), self.scaled(14.)).text_color(content(0.6)));
+        let tile = type_tile(&data.node.kind, self.px(28.), self.px(6.), self.scaled(14.));
         let heading = div()
             .flex()
             .items_center()
@@ -1007,5 +1048,54 @@ mod tests {
             ))))),
             "Codespace (same as setup) \u{b7} Build it"
         );
+    }
+
+    use monocode_core::mono::workflows::{model::Workflow, ordered::Json, parse::parse_workflow};
+    use serde_json::json;
+
+    fn kinds() -> Vec<(&'static str, NodeKind)> {
+        let w: Workflow = parse_workflow(&Json::from(&json!({
+            "id": "wf-aaaaaaaa", "name": "All", "inputs": {}, "inputValues": {}, "enabled": true,
+            "createdAt": 1, "edges": [],
+            "nodes": [
+                {"id": "a", "type": "schedule", "title": "Nightly", "schedule": {"scheduleKind": "weekdays", "time": "09:00", "minute": 0, "dayOfWeek": 1}},
+                {"id": "b", "type": "manual"},
+                {"id": "c", "type": "session", "project": "p", "prompt": "x", "checkout": "root", "output": {}},
+                {"id": "d", "type": "command", "project": "p", "command": "ls"},
+                {"id": "e", "type": "if", "condition": "{{a.b}}"},
+                {"id": "f", "type": "switch", "value": "{{a.b}}", "cases": ["x"]},
+                {"id": "g", "type": "forEach", "in": "{{trigger.tickets}}"},
+            ],
+        })))
+        .expect("a workflow");
+        let names = [
+            "schedule", "manual", "session", "command", "if", "switch", "forEach",
+        ];
+        names
+            .into_iter()
+            .zip(w.nodes.into_iter().map(|n| n.kind))
+            .collect()
+    }
+
+    #[test]
+    fn every_node_type_has_its_accent_and_the_light_shade_differs_from_the_dark() {
+        let by = |name: &str| {
+            let kind = kinds().into_iter().find(|(n, _)| *n == name).unwrap().1;
+            type_accents(&kind)
+        };
+        // Triggers share amber, decisions share violet.
+        assert_eq!(by("schedule"), (0xfbbf24, 0xb45309));
+        assert_eq!(by("manual"), by("schedule"));
+        assert_eq!(by("session"), (0x60a5fa, 0x2563eb));
+        assert_eq!(by("command"), (0x9ca3af, 0x4b5563));
+        assert_eq!(by("if"), (0xa78bfa, 0x7c3aed));
+        assert_eq!(by("switch"), by("if"));
+        assert_eq!(by("forEach"), (0x2dd4bf, 0x0f766e));
+        for (name, kind) in kinds() {
+            let (dark, light) = type_accents(&kind);
+            assert_ne!(dark, light, "{name}");
+            // Without a theme set the app is dark.
+            assert_eq!(type_accent(&kind), dark, "{name}");
+        }
     }
 }

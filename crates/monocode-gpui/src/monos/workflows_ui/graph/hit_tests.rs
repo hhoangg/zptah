@@ -1,6 +1,6 @@
 //! The maths of editing on the canvas: where the handles of a card are, how far a drag moved a
 //! node, which card a connection was dropped on and which edge a click was on.
-use super::geometry::{Rect, Seg};
+use super::geometry::{Curve, Rect, Seg};
 use super::hit::*;
 use super::scene::{RoutedEdge, Scene, SceneNode};
 use monocode_core::mono::workflows::{
@@ -337,7 +337,15 @@ fn straight(id: &str, a: Point, b: Point) -> RoutedEdge {
         id: id.into(),
         is_loop: false,
         state: None,
-        segs: vec![Seg::Move(a), Seg::Line(b)],
+        segs: vec![
+            Seg::Move(a),
+            Seg::Cubic {
+                c1: a,
+                c2: b,
+                to: b,
+            },
+        ],
+        poly: vec![a, b],
         arrow: None,
         label: None,
         selected: false,
@@ -363,29 +371,34 @@ fn a_click_near_a_line_picks_the_edge_and_far_from_it_picks_nothing() {
     assert_eq!(edge_at(Point { x: 130., y: 0. }, &edges), None);
 }
 
+fn curved(id: &str, a: Point, b: Point) -> RoutedEdge {
+    let curve = Curve::link(a, b);
+    RoutedEdge {
+        segs: curve.segs(),
+        poly: curve.flatten(),
+        ..straight(id, a, b)
+    }
+}
+
 #[test]
-fn a_rounded_corner_is_on_the_edge_too() {
-    let corner = RoutedEdge {
-        segs: vec![
-            Seg::Move(Point { x: 0., y: 0. }),
-            Seg::Line(Point { x: 50., y: 0. }),
-            Seg::Quad {
-                ctrl: Point { x: 60., y: 0. },
-                to: Point { x: 60., y: 10. },
-            },
-            Seg::Line(Point { x: 60., y: 80. }),
-        ],
-        ..straight("c", Point::default(), Point::default())
-    };
-    // The middle of the curve is nearer the corner point than the chord.
+fn a_click_on_the_middle_of_a_curve_picks_it_and_one_on_the_old_chord_does_not() {
+    let (a, b) = (Point { x: 0., y: 0. }, Point { x: 200., y: 120. });
+    let edge = curved("c", a, b);
+    let middle = Curve::link(a, b).at(0.5);
     assert_eq!(
-        edge_at(Point { x: 57.5, y: 2.5 }, std::slice::from_ref(&corner)).as_deref(),
+        edge_at(middle, std::slice::from_ref(&edge)).as_deref(),
         Some("c")
     );
+    // A quarter of the way along the straight chord the curve is well away (it is still leaving
+    // level), so that is not on it.
+    let chord = Point { x: 50., y: 30. };
+    assert_eq!(edge_at(chord, std::slice::from_ref(&edge)), None);
+    // The ends are on it.
     assert_eq!(
-        edge_at(Point { x: 60., y: 40. }, &[corner]).as_deref(),
+        edge_at(a, std::slice::from_ref(&edge)).as_deref(),
         Some("c")
     );
+    assert_eq!(edge_at(b, &[edge]).as_deref(), Some("c"));
 }
 
 #[test]

@@ -35,6 +35,17 @@ fn the_in_report_button_stores_the_opposite_of_the_effective_value(cx: &mut Test
 }
 
 #[gpui::test]
+fn the_inspector_header_shows_the_icon_tile_of_the_picked_node(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let mut visual = open_board(&s, &ticket(json!({})), cx);
+    let visual = &mut visual;
+    assert!(visual.debug_bounds("wf-inspector-icon").is_none());
+    event(&s, visual, GraphEvent::Click("dev".into()));
+    // The tile is the one the card draws (`type_tile`), tinted by the node type.
+    assert!(visual.debug_bounds("wf-inspector-icon").is_some());
+}
+
+#[gpui::test]
 fn the_reuse_switch_shows_on_sessions_in_a_loop_body_only(cx: &mut TestAppContext) {
     let s = setup(cx);
     let mut visual = open_board(&s, &ticket(json!({})), cx);
