@@ -39,7 +39,7 @@ impl Write for Input {
 pub(super) struct Wire {
     pub child: std::process::Child,
     pub stdin: Input,
-    pub rx: mpsc::Receiver<Result<Vec<u8>, String>>,
+    pub rx: super::intake::Lines,
     pub tail: Arc<Mutex<Vec<u8>>>,
     reader: Option<thread::JoinHandle<()>>,
     stderr_reader: Option<thread::JoinHandle<()>>,
@@ -97,27 +97,15 @@ impl Wire {
                 }
             }
         });
-        let (tx, rx) = mpsc::sync_channel(16);
-        let reader = thread::spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            loop {
-                let mut bytes = Vec::new();
-                // Match the Tauri transport: history and tool snapshots can be
-                // large, so read each complete JSON line without a size cap.
-                match reader.read_until(b'\n', &mut bytes) {
-                    Ok(0) => break,
-                    Ok(_) => {
-                        if tx.send(Ok(bytes)).is_err() {
-                            break;
-                        }
-                    }
-                    Err(e) => {
-                        let _ = tx.send(Err(e.to_string()));
-                        break;
-                    }
-                }
-            }
-        });
+        let (rx, reader) = super::intake::spawn(
+            stdout,
+            #[cfg(test)]
+            request
+                .settings
+                .environment
+                .get(super::intake::HOLD_READER)
+                .map(PathBuf::from),
+        );
         let tail = Arc::new(Mutex::new(Vec::new()));
         let stderr_tail = tail.clone();
         let stderr_reader = thread::spawn(move || {
@@ -157,8 +145,10 @@ impl Drop for Wire {
     fn drop(&mut self) {
         self.stdin.sender.take();
         // Disconnect before joining so a bounded stdout sender cannot deadlock.
-        let (_, empty) = mpsc::channel();
-        drop(std::mem::replace(&mut self.rx, empty));
+        drop(std::mem::replace(
+            &mut self.rx,
+            super::intake::Lines::closed(),
+        ));
         let pid = self.child.id();
         let threads = [
             self.writer.take(),
@@ -183,8 +173,10 @@ impl Drop for Wire {
             let _ = writer.join();
         }
         // Disconnect before joining so a bounded stdout sender cannot deadlock.
-        let (_, empty) = mpsc::channel();
-        drop(std::mem::replace(&mut self.rx, empty));
+        drop(std::mem::replace(
+            &mut self.rx,
+            super::intake::Lines::closed(),
+        ));
         if let Some(t) = self.reader.take() {
             let _ = t.join();
         }
@@ -874,6 +866,13 @@ for line in sys.stdin:
         }
     }
 
+    fn quiet_shell() -> &'static str {
+        ["/usr/bin/true", "/bin/true"]
+            .into_iter()
+            .find(|path| Path::new(path).exists())
+            .expect("a `true` binary")
+    }
+
     /// Re-run `name` in a child test process: the idle pool is process-wide.
     fn in_child(name: &str, marker: &str) -> bool {
         if std::env::var_os(marker).is_some() {
@@ -882,6 +881,10 @@ for line in sys.stdin:
         let output = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", name, "--nocapture"])
             .env(marker, "1")
+            // The first launch in a fresh process reads the login shell's PATH (`$SHELL -lic
+            // printenv`, up to 5s). A shell that prints nothing keeps that out of the
+            // time the pid files take to appear.
+            .env("SHELL", quiet_shell())
             .output()
             .unwrap();
         assert!(
@@ -904,7 +907,11 @@ for line in sys.stdin:
             format!(
                 r#"#!/usr/bin/env python3
 import json,os,subprocess,sys
-open({agent:?},'w').write(str(os.getpid()))
+def record(path,pid):
+ # Complete before it is visible: a reader never sees an empty or partial pid.
+ with open(path+'.tmp','w') as f: f.write(str(pid))
+ os.replace(path+'.tmp',path)
+record({agent:?},os.getpid())
 def send(v): print(json.dumps(v),flush=True)
 for line in sys.stdin:
  v=json.loads(line)
@@ -912,7 +919,7 @@ for line in sys.stdin:
  elif v.get('id')==2: send({{'id':2,'result':{{'thread':{{'id':'archive-thread'}}}}}})
  elif v.get('id')==3:
   helper=subprocess.Popen(['sleep','300'])
-  open({helper:?},'w').write(str(helper.pid))
+  record({helper:?},helper.pid)
   if {finish}:
    send({{'method':'item/agentMessage/delta','params':{{'itemId':'answer','delta':'ok'}}}})
    send({{'method':'turn/completed','params':{{'turn':{{'status':'completed'}}}}}})
@@ -927,13 +934,39 @@ for line in sys.stdin:
         (binary, agent_pid, helper_pid)
     }
 
+    type Turn = thread::JoinHandle<Result<(), String>>;
+
+    /// The pid recorded at `path`, or a failure as soon as the turn that should have started
+    /// the process is over without it, carrying the turn's own error.
+    fn pid_of_running(path: &Path, turn: &mut Option<Turn>) -> i32 {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            // The turn is checked first: a pid written before its end is still seen below.
+            let ended = turn.as_ref().is_some_and(|turn| turn.is_finished());
+            if let Some(pid) = read_pid(path) {
+                return pid;
+            }
+            if ended {
+                let outcome = turn.take().unwrap().join();
+                panic!(
+                    "the turn ended before {} had a pid: {outcome:?}",
+                    path.display()
+                );
+            }
+            assert!(Instant::now() < deadline, "no pid in {}", path.display());
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn read_pid(path: &Path) -> Option<i32> {
+        std::fs::read_to_string(path).ok()?.trim().parse().ok()
+    }
+
     fn pid_of(path: &Path) -> i32 {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            if let Ok(text) = std::fs::read_to_string(path) {
-                if let Ok(pid) = text.trim().parse() {
-                    return pid;
-                }
+            if let Some(pid) = read_pid(path) {
+                return pid;
             }
             assert!(Instant::now() < deadline, "no pid in {}", path.display());
             thread::sleep(Duration::from_millis(20));
@@ -997,14 +1030,20 @@ for line in sys.stdin:
         let (binary, agent, helper) = fake_agent_with_helper(dir.path(), false);
         configure(1);
         let cancel = Arc::new(AtomicBool::new(false));
-        let turn = {
+        let mut turn = Some({
             let (cancel, request) = (cancel.clone(), request(binary, dir.path()));
             thread::spawn(move || process::owned_by(SESSION, || run(request, cancel, |_| Ok(()))))
-        };
-        let (agent, helper) = (pid_of(&agent), pid_of(&helper));
+        });
+        let (agent, helper) = (
+            pid_of_running(&agent, &mut turn),
+            pid_of_running(&helper, &mut turn),
+        );
         cancel.store(true, Ordering::Relaxed);
         crate::provider::retire_session(SESSION);
-        assert!(turn.join().unwrap().is_err(), "the turn ends");
+        assert!(
+            turn.take().unwrap().join().unwrap().is_err(),
+            "the turn ends"
+        );
         assert_both_gone(agent, helper);
         thread::sleep(Duration::from_millis(500));
         assert!(

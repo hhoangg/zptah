@@ -28,6 +28,7 @@ mod compaction;
 pub(crate) mod devin;
 mod discovery;
 mod follow_up;
+mod intake;
 mod kind;
 mod lifecycle;
 mod limits;
@@ -75,10 +76,75 @@ mod tasks;
 pub use rewind::{rewind_last_turn, supports_rewind, RewindError};
 #[cfg(all(test, unix))]
 mod text_tests;
+#[cfg(all(test, unix))]
+mod visual_order_tests;
 pub use kind::Kind;
 
 const BATCH_BYTES: usize = 64 * 1024;
 const TICK: Duration = Duration::from_millis(16);
+/// A publication is released once the text that precedes it has been received, or
+/// when no more of the provider's output has been received for this long (a line
+/// the provider left unterminated would otherwise hold the visual back for good).
+/// Time spent receiving a backlog does not count: only a stall does.
+const RELEASE_AFTER: Duration = Duration::from_secs(2);
+
+/// `RELEASE_AFTER`, which a test can raise so that its outcome does not depend on
+/// how long the machine takes.
+fn release_after() -> Duration {
+    #[cfg(test)]
+    if let Some(longer) = RELEASE_AFTER_OVERRIDE.with(|cell| cell.get()) {
+        return longer;
+    }
+    RELEASE_AFTER
+}
+
+#[cfg(test)]
+thread_local! {
+    static RELEASE_AFTER_OVERRIDE: std::cell::Cell<Option<Duration>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// A publication that waits for the provider's earlier output to reach the run loop.
+struct Waiting {
+    /// Publications accepted when the wait began; they are shown once it ends.
+    publications: u64,
+    /// Bytes the provider had written then.
+    written: u64,
+    /// Bytes received when the output last moved, and when that was.
+    delivered: u64,
+    progress_at: Instant,
+}
+
+/// What the run loop does with its buffered events after one receive.
+#[derive(Debug, PartialEq, Eq)]
+enum Flush {
+    /// Emit the buffered events.
+    Events,
+    /// Emit nothing, only let the consumer drain visual publications.
+    Heartbeat,
+    /// Keep buffering.
+    Wait,
+}
+
+/// An emit that drains visual publications must come after every event that
+/// already reached the loop, or a visual is saved above text that preceded it.
+/// So a bare heartbeat is never chosen while text is held back: the held text
+/// is flushed within a tick, and that emit drains the publications after it.
+fn flush_step(has_pending: bool, due: bool, visual_bridge: bool) -> Flush {
+    if has_pending {
+        if due {
+            Flush::Events
+        } else {
+            Flush::Wait
+        }
+    } else if visual_bridge {
+        // A publication may arrive while the provider waits for its tool
+        // result and therefore emits no stream events.
+        Flush::Heartbeat
+    } else {
+        Flush::Wait
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Request {
@@ -1895,6 +1961,9 @@ fn run_operation(
     let mut skipped = Vec::<u8>::new();
     let mut frames = 0usize;
     let mut annotated = false;
+    // Publications are shown only once the text written before them has been
+    // received (see `visual_bridge::Gate`).
+    let mut gate = crate::visual_bridge::Gate::open(&protocol.request.settings.environment);
     let result = (|| {
         protocol.probe = probe;
         protocol.compact = compact;
@@ -1934,6 +2003,7 @@ fn run_operation(
         let started = Instant::now();
         let mut ready_emitted = false;
         let mut interrupted = false;
+        let mut waiting: Option<Waiting> = None;
         loop {
             // A gate request is answered by this run: shown as a card while a user can answer it,
             // denied otherwise.
@@ -2115,17 +2185,56 @@ fn run_operation(
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
-            if !pending.is_empty()
-                && (last_emit.elapsed() >= TICK || pending_bytes >= BATCH_BYTES || protocol.done)
-            {
-                emit(std::mem::take(&mut pending))?;
-                pending_bytes = 0;
-                last_emit = Instant::now();
+            let mut released = false;
+            if let Some(gate) = gate.as_mut() {
+                if protocol.done {
+                    // Nothing is read after the completing frame, and the provider
+                    // only finishes once its tool calls have been answered.
+                    gate.release(gate.published());
+                    waiting = None;
+                } else {
+                    // Order matters: the publications first, then the bytes the
+                    // provider has written. Text before a publication is among them.
+                    if waiting.is_none() && gate.unreleased() {
+                        waiting = Some(Waiting {
+                            publications: gate.published(),
+                            written: rx.intake().written(),
+                            delivered: rx.intake().delivered(),
+                            progress_at: Instant::now(),
+                        });
+                    }
+                    if let Some(wait) = waiting.as_mut() {
+                        let delivered = rx.intake().delivered();
+                        if delivered > wait.delivered {
+                            wait.delivered = delivered;
+                            wait.progress_at = Instant::now();
+                        }
+                        if delivered >= wait.written
+                            || wait.progress_at.elapsed() >= release_after()
+                        {
+                            gate.release(wait.publications);
+                            waiting = None;
+                            released = true;
+                        }
+                    }
+                }
             }
-            // A visual publication may arrive while the provider is waiting
-            // for its tool result and therefore emits no stream events.
-            if crate::visual_bridge::configured(&protocol.request.settings.environment) {
-                emit(Vec::new())?;
+            let step = flush_step(
+                !pending.is_empty(),
+                released
+                    || last_emit.elapsed() >= TICK
+                    || pending_bytes >= BATCH_BYTES
+                    || protocol.done,
+                gate.is_some(),
+            );
+            match step {
+                Flush::Events => {
+                    emit(std::mem::take(&mut pending))?;
+                    pending_bytes = 0;
+                    last_emit = Instant::now();
+                }
+                Flush::Heartbeat => emit(Vec::new())?,
+                Flush::Wait => {}
             }
             if protocol.done {
                 if interrupted {
@@ -2178,7 +2287,9 @@ fn run_operation(
             pending.push(Event::UsageLimited(limit));
         }
     }
-    if !pending.is_empty() {
+    // Whatever was published is shown with the last events, even after a failure.
+    let gated = gate.take().is_some();
+    if !pending.is_empty() || gated {
         let _ = emit(std::mem::take(&mut pending));
     }
     if eligible
@@ -2200,6 +2311,21 @@ fn run_operation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flush_step_never_heartbeats_while_text_is_pending() {
+        for due in [false, true] {
+            for bridge in [false, true] {
+                let step = flush_step(true, due, bridge);
+                assert_ne!(step, Flush::Heartbeat, "due={due} bridge={bridge}");
+                assert_eq!(step == Flush::Events, due);
+            }
+        }
+        assert_eq!(flush_step(false, false, true), Flush::Heartbeat);
+        assert_eq!(flush_step(false, true, true), Flush::Heartbeat);
+        assert_eq!(flush_step(false, false, false), Flush::Wait);
+    }
+
     #[test]
     fn the_mcp_config_is_a_private_file_holding_the_servers() {
         let token = concat!("fake-gate-", "token");
