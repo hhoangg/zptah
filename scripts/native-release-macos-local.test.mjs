@@ -2,7 +2,7 @@
 // nothing here runs cargo, pushes to git or calls gh.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -1493,7 +1493,7 @@ test("the native:check stamp is gone from the script", () => {
   assert.ok(!/rustcVersion/.test(script));
 });
 
-test("native-macos.yml starts only by dispatch or nightly schedule, never from a PR, with timeouts and only the sccache secrets", () => {
+test("native-macos.yml starts only by dispatch or nightly schedule, never from a PR, with timeouts and no secrets", () => {
   const text = read(`.github/workflows/${MACOS_WORKFLOW_FILE}`);
   const code = text.replace(/^\s*#.*$/gm, "");
   const onBlock = /^on:\n((?:  .*\n|\n)+?)(?=\S)/m.exec(code)[1];
@@ -1506,7 +1506,8 @@ test("native-macos.yml starts only by dispatch or nightly schedule, never from a
   assert.equal((code.match(/actions: read/g) ?? []).length, 1);
   assert.match(code, /\n  gate:\n[\s\S]*?permissions:\n      actions: read\n      contents: read\n/);
   const secrets = [...new Set([...code.matchAll(/secrets\.([A-Z_0-9]+)/g)].map((m) => m[1]))].sort();
-  assert.deepEqual(secrets, ["SCCACHE_R2_ACCESS_KEY_ID", "SCCACHE_R2_BUCKET", "SCCACHE_R2_ENDPOINT", "SCCACHE_R2_SECRET_ACCESS_KEY"]);
+  assert.deepEqual(secrets, []);
+  assert.ok(!/secrets\./.test(code));
   assert.match(code, /^concurrency:\n  group: native-macos-\$\{\{ github\.sha \}\}\n  cancel-in-progress: false/m);
   const jobs = [...code.slice(code.indexOf("\njobs:\n")).matchAll(/^  ([a-z][a-z0-9-]*):\s*$/gm)].map((m) => m[1]);
   assert.deepEqual(jobs, ["gate", "macos"]);
@@ -1519,24 +1520,9 @@ test("native-macos.yml starts only by dispatch or nightly schedule, never from a
   assert.match(code, /\n    timeout-minutes: 120\n/);
   assert.ok(code.includes("run: npm run native:check"));
   assert.ok(code.includes("npm ci"));
-  // sccache: pinned action, dependencies only, no secret echo, no tracing.
-  assert.match(code, /mozilla-actions\/sccache-action@v\d+\.\d+\.\d+/);
-  assert.ok(code.includes("RUSTC_WRAPPER=$GITHUB_WORKSPACE/scripts/ci/sccache-deps-only.sh"));
-  assert.ok(!/set -x|SCCACHE_LOG/.test(code));
-  assert.ok(code.includes("SCCACHE_S3_KEY_PREFIX: macos-arm64/native-dev"));
-  assert.ok(code.includes("SCCACHE_S3_RW_MODE: READ_WRITE") && !code.includes("READ_ONLY"));
-  assert.ok(code.includes("SCCACHE_IGNORE_SERVER_IO_ERROR=1") && code.includes("SCCACHE_IDLE_TIMEOUT"));
-  assert.ok(code.includes('::add-mask::$SCCACHE_ENDPOINT') && code.includes('::add-mask::$host') && code.includes('::add-mask::$SCCACHE_BUCKET'));
-  // The credentials live in the env of two steps only (start and size report), never in GITHUB_ENV,
-  // and the start step wires them on main only.
-  const env = code.slice(code.indexOf("echo \"enabled=true\""));
-  assert.ok(!/AWS_|SECRET|SCCACHE_BUCKET|SCCACHE_ENDPOINT/.test(env.slice(0, env.indexOf("GITHUB_ENV") + 10)), "no credential is written to GITHUB_ENV");
-  const stepsWithSecrets = code.split(/\n      - /).filter((step) => /secrets\./.test(step));
-  assert.deepEqual(stepsWithSecrets.map((step) => /name: (.*)/.exec(step)[1]), ["Start sccache", "R2 cache size"]);
-  assert.ok(/AWS_ACCESS_KEY_ID: \$\{\{ github\.ref == 'refs\/heads\/main' && secrets\./.test(code));
-  assert.ok(!/GITHUB_ENV[\s\S]*AWS_/.test(code.slice(code.indexOf("Start sccache"), code.indexOf("name: Disk before"))));
-  assert.match(code, /rust_cache:\n        description: .*\n        type: boolean\n        default: true/);
-  assert.ok(code.includes("if: github.event_name != 'workflow_dispatch' || inputs.rust_cache"));
+  // No sccache, R2 or rust_cache wiring; rust-cache saves only after a successful run.
+  assert.ok(!/sccache|SCCACHE|RUSTC_WRAPPER|rust_cache|\bR2\b/.test(code));
+  assert.ok(code.includes("cache-on-failure: false"));
   assert.ok(code.includes('CARGO_INCREMENTAL: "0"'));
   // The same nextest version as native.yml.
   const nextest = /tool: (nextest@[\d.]+)/.exec(read(".github/workflows/native.yml"))[1];
@@ -1545,30 +1531,6 @@ test("native-macos.yml starts only by dispatch or nightly schedule, never from a
   for (const file of ["native.yml", "native-release-monoptah.yml"])
     assert.ok(!/runs-on:.*macos|os: .*macos|- os: macos/.test(read(`.github/workflows/${file}`)), file);
   assert.ok(macosDispatchArgs().includes("native-macos.yml"));
-});
-
-// Shell scripts that run only on the macOS and Linux runners; Windows has no sh to run them.
-test("the sccache wrapper sends only dependencies outside the checkout through sccache", { skip: process.platform === "win32" }, () => {
-  const wrapper = join(root, "scripts/ci/sccache-deps-only.sh");
-  const dir = mkdtempSync(join(tmpdir(), "wrapper-"));
-  writeFileSync(join(dir, "sccache"), "#!/bin/sh\necho \"sccache $*\"\n", { mode: 0o755 });
-  const base = { PATH: `${dir}:/usr/bin:/bin` };
-  const run = (env, args = ["echo", "direct"]) => spawnSync(wrapper, args, { encoding: "utf8", env: { ...base, ...env } }).stdout.trim();
-  assert.equal(run({}, ["rustc", "-vV"]), "sccache rustc -vV");
-  assert.equal(run({ CARGO_PRIMARY_PACKAGE: "1" }), "direct");
-  // Workspace and path crates are compiled directly; a sibling directory with the same prefix is not.
-  const ws = { GITHUB_WORKSPACE: "/x/repo/" };
-  assert.equal(run({ ...ws, CARGO_MANIFEST_DIR: "/x/repo/crates/monocode-core" }), "direct");
-  assert.equal(run({ ...ws, CARGO_MANIFEST_DIR: "/x/repo/vendor/gpui-pre" }), "direct");
-  assert.equal(run({ ...ws, CARGO_MANIFEST_DIR: "/x/repo" }), "direct");
-  assert.equal(run({ ...ws, CARGO_MANIFEST_DIR: "/x/repo2/crates/a" }, ["rustc"]), "sccache rustc");
-  assert.equal(run({ GITHUB_WORKSPACE: "/x/repo", CARGO_MANIFEST_DIR: "/Users/r/.cargo/registry/src/serde-1" }, ["rustc"]), "sccache rustc");
-  // Without GITHUB_WORKSPACE only the primary rule applies.
-  assert.equal(run({ CARGO_MANIFEST_DIR: "/x/repo/crates/a" }, ["rustc"]), "sccache rustc");
-  // No sccache binary: the compiler runs directly.
-  const none = spawnSync(wrapper, ["echo", "direct"], { encoding: "utf8", env: { PATH: "/usr/bin:/bin" } });
-  assert.equal(none.stdout.trim(), "direct");
-  assert.ok(statSync(wrapper).mode & 0o111, "executable");
 });
 
 test("--recheck reuses a run that is in progress even when an older run passed, and dispatches nothing", async () => {

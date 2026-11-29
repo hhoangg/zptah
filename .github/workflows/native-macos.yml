@@ -19,16 +19,9 @@ name: zptah macOS check
 #   gh workflow run native-macos.yml --repo hhoangg/zptah --ref main
 #
 # Building, signing and packaging the macOS app stay on the maintainer's Mac
-# (the signing certificate exists only there). The only secrets are the optional
-# R2 credentials of the sccache cache, wired on main only; without them the job runs
-# without sccache.
+# (the signing certificate exists only there). This job uses no secrets.
 on:
   workflow_dispatch:
-    inputs:
-      rust_cache:
-        description: "Restore and save the rust-cache of the target directory. Set false to measure a warm sccache run."
-        type: boolean
-        default: true
   schedule:
     # 19:00 UTC is 02:00 in UTC+7.
     - cron: "0 19 * * *"
@@ -109,57 +102,16 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest@0.9.151
-      # Scheduled runs always use it; a dispatch can turn it off (rust_cache=false) to
-      # measure what sccache alone saves.
-      - if: github.event_name != 'workflow_dispatch' || inputs.rust_cache
-        uses: Swatinem/rust-cache@v2
+      # Save the cache only after a successful run. A failed run would save a cache
+      # missing the targets it never built, and a full-match restore never re-saves it,
+      # so later runs would keep rebuilding them. The "-v2" suffix retires the cache
+      # that an earlier failed run saved this way.
+      - uses: Swatinem/rust-cache@v2
         with:
           workspaces: crates/monocode-gpui
-          shared-key: macos-check
-          cache-on-failure: true
+          shared-key: macos-check-v2
+          cache-on-failure: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # Optional sccache on Cloudflare R2, for dependencies outside the checkout only (see
-      # scripts/ci/sccache-deps-only.sh). Only on main (nightly and dispatch): the secrets are
-      # wired to nothing else, so a run from another ref never gets a token.
-      # The R2 credentials are in the env of the "Start sccache" step alone. The sccache server
-      # started there keeps them for the whole job (the client only talks to the running
-      # server), so no later step, action or script sees them and none goes to GITHUB_ENV.
-      - name: Install sccache
-        if: github.ref == 'refs/heads/main'
-        continue-on-error: true
-        uses: mozilla-actions/sccache-action@v0.0.9
-      - name: Start sccache
-        id: sccache
-        if: github.ref == 'refs/heads/main'
-        env:
-          AWS_ACCESS_KEY_ID: ${{ github.ref == 'refs/heads/main' && secrets.SCCACHE_R2_ACCESS_KEY_ID || '' }}
-          AWS_SECRET_ACCESS_KEY: ${{ github.ref == 'refs/heads/main' && secrets.SCCACHE_R2_SECRET_ACCESS_KEY || '' }}
-          SCCACHE_ENDPOINT: ${{ github.ref == 'refs/heads/main' && secrets.SCCACHE_R2_ENDPOINT || '' }}
-          SCCACHE_BUCKET: ${{ github.ref == 'refs/heads/main' && secrets.SCCACHE_R2_BUCKET || '' }}
-          SCCACHE_REGION: auto
-          SCCACHE_S3_KEY_PREFIX: macos-arm64/native-dev
-          SCCACHE_S3_RW_MODE: READ_WRITE
-          SCCACHE_IDLE_TIMEOUT: "0"
-        run: |
-          if [ -z "$AWS_ACCESS_KEY_ID" ] || [ -z "$AWS_SECRET_ACCESS_KEY" ] || [ -z "$SCCACHE_ENDPOINT" ] || [ -z "$SCCACHE_BUCKET" ]; then
-            echo "::notice::sccache is off: the R2 secrets are not all set."
-            exit 0
-          fi
-          host="${SCCACHE_ENDPOINT#https://}"
-          host="${host%%/*}"
-          echo "::add-mask::$SCCACHE_ENDPOINT"
-          echo "::add-mask::$host"
-          echo "::add-mask::$SCCACHE_BUCKET"
-          if ! command -v sccache >/dev/null 2>&1 || ! sccache --start-server >/dev/null 2>&1; then
-            echo "::warning::sccache could not be started, so the job runs without it."
-            sccache --stop-server >/dev/null 2>&1 || true
-            exit 0
-          fi
-          echo "enabled=true" >> "$GITHUB_OUTPUT"
-          {
-            echo "RUSTC_WRAPPER=$GITHUB_WORKSPACE/scripts/ci/sccache-deps-only.sh"
-            echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1"
-          } >> "$GITHUB_ENV"
       - name: Disk before
         run: |
           {
@@ -187,32 +139,5 @@ jobs:
             echo "### Disk after native:check"
             echo '```'
             df -h /
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-      - name: sccache statistics
-        if: always() && steps.sccache.outputs.enabled == 'true'
-        run: sccache --show-stats
-      # Only the two summary lines of the listing are kept: no keys, no endpoint.
-      - name: R2 cache size
-        if: always() && steps.sccache.outputs.enabled == 'true'
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.SCCACHE_R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_R2_SECRET_ACCESS_KEY }}
-          SCCACHE_ENDPOINT: ${{ secrets.SCCACHE_R2_ENDPOINT }}
-          SCCACHE_BUCKET: ${{ secrets.SCCACHE_R2_BUCKET }}
-          AWS_DEFAULT_REGION: auto
-        run: |
-          size() {
-            aws s3 ls "s3://$SCCACHE_BUCKET/$1" --recursive --summarize --endpoint-url "$SCCACHE_ENDPOINT" 2>/dev/null | grep -E '^ *Total (Objects|Size):' || echo "(could not read the bucket)"
-          }
-          {
-            echo "### sccache R2 usage (free tier: 10 GB)"
-            echo "Prefix macos-arm64/native-dev/ (bytes):"
-            echo '```'
-            size "macos-arm64/native-dev/"
-            echo '```'
-            echo "Whole bucket (bytes):"
-            echo '```'
-            size ""
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
