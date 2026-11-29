@@ -226,18 +226,86 @@ impl Conversation {
     pub(crate) fn chief_queue_paused(&self) -> bool {
         self.follow_ups.state.paused
     }
+    /// The model list of the Chief's chat: Claude's only, whatever harness the chat is on at
+    /// this moment (a failed correction must not leave the picker on the wrong one).
+    pub(super) fn chief_model_list(&self, cx: &mut Context<ModelList>) -> ModelList {
+        let on_claude = self.summary.provider == Kind::Claude.id();
+        ModelList::new_only(
+            Kind::Claude,
+            self.model.clone().filter(|_| on_claude),
+            &self.summary.cwd,
+            if on_claude {
+                self.settings.account.clone()
+            } else {
+                Default::default()
+            },
+            cx,
+        )
+    }
+    /// Whether this is the Chief's own chat.
+    pub(crate) fn is_chief_chat(&self) -> bool {
+        self.settings.mono.as_ref().is_some_and(|m| m.is_chief())
+    }
+    /// Whether the chat still has anything of another harness: it is not on Claude, or a
+    /// switch or handoff from another harness is pending.
+    pub(crate) fn chief_needs_correction(&self) -> bool {
+        let claude = Kind::Claude.id();
+        self.summary.provider != claude
+            || self
+                .settings
+                .pending_provider_switch
+                .as_ref()
+                .is_some_and(|pending| pending.from != claude)
+            || self
+                .settings
+                .handoff
+                .as_ref()
+                .is_some_and(|handoff| handoff.from != claude)
+    }
+    /// Moves a chat saved on another harness back to Claude Code, the only harness the Chief
+    /// can run on: provider (and the store row), the Chief's model or the app's Claude default
+    /// (a model of another harness is never carried over), and no pending switch or handoff.
+    /// The account is not set here: a switch back restores the old Claude thread with its
+    /// account, and the owner of the Chief moves it later through `switch_account`, which
+    /// carries the thread (`Monos::chief_reconcile_account`). Does nothing to a chat that is fine. Returns false when it
+    /// could not be applied now (a handoff is being prepared); the caller retries later.
+    pub(crate) fn chief_correct(
+        &mut self,
+        chief: &monocode_core::mono::chief::Chief,
+        default_model: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.chief_needs_correction() {
+            return true;
+        }
+        if self.summary.provider != Kind::Claude.id() {
+            let model = chief.model.clone().or(default_model);
+            if self
+                .mono_config(Kind::Claude, model, std::collections::HashMap::new(), cx)
+                .is_err()
+            {
+                return false;
+            }
+        }
+        self.settings.pending_provider_switch = None;
+        self.settings.handoff = None;
+        self.save_settings(cx);
+        cx.notify();
+        true
+    }
     /// Applies the Chief's model and effort to its open chat, as a Mono's settings do: the next
-    /// turn reads them and a reply still going is untouched. The caller has checked that the
-    /// Chief runs on Claude Code, the only harness it can use. `default_model` is the app's choice for that
-    /// harness, used while the Chief names no model.
+    /// turn reads them and a reply still going is untouched. A chat on another harness is
+    /// corrected first ([`Conversation::chief_correct`]). `default_model` is the app's choice
+    /// for Claude, used while the Chief names no model.
     pub(crate) fn chief_apply_settings(
         &mut self,
         chief: &monocode_core::mono::chief::Chief,
         default_model: Option<String>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
+        let corrected = self.chief_correct(chief, default_model.clone(), cx);
         let model = chief.model.clone().or(default_model);
-        if self.summary.provider != Kind::Claude.id() || self.model != model {
+        if corrected && self.model != model {
             let _ = self.mono_config(Kind::Claude, model, std::collections::HashMap::new(), cx);
         }
         // A chat that answers at once: low effort unless the owner chose otherwise.
@@ -250,6 +318,7 @@ impl Conversation {
             self.save_settings(cx);
             cx.notify();
         }
+        corrected
     }
     /// A command the app puts into the session on the owner's behalf (a Chief command): the
     /// message is queued behind what the session is doing, and the owner's composer text,
@@ -1133,6 +1202,9 @@ impl Conversation {
                 .try_global::<crate::settings::Preferences>()
                 .map(|p| p.hidden_for(&self.summary.cwd))
                 .unwrap_or_default();
+            if self.is_chief_chat() {
+                return self.chief_model_list(cx);
+            }
             ModelList::new_for(
                 provider,
                 self.model.clone(),

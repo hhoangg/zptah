@@ -146,17 +146,13 @@ impl Monos {
             return json!({"enabled": false});
         };
         let kind = self.chief_kind();
-        let refused = kind != Kind::Claude;
-        let line = if refused {
-            monocode_core::provider::CHIEF_HARNESS_REFUSAL.to_owned()
-        } else if let Some(status) = &self.chief_status {
-            status.clone()
-        } else {
-            "Claude Code".to_owned()
-        };
+        let line = self
+            .chief_status
+            .clone()
+            .unwrap_or_else(|| "Claude Code".to_owned());
         let mut harness = json!({
             "id": kind.id(),
-            "ok": !refused && self.chief_status.is_none(),
+            "ok": self.chief_status.is_none(),
             "line": line,
         });
         if let Some(model) = &chief.model {

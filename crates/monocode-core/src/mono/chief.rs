@@ -164,6 +164,18 @@ impl Chief {
         self.harness = keep(self.harness.take());
         self.model = keep(self.model.take()).filter(|_| self.harness.is_some());
         self.effort = keep(self.effort.take());
+        // The Chief runs on Claude Code only (`provider::CHIEF_HARNESS_REFUSAL`). A stored
+        // harness that is anything else (an older build let the owner pick one) is dropped, and
+        // so are its model and effort: they are ids of that harness, not Claude Code ones.
+        if self
+            .harness
+            .as_deref()
+            .is_some_and(|h| crate::provider::Kind::parse(h) != Some(crate::provider::Kind::Claude))
+        {
+            self.harness = None;
+            self.model = None;
+            self.effort = None;
+        }
         self.account = keep(self.account.take());
         trim_history(&mut self.proposals);
     }

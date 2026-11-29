@@ -102,23 +102,16 @@ fn the_chief_chat_reads_and_sends_as_conversation_chief(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn the_chief_chat_is_refused_when_the_chief_is_off_or_its_harness_is_refused(
+fn the_chief_chat_is_refused_when_the_chief_is_off_and_a_stale_harness_is_not(
     cx: &mut TestAppContext,
 ) {
     let w = world(cx, "codex");
-    let reason = ask(
-        &w,
-        &control(),
-        "conversation.send",
-        json!({"conversationId": "chief", "text": "hi"}),
-        cx,
-    )
-    .unwrap_err();
-    assert!(
-        reason.error.contains("Claude Code only"),
-        "{}",
-        reason.error
-    );
+    // The stale harness was corrected on load: no refusal.
+    cx.update(|cx| {
+        let m = w.manager.read(cx);
+        assert_eq!(m.chief_kind(), Kind::Claude);
+        assert!(m.chief_status.is_none());
+    });
     w.manager
         .update(cx, |m, cx| m.update_chief(|c| c.enabled = false, cx));
     for method in ["conversation.read", "conversation.send"] {
@@ -213,17 +206,14 @@ fn the_profile_summarises_the_chief_read_only(cx: &mut TestAppContext) {
     assert_eq!(profile["harness"]["ok"], true);
     assert_eq!(profile["harness"]["line"], "Claude Code");
     assert!(profile["color"].as_str().unwrap().starts_with('#'));
+    // A stale harness is corrected: the profile stays healthy on Claude Code.
     w.manager.update(cx, |m, cx| {
         m.update_chief(|c| c.harness = Some("codex".into()), cx)
     });
-    let refused = ask(&w, &reader(), "chief.profile", json!({}), cx).unwrap();
-    assert_eq!(refused["harness"]["ok"], false);
-    assert!(
-        refused["harness"]["line"]
-            .as_str()
-            .unwrap()
-            .contains("Claude Code only")
-    );
+    let corrected = ask(&w, &reader(), "chief.profile", json!({}), cx).unwrap();
+    assert_eq!(corrected["harness"]["id"], "claude");
+    assert_eq!(corrected["harness"]["ok"], true);
+    assert_eq!(corrected["harness"]["line"], "Claude Code");
     w.manager
         .update(cx, |m, cx| m.update_chief(|c| c.enabled = false, cx));
     let off = ask(&w, &reader(), "chief.proposals", json!({}), cx).unwrap();

@@ -120,6 +120,35 @@ fn normalizing_keeps_the_name_and_caps_the_history() {
 }
 
 #[test]
+fn a_harness_other_than_claude_is_dropped_with_its_model_and_effort() {
+    for harness in ["codex", "antigravity", " cursor ", "no-such-harness"] {
+        let mut chief = Chief {
+            harness: Some(harness.into()),
+            model: Some("claude-opus-5-5".into()),
+            effort: Some("medium".into()),
+            account: Some("work".into()),
+            ..Default::default()
+        };
+        chief.normalize();
+        assert_eq!(chief.harness, None, "{harness}");
+        assert_eq!(chief.model, None, "{harness}");
+        assert_eq!(chief.effort, None, "{harness}");
+        // The account is not tied to the harness id; the app checks it is a Claude one.
+        assert_eq!(chief.account.as_deref(), Some("work"), "{harness}");
+    }
+    let mut claude = Chief {
+        harness: Some("claude".into()),
+        model: Some("opus".into()),
+        effort: Some("high".into()),
+        ..Default::default()
+    };
+    claude.normalize();
+    assert_eq!(claude.harness.as_deref(), Some("claude"));
+    assert_eq!(claude.model.as_deref(), Some("opus"));
+    assert_eq!(claude.effort.as_deref(), Some("high"));
+}
+
+#[test]
 fn a_launch_without_origin_loads_and_does_not_write_it() {
     let old = r#"{"sessionId":7,"cwd":"/p","title":"t","harness":"codex","model":null,"originTurn":1,"notifyOnComplete":true}"#;
     let launch: Launch = serde_json::from_str(old).unwrap();

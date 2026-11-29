@@ -272,7 +272,7 @@ fn changing_the_settings_reconfigures_the_open_chat(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn another_harness_keeps_the_chat_closed_to_the_owner_with_a_status(cx: &mut TestAppContext) {
+fn another_harness_is_corrected_to_claude_and_the_status_stays_clear(cx: &mut TestAppContext) {
     let w = world(cx, "claude");
     w.manager.update(cx, |m, cx| {
         m.update_chief(|c| c.harness = Some("codex".into()), cx)
@@ -280,23 +280,16 @@ fn another_harness_keeps_the_chat_closed_to_the_owner_with_a_status(cx: &mut Tes
     cx.run_until_parked();
     cx.update(|cx| {
         let m = w.manager.read(cx);
-        assert_eq!(
-            m.chief_status.as_deref(),
-            Some(monocode_core::provider::CHIEF_HARNESS_REFUSAL)
-        );
-        // The chat it has keeps its own harness.
-        assert_eq!(m.chief_chat().unwrap().read(cx).summary.provider, "codex");
+        assert!(m.chief_status.is_none(), "{:?}", m.chief_status);
+        assert_eq!(m.chief_chat().unwrap().read(cx).summary.provider, "claude");
+        assert_eq!(m.roster.chief.as_ref().unwrap().harness, None);
     });
-    let error = w
+    let result = w
         .manager
-        .update(cx, |m, cx| m.chief_send("hello".into(), cx))
-        .unwrap_err();
-    assert!(error.contains("Claude Code only"), "{error}");
-    // Back on Claude, the status goes.
-    w.manager.update(cx, |m, cx| {
-        m.update_chief(|c| c.harness = Some("claude".into()), cx)
-    });
-    cx.update(|cx| assert!(w.manager.read(cx).chief_status.is_none()));
+        .update(cx, |m, cx| m.chief_send("hello".into(), cx));
+    if let Err(error) = result {
+        assert!(!error.contains("Claude Code only"), "{error}");
+    }
 }
 
 #[gpui::test]
