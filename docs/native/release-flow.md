@@ -12,7 +12,7 @@ Mac (script)                                   CI (early run)
 preconditions, notes generated, toolchain
 dispatch the early run  ------------------->   plan (commit from the sha input)
 find, reuse or dispatch native-macos.yml       package linux, windows, rpm (about 20 min)
-cargo build, package                           macOS check on macos-latest (native:check)
+cargo build, package                           macOS check on macos-latest (lint, build, 3 test shards)
 recheck HEAD and tree                          await-release: waits for the tag, the release
 wait for native-macos.yml green for HEAD         and the 3 macOS files, then needs a green
 wait for native.yml green for HEAD               native.yml run for the commit
@@ -30,11 +30,14 @@ for it, and for the macOS check, only right before it tags.
 
 ## The macOS check
 
-`native-macos.yml` runs the full `npm run native:check` (native node tests, fmt, clippy
-`-D warnings`, core and GPUI tests) on `macos-latest`. It starts on `workflow_dispatch` and
-nightly (cron `0 19 * * *`, 02:00 UTC+7), never from a pull request or a push: a macOS job per
+`native-macos.yml` runs the checks of `npm run native:check` (native node tests, fmt, clippy
+`-D warnings`, core and GPUI tests) on `macos-latest`, split into parallel jobs: `lint` (node
+tests, fmt, clippy), `build` (one nextest archive of the core and GPUI tests) and `test` (3 shards
+that run the archive). The aggregate job `macOS check` (Linux) succeeds only when lint, build and
+all shards did; it is the job the script reads. At most 4 macOS jobs of one run are active at once
+(runs for different commits can overlap). It starts on `workflow_dispatch` and nightly (cron `0 19 * * *`, 02:00 UTC+7), never from a pull request or a push: a macOS job per
 push once queued about 20 jobs against GitHub's limit of 5 concurrent macOS jobs. A cheap Linux
-`Gate` job decides for the nightly run: it skips the macOS job when the ref is not main or when a
+`Gate` job decides for the nightly run: it skips the macOS jobs when the ref is not main or when a
 run of the workflow already passed its `macOS check` job for the same commit (a read error runs
 the check); a dispatch always runs. A red main is therefore re-run every night until it is green,
 with no new commit needed. That is by design.
@@ -64,8 +67,9 @@ check for this release ran on the maintainer's Mac (--local-check), not on CI." 
 notes, and refuses `--recheck` and `--macos-timeout` with it. `--dry-run` runs the check too.
 native.yml is still required.
 
-The macOS job caches the target directory with rust-cache and saves it only after a successful
-run, so a failed run never stores a cache that is missing the targets it did not build.
+The `lint` and `build` jobs cache the target directory with rust-cache under separate keys and
+save it only after a successful run, so a failed run never stores a cache that is missing the
+targets it did not build. The test shards compile nothing and use no cache.
 
 ## Release notes
 

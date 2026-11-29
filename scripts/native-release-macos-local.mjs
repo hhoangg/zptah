@@ -1,7 +1,8 @@
 // Fork-local (Monoptah). Builds and packages the macOS arm64 app of a native
 // release on the maintainer's Mac, then hands over to CI. The heavy macOS check
 // (the full npm run native:check) does not run here: it runs on GitHub's
-// macos-latest through the dispatch-only workflow native-macos.yml, and this
+// macos-latest through the dispatch-only workflow native-macos.yml (several jobs,
+// summed up by its "macOS check" job), and this
 // script requires a green run of it for the release commit. The signing
 // certificate exists only on this Mac, so building, signing and packaging stay
 // local. This script creates the tag and the release with exactly the three
@@ -270,7 +271,8 @@ export async function waitForCi(io, sha, timeoutMinutes) {
 
 // ---- The macOS check run (native-macos.yml) ----------------------------------
 // The full native:check runs on GitHub's macos-latest through a dispatch-only
-// workflow. The release needs a green run of it for HEAD. The script reuses a
+// workflow, split into lint, test build and test shard jobs. Only the aggregate job
+// "macOS check" is read here: it succeeds only when all of them did. The release needs a green run of it for HEAD. The script reuses a
 // passed or running run and dispatches one when there is none or the last one
 // failed. A run it dispatched or reused is never cancelled because of an
 // unrelated failure: the next attempt reuses it.

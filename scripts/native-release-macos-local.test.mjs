@@ -1510,16 +1510,28 @@ test("native-macos.yml starts only by dispatch or nightly schedule, never from a
   assert.ok(!/secrets\./.test(code));
   assert.match(code, /^concurrency:\n  group: native-macos-\$\{\{ github\.sha \}\}\n  cancel-in-progress: false/m);
   const jobs = [...code.slice(code.indexOf("\njobs:\n")).matchAll(/^  ([a-z][a-z0-9-]*):\s*$/gm)].map((m) => m[1]);
-  assert.deepEqual(jobs, ["gate", "macos"]);
-  // Gate: cheap Linux job; the macOS job needs it and the job name is the one the release script reads.
+  assert.deepEqual(jobs, ["gate", "lint", "build", "test", "macos"]);
+  // Gate: cheap Linux job; the macOS jobs need it and the job name is the one the release script reads.
   assert.match(code, /\n  gate:\n    name: Gate\n    runs-on: ubuntu-latest\n    timeout-minutes: 5\n/);
   assert.match(code, /\n    needs: gate\n    if: needs\.gate\.outputs\.run == 'true'\n/);
-  assert.ok(code.includes(`name: ${MACOS_JOB_NAME}\n    needs: gate`));
+  assert.match(code, /\n    needs: \[gate, build\]\n    if: needs\.gate\.outputs\.run == 'true'\n/);
   assert.match(code, /\n    runs-on: macos-latest\n/);
   assert.ok(!/-(large|xlarge)/.test(code));
-  assert.match(code, /\n    timeout-minutes: 120\n/);
-  assert.ok(code.includes("run: npm run native:check"));
-  assert.ok(code.includes("npm ci"));
+  // Every job has a timeout. The aggregate is the job the release script reads: it needs every
+  // other job and is skipped, not green, when the gate skipped the run.
+  for (const name of jobs) {
+    const from = code.indexOf(`\n  ${name}:\n`);
+    const next = code.slice(from + 1).search(/\n  [a-z][a-z0-9-]*:\n/);
+    const body = next < 0 ? code.slice(from) : code.slice(from, from + 1 + next);
+    assert.match(body, /\n    timeout-minutes: \d+\n/, name);
+  }
+  assert.ok(code.includes(`name: ${MACOS_JOB_NAME}\n    needs: [gate, lint, build, test]\n    if: \${{ !cancelled() && needs.gate.outputs.run == 'true' }}\n    runs-on: ubuntu-latest\n    timeout-minutes: 5\n`));
+  assert.ok(code.includes("for job in lint build test"));
+  // native:check is split over the jobs, not run as one: every step has a home.
+  assert.ok(!code.includes("run: npm run native:check\n"));
+  for (const step of ["npm ci", "run: npm run native:test:dev", "cargo fmt --manifest-path crates/monocode-gpui/Cargo.toml --all --check", "run: npm run native:check:mac", "cargo nextest archive", "-p monocode-core -p monocode-gpui", "--partition", "--profile ci"])
+    assert.ok(code.includes(step), step);
+  assert.ok(code.includes("shard: [1, 2, 3]"));
   // No sccache, R2 or rust_cache wiring; rust-cache saves only after a successful run.
   assert.ok(!/sccache|SCCACHE|RUSTC_WRAPPER|rust_cache|\bR2\b/.test(code));
   assert.ok(code.includes("cache-on-failure: false"));
@@ -1647,6 +1659,16 @@ test("--local-check --dry-run runs native:check, shows the notes line and never 
 });
 
 // ---- nightly runs and the macOS job ------------------------------------------------
+// A run of the split workflow: the aggregate "macOS check" decides, whatever the other jobs say.
+const splitJobs = (aggregate) => [
+  { name: "Gate", status: "completed", conclusion: "success" },
+  { name: "macOS lint (clippy, fmt, node tests)", status: "completed", conclusion: "success" },
+  { name: "macOS test build", status: "completed", conclusion: "success" },
+  { name: "macOS tests (shard 1/3)", status: "completed", conclusion: "success" },
+  { name: "macOS tests (shard 2/3)", status: "completed", conclusion: aggregate === "success" ? "success" : "failure" },
+  { name: "macOS tests (shard 3/3)", status: "completed", conclusion: "success" },
+  { name: "macOS check", status: "completed", conclusion: aggregate },
+];
 const skippedJobs = [{ name: "Gate", status: "completed", conclusion: "success" }, { name: "macOS check", status: "completed", conclusion: "skipped" }];
 
 test("a nightly (schedule) run on main whose macOS job succeeded is reused like a dispatched one", async () => {
@@ -1672,6 +1694,16 @@ test("a success run whose macOS job was skipped is not accepted: a new run is di
   await runRelease([V, "--dry-run"], dry.io);
   assert.ok(dry.logs.some((l) => /macOS check \(native-macos\.yml\) for aaaaaaaaaaaa: failed\. Last run: run 7000 \(skipped\).*would dispatch/.test(l)));
   assert.equal(macosDispatches(dry.events), 0);
+});
+
+test("a run with lint, build and shard jobs is judged by its macOS check job alone", async () => {
+  const ok = fakeIo({ macos: { runs: [{ ...green, jobs: splitJobs("success") }] } });
+  await runRelease([V], ok.io);
+  assert.equal(macosDispatches(ok.events), 0);
+  // A failed shard fails the aggregate: the run is not accepted and a new one is dispatched.
+  const bad = fakeIo({ macos: { runs: [{ ...green, jobs: splitJobs("failure") }] } });
+  await runRelease([V], bad.io);
+  assert.equal(macosDispatches(bad.events), 1);
 });
 
 test("only runs on main from a dispatch or the schedule count", () => {

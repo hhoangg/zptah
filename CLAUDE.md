@@ -223,7 +223,7 @@ in `host/VERSION` as `X.Y.Z+zptah` (semver build metadata marks the fork flavor)
 zptah (GPUI) ships for macOS arm64 (signed with a stable self-signed certificate, not notarized), Linux x86_64 and
 Windows x86_64 (unsigned installer). It has its own release flow. No macOS job
 runs automatically on GitHub Actions (a burst of pushes once queued about 20 macOS jobs against
-GitHub's limit of 5 concurrent ones, and they sat for 20 to 40 minutes). The one macOS check is
+GitHub's limit of 5 concurrent ones, and they sat for 20 to 40 minutes). The macOS check is
 the manual and nightly `native-macos.yml` (see below); the macOS app itself is built, signed and
 packaged on the maintainer's Mac (the signing certificate exists only there), everything else is
 on CI.
@@ -237,8 +237,9 @@ no native path changed) and the `CI passed` job is the single check to require f
 code or tests gated to macOS, also run the tests you touched on macOS. `npm run native:check`
 (the full gate, including the GPUI tests on macOS) runs on GitHub's `macos-latest` in
 `native-macos.yml`, which starts only on `workflow_dispatch` and a nightly schedule (never a PR or
-push; a cheap Linux gate skips the nightly macOS job when that commit already passed; the macOS
-job has a 120 minute timeout, see `docs/native/release-flow.md`).
+push; a cheap Linux gate skips the nightly macOS jobs when that commit already passed; the check is
+split into lint, one test build and 3 test shards plus the aggregate `macOS check`, see
+`docs/native/release-flow.md`).
 `native:release:mac` requires a green run of it for the release commit and dispatches
 it itself when there is none or the last one failed (`gh workflow run native-macos.yml --ref main`
 starts one by hand); it accepts a run only when its `macOS check` job succeeded. The escape hatch
@@ -334,8 +335,8 @@ Things to keep true after merging from upstream or changing repo settings:
   `MONOPTAH_MACOS_RUNNER` repository variable is unused now and can be deleted.
 - `native-macos.yml` stays `workflow_dispatch` plus the nightly `schedule` only (never push,
   pull_request, pull_request_target or workflow_run: a macOS job per push is what flooded the
-  5-job limit), one macOS job on the free `macos-latest` label with a `timeout-minutes`. It uses
-  no secrets.
+  5-job limit), its macOS jobs (lint, test build, 3 test shards) on the free `macos-latest` label, each with a
+  `timeout-minutes`. It uses no secrets.
 - Every job in `native.yml`, `native-release-monoptah.yml` and `native-macos.yml` keeps a `timeout-minutes`.
 - `native-release-monoptah.yml` keeps its per-tag concurrency group (`native-monoptah-release-<tag>`)
   and the `native-monoptah-publish` group on the `publish` job. Do not turn on `cancel-in-progress`
