@@ -96,7 +96,7 @@ You need Node.js 22+ and a stable Rust toolchain (plus Xcode on macOS). See [bui
 ```bash
 npm run native:dev     # launch with a separate development database
 npm run native:build   # create an optimized build
-npm run native:check   # full check suite
+npm run native:check   # full check suite (maintainers; agents do not run it)
 ```
 
 The native commands do not need `npm install`. Type `r` then Enter in the development terminal to rebuild and restart; there is no hot reload. Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.

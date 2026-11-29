@@ -210,8 +210,8 @@ runs fmt, clippy `-D warnings` (`-p monocode-core -p monocode-gpui --all-targets
 tests on Linux (cargo-nextest, one process per test, 3 shards; the `cargo test ... --test-threads=1`
 above is the local equivalent); Windows keeps a `cargo check`. GPUI is
 supported on Linux by the source (X11 and Wayland features, `vendor/gpui-pre-linux`). Tests gated
-to macOS and clippy of the macOS-only code (`npm run native:check:mac`) stay Mac-only, and
-`npm run native:check` still runs in full before every release. Do not report macOS-only checks
+to macOS and clippy of the macOS-only code stay out of the Linux checks: they run in
+`native-macos.yml` on GitHub (nightly or dispatched), and a release needs a green run of it. Do not report macOS-only checks
 as passing from a Linux session. The GPUI test binary needs an 8g sandbox even at 1 job (see Resources). Anything needing a Metal device, a display or the real macOS app (`native:dev`,
 `native:build`, packaging, `native:release:mac`) is Mac-only.
 

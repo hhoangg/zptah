@@ -71,5 +71,6 @@ WebView2 reader has synthetic fixture coverage on Linux; real Windows profile
 compatibility remains unverified. The reader opens only a temporary copy;
 copying an actively written profile is best-effort.
 
-The preview workflow checks core on macOS, Linux and Windows, but checks/builds
-the GUI only on macOS.
+The preview workflow (`native.yml`) checks core on Linux and Windows, tests the
+GUI on Linux and runs `cargo check` for it on Windows; `native-macos.yml`
+(nightly or dispatched) checks both on macOS.

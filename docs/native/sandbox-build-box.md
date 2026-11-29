@@ -16,8 +16,8 @@ read, store or print a token.
 | Several tickets run at once and one cargo build at a time would queue on the Mac. | You need the app window, `native:dev`, packaging or a release. |
 | You want to keep the Mac's CPU and memory free. | You only edit docs or scripts: `npm run native:test:dev` is a few seconds anywhere. |
 
-A sandbox does not replace `npm run native:check:mac` or `npm run native:check` before a
-release. It replaces the slow Linux part of the loop.
+A sandbox does not replace the macOS check (`native-macos.yml`) before a release. It replaces
+the slow Linux part of the loop.
 
 ## The recipe
 
@@ -139,8 +139,9 @@ A Linux sandbox cannot compile or run:
 - Windows-only code and the Windows build,
 - macOS-only `#[ignore]` tests and the native app window.
 
-For those, run `npm run native:check:mac` on the Mac (clippy of the macOS-only code), plus the
-macOS tests you touched, and `npm run native:check` before a release. A pass in the sandbox is
+For those, rely on `native-macos.yml` (nightly, or dispatched on the branch with
+`gh workflow run native-macos.yml --repo hhoangg/zptah --ref <branch>`); agents do not run the
+macOS checks on their machine. A release needs a green run of it for the release commit. A pass in the sandbox is
 a Linux pass; do not report it as a macOS pass. The sandbox also does not run doctests
 (`cargo test`, which the core job in CI runs), because nextest does not.
 
