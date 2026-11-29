@@ -221,6 +221,46 @@ pub fn fit_bgra(bytes: &[u8], side: u32) -> Result<image::RgbaImage, String> {
     let long = image.width().max(image.height()).max(1);
     Ok(scaled_bgra(image, f64::from(side) / f64::from(long)))
 }
+/// A sprite for a photo drawn cover-cropped in a frame. `frame_for` gets the
+/// original size and returns the frame in pixels. The center of the image is
+/// cropped to the frame's shape first, so a very wide or tall image never
+/// allocates more than the frame needs, then shrunk to the frame (never
+/// grown). Returns the sprite (BGRA) and the original size.
+pub fn cover_bgra(
+    bytes: &[u8],
+    frame_for: impl FnOnce(u32, u32) -> (u32, u32),
+) -> Result<(image::RgbaImage, (u32, u32)), String> {
+    let image = image::load_from_memory(bytes).map_err(|error| error.to_string())?;
+    let (width, height) = (image.width().max(1), image.height().max(1));
+    let (frame_w, frame_h) = frame_for(width, height);
+    let (frame_w, frame_h) = (frame_w.max(1), frame_h.max(1));
+    // The largest rectangle of the frame's shape inside the image.
+    let (crop_w, crop_h) =
+        if u64::from(width) * u64::from(frame_h) > u64::from(height) * u64::from(frame_w) {
+            (
+                ((f64::from(height) * f64::from(frame_w) / f64::from(frame_h)).round() as u32)
+                    .clamp(1, width),
+                height,
+            )
+        } else {
+            (
+                width,
+                ((f64::from(width) * f64::from(frame_h) / f64::from(frame_w)).round() as u32)
+                    .clamp(1, height),
+            )
+        };
+    let image = image.crop_imm((width - crop_w) / 2, (height - crop_h) / 2, crop_w, crop_h);
+    let image = if crop_w > frame_w || crop_h > frame_h {
+        image.thumbnail_exact(frame_w.min(crop_w), frame_h.min(crop_h))
+    } else {
+        image
+    };
+    let mut image = image.into_rgba8();
+    for pixel in image.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    Ok((image, (width, height)))
+}
 fn scaled_bgra(image: image::DynamicImage, scale: f64) -> image::RgbaImage {
     let (width, height) = (image.width(), image.height());
     let mut image = if scale < 1. {
@@ -389,6 +429,55 @@ fn mentions_in_line(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cover_sprites_match_the_frame_without_upscaling() {
+        let encode = |w, h| {
+            let mut png = Vec::new();
+            image::RgbaImage::from_pixel(w, h, image::Rgba([10, 20, 30, 255]))
+                .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+                .unwrap();
+            png
+        };
+        // The frame is 2x a 240 box with a 72 minimum short side.
+        let frame = |w: u32, h: u32| {
+            let scale = 240. / w.max(h) as f32;
+            (
+                (((w as f32 * scale).round().max(72.)) * 2.) as u32,
+                (((h as f32 * scale).round().max(72.)) * 2.) as u32,
+            )
+        };
+        let cases = [
+            ((2014, 150), (480, 144)),
+            ((150, 2014), (144, 480)),
+            ((1920, 1080), (480, 270)),
+        ];
+        for ((w, h), want) in cases {
+            let (sprite, original) = cover_bgra(&encode(w, h), frame).unwrap();
+            assert_eq!(original, (w, h));
+            assert_eq!(sprite.dimensions(), want, "{w}x{h}");
+        }
+        // Too small to cover the frame: kept as is, cropped to its shape.
+        let (sprite, _) = cover_bgra(&encode(10000, 10), frame).unwrap();
+        assert_eq!(sprite.dimensions(), (33, 10));
+        let (sprite, _) = cover_bgra(&encode(100, 50), frame).unwrap();
+        assert_eq!(sprite.dimensions(), (100, 50));
+        assert_eq!(sprite.get_pixel(0, 0).0, [30, 20, 10, 255]);
+    }
+
+    #[test]
+    fn whole_photos_keep_their_aspect_for_callers_that_draw_them_stretched() {
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(2014, 150, image::Rgba([10, 20, 30, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        // The Today notes grid draws the sprite filling a tile of the
+        // original's shape, so it must not be cropped.
+        assert_eq!(fit_bgra(&png, 480).unwrap().dimensions(), (480, 36));
+        // Cover decoding crops to the frame's shape without upscaling.
+        let (tall, _) = cover_bgra(&png, |_, _| (144, 480)).unwrap();
+        assert_eq!(tall.dimensions(), (45, 150));
+    }
+
     #[test]
     fn thumbnails_cover_the_chip_and_swap_to_bgra() {
         let mut png = Vec::new();
