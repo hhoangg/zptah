@@ -123,7 +123,7 @@ fn typed_model(extra: Value) -> Workflow {
     )
 }
 
-pub(super) fn listing(_: Kind) -> Probe {
+pub(super) fn listing(_: Kind, _: &str) -> Probe {
     Probe {
         installed: true,
         models: Some(vec![catalog::Model {
@@ -138,6 +138,7 @@ pub(super) fn listing(_: Kind) -> Probe {
             tiers: Vec::new(),
             controls: Vec::new(),
         }]),
+        ..Default::default()
     }
 }
 

@@ -97,6 +97,8 @@ fn catalog() -> ModelCatalog {
         probed: true,
         harnesses: vec![CatalogHarness {
             id: "claude".into(),
+            account: "default".into(),
+            account_missing: false,
             installed: true,
             models: Some(vec![
                 model("claude-sonnet-5", &[]),

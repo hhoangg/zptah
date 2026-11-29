@@ -898,6 +898,21 @@ impl<'a> Checker<'a> {
         )
     }
 
+    /// The shape of a step's `account`: plain text, used as written.
+    fn check_account_shape(&mut self, account: &str, at: Option<&str>) {
+        if account.trim().is_empty() || account.chars().count() > 128 {
+            self.add(
+                "account must be a non-empty text of at most 128 characters",
+                at,
+            );
+        } else if account.contains("{{") {
+            self.add(
+                "account is used as written: {{ }} templates are not filled in there",
+                at,
+            );
+        }
+    }
+
     /// A session node that runs in a codespace or sandbox: its checkout, harness and model
     /// must fit a cloud session, and `sameAs` must name an earlier cloud step of the same kind.
     fn check_target(
@@ -991,17 +1006,7 @@ impl<'a> Checker<'a> {
             }
         }
         if let Some(account) = account {
-            if account.trim().is_empty() || account.chars().count() > 128 {
-                self.add(
-                    "account must be a non-empty text of at most 128 characters",
-                    at,
-                );
-            } else if account.contains("{{") {
-                self.add(
-                    "account is used as written: {{ }} templates are not filled in there",
-                    at,
-                );
-            }
+            self.check_account_shape(account, at);
             if !matches!(target.instance, TargetInstance::New) {
                 self.add(
                     format!(
@@ -1257,14 +1262,11 @@ impl<'a> Checker<'a> {
                         model.as_deref(),
                         account.as_deref(),
                     );
-                } else if account.is_some() {
-                    // `sessions.start` takes an account without a target (it picks the provider
-                    // account of a local session). A workflow step does not offer that: its
-                    // account is the one a new cloud instance runs with.
-                    self.add(
-                        "account only applies to a cloud step (one with a target); a local step runs with the default account",
-                        Some(&node.id),
-                    );
+                } else if let Some(account) = account {
+                    // A local step runs with this app account of its harness. Whether the
+                    // account exists is judged against the catalog (`session_node_problem`),
+                    // like the model.
+                    self.check_account_shape(account, Some(&node.id));
                 }
                 if let Some(target) = nest_under {
                     self.check_session_ref(target, "nestUnder", node);

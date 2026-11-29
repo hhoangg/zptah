@@ -421,6 +421,7 @@ fn a_terminal_step_on_a_remote_project_is_refused_before_a_session_exists(cx: &m
         harness: None,
         model: None,
         effort: None,
+        account: None,
         new_worktree: false,
         worktree_cwd: None,
         parent_session_id: None,

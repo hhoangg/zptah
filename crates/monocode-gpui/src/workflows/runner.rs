@@ -923,6 +923,8 @@ impl Exec {
                 harness: harness.filter(|h| !h.is_empty()),
                 model: model.filter(|m| !m.is_empty()),
                 effort: effort.filter(|e| !e.is_empty()),
+                // A cloud step carries its account in the target (the instance's).
+                account: account.filter(|a| !a.trim().is_empty() && !is_cloud),
                 new_worktree: checkout == Checkout::NewWorktree,
                 worktree_cwd,
                 parent_session_id,

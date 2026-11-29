@@ -22,6 +22,47 @@ pub fn effort_unavailable(value: &str) -> String {
     format!("Effort \"{value}\" is not available for this model. {PICK}")
 }
 
+/// The message for an account the step names that its harness does not have. Also what a failed
+/// start reports.
+pub fn account_unavailable(selector: &str) -> String {
+    format!("Account \"{selector}\" is not available. Pick one in the step's account list.")
+}
+
+/// The account a catalog entry or a probe is for when a step names none.
+pub const DEFAULT_ACCOUNT: &str = crate::accounts::DEFAULT;
+
+/// The account a session step names, as the catalog keys it: `default` when it names none.
+pub fn account_key(account: Option<&str>) -> &str {
+    account
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+        .unwrap_or(DEFAULT_ACCOUNT)
+}
+
+/// The start of an account key that stands for the account a project has selected for the
+/// harness (what the session composer uses there), followed by the project path.
+pub const PROJECT_ACCOUNT: &str = "project:";
+
+/// A project a step names by path or folder name, when it is known before the run: a project
+/// input (`{{inputs.x}}`) is not.
+pub fn literal_project(project: &str) -> Option<&str> {
+    let project = project.trim();
+    (!project.is_empty() && !project.contains("{{")).then_some(project)
+}
+
+/// The account a session step runs with, as the catalog keys it. A step that names one has it
+/// (`default` is the CLI login). A local step that names none runs with the account its project
+/// has selected for the harness, which is `project:<path>` here, resolved by the app; when the
+/// project is only known at run time (an input), and for a cloud step, it is the CLI login.
+pub fn step_account_key(project: &str, account: Option<&str>, cloud: bool) -> String {
+    let named = account.map(str::trim).filter(|a| !a.is_empty());
+    match (named, literal_project(project)) {
+        (Some(named), _) => named.to_string(),
+        (None, Some(project)) if !cloud => format!("{PROJECT_ACCOUNT}{project}"),
+        _ => DEFAULT_ACCOUNT.to_string(),
+    }
+}
+
 /// A model a harness offers, with the effort values it accepts (none: no effort setting).
 #[derive(Clone, Debug, PartialEq)]
 pub struct CatalogModel {
@@ -36,6 +77,11 @@ pub struct CatalogModel {
 pub struct CatalogHarness {
     /// A `Kind` id (`claude`, `codex`, ...).
     pub id: String,
+    /// The app account the list belongs to, as a step names it (`default` when it names none).
+    pub account: String,
+    /// The harness has no such account (deleted, never there, or another harness's): its models
+    /// are not judged and the step is flagged.
+    pub account_missing: bool,
     pub installed: bool,
     /// None when the list could not be read: the models of this harness are then not judged.
     pub models: Option<Vec<CatalogModel>>,
@@ -61,35 +107,45 @@ impl ModelCatalog {
         }
     }
 
+    /// The harness as the default account sees it.
     pub fn harness(&self, id: &str) -> Option<&CatalogHarness> {
-        self.harnesses.iter().find(|h| h.id == id)
+        self.harness_of(id, DEFAULT_ACCOUNT)
     }
 
-    /// The catalog for `kinds`, asking `probe` about each in its own thread. Valid only for the
-    /// workflow whose `harnesses_used` produced `kinds`. The harnesses a
+    /// The harness as `account` (a step's selector, `default` for none) sees it.
+    pub fn harness_of(&self, id: &str, account: &str) -> Option<&CatalogHarness> {
+        self.harnesses
+            .iter()
+            .find(|h| h.id == id && h.account == account)
+    }
+
+    /// The catalog for `used`, asking `probe` about each (harness, account) in its own thread.
+    /// Valid only for the workflow whose `harnesses_used` produced `used`. The harnesses a
     /// workflow does not name are left out (use `harnesses_used`), so a check waits only for the
     /// CLIs it needs. A list that is missing or empty is unknown, not "no models".
     ///
     /// This blocks for as long as the slowest probe: call it off the UI thread. The probe is
     /// injected so that tests (and gpui tests) never reach real CLIs; `native_probe` is the real
     /// one.
-    pub fn for_harnesses(kinds: &[Kind], probe: impl Fn(Kind) -> Probe + Sync) -> Self {
+    pub fn for_harnesses(used: &[Used], probe: impl Fn(Kind, &str) -> Probe + Sync) -> Self {
         let probe = &probe;
         let probed: Vec<Probe> = std::thread::scope(|scope| {
-            let running: Vec<_> = kinds
+            let running: Vec<_> = used
                 .iter()
-                .map(|kind| scope.spawn(move || probe(*kind)))
+                .map(|u| scope.spawn(move || probe(u.kind, &u.account)))
                 .collect();
             running
                 .into_iter()
                 .map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
                 .collect()
         });
-        let harnesses = kinds
+        let harnesses = used
             .iter()
             .zip(probed)
-            .map(|(kind, probe)| CatalogHarness {
-                id: kind.id().to_string(),
+            .map(|(used, probe)| CatalogHarness {
+                id: used.kind.id().to_string(),
+                account: used.account.clone(),
+                account_missing: probe.account_missing,
                 installed: probe.installed,
                 models: probe
                     .models
@@ -103,17 +159,66 @@ impl ModelCatalog {
         }
     }
 
-    fn usable(&self, harness: &str) -> bool {
-        !self.probed || self.harness(harness).is_some_and(|h| h.installed)
+    fn usable(&self, harness: &str, account: &str) -> bool {
+        !self.probed
+            || self
+                .harness_of(harness, account)
+                .is_some_and(|h| h.installed && !h.account_missing)
+    }
+
+    /// Whether the catalog knows the harness has no account `account`.
+    fn lacks_account(&self, harness: &str, account: &str) -> bool {
+        self.probed
+            && self
+                .harness_of(harness, account)
+                .is_some_and(|h| h.account_missing)
     }
 }
 
-/// What a probe found for one harness.
+/// A harness with the account a workflow runs it with, as the catalog is probed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Used {
+    pub kind: Kind,
+    /// A step's account selector (an id or a label), `default` when it names none.
+    pub account: String,
+}
+
+impl Used {
+    pub fn new(kind: Kind, account: Option<&str>) -> Self {
+        Self {
+            kind,
+            account: account_key(account).to_string(),
+        }
+    }
+
+    /// The harness with an account key as `step_account_key` makes it.
+    pub fn keyed(kind: Kind, account: String) -> Self {
+        Self { kind, account }
+    }
+
+    /// The harness on its default account.
+    pub fn default_of(kind: Kind) -> Self {
+        Self::new(kind, None)
+    }
+
+    /// Each of `kinds` on its default account.
+    pub fn defaults(kinds: &[Kind]) -> Vec<Self> {
+        kinds.iter().copied().map(Self::default_of).collect()
+    }
+}
+
+/// What a probe found for one harness on one account.
+#[derive(Default)]
 pub struct Probe {
     pub installed: bool,
     /// None when the list could not be read.
     pub models: Option<Vec<crate::catalog::Model>>,
+    /// The harness has no such account: nothing was asked, and the step naming it is flagged.
+    pub account_missing: bool,
 }
+
+/// How a catalog is probed: the harness and the account selector (see `Used`).
+pub type ModelProbe = fn(Kind, &str) -> Probe;
 
 /// The setting ids React treats as reasoning effort (`EFFORT_SETTING_IDS`); OpenCode's `variant`
 /// and Pi's `thinking` are such selects.
@@ -148,22 +253,26 @@ fn catalog_model(m: crate::catalog::Model) -> CatalogModel {
     }
 }
 
-/// The harnesses `session_model_issues` looks up for `w`: the one a session names, else the one
-/// its model id is prefixed with. Unknown ids are judged without a catalog.
-pub fn harnesses_used(w: &Workflow) -> Vec<Kind> {
+/// The harnesses `session_model_issues` looks up for `w`, each with the account it runs on: the
+/// harness a session names, else the one its model id is prefixed with, with the account the
+/// step names (the decision model runs on the default account). Unknown ids are judged without
+/// a catalog.
+pub fn harnesses_used(w: &Workflow) -> Vec<Used> {
     let mut kinds = Vec::new();
     if let Some(kind) = w
         .decision_model
         .as_ref()
         .and_then(|m| Kind::parse(&m.harness))
     {
-        kinds.push(kind);
+        kinds.push(Used::default_of(kind));
     }
     for node in &w.nodes {
         let NodeKind::Session {
             harness,
             model,
             target,
+            account,
+            project,
             ..
         } = &node.kind
         else {
@@ -177,8 +286,12 @@ pub fn harnesses_used(w: &Workflow) -> Vec<Kind> {
             (None, None) => None,
         };
         if let Some(kind) = owner {
-            if !kinds.contains(&kind) {
-                kinds.push(kind);
+            let used = Used::keyed(
+                kind,
+                step_account_key(project, account.as_deref(), target.is_some()),
+            );
+            if !kinds.contains(&used) {
+                kinds.push(used);
             }
         }
     }
@@ -191,19 +304,19 @@ const FAILURE_MEMORY: std::time::Duration = std::time::Duration::from_secs(60);
 /// Remembers when a harness's listing last failed, so that validating again does not wait for the
 /// same CLI timeout again.
 #[derive(Default)]
-struct FailureMemo(std::collections::HashMap<Kind, std::time::Instant>);
+struct FailureMemo(std::collections::HashMap<(Kind, String), std::time::Instant>);
 
 impl FailureMemo {
-    fn failed_recently(&self, kind: Kind, now: std::time::Instant) -> bool {
+    fn failed_recently(&self, kind: Kind, account: &str, now: std::time::Instant) -> bool {
         self.0
-            .get(&kind)
+            .get(&(kind, account.to_owned()))
             .is_some_and(|at| now.saturating_duration_since(*at) < FAILURE_MEMORY)
     }
-    fn record(&mut self, kind: Kind, now: std::time::Instant) {
-        self.0.insert(kind, now);
+    fn record(&mut self, kind: Kind, account: &str, now: std::time::Instant) {
+        self.0.insert((kind, account.to_owned()), now);
     }
-    fn forget(&mut self, kind: Kind) {
-        self.0.remove(&kind);
+    fn forget(&mut self, kind: Kind, account: &str) {
+        self.0.remove(&(kind, account.to_owned()));
     }
 }
 
@@ -212,33 +325,82 @@ fn failures() -> &'static std::sync::Mutex<FailureMemo> {
     MEMO.get_or_init(Default::default)
 }
 
+/// Turns a step's account selector (an id or a label) into the profile its catalog is read for,
+/// or says the harness has no such account. The app owns the accounts and registers this.
+pub type AccountProfiles =
+    std::sync::Arc<dyn Fn(Kind, &str) -> Result<crate::accounts::Profile, String> + Send + Sync>;
+
+fn account_profiles() -> &'static std::sync::RwLock<Option<AccountProfiles>> {
+    static PROFILES: std::sync::OnceLock<std::sync::RwLock<Option<AccountProfiles>>> =
+        std::sync::OnceLock::new();
+    PROFILES.get_or_init(Default::default)
+}
+
+/// Registers how `native_probe` finds the profile of a named account. Without one only the
+/// default account is known.
+pub fn set_account_profiles(resolve: AccountProfiles) {
+    *account_profiles()
+        .write()
+        .unwrap_or_else(|e| e.into_inner()) = Some(resolve);
+}
+
+/// The profile of `account` for `kind`: the default one needs nothing registered.
+fn profile_of(kind: Kind, account: &str) -> Result<crate::accounts::Profile, String> {
+    if account == DEFAULT_ACCOUNT {
+        return Ok(crate::accounts::Profile::default());
+    }
+    let resolve = account_profiles()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    match resolve {
+        Some(resolve) => resolve(kind, account),
+        None => Err("Provider accounts are unavailable".into()),
+    }
+}
+
 /// The probe the model picker's data comes from: a CLI is installed when `provider::resolve`
-/// finds it, and its models come from `catalog::models_for` for the default account (cached for
-/// five minutes). A listing that failed or came back empty is not retried for 60 seconds.
-/// It scans the disk and may start a provider: it blocks, so it must run off the UI thread.
-pub fn native_probe(kind: Kind) -> Probe {
+/// finds it, and its models come from `catalog::models_for` for the step's account (the default
+/// one when it names none; cached for five minutes). An account the harness does not have is
+/// reported as missing, and nothing is asked for it. A listing that failed or came back empty is
+/// not retried for 60 seconds. It scans the disk and may start a provider: it blocks, so it must
+/// run off the UI thread.
+pub fn native_probe(kind: Kind, account: &str) -> Probe {
     let installed = crate::provider::resolve(kind).is_some();
+    let Ok(profile) = profile_of(kind, account) else {
+        return Probe {
+            installed,
+            models: None,
+            account_missing: true,
+        };
+    };
     if !installed {
         return Probe {
             installed,
             models: None,
+            account_missing: false,
         };
     }
     let lock = || failures().lock().unwrap_or_else(|e| e.into_inner());
-    if lock().failed_recently(kind, std::time::Instant::now()) {
+    if lock().failed_recently(kind, account, std::time::Instant::now()) {
         return Probe {
             installed,
             models: None,
+            account_missing: false,
         };
     }
-    let models = crate::catalog::models_for(kind, &crate::accounts::Profile::default())
+    let models = crate::catalog::models_for(kind, &profile)
         .ok()
         .filter(|rows| !rows.is_empty());
     match &models {
-        Some(_) => lock().forget(kind),
-        None => lock().record(kind, std::time::Instant::now()),
+        Some(_) => lock().forget(kind, account),
+        None => lock().record(kind, account, std::time::Instant::now()),
     }
-    Probe { installed, models }
+    Probe {
+        installed,
+        models,
+        account_missing: false,
+    }
 }
 
 enum Resolved<'a> {
@@ -257,8 +419,13 @@ pub(super) fn id_harness(value: &str) -> Option<&str> {
 
 /// The model a stored id names in `harness`, or None when the catalog does not offer it. The id
 /// must carry the harness prefix, exactly as the React app stores it.
-fn resolve<'a>(catalog: &'a ModelCatalog, harness: &str, value: &str) -> Option<Resolved<'a>> {
-    if id_harness(value) != Some(harness) || !catalog.usable(harness) {
+fn resolve<'a>(
+    catalog: &'a ModelCatalog,
+    harness: &str,
+    account: &str,
+    value: &str,
+) -> Option<Resolved<'a>> {
+    if id_harness(value) != Some(harness) || !catalog.usable(harness, account) {
         return None;
     }
     let rest = &value[harness.len() + 1..];
@@ -270,7 +437,10 @@ fn resolve<'a>(catalog: &'a ModelCatalog, harness: &str, value: &str) -> Option<
     if rest.contains('[') {
         return None;
     }
-    let Some(list) = catalog.harness(harness).and_then(|h| h.models.as_ref()) else {
+    let Some(list) = catalog
+        .harness_of(harness, account)
+        .and_then(|h| h.models.as_ref())
+    else {
         return Some(Resolved::Unjudged);
     };
     let native = native_model(value, harness)?;
@@ -317,9 +487,15 @@ pub fn stored_model_id(kind: Kind, native: Option<&str>) -> Option<String> {
 }
 
 /// The effort levels the catalog offers for a stored model id (empty: the model has no effort
-/// setting); None when the catalog cannot say (not probed, no list, or no such model).
-pub fn model_efforts(catalog: &ModelCatalog, harness: &str, stored: &str) -> Option<Vec<String>> {
-    match resolve(catalog, harness, stored)? {
+/// setting); None when the catalog cannot say (not probed, no list, or no such model). `account`
+/// is the step's account selector (`None` for the default account).
+pub fn model_efforts(
+    catalog: &ModelCatalog,
+    harness: &str,
+    account: &str,
+    stored: &str,
+) -> Option<Vec<String>> {
+    match resolve(catalog, harness, account, stored)? {
         Resolved::Found(model) => Some(model.efforts.clone()),
         Resolved::NoEfforts => Some(Vec::new()),
         Resolved::Unjudged => None,
@@ -336,12 +512,15 @@ pub fn session_node_problem(node: &Node, catalog: &ModelCatalog) -> Option<Strin
         model,
         effort,
         target,
+        account,
+        project,
         ..
     } = &node.kind
     else {
         return None;
     };
-    named_model_problem(harness, model, effort, target.is_some(), catalog)
+    let key = step_account_key(project, account.as_deref(), target.is_some());
+    named_model_problem(harness, model, effort, target.is_some(), &key, catalog)
 }
 
 /// `session_node_problem` for a harness, model and effort named outside a session node.
@@ -350,6 +529,7 @@ fn named_model_problem(
     model: &Option<String>,
     effort: &Option<String>,
     cloud: bool,
+    account: &str,
     catalog: &ModelCatalog,
 ) -> Option<String> {
     let nonempty = |v: &Option<String>| v.clone().filter(|v| !v.is_empty());
@@ -366,14 +546,25 @@ fn named_model_problem(
     {
         return None;
     }
+    // An account the harness does not have is the first thing wrong: its models are not judged.
+    let owner = harness
+        .clone()
+        .or_else(|| cloud.then(|| "claude".to_string()))
+        .or_else(|| nonempty(model).and_then(|m| id_harness(&m).map(str::to_owned)));
+    if owner
+        .as_deref()
+        .is_some_and(|owner| catalog.lacks_account(owner, account))
+    {
+        return Some(account_unavailable(account));
+    }
     // Claude runs in the instance, so a missing local Claude CLI is not a problem for it, and
     // without the local list there is nothing to judge its model against.
-    if cloud && !catalog.usable("claude") {
+    if cloud && !catalog.usable("claude", account) {
         return None;
     }
     let harness = harness.or_else(|| cloud.then(|| "claude".to_string()));
     if let Some(name) = &harness {
-        if Kind::parse(name).is_none() || !catalog.usable(name) {
+        if Kind::parse(name).is_none() || !catalog.usable(name, account) {
             return Some(format!("Provider \"{name}\" is not available. {PICK}"));
         }
     }
@@ -381,7 +572,7 @@ fn named_model_problem(
     if let Some(value) = nonempty(model) {
         // Without a harness the runner starts the model's own, so the model must exist by itself.
         let owner = harness.as_deref().or_else(|| id_harness(&value));
-        match owner.and_then(|owner| resolve(catalog, owner, &value)) {
+        match owner.and_then(|owner| resolve(catalog, owner, account, &value)) {
             Some(resolved) => found = Some(resolved),
             None => return Some(model_unavailable(&value)),
         }
@@ -433,6 +624,7 @@ pub fn decision_model_problem(w: &Workflow, catalog: &ModelCatalog) -> Option<St
         &model.model,
         &model.effort,
         false,
+        DEFAULT_ACCOUNT,
         catalog,
     )?;
     Some(format!("decisionModel: {message}"))
@@ -510,6 +702,8 @@ mod tests {
             };
             CatalogHarness {
                 id: kind.id().into(),
+                account: DEFAULT_ACCOUNT.into(),
+                account_missing: false,
                 installed,
                 models: Some(models),
             }
@@ -577,7 +771,7 @@ mod tests {
             ] {
                 let stored = stored_model_id(kind, Some(native)).unwrap();
                 assert!(
-                    model_efforts(&catalog(true), kind.id(), &stored).is_some(),
+                    model_efforts(&catalog(true), kind.id(), DEFAULT_ACCOUNT, &stored).is_some(),
                     "{stored}"
                 );
                 assert_eq!(native_model(&stored, kind.id()).as_deref(), Some(native));
@@ -597,14 +791,25 @@ mod tests {
         fn efforts_come_from_the_catalog_entry_of_the_stored_model() {
             let c = catalog(true);
             assert_eq!(
-                model_efforts(&c, "claude", "claude:opus-5"),
+                model_efforts(&c, "claude", DEFAULT_ACCOUNT, "claude:opus-5"),
                 Some(vec!["low".to_string(), "high".to_string()])
             );
-            assert_eq!(model_efforts(&c, "claude", "claude:sonnet-5"), Some(vec![]));
-            assert_eq!(model_efforts(&c, "claude", "claude:nope-9"), None);
-            assert_eq!(model_efforts(&c, "codex", "codex:x"), None);
             assert_eq!(
-                model_efforts(&ModelCatalog::unprobed(), "claude", "claude:opus-5"),
+                model_efforts(&c, "claude", DEFAULT_ACCOUNT, "claude:sonnet-5"),
+                Some(vec![])
+            );
+            assert_eq!(
+                model_efforts(&c, "claude", DEFAULT_ACCOUNT, "claude:nope-9"),
+                None
+            );
+            assert_eq!(model_efforts(&c, "codex", DEFAULT_ACCOUNT, "codex:x"), None);
+            assert_eq!(
+                model_efforts(
+                    &ModelCatalog::unprobed(),
+                    "claude",
+                    DEFAULT_ACCOUNT,
+                    "claude:opus-5"
+                ),
                 None
             );
         }
@@ -780,12 +985,13 @@ mod tests {
         fn probe(
             installed: impl Fn(Kind) -> bool + Sync,
             models: impl Fn(Kind) -> Option<Vec<Model>> + Sync,
-        ) -> impl Fn(Kind) -> Probe + Sync {
-            move |kind| {
+        ) -> impl Fn(Kind, &str) -> Probe + Sync {
+            move |kind, _| {
                 let installed = installed(kind);
                 Probe {
                     installed,
                     models: if installed { models(kind) } else { None },
+                    ..Default::default()
                 }
             }
         }
@@ -793,7 +999,7 @@ mod tests {
         #[test]
         fn is_built_from_the_installed_cli_flag_and_the_provider_catalog() {
             let built = ModelCatalog::for_harnesses(
-                &Kind::ALL,
+                &Used::defaults(&Kind::ALL),
                 probe(
                     |kind| kind == Kind::Claude,
                     |kind| match kind {
@@ -823,14 +1029,19 @@ mod tests {
 
         #[test]
         fn an_empty_catalog_is_unknown_not_empty() {
-            let built =
-                ModelCatalog::for_harnesses(&[Kind::Claude], probe(|_| true, |_| Some(vec![])));
+            let built = ModelCatalog::for_harnesses(
+                &Used::defaults(&[Kind::Claude]),
+                probe(|_| true, |_| Some(vec![])),
+            );
             assert_eq!(built.harness("claude").unwrap().models, None);
         }
 
         #[test]
         fn a_catalog_that_could_not_be_read_does_not_flag_the_models() {
-            let built = ModelCatalog::for_harnesses(&[Kind::Claude], probe(|_| true, |_| None));
+            let built = ModelCatalog::for_harnesses(
+                &Used::defaults(&[Kind::Claude]),
+                probe(|_| true, |_| None),
+            );
             let w = session(r#""model":"claude:whatever","effort":"turbo""#);
             assert_eq!(session_model_issues(&w, &built), []);
         }
@@ -849,7 +1060,7 @@ mod tests {
                 &["low", "high"],
             );
             let built = ModelCatalog::for_harnesses(
-                &[Kind::OpenCode],
+                &Used::defaults(&[Kind::OpenCode]),
                 probe(|_| true, move |_| Some(vec![opencode.clone()])),
             );
             let node = |effort: &str| {
@@ -884,7 +1095,7 @@ mod tests {
         #[test]
         fn only_pi_omp_and_hermes_have_a_default_model_and_it_has_no_effort() {
             let built = ModelCatalog::for_harnesses(
-                &Kind::ALL,
+                &Used::defaults(&Kind::ALL),
                 probe(|_| true, |_| Some(vec![native("x", None, &["high"])])),
             );
             for harness in ["pi", "omp", "hermes"] {
@@ -899,7 +1110,10 @@ mod tests {
             }
             let other = session(r#""harness":"claude","model":"claude:default""#);
             assert_eq!(session_model_issues(&other, &built).len(), 1);
-            let missing = ModelCatalog::for_harnesses(&[Kind::Pi], probe(|_| false, |_| None));
+            let missing = ModelCatalog::for_harnesses(
+                &Used::defaults(&[Kind::Pi]),
+                probe(|_| false, |_| None),
+            );
             let w = session(r#""harness":"pi","model":"pi:default""#);
             assert_eq!(session_model_issues(&w, &missing).len(), 1);
         }
@@ -907,20 +1121,21 @@ mod tests {
         #[test]
         fn only_the_harnesses_a_workflow_names_are_looked_up() {
             let w = session(r#""model":"claude:sonnet-5""#);
-            assert_eq!(harnesses_used(&w), [Kind::Claude]);
+            assert_eq!(harnesses_used(&w), [Used::default_of(Kind::Claude)]);
             let w = session(r#""harness":"grok","model":"claude:sonnet-5""#);
-            assert_eq!(harnesses_used(&w), [Kind::Grok]);
+            assert_eq!(harnesses_used(&w), [Used::default_of(Kind::Grok)]);
             assert_eq!(harnesses_used(&session("")), []);
             assert_eq!(harnesses_used(&session(r#""harness":"gpt""#)), []);
             assert_eq!(harnesses_used(&plain()), []);
             // A catalog for just those harnesses judges the node the same way.
             let w = session(r#""model":"claude:sonnet-5","effort":"turbo""#);
             let asked = AtomicUsize::new(0);
-            let built = ModelCatalog::for_harnesses(&harnesses_used(&w), |_| {
+            let built = ModelCatalog::for_harnesses(&harnesses_used(&w), |_, _| {
                 asked.fetch_add(1, Ordering::SeqCst);
                 Probe {
                     installed: true,
                     models: Some(vec![native("claude-sonnet-5", None, &["low"])]),
+                    ..Default::default()
                 }
             });
             assert_eq!(asked.load(Ordering::SeqCst), 1);
@@ -933,35 +1148,45 @@ mod tests {
             // fails instead of hanging.
             let started = AtomicUsize::new(0);
             let saw_both = AtomicUsize::new(0);
-            let built = ModelCatalog::for_harnesses(&[Kind::Claude, Kind::Grok], |_| {
-                started.fetch_add(1, Ordering::SeqCst);
-                let deadline = Instant::now() + Duration::from_secs(5);
-                while started.load(Ordering::SeqCst) < 2 && Instant::now() < deadline {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                if started.load(Ordering::SeqCst) == 2 {
-                    saw_both.fetch_add(1, Ordering::SeqCst);
-                }
-                Probe {
-                    installed: true,
-                    models: None,
-                }
-            });
+            let built = ModelCatalog::for_harnesses(
+                &Used::defaults(&[Kind::Claude, Kind::Grok]),
+                |_, _| {
+                    started.fetch_add(1, Ordering::SeqCst);
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    while started.load(Ordering::SeqCst) < 2 && Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    if started.load(Ordering::SeqCst) == 2 {
+                        saw_both.fetch_add(1, Ordering::SeqCst);
+                    }
+                    Probe {
+                        installed: true,
+                        models: None,
+                        ..Default::default()
+                    }
+                },
+            );
             assert_eq!(built.harnesses.len(), 2);
             assert_eq!(saw_both.load(Ordering::SeqCst), 2);
         }
 
         #[test]
-        fn a_failed_listing_is_remembered_for_a_minute() {
+        fn a_failed_listing_is_remembered_for_a_minute_per_account() {
             let start = Instant::now();
             let mut memo = FailureMemo::default();
-            assert!(!memo.failed_recently(Kind::Claude, start));
-            memo.record(Kind::Claude, start);
-            assert!(memo.failed_recently(Kind::Claude, start + Duration::from_secs(59)));
-            assert!(!memo.failed_recently(Kind::Claude, start + Duration::from_secs(60)));
-            assert!(!memo.failed_recently(Kind::Codex, start));
-            memo.forget(Kind::Claude);
-            assert!(!memo.failed_recently(Kind::Claude, start));
+            assert!(!memo.failed_recently(Kind::Claude, "default", start));
+            memo.record(Kind::Claude, "default", start);
+            assert!(memo.failed_recently(Kind::Claude, "default", start + Duration::from_secs(59)));
+            assert!(!memo.failed_recently(
+                Kind::Claude,
+                "default",
+                start + Duration::from_secs(60)
+            ));
+            assert!(!memo.failed_recently(Kind::Codex, "default", start));
+            // Another account of the same harness is asked on its own.
+            assert!(!memo.failed_recently(Kind::Claude, "work", start));
+            memo.forget(Kind::Claude, "default");
+            assert!(!memo.failed_recently(Kind::Claude, "default", start));
         }
 
         #[test]
@@ -984,6 +1209,8 @@ mod tests {
             probed: true,
             harnesses: vec![CatalogHarness {
                 id: "claude".into(),
+                account: "default".into(),
+                account_missing: false,
                 installed: true,
                 models: Some(vec![model("claude-sonnet-5", &["low"])]),
             }],
@@ -1021,7 +1248,7 @@ mod tests {
             model: Some("codex:gpt-5".into()),
             effort: None,
         });
-        assert_eq!(harnesses_used(&pinned), vec![Kind::Codex]);
+        assert_eq!(harnesses_used(&pinned), vec![Used::default_of(Kind::Codex)]);
     }
 
     #[test]

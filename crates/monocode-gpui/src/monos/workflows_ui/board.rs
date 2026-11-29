@@ -142,6 +142,8 @@ pub(in crate::monos) enum BoardPick {
     NestUnder(String),
     RunsIn(String),
     Effort(String),
+    /// The app account of a session step's harness (empty: the default account).
+    Account(String),
     Project(String),
     /// Max rounds of the loop leaving a node (None: the loop being asked for).
     MaxRounds(Option<String>),
@@ -209,7 +211,7 @@ pub(super) struct BoardState {
     /// An edit made elsewhere; `true` when it stopped a Save, which then waits for a choice.
     pub elsewhere: Option<(Workflow, bool)>,
     pub catalog: ModelCatalog,
-    catalog_kinds: Vec<monocode_core::provider::Kind>,
+    catalog_kinds: Vec<monocode_core::mono::workflows::models::Used>,
     catalog_rev: u64,
     pub issues: Vec<WorkflowIssue>,
     /// The variables each node may use, computed when first shown and dropped whenever the issues
@@ -478,10 +480,11 @@ impl Monos {
             b.view = None;
         }
         let mut kinds = harnesses_used(&w);
-        if let Some(kind) = mono_kind
-            && !kinds.contains(&kind)
-        {
-            kinds.push(kind);
+        if let Some(kind) = mono_kind {
+            let used = monocode_core::mono::workflows::models::Used::default_of(kind);
+            if !kinds.contains(&used) {
+                kinds.push(used);
+            }
         }
         let probe = (b.catalog_kinds != kinds).then(|| {
             b.catalog_kinds = kinds.clone();

@@ -13,9 +13,12 @@ use monocode_core::mono::workflows::{
     board_edit::*,
     model::{
         DecisionModel, InputType, InputValue, Node, NodeKind, OutputField, OutputFieldType,
-        SessionMode, Workflow, WorkflowInput,
+        SessionMode, TargetInstance, Workflow, WorkflowInput,
     },
-    models::{model_efforts, session_node_problem, stored_model_id},
+    models::{
+        DEFAULT_ACCOUNT, account_unavailable, literal_project, model_efforts, session_node_problem,
+        stored_model_id,
+    },
     output::session_builtins,
     report::field_in_report,
     validate::terminal_problems,
@@ -164,6 +167,180 @@ impl Monos {
             )
     }
 
+    // ---- the account ----------------------------------------------------------------------------
+
+    /// The id of the account a local step that names none runs `kind` with: the one its project
+    /// has selected (what the session composer uses), or the CLI login when the project is not
+    /// known before the run.
+    fn board_project_account(&self, node: &Node, kind: Kind, cx: &App) -> String {
+        let project = literal_project(step_project(node));
+        match (project, crate::accounts::get(cx)) {
+            (Some(project), Some(center)) => center.read(cx).book.selected(kind, project),
+            _ => monocode_core::accounts::DEFAULT.to_string(),
+        }
+    }
+
+    /// The accounts of `kind` the app has, as the session composer and the Monos list them: the
+    /// first choice (empty value) is what a step that names none runs with, "Project default
+    /// (label)" when the project selected a named account, else "Default"; then the CLI login
+    /// when that is not it, then the named accounts by id. A cloud step lists only the accounts
+    /// that carry a setup token or API key, as a cloud instance takes no other.
+    pub(super) fn board_account_choices(
+        &self,
+        node: &Node,
+        kind: Kind,
+        cloud: bool,
+        cx: &App,
+    ) -> Vec<(String, String)> {
+        let project_default = if cloud {
+            monocode_core::accounts::DEFAULT.to_string()
+        } else {
+            self.board_project_account(node, kind, cx)
+        };
+        let mut rows = vec![(String::new(), "Default".to_string())];
+        if let Some(center) = crate::accounts::get(cx) {
+            let center = center.read(cx);
+            let listed = center.book.list(kind);
+            if project_default != monocode_core::accounts::DEFAULT {
+                let label = listed
+                    .iter()
+                    .find(|a| a.id == project_default)
+                    .map_or("Unknown account", |a| a.label.as_str());
+                rows[0].1 = format!("Project default ({label})");
+                let cli = listed
+                    .iter()
+                    .find(|a| a.is_default())
+                    .map_or("CLI login", |a| a.label.as_str());
+                rows.push((
+                    monocode_core::accounts::DEFAULT.to_string(),
+                    cli.to_string(),
+                ));
+            }
+            rows.extend(
+                listed
+                    .into_iter()
+                    .filter(|a| !a.is_default())
+                    .filter(|a| !cloud || center.uses_claude_token(&a.id))
+                    .map(|a| (a.id, a.label)),
+            );
+        }
+        rows
+    }
+
+    /// The profile a step runs `kind` with: its named account when `kind` has it, else (a local
+    /// step) the project's selected account, else the default account. The model list and the
+    /// catalog are read for it, as `session_node_problem` and the runner do.
+    pub(super) fn board_step_profile(
+        &self,
+        node: &Node,
+        kind: Kind,
+        cx: &App,
+    ) -> monocode_core::accounts::Profile {
+        let selector = step_account(node).map(str::trim).filter(|a| !a.is_empty());
+        let Some(center) = crate::accounts::get(cx) else {
+            return Default::default();
+        };
+        let Some(selector) = selector else {
+            let cloud = matches!(
+                &node.kind,
+                NodeKind::Session {
+                    target: Some(_),
+                    ..
+                }
+            );
+            if cloud {
+                return Default::default();
+            }
+            let id = self.board_project_account(node, kind, cx);
+            return center.read(cx).profile(&id);
+        };
+        let center = center.read(cx);
+        monocode_core::accounts::resolve(&center.book, kind, selector)
+            .map(|id| center.profile(&id))
+            .unwrap_or_default()
+    }
+
+    /// The Account row of a session step: a select of "Default" and the accounts its harness
+    /// has. A step that goes on in another step's instance keeps that instance's account, so it
+    /// shows a note instead. An account the harness no longer has stays listed, flagged.
+    pub(super) fn board_account_row(
+        &mut self,
+        node: &Node,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let NodeKind::Session { target, .. } = &node.kind else {
+            return None;
+        };
+        if target
+            .as_ref()
+            .is_some_and(|t| !matches!(t.instance, TargetInstance::New))
+        {
+            return Some(
+                property("Account", "The instance's own")
+                    .id("wf-account")
+                    .debug_selector(|| "wf-account".to_string())
+                    .into_any_element(),
+            );
+        }
+        let kind = self.board_model_state(node, cx).kind;
+        let mut options = self.board_account_choices(node, kind, target.is_some(), cx);
+        let project_default = if target.is_some() {
+            monocode_core::accounts::DEFAULT.to_string()
+        } else {
+            self.board_project_account(node, kind, cx)
+        };
+        let named = step_account(node).map(str::trim).filter(|a| !a.is_empty());
+        // The value the select holds: the id of the account the step names, as the list has it.
+        let current = match (named, crate::accounts::get(cx)) {
+            (None, _) => String::new(),
+            // The CLI login is the first choice itself when the project default is it.
+            (Some(_), _)
+                if step_account(node).map(str::trim) == Some(monocode_core::accounts::DEFAULT)
+                    && project_default == monocode_core::accounts::DEFAULT =>
+            {
+                String::new()
+            }
+            (Some(_), _)
+                if step_account(node).map(str::trim) == Some(monocode_core::accounts::DEFAULT) =>
+            {
+                monocode_core::accounts::DEFAULT.to_string()
+            }
+            (Some(selector), center) => center
+                .and_then(|c| {
+                    monocode_core::accounts::resolve(&c.read(cx).book, kind, selector).ok()
+                })
+                .unwrap_or_else(|| selector.to_string()),
+        };
+        if !options.iter().any(|(value, _)| *value == current) {
+            options.push((current.clone(), format!("{current} (not available)")));
+        }
+        let selected = Self::label_of(&options, &current);
+        let problem = self.wf.board.as_ref().and_then(|b| {
+            session_node_problem(node, &b.catalog)
+                .filter(|p| *p == account_unavailable(&step_key(node)))
+        });
+        let id = node.id.clone();
+        let field = self.workflow_field(
+            format!("wf-pick:{:?}", BoardPick::Account(id.clone())),
+            "Account".to_string(),
+            selected,
+            options,
+            current,
+            Pick::Board(BoardPick::Account(id)),
+            cx,
+        );
+        let mut column = div().flex().flex_col().child(field);
+        if let Some(problem) = problem {
+            column = column.child(field_note(problem).debug_selector(|| "wf-account-issue".into()));
+        }
+        Some(
+            property("Account", column)
+                .id("wf-account")
+                .debug_selector(|| "wf-account".to_string())
+                .into_any_element(),
+        )
+    }
+
     // ---- the model ------------------------------------------------------------------------------
 
     pub(super) fn board_model_rows(
@@ -175,11 +352,13 @@ impl Monos {
         let Some(b) = self.wf.board.as_ref() else {
             return Vec::new();
         };
-        let problem = session_node_problem(node, &b.catalog);
+        // An account that is gone is shown under the account row, not under the model.
+        let problem = session_node_problem(node, &b.catalog)
+            .filter(|p| *p != account_unavailable(&step_key(node)));
         let efforts = state
             .stored
             .as_deref()
-            .and_then(|stored| model_efforts(&b.catalog, state.kind.id(), stored))
+            .and_then(|stored| model_efforts(&b.catalog, state.kind.id(), &step_key(node), stored))
             .unwrap_or_default();
         let anchor = b.model_anchor.clone();
         let label = cached_model_name(state.kind, state.native.as_deref());
@@ -221,12 +400,18 @@ impl Monos {
                                 harness,
                                 model,
                                 effort,
+                                account,
+                                target,
                                 ..
                             } = &mut n.kind
                             {
                                 *harness = None;
                                 *model = None;
                                 *effort = None;
+                                // An account belongs to the harness it was chosen for.
+                                if target.is_none() {
+                                    *account = None;
+                                }
                             }
                         },
                         cx,
@@ -278,6 +463,19 @@ impl Monos {
         native: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        // The account stays only when the new harness has it: ids are per harness, and a label
+        // may exist for one harness and not the other.
+        let keeps_account = self
+            .wf
+            .board
+            .as_ref()
+            .and_then(|b| b.node(node))
+            .and_then(|n| step_account(n).map(str::to_owned))
+            .is_none_or(|selector| {
+                crate::accounts::get(cx).is_some_and(|center| {
+                    monocode_core::accounts::resolve(&center.read(cx).book, kind, &selector).is_ok()
+                })
+            });
         self.board_node_edit(
             node,
             |n| {
@@ -285,12 +483,16 @@ impl Monos {
                     harness,
                     model,
                     effort,
+                    account,
                     ..
                 } = &mut n.kind
                 {
                     *harness = Some(kind.id().to_string());
                     *model = stored_model_id(kind, native.as_deref());
                     *effort = None;
+                    if !keeps_account {
+                        *account = None;
+                    }
                 }
             },
             cx,
@@ -308,6 +510,7 @@ impl Monos {
             return;
         };
         let state = self.board_model_state(&step, cx);
+        let profile = self.board_step_profile(&step, state.kind, cx);
         let id = node.to_string();
         let anchor = self
             .wf
@@ -318,6 +521,7 @@ impl Monos {
         self.open_model_list(
             state.kind,
             state.native,
+            profile,
             anchor,
             move |this, kind, native, cx| this.board_model_picked(&id, kind, native, cx),
             window,
@@ -326,10 +530,12 @@ impl Monos {
     }
 
     /// The model list as a flyout under `anchor`; `picked` hears the harness and model chosen.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn open_model_list(
         &mut self,
         kind: monocode_core::provider::Kind,
         native: Option<String>,
+        profile: monocode_core::accounts::Profile,
         anchor: AnchorSlot,
         picked: impl Fn(&mut Self, monocode_core::provider::Kind, Option<String>, &mut Context<Self>)
         + 'static,
@@ -337,7 +543,7 @@ impl Monos {
         cx: &mut Context<Self>,
     ) {
         let project = self.wf.scope.project.clone();
-        let list = cx.new(|cx| ModelList::new_for_workflow(kind, native, &project, cx));
+        let list = cx.new(|cx| ModelList::new_for_workflow(kind, native, &project, profile, cx));
         let focus = list.read(cx).search_focus(cx);
         let chosen = cx.subscribe(&list, move |this, _, event: &ModelPicked, cx| {
             this.picker = None;
@@ -901,7 +1107,9 @@ impl Monos {
             .and_then(|m| native_model(m.model.as_deref()?, kind.id()));
         let efforts = model
             .as_ref()
-            .and_then(|m| model_efforts(&b.catalog, kind.id(), m.model.as_deref()?))
+            .and_then(|m| {
+                model_efforts(&b.catalog, kind.id(), DEFAULT_ACCOUNT, m.model.as_deref()?)
+            })
             .unwrap_or_default();
         let label = match &model {
             Some(_) => cached_model_name(kind, native.as_deref()),
@@ -1008,6 +1216,8 @@ impl Monos {
         self.open_model_list(
             kind,
             native,
+            // The decision model runs on the default account.
+            Default::default(),
             anchor,
             |this, kind, native, cx| this.board_decision_picked(kind, native, cx),
             window,
