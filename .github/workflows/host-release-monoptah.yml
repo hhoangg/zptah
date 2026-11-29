@@ -45,7 +45,7 @@ jobs:
     name: Validate tag
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Check the tag against host/VERSION
         env:
           REF_TYPE: ${{ github.ref_type }}
@@ -85,8 +85,8 @@ jobs:
     needs: plan
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -104,7 +104,7 @@ jobs:
             test -s "build/host-packages/zptah-host-$target.zip"
             test -s "build/host-packages/zptah-host-$target.zip.sha256"
           done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: host-packages
           path: build/host-packages/
@@ -119,8 +119,8 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: host-packages
           path: dist
@@ -143,12 +143,12 @@ jobs:
             writeFileSync("dist/host-release.json", JSON.stringify({ version, assets }, null, 2) + "\n");
           '
           cat dist/host-release.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: host-release-json
           path: dist/host-release.json
           if-no-files-found: error
-      - uses: actions/attest-build-provenance@v2
+      - uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
             dist/host-release.json
