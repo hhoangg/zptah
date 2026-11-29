@@ -32,8 +32,9 @@ for it, and for the macOS check, only right before it tags.
 
 `native-macos.yml` runs the checks of `npm run native:check` (native node tests, fmt, clippy
 `-D warnings`, core and GPUI tests) on `macos-latest`, split into parallel jobs: `lint` (node
-tests, fmt, clippy), `build` (one nextest archive of the core and GPUI tests) and `test` (3 shards
-that run the archive). The aggregate job `macOS check` (Linux) succeeds only when lint, build and
+tests, fmt, clippy), `build` (two nextest archives, one for the core tests and one for the GPUI tests, built in
+separate cargo runs like `npm run native:test`, so core keeps its own feature set) and `test` (3 shards
+that run both archives). The aggregate job `macOS check` (Linux) succeeds only when lint, build and
 all shards did; it is the job the script reads. At most 4 macOS jobs of one run are active at once
 (runs for different commits can overlap). It starts on `workflow_dispatch` and nightly (cron `0 19 * * *`, 02:00 UTC+7), never from a pull request or a push: a macOS job per
 push once queued about 20 jobs against GitHub's limit of 5 concurrent macOS jobs. A cheap Linux
