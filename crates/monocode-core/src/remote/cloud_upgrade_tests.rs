@@ -83,7 +83,11 @@ impl FakeHost {
                 if reader.read_exact(&mut body).is_err() {
                     continue;
                 }
-                let payload: Value = serde_json::from_slice(&body).unwrap();
+                // Something else probing a recycled port sends nothing or junk:
+                // skip it, the Host keeps serving.
+                let Ok(payload) = serde_json::from_slice::<Value>(&body) else {
+                    continue;
+                };
                 let method = payload["method"].as_str().unwrap_or("").to_owned();
                 calls2.lock().unwrap().push(method.clone());
                 let mut state = state2.lock().unwrap();
