@@ -264,7 +264,7 @@ fn flattening_stays_within_the_tolerance_of_the_curve() {
 
 #[test]
 fn a_loop_dips_under_both_ends_and_its_lowest_point_is_half_way_between_them() {
-    let curve = Curve::loop_back(at(500., 48.), at(100., 48.));
+    let curve = Curve::loop_back(at(500., 48.), at(100., 48.), false);
     assert_eq!((curve.from, curve.to), (at(500., 48.), at(100., 48.)));
     let low = curve.at(0.5);
     assert!(close(low.x, 300.));
@@ -274,7 +274,7 @@ fn a_loop_dips_under_both_ends_and_its_lowest_point_is_half_way_between_them() {
         assert!(p.y >= 48. - 0.001 && p.y <= low.y + 0.001, "{p:?}");
     }
     // A short loop still dips at least the minimum, from the lower end when they differ.
-    let short = Curve::loop_back(at(150., 120.), at(100., 48.));
+    let short = Curve::loop_back(at(150., 120.), at(100., 48.), false);
     assert!(close(short.at(0.5).y, 120. + 26.));
 }
 
@@ -287,7 +287,7 @@ fn the_arrowhead_follows_the_end_tangent_of_the_curve() {
     assert!(close(a.x, 195.) && close(b.x, 195.));
     assert!(close(a.y + b.y, 200.));
     // A loop comes back up into the card: the head points up.
-    let up = Curve::loop_back(at(300., 48.), at(0., 48.))
+    let up = Curve::loop_back(at(300., 48.), at(0., 48.), false)
         .arrow(5., 3.5)
         .unwrap();
     assert!(up[1].y > 48. && up[2].y > 48.);
@@ -305,4 +305,15 @@ fn an_arrowhead_points_the_way_the_last_segment_goes() {
     assert!(close(left[1].x, 5.) && close(left[2].x, 5.));
     assert!(arrow_head(&[at(1., 1.)], 5., 3.5).is_none());
     assert!(arrow_head(&[at(1., 1.), at(1., 1.)], 5., 3.5).is_none());
+}
+
+#[test]
+fn a_loop_above_mirrors_the_one_below() {
+    let above = Curve::loop_back(at(500., 0.), at(100., 0.), true);
+    let low = above.at(0.5);
+    assert!(close(low.x, 300.) && close(low.y, -72.), "{low:?}");
+    assert!(above.flatten().iter().all(|p| p.y <= 0.001));
+    // It comes down into the card: the head points down.
+    let head = above.arrow(5., 3.5).unwrap();
+    assert!(head[1].y < 0. && head[2].y < 0.);
 }

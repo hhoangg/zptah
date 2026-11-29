@@ -178,6 +178,8 @@ const LOOP_DIP_MAX: f32 = 110.;
 /// A curve is cut into straight pieces no further than this (graph pixels) from it.
 const FLATTEN_TOLERANCE: f32 = 0.25;
 const MAX_PIECES: usize = 64;
+/// How far a link back runs clear of the cards it goes round.
+const BACK_CLEARANCE: f32 = 30.;
 
 /// One cubic bezier: the shape of every edge.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -215,16 +217,19 @@ impl Curve {
         }
     }
 
-    /// A loop from the bottom of a later card back to the bottom of an earlier one: it dips
-    /// straight down out of the first, arcs under everything between and comes back up into the
-    /// second.
-    pub(in crate::monos) fn loop_back(source: Point, target: Point) -> Curve {
+    /// A loop from a later card back to an earlier one, `above` or under the cards: it leaves
+    /// the first straight up (or down), arcs over (or under) everything between and comes back
+    /// into the second.
+    pub(in crate::monos) fn loop_back(source: Point, target: Point, above: bool) -> Curve {
         let span = (source.x - target.x).abs();
         let dip = (span * LOOP_DIP_SHARE).clamp(LOOP_DIP_MIN, LOOP_DIP_MAX);
         // The middle of the curve is at `(from + to) / 2 + 3/4 k`: pick `k` so that it is `dip`
-        // below the lower end.
-        let low = source.y.max(target.y);
-        let k = (low + dip - (source.y + target.y) / 2.) / 0.75;
+        // beyond the farther end.
+        let k = if above {
+            (source.y.min(target.y) - dip - (source.y + target.y) / 2.) / 0.75
+        } else {
+            (source.y.max(target.y) + dip - (source.y + target.y) / 2.) / 0.75
+        };
         Curve {
             from: source,
             c1: Point {
@@ -237,6 +242,54 @@ impl Curve {
             },
             to: target,
         }
+    }
+
+    /// A link back to a card that is not to the right of its source: it leaves the source to the
+    /// right, runs round both cards under them and comes into the target from the left, so it
+    /// never crosses either. Two curves that meet at the middle of the run under the cards.
+    pub(in crate::monos) fn back_link(
+        source: Point,
+        source_card: Rect,
+        target: Point,
+        target_card: Rect,
+    ) -> Vec<Curve> {
+        let low = source_card.bottom().max(target_card.bottom()) + BACK_CLEARANCE;
+        let right = source.x.max(target_card.right()) + BACK_CLEARANCE;
+        let left = target.x.min(source_card.x) - BACK_CLEARANCE;
+        let mid = Point {
+            x: (source.x + target.x) / 2.,
+            y: low,
+        };
+        // The control points of a curve that bulges to `edge` reach a third further.
+        let out = (right - source.x) * 4. / 3. + MIN_REACH / 2.;
+        let into = (target.x - left) * 4. / 3. + MIN_REACH / 2.;
+        let hold = MIN_REACH.max((source.x - target.x).abs() / 2.);
+        vec![
+            Curve {
+                from: source,
+                c1: Point {
+                    x: source.x + out,
+                    y: source.y,
+                },
+                c2: Point {
+                    x: mid.x + hold,
+                    y: low,
+                },
+                to: mid,
+            },
+            Curve {
+                from: mid,
+                c1: Point {
+                    x: mid.x - hold,
+                    y: low,
+                },
+                c2: Point {
+                    x: target.x - into,
+                    y: target.y,
+                },
+                to: target,
+            },
+        ]
     }
 
     pub(in crate::monos) fn at(&self, t: f32) -> Point {
@@ -268,18 +321,6 @@ impl Curve {
             .collect()
     }
 
-    /// The path that draws it.
-    pub(in crate::monos) fn segs(&self) -> Vec<Seg> {
-        vec![
-            Seg::Move(self.from),
-            Seg::Cubic {
-                c1: self.c1,
-                c2: self.c2,
-                to: self.to,
-            },
-        ]
-    }
-
     /// The arrowhead at its end, aligned with the tangent there.
     pub(in crate::monos) fn arrow(&self, length: f32, half: f32) -> Option<[Point; 3]> {
         // The end tangent points from the second control point (the first when it sits on the end).
@@ -294,18 +335,6 @@ impl Curve {
 
 fn same(a: f32, b: f32) -> bool {
     (a - b).abs() < 1e-4
-}
-
-/// One piece of a drawn path.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(in crate::monos) enum Seg {
-    Move(Point),
-    /// A cubic bezier from where the path is, through the two control points, to `to`.
-    Cubic {
-        c1: Point,
-        c2: Point,
-        to: Point,
-    },
 }
 
 fn distance(a: Point, b: Point) -> f32 {
@@ -337,4 +366,17 @@ pub(in crate::monos) fn arrow_head(points: &[Point], length: f32, half: f32) -> 
             y: base.y - dx * half,
         },
     ])
+}
+
+/// The pieces of a path of curves that meet end to end, as one run of points.
+pub(in crate::monos) fn flatten_all(curves: &[Curve]) -> Vec<Point> {
+    let mut out: Vec<Point> = Vec::new();
+    for curve in curves {
+        let mut points = curve.flatten();
+        if !out.is_empty() {
+            points.remove(0);
+        }
+        out.extend(points);
+    }
+    out
 }

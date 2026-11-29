@@ -2,7 +2,7 @@
 //! positioned divs, the dots behind and the edges are painted, and the view answers the wheel,
 //! a drag on the background, a pinch and the zoom buttons. It only reports what was picked
 //! ([`GraphEvent`]); the page that owns it decides what a pick means.
-use super::geometry::{Curve, Seg, Viewport, fit_scene, zoom_about, zoom_in, zoom_out};
+use super::geometry::{Curve, Viewport, fit_scene, zoom_about, zoom_in, zoom_out};
 use super::hit::{EDGE_SLOP, HandleKind, dragged_to, drop_target, edge_near, past_threshold};
 use super::scene::{RoutedEdge, Scene};
 use crate::monos::*;
@@ -776,9 +776,9 @@ impl Render for GraphCanvas {
     }
 }
 
-/// Strokes the path of `segs` (on the canvas) through the view.
-fn stroke_segs(
-    segs: &[Seg],
+/// Strokes the polyline `points` (on the canvas) through the view.
+fn stroke_poly(
+    points: &[Point],
     view: Viewport,
     origin: gpui::Point<Pixels>,
     width: f32,
@@ -795,10 +795,11 @@ fn stroke_segs(
     if let Some([on, off]) = dash {
         line = line.dash_array(&[px(on * view.zoom), px(off * view.zoom)]);
     }
-    for seg in segs {
-        match *seg {
-            Seg::Move(p) => line.move_to(to(p)),
-            Seg::Cubic { c1, c2, to: end } => line.cubic_bezier_to(to(end), to(c1), to(c2)),
+    for (i, p) in points.iter().enumerate() {
+        if i == 0 {
+            line.move_to(to(*p));
+        } else {
+            line.line_to(to(*p));
         }
     }
     if let Ok(path) = line.build() {
@@ -842,7 +843,7 @@ fn paint_edge(
     } else {
         (color, width)
     };
-    stroke_segs(&edge.segs, view, origin, width, dash, color, window);
+    stroke_poly(&edge.poly, view, origin, width, dash, color, window);
     if let Some([tip, a, b]) = edge.arrow {
         let to = |p: Point| {
             let s = view.to_screen(p);
@@ -868,11 +869,11 @@ fn paint_connection(
     window: &mut Window,
 ) {
     let curve = match c.kind {
-        HandleKind::LoopOut | HandleKind::LoopIn => Curve::loop_back(c.from, c.to),
+        HandleKind::LoopOut | HandleKind::LoopIn => Curve::loop_back(c.from, c.to, false),
         _ => Curve::link(c.from, c.to),
     };
-    stroke_segs(
-        &curve.segs(),
+    stroke_poly(
+        &curve.flatten(),
         view,
         origin,
         1.25,

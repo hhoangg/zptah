@@ -2,7 +2,7 @@
 //! canvas, the edges already routed from handle to handle, and the strips (lane titles, item
 //! tabs, round selector) that sit above a run's lanes. Built from the pure board and run models,
 //! so the board editor draws from the same thing.
-use super::geometry::{Curve, Rect, Seg, bounds_of};
+use super::geometry::{Curve, Rect, bounds_of, flatten_all};
 use monocode_core::mono::workflows::{
     board_edit::{shared_by_all_triggers, trigger_ids},
     board_model::{
@@ -24,6 +24,9 @@ pub(super) const FALSE_AT: f32 = 0.72;
 /// Where the first and last of three or more outs (a Switch) leave its right side.
 const FIRST_OF_MANY_AT: f32 = 0.12;
 const LAST_OF_MANY_AT: f32 = 0.88;
+/// A link to a card whose left is less than this right of its source's right goes back round
+/// them (see `Curve::back_link`).
+const BACKWARD_BELOW: f32 = 40.;
 pub(super) const LOOP_OUT_AT: f32 = 0.7;
 pub(super) const LOOP_IN_AT: f32 = 0.3;
 /// The loop label is a pill this tall, and about this wide per character.
@@ -83,7 +86,6 @@ pub(in crate::monos) struct RoutedEdge {
     pub id: String,
     pub is_loop: bool,
     pub state: Option<RunEdgeState>,
-    pub segs: Vec<Seg>,
     /// The path flattened into straight pieces, once per route: what a click is tested against.
     pub poly: Vec<Point>,
     pub arrow: Option<[Point; 3]>,
@@ -161,20 +163,50 @@ pub(super) fn group_anchor(rect: &Rect) -> f32 {
     rect.y + rect.h / 2.
 }
 
-fn route(edge: &FlowEdge, source: &SceneNode, target: &SceneNode) -> RoutedEdge {
+/// The x range a loop covers: from its in to its out.
+fn loop_span(edge: &FlowEdge, placed: &[SceneNode]) -> Option<(f32, f32)> {
+    let find = |id: &str| placed.iter().find(|n| n.flow.id == id).map(|n| n.rect);
+    let (s, t) = (find(&edge.source)?, find(&edge.target)?);
+    let (a, b) = (s.x + s.w * LOOP_OUT_AT, t.x + t.w * LOOP_IN_AT);
+    Some((a.min(b), a.max(b)))
+}
+
+/// Whether a loop arcs over the cards instead of under them: the loops nest like the mockup's, the
+/// outer one (the one whose span holds another loop's) above and the inner ones below.
+fn loop_above(edge: &FlowEdge, edges: &[FlowEdge], placed: &[SceneNode]) -> bool {
+    let Some((lo, hi)) = loop_span(edge, placed) else {
+        return false;
+    };
+    edges
+        .iter()
+        .filter(|o| o.kind == EdgeKind::Loop && o.id != edge.id)
+        .filter_map(|o| loop_span(o, placed))
+        .any(|(a, b)| a >= lo && b <= hi && (b - a) < (hi - lo))
+}
+
+fn route(
+    edge: &FlowEdge,
+    source: &SceneNode,
+    target: &SceneNode,
+    edges: &[FlowEdge],
+    placed: &[SceneNode],
+) -> RoutedEdge {
     let (s, t) = (source.rect, target.rect);
     let is_loop = edge.kind == EdgeKind::Loop;
-    let curve = if is_loop {
-        Curve::loop_back(
+    let curves = if is_loop {
+        let above = loop_above(edge, edges, placed);
+        let edge_of = |r: Rect| if above { r.y } else { r.bottom() };
+        vec![Curve::loop_back(
             Point {
                 x: s.x + s.w * LOOP_OUT_AT,
-                y: s.bottom(),
+                y: edge_of(s),
             },
             Point {
                 x: t.x + t.w * LOOP_IN_AT,
-                y: t.bottom(),
+                y: edge_of(t),
             },
-        )
+            above,
+        )]
     } else {
         let y = |n: &SceneNode, at: f32| {
             if n.flow.kind == FlowKind::Group {
@@ -184,7 +216,7 @@ fn route(edge: &FlowEdge, source: &SceneNode, target: &SceneNode) -> RoutedEdge 
             }
         };
         let out = out_at_of(&source.flow.data.node, edge.source_handle.as_deref());
-        Curve::link(
+        let (from, to) = (
             Point {
                 x: s.right(),
                 y: y(source, out),
@@ -193,7 +225,12 @@ fn route(edge: &FlowEdge, source: &SceneNode, target: &SceneNode) -> RoutedEdge 
                 x: t.x,
                 y: y(target, 0.5),
             },
-        )
+        );
+        if to.x < from.x + BACKWARD_BELOW {
+            Curve::back_link(from, s, to, t)
+        } else {
+            vec![Curve::link(from, to)]
+        }
     };
     let label = is_loop
         .then_some(edge.loop_spec.as_ref())
@@ -202,7 +239,7 @@ fn route(edge: &FlowEdge, source: &SceneNode, target: &SceneNode) -> RoutedEdge 
             let text = loop_label(spec, false);
             let width = text.chars().count() as f32 * LABEL_CHAR + LABEL_PAD;
             // On the arc, where it is lowest.
-            let top = curve.at(0.5);
+            let top = curves[0].at(0.5);
             EdgeLabel {
                 at: Point {
                     x: top.x - width / 2.,
@@ -217,9 +254,10 @@ fn route(edge: &FlowEdge, source: &SceneNode, target: &SceneNode) -> RoutedEdge 
         id: edge.id.clone(),
         is_loop,
         state: edge.run,
-        segs: curve.segs(),
-        poly: curve.flatten(),
-        arrow: curve.arrow(ARROW_LENGTH, ARROW_HALF),
+        poly: flatten_all(&curves),
+        arrow: curves
+            .last()
+            .and_then(|c| c.arrow(ARROW_LENGTH, ARROW_HALF)),
         label,
         selected: edge.selected,
     }
@@ -269,12 +307,13 @@ fn from_frame(edges: &[FlowEdge], nodes: &[FlowNode]) -> (Vec<FlowEdge>, Vec<Flo
 /// The edge `e` from `source` to the card it leads to, routed.
 fn route_between(
     placed: &[SceneNode],
+    edges: &[FlowEdge],
     e: &FlowEdge,
     source: Option<&SceneNode>,
 ) -> Option<RoutedEdge> {
     let source = source?;
     let target = placed.iter().find(|n| n.flow.id == e.target)?;
-    Some(route(e, source, target))
+    Some(route(e, source, target, edges, placed))
 }
 
 /// The edges that leave the triggers: the merged ones from the trigger `frame`, and those of a
@@ -290,6 +329,7 @@ fn route_from_triggers(
     for e in &own {
         routed.extend(route_between(
             placed,
+            edges,
             e,
             placed.iter().find(|n| n.flow.id == e.source),
         ));
@@ -299,7 +339,7 @@ fn route_from_triggers(
             continue;
         };
         stand_in.rect = frame;
-        routed.extend(route_between(placed, &e, Some(&stand_in)));
+        routed.extend(route_between(placed, edges, &e, Some(&stand_in)));
     }
     routed
 }
@@ -337,7 +377,12 @@ impl Scene {
             .iter()
             .filter(|e| !is_trigger(&e.source))
             .filter_map(|e| {
-                route_between(&placed, e, placed.iter().find(|n| n.flow.id == e.source))
+                route_between(
+                    &placed,
+                    edges,
+                    e,
+                    placed.iter().find(|n| n.flow.id == e.source),
+                )
             })
             .collect();
         // One edge leaves the trigger frame for what every trigger leads to; the others leave
@@ -402,7 +447,13 @@ impl Scene {
         let from_trigger = |e: &FlowEdge| triggers.contains(&e.source.as_str());
         for e in edges
             .iter()
-            .filter(|e| moved.contains(&e.source.as_str()) || moved.contains(&e.target.as_str()))
+            // A loop is routed again whoever moved: which side it arcs on depends on the other
+            // loops it nests with.
+            .filter(|e| {
+                e.kind == EdgeKind::Loop
+                    || moved.contains(&e.source.as_str())
+                    || moved.contains(&e.target.as_str())
+            })
             .filter(|e| !from_trigger(e))
         {
             let (Some(source), Some(target)) = (
@@ -411,7 +462,7 @@ impl Scene {
             ) else {
                 continue;
             };
-            let routed = route(e, source, target);
+            let routed = route(e, source, target, edges, &self.nodes);
             if let Some(slot) = self.edges.iter_mut().find(|r| r.id == e.id) {
                 *slot = routed;
             }

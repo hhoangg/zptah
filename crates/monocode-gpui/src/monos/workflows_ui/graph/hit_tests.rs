@@ -1,6 +1,6 @@
 //! The maths of editing on the canvas: where the handles of a card are, how far a drag moved a
 //! node, which card a connection was dropped on and which edge a click was on.
-use super::geometry::{Curve, Rect, Seg};
+use super::geometry::{Curve, Rect};
 use super::hit::*;
 use super::scene::{RoutedEdge, Scene, SceneNode};
 use monocode_core::mono::workflows::{
@@ -127,7 +127,7 @@ fn the_line_of_a_case_leaves_from_the_handle_of_that_case() {
             .iter()
             .find(|e| e.id == format!("route.{case}->{target}"))
             .unwrap();
-        assert_eq!(edge.segs[0], Seg::Move(handle.at), "{case}");
+        assert_eq!(edge.poly[0], handle.at, "{case}");
     }
 }
 
@@ -211,7 +211,7 @@ fn the_handles_sit_where_the_edges_leave_and_arrive() {
         .iter()
         .find(|e| e.id.starts_with("a->"))
         .unwrap();
-    assert_eq!(edge.segs[0], Seg::Move(at(HandleKind::Out(None))));
+    assert_eq!(edge.poly[0], at(HandleKind::Out(None)));
 }
 
 #[test]
@@ -337,14 +337,6 @@ fn straight(id: &str, a: Point, b: Point) -> RoutedEdge {
         id: id.into(),
         is_loop: false,
         state: None,
-        segs: vec![
-            Seg::Move(a),
-            Seg::Cubic {
-                c1: a,
-                c2: b,
-                to: b,
-            },
-        ],
         poly: vec![a, b],
         arrow: None,
         label: None,
@@ -374,7 +366,6 @@ fn a_click_near_a_line_picks_the_edge_and_far_from_it_picks_nothing() {
 fn curved(id: &str, a: Point, b: Point) -> RoutedEdge {
     let curve = Curve::link(a, b);
     RoutedEdge {
-        segs: curve.segs(),
         poly: curve.flatten(),
         ..straight(id, a, b)
     }
