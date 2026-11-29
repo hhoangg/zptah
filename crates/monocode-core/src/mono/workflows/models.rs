@@ -50,6 +50,25 @@ pub fn literal_project(project: &str) -> Option<&str> {
     (!project.is_empty() && !project.contains("{{")).then_some(project)
 }
 
+fn app_projects() -> &'static std::sync::RwLock<Vec<String>> {
+    static PROJECTS: std::sync::OnceLock<std::sync::RwLock<Vec<String>>> =
+        std::sync::OnceLock::new();
+    PROJECTS.get_or_init(Default::default)
+}
+
+/// Tells the catalog which projects the app has, so a step that names one by folder name is
+/// judged on the same project the run resolves it to.
+pub fn set_app_projects(projects: Vec<String>) {
+    *app_projects().write().unwrap_or_else(|e| e.into_inner()) = projects;
+}
+
+/// The app project a step's `project` names (full path, or a unique folder name, as the run
+/// resolves it); the text as written when the app has no such project.
+pub fn resolve_app_project(project: &str) -> String {
+    let projects = app_projects().read().unwrap_or_else(|e| e.into_inner());
+    crate::mono::resolve_project(&projects, project.trim()).unwrap_or_else(|_| project.to_string())
+}
+
 /// The account a session step runs with, as the catalog keys it. A step that names one has it
 /// (`default` is the CLI login). A local step that names none runs with the account its project
 /// has selected for the harness, which is `project:<path>` here, resolved by the app; when the
@@ -359,6 +378,25 @@ fn profile_of(kind: Kind, account: &str) -> Result<crate::accounts::Profile, Str
     }
 }
 
+type Listings = std::collections::HashMap<
+    (Kind, crate::accounts::Profile),
+    std::sync::Arc<std::sync::Mutex<()>>,
+>;
+
+fn listing_lock(
+    kind: Kind,
+    profile: &crate::accounts::Profile,
+) -> std::sync::Arc<std::sync::Mutex<()>> {
+    static LISTINGS: std::sync::OnceLock<std::sync::Mutex<Listings>> = std::sync::OnceLock::new();
+    LISTINGS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry((kind, profile.clone()))
+        .or_default()
+        .clone()
+}
+
 /// The probe the model picker's data comes from: a CLI is installed when `provider::resolve`
 /// finds it, and its models come from `catalog::models_for` for the step's account (the default
 /// one when it names none; cached for five minutes). An account the harness does not have is
@@ -381,6 +419,10 @@ pub fn native_probe(kind: Kind, account: &str) -> Probe {
             account_missing: false,
         };
     }
+    // Steps that resolve to the same account (a project key and the id it selects) share one
+    // listing: the later ones wait for the first and then read the cache.
+    let listing = listing_lock(kind, &profile);
+    let _listing = listing.lock().unwrap_or_else(|e| e.into_inner());
     let lock = || failures().lock().unwrap_or_else(|e| e.into_inner());
     if lock().failed_recently(kind, account, std::time::Instant::now()) {
         return Probe {

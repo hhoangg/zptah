@@ -256,6 +256,18 @@ fn a_local_step_starts_with_its_account_by_id_or_label_and_otherwise_on_the_proj
 }
 
 #[gpui::test]
+fn the_cli_login_is_named_as_default_even_for_a_harness_without_accounts(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let mut req = request(&s);
+    req.harness = Some("grok".into());
+    req.account = Some("default".into());
+    // The validator accepts it (it needs no account support), so the run must too.
+    begin(&s, cx, req.clone()).expect("the CLI login starts");
+    req.account = Some("Work".into());
+    assert!(begin(&s, cx, req).is_err());
+}
+
+#[gpui::test]
 fn a_local_step_with_an_account_the_harness_does_not_have_is_refused_before_a_session_exists(
     cx: &mut TestAppContext,
 ) {

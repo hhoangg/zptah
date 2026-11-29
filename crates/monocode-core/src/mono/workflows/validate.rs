@@ -900,7 +900,15 @@ impl<'a> Checker<'a> {
 
     /// The shape of a step's `account`: plain text, used as written.
     fn check_account_shape(&mut self, account: &str, at: Option<&str>) {
-        if account.trim().is_empty() || account.chars().count() > 128 {
+        if account.trim().starts_with(super::models::PROJECT_ACCOUNT) {
+            self.add(
+                format!(
+                    "account must not start with \"{}\": that is not an account",
+                    super::models::PROJECT_ACCOUNT
+                ),
+                at,
+            );
+        } else if account.trim().is_empty() || account.chars().count() > 128 {
             self.add(
                 "account must be a non-empty text of at most 128 characters",
                 at,
@@ -1267,6 +1275,19 @@ impl<'a> Checker<'a> {
                     // account exists is judged against the catalog (`session_node_problem`),
                     // like the model.
                     self.check_account_shape(account, Some(&node.id));
+                    // An account belongs to a harness, so the step must say which one: the
+                    // run would otherwise look it up in the app's default harness.
+                    let owner = harness.as_deref().filter(|h| !h.is_empty()).is_some()
+                        || model
+                            .as_deref()
+                            .and_then(super::models::id_harness)
+                            .is_some();
+                    if !owner && !account.trim().is_empty() {
+                        self.add(
+                            "account needs a harness: set harness (or a model that names one), as an account belongs to one harness",
+                            Some(&node.id),
+                        );
+                    }
                 }
                 if let Some(target) = nest_under {
                     self.check_session_ref(target, "nestUnder", node);

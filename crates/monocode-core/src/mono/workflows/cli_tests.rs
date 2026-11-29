@@ -33,18 +33,27 @@ fn catalog() -> ModelCatalog {
             efforts: vec![],
         })
         .to_vec();
+    let mut harnesses: Vec<_> = Kind::ALL
+        .into_iter()
+        .map(|kind| CatalogHarness {
+            id: kind.id().into(),
+            account: "default".into(),
+            account_missing: false,
+            installed: kind == Kind::Claude,
+            models: (kind == Kind::Claude).then(|| models.clone()),
+        })
+        .collect();
+    // An account the app does not have, as a probe reports it.
+    harnesses.push(CatalogHarness {
+        id: "claude".into(),
+        account: "Nobody".into(),
+        account_missing: true,
+        installed: true,
+        models: None,
+    });
     ModelCatalog {
         probed: true,
-        harnesses: Kind::ALL
-            .into_iter()
-            .map(|kind| CatalogHarness {
-                id: kind.id().into(),
-                account: "default".into(),
-                account_missing: false,
-                installed: kind == Kind::Claude,
-                models: (kind == Kind::Claude).then(|| models.clone()),
-            })
-            .collect(),
+        harnesses,
     }
 }
 
@@ -1798,6 +1807,15 @@ fn validate_add_and_update_report_an_account_the_host_cannot_use() {
             .find(|i| text(i, "message").starts_with("account:"))
             .unwrap();
         assert_eq!(text(issue, "nodeId"), "fetch");
+        // One account, one issue: the catalog also knows "Nobody" is gone, and says it once.
+        let about = list(&checked, "issues")
+            .iter()
+            .filter(|i| {
+                let message = text(i, "message");
+                message.starts_with("account:") || message.starts_with("Account \"")
+            })
+            .count();
+        assert_eq!(about, 1, "{account}: {}", joined(&checked));
         // Saved paused with the issue, like any other problem.
         let added = f.add(def.clone());
         assert!(joined(&added).contains(phrase), "{account}");

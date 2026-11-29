@@ -63,7 +63,8 @@ pub(crate) fn install(store: Database, cx: &mut App) {
             if let Some(project) =
                 selector.strip_prefix(monocode_core::mono::workflows::models::PROJECT_ACCOUNT)
             {
-                return Ok(Profile::new(&book.selected(kind, project), &profiles_root));
+                let project = monocode_core::mono::workflows::models::resolve_app_project(project);
+                return Ok(Profile::new(&book.selected(kind, &project), &profiles_root));
             }
             let id = accounts::resolve(&book, kind, selector).map_err(|error| error.to_string())?;
             Ok(Profile::new(&id, &profiles_root))

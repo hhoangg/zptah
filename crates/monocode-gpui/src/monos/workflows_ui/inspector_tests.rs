@@ -1145,7 +1145,10 @@ fn the_account_row_lists_default_and_the_accounts_of_the_harness_and_a_pick_writ
     assert_eq!(
         choices,
         [
-            (String::new(), "Default".to_string()),
+            (
+                String::new(),
+                "Project's account (chosen at run time)".to_string()
+            ),
             (work.clone(), "Work".to_string())
         ]
     );
@@ -1343,4 +1346,43 @@ fn a_step_without_an_account_shows_and_runs_the_projects_selected_account(cx: &m
     // Project default clears the field.
     pick(&s, visual, BoardPick::Account("fetch".into()), "");
     assert_eq!(account_of(&s, visual, "fetch"), None);
+}
+
+#[gpui::test]
+fn a_step_whose_project_is_a_folder_name_shows_the_account_of_the_project_the_run_uses(
+    cx: &mut TestAppContext,
+) {
+    use monocode_core::provider::Kind;
+    let s = setup(cx);
+    let (work, _codex) = two_accounts(&s, cx);
+    s.window
+        .update(cx, |_, _, cx| {
+            crate::accounts::get(cx).unwrap().update(cx, |center, _| {
+                center
+                    .book
+                    .select(Kind::Claude, "/work/api", &work)
+                    .unwrap();
+            })
+        })
+        .unwrap();
+    let mut w = ticket(json!({}));
+    if let NodeKind::Session { project, .. } = &mut w.nodes[1].kind {
+        *project = "api".into();
+    }
+    let mut visual = open_board(&s, &w, cx);
+    let visual = &mut visual;
+    do_with(&s, visual, |m, _| {
+        m.wf.scope.projects = vec!["/work/api".into()]
+    });
+    let profile = s.manager.read_with(visual, |m, cx| {
+        let node = m.wf.board.as_ref().unwrap().node("fetch").unwrap().clone();
+        m.board_step_profile(&node, Kind::Claude, cx)
+    });
+    assert_eq!(profile.id, work);
+    // A project that is an input says it is chosen at run time.
+    let templated = s.manager.read_with(visual, |m, cx| {
+        let node = m.wf.board.as_ref().unwrap().node("dev").unwrap().clone();
+        m.board_account_choices(&node, Kind::Claude, false, cx)
+    });
+    assert_eq!(templated[0].1, "Project's account (chosen at run time)");
 }

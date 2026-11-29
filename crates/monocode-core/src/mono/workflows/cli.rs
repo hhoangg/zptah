@@ -561,7 +561,16 @@ fn problems<H: WorkflowHost>(host: &mut H, w: &Workflow) -> Vec<WorkflowIssue> {
                 message,
             }),
     );
-    issues.extend(account_issues(host, w));
+    // A cloud account the host explains is not reported twice: its own issue says why, the
+    // catalog's generic one goes.
+    let account_issues = account_issues(host, w);
+    issues.retain(|known| {
+        !(known.message.starts_with("Account \"")
+            && account_issues
+                .iter()
+                .any(|own| own.node_id == known.node_id))
+    });
+    issues.extend(account_issues);
     if let Some(projects) = host.app_projects() {
         issues.extend(super::validate::unknown_project_issues(w, &projects));
     }

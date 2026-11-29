@@ -790,7 +790,10 @@ fn an_account_with_same_as_is_refused_but_a_local_step_may_name_one() {
     ]);
     assert!(has(&w, "The account belongs to the instance"));
     for account in ["default", "Work", "account-1234"] {
-        let w = chain(vec![session_json("a", value!({"account": account}))]);
+        let w = chain(vec![session_json(
+            "a",
+            value!({"harness": "claude", "account": account}),
+        )]);
         no_issues(&w);
         assert!(!has(&w, "only applies to a cloud step"));
     }
@@ -824,10 +827,21 @@ fn a_local_step_account_is_read_written_and_part_of_the_fingerprint() {
 
 #[test]
 fn a_local_account_must_be_a_plain_short_text() {
-    for account in ["", "   ", &"a".repeat(129), "{{inputs.project}}"] {
-        let w = chain(vec![session_json("a", value!({"account": account}))]);
+    for account in [
+        "",
+        "   ",
+        &"a".repeat(129),
+        "{{inputs.project}}",
+        "project:/work",
+    ] {
+        let w = chain(vec![session_json(
+            "a",
+            value!({"harness": "claude", "account": account}),
+        )]);
         assert!(
-            has(&w, "account must be a non-empty text") || has(&w, "account is used as written"),
+            has(&w, "account must be a non-empty text")
+                || has(&w, "account is used as written")
+                || has(&w, "account must not start with"),
             "{account:?}: {:?}",
             messages(&w)
         );
@@ -1173,4 +1187,42 @@ fn the_interrupted_runs_of_a_workflow_name_each_instance_once() {
     let found = interrupted_instances(&[a, b, done]);
     let names: Vec<&str> = found.iter().map(|i| i.name.as_str()).collect();
     assert_eq!(names, ["octo-run", "box"]);
+}
+
+#[test]
+fn a_local_account_needs_a_harness_to_belong_to() {
+    let w = chain(vec![session_json("a", value!({"account": "Work"}))]);
+    assert!(has(&w, "account needs a harness"), "{:?}", messages(&w));
+    // A harness, or a model that names one, is enough; a cloud step runs Claude.
+    no_issues(&chain(vec![session_json(
+        "a",
+        value!({"harness": "claude", "account": "Work"}),
+    )]));
+    no_issues(&chain(vec![session_json(
+        "a",
+        value!({"model": "claude:sonnet-5", "account": "Work"}),
+    )]));
+    assert!(!has(
+        &chain(vec![cloud_with_account(
+            "a",
+            value!({"kind": "codespace"}),
+            value!("Work")
+        )]),
+        "account needs a harness"
+    ));
+}
+
+#[test]
+fn a_step_project_named_by_folder_is_judged_on_the_project_the_run_resolves() {
+    use super::models::{resolve_app_project, set_app_projects};
+    set_app_projects(vec!["/wf-fixture/zptah".into(), "/wf-fixture/other".into()]);
+    assert_eq!(resolve_app_project("zptah"), "/wf-fixture/zptah");
+    assert_eq!(resolve_app_project(" ZPTAH "), "/wf-fixture/zptah");
+    assert_eq!(
+        resolve_app_project("/wf-fixture/other"),
+        "/wf-fixture/other"
+    );
+    // Not one of the app's projects: as written.
+    assert_eq!(resolve_app_project("nowhere"), "nowhere");
+    set_app_projects(Vec::new());
 }

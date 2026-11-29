@@ -183,6 +183,10 @@ impl Workflows {
         let local_account = if req.target.is_none() {
             match req.account.as_deref().map(str::trim) {
                 None | Some("") => None,
+                // The CLI login needs no account support from the harness, as in the catalog.
+                Some(selector) if selector == monocode_core::accounts::DEFAULT => {
+                    Some(Default::default())
+                }
                 Some(selector) => {
                     let center =
                         crate::accounts::get(cx).ok_or("Provider accounts are unavailable")?;

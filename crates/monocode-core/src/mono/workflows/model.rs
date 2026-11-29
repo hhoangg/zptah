@@ -704,9 +704,12 @@ pub enum NodeKind {
         #[serde(skip_serializing_if = "Option::is_none")]
         target: Option<SessionTarget>,
         /// The app account (`"default"`, an id or a label) of the step's harness the session
-        /// runs with, as in `sessions.start`. Absent or `"default"` is the default account. A
-        /// cloud step takes one only for a NEW instance (an existing instance keeps its own
-        /// account; validation refuses it there).
+        /// runs with, as in `sessions.start`. `"default"` is the CLI login. Absent on a local
+        /// step is the account its project has selected for the harness (what the session
+        /// composer uses; the CLI login when it selects none); a step whose project is an input
+        /// is judged on the CLI login but runs on that project's account. A cloud step takes
+        /// one only for a NEW instance (an existing instance keeps its own account; validation
+        /// refuses it there).
         #[serde(skip_serializing_if = "Option::is_none")]
         account: Option<String>,
         /// `supervised`, `auto-accept-edits` (default), `auto` or `full-access`. Kept as written

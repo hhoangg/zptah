@@ -173,9 +173,13 @@ impl Monos {
     /// has selected (what the session composer uses), or the CLI login when the project is not
     /// known before the run.
     fn board_project_account(&self, node: &Node, kind: Kind, cx: &App) -> String {
-        let project = literal_project(step_project(node));
+        let project = literal_project(step_project(node)).map(|named| {
+            // A folder name is the project the run resolves it to.
+            monocode_core::mono::resolve_project(&self.wf.scope.projects, named)
+                .unwrap_or_else(|_| named.to_string())
+        });
         match (project, crate::accounts::get(cx)) {
-            (Some(project), Some(center)) => center.read(cx).book.selected(kind, project),
+            (Some(project), Some(center)) => center.read(cx).book.selected(kind, &project),
             _ => monocode_core::accounts::DEFAULT.to_string(),
         }
     }
@@ -198,6 +202,10 @@ impl Monos {
             self.board_project_account(node, kind, cx)
         };
         let mut rows = vec![(String::new(), "Default".to_string())];
+        // A project that is an input is only known at run time.
+        if !cloud && literal_project(step_project(node)).is_none() {
+            rows[0].1 = "Project's account (chosen at run time)".to_string();
+        }
         if let Some(center) = crate::accounts::get(cx) {
             let center = center.read(cx);
             let listed = center.book.list(kind);
@@ -255,9 +263,35 @@ impl Monos {
             return center.read(cx).profile(&id);
         };
         let center = center.read(cx);
-        monocode_core::accounts::resolve(&center.book, kind, selector)
-            .map(|id| center.profile(&id))
-            .unwrap_or_default()
+        match monocode_core::accounts::resolve(&center.book, kind, selector) {
+            Ok(id) => center.profile(&id),
+            // Moving the step to a harness that lacks the account drops it, so it runs with the
+            // project's account there (see `board_model_picked`).
+            Err(_)
+                if !matches!(
+                    &node.kind,
+                    NodeKind::Session {
+                        target: Some(_),
+                        ..
+                    }
+                ) =>
+            {
+                center.profile(&self.board_project_account(node, kind, cx))
+            }
+            Err(_) => Default::default(),
+        }
+    }
+
+    /// The profile of each harness for the step's model list.
+    fn board_step_profiles(
+        &self,
+        node: &Node,
+        cx: &App,
+    ) -> std::collections::HashMap<Kind, monocode_core::accounts::Profile> {
+        Kind::ALL
+            .into_iter()
+            .map(|kind| (kind, self.board_step_profile(node, kind, cx)))
+            .collect()
     }
 
     /// The Account row of a session step: a select of "Default" and the accounts its harness
@@ -510,7 +544,7 @@ impl Monos {
             return;
         };
         let state = self.board_model_state(&step, cx);
-        let profile = self.board_step_profile(&step, state.kind, cx);
+        let profiles = self.board_step_profiles(&step, cx);
         let id = node.to_string();
         let anchor = self
             .wf
@@ -521,7 +555,7 @@ impl Monos {
         self.open_model_list(
             state.kind,
             state.native,
-            profile,
+            profiles,
             anchor,
             move |this, kind, native, cx| this.board_model_picked(&id, kind, native, cx),
             window,
@@ -535,7 +569,7 @@ impl Monos {
         &mut self,
         kind: monocode_core::provider::Kind,
         native: Option<String>,
-        profile: monocode_core::accounts::Profile,
+        profiles: std::collections::HashMap<Kind, monocode_core::accounts::Profile>,
         anchor: AnchorSlot,
         picked: impl Fn(&mut Self, monocode_core::provider::Kind, Option<String>, &mut Context<Self>)
         + 'static,
@@ -543,7 +577,7 @@ impl Monos {
         cx: &mut Context<Self>,
     ) {
         let project = self.wf.scope.project.clone();
-        let list = cx.new(|cx| ModelList::new_for_workflow(kind, native, &project, profile, cx));
+        let list = cx.new(|cx| ModelList::new_for_workflow(kind, native, &project, profiles, cx));
         let focus = list.read(cx).search_focus(cx);
         let chosen = cx.subscribe(&list, move |this, _, event: &ModelPicked, cx| {
             this.picker = None;
