@@ -1,6 +1,5 @@
-//! The pure maths of the graph canvas: fit view, zoom, and the orthogonal edge paths. The paths
-//! follow xyflow's smooth-step routing for the two cases the workflow graph uses (a line across
-//! from the right of one card to the left of the next, and the loop edge under the bottoms).
+//! The pure maths of the graph canvas: fit view, zoom, and the curved edge paths (a link from the
+//! right of one card to the left of the next, and the loop that dips under the cards).
 use super::geometry::*;
 use monocode_core::mono::workflows::board_model::{Point, Size};
 
@@ -204,135 +203,94 @@ fn bounds_cover_every_rect_and_nothing_gives_none() {
 // --- edge paths -------------------------------------------------------------------------------
 
 #[test]
-fn a_line_straight_across_has_no_bends() {
-    let path = step_points(at(0., 100.), Side::Right, at(80., 100.), Side::Left, 20.);
-    assert!(path.points.windows(2).all(|w| close(w[0].y, w[1].y)));
-    let segs = rounded(&path.points, 5.);
-    assert_eq!(segs.first(), Some(&Seg::Move(at(0., 100.))));
-    assert_eq!(segs.last(), Some(&Seg::Line(at(80., 100.))));
-    assert!(segs.iter().all(|s| !matches!(s, Seg::Quad { .. })));
+fn a_link_leaves_to_the_right_and_arrives_from_the_left_with_horizontal_tangents() {
+    for (a, b) in [
+        (at(0., 0.), at(300., 120.)),
+        (at(0., 100.), at(30., 100.)),
+        (at(300., 0.), at(0., 90.)),
+    ] {
+        let curve = Curve::link(a, b);
+        assert_eq!((curve.from, curve.to), (a, b));
+        // The control points sit on the ends' rows, ahead of the source and behind the target.
+        assert!(close(curve.c1.y, a.y) && curve.c1.x >= a.x + 40. - 0.001);
+        assert!(close(curve.c2.y, b.y) && curve.c2.x <= b.x - 40. + 0.001);
+        let flat = curve.flatten();
+        assert_eq!((flat[0], *flat.last().unwrap()), (a, b));
+    }
+    // Far apart the reach is half the way across.
+    let far = Curve::link(at(0., 0.), at(400., 50.));
+    assert!(close(far.c1.x, 200.) && close(far.c2.x, 200.));
 }
 
 #[test]
-fn a_line_to_a_card_across_and_down_bends_half_way_across() {
-    let path = step_points(at(0., 0.), Side::Right, at(100., 100.), Side::Left, 20.);
-    let corners: Vec<Point> = path.points.clone();
-    assert_eq!(
-        corners,
-        vec![at(0., 0.), at(50., 0.), at(50., 100.), at(100., 100.)]
-    );
-    assert!(same(path.label, at(50., 50.)));
-    assert!(close(path.line, 50.));
-    let segs = rounded(&path.points, 5.);
-    assert_eq!(segs[0], Seg::Move(at(0., 0.)));
-    // Each corner is a quadratic curve through the corner point, five pixels each way.
-    assert_eq!(segs[1], Seg::Line(at(45., 0.)));
-    assert_eq!(
-        segs[2],
-        Seg::Quad {
-            ctrl: at(50., 0.),
-            to: at(50., 5.)
-        }
-    );
-    assert_eq!(segs[3], Seg::Line(at(50., 95.)));
-    assert_eq!(
-        segs[4],
-        Seg::Quad {
-            ctrl: at(50., 100.),
-            to: at(55., 100.)
-        }
-    );
-    assert_eq!(segs[5], Seg::Line(at(100., 100.)));
+fn a_link_across_and_down_bends_between_its_ends_and_away_from_the_straight_chord() {
+    let curve = Curve::link(at(0., 0.), at(200., 100.));
+    let middle = curve.at(0.5);
+    assert!(close(middle.x, 100.) && close(middle.y, 50.));
+    // A point on the chord a quarter of the way is off the curve.
+    let flat = curve.flatten();
+    let gap = |p: Point| {
+        flat.windows(2)
+            .map(|w| {
+                let (d, e) = (w[1].x - w[0].x, w[1].y - w[0].y);
+                let t = (((p.x - w[0].x) * d + (p.y - w[0].y) * e) / (d * d + e * e)).clamp(0., 1.);
+                ((p.x - w[0].x - t * d).powi(2) + (p.y - w[0].y - t * e).powi(2)).sqrt()
+            })
+            .fold(f32::INFINITY, f32::min)
+    };
+    assert!(gap(at(50., 25.)) > 6.);
+    assert!(gap(middle) < 0.01);
 }
 
 #[test]
-fn a_short_hop_rounds_no_more_than_half_of_the_segment() {
-    // 4 pixels between the bends: the curve takes two each side, not the full radius.
-    let points = vec![at(0., 0.), at(4., 0.), at(4., 10.), at(8., 10.)];
-    let segs = rounded(&points, 12.);
-    assert_eq!(segs[1], Seg::Line(at(2., 0.)));
-    assert_eq!(
-        segs[2],
-        Seg::Quad {
-            ctrl: at(4., 0.),
-            to: at(4., 2.)
-        }
-    );
+fn flattening_stays_within_the_tolerance_of_the_curve() {
+    let curve = Curve::link(at(0., 0.), at(500., 300.));
+    let flat = curve.flatten();
+    assert!(flat.len() > 4 && flat.len() <= 66, "{}", flat.len());
+    // The middle of every piece is within the tolerance of the true curve (checked on a fine
+    // sample of it).
+    let fine: Vec<Point> = (0..=2000).map(|i| curve.at(i as f32 / 2000.)).collect();
+    for w in flat.windows(2) {
+        let mid = at((w[0].x + w[1].x) / 2., (w[0].y + w[1].y) / 2.);
+        let gap = fine
+            .iter()
+            .map(|p| ((p.x - mid.x).powi(2) + (p.y - mid.y).powi(2)).sqrt())
+            .fold(f32::INFINITY, f32::min);
+        assert!(gap < 0.3, "{gap}");
+    }
+    // The middle of a curve is always one of the points.
+    assert!(flat.iter().any(|p| same(*p, curve.at(0.5))));
 }
 
 #[test]
-fn a_line_to_a_card_behind_goes_round_through_the_middle_row() {
-    // A target left of its source: across, down at the source's gap, back along the middle row,
-    // down, across.
-    let path = step_points(at(100., 0.), Side::Right, at(0., 100.), Side::Left, 20.);
-    assert_eq!(
-        path.points,
-        vec![
-            at(100., 0.),
-            at(120., 0.),
-            at(120., 50.),
-            at(-20., 50.),
-            at(-20., 100.),
-            at(0., 100.)
-        ]
-    );
+fn a_loop_dips_under_both_ends_and_its_lowest_point_is_half_way_between_them() {
+    let curve = Curve::loop_back(at(500., 48.), at(100., 48.), false);
+    assert_eq!((curve.from, curve.to), (at(500., 48.), at(100., 48.)));
+    let low = curve.at(0.5);
+    assert!(close(low.x, 300.));
+    // Dips 18% of its width (72), within the limits.
+    assert!(close(low.y, 48. + 72.), "{}", low.y);
+    for p in curve.flatten() {
+        assert!(p.y >= 48. - 0.001 && p.y <= low.y + 0.001, "{p:?}");
+    }
+    // A short loop still dips at least the minimum, from the lower end when they differ.
+    let short = Curve::loop_back(at(150., 120.), at(100., 48.), false);
+    assert!(close(short.at(0.5).y, 120. + 26.));
 }
 
 #[test]
-fn the_loop_edge_leaves_the_bottom_runs_back_under_the_cards_and_comes_in_from_below() {
-    // Out of the later card's bottom, into the earlier card's bottom, 26 pixels down.
-    let path = step_points(
-        at(500., 48.),
-        Side::Bottom,
-        at(100., 48.),
-        Side::Bottom,
-        26.,
-    );
-    assert_eq!(
-        path.points,
-        vec![at(500., 48.), at(500., 74.), at(100., 74.), at(100., 48.)]
-    );
-    // The label belongs half way along the run under the cards.
-    assert!(close(path.line, 74.));
-    assert!(close(path.label.x, 300.));
-}
-
-#[test]
-fn the_loop_edge_runs_under_the_lower_card_when_the_two_differ_in_height() {
-    let path = step_points(
-        at(500., 120.),
-        Side::Bottom,
-        at(100., 48.),
-        Side::Bottom,
-        14.,
-    );
-    assert!(close(path.line, 134.));
-    assert_eq!(path.points[1], at(500., 134.));
-    assert_eq!(path.points[2], at(100., 134.));
-}
-
-#[test]
-fn the_loop_edge_rounds_its_two_corners_with_the_radius_it_is_given() {
-    let path = step_points(at(300., 48.), Side::Bottom, at(0., 48.), Side::Bottom, 26.);
-    let segs = rounded(&path.points, 12.);
-    assert_eq!(segs[0], Seg::Move(at(300., 48.)));
-    assert_eq!(segs[1], Seg::Line(at(300., 62.)));
-    assert_eq!(
-        segs[2],
-        Seg::Quad {
-            ctrl: at(300., 74.),
-            to: at(288., 74.)
-        }
-    );
-    assert_eq!(segs[3], Seg::Line(at(12., 74.)));
-    assert_eq!(
-        segs[4],
-        Seg::Quad {
-            ctrl: at(0., 74.),
-            to: at(0., 62.)
-        }
-    );
-    assert_eq!(segs[5], Seg::Line(at(0., 48.)));
+fn the_arrowhead_follows_the_end_tangent_of_the_curve() {
+    let curve = Curve::link(at(0., 0.), at(200., 100.));
+    let [tip, a, b] = curve.arrow(5., 3.5).unwrap();
+    assert!(same(tip, at(200., 100.)));
+    // The curve arrives horizontally: the head's back corners are left of the tip, level.
+    assert!(close(a.x, 195.) && close(b.x, 195.));
+    assert!(close(a.y + b.y, 200.));
+    // A loop comes back up into the card: the head points up.
+    let up = Curve::loop_back(at(300., 48.), at(0., 48.), false)
+        .arrow(5., 3.5)
+        .unwrap();
+    assert!(up[1].y > 48. && up[2].y > 48.);
 }
 
 #[test]
@@ -347,4 +305,15 @@ fn an_arrowhead_points_the_way_the_last_segment_goes() {
     assert!(close(left[1].x, 5.) && close(left[2].x, 5.));
     assert!(arrow_head(&[at(1., 1.)], 5., 3.5).is_none());
     assert!(arrow_head(&[at(1., 1.), at(1., 1.)], 5., 3.5).is_none());
+}
+
+#[test]
+fn a_loop_above_mirrors_the_one_below() {
+    let above = Curve::loop_back(at(500., 0.), at(100., 0.), true);
+    let low = above.at(0.5);
+    assert!(close(low.x, 300.) && close(low.y, -72.), "{low:?}");
+    assert!(above.flatten().iter().all(|p| p.y <= 0.001));
+    // It comes down into the card: the head points down.
+    let head = above.arrow(5., 3.5).unwrap();
+    assert!(head[1].y < 0. && head[2].y < 0.);
 }

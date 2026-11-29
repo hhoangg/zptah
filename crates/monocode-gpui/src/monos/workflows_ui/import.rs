@@ -8,14 +8,14 @@ use super::{super::scheduler::habit_field, Pick};
 use monocode_core::mono::workflows::{
     cli::WorkflowHost,
     model::{InputType, InputValue, WORKFLOWS_MAX, Workflow, WorkflowInput},
-    models::{ModelCatalog, Probe, harnesses_used},
+    models::{ModelCatalog, ModelProbe, harnesses_used},
     ordered::OrderedMap,
     yaml::{
         ImportPreview, MAX_FILE_BYTES, anchor_node, finish_import, input_value_problems,
         preview_import, visible,
     },
 };
-use monocode_core::{provider::Kind, time::now_ms};
+use monocode_core::time::now_ms;
 
 const TEXT_KEY: &str = "wf-import-text";
 const PLACEHOLDER: &str = "Or paste the text of a workflow file here.";
@@ -117,7 +117,7 @@ pub(in crate::monos) fn append_prefill(draft: &str, text: &str) -> String {
 /// harnesses it uses. Blocks while a CLI is probed: off the UI thread.
 pub(in crate::monos) fn make_preview(
     text: &str,
-    probe: fn(Kind) -> Probe,
+    probe: ModelProbe,
 ) -> Result<ImportPreview, String> {
     let first = preview_import(text, &ModelCatalog::unprobed())?;
     let mut named = Workflow::new("wf-preview", first.workflow.name.clone());

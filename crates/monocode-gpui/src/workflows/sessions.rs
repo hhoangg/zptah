@@ -17,7 +17,7 @@ use monocode_core::{
         cloud_api::{self, CloudApi},
         workflows::{
             model::{Checkout, Node, NodeKind, SessionTarget, TargetInstance, Workflow},
-            models::{ModelCatalog, harnesses_used, session_node_problem},
+            models::{ModelCatalog, account_unavailable, harnesses_used, session_node_problem},
             ordered::OrderedMap,
         },
     },
@@ -174,6 +174,36 @@ impl Workflows {
             .read(cx)
             .workflow_defaults(&project, asked_kind, surface, cx);
         let kind = defaults.kind();
+        // The account a local step runs with: the one it names, resolved like `sessions.start`
+        // does (an id or a label of this harness; `default` is the CLI login). A step that names
+        // none keeps the account its project has selected for the harness, as the session
+        // composer would (`defaults`), which is what the picker and the validator judge it
+        // against. It is resolved before a session row exists, so an account that is gone
+        // refuses the start. A cloud step takes its account from its target above.
+        let local_account = if req.target.is_none() {
+            match req.account.as_deref().map(str::trim) {
+                None | Some("") => None,
+                // The CLI login needs no account support from the harness, as in the catalog.
+                Some(selector) if selector == monocode_core::accounts::DEFAULT => {
+                    Some(Default::default())
+                }
+                Some(selector) => {
+                    let center =
+                        crate::accounts::get(cx).ok_or("Provider accounts are unavailable")?;
+                    let center = center.read(cx);
+                    let id = monocode_core::accounts::resolve(&center.book, kind, selector)
+                        .map_err(|error| match error {
+                            monocode_core::accounts::ResolveError::Ambiguous { .. } => {
+                                error.to_string()
+                            }
+                            _ => account_unavailable(selector),
+                        })?;
+                    Some(center.profile(&id))
+                }
+            }
+        } else {
+            None
+        };
         // Only Claude's CLI takes a first prompt from the app, so a terminal step that would run
         // anything else is refused before a session exists.
         if req.terminal && kind != Kind::Claude {
@@ -184,23 +214,36 @@ impl Workflows {
         }
         // The harness the node did not name is the app's default one, and so is a model it did
         // not name. Only what the node says is checked against the catalog.
-        let check = (harness.is_some() || req.model.is_some() || req.effort.is_some()).then(|| {
+        let named_account = req
+            .account
+            .clone()
+            .filter(|a| !a.trim().is_empty() && req.target.is_none())
+            .or_else(|| req.target.as_ref().and_then(|cloud| cloud.account.clone()));
+        let check = (harness.is_some()
+            || req.model.is_some()
+            || req.effort.is_some()
+            || named_account.is_some())
+        .then(|| {
             Node::new(
                 "start",
                 NodeKind::Session {
-                    project: String::new(),
+                    // The project decides which account a step that names none runs with.
+                    project: project.clone(),
                     prompt: String::new(),
                     checkout: Checkout::Root,
                     output: OrderedMap::new(),
                     mode: None,
                     surface: None,
-                    harness: harness.clone(),
+                    // An account belongs to a harness: the one the step runs on is judged.
+                    harness: harness
+                        .clone()
+                        .or_else(|| named_account.is_some().then(|| kind.id().to_owned())),
                     model: req.model.clone(),
                     effort: req.effort.clone(),
                     reuse_session: None,
                     nest_under: None,
                     timeout_minutes: None,
-                    account: None,
+                    account: named_account.clone(),
                     access: None,
                     folder: None,
                     link_work_item: None,
@@ -276,6 +319,10 @@ impl Workflows {
                     }
                     None => defaults.create(&db, &project).map_err(note)?,
                 };
+                // A local step runs with its own account, not the project's choice.
+                if let Some(account) = local_account {
+                    settings.account = account;
+                }
                 let mut made = None;
                 let built = (|| {
                     // The model and effort were judged against the workflow's own catalog above,

@@ -149,3 +149,25 @@ fn the_prompt_reads_the_trigger_item_and_the_trigger_node_has_it_as_output(
     assert_eq!(fired.status, NodeStatus::Done);
     assert!(fired.output.as_ref().unwrap().get("title").is_some());
 }
+
+#[gpui::test]
+fn a_local_step_asks_the_host_for_its_account_and_a_step_without_one_asks_for_none(
+    cx: &mut TestAppContext,
+) {
+    for (extra, expected) in [
+        (
+            json!({"harness": "claude", "account": "Work"}),
+            Some("Work"),
+        ),
+        (
+            json!({"harness": "claude", "account": "default"}),
+            Some("default"),
+        ),
+        (json!({"harness": "claude"}), None),
+    ] {
+        let def = one_session(extra);
+        let request = start_of(cx, &def, event_run(&def));
+        assert_eq!(request.account.as_deref(), expected);
+        assert_eq!(request.target, None);
+    }
+}

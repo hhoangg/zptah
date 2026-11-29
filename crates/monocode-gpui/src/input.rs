@@ -15,11 +15,13 @@ mod code;
 mod command;
 mod context_menu;
 mod edit_history;
+mod highlight;
 mod links;
 mod mention;
 mod prompt_history;
 mod spelling;
 pub(crate) use command::{Command, CommandRemoved};
+pub(crate) use highlight::{HighlightRun, Highlighter, template_highlights};
 use mention::{DisplayLayout, MentionIcon};
 pub(crate) use prompt_history::recall_order;
 
@@ -252,6 +254,14 @@ pub struct Input {
     selection: Range<usize>,
     reversed: bool,
     marked: Option<Range<usize>>,
+    /// Opt-in chip highlights computed from the content (see `highlight.rs`).
+    highlighter: Option<Highlighter>,
+    highlight_runs: Vec<HighlightRun>,
+    /// Test only: the chip rectangles of the last paint.
+    #[cfg(test)]
+    painted_chips: Vec<Bounds<Pixels>>,
+    /// The content `highlight_runs` was computed for.
+    highlight_for: Option<SharedString>,
     composer_tokens: Vec<Range<usize>>,
     /// The subset of `composer_tokens` that resolved to a provider account (Mono composers).
     account_tokens: Vec<Range<usize>>,
@@ -337,6 +347,11 @@ impl Input {
             selection: 0..0,
             reversed: false,
             marked: None,
+            highlighter: None,
+            highlight_runs: Vec::new(),
+            #[cfg(test)]
+            painted_chips: Vec::new(),
+            highlight_for: None,
             composer_tokens: Vec::new(),
             account_tokens: Vec::new(),
             inline_commands: false,
@@ -733,6 +748,27 @@ impl Input {
             return None;
         }
         monocode_core::composer::token_at(&self.content, self.cursor())
+    }
+    /// Draws the ranges `highlighter` finds in the content as chips. Off by default.
+    pub(crate) fn set_highlighter(&mut self, highlighter: Highlighter) {
+        self.highlighter = Some(highlighter);
+        self.highlight_for = None;
+    }
+    /// The chip runs of the current content, recomputed only when the content changed since
+    /// the last call, so painting and scrolling never rescan the text.
+    pub(crate) fn highlight_runs(&mut self) -> &[HighlightRun] {
+        if let Some(highlighter) = self.highlighter
+            && self.highlight_for.as_ref() != Some(&self.content)
+        {
+            self.highlight_runs = highlighter(&self.content);
+            self.highlight_for = Some(self.content.clone());
+        }
+        &self.highlight_runs
+    }
+    /// Test only: the chip rectangles the last paint drew.
+    #[cfg(test)]
+    pub(crate) fn painted_chips(&self) -> &[Bounds<Pixels>] {
+        &self.painted_chips
     }
     pub(crate) fn highlight_composer_tokens(
         &mut self,
@@ -1680,10 +1716,14 @@ fn bounded(text: &str, max: usize) -> &str {
 struct InputElement {
     input: Entity<Input>,
 }
+/// Horizontal room a highlight chip takes beyond its glyphs, in pixels.
+const CHIP_PAD: f32 = 2.;
 struct PaintState {
     lines: Vec<WrappedLine>,
     scroll: Point<Pixels>,
     layout: DisplayLayout,
+    /// Chip highlights in display offsets.
+    chips: Vec<HighlightRun>,
 }
 impl IntoElement for InputElement {
     type Element = Self;
@@ -1758,6 +1798,12 @@ impl Element for InputElement {
         w: &mut Window,
         cx: &mut App,
     ) -> PaintState {
+        // Refresh the cached chip runs first; this is a no-op unless the content changed.
+        if self.input.read(cx).highlighter.is_some() {
+            self.input.update(cx, |input, _| {
+                input.highlight_runs();
+            });
+        }
         let i = self.input.read(cx);
         let style = w.text_style();
         let placeholder = i.content.is_empty();
@@ -1796,6 +1842,18 @@ impl Element for InputElement {
                 })
                 .collect()
         };
+        let chips: Vec<_> = if placeholder {
+            Vec::new()
+        } else {
+            i.highlight_runs
+                .iter()
+                .map(|run| HighlightRun {
+                    range: to_display(run.range.start)..to_display(run.range.end),
+                    ink: run.ink,
+                    dim: run.dim,
+                })
+                .collect()
+        };
         let marked = i
             .marked
             .as_ref()
@@ -1818,8 +1876,15 @@ impl Element for InputElement {
             .map(|(range, _)| range)
             .chain(marked.iter())
             .chain(links.iter())
+            .chain(chips.iter().map(|run| &run.range))
         {
             boundaries.extend([range.start, range.end]);
+        }
+        for chip in &chips {
+            boundaries.extend([
+                chip.range.start + chip.dim,
+                chip.range.end.saturating_sub(chip.dim),
+            ]);
         }
         if let Some(command) = command {
             boundaries.extend([command.icon_range().end, command.name_range().end]);
@@ -1845,6 +1910,13 @@ impl Element for InputElement {
                     }
                 } else if links.iter().any(|range| range.contains(&at)) {
                     crate::theme::accent_color()
+                } else if let Some(chip) = chips.iter().find(|run| run.range.contains(&at)) {
+                    let mut ink = (chip.ink)();
+                    // The braces stay in the text and in every offset, only fainter.
+                    if at < chip.range.start + chip.dim || at >= chip.range.end - chip.dim {
+                        ink.a *= 0.5;
+                    }
+                    ink
                 } else {
                     run.color
                 };
@@ -1941,6 +2013,7 @@ impl Element for InputElement {
             lines,
             scroll: point(scroll_x, scroll_y),
             layout,
+            chips,
         }
     }
     fn paint(
@@ -1978,6 +2051,8 @@ impl Element for InputElement {
             ElementInputHandler::new(bounds, self.input.clone()),
             cx,
         );
+        #[cfg(test)]
+        let mut painted: Vec<Bounds<Pixels>> = Vec::new();
         w.with_content_mask(Some(ContentMask { bounds }), |w| {
             let mut base = 0;
             let x = bounds.left() - state.scroll.x + center_offset;
@@ -1985,6 +2060,45 @@ impl Element for InputElement {
             for line in &state.lines {
                 let height = line.size(line_height).height;
                 if y + height >= bounds.top() && y < bounds.bottom() {
+                    for chip in &state.chips {
+                        let range = &chip.range;
+                        if range.end <= base || range.start > base + line.len() {
+                            continue;
+                        }
+                        let start = range.start.saturating_sub(base).min(line.len());
+                        let end = range.end.saturating_sub(base).min(line.len());
+                        let (Some(a), Some(b)) = (
+                            line.position_for_index(start, line_height),
+                            line.position_for_index(end, line_height),
+                        ) else {
+                            continue;
+                        };
+                        let ink = (chip.ink)();
+                        let (mut tint, mut edge) = (ink, ink);
+                        tint.a *= 0.12;
+                        edge.a *= 0.4;
+                        let mut sy = a.y;
+                        while sy <= b.y {
+                            let left = if sy == a.y { a.x } else { px(0.) };
+                            let right = if sy == b.y { b.x } else { bounds.size.width };
+                            // The chip sits a little outside the glyph run so its border never
+                            // touches the letters; the content mask clips it to the field.
+                            let pad = px(CHIP_PAD);
+                            let chip_bounds = Bounds::new(
+                                point(x + left - pad, y + sy + px(1.)),
+                                size((right - left).max(px(1.)) + pad * 2., line_height - px(2.)),
+                            );
+                            #[cfg(test)]
+                            painted.push(chip_bounds);
+                            w.paint_quad(
+                                fill(chip_bounds, tint)
+                                    .corner_radii(px(3.))
+                                    .border_widths(px(1.))
+                                    .border_color(edge),
+                            );
+                            sy += line_height;
+                        }
+                    }
                     let start = selection.start.saturating_sub(base).min(line.len());
                     let end = selection.end.saturating_sub(base).min(line.len());
                     if start < end {
@@ -2111,6 +2225,10 @@ impl Element for InputElement {
             ));
             i.scroll_x = state.scroll.x;
             i.scroll_y = state.scroll.y;
+            #[cfg(test)]
+            {
+                i.painted_chips = painted;
+            }
         });
     }
 }
@@ -2298,6 +2416,59 @@ mod native_input_tests {
             .unwrap();
         cx.refresh().unwrap();
         window
+    }
+    static SCANS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    fn counting(text: &str) -> Vec<HighlightRun> {
+        SCANS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        template_highlights(text)
+    }
+    #[gpui::test]
+    fn chips_are_painted_per_row_without_rescanning_and_only_when_opted_in(
+        cx: &mut TestAppContext,
+    ) {
+        let window = field(cx, false);
+        // No highlighter: nothing is computed, cached or painted.
+        replace(window, "a {{x.y}} b", cx);
+        cx.refresh().unwrap();
+        window
+            .update(cx, |i, _, _| {
+                assert!(i.highlighter.is_none());
+                assert!(i.highlight_runs.is_empty() && i.highlight_for.is_none());
+                assert!(i.painted_chips.is_empty());
+            })
+            .unwrap();
+        // Opted in: one chip, drawn a little wider than its glyphs.
+        window
+            .update(cx, |i, _, _| i.set_highlighter(counting))
+            .unwrap();
+        replace(window, "aa {{x.y}} b", cx);
+        cx.refresh().unwrap();
+        let scans = SCANS.load(std::sync::atomic::Ordering::SeqCst);
+        let (one, glyphs) = window
+            .update(cx, |i, _, _| {
+                (
+                    i.painted_chips.clone(),
+                    i.position(i.content.find("}}").unwrap() + 2).x - i.position(3).x,
+                )
+            })
+            .unwrap();
+        assert_eq!(one.len(), 1);
+        assert!(one[0].size.width > glyphs, "{:?} vs {glyphs:?}", one[0]);
+        // Repainting the same content never scans again.
+        for _ in 0..3 {
+            cx.refresh().unwrap();
+        }
+        assert_eq!(SCANS.load(std::sync::atomic::Ordering::SeqCst), scans);
+        // A long variable wraps inside the field: one rectangle per row it covers.
+        let long = format!("{{{{{}}}}}", "x".repeat(400));
+        replace(window, &long, cx);
+        cx.refresh().unwrap();
+        let rows = window
+            .update(cx, |i, _, _| i.painted_chips.clone())
+            .unwrap();
+        let mut ys: Vec<_> = rows.iter().map(|r| r.origin.y.as_f32() as i32).collect();
+        ys.dedup();
+        assert!(rows.len() >= 2 && ys.len() == rows.len(), "{rows:?}");
     }
     #[gpui::test]
     fn context_menu_preserves_selection_copies_pastes_and_restores_focus(cx: &mut TestAppContext) {

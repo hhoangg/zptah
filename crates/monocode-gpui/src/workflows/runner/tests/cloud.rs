@@ -709,6 +709,8 @@ fn the_account_goes_to_the_start_of_a_new_instance_and_not_to_a_step_that_shares
     );
     // The account belongs to the instance: a step that goes on in it names none.
     assert_eq!(target_of(&w, 1).unwrap().account, None);
+    // A cloud step carries its account in its target only, never as a local one.
+    assert_eq!(w.starts[0].account, None);
 }
 
 #[gpui::test]

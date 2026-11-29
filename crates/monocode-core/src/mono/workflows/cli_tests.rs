@@ -33,16 +33,27 @@ fn catalog() -> ModelCatalog {
             efforts: vec![],
         })
         .to_vec();
+    let mut harnesses: Vec<_> = Kind::ALL
+        .into_iter()
+        .map(|kind| CatalogHarness {
+            id: kind.id().into(),
+            account: "default".into(),
+            account_missing: false,
+            installed: kind == Kind::Claude,
+            models: (kind == Kind::Claude).then(|| models.clone()),
+        })
+        .collect();
+    // An account the app does not have, as a probe reports it.
+    harnesses.push(CatalogHarness {
+        id: "claude".into(),
+        account: "Nobody".into(),
+        account_missing: true,
+        installed: true,
+        models: None,
+    });
     ModelCatalog {
         probed: true,
-        harnesses: Kind::ALL
-            .into_iter()
-            .map(|kind| CatalogHarness {
-                id: kind.id().into(),
-                installed: kind == Kind::Claude,
-                models: (kind == Kind::Claude).then(|| models.clone()),
-            })
-            .collect(),
+        harnesses,
     }
 }
 
@@ -1796,6 +1807,15 @@ fn validate_add_and_update_report_an_account_the_host_cannot_use() {
             .find(|i| text(i, "message").starts_with("account:"))
             .unwrap();
         assert_eq!(text(issue, "nodeId"), "fetch");
+        // One account, one issue: the catalog also knows "Nobody" is gone, and says it once.
+        let about = list(&checked, "issues")
+            .iter()
+            .filter(|i| {
+                let message = text(i, "message");
+                message.starts_with("account:") || message.starts_with("Account \"")
+            })
+            .count();
+        assert_eq!(about, 1, "{account}: {}", joined(&checked));
         // Saved paused with the issue, like any other problem.
         let added = f.add(def.clone());
         assert!(joined(&added).contains(phrase), "{account}");
@@ -1825,10 +1845,11 @@ fn validate_add_and_update_report_an_account_the_host_cannot_use() {
 
 // ---- the store-backed host --------------------------------------------------------------
 
-fn no_probe(_: Kind) -> Probe {
+fn no_probe(_: Kind, _: &str) -> Probe {
     Probe {
         installed: false,
         models: None,
+        ..Default::default()
     }
 }
 
@@ -1945,7 +1966,7 @@ fn a_failure_clearing_the_history_does_not_block_a_removal() {
 
 #[test]
 fn the_store_host_judges_models_with_its_probe_and_never_asks_for_unused_harnesses() {
-    fn claude_only(kind: Kind) -> Probe {
+    fn claude_only(kind: Kind, _: &str) -> Probe {
         assert_eq!(
             kind,
             Kind::Claude,
@@ -1954,6 +1975,7 @@ fn the_store_host_judges_models_with_its_probe_and_never_asks_for_unused_harness
         Probe {
             installed: true,
             models: None,
+            ..Default::default()
         }
     }
     let (host, _, _) = store_host();

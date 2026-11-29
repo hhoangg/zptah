@@ -62,6 +62,37 @@ pub(super) const INPUT_TYPES: [(&str, &str); 4] = [
     ("boolean", "On / off"),
 ];
 
+/// The account selector a session step names (`None`: the default account).
+pub(super) fn step_account(node: &Node) -> Option<&str> {
+    match &node.kind {
+        NodeKind::Session { account, .. } => account.as_deref(),
+        _ => None,
+    }
+}
+
+/// The project a session step names, as written.
+pub(super) fn step_project(node: &Node) -> &str {
+    match &node.kind {
+        NodeKind::Session { project, .. } => project,
+        _ => "",
+    }
+}
+
+/// The account a session step runs with as the catalog keys it (see `step_account_key`).
+pub(super) fn step_key(node: &Node) -> String {
+    monocode_core::mono::workflows::models::step_account_key(
+        step_project(node),
+        step_account(node),
+        matches!(
+            &node.kind,
+            NodeKind::Session {
+                target: Some(_),
+                ..
+            }
+        ),
+    )
+}
+
 /// What the model rows of a session show: its harness, and the model in the forms the picker and
 /// the file use.
 pub(super) struct ModelState {
@@ -125,6 +156,8 @@ impl Monos {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        #[cfg(test)]
+        super::perf_counters::bump(super::perf_counters::Counter::InspectorBuild);
         let node = match (&view, self.wf.board.as_ref()) {
             (Some(InspectorView::Node(id)), Some(b)) => {
                 b.current().node(id).cloned().map(|n| (b.current(), n))
@@ -134,6 +167,9 @@ impl Monos {
         let title = node.as_ref().map_or("Inspector".to_string(), |(_, n)| {
             node_label(&n.kind).to_string()
         });
+        let kind_tile = node
+            .as_ref()
+            .map(|(_, n)| super::graph::type_tile(&n.kind, px(24.), px(6.), 13.));
         let mut header = div()
             .h(px(40.))
             .flex_shrink_0()
@@ -144,6 +180,9 @@ impl Monos {
             .flex()
             .items_center()
             .gap_1()
+            .when_some(kind_tile, |d, tile| {
+                d.child(tile.mr_1().debug_selector(|| "wf-inspector-icon".into()))
+            })
             .child(
                 div()
                     .flex_1()
@@ -256,7 +295,7 @@ impl Monos {
         cx: &mut Context<Self>,
     ) -> Div {
         let id = format!("wf-pick:{pick:?}");
-        let picker = self.workflow_picker(
+        let picker = self.workflow_field(
             id,
             label.to_string(),
             selected.to_string(),
@@ -593,23 +632,16 @@ impl Monos {
                 nest_under,
                 timeout_minutes,
                 target,
-                account,
                 ..
             } => {
                 let project_row = self.board_project_row(scope, w, &id, cx);
+                let account_row = self.board_account_row(node, cx);
                 let model = self.board_model_rows(node, cx);
                 // Read-only: the target is edited in the workflow's file or through the Mono.
                 let target_row = target.as_ref().map(|target| {
                     property("Runs in", target.summary())
                         .id("wf-target")
                         .debug_selector(|| "wf-target".to_string())
-                });
-                // The account is shown as the node names it (a label, an id or "default"): the
-                // token or key of an account is never read here.
-                let account_row = account.as_ref().map(|account| {
-                    property("Account", account.clone())
-                        .id("wf-account")
-                        .debug_selector(|| "wf-account".to_string())
                 });
                 let others = sessions_except(w, &id);
                 let mut worktrees = choices(&[
@@ -687,9 +719,9 @@ impl Monos {
                     .child(
                         props()
                             .child(project_row)
+                            .children(account_row)
                             .children(model)
                             .children(target_row)
-                            .children(account_row)
                             .child(checkout_row)
                             .child(nest_row)
                             .child(limit),
@@ -963,6 +995,29 @@ impl Monos {
                 },
                 cx,
             ),
+            BoardPick::Account(id) => {
+                let Some(step) = self.wf.board.as_ref().and_then(|b| b.node(id).cloned()) else {
+                    return;
+                };
+                // An account belongs to a harness, so choosing one fixes the harness it was
+                // chosen for (the one the step shows).
+                let kind = self.board_model_state(&step, cx).kind;
+                self.board_node_edit(
+                    id,
+                    |n| {
+                        if let NodeKind::Session {
+                            harness, account, ..
+                        } = &mut n.kind
+                        {
+                            *account = (!v.is_empty()).then(|| v.clone());
+                            if account.is_some() && harness.as_deref().is_none_or(str::is_empty) {
+                                *harness = Some(kind.id().to_string());
+                            }
+                        }
+                    },
+                    cx,
+                )
+            }
             BoardPick::Effort(id) => {
                 let Some(step) = self.wf.board.as_ref().and_then(|b| b.node(id).cloned()) else {
                     return;

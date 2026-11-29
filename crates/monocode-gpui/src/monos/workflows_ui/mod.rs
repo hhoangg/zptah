@@ -19,6 +19,8 @@ mod board;
 #[cfg(test)]
 mod board_canvas_tests;
 #[cfg(test)]
+mod board_perf_tests;
+#[cfg(test)]
 mod board_tests;
 mod board_ui;
 mod graph;
@@ -29,6 +31,7 @@ mod inspector;
 mod inspector_event;
 #[cfg(test)]
 mod inspector_event_tests;
+mod inspector_pane;
 mod inspector_parts;
 mod inspector_policy;
 #[cfg(test)]
@@ -45,6 +48,8 @@ mod list;
 pub(in crate::monos) mod page;
 #[cfg(test)]
 mod page_tests;
+#[cfg(test)]
+mod perf_counters;
 mod requirements;
 pub(in crate::monos) mod review;
 #[cfg(test)]
@@ -440,6 +445,8 @@ impl Monos {
         done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(test)]
+        perf_counters::bump(perf_counters::Counter::HostTask);
         let mut host = self.workflow_store(cx);
         let task = cx
             .background_executor()
@@ -615,6 +622,36 @@ impl Monos {
         pick: Pick,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.workflow_select(id, label, selected, choices, current, pick, false, cx)
+    }
+
+    /// The select of an inspector row: the same control as `workflow_picker`, over its column.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn workflow_field(
+        &mut self,
+        id: String,
+        label: String,
+        selected: String,
+        choices: Vec<(String, String)>,
+        current: String,
+        pick: Pick,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.workflow_select(id, label, selected, choices, current, pick, true, cx)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn workflow_select(
+        &mut self,
+        id: String,
+        label: String,
+        selected: String,
+        choices: Vec<(String, String)>,
+        current: String,
+        pick: Pick,
+        full: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let anchor = AnchorSlot::default();
         let focus = self.workflow_focus(&id, cx);
         let keyboard = (
@@ -629,30 +666,13 @@ impl Monos {
         let selector = id.clone();
         let (open_label, open_choices, open_current, open_pick, open_anchor) =
             (label.clone(), choices, current, pick, anchor.clone());
-        div()
-            .id(element_id)
+        view::select_trigger(element_id, selected.clone(), None, &anchor, full)
             .debug_selector(move || selector.clone())
             .role(Role::ComboBox)
             .aria_label(format!("{label}: {selected}"))
             .aria_expanded(expanded)
             .track_focus(&focus)
             .tab_index(0)
-            .relative()
-            .h(px(28.))
-            .max_w_full()
-            .flex_shrink_0()
-            .px_2()
-            .rounded_md()
-            .bg(content(0.1))
-            .hover(|s| s.bg(content(0.14)))
-            .flex()
-            .items_center()
-            .gap_1()
-            .text_size(px(12.))
-            .line_height(px(16.))
-            .child(anchor.probe())
-            .child(div().min_w_0().truncate().child(selected))
-            .child(icon("chevron-down", 12.))
             .on_key_down(
                 cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
                     if matches!(

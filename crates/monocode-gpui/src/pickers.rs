@@ -320,6 +320,344 @@ mod model_label_tests {
             .collect()
     }
 
+    /// A workflow with one session step that stores `model` for `harness`.
+    fn step_storing(harness: &str, model: &str) -> monocode_core::mono::workflows::model::Workflow {
+        step_storing_with(harness, model, None)
+    }
+
+    /// The same step, run with the app account `account`.
+    fn step_storing_with(
+        harness: &str,
+        model: &str,
+        account: Option<&str>,
+    ) -> monocode_core::mono::workflows::model::Workflow {
+        let mut step = serde_json::json!({"id": "hi", "type": "session",
+            "project": "{{inputs.project}}", "prompt": "hi", "checkout": "root", "output": {},
+            "harness": harness, "model": model});
+        if let Some(account) = account {
+            step["account"] = account.into();
+        }
+        let text = serde_json::json!([{
+            "id": "wf-abcd1234", "name": "Picker", "inputs": {"project": {"type": "project"}},
+            "inputValues": {"project": "/work/api"},
+            "nodes": [
+                {"id": "start", "type": "manual"},
+                step
+            ],
+            "edges": [{"from": "start", "to": "hi"}], "enabled": false, "createdAt": 0
+        }])
+        .to_string();
+        monocode_core::mono::workflows::parse::parse_workflows(&text)
+            .pop()
+            .expect("the fixture is a workflow")
+    }
+
+    fn claude_model(id: &str, alias_target: Option<&str>) -> Model {
+        Model {
+            id: id.into(),
+            name: id.into(),
+            alias_target: alias_target.map(Into::into),
+            efforts: Vec::new(),
+            default_effort: None,
+            fast: false,
+            thinking: false,
+            default: false,
+            tiers: Vec::new(),
+            controls: Vec::new(),
+        }
+    }
+
+    /// What the workflow inspector's model picker can write for Claude, then what the validator
+    /// says about it: every option the picker offers, with the catalog it was built from and
+    /// without one (the aliases it offers while the list loads), must validate, and the picker's
+    /// selected state must agree.
+    #[gpui::test]
+    fn every_claude_model_the_picker_offers_validates_and_reads_as_selected(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use monocode_core::mono::workflows::models::{
+            ModelCatalog, Probe, Used, session_node_problem, stored_model_id,
+        };
+        // The list a CLI answered with: concrete ids, aliases of them, and one without Opus.
+        let listed = vec![
+            claude_model("claude-sonnet-5-5", None),
+            claude_model("claude-sonnet-5", None),
+            claude_model("claude-sonnet-4-6", None),
+            claude_model("claude-haiku-4-5", None),
+            claude_model("haiku", Some("claude-haiku-5-5")),
+        ];
+        let mut listed_with_opus = listed.clone();
+        listed_with_opus.push(claude_model("opus", Some("claude-opus-5-5")));
+        let codex = vec![claude_model("gpt-5", None)];
+        // Recents the validator's catalogs do not list (a concrete Claude id, a Codex id) next to
+        // ones it does, and the alias.
+        let recent = |provider: &str, model: &str| crate::settings::ModelChoice {
+            provider: provider.into(),
+            model: Some(model.into()),
+        };
+        cx.update(|cx| {
+            cx.set_global(crate::settings::Preferences {
+                favorite_models: vec![
+                    recent("claude", "claude-sonnet-5"),
+                    recent("claude", "opus"),
+                    recent("claude", "claude-fav-elsewhere"),
+                    recent("codex", "gpt-5"),
+                    recent("codex", "gpt-gone"),
+                ],
+                recent_models: vec![
+                    recent("claude", "claude-opus-4-1"),
+                    recent("claude", "opus"),
+                    recent("codex", "gpt-old"),
+                    recent("codex", "gpt-5"),
+                ],
+                ..Default::default()
+            })
+        });
+        for catalog in [None, Some(listed), Some(listed_with_opus)] {
+            let (claude_models, codex_models) = (catalog.clone(), Some(codex.clone()));
+            let validator = ModelCatalog::for_harnesses(
+                &Used::defaults(&[Kind::Claude, Kind::Codex]),
+                |kind, _| Probe {
+                    installed: true,
+                    models: if kind == Kind::Claude {
+                        claude_models.clone()
+                    } else {
+                        codex_models.clone()
+                    },
+                    ..Default::default()
+                },
+            );
+            cx.update(|cx| {
+                let list = cx.new(|cx| {
+                    ModelList::new_for_workflow(Kind::Claude, None, "/work", Default::default(), cx)
+                });
+                // Every kind runs on the default account, as the validator's probe does.
+                assert!(
+                    list.read(cx)
+                        .profiles
+                        .values()
+                        .all(|p| *p == Default::default())
+                );
+                list.update(cx, |list, _| {
+                    list.catalogs = vec![(Kind::Codex, codex.clone())];
+                    if let Some(c) = &catalog {
+                        list.catalogs.push((Kind::Claude, c.clone()));
+                    }
+                });
+                // The step's own harness and another harness's tab.
+                for kind in [Kind::Claude, Kind::Codex] {
+                    list.update(cx, |list, _| list.tab = ModelTab::Harness(kind));
+                    let options = list.read(cx).entries(cx);
+                    assert!(options.len() > 1, "{kind:?} {catalog:?}");
+                    for option in options.iter().filter_map(|e| e.id.as_deref()) {
+                        // Stored as the inspector stores a pick ...
+                        let stored = stored_model_id(kind, Some(option)).unwrap();
+                        let w = step_storing(kind.id(), &stored);
+                        // ... judged by the validator.
+                        assert_eq!(
+                            session_node_problem(&w.nodes[1], &validator),
+                            None,
+                            "{stored}"
+                        );
+                        // And the picker opened on that value shows exactly that option selected.
+                        // (A checkmark belongs to the step's own harness tab only.)
+                        if kind == Kind::Claude {
+                            list.update(cx, |list, _| list.current = Some(option.into()));
+                            let at = list.read(cx).current_index(cx);
+                            let shown = list.read(cx).entries(cx);
+                            assert_eq!(shown[at].id.as_deref(), Some(option));
+                        }
+                    }
+                    list.update(cx, |list, _| list.current = None);
+                    // Every favorite the Favorites tab offers validates; one the catalog does not
+                    // list is not offered.
+                    list.update(cx, |list, _| list.tab = ModelTab::Favorites);
+                    for favorite in list.read(cx).entries(cx) {
+                        if let Some(id) = favorite.id.as_deref() {
+                            let stored = stored_model_id(favorite.kind, Some(id)).unwrap();
+                            let w = step_storing(favorite.kind.id(), &stored);
+                            assert_eq!(
+                                session_node_problem(&w.nodes[1], &validator),
+                                None,
+                                "favorite {stored}"
+                            );
+                            assert!(
+                                id != "claude-fav-elsewhere" && id != "gpt-gone",
+                                "{id} offered"
+                            );
+                        }
+                    }
+                    list.update(cx, |list, _| list.tab = ModelTab::Harness(kind));
+                    // The unlisted recents are not offered.
+                    let ids: Vec<_> = options.iter().filter_map(|e| e.id.as_deref()).collect();
+                    assert!(!ids.contains(&"claude-opus-4-1") && !ids.contains(&"gpt-old"));
+                }
+            });
+        }
+        // A model nobody offers is still flagged, whatever the picker shows as selected.
+        let validator =
+            ModelCatalog::for_harnesses(&Used::defaults(&[Kind::Claude]), |_, _| Probe {
+                installed: true,
+                models: Some(vec![claude_model("claude-sonnet-5", None)]),
+                ..Default::default()
+            });
+        for stored in ["claude:nope", "claude:opus-9"] {
+            let w = step_storing("claude", stored);
+            assert!(
+                session_node_problem(&w.nodes[1], &validator).is_some(),
+                "{stored}"
+            );
+        }
+    }
+
+    /// A step run with an account lists that account's models only: its tab reads the account's
+    /// catalog, the other harnesses stay on the default account, and every option the list
+    /// offers validates against a catalog probed for that same account (and one of the default
+    /// account's own models does not).
+    #[gpui::test]
+    fn a_step_with_an_account_offers_only_the_models_of_that_account_and_each_validates(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use monocode_core::mono::workflows::models::{
+            ModelCatalog, Probe, Used, session_node_problem, stored_model_id,
+        };
+        const WORK: &str = "account-work-fake";
+        let root = std::env::temp_dir().join("wf-step-account-picker-test");
+        let work = monocode_core::accounts::Profile::new(WORK, &root);
+        let default_list = vec![
+            claude_model("claude-sonnet-5", None),
+            claude_model("claude-default-only", None),
+        ];
+        let work_list = vec![
+            claude_model("claude-sonnet-5", None),
+            claude_model("claude-work-only", None),
+        ];
+        // Codex lists other models for the account the project selects there than for the
+        // CLI login.
+        let codex_project = vec![claude_model("gpt-project", None)];
+        let codex_default = vec![claude_model("gpt-default", None)];
+        let probe = {
+            let (default_list, work_list) = (default_list.clone(), work_list.clone());
+            let (codex_project, codex_default) = (codex_project.clone(), codex_default.clone());
+            move |kind: Kind, account: &str| Probe {
+                installed: true,
+                models: Some(match (kind, account) {
+                    (Kind::Codex, "project:/work") => codex_project.clone(),
+                    (Kind::Codex, _) => codex_default.clone(),
+                    (_, WORK) => work_list.clone(),
+                    _ => default_list.clone(),
+                }),
+                ..Default::default()
+            }
+        };
+        let used = [
+            Used::new(Kind::Claude, Some(WORK)),
+            Used::default_of(Kind::Claude),
+            Used::keyed(Kind::Codex, "project:/work".into()),
+        ];
+        let codex_account = monocode_core::accounts::Profile::new("account-codex-fake", &root);
+        let validator = ModelCatalog::for_harnesses(&used, probe);
+        let recent = |provider: &str, model: &str| crate::settings::ModelChoice {
+            provider: provider.into(),
+            model: Some(model.into()),
+        };
+        cx.update(|cx| {
+            cx.set_global(crate::settings::Preferences {
+                favorite_models: vec![
+                    recent("claude", "claude-work-only"),
+                    recent("claude", "claude-default-only"),
+                ],
+                ..Default::default()
+            })
+        });
+        cx.update(|cx| {
+            let profiles = std::collections::HashMap::from([
+                (Kind::Claude, work.clone()),
+                (Kind::Codex, codex_account.clone()),
+            ]);
+            let list =
+                cx.new(|cx| ModelList::new_for_workflow(Kind::Claude, None, "/work", profiles, cx));
+            // Each tab reads the catalog of the account the step would run that harness with.
+            assert_eq!(list.read(cx).profiles.get(&Kind::Claude), Some(&work));
+            assert_eq!(
+                list.read(cx).profiles.get(&Kind::Codex),
+                Some(&codex_account)
+            );
+            list.update(cx, |list, _| {
+                list.catalogs = vec![(Kind::Claude, work_list.clone())];
+                list.tab = ModelTab::Harness(Kind::Claude);
+            });
+            let options: Vec<String> = list
+                .read(cx)
+                .entries(cx)
+                .into_iter()
+                .filter_map(|e| e.id)
+                .collect();
+            assert!(
+                options.contains(&"claude-work-only".to_string()),
+                "{options:?}"
+            );
+            assert!(
+                !options.contains(&"claude-default-only".to_string()),
+                "{options:?}"
+            );
+            for option in &options {
+                let stored = stored_model_id(Kind::Claude, Some(option)).unwrap();
+                let w = step_storing_with("claude", &stored, Some(WORK));
+                assert_eq!(
+                    session_node_problem(&w.nodes[1], &validator),
+                    None,
+                    "{stored}"
+                );
+            }
+            // Another harness's tab: the account the project selects there (a step without an
+            // account), and every model it offers validates for the step moved to that harness.
+            list.update(cx, |list, _| {
+                list.catalogs.push((Kind::Codex, codex_project.clone()));
+                list.tab = ModelTab::Harness(Kind::Codex);
+            });
+            let codex_options: Vec<String> = list
+                .read(cx)
+                .entries(cx)
+                .into_iter()
+                .filter_map(|e| e.id)
+                .collect();
+            assert!(
+                codex_options.contains(&"gpt-project".to_string()),
+                "{codex_options:?}"
+            );
+            assert!(!codex_options.contains(&"gpt-default".to_string()));
+            for option in &codex_options {
+                let stored = stored_model_id(Kind::Codex, Some(option)).unwrap();
+                let mut w = step_storing_with("codex", &stored, None);
+                if let monocode_core::mono::workflows::model::NodeKind::Session {
+                    project, ..
+                } = &mut w.nodes[1].kind
+                {
+                    *project = "/work".into();
+                }
+                assert_eq!(
+                    session_node_problem(&w.nodes[1], &validator),
+                    None,
+                    "{stored}"
+                );
+            }
+            list.update(cx, |list, _| list.tab = ModelTab::Harness(Kind::Claude));
+            // A model only the default account lists is flagged for the account's step.
+            let w = step_storing_with("claude", "claude:default-only", Some(WORK));
+            assert!(session_node_problem(&w.nodes[1], &validator).is_some());
+            // The favorites tab offers the favorite the account lists, not the other one.
+            list.update(cx, |list, _| list.tab = ModelTab::Favorites);
+            let favorites: Vec<String> = list
+                .read(cx)
+                .entries(cx)
+                .into_iter()
+                .filter_map(|e| e.id)
+                .collect();
+            assert_eq!(favorites, ["claude-work-only"]);
+        });
+    }
+
     #[test]
     fn favorite_star_names_say_what_the_click_does() {
         assert_eq!(favorite_label(false, "Fast"), "Add Fast to favorites");
@@ -459,6 +797,15 @@ mod model_label_tests {
     }
 }
 
+/// The picker's name for a stable Claude alias.
+fn alias_label(id: &str) -> &'static str {
+    match id {
+        "sonnet" => "Sonnet",
+        "opus" => "Opus",
+        _ => "Haiku",
+    }
+}
+
 fn search_field<T: 'static>(
     label: &'static str,
     placeholder: &'static str,
@@ -500,6 +847,9 @@ pub(crate) struct ModelList {
     switch_allowed: bool,
     /// Offers `provider` only and leaves the remembered tab alone (see `new_only`).
     only: bool,
+    /// A workflow step's list (see `new_for_workflow`): what it offers is what the workflow
+    /// validator accepts.
+    workflow: bool,
     hidden: Vec<String>,
     /// QuickModelSelector.tsx: providers as tabs above the search and list.
     quick: bool,
@@ -517,7 +867,32 @@ impl ModelList {
         profile: monocode_core::accounts::Profile,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::build(provider, current, project, profile, false, cx)
+        Self::build_with(provider, current, project, profile, false, None, cx)
+    }
+    /// The list of a workflow step or decision. A workflow is judged against the catalog of the
+    /// account the step would run each harness with: `profiles` has one per harness (for the
+    /// step's own harness its account, for another the account the step would have after a
+    /// switch to it, the project's selected one when it names none; a decision has none, so
+    /// the default account). Every tab reads that catalog, not the project's selection of the
+    /// composer, and the list offers no recent model, which could be one that catalog does not
+    /// list.
+    pub(crate) fn new_for_workflow(
+        provider: Kind,
+        current: Option<String>,
+        project: &str,
+        profiles: std::collections::HashMap<Kind, monocode_core::accounts::Profile>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let profile = profiles.get(&provider).cloned().unwrap_or_default();
+        Self::build_with(
+            provider,
+            current,
+            project,
+            profile,
+            false,
+            Some(profiles),
+            cx,
+        )
     }
     /// A list that offers only `provider`: no tab, no favorite and no switch to any other
     /// harness, and it never changes the remembered tab. The Chief's pickers use it, as it
@@ -529,17 +904,22 @@ impl ModelList {
         profile: monocode_core::accounts::Profile,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::build(provider, current, project, profile, true, cx)
+        Self::build_with(provider, current, project, profile, true, None, cx)
     }
-    fn build(
+    fn build_with(
         provider: Kind,
         current: Option<String>,
         project: &str,
         profile: monocode_core::accounts::Profile,
         only: bool,
+        workflow_profiles: Option<
+            std::collections::HashMap<Kind, monocode_core::accounts::Profile>,
+        >,
         cx: &mut Context<Self>,
     ) -> Self {
+        let workflow = workflow_profiles.is_some();
         let mut profiles = crate::accounts::get(cx)
+            .filter(|_| !workflow)
             .map(|center| {
                 Kind::ALL
                     .into_iter()
@@ -547,6 +927,9 @@ impl ModelList {
                     .collect::<std::collections::HashMap<_, _>>()
             })
             .unwrap_or_default();
+        if let Some(given) = workflow_profiles {
+            profiles = given;
+        }
         profiles.insert(provider, profile);
         let search = search_field("Search models", "Search models", 0.4, cx);
         let changed = cx.subscribe(&search, |this, _, _: &input::Changed, cx| {
@@ -566,6 +949,7 @@ impl ModelList {
             missing: Vec::new(),
             switch_allowed: !only,
             only,
+            workflow,
             hidden: if only {
                 Kind::ALL
                     .into_iter()
@@ -890,6 +1274,22 @@ impl ModelList {
     fn query(&self, cx: &gpui::App) -> String {
         self.search.read(cx).content.to_lowercase()
     }
+    /// Whether the catalog a workflow is judged against (the step's account for its own harness,
+    /// the default account for the others) lists `model` of `kind`: the harness
+    /// default (no model), a model its catalog names, or a Claude alias.
+    fn workflow_lists(&self, kind: Kind, model: Option<&str>) -> bool {
+        let Some(model) = model else {
+            return true;
+        };
+        if kind == Kind::Claude
+            && monocode_core::mono::workflows::models::CLAUDE_ALIASES.contains(&model)
+        {
+            return true;
+        }
+        self.catalogs
+            .iter()
+            .any(|(k, catalog)| *k == kind && catalog.iter().any(|m| m.id == model))
+    }
     fn entries(&self, cx: &gpui::App) -> Vec<ModelEntry> {
         let ModelTab::Harness(kind) = self.tab else {
             let query = self.query(cx);
@@ -900,6 +1300,12 @@ impl ModelList {
                 .filter_map(|choice| {
                     let kind = Kind::parse(&choice.provider)?;
                     if kind != self.provider && self.hidden.iter().any(|id| id == kind.id()) {
+                        return None;
+                    }
+                    // A workflow is judged against the step account's catalog, so a favorite
+                    // that catalog does not list (another account's, or an old one) is not
+                    // offered, as with the recents.
+                    if self.workflow && !self.workflow_lists(kind, choice.model.as_deref()) {
                         return None;
                     }
                     let name = self.saved_model_name(kind, choice.model.as_deref());
@@ -923,7 +1329,10 @@ impl ModelList {
             name: "Default".into(),
             enabled,
         }];
-        if let Some(prefs) = cx.try_global::<crate::settings::Preferences>() {
+        if let Some(prefs) = cx
+            .try_global::<crate::settings::Preferences>()
+            .filter(|_| !self.workflow)
+        {
             for choice in &prefs.recent_models {
                 if choice.provider == kind.id()
                     && choice.model.is_some()
@@ -957,8 +1366,9 @@ impl ModelList {
             entries.extend(additional);
         } else if kind == Kind::Claude && self.remote_project.is_none() {
             // Stable CLI aliases remain usable while discovery is loading.
-            let additional: Vec<_> = [("sonnet", "Sonnet"), ("opus", "Opus"), ("haiku", "Haiku")]
+            let additional: Vec<_> = monocode_core::mono::workflows::models::CLAUDE_ALIASES
                 .into_iter()
+                .map(|id| (id, alias_label(id)))
                 .filter(|(id, _)| !entries.iter().any(|entry| entry.id.as_deref() == Some(*id)))
                 .map(|(id, name)| ModelEntry {
                     kind,

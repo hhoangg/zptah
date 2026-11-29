@@ -93,6 +93,11 @@ pub(crate) struct SessionRequest {
     pub harness: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// The app account of the session's harness a LOCAL step runs with, as the node wrote it
+    /// (`"default"` is the CLI login, else an id or a label). `None` keeps the account the
+    /// step's project has selected for the harness, as the session composer would. A cloud
+    /// step carries its account in `target`.
+    pub account: Option<String>,
     /// `workspaceMode: "worktree"`: a new worktree for the session.
     pub new_worktree: bool,
     pub worktree_cwd: Option<String>,

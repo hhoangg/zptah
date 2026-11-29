@@ -1,6 +1,6 @@
 //! Small pieces the workflow pages share: sections, properties, notices, the header.
 use super::super::*;
-use gpui::{Div, FontWeight};
+use gpui::{Div, ElementId, FontWeight};
 
 pub(super) const ERROR: u32 = 0xf87171;
 
@@ -36,6 +36,63 @@ pub(in crate::monos) fn section(title: impl Into<SharedString>, action: Option<A
         )
 }
 
+/// Width of a `property` row's label column and the gap after it: what a note under a field is
+/// indented by to line up with the field.
+pub(in crate::monos) const LABEL_COLUMN: f32 = 88.;
+pub(in crate::monos) const LABEL_GAP: f32 = 8.;
+/// The indent of a note under a field that has no field of its own to sit under: the label column,
+/// its gap and the field's padding, so it lines up with the text inside a field.
+pub(in crate::monos) const FIELD_NOTE_INDENT: f32 = LABEL_COLUMN + LABEL_GAP + 8.;
+
+/// The one look of a select in the workflow pages: a 28 px field, its text then the chevron at the
+/// far edge. `full` stretches it over its column (the inspector rows); otherwise it hugs its
+/// content. `leading` goes before the text (a provider icon); `anchor` is where its popover opens.
+pub(in crate::monos) fn select_trigger(
+    id: impl Into<ElementId>,
+    text: impl IntoElement,
+    leading: Option<AnyElement>,
+    anchor: &AnchorSlot,
+    full: bool,
+) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .relative()
+        .h(px(28.))
+        .flex_shrink_0()
+        .px_2()
+        .rounded_md()
+        .bg(content(0.1))
+        .hover(|s| s.bg(content(0.14)))
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .text_size(px(12.))
+        .line_height(px(16.))
+        .map(|d| {
+            if full {
+                d.w_full().min_w_0()
+            } else {
+                d.max_w_full()
+            }
+        })
+        .child(anchor.probe())
+        .children(leading)
+        .child(div().flex_1().min_w_0().truncate().child(text))
+        .child(icon("chevron-down", 12.))
+}
+
+/// A line of helper text or an inline error under a select, in the field's column (aligned with
+/// the text inside the field).
+pub(in crate::monos) fn field_note(text: impl Into<SharedString>) -> Div {
+    div()
+        .px_2()
+        .pt_1()
+        .text_size(px(11.))
+        .line_height(px(16.))
+        .text_color(content(0.4))
+        .child(text.into())
+}
+
 /// monoPanelParts' `Property`: a label and its value on one row.
 pub(in crate::monos) fn property(label: impl Into<SharedString>, value: impl IntoElement) -> Div {
     div()
@@ -44,12 +101,12 @@ pub(in crate::monos) fn property(label: impl Into<SharedString>, value: impl Int
         .flex_shrink_0()
         .flex()
         .items_start()
-        .gap_2()
+        .gap(px(LABEL_GAP))
         .text_size(px(12.))
         .line_height(px(28.))
         .child(
             div()
-                .w(px(88.))
+                .w(px(LABEL_COLUMN))
                 .flex_shrink_0()
                 .truncate()
                 .text_color(content(0.45))

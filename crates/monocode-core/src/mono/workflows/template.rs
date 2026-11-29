@@ -93,6 +93,19 @@ pub(crate) fn scan_vars(c: &[char]) -> Vec<(String, usize, usize)> {
     found
 }
 
+/// The byte range of every `{{path}}` the engine would substitute, in order. A closing
+/// `{{/if}}` is not a variable. Editors use this to mark variables with the engine's own rules.
+pub fn variable_spans(text: &str) -> Vec<std::ops::Range<usize>> {
+    let c: Vec<char> = text.chars().collect();
+    let mut at: Vec<usize> = text.char_indices().map(|(b, _)| b).collect();
+    at.push(text.len());
+    scan_vars(&c)
+        .into_iter()
+        .filter(|(path, ..)| !path.starts_with('/'))
+        .map(|(_, start, end)| at[start]..at[end])
+        .collect()
+}
+
 /// Every variable path used by the template (including `#if` conditions), once, in order.
 /// Paths that start with `/` (a closing `{{/if}}`) are not variables.
 pub fn template_vars(text: &str) -> Vec<String> {

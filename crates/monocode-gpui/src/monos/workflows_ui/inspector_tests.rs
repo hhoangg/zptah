@@ -35,6 +35,17 @@ fn the_in_report_button_stores_the_opposite_of_the_effective_value(cx: &mut Test
 }
 
 #[gpui::test]
+fn the_inspector_header_shows_the_icon_tile_of_the_picked_node(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let mut visual = open_board(&s, &ticket(json!({})), cx);
+    let visual = &mut visual;
+    assert!(visual.debug_bounds("wf-inspector-icon").is_none());
+    event(&s, visual, GraphEvent::Click("dev".into()));
+    // The tile is the one the card draws (`type_tile`), tinted by the node type.
+    assert!(visual.debug_bounds("wf-inspector-icon").is_some());
+}
+
+#[gpui::test]
 fn the_reuse_switch_shows_on_sessions_in_a_loop_body_only(cx: &mut TestAppContext) {
     let s = setup(cx);
     let mut visual = open_board(&s, &ticket(json!({})), cx);
@@ -145,9 +156,12 @@ fn a_cloud_step_shows_its_account_next_to_where_it_runs_and_an_edit_keeps_it(
     };
     assert_eq!(prompt, "List them all.");
     assert_eq!(account.as_deref(), Some("Work"));
-    // A step without one has no such row, and neither has a step on this computer.
+    // Changed: a step on this computer has the row too (it used to have none, as only a cloud
+    // step took an account), with the default account shown.
     event(&s, visual, GraphEvent::Click("dev".into()));
-    assert!(visual.debug_bounds("wf-account").is_none());
+    assert!(visual.debug_bounds("wf-account").is_some());
+    assert!(visual.debug_bounds("wf-pick:Account(\"dev\")").is_some());
+    assert_eq!(account_of(&s, visual, "dev"), None);
 }
 
 #[gpui::test]
@@ -192,7 +206,7 @@ fn picking_an_effort_fixes_the_model_it_was_chosen_for_and_use_mono_default_clea
     cx: &mut TestAppContext,
 ) {
     use monocode_core::{catalog, mono::workflows::models::Probe, provider::Kind};
-    fn efforts(_: Kind) -> Probe {
+    fn efforts(_: Kind, _: &str) -> Probe {
         Probe {
             installed: true,
             models: Some(vec![catalog::Model {
@@ -207,6 +221,7 @@ fn picking_an_effort_fixes_the_model_it_was_chosen_for_and_use_mono_default_clea
                 tiers: Vec::new(),
                 controls: Vec::new(),
             }]),
+            ..Default::default()
         }
     }
     let s = setup(cx);
@@ -983,4 +998,391 @@ fn backspace_and_delete_in_an_inspector_field_do_not_delete_the_selected_node(
     visual.simulate_keystrokes("delete");
     assert_eq!(node_ids(&s, visual), ids);
     assert!(ids.contains(&"dev".to_string()));
+}
+
+#[gpui::test]
+fn every_select_of_a_step_is_the_shared_full_width_field(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let mut visual = open_board(&s, &ticket(json!({})), cx);
+    let visual = &mut visual;
+    event(&s, visual, GraphEvent::Click("fetch".into()));
+    visual.run_until_parked();
+    // `pick_row` is the only builder of a row's select and it makes `workflow_field`; the model
+    // trigger is built by the same `select_trigger`. So all of them share the field column.
+    let model = visual.debug_bounds("wf-model").expect("the model field");
+    for selector in [
+        "wf-pick:Project(\"fetch\")",
+        // The account row is the same shared field.
+        "wf-pick:Account(\"fetch\")",
+        "wf-pick:Checkout(\"fetch\")",
+        "wf-pick:NestUnder(\"fetch\")",
+    ] {
+        let field = visual
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is not drawn"));
+        assert_eq!(field.size.width, model.size.width, "{selector}");
+        assert_eq!(field.left(), model.left(), "{selector}");
+        assert_eq!(field.size.height, model.size.height, "{selector}");
+    }
+    let inspector = visual.debug_bounds("wf-inspector").unwrap();
+    assert!(model.size.width > gpui::px(120.));
+    assert!(model.right() <= inspector.right());
+    // The helper text starts under the field, not under the label.
+    let note = visual.debug_bounds("wf-model-default").expect("the note");
+    assert_eq!(note.left(), model.left());
+    assert!(note.top() >= model.bottom());
+    // Only the text is a click target, not the space to its right.
+    assert!(note.size.width < model.size.width);
+}
+
+#[gpui::test]
+fn the_model_issue_is_aligned_under_the_field_column(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let mut w = ticket(json!({}));
+    if let NodeKind::Session { model, .. } = &mut w.nodes[1].kind {
+        *model = Some("claude-sonnet-5-5".into());
+    }
+    crate::monos::tests::set_probes(&s, cx, |p| {
+        *p = crate::workflows::Probes::new().with_probe(listing)
+    });
+    let mut visual = open_board(&s, &w, cx);
+    let visual = &mut visual;
+    event(&s, visual, GraphEvent::Click("fetch".into()));
+    visual.run_until_parked();
+    let model = visual.debug_bounds("wf-model").unwrap();
+    let issue = visual.debug_bounds("wf-model-issue").unwrap();
+    assert_eq!(issue.left(), model.left());
+    assert!(issue.top() >= model.bottom());
+}
+
+#[gpui::test]
+fn the_settings_mode_selects_are_the_shared_full_width_field_too(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let w = ticket(json!({"inputs": {
+        "project": {"type": "project"}, "clickupList": {"type": "string"},
+        "flag": {"type": "boolean"}
+    }, "inputValues": {"project": "/work/api", "clickupList": "Sprint", "flag": true}}));
+    let mut visual = open_board(&s, &w, cx);
+    let visual = &mut visual;
+    open_settings(&s, visual);
+    let model = visual
+        .debug_bounds("wf-decision-model")
+        .expect("the decision model");
+    let note = visual.debug_bounds("wf-decisions").expect("the section");
+    assert!(model.size.width > gpui::px(120.));
+    assert!(model.right() <= note.right());
+    // The input values share the field column with it, and its height.
+    for selector in [
+        "wf-pick:InputValue(\"project\")",
+        "wf-pick:InputValue(\"flag\")",
+    ] {
+        let field = visual
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is not drawn"));
+        assert_eq!(field.size.height, model.size.height, "{selector}");
+        assert!(field.size.width > gpui::px(120.), "{selector}");
+    }
+    // With a model chosen the note sits under the field, left aligned with it, and is not a
+    // full-width click target.
+    do_with(&s, visual, |m, cx| {
+        m.board_decision_picked(monocode_core::provider::Kind::Claude, None, cx)
+    });
+    settle(&s, visual);
+    let model = visual.debug_bounds("wf-decision-model").unwrap();
+    let default = visual
+        .debug_bounds("wf-decision-default")
+        .expect("the note");
+    assert_eq!(default.left(), model.left());
+    assert!(default.top() >= model.bottom());
+    assert!(default.size.width < model.size.width);
+}
+
+// ---- the account of a step ------------------------------------------------------------------
+
+/// A Claude account (with an id the tests know) and a Codex one, in the app's account book.
+fn two_accounts(s: &Setup, cx: &mut TestAppContext) -> (String, String) {
+    let work = crate::monos::cloud_tests::claude_account(s, "Work", None, cx);
+    let codex = s
+        .window
+        .update(cx, |_, _, cx| {
+            crate::accounts::get(cx).unwrap().update(cx, |center, _| {
+                center
+                    .book
+                    .add(monocode_core::provider::Kind::Codex, "Codex Pro")
+                    .unwrap()
+                    .id
+            })
+        })
+        .unwrap();
+    (work, codex)
+}
+
+fn account_of(s: &Setup, visual: &mut VisualTestContext, id: &str) -> Option<String> {
+    let NodeKind::Session { account, .. } = node_of(s, visual, id).kind else {
+        panic!()
+    };
+    account
+}
+
+#[gpui::test]
+fn the_account_row_lists_default_and_the_accounts_of_the_harness_and_a_pick_writes_the_id(
+    cx: &mut TestAppContext,
+) {
+    use monocode_core::provider::Kind;
+    let s = setup(cx);
+    let (work, codex) = two_accounts(&s, cx);
+    let mut visual = open_board(&s, &ticket(json!({})), cx);
+    let visual = &mut visual;
+    event(&s, visual, GraphEvent::Click("fetch".into()));
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("wf-pick:Account(\"fetch\")").is_some());
+    // Default first, then the accounts of the step's harness only (not Codex's), by the labels
+    // the composer shows.
+    let choices = s.manager.read_with(visual, |m, cx| {
+        let node = m.wf.board.as_ref().unwrap().node("fetch").unwrap().clone();
+        m.board_account_choices(&node, Kind::Claude, false, cx)
+    });
+    assert_eq!(
+        choices,
+        [
+            (
+                String::new(),
+                "Project's account (chosen at run time)".to_string()
+            ),
+            (work.clone(), "Work".to_string())
+        ]
+    );
+    assert!(!choices.iter().any(|(id, _)| *id == codex));
+    // No account is written for a step that never picked one.
+    assert_eq!(account_of(&s, visual, "fetch"), None);
+    pick(&s, visual, BoardPick::Account("fetch".into()), &work);
+    assert_eq!(account_of(&s, visual, "fetch"), Some(work.clone()));
+    // Picking one fixes the harness it belongs to.
+    let NodeKind::Session { harness, .. } = node_of(&s, visual, "fetch").kind else {
+        panic!()
+    };
+    assert_eq!(harness.as_deref(), Some("claude"));
+    // Default writes nothing.
+    pick(&s, visual, BoardPick::Account("fetch".into()), "");
+    assert_eq!(account_of(&s, visual, "fetch"), None);
+}
+
+#[gpui::test]
+fn a_step_that_names_an_account_the_harness_lacks_shows_it_flagged_under_the_account_row(
+    cx: &mut TestAppContext,
+) {
+    use monocode_core::provider::Kind;
+    fn lacking(_: Kind, account: &str) -> monocode_core::mono::workflows::models::Probe {
+        monocode_core::mono::workflows::models::Probe {
+            installed: true,
+            account_missing: account != "default",
+            ..Default::default()
+        }
+    }
+    let s = setup(cx);
+    crate::monos::tests::set_probes(&s, cx, |p| {
+        *p = crate::workflows::Probes::new().with_probe(lacking)
+    });
+    let mut w = ticket(json!({}));
+    if let NodeKind::Session {
+        harness, account, ..
+    } = &mut w.nodes[1].kind
+    {
+        *harness = Some("claude".into());
+        *account = Some("account-gone".into());
+    }
+    let mut visual = open_board(&s, &w, cx);
+    let visual = &mut visual;
+    event(&s, visual, GraphEvent::Click("fetch".into()));
+    visual.run_until_parked();
+    let field = visual.debug_bounds("wf-pick:Account(\"fetch\")").unwrap();
+    let issue = visual.debug_bounds("wf-account-issue").expect("the issue");
+    assert_eq!(issue.left(), field.left());
+    assert!(issue.top() >= field.bottom());
+    // It is the account's problem, not the model's.
+    assert!(visual.debug_bounds("wf-model-issue").is_none());
+}
+
+#[gpui::test]
+fn changing_the_harness_drops_an_account_the_new_harness_does_not_have(cx: &mut TestAppContext) {
+    use monocode_core::provider::Kind;
+    let s = setup(cx);
+    let (work, _codex) = two_accounts(&s, cx);
+    // A Codex account that shares the label of the Claude one: a label is not an id.
+    s.window
+        .update(cx, |_, _, cx| {
+            crate::accounts::get(cx).unwrap().update(cx, |center, _| {
+                center.book.add(Kind::Codex, "Shared").unwrap();
+                center.book.add(Kind::Claude, "Shared").unwrap();
+            })
+        })
+        .unwrap();
+    let mut w = ticket(json!({}));
+    if let NodeKind::Session { account, .. } = &mut w.nodes[1].kind {
+        *account = Some(work.clone());
+    }
+    let mut visual = open_board(&s, &w, cx);
+    let visual = &mut visual;
+    event(&s, visual, GraphEvent::Click("fetch".into()));
+    // The same harness keeps it.
+    do_with(&s, visual, |m, cx| {
+        m.board_model_picked("fetch", Kind::Claude, Some("claude-opus-4-6".into()), cx)
+    });
+    assert_eq!(account_of(&s, visual, "fetch"), Some(work.clone()));
+    // Another harness has no such id: the account goes.
+    do_with(&s, visual, |m, cx| {
+        m.board_model_picked("fetch", Kind::Codex, None, cx)
+    });
+    assert_eq!(account_of(&s, visual, "fetch"), None);
+    // A label that both harnesses have stays.
+    do_with(&s, visual, |m, cx| {
+        m.board_node_edit(
+            "fetch",
+            |n| {
+                if let NodeKind::Session { account, .. } = &mut n.kind {
+                    *account = Some("Shared".into());
+                }
+            },
+            cx,
+        )
+    });
+    do_with(&s, visual, |m, cx| {
+        m.board_model_picked("fetch", Kind::Claude, None, cx)
+    });
+    assert_eq!(account_of(&s, visual, "fetch"), Some("Shared".into()));
+    // Use app default clears the harness, so the account that was chosen for it.
+    click(visual, "wf-model-default");
+    assert_eq!(account_of(&s, visual, "fetch"), None);
+}
+
+#[gpui::test]
+fn a_step_runs_its_harness_with_its_account_profile_only_when_the_harness_has_it(
+    cx: &mut TestAppContext,
+) {
+    use monocode_core::provider::Kind;
+    let s = setup(cx);
+    let (work, _codex) = two_accounts(&s, cx);
+    let mut w = ticket(json!({}));
+    if let NodeKind::Session { account, .. } = &mut w.nodes[1].kind {
+        *account = Some(work.clone());
+    }
+    let mut visual = open_board(&s, &w, cx);
+    let visual = &mut visual;
+    let (step, other) = s.manager.read_with(visual, |m, cx| {
+        let board = m.wf.board.as_ref().unwrap();
+        let node = board.node("fetch").unwrap().clone();
+        let mut bare = node.clone();
+        if let NodeKind::Session { account, .. } = &mut bare.kind {
+            *account = None;
+        }
+        (
+            m.board_step_profile(&node, Kind::Claude, cx),
+            m.board_step_profile(&bare, Kind::Claude, cx),
+        )
+    });
+    assert_eq!(step.id, work);
+    assert_eq!(other, Default::default());
+    // An account of another harness is not this harness's: the default account's catalog.
+    let none = s.manager.read_with(visual, |m, cx| {
+        let node = m.wf.board.as_ref().unwrap().node("fetch").unwrap().clone();
+        m.board_step_profile(&node, Kind::Codex, cx)
+    });
+    assert_eq!(none, Default::default());
+}
+
+#[gpui::test]
+fn a_step_without_an_account_shows_and_runs_the_projects_selected_account(cx: &mut TestAppContext) {
+    use monocode_core::provider::Kind;
+    let s = setup(cx);
+    let (work, _codex) = two_accounts(&s, cx);
+    s.window
+        .update(cx, |_, _, cx| {
+            crate::accounts::get(cx).unwrap().update(cx, |center, _| {
+                center
+                    .book
+                    .select(Kind::Claude, "/work/api", &work)
+                    .unwrap();
+            })
+        })
+        .unwrap();
+    let mut w = ticket(json!({}));
+    if let NodeKind::Session { project, .. } = &mut w.nodes[1].kind {
+        *project = "/work/api".into();
+    }
+    let mut visual = open_board(&s, &w, cx);
+    let visual = &mut visual;
+    let (choices, profile, key) = s.manager.read_with(visual, |m, cx| {
+        let node = m.wf.board.as_ref().unwrap().node("fetch").unwrap().clone();
+        (
+            m.board_account_choices(&node, Kind::Claude, false, cx),
+            m.board_step_profile(&node, Kind::Claude, cx),
+            super::inspector::step_key(&node),
+        )
+    });
+    // Project default first (clears the field), then the CLI login, then the named accounts.
+    assert_eq!(
+        choices,
+        [
+            (String::new(), "Project default (Work)".to_string()),
+            ("default".to_string(), "CLI login".to_string()),
+            (work.clone(), "Work".to_string()),
+        ]
+    );
+    // The picker and the validator judge the step against that same account.
+    assert_eq!(profile.id, work);
+    assert_eq!(key, "project:/work/api");
+    // Explicit default is the CLI login, even though the project selected another account.
+    pick(&s, visual, BoardPick::Account("fetch".into()), "default");
+    assert_eq!(account_of(&s, visual, "fetch"), Some("default".into()));
+    let (profile, key) = s.manager.read_with(visual, |m, cx| {
+        let node = m.wf.board.as_ref().unwrap().node("fetch").unwrap().clone();
+        (
+            m.board_step_profile(&node, Kind::Claude, cx),
+            super::inspector::step_key(&node),
+        )
+    });
+    assert_eq!(profile.id, "default");
+    assert_eq!(key, "default");
+    // Project default clears the field.
+    pick(&s, visual, BoardPick::Account("fetch".into()), "");
+    assert_eq!(account_of(&s, visual, "fetch"), None);
+}
+
+#[gpui::test]
+fn a_step_whose_project_is_a_folder_name_shows_the_account_of_the_project_the_run_uses(
+    cx: &mut TestAppContext,
+) {
+    use monocode_core::provider::Kind;
+    let s = setup(cx);
+    let (work, _codex) = two_accounts(&s, cx);
+    s.window
+        .update(cx, |_, _, cx| {
+            crate::accounts::get(cx).unwrap().update(cx, |center, _| {
+                center
+                    .book
+                    .select(Kind::Claude, "/work/api", &work)
+                    .unwrap();
+            })
+        })
+        .unwrap();
+    let mut w = ticket(json!({}));
+    if let NodeKind::Session { project, .. } = &mut w.nodes[1].kind {
+        *project = "api".into();
+    }
+    let mut visual = open_board(&s, &w, cx);
+    let visual = &mut visual;
+    do_with(&s, visual, |m, _| {
+        m.wf.scope.projects = vec!["/work/api".into()]
+    });
+    let profile = s.manager.read_with(visual, |m, cx| {
+        let node = m.wf.board.as_ref().unwrap().node("fetch").unwrap().clone();
+        m.board_step_profile(&node, Kind::Claude, cx)
+    });
+    assert_eq!(profile.id, work);
+    // A project that is an input says it is chosen at run time.
+    let templated = s.manager.read_with(visual, |m, cx| {
+        let node = m.wf.board.as_ref().unwrap().node("dev").unwrap().clone();
+        m.board_account_choices(&node, Kind::Claude, false, cx)
+    });
+    assert_eq!(templated[0].1, "Project's account (chosen at run time)");
 }

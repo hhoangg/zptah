@@ -4,7 +4,7 @@ use super::fixtures::{json, node, workflow_from};
 use super::model::*;
 use super::models::{
     harnesses_used, session_node_problem, workflow_issues, CatalogHarness, CatalogModel,
-    ModelCatalog,
+    ModelCatalog, Used,
 };
 use super::ordered::{Json, OrderedMap};
 use super::validate::validate_workflow;
@@ -616,6 +616,8 @@ fn catalog(claude_installed: bool) -> ModelCatalog {
             .into_iter()
             .map(|kind| CatalogHarness {
                 id: kind.id().into(),
+                account: "default".into(),
+                account_missing: false,
                 installed: kind == Kind::Claude && claude_installed,
                 models: (kind == Kind::Claude).then(|| {
                     vec![CatalogModel {
@@ -635,7 +637,7 @@ fn a_cloud_step_without_a_harness_is_judged_as_claude() {
         "a",
         value!({"target": {"kind": "codespace"}, "model": "claude:nope"}),
     )]);
-    assert_eq!(harnesses_used(&w), [Kind::Claude]);
+    assert_eq!(harnesses_used(&w), [Used::default_of(Kind::Claude)]);
     let a = w.nodes.iter().find(|n| n.id == "a").unwrap();
     assert!(session_node_problem(a, &catalog(true))
         .unwrap()
@@ -774,8 +776,10 @@ fn an_account_on_a_new_instance_is_valid() {
     }
 }
 
+/// Changed: a local step may now name an account of its harness (it used to be refused with
+/// "account only applies to a cloud step"); a step that goes on in another instance still may not.
 #[test]
-fn an_account_with_same_as_or_a_local_step_is_refused() {
+fn an_account_with_same_as_is_refused_but_a_local_step_may_name_one() {
     let w = chain(vec![
         cloud("a", value!({"kind": "codespace"})),
         cloud_with_account(
@@ -785,8 +789,268 @@ fn an_account_with_same_as_or_a_local_step_is_refused() {
         ),
     ]);
     assert!(has(&w, "The account belongs to the instance"));
-    let w = chain(vec![session_json("a", value!({"account": "Work"}))]);
-    assert!(has(&w, "account only applies to a cloud step"));
+    for account in ["default", "Work", "account-1234"] {
+        let w = chain(vec![session_json(
+            "a",
+            value!({"harness": "claude", "account": account}),
+        )]);
+        no_issues(&w);
+        assert!(!has(&w, "only applies to a cloud step"));
+    }
+}
+
+#[test]
+fn a_local_step_account_is_read_written_and_part_of_the_fingerprint() {
+    let n = node(&session_json("a", value!({"harness": "claude", "account": "Work"})).to_string());
+    assert_eq!(account_of(&n), Some("Work"));
+    let written = serde_json::to_value(&n).unwrap();
+    assert_eq!(written["account"], "Work");
+    assert_eq!(super::parse::parse_node(&Json::from(&written)).unwrap(), n);
+    // Absent stays absent: nothing is written for a step without an account.
+    let none = node(&session_json("a", value!({"harness": "claude"})).to_string());
+    assert_eq!(account_of(&none), None);
+    assert!(serde_json::to_value(&none)
+        .unwrap()
+        .get("account")
+        .is_none());
+    // Approving a workflow must not carry over to a different account.
+    let a = chain(vec![session_json("a", value!({"harness": "claude"}))]);
+    let b = chain(vec![session_json(
+        "a",
+        value!({"harness": "claude", "account": "Work"}),
+    )]);
+    assert_ne!(definition_fingerprint(&a), definition_fingerprint(&b));
+    // Not text: the node is unreadable instead of running on the default account.
+    let raw = session_json("a", value!({"account": 7})).to_string();
+    assert!(super::parse::parse_node(&Json::parse(&raw).unwrap()).is_none());
+}
+
+#[test]
+fn a_local_account_must_be_a_plain_short_text() {
+    for account in [
+        "",
+        "   ",
+        &"a".repeat(129),
+        "{{inputs.project}}",
+        "project:/work",
+    ] {
+        let w = chain(vec![session_json(
+            "a",
+            value!({"harness": "claude", "account": account}),
+        )]);
+        assert!(
+            has(&w, "account must be a non-empty text")
+                || has(&w, "account is used as written")
+                || has(&w, "account must not start with"),
+            "{account:?}: {:?}",
+            messages(&w)
+        );
+    }
+}
+
+/// A catalog with Claude on the default account and on the account `work`, which lists other
+/// models, and with `ghost` missing from the harness.
+fn accounts_catalog() -> ModelCatalog {
+    let model = |id: &str| CatalogModel {
+        id: id.into(),
+        alias_target: None,
+        efforts: vec!["low".into()],
+    };
+    let entry = |account: &str, missing: bool, models: Vec<CatalogModel>| CatalogHarness {
+        id: "claude".into(),
+        account: account.into(),
+        account_missing: missing,
+        installed: true,
+        models: (!missing).then_some(models),
+    };
+    ModelCatalog {
+        probed: true,
+        harnesses: vec![
+            entry("default", false, vec![model("claude-sonnet-5")]),
+            entry("work", false, vec![model("claude-opus-5")]),
+            entry("ghost", true, vec![]),
+        ],
+    }
+}
+
+#[test]
+fn a_step_is_judged_against_the_catalog_of_its_own_account() {
+    let catalog = accounts_catalog();
+    let problem = |extra: Value| {
+        let w = chain(vec![session_json("a", extra)]);
+        let a = w.nodes.iter().find(|n| n.id == "a").unwrap().clone();
+        session_node_problem(&a, &catalog)
+    };
+    // Each account offers its own models only.
+    assert_eq!(problem(value!({"model": "claude:sonnet-5"})), None);
+    assert!(problem(value!({"model": "claude:opus-5"})).is_some());
+    assert_eq!(
+        problem(value!({"harness": "claude", "account": "work", "model": "claude:opus-5"})),
+        None
+    );
+    assert!(
+        problem(value!({"harness": "claude", "account": "work", "model": "claude:sonnet-5"}))
+            .is_some()
+    );
+    // The same for a cloud step, which runs Claude.
+    assert_eq!(
+        problem(
+            value!({"target": {"kind": "codespace"}, "account": "work", "model": "claude:opus-5"})
+        ),
+        None
+    );
+    // Efforts come from the account's own list too.
+    assert_eq!(
+        problem(
+            value!({"harness": "claude", "account": "work", "model": "claude:opus-5", "effort": "low"})
+        ),
+        None
+    );
+}
+
+/// A step that names no account runs with the account its project selected, so the catalog is
+/// keyed by the project (the app resolves it); explicit `default`, a project known only at run
+/// time and a cloud step are judged on the CLI login.
+#[test]
+fn a_step_without_an_account_is_judged_on_its_projects_account() {
+    use super::models::step_account_key;
+    assert_eq!(
+        step_account_key("/work/api", None, false),
+        "project:/work/api"
+    );
+    assert_eq!(
+        step_account_key("/work/api", Some(" "), false),
+        "project:/work/api"
+    );
+    assert_eq!(
+        step_account_key("/work/api", Some("default"), false),
+        "default"
+    );
+    assert_eq!(step_account_key("/work/api", Some("Work"), false), "Work");
+    assert_eq!(
+        step_account_key("{{inputs.project}}", None, false),
+        "default"
+    );
+    assert_eq!(step_account_key("/work/api", None, true), "default");
+    let w = chain(vec![
+        session_json("a", value!({"harness": "claude", "project": "/work/api"})),
+        session_json(
+            "b",
+            value!({"harness": "claude", "project": "/work/api", "account": "default"}),
+        ),
+    ]);
+    assert_eq!(
+        harnesses_used(&w),
+        [
+            Used::keyed(Kind::Claude, "project:/work/api".into()),
+            Used::default_of(Kind::Claude),
+        ]
+    );
+    // The step is judged against the catalog of that account, not the CLI login's.
+    let model = |id: &str| CatalogModel {
+        id: id.into(),
+        alias_target: None,
+        efforts: vec![],
+    };
+    let entry = |account: &str, id: &str| CatalogHarness {
+        id: "claude".into(),
+        account: account.into(),
+        account_missing: false,
+        installed: true,
+        models: Some(vec![model(id)]),
+    };
+    let catalog = ModelCatalog {
+        probed: true,
+        harnesses: vec![
+            entry("project:/work/api", "claude-opus-5"),
+            entry("default", "claude-sonnet-5"),
+        ],
+    };
+    let judged = |project: &str, model: &str, account: Option<&str>| {
+        let mut extra = value!({"harness": "claude", "project": project, "model": model});
+        if let Some(account) = account {
+            extra["account"] = value!(account);
+        }
+        let w = chain(vec![session_json("a", extra)]);
+        let a = w.nodes.iter().find(|n| n.id == "a").unwrap().clone();
+        session_node_problem(&a, &catalog)
+    };
+    assert_eq!(judged("/work/api", "claude:opus-5", None), None);
+    assert!(judged("/work/api", "claude:sonnet-5", None).is_some());
+    assert_eq!(
+        judged("/work/api", "claude:sonnet-5", Some("default")),
+        None
+    );
+    assert_eq!(judged("{{inputs.project}}", "claude:sonnet-5", None), None);
+}
+
+#[test]
+fn an_account_the_harness_does_not_have_is_flagged_before_its_model() {
+    let catalog = accounts_catalog();
+    let w = chain(vec![session_json(
+        "a",
+        value!({"harness": "claude", "account": "ghost", "model": "claude:nope"}),
+    )]);
+    let a = w.nodes.iter().find(|n| n.id == "a").unwrap();
+    assert_eq!(
+        session_node_problem(a, &catalog).as_deref(),
+        Some("Account \"ghost\" is not available. Pick one in the step's account list.")
+    );
+    // An account the catalog was not asked about is not the account's problem: the harness is
+    // reported missing, as for any pair that was not probed.
+    let w = chain(vec![session_json(
+        "a",
+        value!({"harness": "claude", "account": "other"}),
+    )]);
+    let a = w.nodes.iter().find(|n| n.id == "a").unwrap();
+    assert!(session_node_problem(a, &catalog)
+        .unwrap()
+        .contains("Provider \"claude\" is not available"));
+    // Nothing is judged before the catalog is probed.
+    assert_eq!(session_node_problem(a, &ModelCatalog::unprobed()), None);
+}
+
+#[test]
+fn the_catalog_is_probed_once_per_harness_and_account_a_workflow_uses() {
+    let w = chain(vec![
+        session_json("a", value!({"harness": "claude", "account": "work"})),
+        session_json("b", value!({"harness": "claude", "account": "work"})),
+        session_json("c", value!({"harness": "claude", "account": "default"})),
+        session_json("d", value!({"harness": "claude"})),
+        session_json(
+            "e",
+            value!({"target": {"kind": "codespace"}, "account": "Team"}),
+        ),
+    ]);
+    assert_eq!(
+        harnesses_used(&w),
+        [
+            Used::new(Kind::Claude, Some("work")),
+            Used::default_of(Kind::Claude),
+            Used::new(Kind::Claude, Some("Team")),
+        ]
+    );
+    let asked = std::sync::Mutex::new(Vec::new());
+    let built = ModelCatalog::for_harnesses(&harnesses_used(&w), |kind, account| {
+        asked.lock().unwrap().push((kind, account.to_string()));
+        super::models::Probe {
+            installed: true,
+            account_missing: account == "Team",
+            ..Default::default()
+        }
+    });
+    let mut asked = asked.into_inner().unwrap();
+    asked.sort_by(|a, b| a.1.cmp(&b.1));
+    assert_eq!(
+        asked,
+        [
+            (Kind::Claude, "Team".to_string()),
+            (Kind::Claude, "default".to_string()),
+            (Kind::Claude, "work".to_string()),
+        ]
+    );
+    assert!(built.harness_of("claude", "Team").unwrap().account_missing);
+    assert!(!built.harness("claude").unwrap().account_missing);
 }
 
 #[test]
@@ -923,4 +1187,52 @@ fn the_interrupted_runs_of_a_workflow_name_each_instance_once() {
     let found = interrupted_instances(&[a, b, done]);
     let names: Vec<&str> = found.iter().map(|i| i.name.as_str()).collect();
     assert_eq!(names, ["octo-run", "box"]);
+}
+
+#[test]
+fn a_local_account_needs_a_harness_to_belong_to() {
+    let w = chain(vec![session_json("a", value!({"account": "Work"}))]);
+    assert!(has(&w, "account needs a harness"), "{:?}", messages(&w));
+    // A harness, or a model that names one, is enough; a cloud step runs Claude.
+    no_issues(&chain(vec![session_json(
+        "a",
+        value!({"harness": "claude", "account": "Work"}),
+    )]));
+    no_issues(&chain(vec![session_json(
+        "a",
+        value!({"model": "claude:sonnet-5", "account": "Work"}),
+    )]));
+    assert!(!has(
+        &chain(vec![cloud_with_account(
+            "a",
+            value!({"kind": "codespace"}),
+            value!("Work")
+        )]),
+        "account needs a harness"
+    ));
+}
+
+#[test]
+fn a_step_project_named_by_folder_is_judged_on_the_project_the_run_resolves() {
+    use super::models::{app_projects_snapshot, resolve_app_project, set_app_projects};
+    // The list is process-wide: serialize the tests that change it, and put it back even when
+    // an assertion fails.
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    struct Restore(Vec<String>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            set_app_projects(std::mem::take(&mut self.0));
+        }
+    }
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _restore = Restore(app_projects_snapshot());
+    set_app_projects(vec!["/wf-fixture/zptah".into(), "/wf-fixture/other".into()]);
+    assert_eq!(resolve_app_project("zptah"), "/wf-fixture/zptah");
+    assert_eq!(resolve_app_project(" ZPTAH "), "/wf-fixture/zptah");
+    assert_eq!(
+        resolve_app_project("/wf-fixture/other"),
+        "/wf-fixture/other"
+    );
+    // Not one of the app's projects: as written.
+    assert_eq!(resolve_app_project("nowhere"), "nowhere");
 }

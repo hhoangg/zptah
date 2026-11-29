@@ -421,6 +421,7 @@ fn a_terminal_step_on_a_remote_project_is_refused_before_a_session_exists(cx: &m
         harness: None,
         model: None,
         effort: None,
+        account: None,
         new_worktree: false,
         worktree_cwd: None,
         parent_session_id: None,
@@ -575,4 +576,29 @@ fn continue_during_a_running_turn_keeps_the_banner_until_the_turn_ends(cx: &mut 
     turn(&s, cx, id, false);
     assert_eq!(run_of(&workflows, cx).status, RunStatus::Done);
     assert!(cx.update(|cx| workflows.read(cx).wait_banner(id)).is_none());
+}
+
+/// A scheduled or event run starts without the Workflows page ever opening, so the catalog must
+/// know the app's projects from the shell itself: at startup and after every change to them.
+#[gpui::test]
+fn the_catalog_knows_the_apps_projects_without_the_workflows_page(cx: &mut TestAppContext) {
+    use monocode_core::mono::workflows::models::resolve_app_project;
+    let s = setup(cx);
+    let name = std::path::Path::new(&s.project)
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let added = "/wf-sync-fixture/uniquely-named-project".to_string();
+    s.window
+        .update(cx, |shell, _, cx| {
+            // At startup: the open project resolves by its folder name.
+            shell.sync_workflow_projects();
+            assert_eq!(resolve_app_project(&name), s.project);
+            // A project added later is known once the state is saved, as every change does.
+            shell.workspace.projects.push(added.clone());
+            shell.save_state(cx);
+            assert_eq!(resolve_app_project("uniquely-named-project"), added);
+        })
+        .unwrap();
 }

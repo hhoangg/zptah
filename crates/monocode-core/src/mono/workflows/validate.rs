@@ -898,6 +898,33 @@ impl<'a> Checker<'a> {
         )
     }
 
+    /// The shape of a step's `account`: plain text, used as written. For a local and a cloud
+    /// step alike, `project:` is refused: the catalog keys an account by the text a step names,
+    /// and `project:<path>` is the key of "the project's selected account", so a named account
+    /// that began with it would be read as that (cloud accounts are keyed and probed the same
+    /// way).
+    fn check_account_shape(&mut self, account: &str, at: Option<&str>) {
+        if account.trim().starts_with(super::models::PROJECT_ACCOUNT) {
+            self.add(
+                format!(
+                    "account must not start with \"{}\": that is not an account",
+                    super::models::PROJECT_ACCOUNT
+                ),
+                at,
+            );
+        } else if account.trim().is_empty() || account.chars().count() > 128 {
+            self.add(
+                "account must be a non-empty text of at most 128 characters",
+                at,
+            );
+        } else if account.contains("{{") {
+            self.add(
+                "account is used as written: {{ }} templates are not filled in there",
+                at,
+            );
+        }
+    }
+
     /// A session node that runs in a codespace or sandbox: its checkout, harness and model
     /// must fit a cloud session, and `sameAs` must name an earlier cloud step of the same kind.
     fn check_target(
@@ -991,17 +1018,7 @@ impl<'a> Checker<'a> {
             }
         }
         if let Some(account) = account {
-            if account.trim().is_empty() || account.chars().count() > 128 {
-                self.add(
-                    "account must be a non-empty text of at most 128 characters",
-                    at,
-                );
-            } else if account.contains("{{") {
-                self.add(
-                    "account is used as written: {{ }} templates are not filled in there",
-                    at,
-                );
-            }
+            self.check_account_shape(account, at);
             if !matches!(target.instance, TargetInstance::New) {
                 self.add(
                     format!(
@@ -1257,14 +1274,24 @@ impl<'a> Checker<'a> {
                         model.as_deref(),
                         account.as_deref(),
                     );
-                } else if account.is_some() {
-                    // `sessions.start` takes an account without a target (it picks the provider
-                    // account of a local session). A workflow step does not offer that: its
-                    // account is the one a new cloud instance runs with.
-                    self.add(
-                        "account only applies to a cloud step (one with a target); a local step runs with the default account",
-                        Some(&node.id),
-                    );
+                } else if let Some(account) = account {
+                    // A local step runs with this app account of its harness. Whether the
+                    // account exists is judged against the catalog (`session_node_problem`),
+                    // like the model.
+                    self.check_account_shape(account, Some(&node.id));
+                    // An account belongs to a harness, so the step must say which one: the
+                    // run would otherwise look it up in the app's default harness.
+                    let owner = harness.as_deref().filter(|h| !h.is_empty()).is_some()
+                        || model
+                            .as_deref()
+                            .and_then(super::models::id_harness)
+                            .is_some();
+                    if !owner && !account.trim().is_empty() {
+                        self.add(
+                            "account needs a harness: set harness (or a model that names one), as an account belongs to one harness",
+                            Some(&node.id),
+                        );
+                    }
                 }
                 if let Some(target) = nest_under {
                     self.check_session_ref(target, "nestUnder", node);

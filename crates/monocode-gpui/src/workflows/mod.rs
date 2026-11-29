@@ -4,15 +4,12 @@
 //! and the Monos' `workflows.*` actions call into it; neither owns a run.
 use crate::{monos::Monos, runtime::Database, shell::Shell};
 use gpui::{App, AppContext as _, Context, Entity, WeakEntity};
-use monocode_core::{
-    mono::workflows::{
-        cli::{Signals, StoreHost},
-        global::WorkflowsDir,
-        model::{Workflow, WorkflowRun},
-        models::Probe,
-        preflight::Preflight,
-    },
-    provider::Kind,
+use monocode_core::mono::workflows::{
+    cli::{Signals, StoreHost},
+    global::WorkflowsDir,
+    model::{Workflow, WorkflowRun},
+    models::ModelProbe,
+    preflight::Preflight,
 };
 use std::sync::Arc;
 
@@ -61,7 +58,7 @@ pub(crate) fn run_session_ids(dir: &WorkflowsDir) -> Vec<String> {
 #[derive(Clone, Copy)]
 pub(crate) struct Probes {
     /// How a harness is probed for the model catalog.
-    pub(crate) models: fn(Kind) -> Probe,
+    pub(crate) models: ModelProbe,
     /// How a workflow's `requires` are checked.
     pub(crate) requirements: fn(&Workflow) -> Preflight,
     /// Whether a step's session only gets its prompt in the composer and no turn runs. Tests set
@@ -87,7 +84,7 @@ impl Probes {
     }
 
     /// How a harness is probed when a workflow's models are checked.
-    pub(crate) fn probe(&self) -> fn(Kind) -> Probe {
+    pub(crate) fn probe(&self) -> ModelProbe {
         self.models
     }
 
@@ -103,7 +100,7 @@ impl Probes {
     }
 
     #[cfg(test)]
-    pub(crate) fn with_probe(mut self, probe: fn(Kind) -> Probe) -> Self {
+    pub(crate) fn with_probe(mut self, probe: ModelProbe) -> Self {
         self.models = probe;
         self
     }

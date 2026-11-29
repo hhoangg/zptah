@@ -2,18 +2,19 @@
 //! positioned divs, the dots behind and the edges are painted, and the view answers the wheel,
 //! a drag on the background, a pinch and the zoom buttons. It only reports what was picked
 //! ([`GraphEvent`]); the page that owns it decides what a pick means.
-use super::geometry::{
-    Seg, Side, Viewport, fit_scene, rounded, step_points, zoom_about, zoom_in, zoom_out,
-};
+use super::geometry::{Curve, Viewport, fit_scene, zoom_about, zoom_in, zoom_out};
 use super::hit::{EDGE_SLOP, HandleKind, dragged_to, drop_target, edge_near, past_threshold};
 use super::scene::{RoutedEdge, Scene};
 use crate::monos::*;
 use crate::popover::AnchorSlot;
 use gpui::{
     Bounds, ClickEvent, DispatchPhase, FocusHandle, KeyDownEvent, MouseMoveEvent, MouseUpEvent,
-    PathBuilder, PinchEvent, Pixels, ScrollHandle, ScrollWheelEvent, canvas, fill, point,
+    PathBuilder, PinchEvent, Pixels, ScrollHandle, ScrollWheelEvent, canvas, point,
 };
-use monocode_core::mono::workflows::{board_model::Point, run_graph_model::RunEdgeState};
+use monocode_core::mono::workflows::{
+    board_model::{FlowKind, Point},
+    run_graph_model::RunEdgeState,
+};
 use std::rc::Rc;
 
 /// What the canvas tells its owner.
@@ -66,6 +67,8 @@ pub(super) struct Connection {
     pub source: String,
     pub kind: HandleKind,
     pub from: Point,
+    /// Started from a handle on the top of a card (a loop that arcs over the cards).
+    pub above: bool,
     pub to: Point,
     /// The card it would connect to if let go now.
     pub hover: Option<String>,
@@ -109,6 +112,11 @@ pub(in crate::monos) struct GraphCanvas {
     pub(super) connection: Option<Connection>,
     /// Focused when the canvas is pressed, so the Delete key reaches it.
     root_focus: Option<FocusHandle>,
+    /// The frames and the cards, each drawn by a cached view of its own (see `CardsLayer`).
+    layers: Option<[Entity<CardsLayer>; 2]>,
+    /// The card being carried: it is drawn above the layers, which leave it out, so each step of
+    /// the carry draws one card and not all of them.
+    lifted: Option<String>,
 }
 
 impl EventEmitter<GraphEvent> for GraphCanvas {}
@@ -117,6 +125,17 @@ impl EventEmitter<GraphEvent> for GraphCanvas {}
 const CLICK_SLOP: f64 = 4.;
 /// Dots of the background: one every this many graph pixels.
 const DOT_GAP: f32 = 18.;
+/// The most dots one frame draws: past this the grid keeps every second, third... lattice point,
+/// so a big window or a zoomed out view costs what a normal one does (a canvas of 1500 x 1000 at
+/// full zoom has about 4600).
+const MAX_DOTS: f32 = 6000.;
+
+/// Which lattice points of the dot grid are drawn: every `step`-th one, the least that keeps a
+/// view of `width` x `height` (screen pixels) with dots `gap` pixels apart under `MAX_DOTS`.
+fn dot_step(width: f32, height: f32, gap: f32) -> i64 {
+    let count = (width / gap).max(1.) * (height / gap).max(1.);
+    (count / MAX_DOTS).sqrt().ceil().max(1.) as i64
+}
 
 impl GraphCanvas {
     pub(in crate::monos) fn new(color: u32) -> Self {
@@ -135,6 +154,22 @@ impl GraphCanvas {
             node_drag: None,
             connection: None,
             root_focus: None,
+            layers: None,
+            lifted: None,
+        }
+    }
+
+    /// Something that can change how a card looks changed: the layers draw again, and so does
+    /// the canvas. (The layers are told here, when it happens, and not while the canvas draws:
+    /// a view told during a draw is drawn again only on the next one.)
+    pub(super) fn changed(&mut self, cx: &mut Context<Self>) {
+        self.notify_layers(cx);
+        cx.notify();
+    }
+
+    fn notify_layers(&self, cx: &mut Context<Self>) {
+        for layer in self.layers.iter().flatten() {
+            layer.update(cx, |_, cx| cx.notify());
         }
     }
 
@@ -145,7 +180,40 @@ impl GraphCanvas {
         self.strips
             .retain(|id, _| scene.bars.iter().any(|b| b.id == *id));
         self.scene = Rc::new(scene);
-        cx.notify();
+        self.lifted = None;
+        self.changed(cx);
+    }
+
+    /// A card of the scene was moved on the board: follows it and the lines it touches without
+    /// laying out the whole scene. False when only a full `set_scene` gets it right.
+    pub(in crate::monos) fn reposition(
+        &mut self,
+        nodes: &[monocode_core::mono::workflows::board_model::FlowNode],
+        edges: &[monocode_core::mono::workflows::board_model::FlowEdge],
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let done = Rc::make_mut(&mut self.scene).reposition(nodes, edges, id);
+        if done {
+            let card = self
+                .scene
+                .nodes
+                .iter()
+                .any(|n| n.flow.id == id && n.flow.kind != FlowKind::Group);
+            if card {
+                // The other cards stay as the layers drew them, but for the one that is lifted
+                // out of them at the first step of the carry.
+                if self.lifted.as_deref() != Some(id) {
+                    self.lifted = Some(id.to_string());
+                    self.notify_layers(cx);
+                }
+                cx.notify();
+            } else {
+                // A frame takes its cards along: everything draws again.
+                self.changed(cx);
+            }
+        }
+        done
     }
 
     /// The board editor's canvas: cards can be dragged, wired and deleted. `connector` says
@@ -192,12 +260,14 @@ impl GraphCanvas {
         source: &str,
         kind: HandleKind,
         from: Point,
+        above: bool,
         at: gpui::Point<Pixels>,
     ) {
         self.connection = Some(Connection {
             source: source.to_string(),
             kind,
             from,
+            above,
             to: from,
             hover: None,
             at,
@@ -237,7 +307,7 @@ impl GraphCanvas {
     pub(in crate::monos) fn set_selected(&mut self, key: Option<String>, cx: &mut Context<Self>) {
         if self.selected != key {
             self.selected = key;
-            cx.notify();
+            self.changed(cx);
         }
     }
 
@@ -260,7 +330,7 @@ impl GraphCanvas {
     pub(in crate::monos) fn fit(&mut self, cx: &mut Context<Self>) {
         self.fitted = None;
         self.fit_if_needed();
-        cx.notify();
+        self.changed(cx);
     }
 
     fn fit_if_needed(&mut self) {
@@ -299,7 +369,7 @@ impl GraphCanvas {
 
     fn zoom_to(&mut self, zoom: f32, anchor: Point, cx: &mut Context<Self>) {
         self.view = zoom_about(self.view, zoom, anchor);
-        cx.notify();
+        self.changed(cx);
     }
 
     /// A zoom button: about the middle of the canvas.
@@ -325,7 +395,7 @@ impl GraphCanvas {
         } else {
             self.view.x += delta.x.as_f32();
             self.view.y += delta.y.as_f32();
-            cx.notify();
+            self.changed(cx);
         }
         cx.stop_propagation();
     }
@@ -365,7 +435,7 @@ impl GraphCanvas {
             y: drag.view.y + (event.position.y - drag.start.y).as_f32(),
             ..drag.view
         };
-        cx.notify();
+        self.changed(cx);
     }
 
     /// The pointer moved with a card or a connection in hand.
@@ -395,24 +465,33 @@ impl GraphCanvas {
             drop_target(to, &scene.nodes, &c.source, self.view.zoom)
                 .filter(|target| self.may_connect(&c.source, handle, target))
         });
+        let mut hover_changed = false;
         if let Some(c) = &mut self.connection {
+            hover_changed = c.hover != hover;
             c.to = to;
             c.hover = hover;
             c.at = event.position;
         }
-        cx.notify();
+        // The cards look the same until the card the wire would land on changes; the wire
+        // itself is drawn by the canvas.
+        if hover_changed {
+            self.changed(cx);
+        } else {
+            cx.notify();
+        }
     }
 
     /// The button went up at `at`: a drag ends (a click when it never moved), a connection
     /// lands on the card under it, and a press on the empty canvas that did not pan is a click.
     fn finish(&mut self, at: gpui::Point<Pixels>, cx: &mut Context<Self>) {
         if let Some(drag) = self.node_drag.take() {
+            self.lifted = None;
             cx.emit(if drag.moved {
                 GraphEvent::Drop(drag.id)
             } else {
                 GraphEvent::Click(drag.id)
             });
-            cx.notify();
+            self.changed(cx);
             return;
         }
         if let Some(c) = self.connection.take() {
@@ -428,7 +507,7 @@ impl GraphCanvas {
                     at: c.at,
                 });
             }
-            cx.notify();
+            self.changed(cx);
             return;
         }
         let Some(drag) = self.drag.take() else {
@@ -486,24 +565,41 @@ impl GraphCanvas {
                 if gap < 10. {
                     return;
                 }
-                let side = px((view.zoom).max(1.));
-                let color = content(0.12);
-                let first = |offset: f32| offset.rem_euclid(gap);
-                let mut x = first(view.x);
-                while x < bounds.size.width.as_f32() {
-                    let mut y = first(view.y);
-                    while y < bounds.size.height.as_f32() {
-                        window.paint_quad(fill(
-                            Bounds::new(
-                                bounds.origin + point(px(x), px(y)),
-                                gpui::size(side, side),
-                            ),
-                            color,
-                        ));
-                        y += gap;
+                let side = view.zoom.max(1.);
+                let (width, height) = (bounds.size.width.as_f32(), bounds.size.height.as_f32());
+                let step = dot_step(width, height, gap);
+                // Dots sit on the lattice of graph points a multiple of DOT_GAP apart; with a
+                // step above 1 every step-th lattice point stays, so the ones kept do not move.
+                let first = |offset: f32| {
+                    let lattice = (-offset / gap).ceil() as i64;
+                    -(-lattice).div_euclid(step) * step
+                };
+                // Every dot is two triangles of one path, so the frame pays for one primitive and
+                // not for thousands of quads (each is placed in the scene's bounds tree on its
+                // own).
+                let fill = (point(0., 1.), point(0., 1.), point(0., 1.));
+                let mut dots = gpui::Path::new(bounds.origin);
+                let mut i = first(view.x);
+                while view.x + i as f32 * gap < width {
+                    let x = view.x + i as f32 * gap;
+                    let mut j = first(view.y);
+                    while view.y + j as f32 * gap < height {
+                        let y = view.y + j as f32 * gap;
+                        let (left, top) = (bounds.origin.x + px(x), bounds.origin.y + px(y));
+                        let (right, bottom) = (left + px(side), top + px(side));
+                        let corners = [
+                            point(left, top),
+                            point(right, top),
+                            point(right, bottom),
+                            point(left, bottom),
+                        ];
+                        dots.push_triangle((corners[0], corners[1], corners[2]), fill);
+                        dots.push_triangle((corners[0], corners[2], corners[3]), fill);
+                        j += step;
                     }
-                    x += gap;
+                    i += step;
                 }
+                window.paint_path(dots, content(0.12));
             },
         )
         .absolute()
@@ -553,6 +649,39 @@ impl GraphCanvas {
         .size_full()
     }
 
+    /// The two cached views that draw the frames and the cards, made on first use.
+    fn layers(&mut self, cx: &mut Context<Self>) -> [Entity<CardsLayer>; 2] {
+        self.layers
+            .get_or_insert_with(|| {
+                let canvas = cx.entity().downgrade();
+                [true, false].map(|frames| {
+                    let canvas = canvas.clone();
+                    cx.new(|_| CardsLayer { canvas, frames })
+                })
+            })
+            .clone()
+    }
+
+    /// What a layer draws: the frames, or the cards, but not the card in hand.
+    fn layer_elements(&mut self, frames: bool, cx: &mut Context<Self>) -> AnyElement {
+        let scene = self.scene.clone();
+        let lifted = self.lifted.clone();
+        let mut layer = div().absolute().top_0().left_0().size_full();
+        if frames {
+            // Under the frames: the dots, and the frame the triggers sit in.
+            layer = layer.child(self.dots());
+            if let Some(frame) = scene.trigger_frame {
+                layer = layer.child(self.trigger_frame(frame));
+            }
+        }
+        for node in scene.nodes.iter().filter(|n| {
+            (n.flow.kind == FlowKind::Group) == frames && lifted.as_deref() != Some(&n.flow.id)
+        }) {
+            layer = layer.children(self.node(node, cx));
+        }
+        layer.into_any_element()
+    }
+
     fn controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .absolute()
@@ -586,6 +715,8 @@ impl GraphCanvas {
 
 impl Render for GraphCanvas {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        super::super::perf_counters::bump(super::super::perf_counters::Counter::CanvasRender);
         self.fit_if_needed();
         let ready =
             self.area().is_some() && self.fitted.as_deref() == Some(self.scene.fit_key.as_str());
@@ -622,24 +753,17 @@ impl Render for GraphCanvas {
             )
             .on_pinch(cx.listener(|this, event: &PinchEvent, _, cx| this.pinch(event, cx)));
         if ready {
-            use monocode_core::mono::workflows::board_model::FlowKind;
-            root = root.child(self.dots());
-            if let Some(frame) = scene.trigger_frame {
-                root = root.child(self.trigger_frame(frame));
-            }
-            for node in scene
-                .nodes
-                .iter()
-                .filter(|n| n.flow.kind == FlowKind::Group)
-            {
-                root = root.children(self.node(node, cx));
-            }
-            // Lines over the frames, under the cards.
+            let [frames, cards] = self.layers(cx);
+            // Frames, then the lines over the frames, then the cards: each of the two layers
+            // is a cached view that draws again only when the canvas says so.
+            root = root.child(frames.cached(CardsLayer::style()));
             root = root.child(self.edges());
-            for node in scene
-                .nodes
-                .iter()
-                .filter(|n| n.flow.kind != FlowKind::Group)
+            root = root.child(cards.cached(CardsLayer::style()));
+            // The card in hand, above the rest.
+            if let Some(node) = self
+                .lifted
+                .as_deref()
+                .and_then(|id| scene.nodes.iter().find(|n| n.flow.id == id))
             {
                 root = root.children(self.node(node, cx));
             }
@@ -656,9 +780,9 @@ impl Render for GraphCanvas {
     }
 }
 
-/// Strokes the path of `segs` (on the canvas) through the view.
-fn stroke_segs(
-    segs: &[Seg],
+/// Strokes the polyline `points` (on the canvas) through the view.
+fn stroke_poly(
+    points: &[Point],
     view: Viewport,
     origin: gpui::Point<Pixels>,
     width: f32,
@@ -675,11 +799,11 @@ fn stroke_segs(
     if let Some([on, off]) = dash {
         line = line.dash_array(&[px(on * view.zoom), px(off * view.zoom)]);
     }
-    for seg in segs {
-        match *seg {
-            Seg::Move(p) => line.move_to(to(p)),
-            Seg::Line(p) => line.line_to(to(p)),
-            Seg::Quad { ctrl, to: end } => line.curve_to(to(end), to(ctrl)),
+    for (i, p) in points.iter().enumerate() {
+        if i == 0 {
+            line.move_to(to(*p));
+        } else {
+            line.line_to(to(*p));
         }
     }
     if let Ok(path) = line.build() {
@@ -723,7 +847,7 @@ fn paint_edge(
     } else {
         (color, width)
     };
-    stroke_segs(&edge.segs, view, origin, width, dash, color, window);
+    stroke_poly(&edge.poly, view, origin, width, dash, color, window);
     if let Some([tip, a, b]) = edge.arrow {
         let to = |p: Point| {
             let s = view.to_screen(p);
@@ -748,14 +872,12 @@ fn paint_connection(
     origin: gpui::Point<Pixels>,
     window: &mut Window,
 ) {
-    let (from, to) = match c.kind {
-        HandleKind::LoopOut | HandleKind::LoopIn => (Side::Bottom, Side::Bottom),
-        _ => (Side::Right, Side::Left),
+    let curve = match c.kind {
+        HandleKind::LoopOut | HandleKind::LoopIn => Curve::loop_back(c.from, c.to, c.above),
+        _ => Curve::link(c.from, c.to),
     };
-    let path = step_points(c.from, from, c.to, to, 20.);
-    let segs = rounded(&path.points, 5.);
-    stroke_segs(
-        &segs,
+    stroke_poly(
+        &curve.flatten(),
         view,
         origin,
         1.25,
@@ -763,4 +885,50 @@ fn paint_connection(
         gpui::Hsla::from(rgb(accent)),
         window,
     );
+}
+
+/// The frames, or the cards, of a canvas as a view of its own. It is cached: a canvas that moves
+/// one card (or draws a line) does not lay out and paint every other card again. Its content is
+/// built by the canvas (`layer_elements`), which also says when it must draw again.
+struct CardsLayer {
+    canvas: gpui::WeakEntity<GraphCanvas>,
+    frames: bool,
+}
+
+impl CardsLayer {
+    /// The layer covers the canvas.
+    fn style() -> gpui::StyleRefinement {
+        gpui::StyleRefinement::default()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+    }
+}
+
+impl Render for CardsLayer {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(canvas) = self.canvas.upgrade() else {
+            return div().into_any_element();
+        };
+        let frames = self.frames;
+        canvas.update(cx, |canvas, cx| canvas.layer_elements(frames, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_DOTS, dot_step};
+
+    #[test]
+    fn the_dot_grid_is_thinned_only_when_a_frame_would_draw_too_many() {
+        // A normal canvas at full zoom and at the fit floor keeps every dot.
+        assert_eq!(dot_step(1500., 1000., 18.), 1);
+        assert_eq!(dot_step(872., 914., 12.6), 1);
+        // A big window at the zoom where dots are 10 px apart would have 36k.
+        let step = dot_step(2560., 1440., 10.);
+        assert!(step > 1);
+        let kept = (2560. / 10. / step as f32) * (1440. / 10. / step as f32);
+        assert!(kept <= MAX_DOTS, "{kept} dots");
+    }
 }

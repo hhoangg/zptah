@@ -20,7 +20,7 @@ use super::model::{
     RunInstance, RunRequest, RunStatus, Workflow, WorkflowRun, QUEUED_RUNS_MAX, WORKFLOWS_MAX,
     WORKFLOW_DEFINITION_MAX_BYTES, WORKFLOW_DESCRIPTION_MAX, WORKFLOW_NAME_MAX,
 };
-use super::models::{harnesses_used, native_probe, workflow_issues, ModelCatalog, Probe};
+use super::models::{harnesses_used, native_probe, workflow_issues, ModelCatalog, ModelProbe};
 use super::ordered::{js_number_text, Json, OrderedMap};
 use super::parse::{
     drop_stray_handles, parse_concurrency, parse_decision_model, parse_edge, parse_inputs,
@@ -39,7 +39,6 @@ use super::yaml::{
     WorkflowDraft,
 };
 use crate::mono::habits::Schedule;
-use crate::provider::Kind;
 use chrono::{Local, TimeZone};
 use serde::Serialize;
 use serde_json::Value;
@@ -268,7 +267,7 @@ impl Signals {
 pub struct StoreHost {
     dir: WorkflowsDir,
     signals: Arc<Signals>,
-    probe: fn(Kind) -> Probe,
+    probe: ModelProbe,
     preflight: fn(&Workflow) -> Preflight,
     /// The calling Mono; None is the user, who may name any project.
     caller: Option<MonoCaller>,
@@ -320,7 +319,7 @@ impl StoreHost {
         self
     }
     /// Replaces how a harness is probed (tests must never reach real CLIs).
-    pub fn with_probe(mut self, probe: fn(Kind) -> Probe) -> Self {
+    pub fn with_probe(mut self, probe: ModelProbe) -> Self {
         self.probe = probe;
         self
     }
@@ -562,7 +561,16 @@ fn problems<H: WorkflowHost>(host: &mut H, w: &Workflow) -> Vec<WorkflowIssue> {
                 message,
             }),
     );
-    issues.extend(account_issues(host, w));
+    // A cloud account the host explains is not reported twice: its own issue says why, the
+    // catalog's generic one goes.
+    let account_issues = account_issues(host, w);
+    issues.retain(|known| {
+        !(known.message.starts_with("Account \"")
+            && account_issues
+                .iter()
+                .any(|own| own.node_id == known.node_id))
+    });
+    issues.extend(account_issues);
     if let Some(projects) = host.app_projects() {
         issues.extend(super::validate::unknown_project_issues(w, &projects));
     }

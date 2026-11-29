@@ -3,7 +3,7 @@
 //! found) is tested in `monocode-gpui`.
 use super::engine::{mark_interrupted, start_run};
 use super::model::*;
-use super::models::Probe;
+use super::models::{ModelProbe, Probe};
 use super::ordered::OrderedMap;
 use super::preflight::{Preflight, RequirementStatus};
 use super::store::*;
@@ -96,10 +96,11 @@ fn stored_one(dir: &MonoDir) -> Workflow {
     stored(dir).remove(0)
 }
 
-fn probe_nothing(_: Kind) -> Probe {
+fn probe_nothing(_: Kind, _: &str) -> Probe {
     Probe {
         installed: true,
         models: None,
+        ..Default::default()
     }
 }
 
@@ -118,10 +119,11 @@ fn model(id: &str) -> Model {
     }
 }
 
-fn probe_claude(_: Kind) -> Probe {
+fn probe_claude(_: Kind, _: &str) -> Probe {
     Probe {
         installed: true,
         models: Some(vec![model("claude-sonnet-5")]),
+        ..Default::default()
     }
 }
 
@@ -133,11 +135,7 @@ fn look(files: &impl MonoFiles, running: &dyn Fn(&str) -> bool) -> Found {
     look_with(files, running, probe_nothing)
 }
 
-fn look_with(
-    files: &impl MonoFiles,
-    running: &dyn Fn(&str) -> bool,
-    probe: fn(Kind) -> Probe,
-) -> Found {
+fn look_with(files: &impl MonoFiles, running: &dyn Fn(&str) -> bool, probe: ModelProbe) -> Found {
     check(
         files,
         &Tick {
@@ -508,9 +506,9 @@ fn a_claim_is_checked_again_against_the_latest_file() {
 fn a_workflow_is_reported_claimed_before_its_models_are_probed() {
     static CLAIMED_WHEN_PROBED: AtomicUsize = AtomicUsize::new(0);
     static CLAIMS: AtomicUsize = AtomicUsize::new(0);
-    fn probing(kind: Kind) -> Probe {
+    fn probing(kind: Kind, account: &str) -> Probe {
         CLAIMED_WHEN_PROBED.store(CLAIMS.load(Ordering::SeqCst), Ordering::SeqCst);
-        probe_nothing(kind)
+        probe_nothing(kind, account)
     }
     let root = temp_root();
     let disk = dir(&root);
@@ -602,10 +600,10 @@ fn a_session_naming_a_model_the_catalog_lacks_fails_the_run_naming_it() {
 #[test]
 fn the_catalog_is_only_probed_for_the_harnesses_the_workflow_uses() {
     static ASKED: AtomicUsize = AtomicUsize::new(0);
-    fn counting(kind: Kind) -> Probe {
+    fn counting(kind: Kind, account: &str) -> Probe {
         ASKED.fetch_add(1, Ordering::SeqCst);
         assert_eq!(kind, Kind::Claude);
-        probe_nothing(kind)
+        probe_nothing(kind, account)
     }
     let root = temp_root();
     let disk = dir(&root);

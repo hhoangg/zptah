@@ -35,10 +35,11 @@ const NO_TURN_POLLS: u32 = 60;
 /// A probe that finds every harness installed and lists no models, so a harness is never
 /// refused; what a test wants refused it says itself.
 #[cfg(test)]
-pub(crate) fn trusting_probe(_: Kind) -> monocode_core::mono::workflows::models::Probe {
+pub(crate) fn trusting_probe(_: Kind, _: &str) -> monocode_core::mono::workflows::models::Probe {
     monocode_core::mono::workflows::models::Probe {
         installed: true,
         models: None,
+        ..Default::default()
     }
 }
 

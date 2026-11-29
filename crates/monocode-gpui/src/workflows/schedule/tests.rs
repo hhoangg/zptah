@@ -8,7 +8,7 @@ use gpui::{Entity, TestAppContext};
 use monocode_core::mono::workflows::{
     engine::{mark_interrupted, start_run},
     model::{CallerKind, RunCaller, RunStatus, Workflow, WorkflowRun},
-    models::Probe,
+    models::{ModelProbe, Probe},
     ordered::Json,
     parse::parse_workflow,
     store::{MonoDir, load_runs, load_workflows, update_runs, update_workflows},
@@ -595,7 +595,7 @@ fn a_look_that_was_going_when_the_app_quit_starts_nothing(cx: &mut TestAppContex
     });
 }
 
-fn probes(models: fn(Kind) -> Probe) -> Probes {
+fn probes(models: ModelProbe) -> Probes {
     Probes {
         models,
         requirements: preflight_met,
@@ -608,10 +608,11 @@ fn preflight_met(_: &Workflow) -> monocode_core::mono::workflows::preflight::Pre
     Default::default()
 }
 
-fn probe_nothing(_: Kind) -> Probe {
+fn probe_nothing(_: Kind, _: &str) -> Probe {
     Probe {
         installed: true,
         models: None,
+        ..Default::default()
     }
 }
 

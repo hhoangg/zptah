@@ -3,12 +3,17 @@
 //! the Mono that asked for it and the run history file. No provider is ever started.
 use super::*;
 use crate::monos::tests::{Setup, call, chat_rows, session_count, setup, started_link};
+use crate::runtime::locked;
 use crate::workflows::{Probes, Workflows};
 use gpui::Entity;
 use monocode_core::agent::AccessMode;
 use monocode_core::{
     catalog::Model,
-    mono::workflows::{global::WorkflowsDir, models::Probe, store::load_runs},
+    mono::workflows::{
+        global::WorkflowsDir,
+        models::{ModelProbe, Probe},
+        store::load_runs,
+    },
     provider::Kind,
 };
 
@@ -22,6 +27,7 @@ pub(super) fn request(s: &Setup) -> SessionRequest {
         harness: None,
         model: None,
         effort: None,
+        account: None,
         new_worktree: false,
         worktree_cwd: None,
         parent_session_id: None,
@@ -72,7 +78,7 @@ pub(super) fn local(started: &StartedSession) -> i64 {
         .expect("an unshared store keeps the plain id")
 }
 
-fn probe_with(s: &Setup, cx: &mut TestAppContext, probe: fn(Kind) -> Probe) {
+fn probe_with(s: &Setup, cx: &mut TestAppContext, probe: ModelProbe) {
     crate::monos::tests::set_probes(s, cx, |p| *p = Probes::new().with_probe(probe));
 }
 
@@ -91,14 +97,15 @@ fn catalog_model(id: &str, efforts: &[&str]) -> Model {
     }
 }
 
-fn only_test_model(kind: Kind) -> Probe {
+fn only_test_model(kind: Kind, _: &str) -> Probe {
     Probe {
         installed: true,
         models: (kind == Kind::Codex).then(|| vec![catalog_model("test", &[])]),
+        ..Default::default()
     }
 }
 
-fn efforts_listed(kind: Kind) -> Probe {
+fn efforts_listed(kind: Kind, _: &str) -> Probe {
     Probe {
         installed: true,
         models: match kind {
@@ -106,6 +113,7 @@ fn efforts_listed(kind: Kind) -> Probe {
             Kind::Codex => Some(vec![catalog_model("test", &[])]),
             _ => None,
         },
+        ..Default::default()
     }
 }
 
@@ -200,6 +208,92 @@ fn it_starts_a_session_without_a_mono_and_files_it_in_the_workflows_folder(
             .session_ids,
         [local(&other)]
     );
+}
+
+#[gpui::test]
+fn a_local_step_starts_with_its_account_by_id_or_label_and_otherwise_on_the_projects_selected_one(
+    cx: &mut TestAppContext,
+) {
+    let s = setup(cx);
+    let work = crate::monos::cloud_tests::claude_account(&s, "Work", None, cx);
+    let account_of = |cx: &mut TestAppContext, started: &StartedSession| {
+        let view = view_of(&s, cx, local(started));
+        let live = cx.update(|cx| view.read(cx).settings.account.id.clone());
+        let saved = locked(&s.store)
+            .unwrap()
+            .agent_settings(local(started))
+            .unwrap()
+            .map(|settings| settings.account.id);
+        assert_eq!(saved.as_deref().unwrap_or("default"), live, "persisted");
+        live
+    };
+    // Before any choice, a step that names none runs on the CLI login.
+    let mut req = request(&s);
+    req.harness = Some("claude".into());
+    let started = begin(&s, cx, req.clone()).unwrap();
+    assert_eq!(account_of(cx, &started), "default");
+    // A step that names none keeps the account its project selected, as it did before steps
+    // could name one.
+    s.window
+        .update(cx, |_, _, cx| {
+            crate::accounts::get(cx).unwrap().update(cx, |center, _| {
+                center.book.select(Kind::Claude, &s.project, &work).unwrap();
+            })
+        })
+        .unwrap();
+    let started = begin(&s, cx, req.clone()).unwrap();
+    assert_eq!(account_of(cx, &started), work);
+    // By label, by id and by the word default (the CLI login, whatever the project selected).
+    for (selector, expected) in [
+        ("Work", work.as_str()),
+        (work.as_str(), work.as_str()),
+        ("default", "default"),
+    ] {
+        req.account = Some(selector.into());
+        let started = begin(&s, cx, req.clone()).unwrap();
+        assert_eq!(account_of(cx, &started), expected, "{selector}");
+    }
+}
+
+#[gpui::test]
+fn the_cli_login_is_named_as_default_even_for_a_harness_without_accounts(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let mut req = request(&s);
+    req.harness = Some("grok".into());
+    req.account = Some("default".into());
+    // The validator accepts it (it needs no account support), so the run must too.
+    begin(&s, cx, req.clone()).expect("the CLI login starts");
+    req.account = Some("Work".into());
+    assert!(begin(&s, cx, req).is_err());
+}
+
+#[gpui::test]
+fn a_local_step_with_an_account_the_harness_does_not_have_is_refused_before_a_session_exists(
+    cx: &mut TestAppContext,
+) {
+    let s = setup(cx);
+    let _work = crate::monos::cloud_tests::claude_account(&s, "Work", None, cx);
+    let codex = s
+        .window
+        .update(cx, |_, _, cx| {
+            crate::accounts::get(cx).unwrap().update(cx, |center, _| {
+                center.book.add(Kind::Codex, "Codex Pro").unwrap().id
+            })
+        })
+        .unwrap();
+    let before = session_count(&s);
+    let mut req = request(&s);
+    req.harness = Some("claude".into());
+    // One that was never there, and one that belongs to another harness.
+    for selector in ["Nobody", codex.as_str()] {
+        req.account = Some(selector.into());
+        let error = begin(&s, cx, req.clone()).err().unwrap();
+        assert_eq!(
+            error,
+            monocode_core::mono::workflows::models::account_unavailable(selector)
+        );
+    }
+    assert_eq!(session_count(&s), before, "no session was made");
 }
 
 #[gpui::test]

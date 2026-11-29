@@ -703,9 +703,13 @@ pub enum NodeKind {
         /// Run in a cloud instance instead of on this computer.
         #[serde(skip_serializing_if = "Option::is_none")]
         target: Option<SessionTarget>,
-        /// The app Claude account (`"default"`, an id or a label) a NEW cloud instance runs
-        /// with, as in `sessions.start`, where it sits next to `target`. Only a cloud step
-        /// with a new instance takes one (validation refuses the rest).
+        /// The app account (`"default"`, an id or a label) of the step's harness the session
+        /// runs with, as in `sessions.start`. `"default"` is the CLI login. Absent on a local
+        /// step is the account its project has selected for the harness (what the session
+        /// composer uses; the CLI login when it selects none); a step whose project is an input
+        /// is judged on the CLI login but runs on that project's account. A cloud step takes
+        /// one only for a NEW instance (an existing instance keeps its own account; validation
+        /// refuses it there).
         #[serde(skip_serializing_if = "Option::is_none")]
         account: Option<String>,
         /// `supervised`, `auto-accept-edits` (default), `auto` or `full-access`. Kept as written

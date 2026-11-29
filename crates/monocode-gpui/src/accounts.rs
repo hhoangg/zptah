@@ -52,6 +52,24 @@ pub(crate) fn install(store: Database, cx: &mut App) {
             monocode_core::mono::new_id()
         ))
     });
+    // The model catalog of a workflow step is read for the account the step names. The book is
+    // read from the store each time, so an account added or removed since is seen, and the read
+    // runs off the UI thread (a probe never runs on it).
+    let (profiles_store, profiles_root) = (store.clone(), root.clone());
+    monocode_core::mono::workflows::models::set_account_profiles(std::sync::Arc::new(
+        move |kind, selector| {
+            let book = locked(&profiles_store)?.provider_accounts()?;
+            // A step that names no account runs with the one its project has selected.
+            if let Some(project) =
+                selector.strip_prefix(monocode_core::mono::workflows::models::PROJECT_ACCOUNT)
+            {
+                let project = monocode_core::mono::workflows::models::resolve_app_project(project);
+                return Ok(Profile::new(&book.selected(kind, &project), &profiles_root));
+            }
+            let id = accounts::resolve(&book, kind, selector).map_err(|error| error.to_string())?;
+            Ok(Profile::new(&id, &profiles_root))
+        },
+    ));
     let center = cx.new(|cx| Accounts::new(root, book, store, cx));
     cx.set_global(Shared(center));
 }

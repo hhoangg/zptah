@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::engine::{mark_interrupted, start_run};
 use super::model::{with_run_values, CallerKind, RunCaller, RunStatus, Workflow, WorkflowRun};
-use super::models::{harnesses_used, workflow_issues, ModelCatalog, Probe};
+use super::models::{harnesses_used, workflow_issues, ModelCatalog, ModelProbe};
 use super::preflight::{union_requires, Preflight};
 use super::queue::{
     cancel_queued, enqueue, queue_full_reason, queue_len, queued_fifo, queued_run, skipped_run,
@@ -28,7 +28,6 @@ use super::store::{
     load_runs, load_workflows, take_requests, update_runs, update_workflows, MonoFiles,
 };
 use super::yaml::input_value_problems;
-use crate::provider::Kind;
 
 /// What a look needs to know.
 pub struct Tick<'a> {
@@ -36,7 +35,7 @@ pub struct Tick<'a> {
     /// How many runs of the workflow are going (the runner's answer, claims included).
     pub live_runs: &'a dyn Fn(&str) -> usize,
     /// How a harness is probed for the model catalog (tests must not reach real CLIs).
-    pub probe: fn(Kind) -> Probe,
+    pub probe: ModelProbe,
     /// Called with the workflow id and the run id as soon as a run is claimed (or a resume or a
     /// promotion of it is taken), before anyone starts it: the caller counts the run as live, so
     /// the workflow cannot be removed, over-filled or reported "not running" in between.

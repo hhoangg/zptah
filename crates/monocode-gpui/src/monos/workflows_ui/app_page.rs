@@ -31,6 +31,8 @@ impl WorkflowsPage {
         default: (Kind, Option<String>),
         cx: &mut Context<Self>,
     ) {
+        // The catalog resolves a step's folder-name project to the same path the run uses.
+        monocode_core::mono::workflows::models::set_app_projects(projects.clone());
         let scope = Scope {
             projects,
             project,

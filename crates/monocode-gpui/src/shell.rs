@@ -1706,6 +1706,8 @@ impl Shell {
                     cx.notify();
                 }
             }));
+        // Before the scheduler's first look: it resolves folder-name projects with this list.
+        this.sync_workflow_projects();
         this.workflows = Some(crate::workflows::Workflows::create(
             this.store.clone(),
             cx.weak_entity(),
@@ -4798,7 +4800,18 @@ impl Shell {
             self.save_state(cx);
         }
     }
+    /// Tells the workflow catalog which projects the app has, as `workflow_project` resolves a
+    /// step's project, so a scheduled or event run (no Workflows page open) judges a folder-name
+    /// project on the same path the run starts in. Every change to the projects saves the state.
+    fn sync_workflow_projects(&self) {
+        let mut projects = self.workspace.projects.clone();
+        if !self.workspace.project.is_empty() && !projects.contains(&self.workspace.project) {
+            projects.push(self.workspace.project.clone());
+        }
+        monocode_core::mono::workflows::models::set_app_projects(projects);
+    }
     fn save_state(&mut self, cx: &mut Context<Self>) {
+        self.sync_workflow_projects();
         let state = serde_json::to_string(&self.workspace).unwrap();
         *self.latest_state.lock().unwrap_or_else(|e| e.into_inner()) = state.clone();
         let revision = self.generation.fetch_add(1, Ordering::SeqCst) + 1;

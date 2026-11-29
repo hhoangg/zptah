@@ -107,6 +107,22 @@ impl BoardField {
         format!("wf-b:{self:?}")
     }
 
+    /// Fields whose text may hold `{{...}}` variable references; they draw those as chips.
+    fn templated(&self) -> bool {
+        matches!(
+            self,
+            Self::SummaryTemplate
+                | Self::Prompt(_)
+                | Self::Command(_)
+                | Self::Condition(_)
+                | Self::IfQuestion(_)
+                | Self::SwitchValue(_)
+                | Self::SwitchQuestion(_)
+                | Self::List(_)
+                | Self::LoopCondition(_)
+        )
+    }
+
     fn commits(&self) -> bool {
         matches!(
             self,
@@ -126,6 +142,8 @@ pub(in crate::monos) enum BoardPick {
     NestUnder(String),
     RunsIn(String),
     Effort(String),
+    /// The app account of a session step's harness (empty: the default account).
+    Account(String),
     Project(String),
     /// Max rounds of the loop leaving a node (None: the loop being asked for).
     MaxRounds(Option<String>),
@@ -193,7 +211,7 @@ pub(super) struct BoardState {
     /// An edit made elsewhere; `true` when it stopped a Save, which then waits for a choice.
     pub elsewhere: Option<(Workflow, bool)>,
     pub catalog: ModelCatalog,
-    catalog_kinds: Vec<monocode_core::provider::Kind>,
+    catalog_kinds: Vec<monocode_core::mono::workflows::models::Used>,
     catalog_rev: u64,
     pub issues: Vec<WorkflowIssue>,
     /// The variables each node may use, computed when first shown and dropped whenever the issues
@@ -202,9 +220,16 @@ pub(super) struct BoardState {
         std::collections::HashMap<String, Vec<monocode_core::mono::workflows::variables::Variable>>,
     /// Whether the "Available variables" list is folded away; kept while the board is open.
     pub variables_folded: bool,
+    /// A card is being carried: the page was told once that the draft changed, and the issues
+    /// are checked again at the drop.
+    moving: bool,
+    /// See `draft`.
+    draft_memo: std::cell::RefCell<Option<Rc<(Workflow, bool)>>>,
     /// Advice that never blocks a save or a run (see `workflow_warnings`).
     pub warnings: Vec<WorkflowIssue>,
     pub canvas: Entity<GraphCanvas>,
+    /// The docked inspector, drawn from the state above (see `inspector_pane.rs`).
+    pub(super) inspector: Entity<super::inspector_pane::InspectorPane>,
     /// A new key makes the canvas fit its view again.
     pub fit_gen: u64,
     pub more_anchor: AnchorSlot,
@@ -243,6 +268,26 @@ impl BoardState {
 
     pub(super) fn changed(&self) -> bool {
         definition_key(&self.current()) != self.baseline
+    }
+
+    /// The draft and whether it differs from the saved one, worked out once for the drawing of
+    /// the page in progress (see `reset_draft_memo`): the header, the strip, the rail and the
+    /// problems bar all ask, and each answer is a rebuild of the whole workflow.
+    pub(super) fn draft(&self) -> Rc<(Workflow, bool)> {
+        self.draft_memo
+            .borrow_mut()
+            .get_or_insert_with(|| {
+                let w = self.current();
+                let changed = definition_key(&w) != self.baseline;
+                Rc::new((w, changed))
+            })
+            .clone()
+    }
+
+    /// Forgets the draft worked out for the last drawing. Called as a page drawing starts, before
+    /// anything of it asks; an edit handler never reads the memo, so it cannot be stale there.
+    pub(super) fn reset_draft_memo(&self) {
+        *self.draft_memo.borrow_mut() = None;
     }
 
     /// Enabling goes through the review, never through Save.
@@ -304,6 +349,8 @@ impl Monos {
         });
         let baseline = definition_key(&workflow);
         let flow = to_flow(&workflow);
+        let page = cx.entity();
+        let inspector = cx.new(|cx| super::inspector_pane::InspectorPane::new(&page, cx));
         self.wf.board = Some(BoardState {
             key,
             meta: Meta::of(&workflow),
@@ -325,8 +372,11 @@ impl Monos {
             issues: Vec::new(),
             variables: Default::default(),
             variables_folded: false,
+            moving: false,
+            draft_memo: Default::default(),
             warnings: Vec::new(),
             canvas,
+            inspector,
             fit_gen: 0,
             more_anchor: AnchorSlot::default(),
             switch_anchor: AnchorSlot::default(),
@@ -355,22 +405,34 @@ impl Monos {
 
     /// Draws the board again: the issues, the cards and the lines, and asks which models exist.
     pub(super) fn board_rebuild(&mut self, cx: &mut Context<Self>) {
+        self.board_redraw(true, cx);
+    }
+
+    /// `board_rebuild`, but with `validate` off the issues and warnings of the last validation
+    /// stay: for a change that cannot alter them (a card that only moved).
+    fn board_redraw(&mut self, validate: bool, cx: &mut Context<Self>) {
         let mono_kind = self.board_mono_kind(cx);
         let projects = self.wf.scope.projects.clone();
         let Some(b) = self.wf.board.as_mut() else {
             return;
         };
+        // Whatever drawing memoized the draft is out of date once the board is drawn again.
+        b.reset_draft_memo();
         let w = b.current();
-        b.issues = problems_of(&w, &b.catalog);
-        b.variables.clear();
-        b.warnings = monocode_core::mono::workflows::validate::workflow_warnings(&w);
-        // A project the app does not have cannot run (D3). The run says so itself, and a draft
-        // naming a project the app lost must still be saveable, so here it is advice, not a
-        // blocking problem. The app's projects are known on this page.
-        if !projects.is_empty() {
-            b.warnings.extend(
-                monocode_core::mono::workflows::validate::unknown_project_issues(&w, &projects),
-            );
+        if validate {
+            #[cfg(test)]
+            super::perf_counters::bump(super::perf_counters::Counter::Validate);
+            b.issues = problems_of(&w, &b.catalog);
+            b.variables.clear();
+            b.warnings = monocode_core::mono::workflows::validate::workflow_warnings(&w);
+            // A project the app does not have cannot run (D3). The run says so itself, and a
+            // draft naming a project the app lost must still be saveable, so here it is advice,
+            // not a blocking problem. The app's projects are known on this page.
+            if !projects.is_empty() {
+                b.warnings.extend(
+                    monocode_core::mono::workflows::validate::unknown_project_issues(&w, &projects),
+                );
+            }
         }
         let by_node = issues_by_node(&b.issues);
         let loops: Vec<(&str, &str)> = w
@@ -399,6 +461,8 @@ impl Monos {
                 ..n.data.clone()
             };
         }
+        #[cfg(test)]
+        super::perf_counters::bump(super::perf_counters::Counter::SceneBuild);
         let scene = Scene::build(
             &nodes,
             &b.flow.edges,
@@ -416,10 +480,11 @@ impl Monos {
             b.view = None;
         }
         let mut kinds = harnesses_used(&w);
-        if let Some(kind) = mono_kind
-            && !kinds.contains(&kind)
-        {
-            kinds.push(kind);
+        if let Some(kind) = mono_kind {
+            let used = monocode_core::mono::workflows::models::Used::default_of(kind);
+            if !kinds.contains(&used) {
+                kinds.push(used);
+            }
         }
         let probe = (b.catalog_kinds != kinds).then(|| {
             b.catalog_kinds = kinds.clone();
@@ -494,6 +559,49 @@ impl Monos {
         }
     }
 
+    /// A card is carried to `to` (its place on the canvas). Only that card and the lines at it
+    /// move: nothing is validated or laid out again until the drop, which cannot change what the
+    /// validation says (it only changes a position).
+    fn board_drag(&mut self, id: &str, to: Point, cx: &mut Context<Self>) {
+        let Some(b) = self.wf.board.as_mut() else {
+            return;
+        };
+        let picked = b.flow.nodes.iter().any(|n| n.id == id && n.selected);
+        if !picked {
+            // The first move of a drag picks the card: the selection of every card and line
+            // changes, so the board is drawn whole once (still without validating).
+            b.flow = select(&b.flow, Some(id), None);
+        }
+        let parent = b
+            .flow
+            .nodes
+            .iter()
+            .find(|n| n.id == id)
+            .and_then(|n| n.parent_id.clone())
+            .and_then(|p| b.flow.nodes.iter().find(|n| n.id == p).cloned());
+        let origin = parent.map_or(Point::default(), |p| absolute(&b.flow.nodes, &p));
+        if let Some(n) = b.flow.nodes.iter_mut().find(|n| n.id == id) {
+            n.position = Point {
+                x: to.x - origin.x,
+                y: to.y - origin.y,
+            };
+        }
+        let canvas = b.canvas.clone();
+        let followed = picked
+            && canvas.update(cx, |canvas, cx| {
+                canvas.reposition(&b.flow.nodes, &b.flow.edges, id, cx)
+            });
+        if !followed {
+            self.board_redraw(false, cx);
+        } else if !b.moving {
+            // The header shows an unsaved draft from the first move on.
+            cx.notify();
+        }
+        if let Some(b) = self.wf.board.as_mut() {
+            b.moving = true;
+        }
+    }
+
     pub(super) fn board_view(&mut self, view: Option<InspectorView>, cx: &mut Context<Self>) {
         if let Some(b) = self.wf.board.as_mut() {
             b.view = view;
@@ -510,38 +618,19 @@ impl Monos {
         match event {
             GraphEvent::Click(id) => {
                 let id = id.clone();
+                if let Some(b) = self.wf.board.as_mut() {
+                    // A press that never moved ends a carry the board may still think is on.
+                    b.moving = false;
+                }
                 self.board_flow(|flow, _| select(flow, Some(&id), None), cx);
                 self.board_view(Some(InspectorView::Node(id)), cx);
             }
-            GraphEvent::Drag { id, to } => {
-                let (id, to) = (id.clone(), *to);
-                self.board_flow(
-                    |flow, _| {
-                        let mut out = if flow.nodes.iter().any(|n| n.id == id && n.selected) {
-                            flow.clone()
-                        } else {
-                            select(flow, Some(&id), None)
-                        };
-                        let parent = out
-                            .nodes
-                            .iter()
-                            .find(|n| n.id == id)
-                            .and_then(|n| n.parent_id.clone())
-                            .and_then(|p| out.nodes.iter().find(|n| n.id == p).cloned());
-                        let origin = parent.map_or(Point::default(), |p| absolute(&out.nodes, &p));
-                        if let Some(n) = out.nodes.iter_mut().find(|n| n.id == id) {
-                            n.position = Point {
-                                x: to.x - origin.x,
-                                y: to.y - origin.y,
-                            };
-                        }
-                        out
-                    },
-                    cx,
-                );
-            }
+            GraphEvent::Drag { id, to } => self.board_drag(id, *to, cx),
             GraphEvent::Drop(id) => {
                 let id = id.clone();
+                if let Some(b) = self.wf.board.as_mut() {
+                    b.moving = false;
+                }
                 self.board_flow(|flow, _| drag_stop(flow, &id), cx);
             }
             GraphEvent::Connect {
@@ -787,6 +876,9 @@ impl Monos {
                 Input::field(label.to_string(), label.to_string(), content(0.35), cx)
             };
             f.set_font_size(12.);
+            if spec.templated() {
+                f.set_highlighter(input::template_highlights);
+            }
             f.set_placeholder(placeholder.to_string(), cx);
             if let Some(max) = max {
                 f.set_max_chars(max);

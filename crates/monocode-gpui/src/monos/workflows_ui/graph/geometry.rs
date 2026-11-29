@@ -1,6 +1,6 @@
 //! The pure maths of the graph canvas: which part of the graph is in view (pan and zoom, fit),
-//! and the orthogonal "smooth step" paths of the edges, routed like xyflow's `getSmoothStepPath`
-//! for the cases the workflow graph uses. Nothing here touches GPUI, so it is tested directly.
+//! and the curved paths of the edges (cubic beziers that leave an out to the right and enter an
+//! in from the left, loops that dip under the cards). Nothing here touches GPUI, so it is tested directly.
 use monocode_core::mono::workflows::board_model::{Point, Size};
 
 pub(in crate::monos) const MIN_ZOOM: f32 = 0.3;
@@ -168,225 +168,177 @@ pub(in crate::monos) fn zoom_out(zoom: f32) -> f32 {
 
 // --- edges ------------------------------------------------------------------------------------
 
-/// The side of a card a line leaves or enters by: lines leave by the right and enter by the left,
-/// and a loop leaves and enters by the bottom (the top is never used).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::monos) enum Side {
-    Left,
-    Right,
-    Bottom,
+/// The least a link's control points reach out horizontally, in graph pixels (they scale with the
+/// zoom with everything else).
+const MIN_REACH: f32 = 40.;
+/// How far a loop dips below the cards it spans, as a share of its width, within the limits.
+const LOOP_DIP_SHARE: f32 = 0.18;
+const LOOP_DIP_MIN: f32 = 26.;
+const LOOP_DIP_MAX: f32 = 110.;
+/// A curve is cut into straight pieces no further than this (graph pixels) from it.
+const FLATTEN_TOLERANCE: f32 = 0.25;
+const MAX_PIECES: usize = 64;
+/// How far a link back runs clear of the cards it goes round.
+const BACK_CLEARANCE: f32 = 30.;
+
+/// One cubic bezier: the shape of every edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::monos) struct Curve {
+    pub from: Point,
+    pub c1: Point,
+    pub c2: Point,
+    pub to: Point,
 }
 
-impl Side {
-    fn dir(self) -> (f32, f32) {
-        match self {
-            Side::Left => (-1., 0.),
-            Side::Right => (1., 0.),
-            Side::Bottom => (0., 1.),
+fn lerp(a: Point, b: Point, t: f32) -> Point {
+    Point {
+        x: a.x + (b.x - a.x) * t,
+        y: a.y + (b.y - a.y) * t,
+    }
+}
+
+impl Curve {
+    /// A link from an out on the right of a card to the in on the left of the next: it leaves
+    /// horizontally to the right and arrives horizontally from the left, its control points
+    /// reaching out half the way across (at least `MIN_REACH`).
+    pub(in crate::monos) fn link(source: Point, target: Point) -> Curve {
+        let reach = MIN_REACH.max((target.x - source.x).abs() * 0.5);
+        Curve {
+            from: source,
+            c1: Point {
+                x: source.x + reach,
+                y: source.y,
+            },
+            c2: Point {
+                x: target.x - reach,
+                y: target.y,
+            },
+            to: target,
         }
     }
 
-    fn horizontal(self) -> bool {
-        matches!(self, Side::Left | Side::Right)
+    /// A loop from a later card back to an earlier one, `above` or under the cards: it leaves
+    /// the first straight up (or down), arcs over (or under) everything between and comes back
+    /// into the second.
+    pub(in crate::monos) fn loop_back(source: Point, target: Point, above: bool) -> Curve {
+        let span = (source.x - target.x).abs();
+        let dip = (span * LOOP_DIP_SHARE).clamp(LOOP_DIP_MIN, LOOP_DIP_MAX);
+        // The middle of the curve is at `(from + to) / 2 + 3/4 k`: pick `k` so that it is `dip`
+        // beyond the farther end.
+        let k = if above {
+            (source.y.min(target.y) - dip - (source.y + target.y) / 2.) / 0.75
+        } else {
+            (source.y.max(target.y) + dip - (source.y + target.y) / 2.) / 0.75
+        };
+        Curve {
+            from: source,
+            c1: Point {
+                x: source.x,
+                y: source.y + k,
+            },
+            c2: Point {
+                x: target.x,
+                y: target.y + k,
+            },
+            to: target,
+        }
     }
-}
 
-/// The corners of an edge, source to target, and where its label belongs.
-#[derive(Clone, Debug, PartialEq)]
-pub(in crate::monos) struct StepPath {
-    pub points: Vec<Point>,
-    /// Half way between the two ends (xyflow's label position).
-    pub label: Point,
-    /// Where the long run is: its x for a route that steps in the middle (or runs beside the
-    /// left or right), its y for one that runs under the bottom or above the top.
-    pub line: f32,
+    /// A link back to a card that is not to the right of its source: it leaves the source to the
+    /// right, runs round both cards under them and comes into the target from the left, so it
+    /// never crosses either. Two curves that meet at the middle of the run under the cards.
+    pub(in crate::monos) fn back_link(
+        source: Point,
+        source_card: Rect,
+        target: Point,
+        target_card: Rect,
+    ) -> Vec<Curve> {
+        let low = source_card.bottom().max(target_card.bottom()) + BACK_CLEARANCE;
+        let right = source.x.max(target_card.right()) + BACK_CLEARANCE;
+        let left = target.x.min(source_card.x) - BACK_CLEARANCE;
+        let mid = Point {
+            x: (source.x + target.x) / 2.,
+            y: low,
+        };
+        // The control points of a curve that bulges to `edge` reach a third further.
+        let out = (right - source.x) * 4. / 3. + MIN_REACH / 2.;
+        let into = (target.x - left) * 4. / 3. + MIN_REACH / 2.;
+        let hold = MIN_REACH.max((source.x - target.x).abs() / 2.);
+        vec![
+            Curve {
+                from: source,
+                c1: Point {
+                    x: source.x + out,
+                    y: source.y,
+                },
+                c2: Point {
+                    x: mid.x + hold,
+                    y: low,
+                },
+                to: mid,
+            },
+            Curve {
+                from: mid,
+                c1: Point {
+                    x: mid.x - hold,
+                    y: low,
+                },
+                c2: Point {
+                    x: target.x - into,
+                    y: target.y,
+                },
+                to: target,
+            },
+        ]
+    }
+
+    pub(in crate::monos) fn at(&self, t: f32) -> Point {
+        let (a, b, c) = (
+            lerp(self.from, self.c1, t),
+            lerp(self.c1, self.c2, t),
+            lerp(self.c2, self.to, t),
+        );
+        lerp(lerp(a, b, t), lerp(b, c, t), t)
+    }
+
+    /// The curve as straight pieces, from `from` to `to` (both included), none of them further
+    /// than `FLATTEN_TOLERANCE` from the curve.
+    pub(in crate::monos) fn flatten(&self) -> Vec<Point> {
+        let second = |a: Point, b: Point, c: Point| {
+            ((a.x - 2. * b.x + c.x).powi(2) + (a.y - 2. * b.y + c.y).powi(2)).sqrt()
+        };
+        let m = second(self.from, self.c1, self.c2).max(second(self.c1, self.c2, self.to));
+        // The bound of the error of `n` pieces is `0.75 * m / n^2`.
+        // An even count, so the middle of the curve is always one of the points.
+        let pieces = ((0.75 * m / FLATTEN_TOLERANCE).sqrt().ceil() as usize).clamp(2, MAX_PIECES);
+        let pieces = pieces + pieces % 2;
+        (0..=pieces)
+            .map(|i| match i {
+                0 => self.from,
+                i if i == pieces => self.to,
+                i => self.at(i as f32 / pieces as f32),
+            })
+            .collect()
+    }
+
+    /// The arrowhead at its end, aligned with the tangent there.
+    pub(in crate::monos) fn arrow(&self, length: f32, half: f32) -> Option<[Point; 3]> {
+        // The end tangent points from the second control point (the first when it sits on the end).
+        let before = if same(self.c2.x, self.to.x) && same(self.c2.y, self.to.y) {
+            self.c1
+        } else {
+            self.c2
+        };
+        arrow_head(&[before, self.to], length, half)
+    }
 }
 
 fn same(a: f32, b: f32) -> bool {
     (a - b).abs() < 1e-4
 }
 
-fn offset_from(p: Point, side: Side, by: f32) -> Point {
-    let (dx, dy) = side.dir();
-    Point {
-        x: p.x + dx * by,
-        y: p.y + dy * by,
-    }
-}
-
-/// Routes an edge at right angles from `source` (leaving by `from`) to `target` (entered by
-/// `to`), `offset` pixels clear of each card before the first turn.
-pub(in crate::monos) fn step_points(
-    source: Point,
-    from: Side,
-    target: Point,
-    to: Side,
-    offset: f32,
-) -> StepPath {
-    let label = Point {
-        x: (source.x + target.x) / 2.,
-        y: (source.y + target.y) / 2.,
-    };
-    let mut line = label.x;
-    let sg = offset_from(source, from, offset);
-    let tg = offset_from(target, to, offset);
-    let mut points = vec![source, sg];
-    if from == to {
-        // Out and back in on the same side: one long run beside the cards, clear of the farther.
-        let (corner_s, corner_t) = match from {
-            Side::Right | Side::Left => {
-                let x = if from == Side::Right {
-                    source.x.max(target.x) + offset
-                } else {
-                    source.x.min(target.x) - offset
-                };
-                line = x;
-                (Point { x, y: source.y }, Point { x, y: target.y })
-            }
-            Side::Bottom => {
-                let y = source.y.max(target.y) + offset;
-                line = y;
-                (Point { x: source.x, y }, Point { x: target.x, y })
-            }
-        };
-        points.push(corner_s);
-        points.push(corner_t);
-    } else if from.horizontal() && to.horizontal() {
-        // Opposite sides, left to right or the other way: a step in the middle.
-        let heading = if sg.x < tg.x { 1. } else { -1. };
-        let centre_x = (sg.x + tg.x) / 2.;
-        let centre_y = (sg.y + tg.y) / 2.;
-        let split = if from.dir().0 == heading {
-            // On the way: down or up half way across.
-            [
-                Point {
-                    x: centre_x,
-                    y: sg.y,
-                },
-                Point {
-                    x: centre_x,
-                    y: tg.y,
-                },
-            ]
-        } else {
-            // Against the way: round through the middle row.
-            [
-                Point {
-                    x: sg.x,
-                    y: centre_y,
-                },
-                Point {
-                    x: tg.x,
-                    y: centre_y,
-                },
-            ]
-        };
-        line = centre_x;
-        points.extend(split);
-    } else {
-        // Sideways out, up or down in (or the other way round): one corner.
-        points.push(if from.horizontal() {
-            Point { x: tg.x, y: sg.y }
-        } else {
-            Point { x: sg.x, y: tg.y }
-        });
-    }
-    points.push(tg);
-    points.push(target);
-    StepPath {
-        points: tidy(points),
-        label,
-        line,
-    }
-}
-
-/// Drops repeated points and the ones in the middle of a straight run.
-fn tidy(points: Vec<Point>) -> Vec<Point> {
-    let mut distinct: Vec<Point> = Vec::with_capacity(points.len());
-    for p in points {
-        if distinct
-            .last()
-            .is_none_or(|last| !(same(last.x, p.x) && same(last.y, p.y)))
-        {
-            distinct.push(p);
-        }
-    }
-    let mut out: Vec<Point> = Vec::with_capacity(distinct.len());
-    for (i, p) in distinct.iter().enumerate() {
-        let straight = i > 0 && i + 1 < distinct.len() && {
-            let (a, c) = (out[out.len() - 1], distinct[i + 1]);
-            (same(a.x, p.x) && same(p.x, c.x)) || (same(a.y, p.y) && same(p.y, c.y))
-        };
-        if !straight {
-            out.push(*p);
-        }
-    }
-    out
-}
-
-/// One piece of a drawn path.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(in crate::monos) enum Seg {
-    Move(Point),
-    Line(Point),
-    /// A quadratic curve through `ctrl` (the corner it rounds) ending at `to`.
-    Quad {
-        ctrl: Point,
-        to: Point,
-    },
-}
-
 fn distance(a: Point, b: Point) -> f32 {
     ((b.x - a.x).powi(2) + (b.y - a.y).powi(2)).sqrt()
-}
-
-/// The path through `points` with every corner rounded by up to `radius` (xyflow's `getBend`:
-/// never more than half of either segment).
-pub(in crate::monos) fn rounded(points: &[Point], radius: f32) -> Vec<Seg> {
-    let mut out = Vec::with_capacity(points.len() * 2);
-    for (i, &b) in points.iter().enumerate() {
-        if i == 0 {
-            out.push(Seg::Move(b));
-        } else if i + 1 == points.len() {
-            out.push(Seg::Line(b));
-        } else {
-            let (a, c) = (points[i - 1], points[i + 1]);
-            let size = (distance(a, b) / 2.).min(distance(b, c) / 2.).min(radius);
-            if (same(a.x, b.x) && same(b.x, c.x)) || (same(a.y, b.y) && same(b.y, c.y)) {
-                out.push(Seg::Line(b));
-            } else if same(a.y, b.y) {
-                // The first segment is horizontal.
-                let x_dir = if a.x < c.x { -1. } else { 1. };
-                let y_dir = if a.y < c.y { 1. } else { -1. };
-                out.push(Seg::Line(Point {
-                    x: b.x + size * x_dir,
-                    y: b.y,
-                }));
-                out.push(Seg::Quad {
-                    ctrl: b,
-                    to: Point {
-                        x: b.x,
-                        y: b.y + size * y_dir,
-                    },
-                });
-            } else {
-                let x_dir = if a.x < c.x { 1. } else { -1. };
-                let y_dir = if a.y < c.y { -1. } else { 1. };
-                out.push(Seg::Line(Point {
-                    x: b.x,
-                    y: b.y + size * y_dir,
-                }));
-                out.push(Seg::Quad {
-                    ctrl: b,
-                    to: Point {
-                        x: b.x + size * x_dir,
-                        y: b.y,
-                    },
-                });
-            }
-        }
-    }
-    out
 }
 
 /// The triangle of an arrowhead at the end of the path: its tip, then its two back corners.
@@ -414,4 +366,17 @@ pub(in crate::monos) fn arrow_head(points: &[Point], length: f32, half: f32) -> 
             y: base.y - dx * half,
         },
     ])
+}
+
+/// The pieces of a path of curves that meet end to end, as one run of points.
+pub(in crate::monos) fn flatten_all(curves: &[Curve]) -> Vec<Point> {
+    let mut out: Vec<Point> = Vec::new();
+    for curve in curves {
+        let mut points = curve.flatten();
+        if !out.is_empty() {
+            points.remove(0);
+        }
+        out.extend(points);
+    }
+    out
 }

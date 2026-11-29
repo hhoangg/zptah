@@ -75,10 +75,11 @@ fn pr(number: i64) -> Item {
     }
 }
 
-fn probe(_: Kind) -> Probe {
+fn probe(_: Kind, _: &str) -> Probe {
     Probe {
         installed: true,
         models: None,
+        ..Default::default()
     }
 }
 
