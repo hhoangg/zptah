@@ -20,13 +20,13 @@ concurrency:
   group: native-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
-# macOS is not built or checked on CI at all: GitHub-hosted macOS runners are not
-# reliably available. CI covers the core crate (clippy, tests) and the native node
-# tests on Linux and Windows, GPUI fmt, clippy -D warnings and tests on Linux, a
-# GPUI cargo check on Windows, and seeds the release caches. Only what needs a Mac
-# stays local: clippy of the macOS-only code (npm run native:check:mac), macOS-only
-# tests, and building and packaging (npm run native:release:mac, which also runs
-# the full npm run native:check before every release).
+# This workflow uses no macOS runner and must stay that way: a macOS job per push
+# once queued about 20 jobs against GitHub's limit of 5. It covers the core crate
+# (clippy, tests) and the native node tests on Linux and Windows, GPUI fmt, clippy
+# -D warnings and tests on Linux, a GPUI cargo check on Windows, and seeds the
+# release caches. The macOS check (clippy of the macOS-only code, macOS-only tests,
+# the full npm run native:check) is native-macos.yml (nightly or dispatched), and
+# building and packaging the macOS app is npm run native:release:mac on the Mac.
 #
 # Job graph:
 #   changes -> core, desktop-lint, desktop, desktop-test-build -> desktop-test (shards),

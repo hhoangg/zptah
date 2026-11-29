@@ -42,7 +42,7 @@ npm run native:dev
 npm run native:check
 ```
 
-That runs the node script tests, `cargo fmt`, `cargo clippy` and the native test suites; CI runs most of them (see [the native guide](docs/native/README.md)). If you touched `host/` or `src/`, also run `npm run host:build`, `npm run test:host` and `npm run test:harness`.
+That runs the node script tests, `cargo fmt`, `cargo clippy` and the native test suites; CI runs most of them on Linux and Windows, and the full check runs on macOS nightly or on demand in `native-macos.yml` (see [the native guide](docs/native/README.md)). It is optional for a contributor: the pull request CI runs the Linux and Windows part. AI agents do not run it locally, only the related tests, `cargo fmt` and clippy. If you touched `host/` or `src/`, also run `npm run host:build`, `npm run test:host` and `npm run test:harness`.
 
 ## New providers
 

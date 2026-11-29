@@ -84,11 +84,15 @@ They are identifiers, not branding. Changing them breaks working installs:
 
 For the remote Host: `npm run host:build` (typecheck and bundle) and `npm run test:host`. For the
 harness sources the Host imports: `npm run test:harness`. The native app is verified with
-`npm run native:check` (see "Developing the native app").
+the related tests, `cargo fmt` and `cargo nclippy -p <touched crate>` (see "Developing the native app").
+**Agents never run `npm run native:check` or `npm run native:check:mac` locally** and do not run the
+full macOS test suite on their machine. A pull request is checked by the Linux and Windows CI
+(`native.yml`); macOS is checked by `native-macos.yml` (nightly or dispatched, see "What CI checks").
+`npm run native:check` stays the full gate a maintainer can run by hand.
 
-Read the exit status directly - never through a pipe. `npm run native:check | tail` reports
+Read the exit status directly - never through a pipe. `npm run test:host | tail` reports
 `tail`'s status, which is always 0, so a failing suite looks green. Use
-`npm run native:check > log 2>&1; echo $?` or `${PIPESTATUS[0]}`.
+`npm run test:host > log 2>&1; echo $?` or `${PIPESTATUS[0]}`.
 
 ## Seeing a change live
 
@@ -101,7 +105,10 @@ npm run native:dev -- --detach
 
 `--detach` keeps the app alive when the task that started it ends (a background task
 would otherwise take it down) and writes its stdout and stderr to a log file whose path it
-prints. Native Dev keeps its data in `~/Library/Application Support/zptah Development`
+prints. Keep one dev app on the machine (one bundle, `~/Applications/zptah Dev.app`). A detached run
+does not stop an earlier detached app, so before starting another, quit only the dev app you
+started (the PID it printed). Leave every other app alone: do not kill other processes or the
+installed zptah. Native Dev keeps its data in `~/Library/Application Support/zptah Development`
 (`DEV_DATA_DIR` in `crates/monocode-core/src/brand.rs`), separate from the installed app.
 
 ## Developing the native app
@@ -112,9 +119,10 @@ relinks the large `monocode-gpui` test binary (median 1.4 min, p90 4.1 min).
 
 - **Test in one pass per task.** Make all the edits for a task first. Then run `cargo fmt`,
   clippy and only the related tests, filtered to the touched modules, once, in a single
-  pass. Fix and rerun only what failed. Do not run tests after each small edit. Run the full
-  `npm run native:check` once per batch (before a release or a merge to main), not per task:
-  CI runs the GPUI and core suites on Linux for every PR (see "What CI checks").
+  pass. Fix and rerun only what failed. Do not run tests after each small edit. Do not run the
+  full `npm run native:check` or `npm run native:check:mac` and do not run the full macOS test
+  suite locally: CI runs the GPUI and core suites on Linux for every PR, and the macOS suite runs
+  on GitHub in `native-macos.yml` (see "What CI checks").
 - **Seed the build cache in a new worktree.** Before the first cargo command, clone an
   existing target dir from the main checkout (or another worktree that has one) so crates
   are not rebuilt from scratch. The native workspace (`monocode-gpui` and `monocode-core`)
@@ -222,29 +230,38 @@ in `host/VERSION` as `X.Y.Z+zptah` (semver build metadata marks the fork flavor)
 
 zptah (GPUI) ships for macOS arm64 (signed with a stable self-signed certificate, not notarized), Linux x86_64 and
 Windows x86_64 (unsigned installer). It has its own release flow. No macOS job
-runs automatically on GitHub Actions (a burst of pushes once queued about 20 macOS jobs against
+runs on a push or pull request (a burst of pushes once queued about 20 macOS jobs against
 GitHub's limit of 5 concurrent ones, and they sat for 20 to 40 minutes). The macOS check is
-the manual and nightly `native-macos.yml` (see below); the macOS app itself is built, signed and
-packaged on the maintainer's Mac (the signing certificate exists only there), everything else is
-on CI.
+the manual and nightly `native-macos.yml` (see below), the only workflow that uses macOS runners;
+the macOS app itself is built, signed and packaged on the maintainer's Mac (the signing
+certificate exists only there), everything else is on CI.
 
 What CI checks (`native.yml`): `monocode-core` clippy and tests plus `native:test:dev` on Linux
 and Windows (the Windows core tests run in 3 shards from one nextest archive), GPUI `fmt` and clippy `-D warnings` on Linux, GPUI tests on Linux (built once with
 `cargo nextest archive`, run in 3 shards, one process per test), and GPUI `cargo check
 --all-targets` on Windows. The workflow runs on every PR (a `changes` job skips the heavy jobs when
-no native path changed) and the `CI passed` job is the single check to require for merging. During development the local remainder is `npm run native:check:mac`
-(clippy of the macOS-only code that Linux and Windows never compile); when you change macOS-only
-code or tests gated to macOS, also run the tests you touched on macOS. `npm run native:check`
-(the full gate, including the GPUI tests on macOS) runs on GitHub's `macos-latest` in
-`native-macos.yml`, which starts only on `workflow_dispatch` and a nightly schedule (never a PR or
-push; a cheap Linux gate skips the nightly macOS jobs when that commit already passed; the check is
-split into lint, one test build and 3 test shards plus the aggregate `macOS check`, see
-`docs/native/release-flow.md`).
-`native:release:mac` requires a green run of it for the release commit and dispatches
-it itself when there is none or the last one failed (`gh workflow run native-macos.yml --ref main`
-starts one by hand); it accepts a run only when its `macOS check` job succeeded. The escape hatch
-`--local-check` runs `native:check` on the Mac instead and notes that in the release notes. How often to run which check while developing is in "Developing the
-native app".
+no native path changed) and the `CI passed` job is the single check to require for merging. What Linux and Windows
+never compile (macOS-only code and tests gated to macOS) is checked by `native-macos.yml`, not
+on an agent's machine. It runs the checks of `npm run native:check` (the full gate, including the
+GPUI tests on macOS) on GitHub's `macos-latest`, and starts only on `workflow_dispatch` and a nightly schedule (never a PR or
+push; a cheap Linux gate skips the nightly macOS jobs when the ref is not main or that commit
+already passed; the check is split into lint, one test build job (two nextest archives, core and
+GPUI) and 3 test shards that run both archives, plus the aggregate `macOS check`, see
+`docs/native/release-flow.md`). It takes about 20 to 35 minutes.
+
+Before a release make sure a green `native-macos.yml` run exists for the release commit
+(`gh workflow run native-macos.yml --repo hhoangg/zptah --ref main`). `native:release:mac` reuses
+a passed or running run, dispatches one when none passed or is running, waits for it,
+and accepts a run only when its `macOS check` job succeeded. If the macOS run fails, fix it on
+main first, then release. The escape hatch `--local-check` runs `native:check` on the Mac instead
+and notes that in the release notes; use it only when GitHub cannot provide a macOS runner.
+
+When a PR changes macOS-only code (`cfg(target_os = "macos")` or macOS-gated tests), a maintainer
+may dispatch the check on the PR branch before merging:
+`gh workflow run native-macos.yml --repo hhoangg/zptah --ref <branch>` (a dispatch always runs;
+caches are saved only on main). A branch run does not count for a release: the script accepts
+only runs on main for the release commit. How often to run which check while developing is in "Developing
+the native app".
 
 The macOS app is signed with a stable self-signed certificate so the designated requirement
 (and macOS permission grants such as Full Disk Access) survive updates. One-time setup, backup
@@ -331,7 +348,8 @@ Things to keep true after merging from upstream or changing repo settings:
 - The rolling feed is replaced with `gh release upload --clobber`. Do not enable GitHub
   immutable releases for this repository, or the feed can never be updated and CI cannot upload
   to the release the local script created.
-- `native.yml` and `native-release-monoptah.yml` must not use a macOS runner. The
+- `native.yml` and `native-release-monoptah.yml` must not use a macOS runner: `native-macos.yml`
+  is the one workflow that uses macOS runners, and `native.yml` stays macOS-free. The
   `MONOPTAH_MACOS_RUNNER` repository variable is unused now and can be deleted.
 - `native-macos.yml` stays `workflow_dispatch` plus the nightly `schedule` only (never push,
   pull_request, pull_request_target or workflow_run: a macOS job per push is what flooded the

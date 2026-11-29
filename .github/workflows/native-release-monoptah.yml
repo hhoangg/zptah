@@ -1,9 +1,9 @@
 # Fork-local release workflow (zptah). Run by hand (workflow_dispatch),
 # normally by `npm run native:release:mac -- X.Y.Z`. That script builds and
-# packages the macOS app on the maintainer's Mac (GitHub-hosted macOS runners are
-# not used at all), pushes the tag native-vX.Y.Z and creates the release with the
-# three macOS files. This workflow builds the Linux x86_64, Windows x86_64 and rpm
-# apps on CI and publishes:
+# packages the macOS app on the maintainer's Mac (this workflow uses no macOS
+# runner; the macOS check runs in native-macos.yml), pushes the tag native-vX.Y.Z
+# and creates the release with the three macOS files. This workflow builds the
+# Linux x86_64, Windows x86_64 and rpm apps on CI and publishes:
 #   - a GitHub Release native-vX.Y.Z with, per platform, the updater package and
 #     its signature (what the in-app updater downloads):
 #       macOS arm64    zptah_X.Y.Z_aarch64.app.tar.gz (+ .sig), plus the
@@ -30,9 +30,9 @@
 #
 # Two modes (inputs):
 #   - Early run (sha given, request_id for the run name): the local script
-#     dispatches it before native:check, so Linux, Windows and rpm build from the
-#     commit while the Mac checks and builds. The tag and the release do not exist
-#     yet. The await-release job waits (up to 120 minutes) for the tag, which must
+#     dispatches it right after its preconditions, so Linux, Windows and rpm build
+#     from the commit while the macOS check runs (native-macos.yml, or the Mac's
+#     --local-check) and the Mac builds. The tag and the release do not exist yet. The await-release job waits (up to 120 minutes) for the tag, which must
 #     point at the same commit, for the release and for all three macOS files in
 #     state "uploaded", then requires a green native.yml push run on main for the
 #     commit, then plans again. publish runs only after that, so nothing is

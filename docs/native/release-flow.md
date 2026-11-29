@@ -42,6 +42,18 @@ push once queued about 20 jobs against GitHub's limit of 5 concurrent macOS jobs
 run of the workflow already passed its `macOS check` job for the same commit (a read error runs
 the check); a dispatch always runs. A red main is therefore re-run every night until it is green,
 with no new commit needed. That is by design.
+
+Before a release make sure a green run exists for the release commit. A run takes about 20 to 35
+minutes (warm cache). Start one by hand with
+`gh workflow run native-macos.yml --repo hhoangg/zptah --ref main`, or leave it to the release
+script, which reuses or dispatches it. If the run fails, fix it on main first, then release.
+To check a PR that changes macOS-only code (`cfg(target_os = "macos")`, macOS-gated tests) before
+merging, a maintainer can dispatch it on the branch:
+`gh workflow run native-macos.yml --repo hhoangg/zptah --ref <branch>` (a dispatch always runs;
+caches are saved only on main). A branch run does not count for a release: the script accepts
+only runs on main for the release commit. Agents do not run `npm run native:check` or
+`npm run native:check:mac` locally.
+
 Right after the preconditions the script lists the runs of that workflow for HEAD (dispatch or
 nightly, on main). Because a nightly run whose macOS job was skipped still concludes `success`,
 it accepts a run only when its `macOS check` job succeeded (`gh run view ID --json jobs`):
@@ -61,7 +73,7 @@ flaky job failed, re-run the failed jobs on GitHub, then run the script again. O
 cause on main and run it again for the new commit. Building, signing and packaging stay on the
 Mac.
 
-`--local-check` is the escape hatch for when GitHub cannot provide a macOS runner. It runs
+`--local-check` is an explicit fallback, only for when GitHub cannot provide a macOS runner. It runs
 `npm run native:check` on the Mac, before the build, instead of the CI check: `native-macos.yml`
 is not looked up, dispatched or waited for. The script prints a warning, adds the line "The macOS
 check for this release ran on the maintainer's Mac (--local-check), not on CI." to the release
