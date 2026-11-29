@@ -1299,6 +1299,7 @@ pub fn blank_workflow(now: u64) -> Workflow {
     let mut w = Workflow::new(new_workflow_id(), "New workflow");
     w.nodes = vec![trigger];
     w.created_at = now;
+    w.ui = Some(WorkflowUi::lr());
     w
 }
 

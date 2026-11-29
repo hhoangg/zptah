@@ -1182,6 +1182,7 @@ mod whole_workflows {
         assert_eq!(ids(&w.nodes, |n| &n.id), ["start"]);
         assert_eq!(w.nodes[0].title.as_deref(), Some("Manual trigger"));
         assert_eq!(w.nodes[0].ui, Some(Ui { x: 0.0, y: 0.0 }));
+        assert!(w.is_lr());
         assert_eq!(w.edges, vec![]);
         assert_eq!(validate_workflow(&w), vec![]);
     }

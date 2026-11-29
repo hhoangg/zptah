@@ -783,6 +783,47 @@ mod save {
         assert!(saved.run_requested);
     }
 
+    /// The workflow as the board holds it after `id` is dragged to `(x, y)`.
+    fn dragged(w: &Workflow, id: &str, x: f32, y: f32) -> Workflow {
+        let mut flow = to_flow(w);
+        flow.nodes.iter_mut().find(|n| n.id == id).unwrap().position = Point { x, y };
+        from_flow(w, &flow.nodes, &flow.edges)
+    }
+
+    fn position_of(w: &Workflow, id: &str) -> Point {
+        node(&to_flow(w), id).position
+    }
+
+    #[test]
+    fn a_dragged_step_keeps_its_position_after_a_new_workflow_is_saved() {
+        let mut w = blank_workflow(5);
+        w.nodes.push(super::super::ui_fixtures::report());
+        w.edges.push(edge(r#"{"from": "start", "to": "report"}"#));
+        let draft = dragged(&w, "report", 777.0, 333.0);
+        let (list, saved) = save_into(vec![], &draft, false, "", 1_000).unwrap();
+        assert!(saved.is_lr());
+        assert_eq!(position_of(&saved, "report"), Point { x: 777.0, y: 333.0 });
+        assert_eq!(
+            position_of(&list[0], "report"),
+            position_of(&draft, "report")
+        );
+        // Not dirty: what the board holds equals what was stored.
+        assert_eq!(definition_key(&saved), definition_key(&draft));
+    }
+
+    #[test]
+    fn a_dragged_step_keeps_its_position_when_the_stored_copy_has_no_layout_marker() {
+        let mut stored = ticket_workflow();
+        stored.ui = None;
+        let seen = definition_key(&stored);
+        let draft = dragged(&stored, "fetch", 640.0, 480.0);
+        assert!(draft.is_lr());
+        let (_, saved) = save_into(vec![stored], &draft, false, &seen, 1_000).unwrap();
+        assert!(saved.is_lr());
+        assert_eq!(position_of(&saved, "fetch"), Point { x: 640.0, y: 480.0 });
+        assert_eq!(definition_key(&saved), definition_key(&draft));
+    }
+
     #[test]
     fn a_new_workflow_is_appended_and_the_hundred_and_first_is_refused() {
         let w = blank_workflow(5);

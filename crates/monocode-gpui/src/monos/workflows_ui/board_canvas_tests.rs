@@ -2,7 +2,7 @@
 use super::board::{BoardField, BoardPick, InspectorView};
 use super::board_tests::*;
 use super::graph::GraphEvent;
-use super::tests::click;
+use super::tests::{click, settle};
 use super::*;
 use crate::monos::tests::{Setup, setup};
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
@@ -445,4 +445,169 @@ fn add_loop_after_the_target_was_deleted_adds_no_edge(cx: &mut TestAppContext) {
     do_with(&s, visual, |m, cx| m.board_confirm_loop(cx));
     assert!(!edges_of(&s, visual).iter().any(|e| e.2));
     assert!(on_board(&s, visual, |b| b.loop_ask.is_none()));
+}
+
+// ---- positions survive a save --------------------------------------------------------------
+
+fn position_on_board(
+    s: &Setup,
+    visual: &mut VisualTestContext,
+    id: &str,
+) -> monocode_core::mono::workflows::board_model::Point {
+    on_board(s, visual, |b| {
+        b.flow.nodes.iter().find(|n| n.id == id).unwrap().position
+    })
+}
+
+fn drag_to(s: &Setup, visual: &mut VisualTestContext, id: &str, x: f32, y: f32) {
+    use monocode_core::mono::workflows::board_model::Point;
+    event(
+        s,
+        visual,
+        GraphEvent::Drag {
+            id: id.into(),
+            to: Point { x, y },
+        },
+    );
+    event(s, visual, GraphEvent::Drop(id.into()));
+}
+
+/// Saves, leaves the board and opens it again from the stored workflow.
+fn save_and_reopen(s: &Setup, visual: &mut VisualTestContext) {
+    click(visual, "wf-board-save");
+    visual.run_until_parked();
+    assert!(!can_save(s, visual), "the board is clean after a save");
+    let id = stored_first(s).id;
+    click(visual, "mono-page-back");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("wf-board-leave").is_none());
+    do_with(s, visual, |m, cx| {
+        m.open_workflow_route(WfRoute::Board(id), cx)
+    });
+    settle(s, visual);
+    assert!(!can_save(s, visual), "the reopened board is clean");
+}
+
+#[gpui::test]
+fn dropping_a_moved_card_marks_the_board_changed_and_saveable(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let mut visual = open_board(&s, &ticket(json!({})), cx);
+    let visual = &mut visual;
+    assert!(!on_board(&s, visual, |b| b.changed()));
+    drag_to(&s, visual, "fetch", 500., 260.);
+    assert_eq!(
+        position_on_board(&s, visual, "fetch"),
+        monocode_core::mono::workflows::board_model::Point { x: 500., y: 260. }
+    );
+    assert!(on_board(&s, visual, |b| b.changed()));
+    assert!(can_save(&s, visual));
+}
+
+#[gpui::test]
+fn a_moved_card_keeps_its_position_after_save_and_reopen(cx: &mut TestAppContext) {
+    use monocode_core::mono::workflows::board_model::{Point, to_flow};
+    // No layout marker stored: the case that used to fall back to the auto layout.
+    let s = setup(cx);
+    let mut visual = open_board(&s, &ticket(json!({"ui": null})), cx);
+    let visual = &mut visual;
+    drag_to(&s, visual, "fetch", 500., 260.);
+    assert!(can_save(&s, visual));
+    save_and_reopen(&s, visual);
+    let stored = stored_first(&s);
+    assert!(stored.is_lr());
+    let flow = to_flow(&stored);
+    let on_disk = flow
+        .nodes
+        .iter()
+        .find(|n| n.id == "fetch")
+        .unwrap()
+        .position;
+    assert_eq!(on_disk, Point { x: 500., y: 260. });
+    assert_eq!(
+        position_on_board(&s, visual, "fetch"),
+        Point { x: 500., y: 260. }
+    );
+}
+
+#[gpui::test]
+fn moving_a_for_each_frame_moves_its_children_and_survives_save_and_reopen(
+    cx: &mut TestAppContext,
+) {
+    use monocode_core::mono::workflows::board_model::Point;
+    let s = setup(cx);
+    let mut visual = open_board(&s, &ticket(json!({"ui": null})), cx);
+    let visual = &mut visual;
+    let abs = |s: &Setup, visual: &mut VisualTestContext, id: &str| {
+        let frame = position_on_board(s, visual, "each");
+        let own = position_on_board(s, visual, id);
+        Point {
+            x: frame.x + own.x,
+            y: frame.y + own.y,
+        }
+    };
+    let rel_dev = position_on_board(&s, visual, "dev");
+    let rel_review = position_on_board(&s, visual, "review");
+    let (dev0, review0) = (abs(&s, visual, "dev"), abs(&s, visual, "review"));
+    let frame0 = position_on_board(&s, visual, "each");
+    drag_to(&s, visual, "each", frame0.x + 120., frame0.y + 80.);
+    // The children are relative to the frame: unchanged, and carried along on screen.
+    assert_eq!(position_on_board(&s, visual, "dev"), rel_dev);
+    assert_eq!(position_on_board(&s, visual, "review"), rel_review);
+    let (dev1, review1) = (abs(&s, visual, "dev"), abs(&s, visual, "review"));
+    assert_eq!((dev1.x - dev0.x, dev1.y - dev0.y), (120., 80.));
+    assert_eq!((review1.x - review0.x, review1.y - review0.y), (120., 80.));
+    assert!(can_save(&s, visual));
+    save_and_reopen(&s, visual);
+    assert_eq!(
+        position_on_board(&s, visual, "each"),
+        Point {
+            x: frame0.x + 120.,
+            y: frame0.y + 80.
+        }
+    );
+    assert_eq!(position_on_board(&s, visual, "dev"), rel_dev);
+    assert_eq!(position_on_board(&s, visual, "review"), rel_review);
+    assert_eq!(abs(&s, visual, "dev"), dev1);
+}
+
+#[gpui::test]
+fn a_card_dragged_with_the_mouse_keeps_its_position_after_a_real_save_click_and_reopen(
+    cx: &mut TestAppContext,
+) {
+    use monocode_core::mono::workflows::board_model::to_flow;
+    let s = setup(cx);
+    let mut visual = open_board(&s, &ticket(json!({"ui": null})), cx);
+    let visual = &mut visual;
+    let before = position_on_board(&s, visual, "fetch");
+    let canvas = on_board(&s, visual, |b| b.canvas.clone());
+    let zoom = canvas.read_with(visual, |c, _| c.view().zoom);
+    let start = visual.debug_bounds("wf-node-fetch").unwrap().center();
+    visual.simulate_mouse_down(start, gpui::MouseButton::Left, Modifiers::default());
+    for dx in [30., 60., 90.] {
+        visual.simulate_mouse_move(
+            start + gpui::point(px(dx), px(dx / 3.)),
+            gpui::MouseButton::Left,
+            Modifiers::default(),
+        );
+    }
+    visual.simulate_mouse_up(
+        start + gpui::point(px(90.), px(30.)),
+        gpui::MouseButton::Left,
+        Modifiers::default(),
+    );
+    visual.run_until_parked();
+    let moved = position_on_board(&s, visual, "fetch");
+    assert!((moved.x - before.x - 90. / zoom).abs() < 0.5, "{moved:?}");
+    assert!((moved.y - before.y - 30. / zoom).abs() < 0.5, "{moved:?}");
+    assert!(can_save(&s, visual));
+    save_and_reopen(&s, visual);
+    let stored = stored_first(&s);
+    let on_disk = to_flow(&stored)
+        .nodes
+        .iter()
+        .find(|n| n.id == "fetch")
+        .unwrap()
+        .position;
+    assert_eq!(on_disk, position_on_board(&s, visual, "fetch"));
+    assert!((on_disk.x - moved.x).abs() < 0.11 && (on_disk.y - moved.y).abs() < 0.11);
 }

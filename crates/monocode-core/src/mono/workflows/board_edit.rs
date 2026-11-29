@@ -175,6 +175,9 @@ pub fn merged(stored: Option<&Workflow>, next: &Workflow, now: u64) -> Workflow 
         .map(|node| anchor_node(node.clone(), now))
         .collect();
     base.edges = next.edges.clone();
+    // The board's layout marker goes with the positions on the nodes: without it a saved
+    // position is ignored on load and the whole board is laid out afresh.
+    base.ui = next.ui.clone();
     base.enabled = next.enabled;
     base.next_run_at_by_node.clear();
     if schedule_triggers(&base).is_empty() || !base.enabled {
