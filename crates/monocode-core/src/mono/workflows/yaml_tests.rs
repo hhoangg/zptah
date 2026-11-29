@@ -243,6 +243,20 @@ fn export_to_preview_round_trips_nodes_and_edges() {
 }
 
 #[test]
+fn export_keeps_node_positions_and_the_left_to_right_marker() {
+    let mut w = example();
+    w.ui = Some(super::model::WorkflowUi::lr());
+    w.nodes[1].ui = Some(super::model::Ui { x: 321.5, y: 88.0 });
+    let preview = ok(&export_workflow(&w));
+    assert_eq!(preview.workflow.ui, Some(super::model::WorkflowUi::lr()));
+    assert_eq!(preview.workflow.nodes, w.nodes);
+    assert_eq!(
+        preview.workflow.nodes[1].ui,
+        Some(super::model::Ui { x: 321.5, y: 88.0 })
+    );
+}
+
+#[test]
 fn round_trips_every_schedule_kind() {
     let w = example();
     let schedules = [

@@ -1253,3 +1253,23 @@ fn a_switch_marks_only_the_edge_of_the_case_or_default_it_took() {
         Some(Taken)
     );
 }
+
+#[test]
+fn a_run_draws_the_saved_positions_of_a_left_to_right_definition() {
+    let mut r = run();
+    r.definition.ui = Some(WorkflowUi::lr());
+    r.definition
+        .nodes
+        .iter_mut()
+        .find(|n| n.id == "report")
+        .unwrap()
+        .ui = Some(Ui { x: 900.0, y: 400.0 });
+    let g = graph(&r, RunView::Lanes);
+    let at = g.nodes.iter().find(|n| n.id == "report").unwrap().position;
+    assert_eq!(at, Point { x: 900.0, y: 400.0 });
+    // Without the marker the saved position is ignored and the board is laid out afresh.
+    r.definition.ui = None;
+    let g = graph(&r, RunView::Lanes);
+    let at = g.nodes.iter().find(|n| n.id == "report").unwrap().position;
+    assert_ne!(at, Point { x: 900.0, y: 400.0 });
+}
