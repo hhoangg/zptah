@@ -383,6 +383,13 @@ mod model_label_tests {
         };
         cx.update(|cx| {
             cx.set_global(crate::settings::Preferences {
+                favorite_models: vec![
+                    recent("claude", "claude-sonnet-5"),
+                    recent("claude", "opus"),
+                    recent("claude", "claude-fav-elsewhere"),
+                    recent("codex", "gpt-5"),
+                    recent("codex", "gpt-gone"),
+                ],
                 recent_models: vec![
                     recent("claude", "claude-opus-4-1"),
                     recent("claude", "opus"),
@@ -444,6 +451,25 @@ mod model_label_tests {
                         }
                     }
                     list.update(cx, |list, _| list.current = None);
+                    // Every favorite the Favorites tab offers validates; one the catalog does not
+                    // list is not offered.
+                    list.update(cx, |list, _| list.tab = ModelTab::Favorites);
+                    for favorite in list.read(cx).entries(cx) {
+                        if let Some(id) = favorite.id.as_deref() {
+                            let stored = stored_model_id(favorite.kind, Some(id)).unwrap();
+                            let w = step_storing(favorite.kind.id(), &stored);
+                            assert_eq!(
+                                session_node_problem(&w.nodes[1], &validator),
+                                None,
+                                "favorite {stored}"
+                            );
+                            assert!(
+                                id != "claude-fav-elsewhere" && id != "gpt-gone",
+                                "{id} offered"
+                            );
+                        }
+                    }
+                    list.update(cx, |list, _| list.tab = ModelTab::Harness(kind));
                     // The unlisted recents are not offered.
                     let ids: Vec<_> = options.iter().filter_map(|e| e.id.as_deref()).collect();
                     assert!(!ids.contains(&"claude-opus-4-1") && !ids.contains(&"gpt-old"));
@@ -1069,6 +1095,21 @@ impl ModelList {
     fn query(&self, cx: &gpui::App) -> String {
         self.search.read(cx).content.to_lowercase()
     }
+    /// Whether the catalog a workflow is judged against lists `model` of `kind`: the harness
+    /// default (no model), a model its catalog names, or a Claude alias.
+    fn workflow_lists(&self, kind: Kind, model: Option<&str>) -> bool {
+        let Some(model) = model else {
+            return true;
+        };
+        if kind == Kind::Claude
+            && monocode_core::mono::workflows::models::CLAUDE_ALIASES.contains(&model)
+        {
+            return true;
+        }
+        self.catalogs
+            .iter()
+            .any(|(k, catalog)| *k == kind && catalog.iter().any(|m| m.id == model))
+    }
     fn entries(&self, cx: &gpui::App) -> Vec<ModelEntry> {
         let ModelTab::Harness(kind) = self.tab else {
             let query = self.query(cx);
@@ -1079,6 +1120,12 @@ impl ModelList {
                 .filter_map(|choice| {
                     let kind = Kind::parse(&choice.provider)?;
                     if kind != self.provider && self.hidden.iter().any(|id| id == kind.id()) {
+                        return None;
+                    }
+                    // A workflow is judged against the default account's catalog, so a favorite
+                    // that catalog does not list (another account's, or an old one) is not
+                    // offered, as with the recents.
+                    if self.workflow && !self.workflow_lists(kind, choice.model.as_deref()) {
                         return None;
                     }
                     let name = self.saved_model_name(kind, choice.model.as_deref());

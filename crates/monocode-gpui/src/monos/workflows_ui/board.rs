@@ -398,6 +398,8 @@ impl Monos {
         let Some(b) = self.wf.board.as_mut() else {
             return;
         };
+        // Whatever drawing memoized the draft is out of date once the board is drawn again.
+        b.reset_draft_memo();
         let w = b.current();
         if validate {
             #[cfg(test)]

@@ -293,6 +293,14 @@ fn scrolling_the_inspector_draws_only_the_form(cx: &mut TestAppContext) {
     assert_eq!(get(Counter::Validate), 0);
     assert_eq!(get(Counter::SceneBuild), 0);
     assert_eq!(get(Counter::CardBuild), 0, "no card is built again");
+    // The canvas is not itself a cached view (a cached view nested in another one that draws
+    // again is drawn again too, and its cached frames and cards layers are inside it), so each
+    // scroll event runs its render once: the lines, bars, labels and controls. The cards, its
+    // heavy part, are not rebuilt (above).
+    assert!(
+        get(Counter::CanvasRender) <= 51,
+        "the canvas draws once per event"
+    );
     assert_eq!(get(Counter::HostTask), 0);
 }
 

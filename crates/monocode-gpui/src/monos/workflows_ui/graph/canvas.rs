@@ -463,12 +463,20 @@ impl GraphCanvas {
             drop_target(to, &scene.nodes, &c.source, self.view.zoom)
                 .filter(|target| self.may_connect(&c.source, handle, target))
         });
+        let mut hover_changed = false;
         if let Some(c) = &mut self.connection {
+            hover_changed = c.hover != hover;
             c.to = to;
             c.hover = hover;
             c.at = event.position;
         }
-        self.changed(cx);
+        // The cards look the same until the card the wire would land on changes; the wire
+        // itself is drawn by the canvas.
+        if hover_changed {
+            self.changed(cx);
+        } else {
+            cx.notify();
+        }
     }
 
     /// The button went up at `at`: a drag ends (a click when it never moved), a connection
