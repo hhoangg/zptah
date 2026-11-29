@@ -11,7 +11,7 @@ use crate::monos::*;
 use crate::popover::AnchorSlot;
 use gpui::{
     Bounds, ClickEvent, DispatchPhase, FocusHandle, KeyDownEvent, MouseMoveEvent, MouseUpEvent,
-    PathBuilder, PinchEvent, Pixels, ScrollHandle, ScrollWheelEvent, canvas, fill, point,
+    PathBuilder, PinchEvent, Pixels, ScrollHandle, ScrollWheelEvent, canvas, point,
 };
 use monocode_core::mono::workflows::{board_model::Point, run_graph_model::RunEdgeState};
 use std::rc::Rc;
@@ -146,6 +146,22 @@ impl GraphCanvas {
             .retain(|id, _| scene.bars.iter().any(|b| b.id == *id));
         self.scene = Rc::new(scene);
         cx.notify();
+    }
+
+    /// A card of the scene was moved on the board: follows it and the lines it touches without
+    /// laying out the whole scene. False when only a full `set_scene` gets it right.
+    pub(in crate::monos) fn reposition(
+        &mut self,
+        nodes: &[monocode_core::mono::workflows::board_model::FlowNode],
+        edges: &[monocode_core::mono::workflows::board_model::FlowEdge],
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let done = Rc::make_mut(&mut self.scene).reposition(nodes, edges, id);
+        if done {
+            cx.notify();
+        }
+        done
     }
 
     /// The board editor's canvas: cards can be dragged, wired and deleted. `connector` says
@@ -486,24 +502,32 @@ impl GraphCanvas {
                 if gap < 10. {
                     return;
                 }
-                let side = px((view.zoom).max(1.));
-                let color = content(0.12);
+                let side = view.zoom.max(1.);
                 let first = |offset: f32| offset.rem_euclid(gap);
+                // Every dot is two triangles of one path, so the frame pays for one primitive and
+                // not for thousands of quads (each is placed in the scene's bounds tree on its
+                // own).
+                let fill = (point(0., 1.), point(0., 1.), point(0., 1.));
+                let mut dots = gpui::Path::new(bounds.origin);
                 let mut x = first(view.x);
                 while x < bounds.size.width.as_f32() {
                     let mut y = first(view.y);
                     while y < bounds.size.height.as_f32() {
-                        window.paint_quad(fill(
-                            Bounds::new(
-                                bounds.origin + point(px(x), px(y)),
-                                gpui::size(side, side),
-                            ),
-                            color,
-                        ));
+                        let (left, top) = (bounds.origin.x + px(x), bounds.origin.y + px(y));
+                        let (right, bottom) = (left + px(side), top + px(side));
+                        let corners = [
+                            point(left, top),
+                            point(right, top),
+                            point(right, bottom),
+                            point(left, bottom),
+                        ];
+                        dots.push_triangle((corners[0], corners[1], corners[2]), fill);
+                        dots.push_triangle((corners[0], corners[2], corners[3]), fill);
                         y += gap;
                     }
                     x += gap;
                 }
+                window.paint_path(dots, content(0.12));
             },
         )
         .absolute()
@@ -586,6 +610,8 @@ impl GraphCanvas {
 
 impl Render for GraphCanvas {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        super::super::perf_counters::bump(super::super::perf_counters::Counter::CanvasRender);
         self.fit_if_needed();
         let ready =
             self.area().is_some() && self.fitted.as_deref() == Some(self.scene.fit_key.as_str());

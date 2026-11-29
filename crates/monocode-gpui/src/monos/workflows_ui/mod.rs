@@ -19,6 +19,8 @@ mod board;
 #[cfg(test)]
 mod board_canvas_tests;
 #[cfg(test)]
+mod board_perf_tests;
+#[cfg(test)]
 mod board_tests;
 mod board_ui;
 mod graph;
@@ -29,6 +31,7 @@ mod inspector;
 mod inspector_event;
 #[cfg(test)]
 mod inspector_event_tests;
+mod inspector_pane;
 mod inspector_parts;
 mod inspector_policy;
 #[cfg(test)]
@@ -45,6 +48,8 @@ mod list;
 pub(in crate::monos) mod page;
 #[cfg(test)]
 mod page_tests;
+#[cfg(test)]
+mod perf_counters;
 mod requirements;
 pub(in crate::monos) mod review;
 #[cfg(test)]
@@ -440,6 +445,8 @@ impl Monos {
         done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(test)]
+        perf_counters::bump(perf_counters::Counter::HostTask);
         let mut host = self.workflow_store(cx);
         let task = cx
             .background_executor()

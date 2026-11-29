@@ -125,6 +125,8 @@ impl Monos {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        #[cfg(test)]
+        super::perf_counters::bump(super::perf_counters::Counter::InspectorBuild);
         let node = match (&view, self.wf.board.as_ref()) {
             (Some(InspectorView::Node(id)), Some(b)) => {
                 b.current().node(id).cloned().map(|n| (b.current(), n))

@@ -35,6 +35,8 @@ impl Monos {
         let board = self.wf.board.as_mut()?;
         let folded = board.variables_folded;
         if !board.variables.contains_key(id) {
+            #[cfg(test)]
+            super::perf_counters::bump(super::perf_counters::Counter::VariablesCompute);
             board
                 .variables
                 .insert(id.to_string(), available_variables(w, id));

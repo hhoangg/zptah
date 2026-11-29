@@ -601,22 +601,25 @@ impl Monos {
     /// Edit mode: the palette rail, the canvas and the docked inspector.
     fn wf_edit_body(
         &mut self,
-        scope: &Scope,
+        _scope: &Scope,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(b) = self.wf.board.as_ref() else {
             return div().into_any_element();
         };
-        let (canvas, area, view, ask) = (
+        let (canvas, area, ask, pane) = (
             b.canvas.clone(),
             b.area.clone(),
-            b.view.clone(),
             b.loop_ask.clone(),
+            b.inspector.clone(),
         );
         let focus = self.wf.focus_canvas;
         let rail = (!focus).then(|| self.wf_rail(cx));
-        let inspector = (!focus).then(|| self.board_inspector(scope, view, window, cx));
+        // Both are cached views: the page rebuilding for a pan, a drag or a scroll does not draw
+        // the other one again.
+        let inspector =
+            (!focus).then(|| pane.cached(super::inspector_pane::InspectorPane::style()));
         let loop_card = ask.map(|ask| self.board_loop_card(&ask, window, cx));
         div()
             .flex_1()
@@ -632,7 +635,12 @@ impl Monos {
                     .min_h_0()
                     .overflow_hidden()
                     .child(div().absolute().size_full().child(area.layout_probe()))
-                    .child(div().absolute().inset_0().child(canvas))
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .child(canvas.cached(gpui::StyleRefinement::default().size_full())),
+                    )
                     .children(loop_card.map(|card| {
                         // A press outside the card closes it, as a popover does.
                         div()

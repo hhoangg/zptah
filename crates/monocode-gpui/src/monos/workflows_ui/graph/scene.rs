@@ -277,6 +277,44 @@ fn from_frame(edges: &[FlowEdge], nodes: &[FlowNode]) -> (Vec<FlowEdge>, Vec<Flo
     (merged, own)
 }
 
+/// The edge `e` from `source` to the card it leads to, routed.
+fn route_between(
+    placed: &[SceneNode],
+    e: &FlowEdge,
+    source: Option<&SceneNode>,
+) -> Option<RoutedEdge> {
+    let source = source?;
+    let target = placed.iter().find(|n| n.flow.id == e.target)?;
+    Some(route(e, source, target))
+}
+
+/// The edges that leave the triggers: the merged ones from the trigger `frame`, and those of a
+/// card only some of the triggers lead to, from their own trigger.
+fn route_from_triggers(
+    placed: &[SceneNode],
+    nodes: &[FlowNode],
+    edges: &[FlowEdge],
+    frame: Rect,
+) -> Vec<RoutedEdge> {
+    let (merged, own) = from_frame(edges, nodes);
+    let mut routed = Vec::new();
+    for e in &own {
+        routed.extend(route_between(
+            placed,
+            e,
+            placed.iter().find(|n| n.flow.id == e.source),
+        ));
+    }
+    for e in merged {
+        let Some(mut stand_in) = placed.iter().find(|n| n.flow.id == e.source).cloned() else {
+            continue;
+        };
+        stand_in.rect = frame;
+        routed.extend(route_between(placed, &e, Some(&stand_in)));
+    }
+    routed
+}
+
 impl Scene {
     /// Lays out `nodes` (a child's position is relative to its frame) and routes `edges`.
     pub(in crate::monos) fn build(
@@ -306,34 +344,17 @@ impl Scene {
                 n.flow.id == id && n.flow.parent_id.is_none() && n.flow.data.node.is_trigger()
             })
         };
-        let route_between = |e: &FlowEdge, source: Option<&SceneNode>| {
-            let source = source?;
-            let target = placed.iter().find(|n| n.flow.id == e.target)?;
-            Some(route(e, source, target))
-        };
         let mut routed: Vec<RoutedEdge> = edges
             .iter()
             .filter(|e| !is_trigger(&e.source))
-            .filter_map(|e| route_between(e, placed.iter().find(|n| n.flow.id == e.source)))
+            .filter_map(|e| {
+                route_between(&placed, e, placed.iter().find(|n| n.flow.id == e.source))
+            })
             .collect();
         // One edge leaves the trigger frame for what every trigger leads to; the others leave
         // their own trigger.
         if let Some(frame) = frame {
-            let (merged, own) = from_frame(edges, nodes);
-            for e in &own {
-                routed.extend(route_between(
-                    e,
-                    placed.iter().find(|n| n.flow.id == e.source),
-                ));
-            }
-            for e in merged {
-                let Some(mut stand_in) = placed.iter().find(|n| n.flow.id == e.source).cloned()
-                else {
-                    continue;
-                };
-                stand_in.rect = frame;
-                routed.extend(route_between(&e, Some(&stand_in)));
-            }
+            routed.extend(route_from_triggers(&placed, nodes, edges, frame));
         }
         Scene {
             nodes: placed,
@@ -342,6 +363,76 @@ impl Scene {
             trigger_frame: frame,
             fit_key,
         }
+    }
+
+    /// Follows a card (and the cards inside it, when it is a frame) that was moved on the board:
+    /// takes their new places from `nodes` and routes again only the edges that touch them (and
+    /// the lines of the triggers, which merge) instead of laying out the whole scene. False when
+    /// the scene does not match `nodes` (a full `build` is needed).
+    pub(in crate::monos) fn reposition(
+        &mut self,
+        nodes: &[FlowNode],
+        edges: &[FlowEdge],
+        id: &str,
+    ) -> bool {
+        // The card and everything nested in it, however deep.
+        let mut moved: Vec<&str> = vec![id];
+        let mut at = 0;
+        while at < moved.len() {
+            let parent = moved[at];
+            at += 1;
+            moved.extend(
+                nodes
+                    .iter()
+                    .filter(|n| n.parent_id.as_deref() == Some(parent))
+                    .map(|n| n.id.as_str()),
+            );
+        }
+        for n in nodes.iter().filter(|n| moved.contains(&n.id.as_str())) {
+            let at = absolute(nodes, n);
+            let Some(placed) = self.nodes.iter_mut().find(|p| p.flow.id == n.id) else {
+                return false;
+            };
+            placed.rect = Rect::new(at.x, at.y, n.width, n.height);
+            placed.flow.position = n.position;
+            placed.flow.selected = n.selected;
+        }
+        let triggers = trigger_ids(nodes);
+        let from_trigger = |e: &FlowEdge| triggers.contains(&e.source.as_str());
+        for e in edges
+            .iter()
+            .filter(|e| moved.contains(&e.source.as_str()) || moved.contains(&e.target.as_str()))
+            .filter(|e| !from_trigger(e))
+        {
+            let (Some(source), Some(target)) = (
+                self.nodes.iter().find(|p| p.flow.id == e.source),
+                self.nodes.iter().find(|p| p.flow.id == e.target),
+            ) else {
+                continue;
+            };
+            let routed = route(e, source, target);
+            if let Some(slot) = self.edges.iter_mut().find(|r| r.id == e.id) {
+                *slot = routed;
+            }
+        }
+        // The lines of the triggers hang on the trigger frame, which follows the triggers.
+        let frame =
+            trigger_frame(nodes).map(|(at, size)| Rect::new(at.x, at.y, size.width, size.height));
+        if frame.is_some() != self.trigger_frame.is_some() {
+            return false;
+        }
+        self.trigger_frame = frame;
+        if let Some(frame) = frame {
+            let own_ids: Vec<&str> = edges
+                .iter()
+                .filter(|e| from_trigger(e))
+                .map(|e| e.id.as_str())
+                .collect();
+            self.edges.retain(|r| !own_ids.contains(&r.id.as_str()));
+            let routed = route_from_triggers(&self.nodes, nodes, edges, frame);
+            self.edges.extend(routed);
+        }
+        true
     }
 
     /// Everything the view fits to: the cards, the bars and the loop labels.
