@@ -121,9 +121,13 @@ impl Origin {
 /// A chip covers 36px at up to 3x, so it keeps a sprite this tall, never the
 /// full image. Opening the lightbox decodes the original separately.
 const THUMBNAIL_SIDE: u32 = 108;
+/// The longer side of a photo shown whole outside the transcript.
+const PHOTO_PIXELS: u32 = 480;
 /// A Mono chat's sent photo fits a 240px square, kept at 2x.
 pub(crate) const PHOTO_SIDE: f32 = 240.;
-const PHOTO_PIXELS: u32 = 480;
+/// The shortest side a whole photo is drawn with. A very wide or tall image
+/// is cropped to a readable tile instead of shrinking to a sliver.
+const PHOTO_MIN_SIDE: f32 = 72.;
 
 /// Images are decoded off-thread when their chip is first built. Releasing the
 /// entity frees the GPU sprite too; GPUI keeps atlas entries until told.
@@ -141,14 +145,27 @@ pub(crate) struct Photo {
 
 impl Photo {
     pub(crate) fn new(origin: Origin, mime: SharedString, cx: &mut Context<Self>) -> Self {
-        Self::build(origin, mime, false, cx)
+        Self::build(origin, mime, None, cx)
     }
 
+    /// Shown whole at its own shape, its sprite keeping the image's aspect.
     pub(crate) fn whole(origin: Origin, mime: SharedString, cx: &mut Context<Self>) -> Self {
-        Self::build(origin, mime, true, cx)
+        Self::build(origin, mime, Some(false), cx)
     }
 
-    fn build(origin: Origin, mime: SharedString, whole: bool, cx: &mut Context<Self>) -> Self {
+    /// A transcript photo: its sprite is cropped to the frame `photo_size`
+    /// gives it, which is all the transcript draws.
+    fn framed(origin: Origin, mime: SharedString, cx: &mut Context<Self>) -> Self {
+        Self::build(origin, mime, Some(true), cx)
+    }
+
+    /// `whole` is `None` for a chip, else whether the sprite is frame-cropped.
+    fn build(
+        origin: Origin,
+        mime: SharedString,
+        whole: Option<bool>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let format = match mime.as_ref() {
             "image/jpeg" | "image/jpg" => gpui::ImageFormat::Jpeg,
             "image/gif" => gpui::ImageFormat::Gif,
@@ -161,14 +178,27 @@ impl Photo {
         let read = origin.clone();
         let work = cx.background_executor().spawn(async move {
             let bytes = read.read()?;
-            let decoded = if whole {
-                monocode_core::composer::fit_bgra(&bytes, PHOTO_PIXELS)
+            let decoded = if whole == Some(true) {
+                // The sprite covers the photo's frame at 2x and is cropped to
+                // its shape; the shape reported is the original's.
+                monocode_core::composer::cover_bgra(&bytes, |w, h| {
+                    let (width, height) = photo_size(Some((w, h)));
+                    ((width * 2.) as u32, (height * 2.) as u32)
+                })
+            } else if whole == Some(false) {
+                monocode_core::composer::fit_bgra(&bytes, PHOTO_PIXELS).map(|pixels| {
+                    let shape = pixels.dimensions();
+                    (pixels, shape)
+                })
             } else {
-                monocode_core::composer::thumbnail_bgra(&bytes, THUMBNAIL_SIDE)
+                monocode_core::composer::thumbnail_bgra(&bytes, THUMBNAIL_SIDE).map(|pixels| {
+                    let shape = pixels.dimensions();
+                    (pixels, shape)
+                })
             };
             Ok::<_, String>(match decoded {
-                Ok(pixels) => Ok((
-                    pixels.dimensions(),
+                Ok((pixels, shape)) => Ok((
+                    shape,
                     Arc::new(gpui::RenderImage::new(vec![image::Frame::new(pixels)])),
                 )),
                 // SVG and formats the decoder lacks still go through GPUI.
@@ -205,7 +235,7 @@ impl Photo {
             origin,
             mime,
             source: None,
-            whole,
+            whole: whole.is_some(),
             shape: None,
         }
     }
@@ -225,13 +255,17 @@ impl Photo {
     }
 }
 
-/// A whole photo's size: its own shape inside the photo square. Formats
+/// A whole photo's size: its own shape inside the photo square, with the short
+/// side kept at `PHOTO_MIN_SIDE` (the photo is then cover-cropped). Formats
 /// decoded by GPUI, such as SVG, fill the square.
 fn photo_size(shape: Option<(u32, u32)>) -> (f32, f32) {
     match shape {
         Some((w, h)) if w > 0 && h > 0 => {
             let scale = PHOTO_SIDE / w.max(h) as f32;
-            ((w as f32 * scale).round(), (h as f32 * scale).round())
+            (
+                (w as f32 * scale).round().max(PHOTO_MIN_SIDE),
+                (h as f32 * scale).round().max(PHOTO_MIN_SIDE),
+            )
         }
         _ => (PHOTO_SIDE, PHOTO_SIDE),
     }
@@ -291,7 +325,7 @@ impl TranscriptView {
             .gap_1p5()
             .children(files.iter().enumerate().map(|(ix, file)| {
                 if file.image {
-                    self.image_tile(file, key, ix, false, cx)
+                    self.image_tile(file, key, ix, None, cx)
                         .size(px(36.))
                         .into_any_element()
                 } else {
@@ -326,6 +360,7 @@ impl TranscriptView {
         &mut self,
         files: &[Attachment],
         key: &str,
+        message_start: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         div()
@@ -333,9 +368,11 @@ impl TranscriptView {
             .flex()
             .flex_wrap()
             .justify_end()
+            // Each tile's wrapper keeps its own size, not the tallest one's.
+            .items_end()
             .gap_1p5()
             .children(files.iter().enumerate().map(|(ix, file)| {
-                self.image_tile(file, &format!("photo-{key}"), ix, true, cx)
+                self.image_tile(file, &format!("photo-{key}"), ix, Some(message_start), cx)
                     .rounded(px(16.))
                     .into_any_element()
             }))
@@ -349,9 +386,10 @@ impl TranscriptView {
         file: &Attachment,
         key: &str,
         ix: usize,
-        whole: bool,
+        whole_in: Option<usize>,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
+        let whole = whole_in.is_some();
         let photo = if let Some(origin) = Origin::of(file) {
             let key = format!("{key}-{ix}");
             let cached = self
@@ -363,11 +401,28 @@ impl TranscriptView {
                 let mime = file.mime.clone();
                 let photo = cx.new(|cx| {
                     if whole {
-                        Photo::whole(origin, mime, cx)
+                        Photo::framed(origin, mime, cx)
                     } else {
                         Photo::new(origin, mime, cx)
                     }
                 });
+                if let Some(message_start) = whole_in {
+                    // A whole photo changes size when it decodes, from the
+                    // placeholder square to its own shape. The list keeps the
+                    // height it measured for rows out of view, so measure
+                    // the message's first row again.
+                    cx.observe(&photo, move |this, _, _| {
+                        let first = this
+                            .messages
+                            .iter()
+                            .find(|message| message.start == message_start)
+                            .map(|message| message.display_start);
+                        if let Some(ix) = first.filter(|ix| *ix < this.rows.len()) {
+                            this.list.remeasure_items(ix..ix + 1);
+                        }
+                    })
+                    .detach();
+                }
                 self.attachment_images.insert(key.clone(), photo.clone());
                 // Bound decoded image ownership while scrolling long histories.
                 while self.attachment_images.len() > 32
@@ -430,11 +485,13 @@ impl TranscriptView {
 
 /// Splits a Mono chat message's files into the images shown whole above its
 /// bubble and the files that stay inside it.
+/// Whether a Mono chat shows this file whole above the bubble.
+pub(super) fn is_photo(file: &Attachment) -> bool {
+    file.image && Origin::of(file).is_some()
+}
+
 pub(super) fn split_photos(files: &[Attachment]) -> (Vec<Attachment>, Vec<Attachment>) {
-    files
-        .iter()
-        .cloned()
-        .partition(|file| file.image && Origin::of(file).is_some())
+    files.iter().cloned().partition(is_photo)
 }
 
 #[cfg(test)]
@@ -444,6 +501,13 @@ mod tests {
         assert_eq!(super::photo_size(Some((1920, 1080))), (240., 135.));
         assert_eq!(super::photo_size(Some((300, 900))), (80., 240.));
         assert_eq!(super::photo_size(None), (240., 240.));
+    }
+
+    #[test]
+    fn extreme_photo_shapes_keep_a_readable_short_side() {
+        assert_eq!(super::photo_size(Some((2014, 150))), (240., 72.));
+        assert_eq!(super::photo_size(Some((150, 2014))), (72., 240.));
+        assert_eq!(super::photo_size(Some((1, 1))), (240., 240.));
     }
 
     #[test]

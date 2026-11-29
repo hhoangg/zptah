@@ -4100,7 +4100,7 @@ impl TranscriptView {
                     paced.words(word_cursor, now);
                 }
             } else {
-                let text_rows = if let Some(text) = display_text {
+                let mut text_rows = if let Some(text) = display_text {
                     let mut transcript = monocode_core::transcript::Transcript::default();
                     transcript.begin("user");
                     transcript.append(&text);
@@ -4138,6 +4138,15 @@ impl TranscriptView {
                         work_tail: false,
                         thought_phase: None,
                     });
+                }
+                // A chunk of only whitespace after the text would open an empty
+                // bubble, so trailing blank chunks are not shown.
+                if role == "user" {
+                    while text_rows.len() > 1
+                        && text_rows.last().is_some_and(|t| t.trim().is_empty())
+                    {
+                        text_rows.pop();
+                    }
                 }
                 // `line-clamp-4`: a collapsed message shows its first lines only.
                 // A message with a link preview is never clamped, as in React.
@@ -5286,7 +5295,8 @@ impl TranscriptView {
             (Vec::new(), attachments.to_vec())
         };
         let photo_body = (!photos.is_empty())
-            .then(|| self.photo_row(&photos, &format!("sent-{message_start}"), cx));
+            .then(|| self.photo_row(&photos, &format!("sent-{message_start}"), message_start, cx));
+        let photos_above = photo_body.is_some();
         let attachment_body = (user && first && !bubble_files.is_empty())
             .then(|| self.attachment_row(&bubble_files, &format!("sent-{message_start}"), cx));
         let step_opacity = self
@@ -5776,6 +5786,11 @@ impl TranscriptView {
                     .into_any_element()
             }
             Body::Plain(text) => {
+                let text = if user && last {
+                    measurements::sent_text(text)
+                } else {
+                    text
+                };
                 let burst = self.burst.filter(|burst| {
                     user && first && burst.prompt == message_start && burst.active(self.frame_now)
                 });
@@ -5803,8 +5818,11 @@ impl TranscriptView {
                     // stretches it to the column. A long message (seen with a
                     // link in it) then took its unwrapped width and spilled out
                     // of the column. The cap makes it wrap inside the column.
-                    .when(photo_body.is_none(), |d| d.w_full())
-                    .when(photo_body.is_some(), |d| d.min_w_0().max_w_full())
+                    .when(!photos_above, |d| d.w_full())
+                    // The chunks of one message share a width, also under
+                    // photos, which can be wider than a short bubble.
+                    .when_some(prompt_width.filter(|_| photos_above), |d, width| d.w(width))
+                    .when(photos_above, |d| d.min_w_0().max_w_full())
                     .relative()
                     .flex()
                     .flex_col()
@@ -5967,7 +5985,7 @@ impl TranscriptView {
                     // Photos and their bubble enter as one message.
                     Some(photos) => div()
                         .min_w_0()
-                        .max_w_full()
+                        .w_full()
                         .flex()
                         .flex_col()
                         .items_end()
@@ -6116,7 +6134,16 @@ impl TranscriptView {
                                     .relative()
                                     .min_w_0()
                                     .when(user && self.chat_layout, |d| d.max_w(PROMPT_BUBBLE_MAX))
-                                    .when_some(prompt_width, |d, width| d.w(width))
+                                    // Under photos the bubble takes the shared width itself, so
+                                    // photos wider than it are not squeezed into it.
+                                    // The photos' column then lays out against the full
+                                    // cap, as a bubble without photos does, so the bubble
+                                    // hugs its text, button and chips.
+                                    .when(photos_above, |d| d.w_full())
+                                    .when_some(
+                                        prompt_width.filter(|_| !photos_above),
+                                        |d, width| d.w(width),
+                                    )
                                     .when(user && !self.chat_layout, |d| d.w_full())
                                     .when(!user, |d| d.w_full())
                                     .when(row.work, |d| {
@@ -7111,6 +7138,296 @@ mod scroll_tests {
         let (left, right, height) = bubble_of("oke", false, cx);
         assert!(right - left < 96., "a short message still hugs its text");
         assert!(height < 48., "and stays on one line, got {height}");
+    }
+
+    /// Where a message's bubbles and photos landed, in logical pixels.
+    #[derive(Debug, PartialEq)]
+    struct PhotoLayout {
+        /// `(left, right, top, bottom)` of every bubble, top to bottom.
+        bubbles: Vec<(f32, f32, f32, f32)>,
+        /// `(left, right, top, bottom)` of every photo tile.
+        tiles: Vec<(f32, f32, f32, f32)>,
+        /// Space from the last bubble down to the window's bottom edge. The
+        /// transcript follows its tail, so a row measured taller than it is
+        /// pushes the bubble up by the difference.
+        below_bubble: f32,
+    }
+
+    /// A real PNG of the given size, so a photo decodes to that shape.
+    fn png(dir: &std::path::Path, name: &str, width: u32, height: u32) -> std::path::PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        let path = dir.join(name);
+        image::RgbaImage::new(width, height).save(&path).unwrap();
+        path
+    }
+
+    fn photo_layout(
+        cx: &mut TestAppContext,
+        window: gpui::WindowHandle<TranscriptView>,
+        mut rows: Vec<Row>,
+        photos: &[std::path::PathBuf],
+        expand: bool,
+    ) -> PhotoLayout {
+        if !photos.is_empty() {
+            rows.push(Row {
+                role: monocode_core::transcript::attachments::ROLE.into(),
+                text: monocode_core::transcript::attachments::from_paths(photos).to_string(),
+                first: true,
+                sent_at: None,
+            });
+        }
+        rows.push(row("assistant", "Answer"));
+        window
+            .update(cx, |view, _, cx| {
+                *view = TranscriptView::new();
+                view.mono_mode("cat", 0xe86b5f, "MonoCat");
+                view.patch(0, rows, cx);
+                if expand {
+                    view.toggle_prompt(0, cx);
+                }
+                settle(view, cx);
+            })
+            .unwrap();
+        // The photos decode on a background thread, then the row is measured
+        // again; draw until both happened.
+        for _ in 0..4 {
+            cx.run_until_parked();
+            window.update(cx, |_, _, cx| cx.notify()).unwrap();
+            cx.refresh().unwrap();
+        }
+        cx.run_until_parked();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let tiles: Vec<_> = ["transcript-image-0", "transcript-image-1"]
+            .into_iter()
+            .filter_map(|selector| visual.debug_bounds(selector))
+            .collect();
+        window
+            .update(visual, |_, window, _| {
+                let scale = window.scale_factor();
+                let flat = |b: Bounds<Pixels>| {
+                    (
+                        f32::from(b.left()),
+                        f32::from(b.right()),
+                        f32::from(b.top()),
+                        f32::from(b.bottom()),
+                    )
+                };
+                let mut bubbles: Vec<_> = window
+                    .painted_quads()
+                    .into_iter()
+                    .filter(|quad| quad.background == user_bubble_fill().into())
+                    .map(|quad| {
+                        let b = quad.bounds;
+                        (
+                            b.left().0 / scale,
+                            b.right().0 / scale,
+                            b.top().0 / scale,
+                            b.bottom().0 / scale,
+                        )
+                    })
+                    .collect();
+                bubbles.sort_by(|a, b| a.2.total_cmp(&b.2));
+                let last = bubbles.last().unwrap().3;
+                PhotoLayout {
+                    below_bubble: f32::from(window.viewport_size().height) - last,
+                    bubbles,
+                    tiles: tiles.into_iter().map(flat).collect(),
+                }
+            })
+            .unwrap()
+    }
+
+    fn photo_window(cx: &mut TestAppContext) -> gpui::WindowHandle<TranscriptView> {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(900.), px(1000.)),
+                    ))),
+                    ..Default::default()
+                },
+                |_, cx| cx.new(|_| TranscriptView::new()),
+            )
+            .unwrap()
+        })
+    }
+
+    /// A temp directory that is removed even when an assertion panics.
+    struct TempDir(std::path::PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).ok();
+        }
+    }
+
+    #[gpui::test]
+    fn photos_leave_the_bubble_as_it_would_be_without_them(cx: &mut TestAppContext) {
+        let window = photo_window(cx);
+        let dir = TempDir(
+            std::env::temp_dir().join(format!("zptah-photo-layout-{}", std::process::id())),
+        );
+        let wide = png(&dir.0, "wide.png", 2014, 150);
+        let tall = png(&dir.0, "tall.png", 150, 2014);
+        let normal = png(&dir.0, "normal.png", 1920, 1080);
+        let note = dir.0.join("note.txt");
+        std::fs::write(&note, "a note").unwrap();
+        let long_lines = (0..5)
+            .map(|n| format!("line {n} that is long enough to wrap inside the bubble. ").repeat(6))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let chunked = format!(
+            "{}\n{}\n{}",
+            "x\n".repeat(12),
+            "wide text ".repeat(20),
+            "y\n".repeat(12)
+        );
+        let unbroken = format!("https://example.com/{}", "a".repeat(400));
+        let size_of = |l: &PhotoLayout| {
+            let first = l.bubbles[0];
+            let last = l.bubbles.last().unwrap();
+            (first.1 - first.0, last.3 - first.2)
+        };
+        for (name, text) in [
+            ("short", "oke".to_owned()),
+            ("long lines", long_lines),
+            ("chunked", chunked),
+            (
+                "chunked narrow",
+                format!(
+                    "{}a medium length line\n{}",
+                    "x\n".repeat(12),
+                    "y\n".repeat(12)
+                ),
+            ),
+            ("unbroken", unbroken),
+            ("medium", "a message of medium length, ".repeat(6)),
+            ("five short lines", "a\nb\nc\nd\ne".to_owned()),
+            (
+                "one line wider than the photo",
+                "a single line of about three hundred pixels".to_owned(),
+            ),
+        ] {
+            for expand in [false, true] {
+                let mut transcript = monocode_core::transcript::Transcript::default();
+                transcript.begin("user");
+                transcript.append(&text);
+                let rows = transcript.rows;
+                let bare = photo_layout(cx, window, rows.clone(), &[], expand);
+                // Files stay inside the bubble: the chip makes it taller.
+                for files in [vec![], vec![note.clone()]] {
+                    let plain = photo_layout(cx, window, rows.clone(), &files, expand);
+                    assert!(plain.tiles.is_empty());
+                    if !files.is_empty() {
+                        assert!(
+                            size_of(&plain).1 > size_of(&bare).1,
+                            "{name}: the file chip sits inside the bubble"
+                        );
+                        let first = plain.bubbles[0];
+                        assert!(
+                            plain
+                                .bubbles
+                                .iter()
+                                .all(|b| b.0 == first.0 && b.1 == first.1),
+                            "{name}: one width and right edge for every chunk"
+                        );
+                    }
+                    // The frame each photo is drawn in, at its own shape.
+                    for (shapes, photos, frames) in [
+                        ("wide", vec![wide.clone()], vec![(240., 72.)]),
+                        ("tall", vec![tall.clone()], vec![(72., 240.)]),
+                        ("normal", vec![normal.clone()], vec![(240., 135.)]),
+                        (
+                            "two",
+                            vec![wide.clone(), tall.clone()],
+                            vec![(240., 72.), (72., 240.)],
+                        ),
+                        (
+                            "fake path",
+                            vec![std::path::PathBuf::from("/tmp/none.png")],
+                            vec![(240., 240.)],
+                        ),
+                    ] {
+                        let sent: Vec<_> = files.iter().chain(&photos).cloned().collect();
+                        let with = photo_layout(cx, window, rows.clone(), &sent, expand);
+                        let label = format!(
+                            "{name} + {} file(s) with {shapes}, expanded {expand}",
+                            files.len()
+                        );
+                        assert_eq!(with.tiles.len(), photos.len(), "{label}: tiles");
+                        let sizes: Vec<_> =
+                            with.tiles.iter().map(|t| (t.1 - t.0, t.3 - t.2)).collect();
+                        assert_eq!(sizes, frames, "{label}: frame sizes");
+                        assert_eq!(size_of(&with), size_of(&plain), "{label}: same bubble size");
+                        assert_eq!(
+                            with.bubbles.iter().map(|b| (b.0, b.1)).collect::<Vec<_>>(),
+                            plain.bubbles.iter().map(|b| (b.0, b.1)).collect::<Vec<_>>(),
+                            "{label}: same edges for every chunk"
+                        );
+                        assert_eq!(
+                            with.below_bubble, plain.below_bubble,
+                            "{label}: no stale height under the bubble"
+                        );
+                        let top = with.bubbles[0].2;
+                        let bottoms: Vec<_> = with.tiles.iter().map(|t| t.3).collect();
+                        assert!(
+                            bottoms.iter().all(|b| *b == bottoms[0]),
+                            "{label}: tiles share a baseline"
+                        );
+                        assert!(
+                            bottoms[0] + 4. <= top,
+                            "{label}: photos above the bubble: {:?}",
+                            with.tiles
+                        );
+                        let right = with.tiles.iter().map(|t| t.1).fold(0., f32::max);
+                        assert_eq!(right, with.bubbles[0].1, "{label}: photos align right");
+                    }
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn blank_trailing_chunks_and_whitespace_only_messages_keep_their_bubble(
+        cx: &mut TestAppContext,
+    ) {
+        let window = photo_window(cx);
+        let layout = |text: &str, cx: &mut TestAppContext| {
+            let mut transcript = monocode_core::transcript::Transcript::default();
+            transcript.begin("user");
+            transcript.append(text);
+            photo_layout(cx, window, transcript.rows, &[], true)
+        };
+        // Many trailing newlines after a long message are not another bubble.
+        let body = "line\n".repeat(12);
+        let tidy = layout(body.trim_end(), cx);
+        let padded = layout(&format!("{body}{}", "\n".repeat(30)), cx);
+        assert_eq!(padded.bubbles, tidy.bubbles, "no empty tail chunk");
+        // A message of only whitespace still has a bubble with a line in it.
+        let blank = layout("   \n  ", cx);
+        assert_eq!(blank.bubbles[0].3 - blank.bubbles[0].2, 56.);
+    }
+
+    #[gpui::test]
+    fn trailing_whitespace_adds_no_blank_lines_to_a_bubble(cx: &mut TestAppContext) {
+        let window = photo_window(cx);
+        let bubble_height = |text: &str, cx: &mut TestAppContext| {
+            let mut transcript = monocode_core::transcript::Transcript::default();
+            transcript.begin("user");
+            transcript.append(text);
+            let layout = photo_layout(cx, window, transcript.rows, &[], true);
+            let bubble = layout.bubbles.last().copied().unwrap();
+            (bubble.3 - layout.bubbles[0].2, layout.below_bubble)
+        };
+        let trimmed = bubble_height("first line\nsecond line", cx);
+        for padded in [
+            "first line\nsecond line\n",
+            "first line\nsecond line\n\n\n",
+            "first line\nsecond line   \n \n",
+        ] {
+            assert_eq!(bubble_height(padded, cx), trimmed, "{padded:?}");
+        }
     }
 
     #[gpui::test]

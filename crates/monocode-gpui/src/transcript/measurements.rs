@@ -70,6 +70,17 @@ pub(super) fn prompt_fingerprint(rows: &[UiRow], attachments: &[attachments::Att
     state.finish()
 }
 
+/// A sent message's last chunk as it is drawn and measured: trailing
+/// whitespace would add blank lines under the last line. Text that is only
+/// whitespace is kept, so it still draws what it did.
+pub(super) fn sent_text(text: SharedString) -> SharedString {
+    match text.trim_end() {
+        "" => text,
+        trimmed if trimmed.len() == text.len() => text,
+        trimmed => SharedString::from(trimmed.to_owned()),
+    }
+}
+
 /// Shapes a user bubble's text as render lays it out.
 pub(super) fn shape_prompt(
     text: SharedString,
@@ -118,18 +129,29 @@ impl TranscriptView {
         if !self.chat_layout || message.role != "user" || (row.first && row.last) {
             return None;
         }
+        // A Mono chat's photos sit above the bubble, so only the files left in
+        // it need the full column for their chips.
+        let in_bubble = if self.mono {
+            message
+                .attachments
+                .iter()
+                .any(|file| !attachments::is_photo(file))
+        } else {
+            !message.attachments.is_empty()
+        };
         let fingerprint = message.prompt_fingerprint;
         if let Some((cached, width)) = self.measurements.prompt_widths.get(&message.start)
             && *cached == fingerprint
         {
             return Some(*width);
         }
-        let width = if message.attachments.is_empty() {
+        let width = if !in_bubble {
             prompt_bubble_width(
                 self.rows[message.display_start..]
                     .iter()
                     .take_while(|other| other.message == row.message)
                     .filter_map(|other| match &other.body {
+                        Body::Plain(text) if other.last => Some(sent_text(text.clone())),
                         Body::Plain(text) => Some(text.clone()),
                         _ => None,
                     })
