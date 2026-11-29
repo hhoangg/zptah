@@ -15,11 +15,13 @@ mod code;
 mod command;
 mod context_menu;
 mod edit_history;
+mod highlight;
 mod links;
 mod mention;
 mod prompt_history;
 mod spelling;
 pub(crate) use command::{Command, CommandRemoved};
+pub(crate) use highlight::{HighlightRun, Highlighter, template_highlights};
 use mention::{DisplayLayout, MentionIcon};
 pub(crate) use prompt_history::recall_order;
 
@@ -252,6 +254,11 @@ pub struct Input {
     selection: Range<usize>,
     reversed: bool,
     marked: Option<Range<usize>>,
+    /// Opt-in chip highlights computed from the content (see `highlight.rs`).
+    highlighter: Option<Highlighter>,
+    highlight_runs: Vec<HighlightRun>,
+    /// The content `highlight_runs` was computed for.
+    highlight_for: Option<SharedString>,
     composer_tokens: Vec<Range<usize>>,
     /// The subset of `composer_tokens` that resolved to a provider account (Mono composers).
     account_tokens: Vec<Range<usize>>,
@@ -337,6 +344,9 @@ impl Input {
             selection: 0..0,
             reversed: false,
             marked: None,
+            highlighter: None,
+            highlight_runs: Vec::new(),
+            highlight_for: None,
             composer_tokens: Vec::new(),
             account_tokens: Vec::new(),
             inline_commands: false,
@@ -733,6 +743,22 @@ impl Input {
             return None;
         }
         monocode_core::composer::token_at(&self.content, self.cursor())
+    }
+    /// Draws the ranges `highlighter` finds in the content as chips. Off by default.
+    pub(crate) fn set_highlighter(&mut self, highlighter: Highlighter) {
+        self.highlighter = Some(highlighter);
+        self.highlight_for = None;
+    }
+    /// The chip runs of the current content, recomputed only when the content changed since
+    /// the last call, so painting and scrolling never rescan the text.
+    pub(crate) fn highlight_runs(&mut self) -> &[HighlightRun] {
+        if let Some(highlighter) = self.highlighter
+            && self.highlight_for.as_ref() != Some(&self.content)
+        {
+            self.highlight_runs = highlighter(&self.content);
+            self.highlight_for = Some(self.content.clone());
+        }
+        &self.highlight_runs
     }
     pub(crate) fn highlight_composer_tokens(
         &mut self,
@@ -1684,6 +1710,8 @@ struct PaintState {
     lines: Vec<WrappedLine>,
     scroll: Point<Pixels>,
     layout: DisplayLayout,
+    /// Chip highlights in display offsets.
+    chips: Vec<HighlightRun>,
 }
 impl IntoElement for InputElement {
     type Element = Self;
@@ -1758,6 +1786,10 @@ impl Element for InputElement {
         w: &mut Window,
         cx: &mut App,
     ) -> PaintState {
+        // Refresh the cached chip runs first; this is a no-op unless the content changed.
+        self.input.update(cx, |input, _| {
+            input.highlight_runs();
+        });
         let i = self.input.read(cx);
         let style = w.text_style();
         let placeholder = i.content.is_empty();
@@ -1796,6 +1828,17 @@ impl Element for InputElement {
                 })
                 .collect()
         };
+        let chips: Vec<_> = if placeholder {
+            Vec::new()
+        } else {
+            i.highlight_runs
+                .iter()
+                .map(|run| HighlightRun {
+                    range: to_display(run.range.start)..to_display(run.range.end),
+                    ink: run.ink,
+                })
+                .collect()
+        };
         let marked = i
             .marked
             .as_ref()
@@ -1818,6 +1861,7 @@ impl Element for InputElement {
             .map(|(range, _)| range)
             .chain(marked.iter())
             .chain(links.iter())
+            .chain(chips.iter().map(|run| &run.range))
         {
             boundaries.extend([range.start, range.end]);
         }
@@ -1845,6 +1889,8 @@ impl Element for InputElement {
                     }
                 } else if links.iter().any(|range| range.contains(&at)) {
                     crate::theme::accent_color()
+                } else if let Some(chip) = chips.iter().find(|run| run.range.contains(&at)) {
+                    (chip.ink)()
                 } else {
                     run.color
                 };
@@ -1941,6 +1987,7 @@ impl Element for InputElement {
             lines,
             scroll: point(scroll_x, scroll_y),
             layout,
+            chips,
         }
     }
     fn paint(
@@ -1985,6 +2032,43 @@ impl Element for InputElement {
             for line in &state.lines {
                 let height = line.size(line_height).height;
                 if y + height >= bounds.top() && y < bounds.bottom() {
+                    for chip in &state.chips {
+                        let range = &chip.range;
+                        if range.end <= base || range.start > base + line.len() {
+                            continue;
+                        }
+                        let start = range.start.saturating_sub(base).min(line.len());
+                        let end = range.end.saturating_sub(base).min(line.len());
+                        let (Some(a), Some(b)) = (
+                            line.position_for_index(start, line_height),
+                            line.position_for_index(end, line_height),
+                        ) else {
+                            continue;
+                        };
+                        let ink = (chip.ink)();
+                        let (mut tint, mut edge) = (ink, ink);
+                        tint.a *= 0.12;
+                        edge.a *= 0.4;
+                        let mut sy = a.y;
+                        while sy <= b.y {
+                            let left = if sy == a.y { a.x } else { px(0.) };
+                            let right = if sy == b.y { b.x } else { bounds.size.width };
+                            // A little inset so adjacent rows and the caret stay readable.
+                            w.paint_quad(
+                                fill(
+                                    Bounds::new(
+                                        point(x + left, y + sy + px(1.)),
+                                        size((right - left).max(px(1.)), line_height - px(2.)),
+                                    ),
+                                    tint,
+                                )
+                                .corner_radii(px(3.))
+                                .border_widths(px(1.))
+                                .border_color(edge),
+                            );
+                            sy += line_height;
+                        }
+                    }
                     let start = selection.start.saturating_sub(base).min(line.len());
                     let end = selection.end.saturating_sub(base).min(line.len());
                     if start < end {

@@ -133,3 +133,76 @@ fn a_field_variable_leaves_the_caret_before_the_closing_braces(cx: &mut TestAppC
         });
     });
 }
+
+/// The byte ranges the field `spec` draws as chips, after the page painted.
+fn chips_of(
+    s: &crate::monos::tests::Setup,
+    visual: &mut gpui::VisualTestContext,
+    spec: BoardField,
+) -> Vec<std::ops::Range<usize>> {
+    visual.run_until_parked();
+    let mut out = Vec::new();
+    do_with(s, visual, |m, cx| {
+        let field = m.fields[&spec.key()].clone();
+        out = field.update(cx, |f, _| {
+            f.highlight_runs().iter().map(|r| r.range.clone()).collect()
+        });
+    });
+    out
+}
+
+#[gpui::test]
+fn the_prompt_draws_each_variable_as_a_chip_and_follows_edits_and_inserts(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let mut visual = open_board(&s, &ticket(json!({})), cx);
+    let visual = &mut visual;
+    event(&s, visual, GraphEvent::Click("review".into()));
+    let prompt = BoardField::Prompt("review".into());
+    let text = "Sửa {{trigger.item.title}} tại {{trigger.item.url}}";
+    type_in(&s, visual, prompt.clone(), text);
+    let first = text.find("{{").unwrap();
+    let second = text.rfind("{{").unwrap();
+    assert_eq!(
+        chips_of(&s, visual, prompt.clone()),
+        [
+            first..first + "{{trigger.item.title}}".len(),
+            second..second + "{{trigger.item.url}}".len()
+        ]
+    );
+    // The stored text is exactly what was typed.
+    assert_eq!(prompt_of(node_of(&s, visual, "review")), text);
+    // An edit moves the chips.
+    type_in(&s, visual, prompt.clone(), "x {{a}}");
+    assert_eq!(chips_of(&s, visual, prompt.clone()), vec![2..7]);
+    // Clicking an available variable adds a chip for it.
+    do_with(&s, visual, |m, cx| {
+        let field = m.fields[&prompt.key()].clone();
+        field.update(cx, |f, cx| f.select_range(1..1, cx));
+    });
+    click_in_inspector(visual, "wf-var:{{dev.pr_url}}");
+    assert_eq!(
+        prompt_of(node_of(&s, visual, "review")),
+        "x{{dev.pr_url}} {{a}}"
+    );
+    assert_eq!(chips_of(&s, visual, prompt), [1..15, 16..21]);
+}
+
+#[gpui::test]
+fn only_templated_fields_draw_chips(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let mut visual = open_board(&s, &ticket(json!({})), cx);
+    let visual = &mut visual;
+    event(&s, visual, GraphEvent::Click("report".into()));
+    type_in(
+        &s,
+        visual,
+        BoardField::Command("report".into()),
+        "echo {{each.results}}",
+    );
+    assert_eq!(
+        chips_of(&s, visual, BoardField::Command("report".into())),
+        vec![5..21]
+    );
+    type_in(&s, visual, BoardField::Title("report".into()), "Say {{x}}");
+    assert!(chips_of(&s, visual, BoardField::Title("report".into())).is_empty());
+}

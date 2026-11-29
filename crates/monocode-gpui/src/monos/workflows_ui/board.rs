@@ -107,6 +107,22 @@ impl BoardField {
         format!("wf-b:{self:?}")
     }
 
+    /// Fields whose text may hold `{{...}}` variable references; they draw those as chips.
+    fn templated(&self) -> bool {
+        matches!(
+            self,
+            Self::SummaryTemplate
+                | Self::Prompt(_)
+                | Self::Command(_)
+                | Self::Condition(_)
+                | Self::IfQuestion(_)
+                | Self::SwitchValue(_)
+                | Self::SwitchQuestion(_)
+                | Self::List(_)
+                | Self::LoopCondition(_)
+        )
+    }
+
     fn commits(&self) -> bool {
         matches!(
             self,
@@ -857,6 +873,9 @@ impl Monos {
                 Input::field(label.to_string(), label.to_string(), content(0.35), cx)
             };
             f.set_font_size(12.);
+            if spec.templated() {
+                f.set_highlighter(input::template_highlights);
+            }
             f.set_placeholder(placeholder.to_string(), cx);
             if let Some(max) = max {
                 f.set_max_chars(max);
