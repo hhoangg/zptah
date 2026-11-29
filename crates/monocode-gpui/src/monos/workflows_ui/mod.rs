@@ -615,6 +615,36 @@ impl Monos {
         pick: Pick,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.workflow_select(id, label, selected, choices, current, pick, false, cx)
+    }
+
+    /// The select of an inspector row: the same control as `workflow_picker`, over its column.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn workflow_field(
+        &mut self,
+        id: String,
+        label: String,
+        selected: String,
+        choices: Vec<(String, String)>,
+        current: String,
+        pick: Pick,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.workflow_select(id, label, selected, choices, current, pick, true, cx)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn workflow_select(
+        &mut self,
+        id: String,
+        label: String,
+        selected: String,
+        choices: Vec<(String, String)>,
+        current: String,
+        pick: Pick,
+        full: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let anchor = AnchorSlot::default();
         let focus = self.workflow_focus(&id, cx);
         let keyboard = (
@@ -629,30 +659,13 @@ impl Monos {
         let selector = id.clone();
         let (open_label, open_choices, open_current, open_pick, open_anchor) =
             (label.clone(), choices, current, pick, anchor.clone());
-        div()
-            .id(element_id)
+        view::select_trigger(element_id, selected.clone(), None, &anchor, full)
             .debug_selector(move || selector.clone())
             .role(Role::ComboBox)
             .aria_label(format!("{label}: {selected}"))
             .aria_expanded(expanded)
             .track_focus(&focus)
             .tab_index(0)
-            .relative()
-            .h(px(28.))
-            .max_w_full()
-            .flex_shrink_0()
-            .px_2()
-            .rounded_md()
-            .bg(content(0.1))
-            .hover(|s| s.bg(content(0.14)))
-            .flex()
-            .items_center()
-            .gap_1()
-            .text_size(px(12.))
-            .line_height(px(16.))
-            .child(anchor.probe())
-            .child(div().min_w_0().truncate().child(selected))
-            .child(icon("chevron-down", 12.))
             .on_key_down(
                 cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
                     if matches!(

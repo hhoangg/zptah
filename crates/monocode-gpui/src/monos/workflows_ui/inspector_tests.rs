@@ -984,3 +984,55 @@ fn backspace_and_delete_in_an_inspector_field_do_not_delete_the_selected_node(
     assert_eq!(node_ids(&s, visual), ids);
     assert!(ids.contains(&"dev".to_string()));
 }
+
+#[gpui::test]
+fn every_select_of_a_step_is_the_shared_full_width_field(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let mut visual = open_board(&s, &ticket(json!({})), cx);
+    let visual = &mut visual;
+    event(&s, visual, GraphEvent::Click("fetch".into()));
+    visual.run_until_parked();
+    // `pick_row` is the only builder of a row's select and it makes `workflow_field`; the model
+    // trigger is built by the same `select_trigger`. So all of them share the field column.
+    let model = visual.debug_bounds("wf-model").expect("the model field");
+    for selector in [
+        "wf-pick:Project(\"fetch\")",
+        "wf-pick:Checkout(\"fetch\")",
+        "wf-pick:NestUnder(\"fetch\")",
+    ] {
+        let field = visual
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is not drawn"));
+        assert_eq!(field.size.width, model.size.width, "{selector}");
+        assert_eq!(field.left(), model.left(), "{selector}");
+        assert_eq!(field.size.height, model.size.height, "{selector}");
+    }
+    let inspector = visual.debug_bounds("wf-inspector").unwrap();
+    assert!(model.size.width > gpui::px(120.));
+    assert!(model.right() <= inspector.right());
+    // The helper text starts under the field, not under the label.
+    let note = visual.debug_bounds("wf-model-default").expect("the note");
+    assert_eq!(note.left(), model.left());
+    assert_eq!(note.size.width, model.size.width);
+    assert!(note.top() >= model.bottom());
+}
+
+#[gpui::test]
+fn the_model_issue_is_aligned_under_the_field_column(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let mut w = ticket(json!({}));
+    if let NodeKind::Session { model, .. } = &mut w.nodes[1].kind {
+        *model = Some("claude-sonnet-5-5".into());
+    }
+    crate::monos::tests::set_probes(&s, cx, |p| {
+        *p = crate::workflows::Probes::new().with_probe(listing)
+    });
+    let mut visual = open_board(&s, &w, cx);
+    let visual = &mut visual;
+    event(&s, visual, GraphEvent::Click("fetch".into()));
+    visual.run_until_parked();
+    let model = visual.debug_bounds("wf-model").unwrap();
+    let issue = visual.debug_bounds("wf-model-issue").unwrap();
+    assert_eq!(issue.left(), model.left());
+    assert!(issue.top() >= model.bottom());
+}

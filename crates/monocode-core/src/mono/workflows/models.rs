@@ -274,10 +274,33 @@ fn resolve<'a>(catalog: &'a ModelCatalog, harness: &str, value: &str) -> Option<
         return Some(Resolved::Unjudged);
     };
     let native = native_model(value, harness)?;
-    list.iter()
-        .find(|m| m.id == native || m.alias_target.as_deref() == Some(native.as_str()))
-        .map(Resolved::Found)
+    let listed = list
+        .iter()
+        .find(|m| m.id == native || m.alias_target.as_deref() == Some(native.as_str()));
+    if listed.is_some() {
+        return listed.map(Resolved::Found);
+    }
+    // A stable CLI alias the picker always offers is accepted even when this catalog does not
+    // list it: the CLI starts with it. A listed model of that family gives its efforts.
+    if harness == "claude" && CLAUDE_ALIASES.contains(&native.as_str()) {
+        let family = format!("claude-{native}-");
+        return Some(
+            list.iter()
+                .find(|m| {
+                    m.id.starts_with(&family)
+                        || m.alias_target
+                            .as_deref()
+                            .is_some_and(|t| t.starts_with(&family))
+                })
+                .map_or(Resolved::Unjudged, Resolved::Found),
+        );
+    }
+    None
 }
+
+/// The stable Claude CLI aliases. The model picker offers them while the catalog loads or when
+/// it does not list them, so the validator accepts them too, whatever the catalog says.
+pub const CLAUDE_ALIASES: [&str; 3] = ["sonnet", "opus", "haiku"];
 
 /// The id a session node stores for the model a native picker chose (`native` is the id the
 /// CLI is started with; None is the harness's own default). It is spelled as the React app
@@ -1008,5 +1031,42 @@ mod tests {
             effort: None,
         });
         assert_eq!(harnesses_used(&pinned), vec![Kind::Codex]);
+    }
+
+    #[test]
+    fn the_stable_claude_aliases_are_accepted_whether_or_not_the_catalog_lists_them() {
+        // The test catalog lists no bare `opus`, `sonnet` or `haiku`, yet the picker offers them.
+        for alias in CLAUDE_ALIASES {
+            let w = session(&format!(r#""model":"claude:{alias}""#));
+            assert_eq!(issues(&w), [], "claude:{alias}");
+        }
+        // An alias of a listed family still reads that model's efforts.
+        let w = session(r#""model":"claude:opus","effort":"nope""#);
+        assert_eq!(issues(&w), [issue(effort_unavailable("nope"))],);
+        // A listed alias is found as before.
+        let mut listed = catalog(true);
+        listed.harnesses.iter_mut().for_each(|h| {
+            if h.id == "claude" {
+                h.models.as_mut().unwrap().push(model("opus", &["low"]));
+            }
+        });
+        let w = session(r#""model":"claude:opus","effort":"low""#);
+        assert_eq!(session_model_issues(&w, &listed), []);
+    }
+
+    #[test]
+    fn an_unknown_claude_model_is_still_flagged_next_to_the_aliases() {
+        for bad in [
+            "claude:nope",
+            "claude:opusx",
+            "claude:sonnet[1m]",
+            "claude:fable",
+        ] {
+            let w = session(&format!(r#""model":"{bad}""#));
+            assert_eq!(issues(&w), [issue(unavailable(bad))], "{bad}");
+        }
+        // The aliases are Claude's: another harness does not get them.
+        let w = session(r#""model":"grok:opus""#);
+        assert_eq!(issues(&w), [issue(unavailable("grok:opus"))]);
     }
 }

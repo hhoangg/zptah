@@ -5,7 +5,7 @@ use super::super::*;
 use super::Pick;
 use super::board::{BoardField, BoardPick};
 use super::page::{basename, value_text};
-use super::view::{hint, property, section};
+use super::view::{LABEL_COLUMN, LABEL_GAP, field_note, property, section, select_trigger};
 use crate::pickers::{ModelList, ModelPicked, cached_model_name};
 use crate::popover::Align;
 use gpui::{Div, Stateful};
@@ -127,33 +127,28 @@ impl Monos {
             .child(
                 div()
                     .px_4()
-                    .pt_3()
                     .flex()
                     .flex_col()
-                    .gap_1p5()
+                    .gap_0p5()
                     .child(property("Opens as", surface_control))
                     .when_some(reason, |d, reason| {
                         d.child(
-                            div()
+                            field_note(format!("Terminal is not available: {reason}"))
+                                .pl(px(LABEL_COLUMN + LABEL_GAP + 8.))
                                 .id("wf-surface-reason")
                                 .debug_selector(|| "wf-surface-reason".into())
-                                .text_size(px(11.))
-                                .line_height(px(16.))
-                                .text_color(content(0.45))
-                                .child(format!("Terminal is not available: {reason}")),
+                                .text_color(content(0.45)),
                         )
                     })
                     .child(property("Ends", mode_control))
                     .child(
-                        div()
-                            .text_size(px(11.))
-                            .line_height(px(16.))
-                            .text_color(content(0.35))
-                            .child(if mode == SessionMode::WaitForMe {
-                                "After the first turn you chat on in the session, then press Continue or Fail step."
-                            } else {
-                                "The step ends when the first turn ends."
-                            }),
+                        field_note(if mode == SessionMode::WaitForMe {
+                            "After the first turn you chat on in the session, then press Continue or Fail step."
+                        } else {
+                            "The step ends when the first turn ends."
+                        })
+                        .pl(px(LABEL_COLUMN + LABEL_GAP + 8.))
+                        .text_color(content(0.35)),
                     ),
             )
             .child(
@@ -189,52 +184,34 @@ impl Monos {
         let anchor = b.model_anchor.clone();
         let label = cached_model_name(state.kind, state.native.as_deref());
         let id = node.id.clone();
-        let picker = div()
-            .id("wf-model")
-            .debug_selector(|| "wf-model".into())
-            .role(Role::Button)
-            .aria_label(format!("Model: {label}"))
-            .relative()
-            .cursor_pointer()
-            .h(px(28.))
-            .max_w_full()
-            .px_2()
-            .rounded_md()
-            .flex()
-            .items_center()
-            .gap_1p5()
-            .text_size(px(12.))
-            .hover(|s| s.bg(content(0.08)))
-            .child(div().absolute().size_full().child(anchor.probe()))
-            .child(provider_icon(state.kind.id(), 14.))
-            .child(div().min_w_0().truncate().child(label))
-            .child(icon("chevron-down", 12.))
-            .on_click(cx.listener({
-                let id = id.clone();
-                move |this, _, window, cx| this.board_open_model_picker(&id, window, cx)
-            }));
+        let picker = select_trigger(
+            "wf-model",
+            label.clone(),
+            Some(provider_icon(state.kind.id(), 14.).into_any_element()),
+            &anchor,
+            true,
+        )
+        .debug_selector(|| "wf-model".into())
+        .role(Role::Button)
+        .aria_label(format!("Model: {label}"))
+        .cursor_pointer()
+        .on_click(cx.listener({
+            let id = id.clone();
+            move |this, _, window, cx| this.board_open_model_picker(&id, window, cx)
+        }));
         let reset_id = id.clone();
         let under = if state.unset {
-            div()
-                .pb_0p5()
-                .text_size(px(11.))
-                .text_color(content(0.35))
-                .child("App default")
-                .into_any_element()
+            field_note("App default").into_any_element()
         } else {
-            div()
+            field_note("Use app default")
                 .id("wf-model-default")
                 .debug_selector(|| "wf-model-default".into())
                 .role(Role::Button)
                 .aria_label("Use app default")
                 .cursor_pointer()
                 .rounded_sm()
-                .px_1p5()
-                .py_0p5()
-                .text_size(px(11.))
                 .text_color(content(0.55))
                 .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
-                .child("Use app default")
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.board_node_edit(
                         &reset_id,
@@ -256,26 +233,12 @@ impl Monos {
                 }))
                 .into_any_element()
         };
-        let mut out = vec![
-            property(
-                "Model",
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_start()
-                    .child(picker)
-                    .child(under),
-            )
-            .into_any_element(),
-        ];
+        // The note and the error sit in the field's column, under the field.
+        let mut column = div().flex().flex_col().child(picker).child(under);
         if let Some(problem) = problem {
-            out.push(
-                div()
-                    .debug_selector(|| "wf-model-issue".into())
-                    .child(hint(problem))
-                    .into_any_element(),
-            );
+            column = column.child(field_note(problem).debug_selector(|| "wf-model-issue".into()));
         }
+        let mut out = vec![property("Model", column).into_any_element()];
         if !efforts.is_empty() {
             let current = match &node.kind {
                 NodeKind::Session { effort, .. } => effort.clone().unwrap_or_default(),

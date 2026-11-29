@@ -256,7 +256,7 @@ impl Monos {
         cx: &mut Context<Self>,
     ) -> Div {
         let id = format!("wf-pick:{pick:?}");
-        let picker = self.workflow_picker(
+        let picker = self.workflow_field(
             id,
             label.to_string(),
             selected.to_string(),

@@ -320,6 +320,110 @@ mod model_label_tests {
             .collect()
     }
 
+    /// A workflow with one session step that stores `model` for the Claude harness.
+    fn step_storing(model: &str) -> monocode_core::mono::workflows::model::Workflow {
+        let text = serde_json::json!([{
+            "id": "wf-abcd1234", "name": "Picker", "inputs": {"project": {"type": "project"}},
+            "inputValues": {"project": "/work/api"},
+            "nodes": [
+                {"id": "start", "type": "manual"},
+                {"id": "hi", "type": "session", "project": "{{inputs.project}}", "prompt": "hi",
+                 "checkout": "root", "output": {}, "harness": "claude", "model": model}
+            ],
+            "edges": [{"from": "start", "to": "hi"}], "enabled": false, "createdAt": 0
+        }])
+        .to_string();
+        monocode_core::mono::workflows::parse::parse_workflows(&text)
+            .pop()
+            .expect("the fixture is a workflow")
+    }
+
+    fn claude_model(id: &str, alias_target: Option<&str>) -> Model {
+        Model {
+            id: id.into(),
+            name: id.into(),
+            alias_target: alias_target.map(Into::into),
+            efforts: Vec::new(),
+            default_effort: None,
+            fast: false,
+            thinking: false,
+            default: false,
+            tiers: Vec::new(),
+            controls: Vec::new(),
+        }
+    }
+
+    /// What the workflow inspector's model picker can write for Claude, then what the validator
+    /// says about it: every option the picker offers, with the catalog it was built from and
+    /// without one (the aliases it offers while the list loads), must validate, and the picker's
+    /// selected state must agree.
+    #[gpui::test]
+    fn every_claude_model_the_picker_offers_validates_and_reads_as_selected(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use monocode_core::mono::workflows::models::{
+            ModelCatalog, Probe, session_node_problem, stored_model_id,
+        };
+        // The list a CLI answered with: concrete ids, aliases of them, and one without Opus.
+        let listed = vec![
+            claude_model("claude-sonnet-5-5", None),
+            claude_model("claude-sonnet-5", None),
+            claude_model("claude-sonnet-4-6", None),
+            claude_model("claude-haiku-4-5", None),
+            claude_model("haiku", Some("claude-haiku-5-5")),
+        ];
+        let mut listed_with_opus = listed.clone();
+        listed_with_opus.push(claude_model("opus", Some("claude-opus-5-5")));
+        for catalog in [None, Some(listed), Some(listed_with_opus)] {
+            let probe_models = catalog.clone();
+            let validator = ModelCatalog::for_harnesses(&[Kind::Claude], |_| Probe {
+                installed: true,
+                models: probe_models.clone(),
+            });
+            cx.update(|cx| {
+                let list = cx.new(|cx| {
+                    ModelList::new_for(Kind::Claude, None, "/work", Default::default(), cx)
+                });
+                list.update(cx, |list, _| {
+                    list.tab = ModelTab::Harness(Kind::Claude);
+                    list.catalogs = catalog
+                        .clone()
+                        .map(|c| vec![(Kind::Claude, c)])
+                        .unwrap_or_default();
+                });
+                let options = list.read(cx).entries(cx);
+                assert!(options.len() > 1, "{catalog:?}");
+                for option in options.iter().filter_map(|e| e.id.as_deref()) {
+                    // Stored as the inspector stores a pick ...
+                    let stored = stored_model_id(Kind::Claude, Some(option)).unwrap();
+                    let w = step_storing(&stored);
+                    // ... judged by the validator.
+                    assert_eq!(
+                        session_node_problem(&w.nodes[1], &validator),
+                        None,
+                        "{stored}"
+                    );
+                    // And the picker opened on that value shows exactly that option selected.
+                    list.update(cx, |list, _| list.current = Some(option.into()));
+                    let at = list.read(cx).current_index(cx);
+                    assert_eq!(list.read(cx).entries(cx)[at].id.as_deref(), Some(option));
+                }
+            });
+        }
+        // A model nobody offers is still flagged, whatever the picker shows as selected.
+        let validator = ModelCatalog::for_harnesses(&[Kind::Claude], |_| Probe {
+            installed: true,
+            models: Some(vec![claude_model("claude-sonnet-5", None)]),
+        });
+        for stored in ["claude:nope", "claude:opus-9"] {
+            let w = step_storing(stored);
+            assert!(
+                session_node_problem(&w.nodes[1], &validator).is_some(),
+                "{stored}"
+            );
+        }
+    }
+
     #[test]
     fn favorite_star_names_say_what_the_click_does() {
         assert_eq!(favorite_label(false, "Fast"), "Add Fast to favorites");
