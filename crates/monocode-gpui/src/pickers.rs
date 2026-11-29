@@ -147,6 +147,38 @@ mod model_label_tests {
         });
     }
 
+    #[gpui::test]
+    fn new_only_offers_no_other_harness(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(crate::settings::Preferences {
+                favorite_models: vec![
+                    crate::settings::ModelChoice {
+                        provider: "codex".into(),
+                        model: Some("gpt".into()),
+                    },
+                    crate::settings::ModelChoice {
+                        provider: "claude".into(),
+                        model: Some("opus".into()),
+                    },
+                ],
+                model_picker_tab: Some("antigravity".into()),
+                ..Default::default()
+            });
+            let list =
+                cx.new(|cx| ModelList::new_only(Kind::Claude, None, "/p", Default::default(), cx));
+            list.update(cx, |list, cx| {
+                // The remembered tab was another harness's; the list opens on Claude.
+                assert!(matches!(list.tab, ModelTab::Harness(Kind::Claude)));
+                for kind in Kind::ALL {
+                    assert_eq!(list.enabled(kind), kind == Kind::Claude, "{}", kind.id());
+                }
+                list.tab = ModelTab::Favorites;
+                let favorites: Vec<_> = list.entries(cx).iter().map(|e| e.kind).collect();
+                assert_eq!(favorites, vec![Kind::Claude]);
+            });
+        });
+    }
+
     #[test]
     fn account_metadata_never_becomes_a_model_label() {
         for id in [
@@ -466,6 +498,8 @@ pub(crate) struct ModelList {
     loading: Vec<Kind>,
     missing: Vec<Kind>,
     switch_allowed: bool,
+    /// Offers `provider` only and leaves the remembered tab alone (see `new_only`).
+    only: bool,
     hidden: Vec<String>,
     /// QuickModelSelector.tsx: providers as tabs above the search and list.
     quick: bool,
@@ -481,6 +515,28 @@ impl ModelList {
         current: Option<String>,
         project: &str,
         profile: monocode_core::accounts::Profile,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::build(provider, current, project, profile, false, cx)
+    }
+    /// A list that offers only `provider`: no tab, no favorite and no switch to any other
+    /// harness, and it never changes the remembered tab. The Chief's pickers use it, as it
+    /// runs on Claude Code only. Set up before discovery, so only `provider`'s catalog loads.
+    pub(crate) fn new_only(
+        provider: Kind,
+        current: Option<String>,
+        project: &str,
+        profile: monocode_core::accounts::Profile,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::build(provider, current, project, profile, true, cx)
+    }
+    fn build(
+        provider: Kind,
+        current: Option<String>,
+        project: &str,
+        profile: monocode_core::accounts::Profile,
+        only: bool,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut profiles = crate::accounts::get(cx)
@@ -508,20 +564,32 @@ impl ModelList {
             errors: Vec::new(),
             loading: Vec::new(),
             missing: Vec::new(),
-            switch_allowed: true,
-            hidden: Vec::new(),
+            switch_allowed: !only,
+            only,
+            hidden: if only {
+                Kind::ALL
+                    .into_iter()
+                    .filter(|kind| *kind != provider)
+                    .map(|kind| kind.id().to_owned())
+                    .collect()
+            } else {
+                Vec::new()
+            },
             quick: false,
-            tab: cx
-                .try_global::<crate::settings::Preferences>()
-                .and_then(|prefs| prefs.model_picker_tab.as_deref())
-                .map(|tab| {
-                    if tab == "favorites" {
-                        ModelTab::Favorites
-                    } else {
-                        ModelTab::Harness(Kind::parse(tab).unwrap_or(provider))
-                    }
-                })
-                .unwrap_or(ModelTab::Harness(provider)),
+            tab: if only {
+                ModelTab::Harness(provider)
+            } else {
+                cx.try_global::<crate::settings::Preferences>()
+                    .and_then(|prefs| prefs.model_picker_tab.as_deref())
+                    .map(|tab| {
+                        if tab == "favorites" {
+                            ModelTab::Favorites
+                        } else {
+                            ModelTab::Harness(Kind::parse(tab).unwrap_or(provider))
+                        }
+                    })
+                    .unwrap_or(ModelTab::Harness(provider))
+            },
             highlighted: 0,
             search,
             _changed: changed,
@@ -952,7 +1020,7 @@ impl ModelList {
             return;
         }
         self.tab = tab;
-        if cx.has_global::<crate::settings::Preferences>() {
+        if !self.only && cx.has_global::<crate::settings::Preferences>() {
             cx.update_global::<crate::settings::Preferences, _>(|prefs, _| {
                 prefs.model_picker_tab = Some(
                     match tab {

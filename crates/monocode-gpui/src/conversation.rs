@@ -2655,6 +2655,10 @@ impl Conversation {
         if self.editing_last_turn.pending() || self.status == "Preparing handoff…" {
             return false;
         }
+        // The Chief runs on Claude Code only (`provider::CHIEF_HARNESS_REFUSAL`).
+        if self.is_chief_chat() && picked.0 != Kind::Claude {
+            return false;
+        }
         let changed_model = self.summary.provider != picked.0.id() || self.model != picked.1;
         if std::env::var_os("MONOCODE_NATIVE_TRACE").is_some() {
             eprintln!(
@@ -3004,6 +3008,9 @@ impl Conversation {
                         .try_global::<crate::settings::Preferences>()
                         .map(|p| p.hidden_for(&self.summary.cwd))
                         .unwrap_or_default();
+                    if self.is_chief_chat() {
+                        return self.chief_model_list(cx);
+                    }
                     ModelList::new_for(
                         provider,
                         self.model.clone(),

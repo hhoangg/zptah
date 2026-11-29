@@ -200,8 +200,8 @@ fn a_new_chief_chat_is_created_hidden_at_low_effort_on_the_chosen_harness(cx: &m
 }
 
 #[gpui::test]
-fn the_chief_refuses_to_run_on_a_harness_it_cannot_be_limited_on(cx: &mut TestAppContext) {
-    for harness in ["codex", "cursor", "opencode"] {
+fn a_stored_harness_the_chief_cannot_run_on_is_corrected_to_claude(cx: &mut TestAppContext) {
+    for harness in ["codex", "cursor", "opencode", "antigravity"] {
         let s = setup(cx);
         cx.update(|cx| {
             s.manager.update(cx, |m, cx| {
@@ -209,6 +209,8 @@ fn the_chief_refuses_to_run_on_a_harness_it_cannot_be_limited_on(cx: &mut TestAp
                     |c| {
                         c.enabled = true;
                         c.harness = Some(harness.into());
+                        c.model = Some("claude-opus-5-5".into());
+                        c.effort = Some("medium".into());
                     },
                     cx,
                 )
@@ -217,19 +219,20 @@ fn the_chief_refuses_to_run_on_a_harness_it_cannot_be_limited_on(cx: &mut TestAp
         cx.run_until_parked();
         cx.update(|cx| {
             let m = s.manager.read(cx);
-            assert!(m.chief_chat().is_none(), "{harness}");
-            assert_eq!(m.chief_session(), None, "{harness}");
-            assert_eq!(
-                m.chief_status.as_deref(),
-                Some(monocode_core::provider::CHIEF_HARNESS_REFUSAL)
-            );
+            let chief = m.roster.chief.as_ref().unwrap();
+            // The harness, and the model and effort that belonged to it, are gone.
+            assert_eq!(chief.harness, None, "{harness}");
+            assert_eq!(chief.model, None, "{harness}");
+            assert_eq!(chief.effort, None, "{harness}");
+            assert_eq!(m.chief_kind(), Kind::Claude, "{harness}");
+            assert!(m.chief_status.is_none(), "{harness}: {:?}", m.chief_status);
+            let chat = m.chief_chat().expect("a chat opens, not a refusal");
+            assert_eq!(chat.read(cx).summary.provider, "claude", "{harness}");
         });
-        let error = cx.update(|cx| {
-            s.manager
-                .update(cx, |m, cx| m.chief_send("hi".into(), cx))
-                .unwrap_err()
-        });
-        assert!(error.contains("Claude Code only"), "{error}");
+        let sent = cx.update(|cx| s.manager.update(cx, |m, cx| m.chief_send("hi".into(), cx)));
+        if let Err(error) = sent {
+            assert!(!error.contains("Claude Code only"), "{harness}: {error}");
+        }
     }
 }
 

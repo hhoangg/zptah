@@ -9,6 +9,7 @@ use super::{Monos, host::text};
 use crate::{conversation::Conversation, runtime::locked};
 use gpui::{AppContext as _, Context, Entity};
 use monocode_core::{
+    accounts::Profile,
     agent::{AccessMode, Settings},
     mono::{
         self, Message, Roster,
@@ -29,6 +30,36 @@ pub(super) const CHIEF_CHAT_REFUSED: &str = "The Chief's chat is not a session y
 pub(super) const MONO_CHAT_REFUSED: &str =
     "A Mono's chat cannot be sent to or stopped through sessions.*";
 const OFF: &str = "The Chief is turned off";
+/// What the owner reads while the Chief has no Claude account it can run on.
+pub(crate) const NO_CLAUDE_ACCOUNT: &str = "The Chief needs Claude Code. Install it, then sign in to Claude Code or add a Claude account in Settings > Accounts.";
+
+pub(super) fn home_dir() -> String {
+    std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .unwrap_or_else(|_| ".".into())
+}
+
+/// Whether Claude Code can be found, answered off the UI thread (it may start the login shell).
+/// Tests choose the answer with [`set_claude_installed`] (found by default), so none depends on
+/// the machine and none starts a CLI.
+fn claude_found() -> bool {
+    #[cfg(test)]
+    if let Some(answer) = CLAUDE_INSTALLED.with(|cell| cell.get()) {
+        return answer;
+    }
+    #[cfg(test)]
+    return true;
+    #[cfg(not(test))]
+    monocode_core::provider::resolve(Kind::Claude).is_some()
+}
+#[cfg(test)]
+thread_local! {
+    static CLAUDE_INSTALLED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+#[cfg(test)]
+pub(crate) fn set_claude_installed(installed: bool) {
+    CLAUDE_INSTALLED.with(|cell| cell.set(Some(installed)));
+}
 
 /// The only actions the Chief's chat may call.
 pub(crate) const ALLOWED: [&str; 13] = [
@@ -648,15 +679,97 @@ impl Monos {
             .map(std::path::Path::to_path_buf)
             .unwrap_or_else(|| self.root.clone())
     }
-    /// The harness the Chief's chat runs on: its own choice, else Claude Code, the only harness
-    /// it can run on (`provider::CHIEF_HARNESS_REFUSAL`).
+    /// The harness the Chief's chat runs on: always Claude Code, the only harness it can be
+    /// limited to the app tool on (`provider::CHIEF_HARNESS_REFUSAL`). A stale non-Claude
+    /// `chief.harness` is dropped by `Chief::normalize`; nothing reads it.
     pub(crate) fn chief_kind(&self) -> Kind {
-        self.roster
-            .chief
+        Kind::Claude
+    }
+    /// The Claude account the Chief's chat runs on, the one answer for every caller (chat
+    /// creation, reconcile, the settings page and its catalog lookups): the Chief's own pick if
+    /// it is a Claude account, else the chat's current account when the chat is on Claude, else
+    /// the Claude account selected for $HOME (the default), else the first Claude account.
+    /// Never an account of another provider. Every Claude account runs through Claude Code, so
+    /// while the probe says it is not installed `Err` carries the message the owner reads, as
+    /// `chief_status` and as the answer to a send. Reads the cached probe only (no I/O).
+    pub(crate) fn chief_account(&self, cx: &gpui::App) -> Result<Profile, String> {
+        if self.claude_installed == Some(false) {
+            return Err(NO_CLAUDE_ACCOUNT.into());
+        }
+        let Some(center) = crate::accounts::get(cx) else {
+            return Ok(Profile::default());
+        };
+        let center = center.read(cx);
+        let book = &center.book;
+        let chat = self
+            .chief_chat
             .as_ref()
-            .and_then(|c| c.harness.as_deref())
-            .and_then(Kind::parse)
-            .unwrap_or(Kind::Claude)
+            .map(|view| view.read(cx))
+            .filter(|view| view.summary.provider == Kind::Claude.id())
+            .map(|view| view.settings.account.id.clone());
+        let own = self.roster.chief.as_ref().and_then(|c| c.account.clone());
+        let id = own
+            .into_iter()
+            .chain(chat)
+            .chain([book.selected(Kind::Claude, &home_dir())])
+            .chain(book.list(Kind::Claude).into_iter().map(|a| a.id))
+            .find(|id| book.exists(Kind::Claude, id))
+            .ok_or_else(|| NO_CLAUDE_ACCOUNT.to_owned())?;
+        Ok(center.profile(&id))
+    }
+    /// Looks for Claude Code in the background and remembers the answer. A change of the answer
+    /// re-evaluates the Chief, so its status follows an install.
+    fn chief_probe_claude(&mut self, cx: &mut Context<Self>) {
+        if self.claude_probing {
+            return;
+        }
+        self.claude_probing = true;
+        #[cfg(test)]
+        let work = {
+            let answer = claude_found();
+            cx.background_executor().spawn(async move { answer })
+        };
+        #[cfg(not(test))]
+        let work = cx.background_executor().spawn(async { claude_found() });
+        cx.spawn(async move |this, cx| {
+            let found = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.claude_probing = false;
+                let before = this.claude_installed != Some(false);
+                this.claude_installed = Some(found);
+                if before != found && this.chief_enabled() {
+                    this.chief_status_changed(cx);
+                }
+            });
+        })
+        .detach();
+    }
+    /// Only whether the Chief can run changed (the probe or the accounts said so): the status
+    /// follows and a missing chat opens. The open chat's settings are not applied again, so
+    /// what the owner picked in its composer stays.
+    fn chief_status_changed(&mut self, cx: &mut Context<Self>) {
+        if self.chief_status.as_deref() == Some(NO_CLAUDE_ACCOUNT) {
+            self.chief_status = None;
+        }
+        if let Err(problem) = self.chief_account(cx) {
+            self.chief_status = Some(problem);
+        }
+        self.ensure_chief_chat(cx);
+        self.chief_reconcile_account(cx);
+        self.changed(cx);
+    }
+    /// The accounts changed (one was added or removed, a sign-in finished): the Chief follows
+    /// when that changes whether it has an account to run on.
+    fn chief_accounts_changed(&mut self, cx: &mut Context<Self>) {
+        if !self.chief_enabled() {
+            return;
+        }
+        let missing = self.chief_status.as_deref() == Some(NO_CLAUDE_ACCOUNT);
+        if self.chief_account(cx).is_err() != missing {
+            self.chief_status_changed(cx);
+        } else {
+            self.chief_reconcile_account(cx);
+        }
     }
     pub(crate) fn chief_chat(&self) -> Option<&Entity<Conversation>> {
         self.chief_chat.as_ref()
@@ -693,10 +806,20 @@ impl Monos {
             self.chief_sync_cards(cx);
             return;
         }
-        // A chat that already runs stays as it is, but the owner is told why the Chief cannot
-        // answer on a harness it cannot be limited on.
-        if self.chief_kind() != Kind::Claude {
-            self.chief_status = Some(monocode_core::provider::CHIEF_HARNESS_REFUSAL.into());
+        // The status says what is wrong now and is gone once it is fixed: here, that no Claude
+        // account is usable (a stale harness is corrected, never reported).
+        if let Err(problem) = self.chief_account(cx) {
+            self.chief_status = Some(problem);
+        }
+        if !self.accounts_observed
+            && let Some(center) = crate::accounts::get(cx)
+        {
+            self.accounts_observed = true;
+            self.observations
+                .push(cx.observe(&center, |this, _, cx| this.chief_accounts_changed(cx)));
+        }
+        if self.claude_installed != Some(true) {
+            self.chief_probe_claude(cx);
         }
         self.ensure_chief_chat(cx);
         self.configure_chief_chat(cx);
@@ -716,39 +839,37 @@ impl Monos {
             .unwrap_or_default();
         let root = self.chief_root();
         let default_model = self.prefs.default_models.get(Kind::Claude.id()).cloned();
-        let claude = self.chief_kind() == Kind::Claude;
         view.update(cx, |view, cx| {
             view.configure_chief(&chief, root, env, cx);
-            if claude {
-                view.chief_apply_settings(&chief, default_model, cx);
-            }
+            view.chief_apply_settings(&chief, default_model, cx);
         });
         self.chief_reconcile_account(cx);
     }
-    /// Moves the chat to the account the Chief names, when it is idle. A busy chat is moved by
-    /// the next `chief_chat_changed` that finds it settled.
+    /// Moves the chat to the account [`Monos::chief_account`] picks, when it is idle. A busy
+    /// chat is moved by the next `chief_chat_changed` that finds it settled.
     fn chief_reconcile_account(&mut self, cx: &mut Context<Self>) {
-        let (Some(wanted), Some(view)) = (
-            self.roster.chief.as_ref().and_then(|c| c.account.clone()),
-            self.chief_chat.clone(),
-        ) else {
+        let Some(view) = self.chief_chat.clone() else {
+            return;
+        };
+        // Not before the chat is back on Claude: its own Claude account (the thread's) counts
+        // then, and a move now would carry the thread of another harness.
+        if view.read(cx).chief_needs_correction() {
+            return;
+        }
+        let Ok(wanted) = self.chief_account(cx) else {
             return;
         };
         let (current, settled) = {
             let view = view.read(cx);
             (view.settings.account.id.clone(), view.mono_settled())
         };
-        if current == wanted || !settled {
+        if current == wanted.id || !settled {
             return;
         }
-        if let Some(center) = crate::accounts::get(cx) {
-            let profile = center.read(cx).profile(&wanted);
-            view.update(cx, |view, cx| view.switch_account(profile, cx));
-        }
+        view.update(cx, |view, cx| view.switch_account(wanted, cx));
     }
     /// Opens the Chief's hidden chat, creating it on first use. Does nothing while it is off,
-    /// already open or opening. A harness the Chief cannot be limited on is refused here with
-    /// a status instead of a chat (`provider::CHIEF_HARNESS_REFUSAL`).
+    /// already open or opening. With no usable Claude account it sets a status instead of a chat.
     pub(crate) fn ensure_chief_chat(&mut self, cx: &mut Context<Self>) {
         let Some(chief) = self.roster.chief.clone().filter(|c| c.enabled) else {
             return;
@@ -757,11 +878,14 @@ impl Monos {
             return;
         }
         let kind = self.chief_kind();
-        if kind != Kind::Claude {
-            self.chief_status = Some(monocode_core::provider::CHIEF_HARNESS_REFUSAL.into());
-            self.changed(cx);
-            return;
-        }
+        let account = match self.chief_account(cx) {
+            Ok(account) => account,
+            Err(problem) => {
+                self.chief_status = Some(problem);
+                self.changed(cx);
+                return;
+            }
+        };
         if let Some(missing) = &chief.unavailable_session {
             self.chief_status = Some(format!(
                 "The Chief's saved conversation ({missing}) is unavailable. Its settings and history are kept."
@@ -772,10 +896,6 @@ impl Monos {
         self.chief_loading = true;
         let store = self.store.clone();
         let default_model = self.prefs.default_models.get(kind.id()).cloned();
-        let account = chief
-            .account
-            .as_deref()
-            .and_then(|id| crate::accounts::get(cx).map(|center| center.read(cx).profile(id)));
         let work = cx.background_executor().spawn(async move {
             let db = locked(&store)?;
             if let Some(session) = chief.session_id {
@@ -798,9 +918,7 @@ impl Monos {
                 effort: Some(chief.effort.clone().unwrap_or_else(|| "low".into())),
                 ..Default::default()
             };
-            if let Some(account) = account {
-                settings.account = account;
-            }
+            settings.account = account;
             db.configure_agent(summary.id, kind.id(), &settings)?;
             Ok((summary, Some(settings)))
         });
@@ -833,14 +951,10 @@ impl Monos {
                     .as_ref()
                     .map(|b| b.environment(view.read(cx).summary.id))
                     .unwrap_or_default();
+                let default_model = this.prefs.default_models.get(Kind::Claude.id()).cloned();
                 view.update(cx, |view, cx| {
                     view.configure_chief(&chief, root, env, cx);
                     if let Some(mut settings) = settings {
-                        // A new chat was saved without an account; keep the one
-                        // `Conversation::new` chose unless the Chief names its own.
-                        if settings.account.id == monocode_core::accounts::DEFAULT {
-                            settings.account = view.settings.account.clone();
-                        }
                         // Whatever an older chat saved: the Chief always asks.
                         settings.access = AccessMode::Supervised;
                         let config = view.settings.mono.take();
@@ -848,8 +962,18 @@ impl Monos {
                         view.install_transfer(settings, None, cx);
                         view.settings.mono = config;
                         view.settings.environment = env;
+                        view.load(cx);
+                    } else {
+                        // A saved chat on another harness is moved to Claude once its saved
+                        // settings are loaded (a pending switch back is among them); a chat
+                        // that is fine is left as the owner set it.
+                        view.defer_history_action(
+                            move |view, cx| {
+                                let _ = view.chief_correct(&chief, default_model, cx);
+                            },
+                            cx,
+                        );
                     }
-                    view.load(cx);
                 });
                 this.observations.push(cx.subscribe(
                     &view,
@@ -870,6 +994,18 @@ impl Monos {
     /// recomputed here: their notes read every session, which a streaming reply must not pay
     /// for on each update. They follow the proposals, the owner's clicks and the 10 s clock.
     pub(crate) fn chief_chat_changed(&mut self, cx: &mut Context<Self>) {
+        // A correction that could not be applied earlier (a handoff was being prepared) is
+        // retried once the chat settles.
+        if let Some(view) = self.chief_chat.clone()
+            && view.read(cx).mono_settled()
+            && view.read(cx).chief_needs_correction()
+            && let Some(chief) = self.roster.chief.clone()
+        {
+            let default_model = self.prefs.default_models.get(Kind::Claude.id()).cloned();
+            view.update(cx, |view, cx| {
+                let _ = view.chief_correct(&chief, default_model, cx);
+            });
+        }
         self.chief_reconcile_account(cx);
         cx.notify();
     }
@@ -882,8 +1018,18 @@ impl Monos {
         if !self.roster.chief.as_ref().is_some_and(|c| c.enabled) {
             return Err(OFF.into());
         }
-        if self.chief_kind() != Kind::Claude {
-            return Err(monocode_core::provider::CHIEF_HARNESS_REFUSAL.into());
+        // Settled here, not at the last settings change: a sign-in or an install since then
+        // makes the Chief usable again, and the status that said otherwise goes.
+        if let Err(problem) = self.chief_account(cx) {
+            self.chief_status = Some(problem.clone());
+            self.chief_probe_claude(cx);
+            self.changed(cx);
+            return Err(problem);
+        }
+        if self.chief_status.as_deref() == Some(NO_CLAUDE_ACCOUNT) {
+            self.chief_status = None;
+            self.ensure_chief_chat(cx);
+            self.changed(cx);
         }
         let Some(view) = self.chief_chat.clone() else {
             return Err(self

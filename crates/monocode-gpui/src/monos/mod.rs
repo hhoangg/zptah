@@ -20,6 +20,8 @@ mod chief_main;
 pub(crate) use chief_commands::ChiefProposalsChanged;
 pub(crate) use chief_main::ShowChiefSettings;
 #[cfg(test)]
+mod chief_claude_tests;
+#[cfg(test)]
 mod chief_fix_tests;
 pub(crate) mod chief_settings;
 #[cfg(test)]
@@ -180,6 +182,11 @@ pub(crate) struct Monos {
     /// The Chief's hidden chat, once it exists and is open.
     chief_chat: Option<Entity<Conversation>>,
     chief_loading: bool,
+    /// Whether Claude Code was found, from a probe off the UI thread; `None` until it ran,
+    /// and then taken as found.
+    claude_installed: Option<bool>,
+    claude_probing: bool,
+    accounts_observed: bool,
     /// Why the Chief's chat is not running (a harness it cannot use, a lost conversation).
     pub(crate) chief_status: Option<String>,
     /// A send of the owner's text the Chief did not take (busy, not ready, text only): shown
@@ -654,6 +661,9 @@ impl Monos {
             loading_chats: HashSet::new(),
             chief_chat: None,
             chief_loading: false,
+            claude_installed: None,
+            claude_probing: false,
+            accounts_observed: false,
             chief_status: None,
             chief_notice: None,
             chief_sync_pending: false,
