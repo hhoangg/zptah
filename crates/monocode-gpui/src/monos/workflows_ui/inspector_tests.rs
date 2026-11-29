@@ -1013,8 +1013,9 @@ fn every_select_of_a_step_is_the_shared_full_width_field(cx: &mut TestAppContext
     // The helper text starts under the field, not under the label.
     let note = visual.debug_bounds("wf-model-default").expect("the note");
     assert_eq!(note.left(), model.left());
-    assert_eq!(note.size.width, model.size.width);
     assert!(note.top() >= model.bottom());
+    // Only the text is a click target, not the space to its right.
+    assert!(note.size.width < model.size.width);
 }
 
 #[gpui::test]
@@ -1035,4 +1036,46 @@ fn the_model_issue_is_aligned_under_the_field_column(cx: &mut TestAppContext) {
     let issue = visual.debug_bounds("wf-model-issue").unwrap();
     assert_eq!(issue.left(), model.left());
     assert!(issue.top() >= model.bottom());
+}
+
+#[gpui::test]
+fn the_settings_mode_selects_are_the_shared_full_width_field_too(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let w = ticket(json!({"inputs": {
+        "project": {"type": "project"}, "clickupList": {"type": "string"},
+        "flag": {"type": "boolean"}
+    }, "inputValues": {"project": "/work/api", "clickupList": "Sprint", "flag": true}}));
+    let mut visual = open_board(&s, &w, cx);
+    let visual = &mut visual;
+    open_settings(&s, visual);
+    let model = visual
+        .debug_bounds("wf-decision-model")
+        .expect("the decision model");
+    let note = visual.debug_bounds("wf-decisions").expect("the section");
+    assert!(model.size.width > gpui::px(120.));
+    assert!(model.right() <= note.right());
+    // The input values share the field column with it, and its height.
+    for selector in [
+        "wf-pick:InputValue(\"project\")",
+        "wf-pick:InputValue(\"flag\")",
+    ] {
+        let field = visual
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is not drawn"));
+        assert_eq!(field.size.height, model.size.height, "{selector}");
+        assert!(field.size.width > gpui::px(120.), "{selector}");
+    }
+    // With a model chosen the note sits under the field, left aligned with it, and is not a
+    // full-width click target.
+    do_with(&s, visual, |m, cx| {
+        m.board_decision_picked(monocode_core::provider::Kind::Claude, None, cx)
+    });
+    settle(&s, visual);
+    let model = visual.debug_bounds("wf-decision-model").unwrap();
+    let default = visual
+        .debug_bounds("wf-decision-default")
+        .expect("the note");
+    assert_eq!(default.left(), model.left());
+    assert!(default.top() >= model.bottom());
+    assert!(default.size.width < model.size.width);
 }

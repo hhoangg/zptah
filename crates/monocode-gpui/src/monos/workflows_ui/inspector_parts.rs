@@ -5,7 +5,7 @@ use super::super::*;
 use super::Pick;
 use super::board::{BoardField, BoardPick};
 use super::page::{basename, value_text};
-use super::view::{LABEL_COLUMN, LABEL_GAP, field_note, property, section, select_trigger};
+use super::view::{FIELD_NOTE_INDENT, field_note, property, section, select_trigger};
 use crate::pickers::{ModelList, ModelPicked, cached_model_name};
 use crate::popover::Align;
 use gpui::{Div, Stateful};
@@ -134,7 +134,7 @@ impl Monos {
                     .when_some(reason, |d, reason| {
                         d.child(
                             field_note(format!("Terminal is not available: {reason}"))
-                                .pl(px(LABEL_COLUMN + LABEL_GAP + 8.))
+                                .pl(px(FIELD_NOTE_INDENT))
                                 .id("wf-surface-reason")
                                 .debug_selector(|| "wf-surface-reason".into())
                                 .text_color(content(0.45)),
@@ -147,7 +147,7 @@ impl Monos {
                         } else {
                             "The step ends when the first turn ends."
                         })
-                        .pl(px(LABEL_COLUMN + LABEL_GAP + 8.))
+                        .pl(px(FIELD_NOTE_INDENT))
                         .text_color(content(0.35)),
                     ),
             )
@@ -209,6 +209,7 @@ impl Monos {
                 .role(Role::Button)
                 .aria_label("Use app default")
                 .cursor_pointer()
+                .self_start()
                 .rounded_sm()
                 .text_color(content(0.55))
                 .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
@@ -336,7 +337,7 @@ impl Monos {
         cx: &mut Context<Self>,
     ) {
         let project = self.wf.scope.project.clone();
-        let list = cx.new(|cx| ModelList::new_for(kind, native, &project, Default::default(), cx));
+        let list = cx.new(|cx| ModelList::new_for_workflow(kind, native, &project, cx));
         let focus = list.read(cx).search_focus(cx);
         let chosen = cx.subscribe(&list, move |this, _, event: &ModelPicked, cx| {
             this.picker = None;
@@ -906,50 +907,30 @@ impl Monos {
             Some(_) => cached_model_name(kind, native.as_deref()),
             None => "The model of the step before it".into(),
         };
-        let picker = div()
-            .id("wf-decision-model")
+        let leading = model
+            .is_some()
+            .then(|| provider_icon(kind.id(), 14.).into_any_element());
+        let picker = select_trigger("wf-decision-model", label.clone(), leading, &anchor, true)
             .debug_selector(|| "wf-decision-model".into())
             .role(Role::Button)
             .aria_label(format!("Decision model: {label}"))
-            .relative()
             .cursor_pointer()
-            .h(px(28.))
-            .max_w_full()
-            .px_2()
-            .rounded_md()
-            .flex()
-            .items_center()
-            .gap_1p5()
-            .text_size(px(12.))
-            .hover(|s| s.bg(content(0.08)))
-            .child(div().absolute().size_full().child(anchor.probe()))
-            .when(model.is_some(), |d| d.child(provider_icon(kind.id(), 14.)))
-            .child(div().min_w_0().truncate().child(label))
-            .child(icon("chevron-down", 12.))
             .on_click(
                 cx.listener(move |this, _, window, cx| this.board_open_decision_picker(window, cx)),
             );
         let under = if model.is_none() {
-            div()
-                .pb_0p5()
-                .text_size(px(11.))
-                .text_color(content(0.35))
-                .child("Used when an AI decides")
-                .into_any_element()
+            field_note("Used when an AI decides").into_any_element()
         } else {
-            div()
+            field_note("Use the model of the step before it")
                 .id("wf-decision-default")
                 .debug_selector(|| "wf-decision-default".into())
                 .role(Role::Button)
                 .aria_label("Use the model of the step before it")
                 .cursor_pointer()
+                .self_start()
                 .rounded_sm()
-                .px_1p5()
-                .py_0p5()
-                .text_size(px(11.))
                 .text_color(content(0.55))
                 .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
-                .child("Use the model of the step before it")
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.board_meta_edit(|m| m.decision_model = None, cx)
                 }))
@@ -958,17 +939,10 @@ impl Monos {
         let mut block = section("AI decisions", None)
             .id("wf-decisions")
             .debug_selector(|| "wf-decisions".into())
-            .child(
-                div().px_2().flex().flex_col().gap_0p5().child(property(
-                    "Model",
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_start()
-                        .child(picker)
-                        .child(under),
-                )),
-            );
+            .child(div().px_2().flex().flex_col().gap_0p5().child(property(
+                "Model",
+                div().flex().flex_col().child(picker).child(under),
+            )));
         if let Some(model) = &model
             && !efforts.is_empty()
         {
@@ -1262,7 +1236,7 @@ impl Monos {
                     .iter()
                     .find(|(p, _)| *p == current)
                     .map_or_else(|| "Choose a project".to_string(), |(_, l)| l.clone());
-                self.workflow_picker(
+                self.workflow_field(
                     format!("wf-pick:{pick:?}"),
                     name.to_string(),
                     selected,
@@ -1283,7 +1257,7 @@ impl Monos {
                     "off" => "Off",
                     _ => "Choose",
                 };
-                self.workflow_picker(
+                self.workflow_field(
                     format!("wf-pick:{pick:?}"),
                     name.to_string(),
                     selected.to_string(),

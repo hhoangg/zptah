@@ -281,19 +281,10 @@ fn resolve<'a>(catalog: &'a ModelCatalog, harness: &str, value: &str) -> Option<
         return listed.map(Resolved::Found);
     }
     // A stable CLI alias the picker always offers is accepted even when this catalog does not
-    // list it: the CLI starts with it. A listed model of that family gives its efforts.
+    // list it: the CLI starts with it. Which model it names is not known here, so its efforts are
+    // not judged (never borrowed from whichever family member happens to be listed first).
     if harness == "claude" && CLAUDE_ALIASES.contains(&native.as_str()) {
-        let family = format!("claude-{native}-");
-        return Some(
-            list.iter()
-                .find(|m| {
-                    m.id.starts_with(&family)
-                        || m.alias_target
-                            .as_deref()
-                            .is_some_and(|t| t.starts_with(&family))
-                })
-                .map_or(Resolved::Unjudged, Resolved::Found),
-        );
+        return Some(Resolved::Unjudged);
     }
     None
 }
@@ -1040,9 +1031,10 @@ mod tests {
             let w = session(&format!(r#""model":"claude:{alias}""#));
             assert_eq!(issues(&w), [], "claude:{alias}");
         }
-        // An alias of a listed family still reads that model's efforts.
+        // An alias the catalog does not list says nothing about efforts, whatever else it lists
+        // (the catalog's order must not matter).
         let w = session(r#""model":"claude:opus","effort":"nope""#);
-        assert_eq!(issues(&w), [issue(effort_unavailable("nope"))],);
+        assert_eq!(issues(&w), []);
         // A listed alias is found as before.
         let mut listed = catalog(true);
         listed.harnesses.iter_mut().for_each(|h| {
@@ -1052,6 +1044,11 @@ mod tests {
         });
         let w = session(r#""model":"claude:opus","effort":"low""#);
         assert_eq!(session_model_issues(&w, &listed), []);
+        let w = session(r#""model":"claude:opus","effort":"nope""#);
+        assert_eq!(
+            session_model_issues(&w, &listed),
+            [issue(effort_unavailable("nope"))]
+        );
     }
 
     #[test]

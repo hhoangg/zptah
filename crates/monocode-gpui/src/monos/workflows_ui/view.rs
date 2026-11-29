@@ -40,6 +40,9 @@ pub(in crate::monos) fn section(title: impl Into<SharedString>, action: Option<A
 /// indented by to line up with the field.
 pub(in crate::monos) const LABEL_COLUMN: f32 = 88.;
 pub(in crate::monos) const LABEL_GAP: f32 = 8.;
+/// The indent of a note under a field that has no field of its own to sit under: the label column,
+/// its gap and the field's padding, so it lines up with the text inside a field.
+pub(in crate::monos) const FIELD_NOTE_INDENT: f32 = LABEL_COLUMN + LABEL_GAP + 8.;
 
 /// The one look of a select in the workflow pages: a 28 px field, its text then the chevron at the
 /// far edge. `full` stretches it over its column (the inspector rows); otherwise it hugs its
