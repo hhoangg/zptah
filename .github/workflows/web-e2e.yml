@@ -52,8 +52,8 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
       - name: Enable corepack
@@ -74,14 +74,14 @@ jobs:
         id: pnpm-store
         working-directory: web
         run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ${{ steps.pnpm-store.outputs.path }}
           key: pnpm-store-${{ runner.os }}-${{ hashFiles('web/pnpm-lock.yaml') }}
           restore-keys: pnpm-store-${{ runner.os }}-
       # The browser build is cached; the OS libraries are installed on every run by
       # `playwright install --with-deps chromium webkit` (scripts/e2e-web.sh with CI=true).
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('web/pnpm-lock.yaml') }}
@@ -95,14 +95,14 @@ jobs:
           PLAYWRIGHT_BLOB_OUTPUT_DIR: ${{ runner.temp }}/blob-report
         run: scripts/e2e-web.sh --shard=${{ matrix.shard }}/${{ strategy.job-total }} --reporter=list,blob
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: web-e2e-shard-${{ matrix.shard }}
           path: ${{ runner.temp }}/e2e
           retention-days: 7
           if-no-files-found: ignore
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: web-e2e-blob-${{ matrix.shard }}
           path: ${{ runner.temp }}/blob-report
@@ -116,14 +116,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: web/e2e/package.json
           sparse-checkout-cone-mode: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: web-e2e-blob-*
           merge-multiple: true
@@ -142,7 +142,7 @@ jobs:
           fi
           npx --yes "playwright@$version" merge-reports --reporter html "$BLOB_DIR"
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: web-e2e-report
           path: ${{ runner.temp }}/playwright-report

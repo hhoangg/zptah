@@ -103,8 +103,8 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       # native:test:dev includes signing tests that need node_modules/@tauri-apps/cli.
@@ -145,7 +145,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       # Save only after a success, as in the lint job.
       - uses: Swatinem/rust-cache@v2
@@ -173,7 +173,7 @@ jobs:
             sudo xcodebuild -downloadComponent MetalToolchain
           fi
       - run: cargo nextest archive --manifest-path crates/monocode-gpui/Cargo.toml --locked -p monocode-core -p monocode-gpui --cargo-profile native-dev --archive-file "$RUNNER_TEMP/macos-tests.tar.zst"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos-test-archive
           path: ${{ runner.temp }}/macos-tests.tar.zst
@@ -209,8 +209,8 @@ jobs:
         shard: [1, 2, 3]
         total: [3]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       # `cargo nextest run --archive-file` needs cargo on PATH.
@@ -218,7 +218,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest@0.9.151
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: macos-test-archive
           path: ${{ runner.temp }}/macos-archive
@@ -248,7 +248,7 @@ jobs:
             echo "Shard $SHARD/$TOTAL: run $run, passed $(count passed || true), failed $(count failed || true), timed out $(count 'timed out' || true), skipped (incl. other shards and ignored) $(count skipped || true) (exit $status)"
           } >> "$GITHUB_STEP_SUMMARY" || true
           exit "$status"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: macos-junit-shard-${{ matrix.shard }}

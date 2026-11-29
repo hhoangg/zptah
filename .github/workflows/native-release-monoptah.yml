@@ -205,7 +205,7 @@ jobs:
           fi
           echo "MONOCODE_NATIVE_VERSION=$VERSION" >> "$GITHUB_ENV"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
           ref: ${{ inputs.sha != '' && inputs.sha || format('refs/tags/{0}', inputs.tag) }}
@@ -217,12 +217,12 @@ jobs:
       # checkout, which would otherwise clean it away. Building still uses the
       # planned commit.
       - name: Check out the release tools
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
           path: release-tools
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
 
@@ -314,12 +314,12 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
           ref: ${{ needs.plan.outputs.sha }}
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
 
@@ -383,7 +383,7 @@ jobs:
 
       # Only the packages and their metadata; the work/ directory with the
       # staged trees stays behind.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: platform-${{ matrix.kind }}
           path: |
@@ -410,7 +410,7 @@ jobs:
     # release-cache-rpm in native.yml too (the job env is part of the cache key).
     steps:
       - run: dnf install -y git
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
           ref: ${{ needs.plan.outputs.sha }}
@@ -421,7 +421,7 @@ jobs:
           dnf config-manager --set-enabled crb
           dnf install -y epel-release
           dnf install -y clang gcc-c++ cmake ninja-build pkgconf-pkg-config fontconfig-devel freetype-devel libxcb-devel libxkbcommon-devel libxkbcommon-x11-devel wayland-devel alsa-lib-devel libX11-devel libX11-xcb mesa-libEGL-devel vulkan-loader-devel dbus-devel rpm-build perl tar zstd
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - uses: dtolnay/rust-toolchain@stable
@@ -440,7 +440,7 @@ jobs:
           echo "MONOCODE_NATIVE_UPDATER_PUBKEY=$(tr -d '[:space:]' < assets/native/updater.pub)" >> "$GITHUB_ENV"
       - run: cargo build --locked --manifest-path crates/monocode-gpui/Cargo.toml -p monocode-gpui --release
       - run: node scripts/package-native.mjs rpm crates/monocode-gpui/target/release/monocode-gpui native-dist x86_64
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: platform-rpm
           path: |
@@ -472,7 +472,7 @@ jobs:
     outputs:
       reuse: ${{ steps.final.outputs.reuse }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
           ref: ${{ needs.plan.outputs.sha }}
@@ -484,12 +484,12 @@ jobs:
       # checkout, which would otherwise clean it away. Building still uses the
       # planned commit.
       - name: Check out the release tools
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
           path: release-tools
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
 
@@ -601,7 +601,7 @@ jobs:
       group: native-monoptah-publish
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
           ref: ${{ format('refs/tags/{0}', inputs.tag) }}
@@ -613,7 +613,7 @@ jobs:
       # checkout, which would otherwise clean it away. Building still uses the
       # planned commit.
       - name: Check out the release tools
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
           path: release-tools
@@ -638,7 +638,7 @@ jobs:
           echo "MONOCODE_NATIVE_UPDATER_ENDPOINT=$NATIVE_FEED_URL" >> "$GITHUB_ENV"
           echo "MONOCODE_NATIVE_UPDATER_PUBKEY=$(tr -d '[:space:]' < assets/native/updater.pub)" >> "$GITHUB_ENV"
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -671,7 +671,7 @@ jobs:
 
       - name: Download the packages built by this run
         if: needs.plan.outputs.build_any == 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: platform-*
           merge-multiple: true
@@ -734,7 +734,7 @@ jobs:
 
       # Kept for manual recovery if a publish step below fails: the signed
       # packages, zip, checksum and feed. Contains signatures only, no secrets.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: native-release-${{ env.MONOCODE_NATIVE_VERSION }}
           path: |
@@ -874,7 +874,7 @@ jobs:
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: steps.gate.outputs.enabled == 'true'
         with:
           persist-credentials: false
@@ -905,7 +905,7 @@ jobs:
       # (fine-grained tokens have an expiry date).
       - name: Check out Homebrew tap
         if: steps.gate.outputs.enabled == 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: hhoangg/homebrew-zptah
           ref: main
