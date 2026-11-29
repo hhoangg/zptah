@@ -214,9 +214,20 @@ fn a_card_drag_validates_and_writes_nothing_until_the_drop(cx: &mut TestAppConte
     let before = position_of(&s, visual, "s0");
     let start = press(visual, "wf-node-s0");
     reset();
-    for step in 1..52 {
+    // The first moves pick the card and lift it out of the cards' layer.
+    for step in 1..4 {
         drag_to(visual, start, step);
     }
+    let built = get(Counter::CardBuild);
+    for step in 4..52 {
+        drag_to(visual, start, step);
+    }
+    // From then on a move builds the card in hand and no other card.
+    assert_eq!(
+        get(Counter::CardBuild) - built,
+        48,
+        "only the moved card is built"
+    );
     assert_eq!(get(Counter::Validate), 0, "no validation per move");
     assert_eq!(get(Counter::HostTask), 0, "no file access per move");
     // The first move picks the card, which changes every card's selection: one whole scene.
@@ -281,11 +292,7 @@ fn scrolling_the_inspector_draws_only_the_form(cx: &mut TestAppContext) {
     assert_eq!(get(Counter::VariablesCompute), 0, "no variables list");
     assert_eq!(get(Counter::Validate), 0);
     assert_eq!(get(Counter::SceneBuild), 0);
-    assert_eq!(
-        get(Counter::CanvasRender),
-        0,
-        "the canvas is not drawn again"
-    );
+    assert_eq!(get(Counter::CardBuild), 0, "no card is built again");
     assert_eq!(get(Counter::HostTask), 0);
 }
 

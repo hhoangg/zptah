@@ -205,6 +205,8 @@ pub(super) struct BoardState {
     /// A card is being carried: the page was told once that the draft changed, and the issues
     /// are checked again at the drop.
     moving: bool,
+    /// See `draft`.
+    draft_memo: std::cell::RefCell<Option<Rc<(Workflow, bool)>>>,
     /// Advice that never blocks a save or a run (see `workflow_warnings`).
     pub warnings: Vec<WorkflowIssue>,
     pub canvas: Entity<GraphCanvas>,
@@ -248,6 +250,26 @@ impl BoardState {
 
     pub(super) fn changed(&self) -> bool {
         definition_key(&self.current()) != self.baseline
+    }
+
+    /// The draft and whether it differs from the saved one, worked out once for the drawing of
+    /// the page in progress (see `reset_draft_memo`): the header, the strip, the rail and the
+    /// problems bar all ask, and each answer is a rebuild of the whole workflow.
+    pub(super) fn draft(&self) -> Rc<(Workflow, bool)> {
+        self.draft_memo
+            .borrow_mut()
+            .get_or_insert_with(|| {
+                let w = self.current();
+                let changed = definition_key(&w) != self.baseline;
+                Rc::new((w, changed))
+            })
+            .clone()
+    }
+
+    /// Forgets the draft worked out for the last drawing. Called as a page drawing starts, before
+    /// anything of it asks; an edit handler never reads the memo, so it cannot be stale there.
+    pub(super) fn reset_draft_memo(&self) {
+        *self.draft_memo.borrow_mut() = None;
     }
 
     /// Enabling goes through the review, never through Save.
@@ -333,6 +355,7 @@ impl Monos {
             variables: Default::default(),
             variables_folded: false,
             moving: false,
+            draft_memo: Default::default(),
             warnings: Vec::new(),
             canvas,
             inspector,
@@ -574,6 +597,10 @@ impl Monos {
         match event {
             GraphEvent::Click(id) => {
                 let id = id.clone();
+                if let Some(b) = self.wf.board.as_mut() {
+                    // A press that never moved ends a carry the board may still think is on.
+                    b.moving = false;
+                }
                 self.board_flow(|flow, _| select(flow, Some(&id), None), cx);
                 self.board_view(Some(InspectorView::Node(id)), cx);
             }

@@ -203,8 +203,9 @@ impl Monos {
             return div().into_any_element();
         };
         let (name, enabled, id) = (b.meta.name.clone(), b.meta.enabled, b.base.id.clone());
-        let (is_new, can_save, saving) = (b.is_new, b.can_save(), b.saving);
-        let changed = b.changed();
+        let changed = b.draft().1;
+        let (is_new, saving) = (b.is_new, b.saving);
+        let can_save = (changed || is_new) && !b.blocked() && !saving;
         let review = b.base.needs_review;
         let (switch_anchor, more_anchor) = (b.switch_anchor.clone(), b.more_anchor.clone());
         let running = !is_new && self.workflow_running(&id);
@@ -438,7 +439,8 @@ impl Monos {
     /// review or has requirements missing, and the cloud instances an interrupted run left.
     fn wf_info_strip(&self) -> Option<AnyElement> {
         let b = self.wf.board.as_ref()?;
-        let w = b.current();
+        let draft = b.draft();
+        let w = &draft.0;
         let stored = self.global_workflow(&b.base.id);
         let starting = stored.is_some_and(|s| s.run_requested) && !self.workflow_running(&w.id);
         let mut line = div()
@@ -453,7 +455,7 @@ impl Monos {
             .child(div().child(format!(
                 "Runs: {}",
                 if w.enabled {
-                    workflow_trigger_label(&w)
+                    workflow_trigger_label(w)
                 } else {
                     "Paused".to_string()
                 }
@@ -461,7 +463,7 @@ impl Monos {
         if starting {
             line = line.child(div().child("Next: Starting\u{2026}"));
         } else if w.enabled
-            && !schedule_triggers(&w).is_empty()
+            && !schedule_triggers(w).is_empty()
             && let Some(next) = stored.and_then(|s| s.next_run_at)
         {
             line = line.child(div().child(format!(
@@ -535,18 +537,22 @@ impl Monos {
                 .child(self.workflow_header("Workflow", None, cx))
                 .into_any_element();
         }
+        // One workflow rebuild for everything this drawing asks of the draft.
+        if let Some(b) = self.wf.board.as_ref() {
+            b.reset_draft_memo();
+        }
         let mode = self.wf_mode();
         let header = self.wf_header(mode, cx);
         let banners = self.board_banners(cx);
         let info = self.wf_info_strip();
         let body = match mode {
-            WfMode::Edit => self.wf_edit_body(scope, window, cx),
+            WfMode::Edit => self.wf_edit_body(window, cx),
             WfMode::Runs => self.runs_mode(scope, cx),
             WfMode::Settings => self.wf_settings_body(scope, window, cx),
         };
         // Runs mode shows the run, not the draft: its problems bar appears only once the draft has
         // changed, so a flagged edit is not hidden by switching to a run.
-        let draft_changed = self.wf.board.as_ref().is_some_and(|b| b.changed());
+        let draft_changed = self.wf.board.as_ref().is_some_and(|b| b.draft().1);
         let problems = (mode != WfMode::Runs || draft_changed)
             .then(|| self.wf_problems_bar(cx))
             .flatten();
@@ -599,12 +605,7 @@ impl Monos {
     }
 
     /// Edit mode: the palette rail, the canvas and the docked inspector.
-    fn wf_edit_body(
-        &mut self,
-        _scope: &Scope,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn wf_edit_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(b) = self.wf.board.as_ref() else {
             return div().into_any_element();
         };
@@ -616,8 +617,9 @@ impl Monos {
         );
         let focus = self.wf.focus_canvas;
         let rail = (!focus).then(|| self.wf_rail(cx));
-        // Both are cached views: the page rebuilding for a pan, a drag or a scroll does not draw
-        // the other one again.
+        // The inspector is a cached view: the page rebuilding for a pan or a drag does not draw
+        // it again. The canvas is not cached itself (a cached view inside a view that draws
+        // again is drawn again too); its frames and cards are, inside it.
         let inspector =
             (!focus).then(|| pane.cached(super::inspector_pane::InspectorPane::style()));
         let loop_card = ask.map(|ask| self.board_loop_card(&ask, window, cx));
@@ -635,12 +637,7 @@ impl Monos {
                     .min_h_0()
                     .overflow_hidden()
                     .child(div().absolute().size_full().child(area.layout_probe()))
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .child(canvas.cached(gpui::StyleRefinement::default().size_full())),
-                    )
+                    .child(div().absolute().inset_0().child(canvas))
                     .children(loop_card.map(|card| {
                         // A press outside the card closes it, as a popover does.
                         div()
@@ -670,7 +667,7 @@ impl Monos {
         let Some(b) = self.wf.board.as_ref() else {
             return div().into_any_element();
         };
-        let triggers = b.current().nodes.iter().filter(|n| n.is_trigger()).count();
+        let triggers = b.draft().0.nodes.iter().filter(|n| n.is_trigger()).count();
         debug_assert!(triggers <= TRIGGERS_MAX);
         let mut rail = div()
             .id("wf-rail")
@@ -730,10 +727,10 @@ impl Monos {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(w) = self.wf.board.as_ref().map(|b| b.current()) else {
+        let Some(draft) = self.wf.board.as_ref().map(|b| b.draft()) else {
             return div().into_any_element();
         };
-        let body = self.board_settings(scope, &w, window, cx);
+        let body = self.board_settings(scope, &draft.0, window, cx);
         div()
             .id("wf-settings-page")
             .debug_selector(|| "wf-settings-page".into())

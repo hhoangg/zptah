@@ -16,9 +16,11 @@ pub(super) enum Counter {
     CanvasRender,
     /// A whole `Scene::build` (layout and routing of every card and edge).
     SceneBuild,
+    /// One card or frame was built into elements.
+    CardBuild,
 }
 
-const COUNT: usize = 6;
+const COUNT: usize = 7;
 
 thread_local! {
     static COUNTS: [Cell<usize>; COUNT] = const { [const { Cell::new(0) }; COUNT] };

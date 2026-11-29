@@ -388,11 +388,23 @@ impl Scene {
                     .map(|n| n.id.as_str()),
             );
         }
+        // Everything that can make the scene not match `nodes` is checked before anything is
+        // changed, so a false leaves the scene as it was.
+        let frame =
+            trigger_frame(nodes).map(|(at, size)| Rect::new(at.x, at.y, size.width, size.height));
+        if frame.is_some() != self.trigger_frame.is_some() {
+            return false;
+        }
+        let mut places = Vec::new();
         for n in nodes.iter().filter(|n| moved.contains(&n.id.as_str())) {
-            let at = absolute(nodes, n);
-            let Some(placed) = self.nodes.iter_mut().find(|p| p.flow.id == n.id) else {
+            let Some(index) = self.nodes.iter().position(|p| p.flow.id == n.id) else {
                 return false;
             };
+            places.push((index, n));
+        }
+        for (index, n) in places {
+            let at = absolute(nodes, n);
+            let placed = &mut self.nodes[index];
             placed.rect = Rect::new(at.x, at.y, n.width, n.height);
             placed.flow.position = n.position;
             placed.flow.selected = n.selected;
@@ -416,11 +428,6 @@ impl Scene {
             }
         }
         // The lines of the triggers hang on the trigger frame, which follows the triggers.
-        let frame =
-            trigger_frame(nodes).map(|(at, size)| Rect::new(at.x, at.y, size.width, size.height));
-        if frame.is_some() != self.trigger_frame.is_some() {
-            return false;
-        }
         self.trigger_frame = frame;
         if let Some(frame) = frame {
             let own_ids: Vec<&str> = edges

@@ -308,7 +308,7 @@ impl GraphCanvas {
                                 let focus = this.root_focus(cx);
                                 window.focus(&focus, cx);
                                 this.begin_connection(&id, kind.clone(), handle.at, event.position);
-                                cx.notify();
+                                this.changed(cx);
                                 cx.stop_propagation();
                             }),
                         )
@@ -329,6 +329,8 @@ impl GraphCanvas {
     }
 
     pub(super) fn node(&mut self, node: &SceneNode, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        #[cfg(test)]
+        super::super::perf_counters::bump(super::super::perf_counters::Counter::CardBuild);
         match node.flow.kind {
             FlowKind::Group => vec![self.frame(node, cx)],
             FlowKind::Board => self.card(node, cx),
