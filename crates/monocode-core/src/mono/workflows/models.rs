@@ -62,6 +62,14 @@ pub fn set_app_projects(projects: Vec<String>) {
     *app_projects().write().unwrap_or_else(|e| e.into_inner()) = projects;
 }
 
+/// The projects `set_app_projects` last got.
+pub fn app_projects_snapshot() -> Vec<String> {
+    app_projects()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
 /// The app project a step's `project` names (full path, or a unique folder name, as the run
 /// resolves it); the text as written when the app has no such project.
 pub fn resolve_app_project(project: &str) -> String {
@@ -419,10 +427,22 @@ pub fn native_probe(kind: Kind, account: &str) -> Probe {
             account_missing: false,
         };
     }
-    // Steps that resolve to the same account (a project key and the id it selects) share one
-    // listing: the later ones wait for the first and then read the cache.
-    let listing = listing_lock(kind, &profile);
+    listed_once(kind, &profile, installed, crate::catalog::models_for)
+}
+
+/// The listing of `kind` for `profile`, shared by every step that resolves to that profile: the
+/// later ones wait for the first and then read the cache, or its remembered failure. The memo is
+/// keyed by the profile, not by the step's account key, so a CLI that hangs is waited for once
+/// however many keys resolve to the same account.
+fn listed_once(
+    kind: Kind,
+    profile: &crate::accounts::Profile,
+    installed: bool,
+    list: impl Fn(Kind, &crate::accounts::Profile) -> Result<Vec<crate::catalog::Model>, String>,
+) -> Probe {
+    let listing = listing_lock(kind, profile);
     let _listing = listing.lock().unwrap_or_else(|e| e.into_inner());
+    let account = profile.id.as_str();
     let lock = || failures().lock().unwrap_or_else(|e| e.into_inner());
     if lock().failed_recently(kind, account, std::time::Instant::now()) {
         return Probe {
@@ -431,9 +451,7 @@ pub fn native_probe(kind: Kind, account: &str) -> Probe {
             account_missing: false,
         };
     }
-    let models = crate::catalog::models_for(kind, &profile)
-        .ok()
-        .filter(|rows| !rows.is_empty());
+    let models = list(kind, profile).ok().filter(|rows| !rows.is_empty());
     match &models {
         Some(_) => lock().forget(kind, account),
         None => lock().record(kind, account, std::time::Instant::now()),
@@ -1229,6 +1247,30 @@ mod tests {
             assert!(!memo.failed_recently(Kind::Claude, "work", start));
             memo.forget(Kind::Claude, "default");
             assert!(!memo.failed_recently(Kind::Claude, "default", start));
+        }
+
+        #[test]
+        fn keys_that_resolve_to_one_profile_wait_for_a_failing_listing_once() {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            let attempts = AtomicUsize::new(0);
+            let profile = crate::accounts::Profile::new(
+                "account-shared-listing-test",
+                std::path::Path::new("/fixture"),
+            );
+            // Three steps (three keys) that resolve to the same account, asking at once.
+            std::thread::scope(|scope| {
+                for _ in 0..3 {
+                    scope.spawn(|| {
+                        let probe = listed_once(Kind::Claude, &profile, true, |_, _| {
+                            attempts.fetch_add(1, Ordering::SeqCst);
+                            std::thread::sleep(Duration::from_millis(50));
+                            Err("the CLI timed out".into())
+                        });
+                        assert!(probe.installed && probe.models.is_none());
+                    });
+                }
+            });
+            assert_eq!(attempts.load(Ordering::SeqCst), 1);
         }
 
         #[test]

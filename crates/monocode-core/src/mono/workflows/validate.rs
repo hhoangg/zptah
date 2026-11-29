@@ -898,7 +898,11 @@ impl<'a> Checker<'a> {
         )
     }
 
-    /// The shape of a step's `account`: plain text, used as written.
+    /// The shape of a step's `account`: plain text, used as written. For a local and a cloud
+    /// step alike, `project:` is refused: the catalog keys an account by the text a step names,
+    /// and `project:<path>` is the key of "the project's selected account", so a named account
+    /// that began with it would be read as that (cloud accounts are keyed and probed the same
+    /// way).
     fn check_account_shape(&mut self, account: &str, at: Option<&str>) {
         if account.trim().starts_with(super::models::PROJECT_ACCOUNT) {
             self.add(

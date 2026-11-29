@@ -1214,7 +1214,18 @@ fn a_local_account_needs_a_harness_to_belong_to() {
 
 #[test]
 fn a_step_project_named_by_folder_is_judged_on_the_project_the_run_resolves() {
-    use super::models::{resolve_app_project, set_app_projects};
+    use super::models::{app_projects_snapshot, resolve_app_project, set_app_projects};
+    // The list is process-wide: serialize the tests that change it, and put it back even when
+    // an assertion fails.
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    struct Restore(Vec<String>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            set_app_projects(std::mem::take(&mut self.0));
+        }
+    }
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _restore = Restore(app_projects_snapshot());
     set_app_projects(vec!["/wf-fixture/zptah".into(), "/wf-fixture/other".into()]);
     assert_eq!(resolve_app_project("zptah"), "/wf-fixture/zptah");
     assert_eq!(resolve_app_project(" ZPTAH "), "/wf-fixture/zptah");
@@ -1224,5 +1235,4 @@ fn a_step_project_named_by_folder_is_judged_on_the_project_the_run_resolves() {
     );
     // Not one of the app's projects: as written.
     assert_eq!(resolve_app_project("nowhere"), "nowhere");
-    set_app_projects(Vec::new());
 }
