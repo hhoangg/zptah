@@ -238,7 +238,7 @@ code or tests gated to macOS, also run the tests you touched on macOS. `npm run 
 (the full gate, including the GPUI tests on macOS) runs on GitHub's `macos-latest` in
 `native-macos.yml`, which starts only on `workflow_dispatch` and a nightly schedule (never a PR or
 push; a cheap Linux gate skips the nightly macOS job when that commit already passed; the macOS
-job has a 120 minute timeout and optional sccache on Cloudflare R2, see `docs/native/release-flow.md`).
+job has a 120 minute timeout, see `docs/native/release-flow.md`).
 `native:release:mac` requires a green run of it for the release commit and dispatches
 it itself when there is none or the last one failed (`gh workflow run native-macos.yml --ref main`
 starts one by hand); it accepts a run only when its `macOS check` job succeeded. The escape hatch
@@ -334,8 +334,8 @@ Things to keep true after merging from upstream or changing repo settings:
   `MONOPTAH_MACOS_RUNNER` repository variable is unused now and can be deleted.
 - `native-macos.yml` stays `workflow_dispatch` plus the nightly `schedule` only (never push,
   pull_request, pull_request_target or workflow_run: a macOS job per push is what flooded the
-  5-job limit), one macOS job on the free `macos-latest` label with a `timeout-minutes`. Its only
-  secrets are the optional `SCCACHE_R2_*` ones.
+  5-job limit), one macOS job on the free `macos-latest` label with a `timeout-minutes`. It uses
+  no secrets.
 - Every job in `native.yml`, `native-release-monoptah.yml` and `native-macos.yml` keeps a `timeout-minutes`.
 - `native-release-monoptah.yml` keeps its per-tag concurrency group (`native-monoptah-release-<tag>`)
   and the `native-monoptah-publish` group on the `publish` job. Do not turn on `cancel-in-progress`

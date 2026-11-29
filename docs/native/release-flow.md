@@ -64,56 +64,8 @@ check for this release ran on the maintainer's Mac (--local-check), not on CI." 
 notes, and refuses `--recheck` and `--macos-timeout` with it. `--dry-run` runs the check too.
 native.yml is still required.
 
-### Optional sccache on Cloudflare R2
-
-The macOS job can cache the compiled dependencies in an R2 bucket with sccache. It is optional:
-the job enables it only on main (nightly and dispatch) and only when all four repository secrets
-exist; otherwise it runs exactly as without it (the rust-cache of the target directory stays).
-
-- Secrets: `SCCACHE_R2_ACCESS_KEY_ID`, `SCCACHE_R2_SECRET_ACCESS_KEY`, `SCCACHE_R2_ENDPOINT`
-  (`https://<account>.r2.cloudflarestorage.com`) and `SCCACHE_R2_BUCKET`. The workflow masks the
-  endpoint, its host and the bucket and never prints a secret. The step "Start sccache" is the only
-  one that carries the credentials (plus the size report step); it starts the sccache server, which
-  keeps them, and nothing is written to `GITHUB_ENV` except `RUSTC_WRAPPER` and
-  `SCCACHE_IGNORE_SERVER_IO_ERROR=1`. The sccache docs do not say outright that the client needs no
-  storage settings once the server runs; this rests on the server being the process that talks to
-  storage and reading its settings at start. If sccache cannot start, the job continues without it.
-- Repo secrets are readable by any workflow run started by someone with write access, including a
-  dispatch on a branch that edits the workflow. That is accepted because only maintainers have
-  write access, and the workflow wires the secrets on main only.
-- Dependencies only: `scripts/ci/sccache-deps-only.sh` is the `RUSTC_WRAPPER`. Cargo sets
-  `CARGO_PRIMARY_PACKAGE` for the packages selected on the command line and not for their
-  dependencies, and the wrapper also compiles anything under `GITHUB_WORKSPACE` (path crates,
-  `vendor/`) directly, because those change with the commit. sccache only caches rustc runs that
-  emit `link`, never bin, dylib, cdylib or proc-macro crates, build scripts, linking or incremental
-  builds, so the clippy pass over dependencies is not cached and the test build is.
-  `SCCACHE_IGNORE_SERVER_IO_ERROR=1` makes an unreachable sccache server fall back to the local
-  compiler. A storage read error is treated by sccache as a miss (not verified in its docs).
-- Keys live under the prefix `macos-arm64/native-dev` (one prefix per platform and profile).
-- Owner setup in Cloudflare (free tier: 10 GB-month Standard storage, 1M Class A and 10M Class B
-  operations, free egress; sccache never evicts from S3 or R2, so the bucket needs a lifecycle):
-  1. Create a bucket and a bucket-scoped API token with "Object Read & Write"; its Access Key ID,
-     Secret Access Key and the account endpoint are the secrets above.
-  2. Add a lifecycle rule that deletes objects older than 14 days. Dashboard: R2 object storage,
-     Overview, the bucket, Settings, Object Lifecycle Rules, Add rule, Save changes. Or with
-     wrangler (https://developers.cloudflare.com/workers/wrangler/commands/r2/):
-     `npx wrangler r2 bucket lifecycle add <BUCKET> [NAME] [PREFIX] --expire-days N`, for example
-     `npx wrangler r2 bucket lifecycle add <BUCKET> expire-14d --expire-days 14` (no prefix means
-     the whole bucket). The docs do not say whether the age counts from upload or last access; it
-     reads as upload, so an object still in use is re-uploaded after it expires (at worst one cold
-     miss per object every 14 days).
-- Measuring: after `native:check` the job prints `sccache --show-stats` and writes the object
-  count and total size of the prefix and of the whole bucket (summary lines only, never keys) and
-  `df -h /` before and after (the runner SSD is about 14 GB) to the step summary. If the cache
-  does not fit in 10 GB, drop sccache.
-- First cold run: `gh workflow run native-macos.yml --repo hhoangg/zptah --ref main`, then
-  `gh run watch` and open the run summary. Read the duration of each step (the build under
-  `npm run native:check` dominates), the sccache hit and miss counts, the R2 size lines and the
-  two disk lines.
-- A second run measures rust-cache, not sccache: after the first main run rust-cache restores the
-  compiled dependencies, so sccache only matters when the rust-cache key misses (a `Cargo.lock` or
-  toolchain change). To measure a warm sccache run on main, skip rust-cache (the nightly run always
-  uses it): `gh workflow run native-macos.yml --repo hhoangg/zptah --ref main -f rust_cache=false`.
+The macOS job caches the target directory with rust-cache and saves it only after a successful
+run, so a failed run never stores a cache that is missing the targets it did not build.
 
 ## Release notes
 
