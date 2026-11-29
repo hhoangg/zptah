@@ -3,6 +3,10 @@
 Status: direction approved by the owner on 2026-11-27. Implemented on the integration branch
 (lands on main as one PR).
 
+Updated by [`2026-11-30-workflows-flexible-links-live-steps.md`](2026-11-30-workflows-flexible-links-live-steps.md):
+links on any side of a card, step sessions out of the sidebar and shown in Runs mode, no session
+folder. Where the two disagree, the newer one wins.
+
 ## Why
 
 - **Automations** (upstream code, about 6,850 lines) save one prompt, an agent and a project,
