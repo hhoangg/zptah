@@ -310,6 +310,15 @@ fn peek_login_shell_path(cache: &Mutex<Option<HashMap<String, String>>>) -> Opti
         .filter(|value| !value.is_empty())
 }
 
+/// Unit tests never start the user's shell: it costs up to `LOGIN_SHELL_TIMEOUT` per fresh
+/// process and made provider tests miss their own deadlines on loaded runners. An empty map
+/// makes `gui_search_path` fall back to the inherited PATH plus the fixed dirs.
+#[cfg(test)]
+fn load_login_shell_env() -> HashMap<String, String> {
+    HashMap::new()
+}
+
+#[cfg(not(test))]
 fn load_login_shell_env() -> HashMap<String, String> {
     #[cfg(windows)]
     {
@@ -323,9 +332,7 @@ fn load_login_shell_env() -> HashMap<String, String> {
     load_unix_login_shell_env()
 }
 
-/// `-lic`, not `-lc`: zsh reads `.zshrc` only for interactive shells, and
-/// version managers initialize from there.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, test)))]
 fn load_unix_login_shell_env() -> HashMap<String, String> {
     let shell = std::env::var("SHELL").unwrap_or_else(|_| {
         if cfg!(target_os = "macos") {
@@ -334,7 +341,14 @@ fn load_unix_login_shell_env() -> HashMap<String, String> {
             "/bin/bash".into()
         }
     });
-    let mut cmd = Command::new(&shell);
+    login_shell_env_from(&shell)
+}
+
+/// `-lic`, not `-lc`: zsh reads `.zshrc` only for interactive shells, and
+/// version managers initialize from there.
+#[cfg(not(windows))]
+fn login_shell_env_from(shell: &str) -> HashMap<String, String> {
+    let mut cmd = Command::new(shell);
     cmd.args(["-lic", "printenv"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -381,6 +395,37 @@ mod tests {
         assert_eq!(append_dir("/a:/b".into(), node.clone()), "/a:/b:/n/bin");
         assert_eq!(append_dir("/a:/n/bin:/b".into(), node), "/a:/n/bin:/b");
         assert_eq!(append_dir("/a".into(), None), "/a");
+    }
+
+    /// The real probe still runs here (the cached entry point is stubbed in tests).
+    #[cfg(unix)]
+    #[test]
+    fn the_real_probe_reads_path_from_the_shell_output() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let shell = dir.path().join("fake-shell");
+        // Fails unless the probe passes exactly `-lic printenv`.
+        let script = "#!/bin/sh\n[ \"$1\" = -lic ] && [ \"$2\" = printenv ] || exit 1\n\
+                      echo HOME=/h\necho PATH=/x/bin\n";
+        // Written by a child process that has exited before the probe runs: a write fd held
+        // in this process could leak into a fork on another test thread and make the exec
+        // fail with ETXTBSY.
+        let mut writer = Command::new("/bin/sh")
+            .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+            .arg(&shell)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writer
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(script.as_bytes())
+            .unwrap();
+        assert!(writer.wait().unwrap().success());
+        let env = login_shell_env_from(shell.to_str().unwrap());
+        assert_eq!(env.get("PATH").map(String::as_str), Some("/x/bin"));
+        assert_eq!(env.len(), 1);
     }
 
     #[test]

@@ -866,13 +866,6 @@ for line in sys.stdin:
         }
     }
 
-    fn quiet_shell() -> &'static str {
-        ["/usr/bin/true", "/bin/true"]
-            .into_iter()
-            .find(|path| Path::new(path).exists())
-            .expect("a `true` binary")
-    }
-
     /// Re-run `name` in a child test process: the idle pool is process-wide.
     fn in_child(name: &str, marker: &str) -> bool {
         if std::env::var_os(marker).is_some() {
@@ -881,10 +874,6 @@ for line in sys.stdin:
         let output = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", name, "--nocapture"])
             .env(marker, "1")
-            // The first launch in a fresh process reads the login shell's PATH (`$SHELL -lic
-            // printenv`, up to 5s). A shell that prints nothing keeps that out of the
-            // time the pid files take to appear.
-            .env("SHELL", quiet_shell())
             .output()
             .unwrap();
         assert!(
