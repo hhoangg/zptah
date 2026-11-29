@@ -13,6 +13,7 @@ use monocode_core::mono::workflows::{
     run_graph_model::{RunEdgeState, RunNodeStatus},
     template::js_trim,
 };
+use std::collections::HashMap;
 
 /// Arrowhead of the edges: the closed 12 x 12 marker at the edge's stroke width.
 const ARROW_LENGTH: f32 = 5.;
@@ -24,9 +25,6 @@ pub(super) const FALSE_AT: f32 = 0.72;
 /// Where the first and last of three or more outs (a Switch) leave its right side.
 const FIRST_OF_MANY_AT: f32 = 0.12;
 const LAST_OF_MANY_AT: f32 = 0.88;
-/// A link to a card whose left is less than this right of its source's right goes back round
-/// them (see `Curve::back_link`).
-const BACKWARD_BELOW: f32 = 40.;
 pub(super) const LOOP_OUT_AT: f32 = 0.7;
 pub(super) const LOOP_IN_AT: f32 = 0.3;
 /// The loop label is a pill this tall, and about this wide per character.
@@ -66,6 +64,18 @@ pub(in crate::monos) struct SceneNode {
     /// A card of a lane shown alone while other items wait behind it: drawn with cards stacked
     /// behind it.
     pub stacked: bool,
+    /// Which sides of the card its loops leave and enter by (a loop that arcs over the cards uses
+    /// the top, the others the bottom).
+    pub loops: LoopSides,
+}
+
+/// The sides of a card its loops are attached to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::monos) struct LoopSides {
+    pub out_top: bool,
+    pub out_bottom: bool,
+    pub in_top: bool,
+    pub in_bottom: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -85,6 +95,8 @@ pub(in crate::monos) struct EdgeLabel {
 pub(in crate::monos) struct RoutedEdge {
     pub id: String,
     pub is_loop: bool,
+    /// A loop that arcs over the cards (it leaves and enters their top, not their bottom).
+    pub above: bool,
     pub state: Option<RunEdgeState>,
     /// The path flattened into straight pieces, once per route: what a click is tested against.
     pub poly: Vec<Point>,
@@ -163,38 +175,63 @@ pub(super) fn group_anchor(rect: &Rect) -> f32 {
     rect.y + rect.h / 2.
 }
 
-/// The x range a loop covers: from its in to its out.
-fn loop_span(edge: &FlowEdge, placed: &[SceneNode]) -> Option<(f32, f32)> {
-    let find = |id: &str| placed.iter().find(|n| n.flow.id == id).map(|n| n.rect);
-    let (s, t) = (find(&edge.source)?, find(&edge.target)?);
-    let (a, b) = (s.x + s.w * LOOP_OUT_AT, t.x + t.w * LOOP_IN_AT);
-    Some((a.min(b), a.max(b)))
+/// The x range one loop covers, from its in to its out.
+struct LoopSpan {
+    id: String,
+    lo: f32,
+    hi: f32,
 }
 
-/// Whether a loop arcs over the cards instead of under them: the loops nest like the mockup's, the
-/// outer one (the one whose span holds another loop's) above and the inner ones below.
-fn loop_above(edge: &FlowEdge, edges: &[FlowEdge], placed: &[SceneNode]) -> bool {
-    let Some((lo, hi)) = loop_span(edge, placed) else {
-        return false;
-    };
+/// The spans of every loop, in the order of the edges, found once per routing so each loop is
+/// routed without looking at the others again.
+fn loop_spans(edges: &[FlowEdge], placed: &[SceneNode]) -> Vec<LoopSpan> {
+    let find = |id: &str| placed.iter().find(|n| n.flow.id == id).map(|n| n.rect);
     edges
         .iter()
-        .filter(|o| o.kind == EdgeKind::Loop && o.id != edge.id)
-        .filter_map(|o| loop_span(o, placed))
-        .any(|(a, b)| a >= lo && b <= hi && (b - a) < (hi - lo))
+        .filter(|e| e.kind == EdgeKind::Loop)
+        .filter_map(|e| {
+            let (s, t) = (find(&e.source)?, find(&e.target)?);
+            let (a, b) = (s.x + s.w * LOOP_OUT_AT, t.x + t.w * LOOP_IN_AT);
+            Some(LoopSpan {
+                id: e.id.clone(),
+                lo: a.min(b),
+                hi: a.max(b),
+            })
+        })
+        .collect()
+}
+
+/// Whether the loop `id` arcs over the cards instead of under them: the loops nest like the
+/// mockup's, the outer one (the one whose span holds another loop's) above and the inner ones
+/// below. Loops with the very same span alternate in the order of the edges (the first below, the
+/// next above), so they never lie on one another.
+fn loop_above(id: &str, spans: &[LoopSpan]) -> bool {
+    const EPS: f32 = 1e-3;
+    let Some(me) = spans.iter().position(|s| s.id == id) else {
+        return false;
+    };
+    let (lo, hi) = (spans[me].lo, spans[me].hi);
+    let mut same = 0;
+    for (i, o) in spans.iter().enumerate().filter(|(i, _)| *i != me) {
+        if (o.lo - lo).abs() < EPS && (o.hi - hi).abs() < EPS {
+            same += usize::from(i < me);
+        } else if o.lo >= lo - EPS && o.hi <= hi + EPS {
+            return true;
+        }
+    }
+    same % 2 == 1
 }
 
 fn route(
     edge: &FlowEdge,
     source: &SceneNode,
     target: &SceneNode,
-    edges: &[FlowEdge],
-    placed: &[SceneNode],
+    spans: &[LoopSpan],
 ) -> RoutedEdge {
     let (s, t) = (source.rect, target.rect);
     let is_loop = edge.kind == EdgeKind::Loop;
+    let above = is_loop && loop_above(&edge.id, spans);
     let curves = if is_loop {
-        let above = loop_above(edge, edges, placed);
         let edge_of = |r: Rect| if above { r.y } else { r.bottom() };
         vec![Curve::loop_back(
             Point {
@@ -226,7 +263,7 @@ fn route(
                 y: y(target, 0.5),
             },
         );
-        if to.x < from.x + BACKWARD_BELOW {
+        if to.x < from.x {
             Curve::back_link(from, s, to, t)
         } else {
             vec![Curve::link(from, to)]
@@ -253,6 +290,7 @@ fn route(
     RoutedEdge {
         id: edge.id.clone(),
         is_loop,
+        above,
         state: edge.run,
         poly: flatten_all(&curves),
         arrow: curves
@@ -260,6 +298,44 @@ fn route(
             .and_then(|c| c.arrow(ARROW_LENGTH, ARROW_HALF)),
         label,
         selected: edge.selected,
+    }
+}
+
+/// Sets, on every card, the sides its loops are attached to, from the routed loops.
+fn mark_loop_sides(nodes: &mut [SceneNode], edges: &[FlowEdge], routed: &[RoutedEdge]) {
+    for n in nodes.iter_mut() {
+        n.loops = LoopSides::default();
+    }
+    let index: HashMap<&str, usize> = nodes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.flow.id.as_str(), i))
+        .collect();
+    let above: HashMap<&str, bool> = routed
+        .iter()
+        .filter(|r| r.is_loop)
+        .map(|r| (r.id.as_str(), r.above))
+        .collect();
+    let mut marks: Vec<(usize, bool, bool)> = Vec::new();
+    for e in edges.iter().filter(|e| e.kind == EdgeKind::Loop) {
+        let (Some(&top), Some(&from), Some(&to)) = (
+            above.get(e.id.as_str()),
+            index.get(e.source.as_str()),
+            index.get(e.target.as_str()),
+        ) else {
+            continue;
+        };
+        marks.push((from, true, top));
+        marks.push((to, false, top));
+    }
+    for (i, leaves, top) in marks {
+        let sides = &mut nodes[i].loops;
+        match (leaves, top) {
+            (true, true) => sides.out_top = true,
+            (true, false) => sides.out_bottom = true,
+            (false, true) => sides.in_top = true,
+            (false, false) => sides.in_bottom = true,
+        }
     }
 }
 
@@ -307,13 +383,13 @@ fn from_frame(edges: &[FlowEdge], nodes: &[FlowNode]) -> (Vec<FlowEdge>, Vec<Flo
 /// The edge `e` from `source` to the card it leads to, routed.
 fn route_between(
     placed: &[SceneNode],
-    edges: &[FlowEdge],
+    spans: &[LoopSpan],
     e: &FlowEdge,
     source: Option<&SceneNode>,
 ) -> Option<RoutedEdge> {
     let source = source?;
     let target = placed.iter().find(|n| n.flow.id == e.target)?;
-    Some(route(e, source, target, edges, placed))
+    Some(route(e, source, target, spans))
 }
 
 /// The edges that leave the triggers: the merged ones from the trigger `frame`, and those of a
@@ -323,13 +399,14 @@ fn route_from_triggers(
     nodes: &[FlowNode],
     edges: &[FlowEdge],
     frame: Rect,
+    spans: &[LoopSpan],
 ) -> Vec<RoutedEdge> {
     let (merged, own) = from_frame(edges, nodes);
     let mut routed = Vec::new();
     for e in &own {
         routed.extend(route_between(
             placed,
-            edges,
+            spans,
             e,
             placed.iter().find(|n| n.flow.id == e.source),
         ));
@@ -339,7 +416,7 @@ fn route_from_triggers(
             continue;
         };
         stand_in.rect = frame;
-        routed.extend(route_between(placed, edges, &e, Some(&stand_in)));
+        routed.extend(route_between(placed, spans, &e, Some(&stand_in)));
     }
     routed
 }
@@ -360,6 +437,7 @@ impl Scene {
                     rect: Rect::new(at.x, at.y, n.width, n.height),
                     key: n.data.run.as_ref().map(|r| r.node_run_key.clone()),
                     stacked: false,
+                    loops: LoopSides::default(),
                     flow: n.clone(),
                 }
             })
@@ -373,13 +451,14 @@ impl Scene {
                 n.flow.id == id && n.flow.parent_id.is_none() && n.flow.data.node.is_trigger()
             })
         };
+        let spans = loop_spans(edges, &placed);
         let mut routed: Vec<RoutedEdge> = edges
             .iter()
             .filter(|e| !is_trigger(&e.source))
             .filter_map(|e| {
                 route_between(
                     &placed,
-                    edges,
+                    &spans,
                     e,
                     placed.iter().find(|n| n.flow.id == e.source),
                 )
@@ -388,8 +467,9 @@ impl Scene {
         // One edge leaves the trigger frame for what every trigger leads to; the others leave
         // their own trigger.
         if let Some(frame) = frame {
-            routed.extend(route_from_triggers(&placed, nodes, edges, frame));
+            routed.extend(route_from_triggers(&placed, nodes, edges, frame, &spans));
         }
+        mark_loop_sides(&mut placed, edges, &routed);
         Scene {
             nodes: placed,
             edges: routed,
@@ -445,6 +525,7 @@ impl Scene {
         }
         let triggers = trigger_ids(nodes);
         let from_trigger = |e: &FlowEdge| triggers.contains(&e.source.as_str());
+        let spans = loop_spans(edges, &self.nodes);
         for e in edges
             .iter()
             // A loop is routed again whoever moved: which side it arcs on depends on the other
@@ -462,7 +543,7 @@ impl Scene {
             ) else {
                 continue;
             };
-            let routed = route(e, source, target, edges, &self.nodes);
+            let routed = route(e, source, target, &spans);
             if let Some(slot) = self.edges.iter_mut().find(|r| r.id == e.id) {
                 *slot = routed;
             }
@@ -476,9 +557,10 @@ impl Scene {
                 .map(|e| e.id.as_str())
                 .collect();
             self.edges.retain(|r| !own_ids.contains(&r.id.as_str()));
-            let routed = route_from_triggers(&self.nodes, nodes, edges, frame);
+            let routed = route_from_triggers(&self.nodes, nodes, edges, frame, &spans);
             self.edges.extend(routed);
         }
+        mark_loop_sides(&mut self.nodes, edges, &self.edges);
         true
     }
 

@@ -669,3 +669,96 @@ fn a_link_back_to_a_card_behind_goes_round_under_both_cards() {
         assert!(arrow[1].x < end.x && arrow[2].x < end.x, "{target}");
     }
 }
+
+#[test]
+fn loop_handles_and_dots_follow_the_side_each_loop_is_attached_to() {
+    use super::hit::{HandleKind, handles_of};
+    let scene = nested_loops();
+    let handle = |id: &str, kind: HandleKind, top: bool| {
+        handles_of(node(&scene, id))
+            .into_iter()
+            .find(|h| h.kind == kind && h.top == top)
+    };
+    let outer = scene
+        .edges
+        .iter()
+        .find(|e| e.is_loop && e.id.starts_with("verdict"))
+        .unwrap();
+    let inner = scene
+        .edges
+        .iter()
+        .find(|e| e.is_loop && e.id.starts_with("tests"))
+        .unwrap();
+    // The outer loop leaves verdict by its top handle and enters build by its top handle.
+    let (start, end) = first_and_last(outer);
+    assert_eq!(
+        handle("verdict", HandleKind::LoopOut, true).unwrap().at,
+        start
+    );
+    assert_eq!(handle("build", HandleKind::LoopIn, true).unwrap().at, end);
+    // The inner loop uses the bottom ones, and build has both because two loops enter it.
+    let (start, end) = first_and_last(inner);
+    assert_eq!(
+        handle("tests", HandleKind::LoopOut, false).unwrap().at,
+        start
+    );
+    assert_eq!(handle("build", HandleKind::LoopIn, false).unwrap().at, end);
+    // A card whose loop is below has no top handle, and keeps its free bottom one.
+    assert!(handle("tests", HandleKind::LoopOut, true).is_none());
+    assert!(handle("review", HandleKind::LoopIn, true).is_none());
+    assert!(handle("review", HandleKind::LoopIn, false).is_some());
+    let sides = node(&scene, "build").loops;
+    assert!(sides.in_top && sides.in_bottom && !sides.out_top);
+    assert!(node(&scene, "verdict").loops.out_top && !node(&scene, "verdict").loops.out_bottom);
+}
+
+#[test]
+fn two_loops_with_the_same_span_take_opposite_sides() {
+    let w = workflow(
+        json!([{"id": "start", "type": "manual"}, session("dev"), session("review")]),
+        json!([
+            {"from": "start", "to": "dev"},
+            {"from": "dev", "to": "review"},
+            {"from": "review", "to": "dev", "loop": {"maxRounds": 3, "decide": "ai"}},
+            {"from": "review", "to": "dev", "loop": {"maxRounds": 2, "decide": "x == 1"}},
+        ]),
+    );
+    let flow = to_flow(&w);
+    let scene = Scene::build(&flow.nodes, &flow.edges, Vec::new(), "k".into());
+    let loops: Vec<&RoutedEdge> = scene.edges.iter().filter(|e| e.is_loop).collect();
+    assert_eq!(loops.len(), 2);
+    assert_ne!(loops[0].above, loops[1].above);
+    assert_ne!(loops[0].poly, loops[1].poly);
+}
+
+#[test]
+fn a_link_to_a_card_just_right_of_its_source_stays_one_s_curve() {
+    let w = workflow(
+        json!([
+            {"id": "a", "type": "manual"},
+            {"id": "src", "type": "session", "project": "p", "prompt": "x", "checkout": "root", "output": {}, "ui": {"x": 100, "y": 100}},
+            {"id": "near", "type": "session", "project": "p", "prompt": "x", "checkout": "root", "output": {}, "ui": {"x": 100, "y": 100}},
+        ]),
+        json!([{"from": "src", "to": "near"}]),
+    );
+    let mut flow = to_flow(&w);
+    let src = flow.nodes.iter().find(|n| n.id == "src").unwrap().position;
+    let near = flow.nodes.iter_mut().find(|n| n.id == "near").unwrap();
+    near.position = Point {
+        x: src.x + NODE_W + 15.,
+        y: src.y + 90.,
+    };
+    let scene = Scene::build(&flow.nodes, &flow.edges, Vec::new(), "k".into());
+    let edge = scene
+        .edges
+        .iter()
+        .find(|e| e.id.starts_with("src"))
+        .unwrap();
+    let (a, b) = first_and_last(edge);
+    assert!(
+        edge.poly
+            .iter()
+            .all(|p| p.y >= a.y.min(b.y) - 0.01 && p.y <= a.y.max(b.y) + 0.01),
+        "no detour below the cards"
+    );
+}

@@ -34,6 +34,8 @@ pub(in crate::monos) struct Handle {
     pub kind: HandleKind,
     /// On the canvas.
     pub at: Point,
+    /// A loop handle on the top of the card, for a loop that arcs over the cards.
+    pub top: bool,
 }
 
 /// The handles a card has, at the places its edges leave and arrive.
@@ -42,6 +44,12 @@ pub(in crate::monos) fn handles_of(node: &SceneNode) -> Vec<Handle> {
     let handle = |kind, x, y| Handle {
         kind,
         at: Point { x, y },
+        top: false,
+    };
+    let top_handle = |kind, x| Handle {
+        kind,
+        at: Point { x, y: r.y },
+        top: true,
     };
     if node.flow.kind == FlowKind::Group {
         let y = group_anchor(&r);
@@ -55,11 +63,13 @@ pub(in crate::monos) fn handles_of(node: &SceneNode) -> Vec<Handle> {
     let mut out = Vec::new();
     if !trigger {
         out.push(handle(HandleKind::In, r.x, r.y + r.h / 2.));
-        out.push(handle(
-            HandleKind::LoopIn,
-            r.x + r.w * LOOP_IN_AT,
-            r.bottom(),
-        ));
+        // The bottom one is always there (free, where a new loop is drawn); a loop that arcs over
+        // the cards has its own on the top.
+        let x = r.x + r.w * LOOP_IN_AT;
+        out.push(handle(HandleKind::LoopIn, x, r.bottom()));
+        if node.loops.in_top {
+            out.push(top_handle(HandleKind::LoopIn, x));
+        }
     }
     match kind {
         NodeKind::If { .. } | NodeKind::Switch { .. } => {
@@ -75,11 +85,11 @@ pub(in crate::monos) fn handles_of(node: &SceneNode) -> Vec<Handle> {
         _ => out.push(handle(HandleKind::Out(None), r.right(), r.y + r.h / 2.)),
     }
     if matches!(kind, NodeKind::Session { .. } | NodeKind::Command { .. }) {
-        out.push(handle(
-            HandleKind::LoopOut,
-            r.x + r.w * LOOP_OUT_AT,
-            r.bottom(),
-        ));
+        let x = r.x + r.w * LOOP_OUT_AT;
+        out.push(handle(HandleKind::LoopOut, x, r.bottom()));
+        if node.loops.out_top {
+            out.push(top_handle(HandleKind::LoopOut, x));
+        }
     }
     out
 }

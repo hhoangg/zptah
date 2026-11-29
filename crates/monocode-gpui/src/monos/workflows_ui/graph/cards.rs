@@ -285,7 +285,7 @@ impl GraphCanvas {
 
     /// The small rings on the sides of a card on the board: pressing one starts a connection.
     /// Lines come out of the right (an If has two) and arrive at the left, and loops leave and
-    /// arrive at the bottom;
+    /// arrive at the bottom (or the top, where they arc over the cards);
     /// while a connection is drawn the ones it could land on light up.
     fn handle_dots(&mut self, node: &SceneNode, cx: &mut Context<Self>) -> Vec<AnyElement> {
         if !self.editable {
@@ -294,15 +294,17 @@ impl GraphCanvas {
         let connecting = self.connection.clone();
         let hit = self.scaled(16.).max(10.);
         let group: SharedString = format!("wf-card-{}", node.flow.id).into();
-        let data = &node.flow.data;
         handles_of(node)
             .into_iter()
             .map(|handle| {
                 let (x, y) = (handle.at.x - node.rect.x, handle.at.y - node.rect.y);
                 let leaves = matches!(handle.kind, HandleKind::Out(_) | HandleKind::LoopOut);
-                let used = match handle.kind {
-                    HandleKind::LoopOut => data.loop_out,
-                    HandleKind::LoopIn => data.loop_in,
+                let loops = node.loops;
+                let used = match (&handle.kind, handle.top) {
+                    (HandleKind::LoopOut, false) => loops.out_bottom,
+                    (HandleKind::LoopOut, true) => loops.out_top,
+                    (HandleKind::LoopIn, false) => loops.in_bottom,
+                    (HandleKind::LoopIn, true) => loops.in_top,
                     _ => false,
                 };
                 let target = connecting.as_ref().is_some_and(|c| {
@@ -331,7 +333,12 @@ impl GraphCanvas {
                     .bg(pane_fill());
                 let id = node.flow.id.clone();
                 let kind = handle.kind.clone();
-                let selector = format!("wf-handle-{}-{}", node.flow.id, handle_name(&handle.kind));
+                let selector = format!(
+                    "wf-handle-{}-{}{}",
+                    node.flow.id,
+                    handle_name(&handle.kind),
+                    if handle.top { "-top" } else { "" }
+                );
                 div()
                     .id(SharedString::from(selector.clone()))
                     .debug_selector(move || selector.clone())
@@ -356,7 +363,13 @@ impl GraphCanvas {
                             cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                                 let focus = this.root_focus(cx);
                                 window.focus(&focus, cx);
-                                this.begin_connection(&id, kind.clone(), handle.at, event.position);
+                                this.begin_connection(
+                                    &id,
+                                    kind.clone(),
+                                    handle.at,
+                                    handle.top,
+                                    event.position,
+                                );
                                 this.changed(cx);
                                 cx.stop_propagation();
                             }),

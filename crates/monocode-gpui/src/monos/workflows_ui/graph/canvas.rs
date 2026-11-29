@@ -67,6 +67,8 @@ pub(super) struct Connection {
     pub source: String,
     pub kind: HandleKind,
     pub from: Point,
+    /// Started from a handle on the top of a card (a loop that arcs over the cards).
+    pub above: bool,
     pub to: Point,
     /// The card it would connect to if let go now.
     pub hover: Option<String>,
@@ -258,12 +260,14 @@ impl GraphCanvas {
         source: &str,
         kind: HandleKind,
         from: Point,
+        above: bool,
         at: gpui::Point<Pixels>,
     ) {
         self.connection = Some(Connection {
             source: source.to_string(),
             kind,
             from,
+            above,
             to: from,
             hover: None,
             at,
@@ -869,7 +873,7 @@ fn paint_connection(
     window: &mut Window,
 ) {
     let curve = match c.kind {
-        HandleKind::LoopOut | HandleKind::LoopIn => Curve::loop_back(c.from, c.to, false),
+        HandleKind::LoopOut | HandleKind::LoopIn => Curve::loop_back(c.from, c.to, c.above),
         _ => Curve::link(c.from, c.to),
     };
     stroke_poly(

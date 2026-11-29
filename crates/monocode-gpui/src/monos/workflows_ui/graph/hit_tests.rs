@@ -336,6 +336,7 @@ fn straight(id: &str, a: Point, b: Point) -> RoutedEdge {
     RoutedEdge {
         id: id.into(),
         is_loop: false,
+        above: false,
         state: None,
         poly: vec![a, b],
         arrow: None,
