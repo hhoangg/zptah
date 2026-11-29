@@ -56,7 +56,7 @@ impl Intake {
     }
 
     /// Test only: waits until `ready` holds for the counts; `false` on timeout.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn wait_for(&self, timeout: Duration, ready: impl Fn(&Counts) -> bool) -> bool {
         let guard = self.counts();
         let (_guard, result) = self

@@ -3869,6 +3869,7 @@ mod tests {
         );
         assert!(!args.contains("47200"), "{args}");
     }
+    #[cfg(unix)]
     fn plain_ssh_target() -> SshTarget {
         SshTarget {
             target: "devbox".into(),
