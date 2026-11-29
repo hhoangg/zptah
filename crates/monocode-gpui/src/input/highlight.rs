@@ -10,40 +10,33 @@ use std::ops::Range;
 pub(crate) struct HighlightRun {
     pub range: Range<usize>,
     pub ink: fn() -> Hsla,
+    /// Bytes at each end drawn in a faded ink (the braces), still part of the chip.
+    pub dim: usize,
 }
 
 impl PartialEq for HighlightRun {
     fn eq(&self, other: &Self) -> bool {
-        self.range == other.range && std::ptr::fn_addr_eq(self.ink, other.ink)
+        self.range == other.range
+            && self.dim == other.dim
+            && std::ptr::fn_addr_eq(self.ink, other.ink)
     }
 }
 
 /// Computes the runs of a whole content string.
 pub(crate) type Highlighter = fn(&str) -> Vec<HighlightRun>;
 
-/// Every `{{...}}` variable reference of `text`, braces included. A `{{` that is followed by
-/// another `{{` before any `}}` is dropped in favour of the later one, and an unterminated
-/// `{{` has no run.
+/// Every `{{path}}` the workflow template engine would substitute, braces included. The
+/// engine's own scanner decides what counts (whitespace inside the braces, no newline-free
+/// assumption, no nested braces), so the editor never marks what a run would leave as text.
 pub(crate) fn template_highlights(text: &str) -> Vec<HighlightRun> {
-    let mut runs = Vec::new();
-    let mut from = 0;
-    while let Some(open) = text[from..].find("{{").map(|at| from + at) {
-        let body = open + 2;
-        let close = text[body..].find("}}").map(|at| body + at);
-        let reopen = text[body..].find("{{").map(|at| body + at);
-        match (close, reopen) {
-            (Some(close), Some(reopen)) if reopen < close => from = reopen,
-            (Some(close), _) => {
-                runs.push(HighlightRun {
-                    range: open..close + 2,
-                    ink: crate::theme::accent_color,
-                });
-                from = close + 2;
-            }
-            (None, _) => break,
-        }
-    }
-    runs
+    monocode_core::mono::workflows::template::variable_spans(text)
+        .into_iter()
+        .map(|range| HighlightRun {
+            range,
+            ink: crate::theme::accent_color,
+            dim: 2,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -64,17 +57,49 @@ mod tests {
             ["{{trigger.item.title}}", "{{trigger.item.url}}"]
         );
         assert_eq!(found("{{a}}{{b}}"), ["{{a}}", "{{b}}"]);
-        assert_eq!(found("{{}}"), ["{{}}"]);
+        // The engine needs a path, so an empty pair is plain text.
+        assert!(found("{{}}").is_empty());
         assert!(found("plain text { } {x}").is_empty());
     }
 
     #[test]
-    fn nested_and_unterminated_braces_keep_the_innermost_complete_variable() {
+    fn follows_the_engine_rules_for_whitespace_newlines_and_nesting() {
+        // Spaces and newlines around the path are part of the variable.
+        assert_eq!(found("{{ a.b }} {{\na\n}}"), ["{{ a.b }}", "{{\na\n}}"]);
+        // A path never holds white space or braces, so these stay text.
+        assert!(found("{{a b}} {{a\nb}} {{ }} {{}} {{a}").is_empty());
+        // A nested opener leaves the inner variable only; `{{/if}}` and `{{#if x}}` are not variables.
         assert_eq!(found("{{ {{a}} }}"), ["{{a}}"]);
-        assert_eq!(found("{{a {{b}}"), ["{{b}}"]);
+        assert_eq!(found("{{#if x}}{{x}}{{/if}}"), ["{{x}}"]);
         assert!(found("{{a").is_empty());
-        assert_eq!(found("{{a}} then {{b"), ["{{a}}"]);
-        assert!(found("{{a}").is_empty());
+    }
+
+    #[test]
+    fn agrees_with_the_engine_variable_list() {
+        use monocode_core::mono::workflows::template::template_vars;
+        for text in [
+            "Fix {{trigger.item.title}} at {{ trigger.item.url }}.",
+            "{{r.issues}} {{a}}{{b}} {{a}}",
+            "{{a b}} {{ {{c}} }} {{d",
+            "Sửa 🙂 {{item.name}}\n{{\nx\n}}",
+        ] {
+            let mut marked: Vec<String> = template_highlights(text)
+                .iter()
+                .map(|run| {
+                    text[run.range.clone()]
+                        .trim_matches(['{', '}'])
+                        .trim()
+                        .to_string()
+                })
+                .collect();
+            let mut seen = Vec::new();
+            marked.retain(|path| {
+                let new = !seen.contains(path);
+                seen.push(path.clone());
+                new
+            });
+            assert_eq!(marked, template_vars(text), "{text}");
+        }
     }
 
     #[test]

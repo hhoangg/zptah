@@ -134,7 +134,7 @@ fn a_field_variable_leaves_the_caret_before_the_closing_braces(cx: &mut TestAppC
     });
 }
 
-/// The byte ranges the field `spec` draws as chips, after the page painted.
+/// The byte ranges the field `spec` draws as chips; each one must also have been painted.
 fn chips_of(
     s: &crate::monos::tests::Setup,
     visual: &mut gpui::VisualTestContext,
@@ -145,7 +145,12 @@ fn chips_of(
     do_with(s, visual, |m, cx| {
         let field = m.fields[&spec.key()].clone();
         out = field.update(cx, |f, _| {
-            f.highlight_runs().iter().map(|r| r.range.clone()).collect()
+            let runs: Vec<_> = f.highlight_runs().iter().map(|r| r.range.clone()).collect();
+            // What the last paint drew, not only what was computed: at least one rectangle
+            // per chip (a chip that wraps takes one per row).
+            assert!(f.painted_chips().len() >= runs.len(), "{runs:?}");
+            assert_eq!(f.painted_chips().is_empty(), runs.is_empty());
+            runs
         });
     });
     out
