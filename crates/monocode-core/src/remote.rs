@@ -14,6 +14,7 @@ mod job_slot_tests;
 pub mod protocol;
 mod ssh;
 pub mod ssh_askpass;
+mod tunnel_owner;
 pub mod uploads;
 
 pub use cloud_upgrade::{ACCOUNT_APPLYING, HOST_UPDATING};

@@ -20,10 +20,14 @@ fn visualize_command_sends_required_workflow_and_keeps_the_visible_request() {
 }
 
 fn visual_turn(request: Option<&str>) {
+    // Both tests of this file run side by side in one process, and the clock can
+    // return the same time to both: the counter keeps their directories apart.
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let fixture = Fixture(std::env::temp_dir().join(format!(
-        "monocode-runtime-visual-{}-{}",
+        "monocode-runtime-visual-{}-{}-{}",
         std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     )));
     std::fs::create_dir_all(&fixture.0).unwrap();
     let prompt = match request {
@@ -60,7 +64,7 @@ for line in sys.stdin:
         with open('expected-prompt.txt') as expected:
             assert value['params']['input'] == [{'type': 'text', 'text': expected.read()}], 'The provider must receive the prepared prompt'
         send({'method': 'item/agentMessage/delta', 'params': {'itemId': 'before', 'delta': 'Before the visual.'}})
-        time.sleep(0.05)
+        # No delay and no handshake: the product orders this text before the visual.
         address, port = os.environ['MONOCODE_VISUAL_ENDPOINT'].rsplit(':', 1)
         with socket.create_connection((address, int(port)), timeout=4) as connection:
             connection.settimeout(4)

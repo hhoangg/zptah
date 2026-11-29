@@ -1208,17 +1208,77 @@ impl Tunnel {
         job: Option<&Arc<Job>>,
         askpass: Option<&Askpass>,
     ) -> Result<Self, String> {
-        Self::start_with_command(target, job, askpass, command(target, askpass.is_some())?)
+        Self::start_with(
+            target,
+            job,
+            askpass,
+            &mut || command(target, askpass.is_some()),
+            &mut reserve_local_port,
+            None,
+        )
     }
 
+    /// One attempt with the given command (it cannot be rebuilt, so a port
+    /// collision is reported with its own error instead of retried).
+    #[cfg(test)]
     fn start_with_command(
         target: &SshTarget,
         job: Option<&Arc<Job>>,
         askpass: Option<&Askpass>,
-        mut command: Command,
+        command: Command,
     ) -> Result<Self, String> {
         check_target(target)?;
+        let patient = job.is_some() || target.is_cloud();
+        let deadline = Instant::now() + Duration::from_secs(if patient { 150 } else { 20 });
         let port = reserve_local_port()?;
+        Self::start_on_port(target, job, askpass, command, port, deadline).map_err(|error| {
+            match error {
+                StartError::AddressInUse(error) | StartError::Failed(error) => error,
+            }
+        })
+    }
+
+    /// Starts the tunnel client on a reserved local port and waits until the
+    /// port is served by that client. Another process can grab the reserved
+    /// port before the client binds it; the client then exits with an
+    /// address-in-use error and the start is retried on a fresh port, so the
+    /// collision is invisible to the caller. `patience` replaces the default
+    /// wait (tests only).
+    fn start_with(
+        target: &SshTarget,
+        job: Option<&Arc<Job>>,
+        askpass: Option<&Askpass>,
+        make_command: &mut dyn FnMut() -> Result<Command, String>,
+        reserve: &mut dyn FnMut() -> Result<u16, String>,
+        patience: Option<Duration>,
+    ) -> Result<Self, String> {
+        check_target(target)?;
+        // gh starts a stopped codespace before it can forward, and a sandbox
+        // resumes on connect, which takes a while.
+        let patient = job.is_some() || target.is_cloud();
+        let deadline = Instant::now()
+            + patience.unwrap_or(Duration::from_secs(if patient { 150 } else { 20 }));
+        let mut attempt = 1;
+        loop {
+            let port = reserve()?;
+            match Self::start_on_port(target, job, askpass, make_command()?, port, deadline) {
+                Err(StartError::AddressInUse(_)) if attempt < TUNNEL_PORT_ATTEMPTS => attempt += 1,
+                Err(StartError::AddressInUse(error) | StartError::Failed(error)) => {
+                    return Err(error);
+                }
+                Ok(tunnel) => return Ok(tunnel),
+            }
+        }
+    }
+
+    fn start_on_port(
+        target: &SshTarget,
+        job: Option<&Arc<Job>>,
+        askpass: Option<&Askpass>,
+        mut command: Command,
+        port: u16,
+        deadline: Instant,
+    ) -> Result<Self, StartError> {
         if let Some(askpass) = askpass {
             askpass.configure(&mut command)?;
         }
@@ -1246,11 +1306,15 @@ impl Tunnel {
                 command.args(["--", &sandbox.destination()]);
             }
         }
-        command.stdin(Stdio::null()).stdout(Stdio::null());
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
         let mut child = command.spawn().map_err(|e| spawn_error(target, e))?;
         let mut reader = child.stderr.take().unwrap();
         let stderr = Arc::new(Mutex::new(String::new()));
         let errors = stderr.clone();
+        let (drained, stderr_closed) = std::sync::mpsc::channel::<()>();
         std::thread::spawn(move || {
             let mut buffer = [0; 2048];
             while let Ok(count) = reader.read(&mut buffer) {
@@ -1262,6 +1326,7 @@ impl Tunnel {
                     errors.push_str(&String::from_utf8_lossy(&buffer[..count]));
                 }
             }
+            let _ = drained.send(());
         });
         let mut tunnel = Self {
             child,
@@ -1270,33 +1335,90 @@ impl Tunnel {
             stderr,
             id: next_tunnel_id(),
         };
-        // gh starts a stopped codespace before it can forward, and a sandbox
-        // resumes on connect, which takes a while.
-        let patient = job.is_some() || target.is_cloud();
-        let deadline = Instant::now() + Duration::from_secs(if patient { 150 } else { 20 });
         loop {
             if job.is_some_and(|j| j.cancelled.load(Ordering::Relaxed)) {
-                return Err("Connection cancelled".into());
+                return Err("Connection cancelled".to_string().into());
             }
             if !tunnel.alive() {
+                // Let the reader finish so the whole error is here (a client
+                // that left a descendant holding the pipe is not waited for).
+                let _ = stderr_closed.recv_timeout(Duration::from_secs(2));
                 let errors = tunnel.stderr.lock().unwrap().clone();
-                note_rejection(target, false, &errors);
-                return Err(format!(
+                let message = format!(
                     "SSH connection failed: {}. Open Settings → Connections and reconnect to check access.",
                     errors.trim()
-                ));
+                );
+                if is_address_in_use(&errors) {
+                    return Err(StartError::AddressInUse(message));
+                }
+                note_rejection(target, false, &errors);
+                return Err(message.into());
             }
+            // Only our own client may serve the port: another process can have
+            // started listening on it since it was reserved, and requests (with
+            // the Host token) must never go there. While a foreign listener
+            // answers, keep waiting: the client either binds in a moment or
+            // exits with an address-in-use error and the caller retries.
             if port_accepts(port) {
-                return Ok(tunnel);
+                let verdict =
+                    super::tunnel_owner::loopback_listener_ownership(port, tunnel.child.id());
+                if accepts_verdict(verdict, tunnel.alive()) {
+                    return Ok(tunnel);
+                }
             }
             if Instant::now() >= deadline {
                 return Err(
                     "SSH timed out. Open Settings → Connections and reconnect to authenticate."
+                        .to_string()
                         .into(),
                 );
             }
             std::thread::sleep(Duration::from_millis(100));
         }
+    }
+}
+
+/// How many times a start picks a new local port when the reserved one was
+/// taken before the tunnel client could bind it.
+const TUNNEL_PORT_ATTEMPTS: u32 = 5;
+
+enum StartError {
+    /// The client could not bind the reserved port (another process has it).
+    AddressInUse(String),
+    Failed(String),
+}
+
+impl From<String> for StartError {
+    fn from(error: String) -> Self {
+        Self::Failed(error)
+    }
+}
+
+/// Whether the client's stderr says the forward port was taken (OpenSSH, gh
+/// and Windows wordings).
+fn is_address_in_use(stderr: &str) -> bool {
+    let stderr = stderr.to_ascii_lowercase();
+    [
+        "address already in use",
+        "address in use",
+        "only one usage of each socket address",
+        "eaddrinuse",
+    ]
+    .iter()
+    .any(|needle| stderr.contains(needle))
+}
+
+/// Whether the ownership verdict for the listener lets the tunnel start.
+/// `Unknown` (the platform could not tell) is taken as ours only while the
+/// client is still running, checked after the verdict was read: a client that
+/// exited, for example on a bind failure, never vouches for a listener, so a
+/// foreign process that took the port cannot receive the Host token.
+fn accepts_verdict(verdict: super::tunnel_owner::Ownership, client_alive: bool) -> bool {
+    use super::tunnel_owner::Ownership;
+    match verdict {
+        Ownership::Owned => true,
+        Ownership::Unknown => client_alive,
+        Ownership::Foreign => false,
     }
 }
 
@@ -3746,6 +3868,202 @@ mod tests {
             "{args}"
         );
         assert!(!args.contains("47200"), "{args}");
+    }
+    #[cfg(unix)]
+    fn plain_ssh_target() -> SshTarget {
+        SshTarget {
+            target: "devbox".into(),
+            port: None,
+            remote_port: 3774,
+            codespace: None,
+            sandbox: None,
+        }
+    }
+    #[cfg(unix)]
+    fn executable(path: &std::path::Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path, body).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    /// A tunnel client that binds the `-L` port from a child process (like gh
+    /// starting ssh) or, when the port is taken, fails the way OpenSSH does.
+    /// `None` when there is no python3.
+    #[cfg(unix)]
+    fn binding_tunnel_client(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+        let python = [
+            "/usr/bin/python3",
+            "/opt/homebrew/bin/python3",
+            "/usr/local/bin/python3",
+        ]
+        .into_iter()
+        .find(|p| std::path::Path::new(p).exists())?;
+        let server = dir.join("server.py");
+        executable(
+            &server,
+            &format!(
+                r#"#!{python}
+import os, socket, sys
+args = sys.argv[1:]
+port = int(args[args.index("-L") + 1].split(":")[1])
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+try:
+    s.bind(("127.0.0.1", port))
+except OSError:
+    sys.stderr.write("bind [127.0.0.1]:%d: Address already in use\n" % port)
+    sys.exit(255)
+s.listen(8)
+s.settimeout(0.05)
+parent = os.getppid()
+while os.getppid() == parent:
+    try:
+        s.accept()[0].close()
+    except socket.timeout:
+        pass
+"#
+            ),
+        );
+        let client = dir.join("fake-tunnel-client");
+        executable(
+            &client,
+            &format!("#!/bin/sh\n{} \"$@\" &\nwait $!\n", server.display()),
+        );
+        Some(client)
+    }
+    #[test]
+    fn an_unknown_verdict_is_accepted_only_while_the_client_runs() {
+        use crate::remote::tunnel_owner::Ownership::{Foreign, Owned, Unknown};
+        assert!(accepts_verdict(Owned, true));
+        assert!(accepts_verdict(Unknown, true));
+        assert!(!accepts_verdict(Unknown, false));
+        assert!(!accepts_verdict(Foreign, true));
+        assert!(!accepts_verdict(Foreign, false));
+    }
+    #[cfg(unix)]
+    #[test]
+    fn a_single_attempt_reports_the_address_in_use_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = dir.path().join("busy-client");
+        executable(
+            &client,
+            "#!/bin/sh\necho 'bind: Address already in use' >&2\nexit 255\n",
+        );
+        let error =
+            Tunnel::start_with_command(&plain_ssh_target(), None, None, Command::new(&client))
+                .err()
+                .expect("the client fails");
+        assert!(error.contains("Address already in use"), "{error}");
+    }
+    #[cfg(unix)]
+    #[test]
+    fn a_foreign_listener_on_the_reserved_port_is_never_taken_for_the_tunnel() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = dir.path().join("idle-client");
+        // Never binds anything, like a client still authenticating.
+        executable(&client, "#!/bin/sh\nexec sleep 600\n");
+        let foreign = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = foreign.local_addr().unwrap().port();
+        let result = Tunnel::start_with(
+            &plain_ssh_target(),
+            None,
+            None,
+            &mut || Ok(Command::new(&client)),
+            &mut || Ok(port),
+            Some(Duration::from_millis(600)),
+        );
+        let error = result
+            .err()
+            .expect("the foreign listener is not the tunnel");
+        assert!(error.starts_with("SSH timed out"), "{error}");
+    }
+    #[cfg(unix)]
+    #[test]
+    fn the_listener_of_a_descendant_of_the_client_is_the_tunnel() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(client) = binding_tunnel_client(dir.path()) else {
+            eprintln!("SKIPPED: python3 not found");
+            return;
+        };
+        let tunnel = Tunnel::start_with(
+            &plain_ssh_target(),
+            None,
+            None,
+            &mut || Ok(Command::new(&client)),
+            &mut reserve_local_port,
+            None,
+        )
+        .unwrap();
+        assert!(port_accepts(tunnel.port));
+    }
+    #[cfg(unix)]
+    #[test]
+    fn a_port_taken_before_the_client_binds_is_retried_on_a_new_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(client) = binding_tunnel_client(dir.path()) else {
+            eprintln!("SKIPPED: python3 not found");
+            return;
+        };
+        let foreign = TcpListener::bind("127.0.0.1:0").unwrap();
+        let taken = foreign.local_addr().unwrap().port();
+        let mut reserved = Vec::new();
+        let tunnel = Tunnel::start_with(
+            &plain_ssh_target(),
+            None,
+            None,
+            &mut || Ok(Command::new(&client)),
+            &mut || {
+                let port = if reserved.is_empty() {
+                    taken
+                } else {
+                    reserve_local_port()?
+                };
+                reserved.push(port);
+                Ok(port)
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(reserved.len(), 2);
+        assert_eq!(tunnel.port, reserved[1]);
+        assert_ne!(tunnel.port, taken);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn retrying_a_taken_port_gives_up_after_a_few_attempts() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(client) = binding_tunnel_client(dir.path()) else {
+            eprintln!("SKIPPED: python3 not found");
+            return;
+        };
+        let foreign = TcpListener::bind("127.0.0.1:0").unwrap();
+        let taken = foreign.local_addr().unwrap().port();
+        let mut attempts = 0;
+        let error = Tunnel::start_with(
+            &plain_ssh_target(),
+            None,
+            None,
+            &mut || Ok(Command::new(&client)),
+            &mut || {
+                attempts += 1;
+                Ok(taken)
+            },
+            None,
+        )
+        .err()
+        .expect("every attempt hits the taken port");
+        assert_eq!(attempts, TUNNEL_PORT_ATTEMPTS);
+        assert!(error.contains("Address already in use"), "{error}");
+    }
+    #[test]
+    fn address_in_use_wordings_are_recognised() {
+        for text in [
+            "bind [127.0.0.1]:5000: Address already in use",
+            "listen tcp 127.0.0.1:5000: bind: address already in use",
+            "Only one usage of each socket address (protocol/network address/port) is normally permitted.",
+        ] {
+            assert!(is_address_in_use(text), "{text}");
+        }
+        assert!(!is_address_in_use("Permission denied (publickey)."));
     }
     /// Whether process `pid` exists (signal 0).
     #[cfg(unix)]

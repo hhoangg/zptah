@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     io::{BufRead, BufReader, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
     sync::{
@@ -166,12 +166,18 @@ pub struct Publication {
     pub document: VisualDocument,
     pub reply: mpsc::Sender<Result<Value, String>>,
     generation: u64,
+    /// 1-based position among this turn's publications (see `Gate`).
+    sequence: u64,
 }
 
 struct ActiveTurn {
     generation: u64,
     send: mpsc::SyncSender<Publication>,
     publications: usize,
+    /// The highest publication number `Server::drain` may return. `None` lets
+    /// everything through; a `Gate` sets it while the provider run loop decides
+    /// which publications are safe to show.
+    released: Option<u64>,
 }
 
 struct SessionCapability {
@@ -235,6 +241,8 @@ pub struct Server {
     session: i64,
     generation: u64,
     publications: mpsc::Receiver<Publication>,
+    /// Received from the channel but not yet released by the turn's `Gate`.
+    held: Mutex<VecDeque<Publication>>,
 }
 
 impl Drop for Server {
@@ -278,6 +286,7 @@ impl Server {
                 generation: capability.generation,
                 send,
                 publications: 0,
+                released: None,
             });
             (capability.token.clone(), capability.generation)
         };
@@ -287,7 +296,13 @@ impl Server {
             session,
             generation,
             publications,
+            held: Mutex::new(VecDeque::new()),
         })
+    }
+
+    /// How many publications this turn has accepted so far.
+    pub fn published(&self) -> u64 {
+        published(&self.hub, self.session, self.generation).unwrap_or(0)
     }
 
     pub fn environment(&self, executable: &std::path::Path) -> HashMap<String, String> {
@@ -302,22 +317,120 @@ impl Server {
         ])
     }
 
+    /// The publications to show now: every one the turn's `Gate` released, or
+    /// all of them when no gate is open. Later ones wait for a later call.
     pub fn drain(&self) -> Vec<Publication> {
-        self.publications
-            .try_iter()
-            .filter_map(|publication| {
-                if publication.generation == self.generation
-                    && active_generation(&self.hub, self.session) == Some(self.generation)
-                {
-                    Some(publication)
-                } else {
-                    let _ = publication
-                        .reply
-                        .send(Err("The session turn has ended".into()));
-                    None
-                }
-            })
-            .collect()
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        held.extend(self.publications.try_iter());
+        let limit = released(&self.hub, self.session, self.generation);
+        let mut out = Vec::new();
+        while held
+            .front()
+            .is_some_and(|next| limit.is_none_or(|limit| next.sequence <= limit))
+        {
+            let Some(publication) = held.pop_front() else {
+                break;
+            };
+            if publication.generation == self.generation
+                && active_generation(&self.hub, self.session) == Some(self.generation)
+            {
+                out.push(publication);
+            } else {
+                let _ = publication
+                    .reply
+                    .send(Err("The session turn has ended".into()));
+            }
+        }
+        out
+    }
+}
+
+/// Lets the provider run loop decide when a publication may be shown, so a
+/// visual is never saved above text the provider wrote before publishing it.
+///
+/// While a gate is open `Server::drain` returns only publications up to the
+/// number last passed to `release`. Dropping the gate lifts the limit.
+pub struct Gate {
+    hub: Arc<Hub>,
+    session: i64,
+    generation: u64,
+    released: u64,
+}
+
+impl Gate {
+    /// Gates the active turn of the session the provider environment names.
+    /// `None` without a visual bridge. Publications already queued are released.
+    pub fn open(environment: &HashMap<String, String>) -> Option<Self> {
+        if !configured(environment) {
+            return None;
+        }
+        let session: i64 = environment[ENV_SESSION].parse().ok()?;
+        let hub = hub().ok()?;
+        let (generation, released) = {
+            let mut sessions = hub.sessions.lock().ok()?;
+            let active = sessions.get_mut(&session)?.active.as_mut()?;
+            let released = active.publications as u64;
+            active.released = Some(released);
+            (active.generation, released)
+        };
+        Some(Self {
+            hub,
+            session,
+            generation,
+            released,
+        })
+    }
+
+    /// How many publications the turn has accepted so far.
+    pub fn published(&self) -> u64 {
+        published(&self.hub, self.session, self.generation).unwrap_or(self.released)
+    }
+
+    /// Whether some accepted publication is not released yet.
+    pub fn unreleased(&self) -> bool {
+        self.published() > self.released
+    }
+
+    /// Lets `drain` return publications up to number `upto`.
+    pub fn release(&mut self, upto: u64) {
+        if upto > self.released {
+            self.released = upto;
+            self.apply(Some(upto));
+        }
+    }
+
+    fn apply(&self, limit: Option<u64>) {
+        if let Ok(mut sessions) = self.hub.sessions.lock() {
+            if let Some(active) = sessions
+                .get_mut(&self.session)
+                .and_then(|capability| capability.active.as_mut())
+                .filter(|active| active.generation == self.generation)
+            {
+                active.released = limit;
+            }
+        }
+    }
+}
+
+impl Drop for Gate {
+    fn drop(&mut self) {
+        self.apply(None);
+    }
+}
+
+fn published(hub: &Hub, session: i64, generation: u64) -> Option<u64> {
+    let sessions = hub.sessions.lock().ok()?;
+    let active = sessions.get(&session)?.active.as_ref()?;
+    (active.generation == generation).then_some(active.publications as u64)
+}
+
+fn released(hub: &Hub, session: i64, generation: u64) -> Option<u64> {
+    let sessions = hub.sessions.lock().ok()?;
+    let active = sessions.get(&session)?.active.as_ref()?;
+    if active.generation == generation {
+        active.released
+    } else {
+        None
     }
 }
 
@@ -460,6 +573,7 @@ fn serve(mut stream: TcpStream, hub: &Hub) -> Result<(), String> {
                     document: wire.document,
                     reply,
                     generation,
+                    sequence: active.publications as u64 + 1,
                 })
                 .map_err(|_| "Visual publication queue unavailable")?;
             active.publications += 1;
@@ -947,6 +1061,50 @@ mod tests {
             .unwrap()
             .unwrap_err()
             .contains("Saving failed"));
+    }
+
+    /// Blocks until the worker's publication is queued. The channel send happens
+    /// under the lock that also counts it, so `published()` is 1 on return.
+    fn wait_until_queued(server: &Server) {
+        let publication = server
+            .publications
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the publication never queued");
+        server.held.lock().unwrap().push_back(publication);
+        assert_eq!(server.published(), 1);
+    }
+
+    #[test]
+    fn a_gate_holds_publications_back_until_they_are_released() {
+        let server = Server::start(4_547_603).unwrap();
+        let environment = server.environment(std::path::Path::new("/test/app"));
+        let mut gate = Gate::open(&environment).unwrap();
+        assert!(!gate.unreleased());
+        let worker = std::thread::spawn(move || publish_with_environment(input(), &environment));
+        wait_until_queued(&server);
+        assert!(gate.unreleased());
+        assert!(server.drain().is_empty(), "nothing is released yet");
+        gate.release(server.published());
+        assert!(!gate.unreleased());
+        let shown = server.drain();
+        assert_eq!(shown.len(), 1);
+        shown[0].reply.send(Ok(json!({"saved": true}))).unwrap();
+        worker.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn dropping_the_gate_lets_everything_through() {
+        let server = Server::start(4_547_604).unwrap();
+        let environment = server.environment(std::path::Path::new("/test/app"));
+        let gate = Gate::open(&environment).unwrap();
+        let worker = std::thread::spawn(move || publish_with_environment(input(), &environment));
+        wait_until_queued(&server);
+        assert!(server.drain().is_empty());
+        drop(gate);
+        let shown = server.drain();
+        assert_eq!(shown.len(), 1);
+        shown[0].reply.send(Ok(json!({"saved": true}))).unwrap();
+        worker.join().unwrap().unwrap();
     }
 
     #[test]
