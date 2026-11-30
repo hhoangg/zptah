@@ -132,8 +132,6 @@ pub struct TaskContext {
     pub user_messages: Vec<String>,
     /// Registrable domains of the task (7.4).
     pub task_domains: BTreeSet<String>,
-    /// Registrable domains reached by a link and not yet approved: any write asks.
-    pub read_only_domains: BTreeSet<String>,
     pub page_url: String,
     pub page_title: String,
     pub page_heading: String,
@@ -256,16 +254,6 @@ pub fn domains_in_text(text: &str) -> BTreeSet<String> {
         .find_iter(text)
         .map(|m| sites().registrable_domain(m.as_str()))
         .collect()
-}
-
-/// Navigating to a domain outside the task domains asks (`unrelated_domain`, 7.4). A site the user
-/// named by its bare name does not ask (see [`names_site_by_bare_name`]).
-pub fn navigation_category(task: &TaskContext, target_url: &str) -> Option<Category> {
-    let host = host_of(target_url)?;
-    let domain = sites().registrable_domain(&host);
-    (!task.task_domains.contains(&domain)
-        && !names_site_by_bare_name(&task.user_messages, &task.task_domains, &domain, &host))
-    .then_some(Category::UnrelatedDomain)
 }
 
 /// The shortest bare site name the user can type to name a site (`bbc` for `bbc.co.uk`).
@@ -677,15 +665,8 @@ pub fn gate_categories(
             write = is_write_click(el) || action == ActionKind::Select;
         }
     }
-    if write {
-        if sensitive {
-            cats.insert(Category::SensitiveSite);
-        }
-        if registrable_domain_of(&task.page_url)
-            .is_some_and(|d| task.read_only_domains.contains(&d))
-        {
-            cats.insert(Category::UnrelatedDomain);
-        }
+    if write && sensitive {
+        cats.insert(Category::SensitiveSite);
     }
     out
 }

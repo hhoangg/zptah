@@ -742,7 +742,11 @@ impl ArdiaUpstream {
             return Err(format!("This conversation already has {MAX_TABS} tabs open. Use browser_navigate in one of them, or close one with browser_tabs."));
         }
         let profile = self.config().profile;
-        let tab = match self.controller.cli().tabs_open(url, &profile) {
+        // A profile no window shows gets a new one: it must not come to the front.
+        let opened = self
+            .controller
+            .keep_focus(|| self.controller.cli().tabs_open(url, &profile));
+        let tab = match opened {
             Ok(tab) => tab,
             Err(failure) => {
                 // The open may have made a tab that was never reported back. It is not closed
@@ -1079,8 +1083,8 @@ impl ArdiaUpstream {
 
     fn open(&self, id: i64, url: &str) -> Result<String, String> {
         self.precheck(url)?;
-        // As the extension's new tab: an address outside the task, a sensitive site and an
-        // address that carries what was read all ask, at every level.
+        // As the extension's new tab: going to a site never asks; an address that carries what
+        // was read does, at every level.
         self.judge_navigation(
             id,
             "browser_tabs",

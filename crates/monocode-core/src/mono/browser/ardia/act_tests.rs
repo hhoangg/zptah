@@ -862,7 +862,7 @@ fn the_soul_rules_apply_to_act_tools() {
 fn when_nobody_can_answer_an_ask_is_a_deny() {
     let a = act();
     a.on_login();
-    a.queue.set_can_answer(false);
+    a.queue.set_can_answer(0, false);
     let (error, text) = a.call("browser_click", json!({"ref": "e12"}));
     assert!(error && text.contains("nobody could answer"), "{text}");
     assert!(a.sent().is_empty());
@@ -1368,50 +1368,31 @@ fn the_users_tab_is_never_closed_never_remembered_and_unbound_after_a_hit() {
 }
 
 #[test]
-fn the_users_tab_is_not_navigated_away_without_the_normal_rules() {
+fn the_users_adopted_tab_moves_like_any_tab_once_adopted() {
     let a = act();
     a.on_login();
     with_user_tab(&a, "https://docs.example/page");
     let (error, text) = a.call("browser_tabs", json!({"action": "adopt_active"}));
     assert!(!error, "{text}");
     assert_eq!(a.cards().len(), 1);
-    // An address outside the task asks, as for any navigation.
-    let (error, text) = a.call(
-        "browser_navigate",
-        json!({"url": "https://elsewhere.example/x"}),
-    );
-    assert!(!error, "{text}");
-    assert_eq!(a.cards().len(), 2, "a second card for the navigation");
-    assert!(a.cards()[1]
-        .facts
-        .categories
-        .contains(&Category::UnrelatedDomain));
-    // Denied: the tab does not move.
-    a.answer(Some(UserAnswer::Deny));
+    // Policy: moving the adopted tab to an address outside the task asks no more than any
+    // navigation (only the adoption itself asked).
     let before = a.r.runner.count("--json open");
     let (error, text) = a.call(
         "browser_navigate",
-        json!({"url": "https://another.example/y"}),
-    );
-    assert!(error && text.contains("Denied"), "{text}");
-    assert_eq!(a.r.runner.count("--json open"), before);
-    // One of the Mono's own tabs is judged by the same rules (an address outside the task
-    // asks, as in the extension backend) and moves without asking when the task names it.
-    let b = act();
-    b.on_login();
-    b.up.note_user_domain(0, "https://elsewhere.example/");
-    let (error, text) = b.call(
-        "browser_navigate",
         json!({"url": "https://elsewhere.example/x"}),
     );
     assert!(!error, "{text}");
+    assert_eq!(a.cards().len(), 1, "no second card for the navigation");
+    assert_eq!(a.r.runner.count("--json open"), before + 1);
+    // One of the Mono's own tabs moves without asking too, named by the task or not.
+    let b = act();
+    b.on_login();
+    for url in ["https://elsewhere.example/x", "https://unnamed.example/x"] {
+        let (error, text) = b.call("browser_navigate", json!({"url": url}));
+        assert!(!error, "{text}");
+    }
     assert!(b.cards().is_empty());
-    let (error, text) = b.call(
-        "browser_navigate",
-        json!({"url": "https://unnamed.example/x"}),
-    );
-    assert!(!error, "{text}");
-    assert_eq!(b.cards().len(), 1);
 }
 
 #[test]

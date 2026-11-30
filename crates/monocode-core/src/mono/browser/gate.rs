@@ -659,6 +659,10 @@ impl std::fmt::Debug for Gate {
 }
 
 impl Gate {
+    /// The app session a route was issued for (0: none), as the cards of that run name it.
+    pub fn session_for_route(&self, route: &str) -> i64 {
+        self.inner.session_of(route)
+    }
     /// Starts the gate's server in front of the backend named `upstream_key`.
     pub fn start(
         upstream: Arc<dyn Upstream>,

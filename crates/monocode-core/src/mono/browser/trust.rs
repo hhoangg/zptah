@@ -3,11 +3,12 @@
 //!
 //! * [`BrowserLevel`]: `read-only` and `act`. The ids of the retired levels still read (both
 //!   asking levels become `act`); an unknown stored value reads as `read-only`, never as `act`.
-//! * [`TrustState`]: what the gate remembers for a conversation: task domains, domains reached
-//!   by a link (read-only until approved), sensitive sites already asked about, conversation-long
+//! * [`TrustState`]: what the gate remembers for a conversation: task domains (what the user
+//!   named; it never makes a site ask), conversation-long
 //!   grants ([`grants::GrantBook`]) and the taint of the run.
 //! * [`TrustState::evaluate`]: puts the pieces of 7.6 together (classifier categories, declared
-//!   risk, extension risk, soul rules, first visit and taint) and calls [`decide`].
+//!   risk, extension risk, soul rules and taint) and calls [`decide`]. Opening, navigating and reading never ask by
+//!   themselves; only a risky act (or an address that carries data read elsewhere) does.
 //!
 //! Typed values are only read to look for a card number and are never stored: the audit keeps the
 //! field kind and the length ([`audit::typed_summary`]).
@@ -20,8 +21,7 @@ pub mod rules;
 use super::risk::decide::{decide, effective, never_granted, Decision, DecisionInput};
 use super::risk::signals::{
     domains_in_text, element_classification, gate_categories, host_of, names_site_by_bare_name,
-    navigation_category, registrable_domain_of, site_category, ActionKind, ElementSignals,
-    FormSignals, TaskContext,
+    registrable_domain_of, ActionKind, ElementSignals, FormSignals, TaskContext,
 };
 use super::risk::Category;
 use super::soul_rules::{ActionFacts, FactKind, Parsed};
@@ -206,14 +206,6 @@ pub fn read_only_ok(tool: &str, args: &Value) -> bool {
     }
 }
 
-/// Tools whose result carries page content, so a first read of a sensitive site asks (7.4).
-fn reads_page(tool: &str) -> bool {
-    matches!(
-        tool,
-        "browser_snapshot" | "browser_find" | "browser_read" | "browser_take_screenshot"
-    )
-}
-
 /// Tools that move through history or only hover: they change no page content, so a broken rules
 /// block does not make them ask.
 fn is_non_writing(tool: &str) -> bool {
@@ -340,10 +332,6 @@ pub struct TrustState {
     /// When each of `user_messages` was written (ms), in step with it.
     user_message_ms: Vec<u64>,
     task_domains: BTreeSet<String>,
-    /// Reached by a link and not approved: reading is free, any write asks (7.4).
-    read_only_domains: BTreeSet<String>,
-    /// Sensitive sites the user already answered a first-visit card for.
-    seen_sensitive: BTreeSet<String>,
     /// Words read from pages in this run, with the domain they came from. Memory only.
     read_tokens: BTreeMap<String, String>,
     injection: bool,
@@ -359,8 +347,6 @@ impl TrustState {
             user_messages: Vec::new(),
             user_message_ms: Vec::new(),
             task_domains: BTreeSet::new(),
-            read_only_domains: BTreeSet::new(),
-            seen_sensitive: BTreeSet::new(),
             read_tokens: BTreeMap::new(),
             injection: false,
             grant_snapshot: None,
@@ -420,25 +406,16 @@ impl TrustState {
         let domain = registrable_domain_of(url_or_domain)
             .or_else(|| registrable_domain_of(&format!("https://{url_or_domain}")));
         if let Some(domain) = domain {
-            self.read_only_domains.remove(&domain);
             self.task_domains.insert(domain);
-        }
-    }
-
-    /// The Mono followed a real link to `url`: a new domain is read-only until the user approves.
-    pub fn note_link_followed(&mut self, url: &str) {
-        if let Some(domain) = registrable_domain_of(url) {
-            if !self.task_domains.contains(&domain) {
-                self.read_only_domains.insert(domain);
-            }
         }
     }
 
     /// A gated open or navigation went through: the gate judged `requested` and the page landed on
     /// `shown`. A site the user named by its bare name is the task and binds that name to it, but
-    /// only when the page stayed on the domain the gate judged (a redirect could land anywhere);
-    /// any other new domain is read-only as for a link. Only the gated navigations call this: a
-    /// click that landed somewhere never names a site.
+    /// only when the page stayed on the domain the gate judged (a redirect could land anywhere).
+    /// This only records what the task names: going to or acting on any other site never asks by
+    /// that alone (policy: only risky acts ask). Only the gated navigations call this: a click
+    /// that landed somewhere never names a site.
     pub fn note_navigated(&mut self, requested: &str, shown: &str) {
         if let (Some(host), Some(domain), Some(asked)) = (
             host_of(shown),
@@ -449,12 +426,9 @@ impl TrustState {
                 && !self.task_domains.contains(&domain)
                 && names_site_by_bare_name(&self.user_messages, &self.task_domains, &domain, &host)
             {
-                self.read_only_domains.remove(&domain);
                 self.task_domains.insert(domain);
-                return;
             }
         }
-        self.note_link_followed(shown);
     }
 
     /// An injection pattern was found in a page of this run: every write asks.
@@ -534,7 +508,6 @@ impl TrustState {
         TaskContext {
             user_messages: self.user_messages.clone(),
             task_domains: self.task_domains.clone(),
-            read_only_domains: self.read_only_domains.clone(),
             page_url: a.page_url.to_owned(),
             page_title: a.page_title.to_owned(),
             page_heading: a.page_heading.to_owned(),
@@ -562,21 +535,15 @@ impl TrustState {
         let mut blocked: Option<String> = None;
         let mut kind = FactKind::Other;
         let mut classification = None;
-        let first_visit =
-            |url: &str| site_category(url).is_some() && !self.seen_sensitive.contains(&site);
 
         if let Some(target) = a.target_url {
             kind = FactKind::Navigate;
-            gate.extend(navigation_category(&task, target));
-            if first_visit(target) {
-                gate.insert(Category::SensitiveSite);
-            }
+            // Opening or navigating never asks by itself, whatever the site: only an address that
+            // carries data read elsewhere does. Blocked origins are refused before this point.
             // Data read from a page and put in an address goes out to another site.
             if self.url_carries_read_data(target, &site) {
                 gate.insert(Category::Tainted);
             }
-        } else if reads_page(a.tool) && first_visit(a.page_url) {
-            gate.insert(Category::SensitiveSite);
         }
 
         if let Some(action) = a.kind {
@@ -687,20 +654,11 @@ impl TrustState {
         }
     }
 
-    /// Applies the user's answer to an evaluation: a first visit to a sensitive site is not asked
-    /// again, an approved unrelated domain becomes a task domain, and "Allow in this conversation"
-    /// records a grant (never for payment or credential entry, never for a tier K tool). Returns
+    /// Applies the user's answer to an evaluation: "Allow in this conversation" records a grant (never for payment or credential entry, never for a tier K tool). Returns
     /// the categories granted.
     pub fn commit(&mut self, evaluation: &Evaluation, answer: Answer) -> BTreeSet<Category> {
         if !matches!(answer, Answer::AllowedOnce | Answer::AllowedTask) {
             return BTreeSet::new();
-        }
-        if evaluation.categories.contains(&Category::SensitiveSite) {
-            self.seen_sensitive.insert(evaluation.site.clone());
-        }
-        if evaluation.categories.contains(&Category::UnrelatedDomain) {
-            self.read_only_domains.remove(&evaluation.site);
-            self.task_domains.insert(evaluation.site.clone());
         }
         if answer == Answer::AllowedTask && evaluation.tier != Tier::Always {
             let grantable: BTreeSet<Category> = evaluation
@@ -724,9 +682,7 @@ impl TrustState {
     /// what the user approved.
     pub fn end_conversation(&mut self) {
         self.grants.end_conversation();
-        self.seen_sensitive.clear();
         self.task_domains.clear();
-        self.read_only_domains.clear();
         self.user_messages.clear();
         self.user_message_ms.clear();
         self.read_tokens.clear();

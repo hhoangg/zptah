@@ -385,7 +385,11 @@ impl ArdiaUpstream {
                 }
                 let mut categories: BTreeSet<Category> = BTreeSet::new();
                 match origins.check(&candidate) {
-                    Err(refusal @ (ReadRefusal::Blocked | ReadRefusal::Restricted)) => {
+                    Err(
+                        refusal @ (ReadRefusal::Blocked
+                        | ReadRefusal::Restricted
+                        | ReadRefusal::NotAllowed),
+                    ) => {
                         c.refuse(
                             AuditDecision::Blocked,
                             format!(
@@ -399,10 +403,6 @@ impl ArdiaUpstream {
                             ),
                         );
                         continue;
-                    }
-                    // Leaving the sites this Mono may use is risky, not forbidden.
-                    Err(ReadRefusal::NotAllowed) => {
-                        categories.insert(Category::UnrelatedDomain);
                     }
                     Ok(()) => {}
                 }
@@ -418,8 +418,8 @@ impl ArdiaUpstream {
                 if !origins_seen.insert(origin) && !with_params {
                     continue;
                 }
-                // The navigation parity of the act tools: an address outside the task, a sensitive
-                // site, data read elsewhere carried in the address.
+                // The navigation parity of the act tools: data read elsewhere carried in the address
+                // asks; going to a site never does.
                 let args = json!({"url": candidate});
                 let mut action = TrustAction::new("browser_navigate", &args, &flow.start_url);
                 action.target_url = Some(&candidate);
