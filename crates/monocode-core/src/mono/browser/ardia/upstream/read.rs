@@ -310,6 +310,18 @@ impl ArdiaUpstream {
             ..Read::default()
         };
         let config = self.config();
+        // An error page is a failed load, not a page this Mono may not use: nothing is done on it.
+        if load_failed(&read.url) {
+            if rows {
+                self.audit(
+                    id,
+                    "load_failed",
+                    "",
+                    &format!("{}: the tab shows Ardia's error page", plan.tool),
+                );
+            }
+            return Err("The tab shows Ardia's network error page (the page did not load). Nothing was done.".into());
+        }
         // The page the action would happen on must be one this Mono may use.
         if let Err(refusal) = config.origins.check(&read.url) {
             let text = format!(
