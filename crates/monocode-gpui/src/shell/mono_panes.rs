@@ -194,9 +194,36 @@ impl Shell {
         split: Option<f32>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let chat = self
-            .mono_pane_id(pane)
-            .and_then(|id| self.monos.as_ref()?.read(cx).open_chat(id));
+        let id = self.mono_pane_id(pane).map(str::to_owned);
+        // A chat is drawn by one window at a time: while a floating panel shows
+        // this Mono, the pane holds a placeholder instead of a second transcript.
+        let placeholder = id
+            .as_deref()
+            .zip(self.monos.clone())
+            .and_then(|(id, monos)| {
+                let (mono, shown) = {
+                    let m = monos.read(cx);
+                    (m.roster.get(id).cloned()?, m.floating_shows(id, cx))
+                };
+                shown.then_some((monos, mono))
+            })
+            .map(|(monos, mono)| {
+                let mono_id = mono.id.clone();
+                crate::monos::placeholder_surface(
+                    &mono,
+                    cx.listener(move |this, _, window, cx| {
+                        monos.update(cx, |m, cx| m.hide_floating(&mono_id, cx));
+                        // The pane's own composer takes the keys, not the Monos page's.
+                        this.open_mono_pane(pane, window, cx);
+                    }),
+                )
+            });
+        let chat = match placeholder {
+            Some(_) => None,
+            None => id
+                .as_deref()
+                .and_then(|id| self.monos.as_ref()?.read(cx).open_chat(id)),
+        };
         if let Some(chat) = &chat {
             chat.update(cx, |chat, cx| chat.set_beside_pane(split.is_some(), cx));
         }
@@ -207,7 +234,15 @@ impl Shell {
             .when_some(split.filter(|p| *p > 0.), |d, p| {
                 d.child(self.split_header(pane, p, true, cx))
             })
-            .child(div().flex_1().min_h_0().flex().flex_col().children(chat))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .children(placeholder)
+                    .children(chat),
+            )
             .into_any_element()
     }
 
@@ -326,6 +361,126 @@ mod tests {
                 assert!(shell.workspace.mono_panes.is_empty());
                 assert_eq!(shell.active_title_tab(cx), Some(mono.clone()));
                 assert!(shell.visible_tabs(cx).contains(&mono));
+            })
+            .unwrap();
+    }
+
+    /// A Mono pulled into a split pane beside a session.
+    fn mono_in_a_pane(
+        cx: &mut TestAppContext,
+    ) -> (
+        gpui::WindowHandle<Shell>,
+        Entity<crate::monos::Monos>,
+        String,
+        i64,
+    ) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, _, first) = window(cx);
+        window
+            .update(cx, |shell, w, cx| {
+                shell
+                    .mono_manager()
+                    .update(cx, |m, cx| m.create(Vec::new(), w, cx));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let mono = window
+            .update(cx, |shell, w, cx| {
+                let mono = shell.active_title_tab(cx).unwrap();
+                shell
+                    .mono_manager()
+                    .update(cx, |m, cx| m.dismiss_settings(w, cx));
+                shell.open(first, w, cx);
+                mono
+            })
+            .unwrap();
+        let TitleTab::Mono { id, .. } = mono else {
+            panic!("expected a Mono");
+        };
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        let tab = visual
+            .debug_bounds(Box::leak(format!("mono-title-tab-{id}").into_boxed_str()))
+            .unwrap()
+            .center();
+        let pane = window
+            .update(visual, |shell, _, _| shell.pane_bounds.get().unwrap())
+            .unwrap();
+        pull(visual, tab, point(pane.right() - px(20.), pane.center().y));
+        let (manager, mono_pane) = window
+            .update(visual, |shell, _, _| {
+                (
+                    shell.mono_manager(),
+                    shell
+                        .workspace
+                        .mono_pane(&id)
+                        .expect("the Mono joined the split"),
+                )
+            })
+            .unwrap();
+        (window, manager, id, mono_pane)
+    }
+
+    #[gpui::test]
+    fn switching_the_panel_to_a_mono_in_a_split_pane_pins_it_and_the_pane_holds_a_placeholder(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::monos::floating_tests::{fill_chat, float_on, pick, step_frames};
+        let (window, manager, id, _) = mono_in_a_pane(cx);
+        let transcript = fill_chat(cx, &manager, &id);
+        let other = crate::monos::floating_tests::new_mono(cx, &manager);
+        let floating = float_on(cx, &manager, &other);
+        pick(cx, floating, &id);
+        step_frames(cx, window.into(), floating, &transcript, Some(true), 8);
+    }
+
+    #[gpui::test]
+    fn show_here_in_a_pane_hands_the_chat_back_and_focuses_the_pane_composer(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, manager, id, pane) = mono_in_a_pane(cx);
+        // Another Mono is the one the Monos page has selected, with the page closed.
+        let other = window
+            .update(cx, |shell, w, cx| {
+                shell
+                    .mono_manager()
+                    .update(cx, |m, cx| m.create(Vec::new(), w, cx));
+                let other = shell.mono_manager().read(cx).current().unwrap().id.clone();
+                let tab = shell.workspace.tab_of(pane).unwrap();
+                shell.open(tab, w, cx);
+                other
+            })
+            .unwrap();
+        assert_ne!(other, id);
+        cx.run_until_parked();
+        cx.update(|cx| manager.update(cx, |m, cx| m.open_floating(id.clone(), cx)));
+        cx.run_until_parked();
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.refresh().unwrap();
+        visual.run_until_parked();
+        let button = visual
+            .debug_bounds("floating-show-here")
+            .expect("the pane shows the placeholder")
+            .center();
+        visual.simulate_click(button, Modifiers::default());
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("floating-placeholder").is_none());
+        window
+            .update(visual, |shell, w, cx| {
+                assert!(!manager.read(cx).floating_shows(&id, cx));
+                assert_eq!(shell.workspace.active, Some(pane));
+                let chat = manager.read(cx).open_chat(&id).unwrap();
+                assert!(
+                    chat.read(cx).input.focus_handle(cx).is_focused(w),
+                    "the pane's own composer takes the keys"
+                );
+                let hidden = manager.read(cx).open_chat(&other).unwrap();
+                assert!(
+                    !hidden.read(cx).input.focus_handle(cx).is_focused(w),
+                    "not the composer of the Mono the page has selected"
+                );
             })
             .unwrap();
     }
