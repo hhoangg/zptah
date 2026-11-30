@@ -21,6 +21,8 @@ mod board_canvas_tests;
 #[cfg(test)]
 mod board_perf_tests;
 #[cfg(test)]
+mod board_scroll_sync_tests;
+#[cfg(test)]
 mod board_tests;
 mod board_ui;
 mod graph;
