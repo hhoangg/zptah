@@ -19,6 +19,7 @@
 use super::super::defense;
 use super::super::gate::origins::{load_failed, refusal_text as tabs_origin_refusal};
 use super::super::gate::{audit_url, Origins, Policy, RunContext, Upstream};
+use super::budget;
 use super::controller::{controller, Controller, Readiness};
 use super::runner::{plain_value, web_url, CancelToken, Failure, BROWSE_TIMEOUT};
 use crate::mono::browser::gate::{ActConfig, APPROVAL_TOOL};
@@ -45,6 +46,8 @@ mod read;
 pub(super) mod uploads;
 mod user_tab;
 
+#[cfg(test)]
+pub(crate) use flow::FLOW_TIMEOUT;
 #[cfg(test)]
 pub(super) use focus::FOCUS_SCRIPT;
 pub use fresh::CHANGED;
@@ -764,6 +767,7 @@ impl ArdiaUpstream {
         match self.bind(id, &tab) {
             Ok(data) => Ok((tab, data)),
             Err(error) => {
+                let _cleanup = budget::cleanup();
                 let _ = self.controller.close_tab(&session, &tab);
                 Err(error)
             }
@@ -980,6 +984,7 @@ impl ArdiaUpstream {
     /// Closes a tab this conversation just opened and forgets it (the page did not load).
     fn drop_new_tab(&self, id: i64, tab: &str) {
         let session = self.session(id);
+        let _cleanup = budget::cleanup();
         let _ = self.controller.close_tab(&session, tab);
         self.conv(id, |c| {
             if c.bound.as_deref() == Some(tab) {

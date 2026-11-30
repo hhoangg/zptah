@@ -496,6 +496,9 @@ impl Runtime {
             "type": "http",
             "url": self.endpoint,
             "headers": {"Authorization": format!("Bearer {}", self.token)},
+            // Claude gives up on an HTTP tool call after 60 seconds unless told otherwise, long
+            // before a card or a flow run can finish (milliseconds, a hard limit per call).
+            "timeout": gate::TOOL_TIMEOUT.as_millis() as u64,
         })
     }
     /// `mcp__zptah_browser`: every tool of the server the gate offers, with no harness prompt
@@ -546,12 +549,9 @@ impl Runtime {
                 json!(self.trust.disabled_tools_ardia_for(uploads_available())),
             ),
             ("startup_timeout_sec", json!(START_TIMEOUT_SECONDS)),
-            // An approval waits for the user: longer than the gate's own timeout, so the gate
-            // answers (deny) before Codex gives up on the call.
-            (
-                "tool_timeout_sec",
-                json!(gate::APPROVAL_TIMEOUT.as_secs() + 60),
-            ),
+            // A call waits for the user's answer and then works: longer than both, so the gate
+            // answers before Codex gives up on the call (Claude gets the same limit).
+            ("tool_timeout_sec", json!(gate::TOOL_TIMEOUT.as_secs())),
         ];
         // Codex never holds a page tool for its own approval: the gate decides, whatever the
         // Codex access mode is.
@@ -691,6 +691,7 @@ fn attach_ardia(
             return Attach::Unavailable(format!("the browser gate failed to start: {error}"))
         }
     };
+    gate.set_approvals(queue.clone());
     gate.set_workspace(gate::Workspace {
         mono_id: ctx.mono.id.clone(),
         output_dir: dir.clone(),

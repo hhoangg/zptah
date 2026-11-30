@@ -7,6 +7,7 @@
 //! * [`controller`]: process-wide state (one Ardia per machine): readiness, on-demand launch,
 //!   idle quit, who started Ardia, the tabs zptah opened.
 //! * [`upstream`]: [`upstream::ArdiaUpstream`], the gate's backend per Mono.
+pub mod budget;
 pub mod controller;
 pub mod platform;
 pub mod runner;

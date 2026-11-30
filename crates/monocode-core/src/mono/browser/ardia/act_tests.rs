@@ -1663,3 +1663,89 @@ fn page_text_in_an_act_reply_is_cleaned() {
         "{text:?}"
     );
 }
+
+// ---- the work budget of a call ----
+
+#[test]
+fn the_wait_for_a_card_does_not_use_the_work_budget_and_commands_run_inside_it() {
+    use crate::mono::browser::ardia::budget;
+    use crate::mono::browser::gate::WORK_BUDGET;
+    let a = act();
+    a.on_login();
+    let seen: Arc<Mutex<Vec<Option<bool>>>> = Arc::default();
+    let log = seen.clone();
+    // Runs on the calling thread when the card is shown, while the call waits for the user.
+    *a.on_card.lock().unwrap() = Some(Box::new(move || {
+        log.lock().unwrap().push(budget::is_paused());
+    }));
+    let first = a.r.runner.lock().timeouts.len();
+    let _budget = budget::enter(WORK_BUDGET);
+    let (error, text) = a.call(
+        "browser_click",
+        json!({"ref": "e12", "purpose": "clean up"}),
+    );
+    assert!(!error, "{text}");
+    assert_eq!(a.cards().len(), 1, "the card was shown");
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![Some(true)],
+        "paused while asked"
+    );
+    assert_eq!(budget::is_paused(), Some(false), "running again after it");
+    let given = a.r.runner.lock().timeouts[first..].to_vec();
+    assert!(!given.is_empty());
+    assert!(
+        given
+            .iter()
+            .all(|t| *t > Duration::ZERO && *t <= WORK_BUDGET),
+        "{given:?}"
+    );
+}
+
+#[test]
+fn an_act_whose_time_ran_out_before_it_was_sent_says_it_was_not_started() {
+    use crate::mono::browser::ardia::budget;
+    let a = act();
+    a.on_login();
+    a.answer(None);
+    // A click that asks nothing. The time runs out on the last command before the act, the
+    // listing of the windows (this hook runs on the calling thread).
+    a.r.runner.lock().on_run = Some(Box::new(|args: &[String]| {
+        if args.iter().any(|a| a == "list") && args.iter().any(|a| a == "tab") {
+            std::mem::forget(budget::enter(Duration::ZERO));
+        }
+    }));
+    let _budget = budget::enter(crate::mono::browser::gate::WORK_BUDGET);
+    let (error, text) = a.call("browser_hover", json!({"ref": "e12"}));
+    assert!(error, "{text}");
+    assert!(
+        text.contains("This action was NOT started"),
+        "{text}\n{:?}",
+        a.r.runner.lock().calls
+    );
+    assert!(a.sent().is_empty(), "the act was never sent");
+    let row = a.rows_of("browser_hover");
+    assert!(
+        row.iter().any(|r| r.reason.contains("not started")),
+        "{row:?}"
+    );
+}
+
+#[test]
+fn a_second_card_of_one_call_gets_only_what_is_left_of_the_card_wait() {
+    use crate::mono::browser::ardia::budget;
+    let a = act();
+    a.on_login();
+    let _budget = budget::enter(crate::mono::browser::gate::WORK_BUDGET);
+    // The cards of this call already waited the whole of `approval_timeout` (10 s here).
+    budget::add_card_time(a.cfg.approval_timeout);
+    let (error, text) = a.call(
+        "browser_click",
+        json!({"ref": "e12", "purpose": "clean up"}),
+    );
+    assert!(error && text.contains("did not answer in time"), "{text}");
+    assert!(a.cards().is_empty(), "no card was posted");
+    assert!(a.queue.pending().is_empty());
+    assert!(a.sent().is_empty());
+    assert_eq!(a.rows_of("browser_click")[0].decision, "asked_timeout");
+}

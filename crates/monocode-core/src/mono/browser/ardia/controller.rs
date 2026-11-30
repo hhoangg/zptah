@@ -17,6 +17,9 @@ pub const DEFAULT_IDLE_MINUTES: u32 = 10;
 pub const IDLE_SETTING_KEY: &str = "ardia-idle-quit-minutes";
 /// How long a launched Ardia gets to answer `hello`.
 pub const LAUNCH_WAIT: Duration = Duration::from_secs(20);
+/// How long a call waits for a quit that runs (it ends within [`LAUNCH_WAIT`] plus the platform's
+/// own quit), before it goes on and waits for the launch lock instead.
+pub const QUIT_WAIT: Duration = Duration::from_secs(60);
 /// How long tabs stay held without a renewal (renewed on every call).
 pub const HOLD_SECONDS: u64 = 120;
 /// After a launch, `window.opened` events are ignored this long (Ardia restores its windows).
@@ -47,6 +50,8 @@ pub enum Readiness {
     ProtocolTooOld(u64),
     /// Live: the Mono's profile is not in `profiles.list`.
     ProfileMissing,
+    /// Live: a command did not finish in time (Ardia is slow or stuck), or the call's time ran out.
+    TimedOut,
     /// Live: something else went wrong (a reply that could not be read, a refusal).
     Unexpected(String),
 }
@@ -58,6 +63,7 @@ impl Readiness {
             Self::NotInstalled => "Ardia installed",
             Self::NoProfile | Self::ProfileMissing => "Ardia profile",
             Self::NotRunning | Self::DidntStart => "Ardia reachable",
+            Self::TimedOut => "Ardia answering",
             Self::ControlOff => "Control on",
             Self::ProtocolTooOld(_) => "Protocol",
             Self::Unexpected(_) => "Ardia reply",
@@ -71,6 +77,7 @@ impl Readiness {
             Self::NoProfile | Self::ProfileMissing => "Pick an Ardia profile.",
             Self::NotRunning => "Open Ardia.",
             Self::DidntStart => "Open Ardia yourself, then try again.",
+            Self::TimedOut => "Try again. If it keeps happening, quit and reopen Ardia.",
             Self::ControlOff => {
                 "In Ardia open Settings > Advanced and turn on \"Let the ardia command control Ardia\"."
             }
@@ -86,6 +93,7 @@ impl Readiness {
             Self::NoProfile => "No Ardia profile is chosen for this Mono.".into(),
             Self::NotRunning => "Ardia is not running.".into(),
             Self::DidntStart => "Ardia didn't start.".into(),
+            Self::TimedOut => "Ardia took too long to answer.".into(),
             Self::ControlOff => "Ardia's Control is off.".into(),
             Self::ProtocolTooOld(found) => format!(
                 "This Ardia speaks control protocol {found}; zptah needs {MIN_PROTOCOL} or newer."
@@ -334,7 +342,10 @@ impl Controller {
     fn hello(&self) -> Result<LiveInfo, Failure> {
         let params = json!({"protocol": MIN_PROTOCOL, "caller": {"name": "zptah", "app": "zptah"}});
         let reply = self.cli.call("hello", &params);
-        self.lock().up = !matches!(reply, Err(Failure::Unreachable(_) | Failure::NotInstalled));
+        // No process ran when the call's time was spent: nothing was learned about Ardia.
+        if !matches!(reply, Err(Failure::BudgetSpent)) {
+            self.lock().up = !matches!(reply, Err(Failure::Unreachable(_) | Failure::NotInstalled));
+        }
         let reply = reply?;
         Ok(LiveInfo {
             version: reply["version"].as_str().unwrap_or("").to_owned(),
@@ -347,6 +358,7 @@ impl Controller {
             Failure::NotInstalled => Readiness::CliMissing,
             Failure::Unreachable(_) => Readiness::NotRunning,
             Failure::ControlOff => Readiness::ControlOff,
+            Failure::TimedOut | Failure::BudgetSpent => Readiness::TimedOut,
             other => Readiness::Unexpected(other.text()),
         }
     }
@@ -370,6 +382,7 @@ impl Controller {
                 }
                 self.launch_and_wait()?
             }
+            Err(Failure::BudgetSpent) => return Err(Readiness::TimedOut),
             Err(other) => {
                 // Control off or a refusal: Ardia is up (and stays whoever's it was).
                 self.mark_running();
@@ -452,6 +465,10 @@ impl Controller {
                     return Err(Readiness::ControlOff);
                 }
                 Err(_) => {}
+            }
+            // The call's time is spent: that is a timeout, not an Ardia that did not start.
+            if super::budget::available().is_some_and(|left| left.is_zero()) {
+                return Err(Readiness::TimedOut);
             }
             if started.elapsed() >= self.launch_wait {
                 return Err(Readiness::DidntStart);
@@ -685,15 +702,25 @@ impl Controller {
     // ---- activity and idle quit ----
 
     /// A tool call starts: Ardia is in use until the guard drops. Waits while an idle quit or a
-    /// Quit is running (the call then finds Ardia closed and starts it again). The wait is longer
-    /// than the worst quit (closing tabs takes up to 15 s per command), so no call starts during one.
+    /// Quit is running (the call then finds Ardia closed and starts it again). The wait is [`QUIT_WAIT`]:
+    /// longer than a quit takes (the platform's quit, then at most `launch_wait` for Ardia to go),
+    /// and inside the work budget of a call. A call that stops waiting still can not launch
+    /// during the quit: the launch takes the lock the quit holds.
     pub fn begin_call(self: &Arc<Self>, turn: &str) -> CallGuard {
         let mut inner = self.lock();
         let mut waited = 0;
-        while inner.quitting && waited < 360 {
+        let polls = (QUIT_WAIT.as_millis() / 500) as u32;
+        while inner.quitting && waited < polls {
+            // A call has a work budget: it does not wait for a quit longer than that. It then
+            // goes on without the wait; a launch still waits for the quit (the launch lock).
+            let slice = match super::budget::available() {
+                Some(left) if left.is_zero() => break,
+                Some(left) => left.min(Duration::from_millis(500)),
+                None => Duration::from_millis(500),
+            };
             inner = self
                 .quit_done
-                .wait_timeout(inner, Duration::from_millis(500))
+                .wait_timeout(inner, slice)
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
             waited += 1;

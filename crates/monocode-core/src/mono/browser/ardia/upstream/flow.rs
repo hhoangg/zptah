@@ -40,7 +40,7 @@ use crate::mono::browser::trust::{Answer, BrowserLevel, Evaluation, Tier};
 use std::collections::BTreeMap;
 
 /// The longest a flow may run.
-const FLOW_TIMEOUT: Duration = Duration::from_secs(300);
+pub(crate) const FLOW_TIMEOUT: Duration = Duration::from_secs(300);
 /// How often a changed flow is checked and asked again before the call fails.
 const MAX_ROUNDS: usize = 3;
 const MAX_LISTED: usize = 100;
@@ -895,7 +895,9 @@ impl ArdiaUpstream {
                 // Unreachable after the command was sent, a timeout, an unreadable reply or a
                 // Stop: nobody knows whether it ran. Never repeated (see `call_tool`).
                 let stopped = matches!(other, Failure::Cancelled);
-                if Self::flow_posted(cls, &Value::Null) {
+                // The call's time was spent before the command: nothing was sent.
+                let not_started = matches!(other, Failure::BudgetSpent);
+                if !not_started && Self::flow_posted(cls, &Value::Null) {
                     self.conv(id, |c| c.posted.insert(tab.clone()));
                 }
                 let cleanup = self.watch_after(id, &tab, watch).lines();
@@ -905,12 +907,22 @@ impl ArdiaUpstream {
                     // `fail` marked the call for a repeat; a flow run is never repeated.
                     self.conv(id, |c| c.lost = false);
                 }
-                row(
-                    &before,
-                    &format!("{summary}; outcome unknown"),
-                    "the outcome is unknown",
-                );
-                return Err(if stopped {
+                if not_started {
+                    row(
+                        &before,
+                        &format!("{summary}; not started"),
+                        "not started: the call's time ran out",
+                    );
+                } else {
+                    row(
+                        &before,
+                        &format!("{summary}; outcome unknown"),
+                        "the outcome is unknown",
+                    );
+                }
+                return Err(if not_started {
+                    format!("This flow was NOT started: the time for this call ran out first, so nothing ran. Try it again. If it keeps happening, quit and reopen Ardia.\n{cleanup}")
+                } else if stopped {
                     format!("{STOPPED} The flow may or may not have run, and it may have run partly: the steps before the stop were done and the steps after it did not run. Look at the page before trying anything again.\n{cleanup}")
                 } else {
                     format!("The result of this flow is unknown: Ardia stopped answering after the command was sent, so it may or may not have run, and it may have run partly (some steps may have been done). It was NOT repeated. Look at the page (browser_snapshot) before trying again.\n{cleanup}")
@@ -1411,10 +1423,19 @@ impl ArdiaUpstream {
             }
             Err(other) => {
                 let stopped = matches!(other, Failure::Cancelled);
+                let not_started = matches!(other, Failure::BudgetSpent);
                 let unreachable = matches!(other, Failure::Unreachable(_));
                 let _ = self.fail(id, other);
                 if unreachable {
                     self.conv(id, |c| c.lost = false);
+                }
+                if not_started {
+                    row(
+                        &format!("{summary}; not started"),
+                        AuditDecision::AskedAllowedOnce,
+                        "not started: the call's time ran out",
+                    );
+                    return Err("The flow was NOT saved: the time for this call ran out before the save started. Try it again. If it keeps happening, quit and reopen Ardia.".into());
                 }
                 row(
                     &format!("{summary}; outcome unknown"),

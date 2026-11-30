@@ -267,6 +267,11 @@ impl ApprovalQueue {
         self.can_answer.store(can, Ordering::SeqCst);
     }
 
+    /// Whether a card is open (no copy of the cards).
+    pub fn has_pending(&self) -> bool {
+        !self.lock().open.is_empty()
+    }
+
     /// The open cards, oldest first.
     pub fn pending(&self) -> Vec<PendingApproval> {
         self.lock().open.iter().map(|o| o.pending.clone()).collect()
