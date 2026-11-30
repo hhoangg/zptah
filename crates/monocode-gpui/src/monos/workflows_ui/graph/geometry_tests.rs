@@ -202,29 +202,44 @@ fn bounds_cover_every_rect_and_nothing_gives_none() {
 
 // --- edge paths -------------------------------------------------------------------------------
 
+fn rect(x: f32, y: f32) -> Rect {
+    Rect::new(x, y, 200., 56.)
+}
+
 #[test]
-fn a_link_leaves_to_the_right_and_arrives_from_the_left_with_horizontal_tangents() {
-    for (a, b) in [
-        (at(0., 0.), at(300., 120.)),
-        (at(0., 100.), at(30., 100.)),
-        (at(300., 0.), at(0., 90.)),
+fn a_curve_leaves_and_arrives_along_the_normal_of_each_side() {
+    let (a, b) = (at(0., 0.), at(300., 120.));
+    for (from_side, to_side) in [
+        (Side::Right, Side::Left),
+        (Side::Bottom, Side::Top),
+        (Side::Top, Side::Bottom),
+        (Side::Left, Side::Right),
     ] {
-        let curve = Curve::link(a, b);
+        let curve = Curve::between(a, from_side, b, to_side);
         assert_eq!((curve.from, curve.to), (a, b));
-        // The control points sit on the ends' rows, ahead of the source and behind the target.
-        assert!(close(curve.c1.y, a.y) && curve.c1.x >= a.x + 40. - 0.001);
-        assert!(close(curve.c2.y, b.y) && curve.c2.x <= b.x - 40. + 0.001);
+        let (n1, n2) = (from_side.normal(), to_side.normal());
+        // The control points sit on the normal of their side, at the same reach.
+        let reach = (curve.c1.x - a.x) * n1.0 + (curve.c1.y - a.y) * n1.1;
+        assert!(reach > 35.9, "{reach}");
+        assert!(close(curve.c1.x, a.x + n1.0 * reach) && close(curve.c1.y, a.y + n1.1 * reach));
+        assert!(close(curve.c2.x, b.x + n2.0 * reach) && close(curve.c2.y, b.y + n2.1 * reach));
         let flat = curve.flatten();
         assert_eq!((flat[0], *flat.last().unwrap()), (a, b));
     }
-    // Far apart the reach is half the way across.
-    let far = Curve::link(at(0., 0.), at(400., 50.));
-    assert!(close(far.c1.x, 200.) && close(far.c2.x, 200.));
+}
+
+#[test]
+fn the_reach_of_a_curve_is_45_percent_of_the_distance_within_36_and_170() {
+    let reach = |to: Point| Curve::between(at(0., 0.), Side::Right, to, Side::Left).c1.x;
+    assert!(close(reach(at(100., 0.)), 45.));
+    // Close ends still reach 36, far ones 170.
+    assert!(close(reach(at(40., 0.)), 36.));
+    assert!(close(reach(at(2000., 0.)), 170.));
 }
 
 #[test]
 fn a_link_across_and_down_bends_between_its_ends_and_away_from_the_straight_chord() {
-    let curve = Curve::link(at(0., 0.), at(200., 100.));
+    let curve = Curve::between(at(0., 0.), Side::Right, at(200., 100.), Side::Left);
     let middle = curve.at(0.5);
     assert!(close(middle.x, 100.) && close(middle.y, 50.));
     // A point on the chord a quarter of the way is off the curve.
@@ -244,7 +259,7 @@ fn a_link_across_and_down_bends_between_its_ends_and_away_from_the_straight_chor
 
 #[test]
 fn flattening_stays_within_the_tolerance_of_the_curve() {
-    let curve = Curve::link(at(0., 0.), at(500., 300.));
+    let curve = Curve::between(at(0., 0.), Side::Right, at(500., 300.), Side::Left);
     let flat = curve.flatten();
     assert!(flat.len() > 4 && flat.len() <= 66, "{}", flat.len());
     // The middle of every piece is within the tolerance of the true curve (checked on a fine
@@ -263,34 +278,33 @@ fn flattening_stays_within_the_tolerance_of_the_curve() {
 }
 
 #[test]
-fn a_loop_dips_under_both_ends_and_its_lowest_point_is_half_way_between_them() {
-    let curve = Curve::loop_back(at(500., 48.), at(100., 48.), false);
-    assert_eq!((curve.from, curve.to), (at(500., 48.), at(100., 48.)));
-    let low = curve.at(0.5);
-    assert!(close(low.x, 300.));
-    // Dips 18% of its width (72), within the limits.
-    assert!(close(low.y, 48. + 72.), "{}", low.y);
-    for p in curve.flatten() {
-        assert!(p.y >= 48. - 0.001 && p.y <= low.y + 0.001, "{p:?}");
+fn the_samples_of_a_curve_are_48_pieces_and_match_the_curve() {
+    let curve = Curve::between(at(0., 0.), Side::Bottom, at(300., 200.), Side::Top);
+    let points = curve.samples();
+    assert_eq!(points.len(), 49);
+    assert_eq!((points[0], points[48]), (curve.from, curve.to));
+    for (i, p) in points.iter().enumerate() {
+        assert!(same(*p, curve.at(i as f32 / 48.)), "{i}");
     }
-    // A short loop still dips at least the minimum, from the lower end when they differ.
-    let short = Curve::loop_back(at(150., 120.), at(100., 48.), false);
-    assert!(close(short.at(0.5).y, 120. + 26.));
 }
 
 #[test]
 fn the_arrowhead_follows_the_end_tangent_of_the_curve() {
-    let curve = Curve::link(at(0., 0.), at(200., 100.));
+    let curve = Curve::between(at(0., 0.), Side::Right, at(200., 100.), Side::Left);
     let [tip, a, b] = curve.arrow(5., 3.5).unwrap();
     assert!(same(tip, at(200., 100.)));
     // The curve arrives horizontally: the head's back corners are left of the tip, level.
     assert!(close(a.x, 195.) && close(b.x, 195.));
     assert!(close(a.y + b.y, 200.));
-    // A loop comes back up into the card: the head points up.
-    let up = Curve::loop_back(at(300., 48.), at(0., 48.), false)
+    // Arriving on a bottom side the head points up, on a top side down.
+    let up = Curve::between(at(300., 200.), Side::Bottom, at(0., 48.), Side::Bottom)
         .arrow(5., 3.5)
         .unwrap();
     assert!(up[1].y > 48. && up[2].y > 48.);
+    let down = Curve::between(at(0., 0.), Side::Bottom, at(100., 200.), Side::Top)
+        .arrow(5., 3.5)
+        .unwrap();
+    assert!(down[1].y < 200. && down[2].y < 200.);
 }
 
 #[test]
@@ -307,13 +321,331 @@ fn an_arrowhead_points_the_way_the_last_segment_goes() {
     assert!(arrow_head(&[at(1., 1.), at(1., 1.)], 5., 3.5).is_none());
 }
 
+// --- ports and facing -------------------------------------------------------------------------
+
 #[test]
-fn a_loop_above_mirrors_the_one_below() {
-    let above = Curve::loop_back(at(500., 0.), at(100., 0.), true);
-    let low = above.at(0.5);
-    assert!(close(low.x, 300.) && close(low.y, -72.), "{low:?}");
-    assert!(above.flatten().iter().all(|p| p.y <= 0.001));
-    // It comes down into the card: the head points down.
-    let head = above.arrow(5., 3.5).unwrap();
-    assert!(head[1].y < 0. && head[2].y < 0.);
+fn a_port_sits_on_its_side_at_the_share_along_it() {
+    let r = Rect::new(100., 200., 80., 40.);
+    assert_eq!(port(r, Side::Left, 0.5), at(100., 220.));
+    assert_eq!(port(r, Side::Right, 0.25), at(180., 210.));
+    assert_eq!(port(r, Side::Top, 0.5), at(140., 200.));
+    assert_eq!(port(r, Side::Bottom, 1.), at(180., 240.));
+}
+
+#[test]
+fn two_ports_face_each_other_when_the_other_end_is_not_behind_either() {
+    assert!(faces(at(0., 0.), Side::Right, at(100., 0.), Side::Left));
+    // The target behind the source's right side.
+    assert!(!faces(at(0., 0.), Side::Right, at(-100., 0.), Side::Left));
+    // Up to 8 px behind still counts.
+    assert!(faces(at(0., 0.), Side::Right, at(-8., 0.), Side::Left));
+    assert!(!faces(at(0., 0.), Side::Right, at(-9., 0.), Side::Left));
+    // Bottom to top needs the target below.
+    assert!(faces(at(0., 0.), Side::Bottom, at(10., 100.), Side::Top));
+    assert!(!faces(at(0., 0.), Side::Bottom, at(10., -100.), Side::Top));
+}
+
+// --- crossings and the path helpers -----------------------------------------------------------
+
+#[test]
+fn a_path_crosses_a_card_when_a_sample_is_inside_it_grown_by_four() {
+    let card = Rect::new(100., 100., 50., 50.);
+    let row = |y: f32| -> Vec<Point> { (0..20).map(|i| at(i as f32 * 20., y)).collect() };
+    assert_eq!(crossing_count(&row(120.), &[card]), 1);
+    // 3 px above the card is inside the 4 px margin, 5 px is clear.
+    assert_eq!(crossing_count(&row(97.), &[card]), 1);
+    assert_eq!(crossing_count(&row(95.), &[card]), 0);
+    // Two cards on the path count twice; a card the path misses counts nothing.
+    let other = Rect::new(250., 100., 20., 50.);
+    assert_eq!(crossing_count(&row(120.), &[card, other]), 2);
+    assert_eq!(crossing_count(&row(300.), &[card, other]), 0);
+    // The first and last three samples sit at the ends' own cards and are not tested.
+    let inside = at(110., 120.);
+    let ends = [
+        inside,
+        inside,
+        inside,
+        at(0., 0.),
+        at(1., 1.),
+        at(2., 2.),
+        inside,
+        inside,
+        inside,
+    ];
+    assert_eq!(crossing_count(&ends, &[card]), 0);
+}
+
+#[test]
+fn a_point_along_a_path_is_measured_by_length() {
+    let path = [at(0., 0.), at(100., 0.), at(100., 100.)];
+    assert!(close(path_length(&path), 200.));
+    assert!(same(point_along(&path, 0.).unwrap(), at(0., 0.)));
+    assert!(same(point_along(&path, 0.2).unwrap(), at(40., 0.)));
+    assert!(same(point_along(&path, 0.75).unwrap(), at(100., 50.)));
+    assert!(same(point_along(&path, 1.).unwrap(), at(100., 100.)));
+    assert!(point_along(&[], 0.5).is_none());
+}
+
+// --- the router -------------------------------------------------------------------------------
+
+fn link(from: Rect, to: Rect, obstacles: Vec<Rect>) -> LinkSpec {
+    LinkSpec {
+        from,
+        to,
+        from_key: 0,
+        to_key: 1,
+        is_loop: false,
+        u_room: f32::INFINITY,
+        from_at: None,
+        obstacles,
+    }
+}
+
+#[test]
+fn a_plain_left_to_right_row_routes_right_to_left_and_level() {
+    let routes = route_links(&[link(rect(0., 0.), rect(400., 0.), vec![])]);
+    let r = &routes[0];
+    assert_eq!((r.from_side, r.to_side), (Side::Right, Side::Left));
+    assert_eq!((r.from_at, r.to_at), (0.5, 0.5));
+    assert!(!r.crossed);
+    assert_eq!(r.curve.from, at(200., 28.));
+    assert_eq!(r.curve.to, at(400., 28.));
+}
+
+#[test]
+fn the_sides_follow_where_the_target_is_right_left_above_or_below() {
+    let source = rect(500., 500.);
+    let cases = [
+        (rect(900., 500.), (Side::Right, Side::Left)),
+        (rect(100., 500.), (Side::Left, Side::Right)),
+        (rect(500., 100.), (Side::Top, Side::Bottom)),
+        (rect(500., 900.), (Side::Bottom, Side::Top)),
+    ];
+    for (target, sides) in cases {
+        let r = &route_links(&[link(source, target, vec![])])[0];
+        assert_eq!((r.from_side, r.to_side), sides, "{target:?}");
+    }
+}
+
+#[test]
+fn a_pair_that_crosses_no_card_is_chosen_over_a_shorter_one_that_does() {
+    // A card sits right between the two on a row: going over or under it costs less than 3000.
+    let (a, b) = (rect(0., 0.), rect(800., 0.));
+    let wall = Rect::new(380., -40., 60., 140.);
+    let r = &route_links(&[link(a, b, vec![wall])])[0];
+    assert!(!r.crossed);
+    assert_ne!((r.from_side, r.to_side), (Side::Right, Side::Left));
+    assert_eq!(crossing_count(&r.curve.samples(), &[wall]), 0);
+}
+
+#[test]
+fn a_link_whose_every_candidate_crosses_a_card_carries_the_flag() {
+    // A wall as tall as the world between the two: nothing gets round it.
+    let (a, b) = (rect(0., 0.), rect(800., 0.));
+    let walls = vec![Rect::new(380., -20000., 60., 40000.)];
+    let r = &route_links(&[link(a, b, walls.clone())])[0];
+    assert!(r.crossed);
+    // It still gets a route: the shortest, the plain right to left one.
+    assert_eq!((r.from_side, r.to_side), (Side::Right, Side::Left));
+    assert!(crossing_count(&r.curve.samples(), &walls) > 0);
+}
+
+#[test]
+fn links_that_share_a_side_spread_over_it_in_the_order_of_their_other_ends() {
+    let source = rect(0., 300.);
+    // Three targets to the right at different heights, listed out of order.
+    let targets = [rect(500., 600.), rect(500., 0.), rect(500., 300.)];
+    let links: Vec<LinkSpec> = targets
+        .iter()
+        .enumerate()
+        .map(|(i, t)| LinkSpec {
+            to_key: i + 1,
+            ..link(source, *t, vec![])
+        })
+        .collect();
+    let routes = route_links(&links);
+    assert!(routes.iter().all(|r| r.from_side == Side::Right));
+    // The highest target first (22%), the middle one at 50%, the lowest at 78%.
+    assert!(close(routes[1].from_at, 0.22), "{}", routes[1].from_at);
+    assert!(close(routes[2].from_at, 0.5));
+    assert!(close(routes[0].from_at, 0.78));
+    // A lone link on a side sits in the middle.
+    for r in &routes {
+        assert_eq!(r.to_at, 0.5);
+    }
+    assert!(close(routes[1].curve.from.y, 300. + 56. * 0.22));
+}
+
+#[test]
+fn a_loop_avoids_the_side_its_forward_link_uses() {
+    let (a, b) = (rect(0., 0.), rect(400., 0.));
+    let forward = link(a, b, vec![]);
+    let back = LinkSpec {
+        from: b,
+        to: a,
+        from_key: 1,
+        to_key: 0,
+        is_loop: true,
+        u_room: f32::INFINITY,
+        from_at: None,
+        obstacles: vec![],
+    };
+    let routes = route_links(&[forward, back]);
+    assert_eq!(
+        (routes[0].from_side, routes[0].to_side),
+        (Side::Right, Side::Left)
+    );
+    // The forward link leaves a's right and enters b's left, so the loop uses neither b's left
+    // (its own start) nor a's right (its end): it goes under the cards instead.
+    let l = &routes[1];
+    assert_ne!(l.from_side, Side::Left);
+    assert_ne!(l.to_side, Side::Right);
+    assert_eq!((l.from_side, l.to_side), (Side::Bottom, Side::Bottom));
+}
+
+#[test]
+fn forward_links_are_placed_before_loops_so_a_loop_cannot_take_their_side() {
+    // The loop is listed first but the forward link still gets the plain right to left.
+    let (a, b) = (rect(0., 0.), rect(400., 0.));
+    let back = LinkSpec {
+        from: b,
+        to: a,
+        from_key: 1,
+        to_key: 0,
+        is_loop: true,
+        u_room: f32::INFINITY,
+        from_at: None,
+        obstacles: vec![],
+    };
+    let routes = route_links(&[back, link(a, b, vec![])]);
+    assert_eq!(
+        (routes[1].from_side, routes[1].to_side),
+        (Side::Right, Side::Left)
+    );
+}
+
+#[test]
+fn a_busy_side_costs_so_more_links_take_another_one() {
+    // Many links from one card to targets just ahead: the 60 per extra link on the right side
+    // sends some of them to another side where that is only a little longer.
+    let source = rect(0., 300.);
+    let links: Vec<LinkSpec> = (1..=6)
+        .map(|i| LinkSpec {
+            to_key: i,
+            ..link(source, rect(300., 400.), vec![])
+        })
+        .collect();
+    let routes = route_links(&links);
+    let on_right = routes.iter().filter(|r| r.from_side == Side::Right).count();
+    assert!(on_right < 6, "{on_right}");
+}
+
+#[test]
+fn the_wire_of_a_connection_goes_to_the_facing_side_of_the_card_under_the_pointer() {
+    let handle = at(200., 28.);
+    let ahead = preview_curve(
+        handle,
+        Side::Right,
+        rect(0., 0.),
+        Some(rect(500., 0.)),
+        at(0., 0.),
+    );
+    assert_eq!(ahead.from, handle);
+    assert_eq!(ahead.to, at(500., 28.));
+    // A card above the handle is entered from below.
+    let up = Rect::new(150., -300., 200., 56.);
+    let above = preview_curve(handle, Side::Right, rect(0., 0.), Some(up), at(0., 0.));
+    assert!(close(above.to.y, up.bottom()), "{:?}", above.to);
+    // With no card the wire ends at the pointer.
+    let loose = preview_curve(handle, Side::Right, rect(0., 0.), None, at(600., 400.));
+    assert_eq!(loose.to, at(600., 400.));
+}
+
+#[test]
+fn the_wire_to_a_card_behind_the_handle_goes_round_the_source_and_not_through_it() {
+    let source = rect(400., 0.);
+    let handle = at(600., 28.);
+    // The card is to the left of the handle, behind the source.
+    let wire = preview_curve(handle, Side::Right, source, Some(rect(0., 0.)), at(0., 0.));
+    let inside = wire.samples().into_iter().any(|p| {
+        p.x > source.x + 1.
+            && p.x < source.right() - 1.
+            && p.y > source.y + 1.
+            && p.y < source.bottom() - 1.
+    });
+    assert!(!inside, "the wire runs through the source: {wire:?}");
+}
+
+/// Whether two polylines cross (a proper crossing of one piece of each).
+fn polylines_cross(a: &[Point], b: &[Point]) -> bool {
+    let side = |p: Point, q: Point, r: Point| (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+    a.windows(2).any(|s| {
+        b.windows(2).any(|t| {
+            let (d1, d2) = (side(s[0], s[1], t[0]), side(s[0], s[1], t[1]));
+            let (d3, d4) = (side(t[0], t[1], s[0]), side(t[0], t[1], s[1]));
+            d1 * d2 < 0. && d3 * d4 < 0.
+        })
+    })
+}
+
+fn u_link(from: Rect, to: Rect, from_key: usize, to_key: usize) -> LinkSpec {
+    LinkSpec {
+        from,
+        to,
+        from_key,
+        to_key,
+        is_loop: true,
+        u_room: 56.,
+        from_at: None,
+        obstacles: vec![],
+    }
+}
+
+#[test]
+fn two_nested_u_links_into_one_card_nest_and_do_not_cross() {
+    // Loops from two cards (near and far) back to the first, each with its forward link: both
+    // loops go round under the cards.
+    let (a, near, far) = (rect(0., 0.), rect(300., 0.), rect(600., 0.));
+    let routes = route_links(&[
+        link(a, near, vec![]),
+        LinkSpec {
+            to_key: 2,
+            ..link(a, far, vec![])
+        },
+        u_link(near, a, 1, 0),
+        u_link(far, a, 2, 0),
+    ]);
+    for r in &routes[2..] {
+        assert_eq!((r.from_side, r.to_side), (Side::Bottom, Side::Bottom));
+    }
+    // The far one enters further left (outside the near one).
+    assert!(routes[3].to_at < routes[2].to_at);
+    let (inner, outer) = (routes[2].curve.samples(), routes[3].curve.samples());
+    assert!(!polylines_cross(&inner, &outer));
+}
+
+#[test]
+fn two_loops_with_the_same_ends_do_not_cross() {
+    let (a, b) = (rect(0., 0.), rect(400., 0.));
+    for second in [u_link(b, a, 1, 0), u_link(a, b, 0, 1)] {
+        let routes = route_links(&[link(a, b, vec![]), u_link(b, a, 1, 0), second]);
+        let polys: Vec<Vec<Point>> = routes.iter().map(|r| r.curve.samples()).collect();
+        assert!(!polylines_cross(&polys[1], &polys[2]));
+        assert_ne!(routes[1].curve, routes[2].curve);
+    }
+}
+
+#[test]
+fn a_u_dips_no_further_than_the_room_the_layout_leaves() {
+    // Far apart, a U would dip 0.75 * 170; the room caps it.
+    let (a, b) = (rect(0., 0.), rect(1200., 0.));
+    let r = &route_links(&[link(a, b, vec![]), u_link(b, a, 1, 0)])[1];
+    let lowest = r
+        .curve
+        .samples()
+        .iter()
+        .map(|p| p.y)
+        .fold(f32::MIN, f32::max);
+    assert!(lowest - a.bottom() <= 56. + 0.01, "{}", lowest - a.bottom());
+    assert!(lowest - a.bottom() > 30.);
 }
