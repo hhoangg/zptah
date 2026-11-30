@@ -1346,6 +1346,7 @@ mod tests {
     use std::process::{Command, Stdio};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
+    #[cfg(unix)]
     use std::time::Instant;
 
     use super::super::gh::{FakeGh, GhError, Unavailable};
