@@ -1013,3 +1013,242 @@ fn a_snapshot_saved_to_a_file_is_scanned_and_fenced_in_the_file() {
 }
 
 // ---- Tabs: reuse, cap, ownership ----
+
+// ---- One call at a time, never for ever ----
+
+/// A fake upstream whose first `tools/call` stops until the test lets it go.
+struct HeldUpstream {
+    inner: Arc<FakeUpstream>,
+    started: Mutex<mpsc::Sender<()>>,
+    release: Mutex<mpsc::Receiver<()>>,
+    hold_next: AtomicBool,
+}
+impl Upstream for HeldUpstream {
+    fn post(
+        &self,
+        key: &str,
+        session: Option<&str>,
+        message: &Value,
+    ) -> Result<(Option<Value>, Option<String>), String> {
+        if message["method"] == "tools/call" && self.hold_next.swap(false, Ordering::SeqCst) {
+            let _ = self.started.lock().unwrap().send(());
+            let _ = self
+                .release
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10));
+        }
+        self.inner.post(key, session, message)
+    }
+}
+
+struct Held {
+    gate: Arc<Gate>,
+    fake: Arc<FakeUpstream>,
+    queue: Arc<crate::mono::browser::trust::approval::ApprovalQueue>,
+    started: mpsc::Receiver<()>,
+    release: mpsc::Sender<()>,
+}
+fn held_gate() -> Held {
+    let fake = FakeUpstream::new();
+    let (started_tx, started) = mpsc::channel();
+    let (release, release_rx) = mpsc::channel();
+    let upstream = Arc::new(HeldUpstream {
+        inner: fake.clone(),
+        started: Mutex::new(started_tx),
+        release: Mutex::new(release_rx),
+        hold_next: AtomicBool::new(true),
+    });
+    let gate = Gate::start(
+        upstream,
+        policy(BrowserLevel::Act),
+        "http://127.0.0.1:41000/mcp",
+    )
+    .unwrap();
+    let queue = crate::mono::browser::trust::approval::ApprovalQueue::new("held-mono");
+    gate.set_approvals(queue.clone());
+    Held {
+        gate,
+        fake,
+        queue,
+        started,
+        release,
+    }
+}
+/// Starts a call that stays inside the upstream until `release` fires.
+fn first_call(held: &Held) -> std::thread::JoinHandle<Value> {
+    let gate = held.gate.clone();
+    let handle = std::thread::spawn(move || call(&gate, "browser_snapshot", json!({})));
+    held.started
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the first call reached the upstream");
+    handle
+}
+/// Opens a card on the queue and returns once it is pending.
+fn open_card(held: &Held) -> std::thread::JoinHandle<()> {
+    use crate::mono::browser::copy::{ActionDesc, CardFacts};
+    use crate::mono::browser::trust::approval::Request;
+    let (seen_tx, seen) = mpsc::channel();
+    let subscription = held.queue.subscribe(move || {
+        let _ = seen_tx.send(());
+    });
+    let queue = held.queue.clone();
+    let handle = std::thread::spawn(move || {
+        let _subscription = subscription;
+        let request = Request {
+            mono_id: "held-mono".into(),
+            session_id: 1,
+            tool: "browser_click".into(),
+            tab: None,
+            facts: CardFacts::new(
+                "Mira",
+                "shop.example",
+                ActionDesc::Click {
+                    label: "Buy".into(),
+                },
+                vec![crate::mono::browser::risk::Category::Destructive],
+            ),
+            screenshot: None,
+            offer_conversation: true,
+        };
+        let _ = queue.ask(
+            request,
+            Duration::from_secs(30),
+            Duration::from_millis(10),
+            || {},
+        );
+    });
+    while held.queue.pending().is_empty() {
+        seen.recv_timeout(Duration::from_secs(5))
+            .expect("the card was posted");
+    }
+    handle
+}
+
+#[test]
+fn a_call_behind_a_pending_card_is_refused_at_once_and_a_later_one_runs() {
+    let held = held_gate();
+    let first = first_call(&held);
+    let card = open_card(&held);
+
+    let second = call(&held.gate, "browser_tabs", json!({"action": "list"}));
+    assert_eq!(second["isError"], true);
+    assert_eq!(text_of(&second), CARD_PENDING);
+    assert!(
+        !text_of(&second).starts_with(guard::UNAVAILABLE_PREFIX),
+        "the Mono must not think the browser is down"
+    );
+    assert_eq!(
+        held.fake.tool_calls().len(),
+        0,
+        "the refused call never ran"
+    );
+
+    held.release.send(()).unwrap();
+    assert!(text_of(&first.join().unwrap()).contains("ran browser_snapshot"));
+    held.queue.withdraw_all();
+    card.join().unwrap();
+
+    let third = call(&held.gate, "browser_tabs", json!({"action": "list"}));
+    assert_eq!(third["isError"], false);
+    assert!(text_of(&third).contains("ran browser_tabs"));
+}
+
+#[test]
+fn a_call_behind_a_busy_one_without_a_card_gives_up_after_the_run_wait() {
+    let held = held_gate();
+    held.gate.set_run_wait(Duration::ZERO);
+    let first = first_call(&held);
+
+    let second = call(&held.gate, "browser_tabs", json!({"action": "list"}));
+    assert_eq!(second["isError"], true);
+    assert_eq!(text_of(&second), BROWSER_BUSY);
+    assert!(!text_of(&second).starts_with(guard::UNAVAILABLE_PREFIX));
+    assert_eq!(held.fake.tool_calls().len(), 0);
+
+    held.release.send(()).unwrap();
+    first.join().unwrap();
+    let third = call(&held.gate, "browser_tabs", json!({"action": "list"}));
+    assert_eq!(third["isError"], false);
+}
+
+#[test]
+fn the_wait_for_a_turn_is_shorter_than_the_work_budget_and_longer_than_a_command() {
+    assert!(RUN_WAIT > ardia::runner::BROWSE_TIMEOUT && RUN_WAIT < WORK_BUDGET);
+    assert!(
+        WORK_BUDGET > Duration::from_secs(300),
+        "a flow run may take 5 minutes"
+    );
+}
+
+/// Answers every `tools/call` with the work budget the calling thread has left, in milliseconds.
+struct BudgetProbe;
+impl Upstream for BudgetProbe {
+    fn post(
+        &self,
+        _: &str,
+        _: Option<&str>,
+        message: &Value,
+    ) -> Result<(Option<Value>, Option<String>), String> {
+        let id = message["id"].clone();
+        let result = match message["method"].as_str().unwrap_or("") {
+            "initialize" => json!({"capabilities": {}}),
+            _ => {
+                let left = ardia::budget::remaining().map_or(-1, |d| d.as_millis() as i64);
+                json!({"content": [{"type": "text", "text": left.to_string()}], "isError": false})
+            }
+        };
+        Ok((
+            Some(json!({"jsonrpc": "2.0", "id": id, "result": result})),
+            Some("sess-1".into()),
+        ))
+    }
+}
+
+#[test]
+fn a_forwarded_call_runs_inside_the_work_budget() {
+    let gate = Gate::start(
+        Arc::new(BudgetProbe),
+        policy(BrowserLevel::Act),
+        "http://127.0.0.1:41000/mcp",
+    )
+    .unwrap();
+    // The reply is fenced as page content: the number is the only line of digits in it.
+    let reply = text_of(&call(&gate, "browser_snapshot", json!({})));
+    let left: i64 = reply
+        .lines()
+        .find_map(|line| line.trim().parse().ok())
+        .unwrap_or_else(|| panic!("no number in {reply:?}"));
+    assert!(left > 0, "a budget was open, got {left}");
+    assert!(left <= WORK_BUDGET.as_millis() as i64, "{left}");
+    // The budget ends with the call.
+    assert_eq!(ardia::budget::remaining(), None);
+}
+
+#[test]
+fn the_limit_the_harness_gets_covers_every_wait_of_one_call() {
+    assert!(
+        TOOL_TIMEOUT
+            > RUN_WAIT
+                + APPROVAL_TIMEOUT
+                + WORK_BUDGET
+                + ardia::controller::LAUNCH_WAIT
+                + ardia::runner::QUICK_TIMEOUT
+    );
+}
+
+#[test]
+fn a_call_waiting_for_its_turn_ends_when_the_gate_is_shut_down() {
+    let held = held_gate();
+    held.gate.set_run_wait(Duration::from_secs(5));
+    let first = first_call(&held);
+    let gate = held.gate.clone();
+    let second = std::thread::spawn(move || call(&gate, "browser_tabs", json!({"action": "list"})));
+    // Whether the second call is already waiting or still starting, it ends with the refusal
+    // while the first one still holds the turn (without the check it would wait 5 s, then say
+    // the browser is busy).
+    held.gate.shut_down();
+    assert_eq!(text_of(&second.join().unwrap()), STOPPED_GATE);
+    held.release.send(()).unwrap();
+    first.join().unwrap();
+}

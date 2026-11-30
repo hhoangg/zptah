@@ -50,6 +50,9 @@ pub(super) type CloseHook = Box<dyn FnOnce(&mut State) + Send>;
 /// Runs once when the fake gets the next command of this name.
 pub(super) type CmdHook = (String, CloseHook);
 
+/// Looks at every command that reaches the fake.
+pub type RunHook = Box<dyn FnMut(&[String]) + Send>;
+
 #[derive(Default)]
 pub(super) struct State {
     pub up: bool,
@@ -66,6 +69,10 @@ pub(super) struct State {
     /// Tabs Ardia has open (ids of `tabs open`).
     pub tabs: Vec<String>,
     pub calls: Vec<Vec<String>>,
+    /// The timeout each of `calls` was given (the same order).
+    pub timeouts: Vec<Duration>,
+    /// Runs on every command that reaches the fake, before it is answered.
+    pub on_run: Option<RunHook>,
     /// The page text of a snapshot.
     pub snapshot: Option<String>,
     /// Lines the event stream gives.
@@ -252,9 +259,14 @@ impl Runner for FakeRunner {
     fn executable(&self) -> Option<PathBuf> {
         self.has_cli.then(|| PathBuf::from("/fake/ardia"))
     }
-    fn run(&self, args: &[String], _timeout: Duration) -> Result<Output, RunFailure> {
+    fn run(&self, args: &[String], timeout: Duration) -> Result<Output, RunFailure> {
         let mut st = self.lock();
         st.calls.push(args.to_vec());
+        st.timeouts.push(timeout);
+        if let Some(mut hook) = st.on_run.take() {
+            hook(args);
+            st.on_run = Some(hook);
+        }
         let arg = |i: usize| args.get(i).map(String::as_str).unwrap_or("");
         if !st.up {
             return Ok(Output {
@@ -988,6 +1000,24 @@ fn a_closed_ardia_is_launched_on_demand_and_becomes_zptahs() {
     assert_eq!(r.controller.owner(), Owner::Zptah);
     let report = r.controller.report(PROFILE);
     assert!(report.quittable());
+}
+
+#[test]
+fn a_live_check_with_the_call_time_spent_starts_nothing_and_learns_nothing() {
+    use super::budget;
+    for running in [true, false] {
+        let r = rig(running);
+        let (owner, epoch) = (r.controller.owner(), r.controller.epoch());
+        let before = r.runner.lock().calls.len();
+        let _spent = budget::enter(Duration::ZERO);
+        assert_eq!(
+            r.controller.ensure_live(PROFILE).unwrap_err(),
+            Readiness::TimedOut
+        );
+        assert_eq!(r.runner.lock().calls.len(), before, "no command ran");
+        assert_eq!(r.platform.launches.load(Ordering::SeqCst), 0);
+        assert_eq!((r.controller.owner(), r.controller.epoch()), (owner, epoch));
+    }
 }
 
 #[test]

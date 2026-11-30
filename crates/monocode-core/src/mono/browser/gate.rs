@@ -66,8 +66,31 @@ pub const SHARED_ROUTE: &str = "shared";
 pub const APPROVAL_TOOL: &str = "browser_request_approval";
 /// What a turn is told when its gate was shut down mid-turn.
 pub(crate) const STOPPED_GATE: &str = "This browser was turned off or changed while you were working, so it is no longer available in this turn. Tell the user; a new message starts again with the current settings.";
-/// How long the gate waits for the user. Codex is told to wait a minute longer.
+/// How long the gate waits for the user.
 pub const APPROVAL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// The most the `ardia` commands of one tool call may take together, not counting the time spent
+/// waiting for the user (see `ardia::budget`). It holds, in the worst case, a flow run (5
+/// minutes), a wait for a running quit (`QUIT_WAIT`, 1 minute), a launch of Ardia (`LAUNCH_WAIT`,
+/// 20 s) and the reserve kept for the cleanup of the call (`CLEANUP_RESERVE`, 30 s).
+pub const WORK_BUDGET: Duration = Duration::from_secs(7 * 60);
+/// How long a call waits for the Mono's turn at the browser when no card is pending: longer than
+/// one browse command, shorter than the work budget.
+pub const RUN_WAIT: Duration = Duration::from_secs(90);
+/// How long a harness waits for one tool call of the gate: the wait for the Mono's turn
+/// ([`RUN_WAIT`]), a card (the user's answer), the work, then a minute of slack (a launch that
+/// overruns, a command killed after its timeout, a keep-alive that ends after the card) so the
+/// gate answers (with a denial or an error) before the harness gives up. Claude's MCP client
+/// aborts a call after 60 seconds unless the server entry says more (`timeout`), and Codex has
+/// `tool_timeout_sec`; both are set from this.
+pub const TOOL_TIMEOUT: Duration = Duration::from_secs(
+    RUN_WAIT.as_secs() + APPROVAL_TIMEOUT.as_secs() + WORK_BUDGET.as_secs() + 60,
+);
+
+/// Shown when another call of the Mono waits for the user's answer to a card.
+pub(crate) const CARD_PENDING: &str = "Another browser action of this Mono is waiting for the user to answer an approval card in the app. Wait for that answer, then try again.";
+/// Shown when the Mono's browser stayed busy with another call for [`RUN_WAIT`].
+pub(crate) const BROWSER_BUSY: &str =
+    "The browser is busy with another action of this Mono. Try again in a moment.";
 
 // ---- What needs approval ----
 
@@ -608,6 +631,10 @@ struct Inner {
     approvers: Mutex<std::collections::HashMap<String, Approver>>,
     /// Held by an agent call while it is forwarded, so calls are never interleaved in the same tab.
     run: Mutex<()>,
+    /// How long a call waits for `run` when no card is pending, in milliseconds.
+    run_wait_ms: AtomicU64,
+    /// The Mono's approval queue: a pending card explains why `run` is held.
+    approvals: Mutex<Option<Arc<super::trust::approval::ApprovalQueue>>>,
     /// Where this Mono keeps its browser files; none until the app sets it.
     workspace: Mutex<Option<Workspace>>,
     /// What each route (app session) read and declared this turn (see [`defense`]).
@@ -686,6 +713,8 @@ impl Gate {
             init: Mutex::new(()),
             approvers: Mutex::new(Default::default()),
             run: Mutex::new(()),
+            run_wait_ms: AtomicU64::new(RUN_WAIT.as_millis() as u64),
+            approvals: Mutex::new(None),
             workspace: Mutex::new(None),
             generation: AtomicU64::new(0),
             next_id: AtomicU64::new(100),
@@ -726,6 +755,23 @@ impl Gate {
     /// The URL of the route used by callers that have no session.
     pub fn url(&self) -> String {
         self.url_for(&self.route_for(None))
+    }
+
+    /// Tells the gate which queue holds the cards of its Mono.
+    pub fn set_approvals(&self, queue: Arc<super::trust::approval::ApprovalQueue>) {
+        *self
+            .inner
+            .approvals
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(queue);
+    }
+
+    /// How long a call waits for its turn when no card is pending (tests set it to zero).
+    #[cfg(test)]
+    pub fn set_run_wait(&self, wait: Duration) {
+        self.inner
+            .run_wait_ms
+            .store(wait.as_millis() as u64, Ordering::SeqCst);
     }
 
     /// Tells the gate where this Mono keeps its browser files and confines `filename` arguments to
@@ -984,10 +1030,50 @@ impl Inner {
             return reply;
         }
         let result = {
-            let _one_at_a_time = self.run.lock().unwrap_or_else(|e| e.into_inner());
+            let _one_at_a_time = match self.take_turn() {
+                Ok(turn) => turn,
+                Err(reply) => return reply,
+            };
+            // The commands of this call share one budget (the harness gives up after
+            // `TOOL_TIMEOUT`); the wait for a card does not count.
+            let _budget = ardia::budget::enter(WORK_BUDGET);
             self.forward(name, &args)
         };
         self.defend(route, name, result)
+    }
+
+    /// The turn at the browser: one call at a time, so calls never interleave in the same tab.
+    /// A call whose predecessor waits for the user's answer is refused at once, and any other
+    /// waits for [`RUN_WAIT`] at most, so no call hangs until the harness gives up.
+    fn take_turn(&self) -> Result<std::sync::MutexGuard<'_, ()>, Value> {
+        let deadline = std::time::Instant::now()
+            + Duration::from_millis(self.run_wait_ms.load(Ordering::SeqCst));
+        loop {
+            match self.run.try_lock() {
+                Ok(guard) => return Ok(guard),
+                Err(std::sync::TryLockError::Poisoned(e)) => return Ok(e.into_inner()),
+                Err(std::sync::TryLockError::WouldBlock) => {}
+            }
+            // A gate shut down while the call waited ends the wait: the turn is over.
+            if self.stopped.load(Ordering::SeqCst) {
+                return Err(tool_text(STOPPED_GATE, true));
+            }
+            if self.card_pending() {
+                return Err(tool_text(CARD_PENDING, true));
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(tool_text(BROWSER_BUSY, true));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn card_pending(&self) -> bool {
+        self.approvals
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|queue| queue.has_pending())
     }
 
     /// One call to the backend, after the policy allowed it. Remembers the page.

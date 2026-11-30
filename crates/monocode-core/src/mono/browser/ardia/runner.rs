@@ -425,6 +425,8 @@ pub enum Failure {
         message: String,
     },
     TimedOut,
+    /// The call's work budget was spent before this command: no process was started.
+    BudgetSpent,
     /// The user pressed Stop: the process was killed.
     Cancelled,
     /// The output was not the shape section 12b records.
@@ -444,7 +446,8 @@ impl Failure {
             Self::Unreachable(_) => "Ardia can not be reached (it is not running).".into(),
             Self::ControlOff => "Control is off in Ardia.".into(),
             Self::Refused { message, .. } => clip(message, 400),
-            Self::TimedOut => "Ardia did not answer in time.".into(),
+            Self::TimedOut => "An Ardia command took too long and was stopped, so this action may not have finished. Try the action again. If it keeps timing out, quit and reopen Ardia.".into(),
+            Self::BudgetSpent => "The time for this call ran out before the next Ardia command, which was not started. Try the action again. If it keeps happening, quit and reopen Ardia.".into(),
             Self::Cancelled => "The user stopped the browser.".into(),
             Self::Malformed(why) => format!("Ardia sent a reply zptah can not read ({why})."),
         }
@@ -476,6 +479,11 @@ impl Cli {
         timeout: Duration,
         cancel: Option<&CancelToken>,
     ) -> Result<Output, Failure> {
+        // One tool call has a work budget (`gate::WORK_BUDGET`): a command never outlives it, and
+        // none starts once it is spent.
+        let Some(timeout) = super::budget::clamp(timeout) else {
+            return Err(Failure::BudgetSpent);
+        };
         let result = match cancel {
             Some(cancel) => self.runner.run_cancellable(&args, timeout, cancel),
             None => self.runner.run(&args, timeout),

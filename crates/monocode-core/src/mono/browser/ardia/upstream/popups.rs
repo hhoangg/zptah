@@ -212,6 +212,8 @@ impl ArdiaUpstream {
     }
 
     pub(super) fn watch_after(&self, id: i64, tab: &str, before: Watch) -> Effects {
+        // The cleanup of a call may use the time the budget keeps for it.
+        let _cleanup = crate::mono::browser::ardia::budget::cleanup();
         let mut out = Effects::default();
         // What was listed before is what a new target is compared with: when it could not be
         // read, nothing can be told apart and a window may have been left open.

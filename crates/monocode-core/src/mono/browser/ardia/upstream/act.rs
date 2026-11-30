@@ -884,8 +884,20 @@ impl ArdiaUpstream {
             screenshot: None,
             offer_conversation: offers_conversation(&categories, ev.tier == Tier::Always),
         };
+        // All the cards of one call share one wait (`approval_timeout`): a call that shows
+        // several must still end before the harness gives up.
+        let wait = crate::mono::browser::ardia::budget::card_wait_left(act.approval_timeout);
+        if wait.is_zero() {
+            return Err((
+                "Denied: the user did not answer in time.".into(),
+                AuditDecision::AskedTimeout,
+                String::new(),
+            ));
+        }
         let mut last_hold = Instant::now();
-        let (card, outcome) = act.queue.ask(request, act.approval_timeout, STOP_POLL, || {
+        // The time the user takes to answer is not the call's work: the budget stands still.
+        let waiting = crate::mono::browser::ardia::budget::pause();
+        let (card, outcome) = act.queue.ask(request, wait, STOP_POLL, || {
             if self.not_stopped(id).is_err() {
                 // The Stop came after the card was posted: take the card back.
                 act.queue.withdraw_session(id);
@@ -897,6 +909,7 @@ impl ArdiaUpstream {
                 let _ = self.hold(id);
             }
         });
+        drop(waiting);
         let stopped = self.not_stopped(id).is_err();
         match outcome {
             Outcome::Answered(_) if stopped => {
@@ -1000,6 +1013,8 @@ impl ArdiaUpstream {
                 // Unreachable after the command was sent, a timeout, an unreadable reply, a
                 // Stop: nobody knows whether it ran. Never repeated (see `call_tool`).
                 let stopped = matches!(other, Failure::Cancelled);
+                // The call's time was spent before the command: nothing was sent.
+                let not_started = matches!(other, Failure::BudgetSpent);
                 // A window the act may have opened is closed all the same, also after a Stop
                 // (the cleanup ignores it), and what could not be undone is told.
                 let cleanup = watch
@@ -1020,10 +1035,16 @@ impl ArdiaUpstream {
                     user_tab,
                     Some(ev),
                     decision,
-                    &format!("{reason}; the outcome is unknown"),
+                    &if not_started {
+                        format!("{reason}; not started: the call's time ran out")
+                    } else {
+                        format!("{reason}; the outcome is unknown")
+                    },
                     approval_id,
                 );
-                return Err(if stopped {
+                return Err(if not_started {
+                    format!("This action was NOT started: the time for this call ran out first, so nothing changed. Try it again. If it keeps happening, quit and reopen Ardia.\n{cleanup}")
+                } else if stopped {
                     format!("{STOPPED} The last action may or may not have run: look at the page before trying anything again.\n{cleanup}")
                 } else {
                     format!("The result of this action is unknown: Ardia stopped answering after the command was sent, so it may or may not have run. It was NOT repeated. Look at the page (browser_snapshot) before trying again.\n{cleanup}")

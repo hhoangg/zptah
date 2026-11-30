@@ -131,6 +131,24 @@ then forgot keeps that door open with nobody watching. So zptah keeps the window
 
 Linux and Windows: no auto-launch in v1 (section 12b).
 
+### Time limits of one tool call
+
+- **Harness limit.** Claude's MCP client aborts an HTTP tool call after 60 s unless the server
+  entry has `timeout` (ms); Codex has `tool_timeout_sec`. Both are set to `gate::TOOL_TIMEOUT` =
+  turn wait (90 s) + card wait (10 min) + work budget (7 min) + 60 s of slack, so the gate answers
+  first in every case the limits above allow (the slack covers a launch that overruns, a killed
+  command's grace and a keep-alive that ends after the card).
+- **Work budget.** The `ardia` commands of one call share `gate::WORK_BUDGET` (7 min: a 5 min flow,
+  a 1 min wait for a running quit, a 20 s launch and a 30 s reserve). Each command's timeout is cut
+  to what is left minus the reserve, which only the cleanup of the call (closing popups, a tab
+  that did not load) may use. Once spent, no command starts: the call fails with "not started"
+  and advice (try again, then quit and reopen Ardia). The wait for a card does not count
+  (`ardia/budget.rs`).
+- **One call at a time per Mono.** A call waits for the Mono's turn at most `gate::RUN_WAIT`
+  (90 s). If another call is waiting for a card, it is refused at once ("waiting for the user to
+  answer an approval card"), so a pending card never makes other tools time out. These refusals are
+  not audited, like the other gate-level denials.
+
 ## 3. Settings
 
 `MonoBrowser` (stored in `mono-roster`):

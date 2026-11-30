@@ -218,9 +218,20 @@ fn claude_and_codex_are_pointed_at_the_gate_with_no_process_and_no_secret() {
     let r = runtime(&b);
     let url = r.endpoint.clone();
     assert!(url.starts_with("http://127.0.0.1:") && url.ends_with("/mcp"));
+    // Claude's own limit for an HTTP tool call is 60 seconds: the server entry raises it above
+    // the longest wait for a card plus the work (milliseconds).
     assert_eq!(
         r.claude_server(),
-        json!({"type": "http", "url": url, "headers": {"Authorization": format!("Bearer {}", r.token)}})
+        json!({
+            "type": "http",
+            "url": url,
+            "headers": {"Authorization": format!("Bearer {}", r.token)},
+            "timeout": gate::TOOL_TIMEOUT.as_millis() as u64,
+        })
+    );
+    assert!(
+        gate::TOOL_TIMEOUT > gate::APPROVAL_TIMEOUT + gate::WORK_BUDGET,
+        "a card and then the work must fit"
     );
     assert!(!url.contains(&r.token), "the token must not be in the URL");
     let overrides = r.codex_overrides();
@@ -245,6 +256,11 @@ fn claude_and_codex_are_pointed_at_the_gate_with_no_process_and_no_secret() {
     assert_eq!(get("default_tools_approval_mode"), "\"approve\"");
     // A card can wait longer than Codex's default minute for a tool call.
     assert!(get("tool_timeout_sec").parse::<u64>().unwrap() > gate::APPROVAL_TIMEOUT.as_secs());
+    // Codex and Claude wait for the same time.
+    assert_eq!(
+        get("tool_timeout_sec").parse::<u64>().unwrap(),
+        gate::TOOL_TIMEOUT.as_secs()
+    );
     let mut command = std::process::Command::new("codex");
     r.configure_codex(&mut command);
     // The token goes by environment variable and is named, not carried, in the arguments.
