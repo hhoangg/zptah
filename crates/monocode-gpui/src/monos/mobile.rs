@@ -201,18 +201,25 @@ impl Monos {
         id: &str,
         cx: &App,
     ) -> Option<crate::transcript::emoji::MonoEmoji> {
-        let mono = self.roster.get(id)?;
+        // The Chief ("chief" is its conversation id too) keeps the same setting on `Chief`.
+        let (settings, session) = if id == super::chief_ui::CHIEF_ID {
+            let chief = self.roster.chief.as_ref()?;
+            (&chief.emoji, chief.session_id?)
+        } else {
+            let mono = self.roster.get(id)?;
+            (&mono.emoji, mono.session_id?)
+        };
         let store = self.emoji_store.read(cx);
-        if !mono.emoji.enabled || !store.loaded() {
+        if !settings.enabled || !store.loaded() {
             return None;
         }
         let mut source = crate::transcript::emoji::MonoEmoji::new(
             store.library().clone(),
             store.dir().to_path_buf(),
-            mono.emoji.packs.clone(),
+            settings.packs.clone(),
         )
         .with_exists_cache(self.emoji_exists.clone());
-        source.session = mono.session_id?.to_string();
+        source.session = session.to_string();
         Some(source)
     }
 

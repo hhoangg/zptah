@@ -42,7 +42,28 @@ const BADGES: [(&str, &str); 16] = [
     ("\u{1F989}", "Owl"),
 ];
 pub(super) const NEW_PACKS: &str = "New packs are not turned on for this Mono automatically.";
-const SELECT_PRIORITY: usize = 90;
+/// The same note on the Chief's page.
+pub(super) const CHIEF_NEW_PACKS: &str = "New packs are not turned on for the Chief automatically.";
+/// The Chief's section subtitle (Settings > Chief).
+pub(super) const CHIEF_SUBTITLE: &str =
+    "Let the Chief add an emoji from the packs you choose to a reply when it fits the mood.";
+
+/// What a control of the emoji settings asks the page that shows it to do. A Mono's Emoji page
+/// and Settings > Chief draw the same cards (`emoji_settings_card`, `emoji_packs_card`) and each
+/// answers these.
+#[derive(Clone)]
+pub(super) enum EmojiAction {
+    /// Turn emoji in replies on or off.
+    Switch,
+    /// Open the "How often" list.
+    Frequency,
+    /// Select or deselect the pack with this id.
+    Pack(String),
+    /// Open the shared library's own page.
+    Manage,
+}
+pub(super) type EmojiAct<V> = fn(&mut V, EmojiAction, &mut Window, &mut Context<V>);
+pub(super) const SELECT_PRIORITY: usize = 90;
 
 /// The page's own state; the library is in `Monos::emoji_store`.
 pub(super) struct EmojiUi {
@@ -141,13 +162,21 @@ impl Monos {
                 touched.push(mono.id.clone());
             }
         }
+        if let Some(chief) = self.roster.chief.as_mut()
+            && chief.emoji.uses(pack)
+        {
+            chief.emoji.set_pack(pack, false);
+            touched.push(CHIEF_ID.to_owned());
+        }
         if touched.is_empty() {
             return;
         }
         self.save(cx);
         // The library's own change follows and is the one push the chats get.
         for id in touched {
-            if self.chats.contains_key(&id) {
+            if id == CHIEF_ID {
+                self.configure_chief_chat(cx);
+            } else if self.chats.contains_key(&id) {
                 self.configure_chat_with(&id, false, cx);
             }
         }
@@ -165,10 +194,17 @@ impl Monos {
             .roster
             .monos
             .iter()
-            .filter(|mono| {
-                Some(&render_key(&library, &mono.emoji)) != self.emoji_ui.pushed.get(&mono.id)
+            .map(|mono| (mono.id.as_str(), &mono.emoji))
+            .chain(
+                self.roster
+                    .chief
+                    .iter()
+                    .map(|chief| (CHIEF_ID, &chief.emoji)),
+            )
+            .filter(|(id, settings)| {
+                Some(&render_key(&library, settings)) != self.emoji_ui.pushed.get(*id)
             })
-            .map(|mono| mono.id.clone())
+            .map(|(id, _)| id.to_owned())
             .collect();
         for id in stale {
             self.push_emoji_to_views(&id, cx);
@@ -179,9 +215,12 @@ impl Monos {
     /// The conversations that show this Mono's emoji: its chat, and the transcripts of the habit
     /// runs of this Mono that are open.
     pub(super) fn emoji_views(&self, id: &str) -> Vec<Entity<Conversation>> {
-        self.chats
-            .get(id)
-            .cloned()
+        let chat = if id == CHIEF_ID {
+            self.chief_chat.as_ref()
+        } else {
+            self.chats.get(id)
+        };
+        chat.cloned()
             .into_iter()
             .chain(
                 self.running
@@ -198,6 +237,14 @@ impl Monos {
         }
     }
 
+    /// The emoji settings of a Mono, or of the Chief for `CHIEF_ID`.
+    fn emoji_settings_of(&self, id: &str) -> Option<MonoSettings> {
+        if id == CHIEF_ID {
+            return self.roster.chief.as_ref().map(|c| c.emoji.clone());
+        }
+        self.roster.get(id).map(|m| m.emoji.clone())
+    }
+
     /// Gives a conversation that runs in this Mono's mode the shared library and the Mono's
     /// packs, or takes emoji away when the Mono's switch is off. Nothing is changed while the
     /// library is not loaded yet; the library's `Changed` follows the load.
@@ -207,10 +254,9 @@ impl Monos {
         chat: &Entity<Conversation>,
         cx: &mut Context<Self>,
     ) {
-        let Some(mono) = self.roster.get(mono_id) else {
+        let Some(settings) = self.emoji_settings_of(mono_id) else {
             return;
         };
-        let settings = mono.emoji.clone();
         let (library, dir, loaded) = {
             let store = self.emoji_store.read(cx);
             (
@@ -269,23 +315,9 @@ impl Monos {
         let Some(frequency) = self.current().map(|m| m.emoji.frequency) else {
             return;
         };
-        let choices = [Frequency::Rarely, Frequency::Sometimes, Frequency::Often]
-            .into_iter()
-            .map(|f| Choice {
-                value: f,
-                label: frequency_label(f).into(),
-                checked: frequency == f,
-            })
-            .collect::<Vec<_>>();
-        let width = self
-            .emoji_ui
-            .frequency_anchor
-            .get()
-            .map_or(200., |b| b.size.width.as_f32().max(160.));
-        self.emoji_ui.select = Some(Choices::open(
-            "How often",
-            choices,
-            width,
+        self.emoji_ui.select = Some(open_frequency_select(
+            frequency,
+            &self.emoji_ui.frequency_anchor,
             window,
             cx,
             |this, event, window, cx| {
@@ -299,6 +331,19 @@ impl Monos {
             },
         ));
         cx.notify();
+    }
+
+    /// A control of the open Mono's Emoji page.
+    fn emoji_act(&mut self, action: EmojiAction, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            EmojiAction::Switch => self.emoji_update(cx, |e| e.enabled = !e.enabled),
+            EmojiAction::Frequency => self.emoji_open_select(window, cx),
+            EmojiAction::Pack(pack) => self.emoji_update(cx, move |e| {
+                let now = e.uses(&pack);
+                e.set_pack(&pack, !now);
+            }),
+            EmojiAction::Manage => self.emoji_manage(cx),
+        }
     }
 
     pub(super) fn emoji_select_popover(&self, cx: &App) -> Vec<Popover> {
@@ -397,34 +442,6 @@ impl Monos {
             .child(icon("chevron-down", 12.).text_color(content(0.5)))
     }
 
-    fn emoji_select_trigger(&self, text: String, cx: &mut Context<Self>) -> Stateful<Div> {
-        div()
-            .id("mono-emoji-frequency")
-            .debug_selector(|| "mono-emoji-frequency".into())
-            .role(Role::Button)
-            .aria_label(text.clone())
-            .relative()
-            .h(px(28.))
-            .min_w(px(120.))
-            .max_w(px(220.))
-            .px_2p5()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .rounded_md()
-            .border_1()
-            .border_color(content(0.1))
-            .text_size(px(12.))
-            .text_color(content(0.85))
-            .cursor_pointer()
-            .hover(|s| s.bg(content(0.06)))
-            .on_click(cx.listener(|this, _, window, cx| this.emoji_open_select(window, cx)))
-            .child(self.emoji_ui.frequency_anchor.probe())
-            .child(div().min_w_0().truncate().child(text))
-            .child(icon("chevron-down", 12.).text_color(content(0.5)))
-    }
-
     pub(super) fn emoji_page(
         &mut self,
         mono: &Mono,
@@ -432,15 +449,7 @@ impl Monos {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let settings = mono.emoji.clone();
-        let (library, dir, loaded, error) = {
-            let store = self.emoji_store.read(cx);
-            (
-                store.library().clone(),
-                store.dir().to_path_buf(),
-                store.loaded(),
-                store.error().map(str::to_owned),
-            )
-        };
+        let view = LibraryView::read(self.emoji_store.read(cx));
         let mut sections: Vec<AnyElement> = vec![
             div()
                 .text_size(px(12.))
@@ -449,24 +458,22 @@ impl Monos {
                 .child(SUBTITLE)
                 .into_any_element(),
         ];
-        if let Some(error) = error {
-            sections.push(alert("mono-emoji-error", error).into_any_element());
-        }
-        sections.push(self.emoji_settings_card(&settings, cx));
-        if loaded {
-            sections.push(self.emoji_packs_card(&settings, &library, &dir, cx));
-        } else {
-            sections.push(
-                div()
-                    .px_2()
-                    .py_6()
-                    .text_center()
-                    .text_size(px(12.))
-                    .text_color(content(0.45))
-                    .child("Loading\u{2026}")
-                    .into_any_element(),
-            );
-        }
+        let badge = self.current().map(|m| m.badge()).unwrap_or_default();
+        let badge = setting(
+            "Badge",
+            Some(BADGE_HELP),
+            self.badge_select_trigger(&badge, cx).into_any_element(),
+        )
+        .into_any_element();
+        sections.extend(emoji_sections(
+            &settings,
+            &view,
+            Some(badge),
+            &self.emoji_ui.frequency_anchor,
+            ("this Mono", NEW_PACKS),
+            Self::emoji_act,
+            cx,
+        ));
         div()
             .id("mono-emoji-page")
             .debug_selector(|| "mono-emoji-page".into())
@@ -494,203 +501,334 @@ impl Monos {
             )
             .into_any_element()
     }
+}
 
-    fn emoji_settings_card(
-        &mut self,
-        settings: &MonoSettings,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let toggle = switch_track(
-            "mono-emoji-enabled",
-            "Use emoji in replies",
-            settings.enabled,
-        )
-        .debug_selector(|| "mono-emoji-enabled".into())
-        .cursor_pointer()
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.emoji_update(cx, |e| e.enabled = !e.enabled);
-        }));
-        let frequency = self.emoji_select_trigger(frequency_label(settings.frequency).into(), cx);
-        let badge = self.current().map(|m| m.badge()).unwrap_or_default();
-        let badge = self.badge_select_trigger(&badge, cx);
-        card()
-            .child(setting("Badge", Some(BADGE_HELP), badge.into_any_element()))
-            .child(div().h(px(1.)).bg(content(0.05)))
-            .child(switch_setting(
-                "Use emoji in replies",
-                SWITCH_HELP,
-                false,
-                toggle.into_any_element(),
-            ))
-            .child(div().h(px(1.)).bg(content(0.05)))
-            .child(setting("How often", None, frequency.into_any_element()))
-            .into_any_element()
-    }
-
-    fn emoji_packs_card(
-        &mut self,
-        settings: &MonoSettings,
-        library: &Library,
-        dir: &std::path::Path,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let chosen = library
-            .packs
-            .iter()
-            .filter(|p| settings.uses(&p.id))
-            .count();
-        let summary = if library.packs.is_empty() {
-            "No packs yet".to_string()
-        } else {
-            format!(
-                "{chosen} of {} packs used by this Mono",
-                library.packs.len()
-            )
-        };
-        let header = div()
-            .flex()
-            .items_center()
-            .gap_3()
-            .px_4()
-            .py_3()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .child("Packs"),
-                    )
-                    .child(
-                        div()
-                            .id("mono-emoji-pack-summary")
-                            .debug_selector(|| "mono-emoji-pack-summary".into())
-                            .text_size(px(12.))
-                            .text_color(content(0.45))
-                            .child(summary),
-                    ),
-            )
-            .child(
-                crate::modal::ghost_button("mono-emoji-manage", "Manage emoji library...")
-                    .debug_selector(|| "mono-emoji-manage".into())
-                    .border_1()
-                    .border_color(content(0.1))
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| this.emoji_manage(cx))),
-            );
-        let rows: Vec<AnyElement> = library
-            .packs
-            .iter()
-            .map(|pack| self.emoji_pack_row(settings, dir, pack, cx))
-            .collect();
-        let body: AnyElement = if rows.is_empty() {
-            div()
-                .id("mono-emoji-empty")
-                .debug_selector(|| "mono-emoji-empty".into())
-                .px_4()
-                .py_5()
-                .border_t_1()
-                .border_color(content(0.05))
-                .text_center()
-                .text_size(px(12.))
-                .line_height(px(18.))
-                .text_color(content(0.55))
-                .child("The emoji library has no packs yet. Import emoji packs there, then choose here which ones this Mono may use.")
-                .into_any_element()
-        } else {
-            div().flex().flex_col().children(rows).into_any_element()
-        };
-        card()
-            .child(header)
-            .child(body)
-            .child(
-                div()
-                    .id("mono-emoji-new-packs")
-                    .debug_selector(|| "mono-emoji-new-packs".into())
-                    .px_4()
-                    .py_2p5()
-                    .border_t_1()
-                    .border_color(content(0.05))
-                    .text_size(px(12.))
-                    .text_color(content(0.45))
-                    .child(NEW_PACKS),
-            )
-            .into_any_element()
-    }
-
-    fn emoji_pack_row(
-        &self,
-        settings: &MonoSettings,
-        dir: &std::path::Path,
-        pack: &emoji::Pack,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let pid = pack.id.clone();
-        let on = settings.uses(&pid);
-        let thumbs = pack
-            .emoji
-            .iter()
-            .take(5)
-            .map(|e| picture(&emoji::image_path(dir, pack, e), 22., None));
-        let toggle = switch_track(
-            SharedString::from(format!("mono-emoji-use-{pid}")),
-            format!("Use {}", pack.name),
-            on,
-        )
-        .debug_selector({
-            let pid = pid.clone();
-            move || format!("mono-emoji-use-{pid}")
+/// The "How often" list, opened from `anchor`. `on_event` answers its pick or dismissal.
+pub(super) fn open_frequency_select<V: 'static>(
+    current: Frequency,
+    anchor: &AnchorSlot,
+    window: &mut Window,
+    cx: &mut Context<V>,
+    on_event: impl Fn(&mut V, ChoiceEvent<Frequency>, &mut Window, &mut Context<V>) + 'static,
+) -> Choices<Frequency> {
+    let choices = [Frequency::Rarely, Frequency::Sometimes, Frequency::Often]
+        .into_iter()
+        .map(|f| Choice {
+            value: f,
+            label: frequency_label(f).into(),
+            checked: current == f,
         })
+        .collect::<Vec<_>>();
+    let width = anchor
+        .get()
+        .map_or(200., |b| b.size.width.as_f32().max(160.));
+    Choices::open("How often", choices, width, window, cx, on_event)
+}
+
+fn emoji_select_trigger<V: 'static>(
+    text: String,
+    anchor: &AnchorSlot,
+    act: EmojiAct<V>,
+    cx: &mut Context<V>,
+) -> Stateful<Div> {
+    div()
+        .id("mono-emoji-frequency")
+        .debug_selector(|| "mono-emoji-frequency".into())
+        .role(Role::Button)
+        .aria_label(text.clone())
+        .relative()
+        .h(px(28.))
+        .min_w(px(120.))
+        .max_w(px(220.))
+        .px_2p5()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .rounded_md()
+        .border_1()
+        .border_color(content(0.1))
+        .text_size(px(12.))
+        .text_color(content(0.85))
         .cursor_pointer()
-        .on_click({
-            let pid = pid.clone();
-            cx.listener(move |this, _, _, cx| {
-                let pid = pid.clone();
-                this.emoji_update(cx, move |e| {
-                    let now = e.uses(&pid);
-                    e.set_pack(&pid, !now);
-                });
-            })
-        });
+        .hover(|s| s.bg(content(0.06)))
+        .on_click(
+            cx.listener(move |this, _, window, cx| act(this, EmojiAction::Frequency, window, cx)),
+        )
+        .child(anchor.probe())
+        .child(div().min_w_0().truncate().child(text))
+        .child(icon("chevron-down", 12.).text_color(content(0.5)))
+}
+
+/// The switch and "How often" rows, after an optional first row (a Mono's badge). Shared by a
+/// Mono's Emoji page and Settings > Chief.
+fn emoji_settings_card<V: 'static>(
+    settings: &MonoSettings,
+    first_row: Option<AnyElement>,
+    frequency_anchor: &AnchorSlot,
+    act: EmojiAct<V>,
+    cx: &mut Context<V>,
+) -> AnyElement {
+    let toggle = switch_track(
+        "mono-emoji-enabled",
+        "Use emoji in replies",
+        settings.enabled,
+    )
+    .debug_selector(|| "mono-emoji-enabled".into())
+    .cursor_pointer()
+    .on_click(cx.listener(move |this, _, window, cx| act(this, EmojiAction::Switch, window, cx)));
+    let frequency = emoji_select_trigger(
+        frequency_label(settings.frequency).into(),
+        frequency_anchor,
+        act,
+        cx,
+    );
+    card()
+        .when_some(first_row, |d, row| {
+            d.child(row).child(div().h(px(1.)).bg(content(0.05)))
+        })
+        .child(switch_setting(
+            "Use emoji in replies",
+            SWITCH_HELP,
+            false,
+            toggle.into_any_element(),
+        ))
+        .child(div().h(px(1.)).bg(content(0.05)))
+        .child(setting("How often", None, frequency.into_any_element()))
+        .into_any_element()
+}
+
+/// The packs of the shared library with a switch each. `who` is how the page names the owner of
+/// the selection ("this Mono") and the note about new packs.
+fn emoji_packs_card<V: 'static>(
+    settings: &MonoSettings,
+    library: &Library,
+    dir: &std::path::Path,
+    (subject, new_packs): (&str, &'static str),
+    act: EmojiAct<V>,
+    cx: &mut Context<V>,
+) -> AnyElement {
+    let chosen = library
+        .packs
+        .iter()
+        .filter(|p| settings.uses(&p.id))
+        .count();
+    let summary = if library.packs.is_empty() {
+        "No packs yet".to_string()
+    } else {
+        format!(
+            "{chosen} of {} packs used by {subject}",
+            library.packs.len()
+        )
+    };
+    let header = div()
+        .flex()
+        .items_center()
+        .gap_3()
+        .px_4()
+        .py_3()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .child("Packs"),
+                )
+                .child(
+                    div()
+                        .id("mono-emoji-pack-summary")
+                        .debug_selector(|| "mono-emoji-pack-summary".into())
+                        .text_size(px(12.))
+                        .text_color(content(0.45))
+                        .child(summary),
+                ),
+        )
+        .child(
+            crate::modal::ghost_button("mono-emoji-manage", "Manage emoji library...")
+                .debug_selector(|| "mono-emoji-manage".into())
+                .border_1()
+                .border_color(content(0.1))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    act(this, EmojiAction::Manage, window, cx)
+                })),
+        );
+    let rows: Vec<AnyElement> = library
+        .packs
+        .iter()
+        .map(|pack| emoji_pack_row(settings, dir, pack, act, cx))
+        .collect();
+    let body: AnyElement = if rows.is_empty() {
         div()
-            .id(SharedString::from(format!("mono-emoji-pack-{pid}")))
-            .debug_selector(move || format!("mono-emoji-pack-{pid}"))
-            .flex()
-            .items_center()
-            .gap_3()
+            .id("mono-emoji-empty")
+            .debug_selector(|| "mono-emoji-empty".into())
             .px_4()
-            .py_2p5()
+            .py_5()
             .border_t_1()
             .border_color(content(0.05))
-            .child(div().flex().items_center().gap(px(2.)).children(thumbs))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(13.))
-                    .child(
-                        div()
-                            .flex()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .truncate()
-                                    .child(pack.name.clone()),
-                            )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .text_size(px(12.))
-                                    .text_color(content(0.45))
-                                    .child(format!("\u{b7} {}", pack_counts(pack))),
-                            ),
-                    ),
-            )
-            .child(toggle)
+            .text_center()
+            .text_size(px(12.))
+            .line_height(px(18.))
+            .text_color(content(0.55))
+            .child(format!(
+                "The emoji library has no packs yet. Import emoji packs there, then choose here which ones {subject} may use."
+            ))
             .into_any_element()
+    } else {
+        div().flex().flex_col().children(rows).into_any_element()
+    };
+    card()
+        .child(header)
+        .child(body)
+        .child(
+            div()
+                .id("mono-emoji-new-packs")
+                .debug_selector(|| "mono-emoji-new-packs".into())
+                .px_4()
+                .py_2p5()
+                .border_t_1()
+                .border_color(content(0.05))
+                .text_size(px(12.))
+                .text_color(content(0.45))
+                .child(new_packs),
+        )
+        .into_any_element()
+}
+
+fn emoji_pack_row<V: 'static>(
+    settings: &MonoSettings,
+    dir: &std::path::Path,
+    pack: &emoji::Pack,
+    act: EmojiAct<V>,
+    cx: &mut Context<V>,
+) -> AnyElement {
+    let pid = pack.id.clone();
+    let on = settings.uses(&pid);
+    let thumbs = pack
+        .emoji
+        .iter()
+        .take(5)
+        .map(|e| picture(&emoji::image_path(dir, pack, e), 22., None));
+    let toggle = switch_track(
+        SharedString::from(format!("mono-emoji-use-{pid}")),
+        format!("Use {}", pack.name),
+        on,
+    )
+    .debug_selector({
+        let pid = pid.clone();
+        move || format!("mono-emoji-use-{pid}")
+    })
+    .cursor_pointer()
+    .on_click({
+        let pid = pid.clone();
+        cx.listener(move |this, _, window, cx| {
+            act(this, EmojiAction::Pack(pid.clone()), window, cx)
+        })
+    });
+    div()
+        .id(SharedString::from(format!("mono-emoji-pack-{pid}")))
+        .debug_selector(move || format!("mono-emoji-pack-{pid}"))
+        .flex()
+        .items_center()
+        .gap_3()
+        .px_4()
+        .py_2p5()
+        .border_t_1()
+        .border_color(content(0.05))
+        .child(div().flex().items_center().gap(px(2.)).children(thumbs))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(13.))
+                .child(
+                    div()
+                        .flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .truncate()
+                                .child(pack.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(12.))
+                                .text_color(content(0.45))
+                                .child(format!("\u{b7} {}", pack_counts(pack))),
+                        ),
+                ),
+        )
+        .child(toggle)
+        .into_any_element()
+}
+
+/// What the shared emoji library looks like right now, for a page that shows it.
+pub(super) struct LibraryView {
+    library: std::sync::Arc<Library>,
+    dir: std::path::PathBuf,
+    loaded: bool,
+    error: Option<String>,
+}
+
+impl LibraryView {
+    pub(super) fn read(store: &crate::emoji_library::EmojiStore) -> Self {
+        Self {
+            library: store.library().clone(),
+            dir: store.dir().to_path_buf(),
+            loaded: store.loaded(),
+            error: store.error().map(str::to_owned),
+        }
     }
+}
+
+/// The body of an Emoji page, the same for a Mono and the Chief: the library's error if any, the
+/// switch and frequency card, then the packs (or a placeholder while the library loads).
+pub(super) fn emoji_sections<V: 'static>(
+    settings: &MonoSettings,
+    view: &LibraryView,
+    first_row: Option<AnyElement>,
+    frequency_anchor: &AnchorSlot,
+    words: (&str, &'static str),
+    act: EmojiAct<V>,
+    cx: &mut Context<V>,
+) -> Vec<AnyElement> {
+    let mut sections = Vec::new();
+    if let Some(error) = &view.error {
+        sections.push(alert("mono-emoji-error", error.clone()).into_any_element());
+    }
+    sections.push(emoji_settings_card(
+        settings,
+        first_row,
+        frequency_anchor,
+        act,
+        cx,
+    ));
+    if view.loaded {
+        sections.push(emoji_packs_card(
+            settings,
+            &view.library,
+            &view.dir,
+            words,
+            act,
+            cx,
+        ));
+    } else {
+        sections.push(
+            div()
+                .px_2()
+                .py_6()
+                .text_center()
+                .text_size(px(12.))
+                .text_color(content(0.45))
+                .child("Loading\u{2026}")
+                .into_any_element(),
+        );
+    }
+    sections
 }

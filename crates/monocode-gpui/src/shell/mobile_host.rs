@@ -2176,7 +2176,10 @@ impl Shell {
                             .monos
                             .as_ref()
                             .and_then(|m| m.read(cx).mobile_emoji_source(mono, cx)),
-                        Target::Session(_) | Target::Chief => None,
+                        Target::Chief => self.monos.as_ref().and_then(|m| {
+                            m.read(cx).mobile_emoji_source(crate::monos::CHIEF_ID, cx)
+                        }),
+                        Target::Session(_) => None,
                     },
                     mono: name,
                     launches: self.mobile_launches(target, device, cx),
@@ -2211,7 +2214,7 @@ impl Shell {
                 (
                     manager.chief_chat()?.clone(),
                     Some(manager.chief_label()),
-                    None,
+                    manager.mobile_emoji_source(crate::monos::CHIEF_ID, cx),
                 )
             }
             Target::Mono(id) => {
@@ -2272,7 +2275,7 @@ impl Shell {
                 (
                     manager.and_then(|m| m.chief_session()),
                     manager.map(|m| m.chief_label()),
-                    None,
+                    manager.and_then(|m| m.mobile_emoji_source(crate::monos::CHIEF_ID, cx)),
                 )
             }
             Target::Mono(mono) => {
@@ -3980,7 +3983,13 @@ impl Shell {
     /// `mono.emoji`: one emoji picture of a pack this Mono selected, for the web to draw.
     fn mobile_mono_emoji(&mut self, request: Request, cx: &mut Context<Self>) {
         let id = string(&request.params, "monoId").unwrap_or_default();
-        if !in_selection(&request.device.monos, &id) {
+        // The Chief's pictures follow the Chief's own visibility rule, not a Mono selection.
+        let allowed = if id == policy::CHIEF_CONVERSATION {
+            policy::chief_visible(&request.device)
+        } else {
+            in_selection(&request.device.monos, &id)
+        };
+        if !allowed {
             return request.reply(Err(not_selected()));
         }
         let hash = string(&request.params, "hash").unwrap_or_default();
@@ -5741,6 +5750,18 @@ mod tests {
                 let narrowed = web(None, Some(vec!["other".into()]));
                 assert_eq!(
                     ask(shell, window, cx, &narrowed, "mono.emoji", params.clone()),
+                    Some(Err(policy::Code::NotSelected.failure()))
+                );
+                // The Chief's pictures need a device that may see the Chief, whatever it selected.
+                assert_eq!(
+                    ask(
+                        shell,
+                        window,
+                        cx,
+                        &narrowed,
+                        "mono.emoji",
+                        json!({"monoId": policy::CHIEF_CONVERSATION, "hash": hash})
+                    ),
                     Some(Err(policy::Code::NotSelected.failure()))
                 );
                 // Anything that is not 64 lowercase hex digits is not a hash of the library.

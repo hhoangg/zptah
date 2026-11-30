@@ -2837,13 +2837,17 @@ impl Conversation {
                 None => menu,
             }
         });
-        events.push(
-            cx.subscribe_in(&menu, window, |this, menu, event: &MenuEvent, _, cx| {
+        events.push(cx.subscribe_in(
+            &menu,
+            window,
+            |this, menu, event: &MenuEvent, window, cx| {
                 if let MenuEvent::Picked(id, _) = event {
                     let toggle = menu.read(cx).toggle_state(id);
                     if id.as_ref() == "upload" {
                         this.choose_attachments(cx);
-                    } else {
+                    } else if !(this.menu_is(ComposerMenu::Add)
+                        && this.emoji_menu_pick(id, window, cx))
+                    {
                         this.menu_choice(id, cx);
                     }
                     if let Some(on) = toggle {
@@ -2854,14 +2858,70 @@ impl Conversation {
                 }
                 this.menu = None;
                 cx.notify();
-            }),
-        );
+            },
+        ));
         self.menu = Some(OpenMenu {
             kind,
             menu,
             _events: events,
         });
         cx.notify();
+    }
+    /// The "Upload file" row of the Add menu.
+    fn upload_menu_action() -> MenuAction {
+        MenuAction::new("upload", "Upload file")
+            .icon("file-add")
+            .description("Attach files or images")
+    }
+    /// The toolbar of a composer card: the "+" pill, then the middle group (model chip and
+    /// setting pills) that gives way when space is short, then the trailing items (context meter,
+    /// send). The session composer and the Mono and Chief composers share it.
+    pub(super) fn composer_toolbar(
+        &self,
+        id: &'static str,
+        middle: Vec<AnyElement>,
+        trailing: Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .debug_selector(move || id.into())
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .pb(px(10.))
+            .child(self.composer_add_pill(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .children(middle),
+            )
+            .children(trailing)
+    }
+    /// The "+" pill at the left of a composer toolbar: it toggles `ComposerMenu::Add`. The session
+    /// composer and the Mono and Chief composers share it.
+    fn composer_add_pill(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        tool_pill("composer-add", "Add files or choose a mode")
+            .debug_selector(|| "composer-add".into())
+            .aria_expanded(self.menu_is(ComposerMenu::Add))
+            .when(self.menu_is(ComposerMenu::Add), |d| d.bg(content(0.2)))
+            .child(self.add_anchor.probe())
+            .on_click(
+                cx.listener(|this, _, window, cx| this.toggle_menu(ComposerMenu::Add, window, cx)),
+            )
+            .w(px(26.))
+            .justify_center()
+            .text_color(content(0.5))
+            .child(
+                icon("plus", 14.)
+                    .text_color(content(0.5))
+                    .group_hover("composer-add", |s| s.text_color(content(1.))),
+            )
     }
     fn menu_items(
         &self,
@@ -2954,13 +3014,18 @@ impl Conversation {
                 ("Workspace", items, 240., MenuStyle::Settings)
             }
             // Composer.tsx's plus menu with native mode and attachment actions.
+            ComposerMenu::Add if self.settings.mono.is_some() => {
+                // A Mono or Chief chat has no modes: files and an emoji.
+                let mut items = vec![MenuItem::Header("Add to message".into())];
+                items.push(Self::upload_menu_action().into());
+                items.push(self.emoji_menu_action().into());
+                ("Add to message", items, 250., MenuStyle::Composer)
+            }
             ComposerMenu::Add => {
                 let mut items = vec![MenuItem::Header("Add to message".into())];
                 items.extend(
                     [
-                        MenuAction::new("upload", "Upload file")
-                            .icon("file-add")
-                            .description("Attach files or images"),
+                        Self::upload_menu_action(),
                         MenuAction::new("plan", "Plan mode")
                             .icon("ai-idea")
                             .icon_color(tint(YELLOW_300, 0.8))
@@ -3431,42 +3496,10 @@ impl Conversation {
                             .pb(px(14.))
                             .child(self.completion.clone()),
                     )
-                    .child(
-                        div()
-                            .debug_selector(|| "composer-toolbar".into())
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .px_2()
-                            .pb(px(10.))
-                            .child(
-                                tool_pill("composer-add", "Add files or choose a mode")
-                                    .aria_expanded(self.menu_is(ComposerMenu::Add))
-                                    .when(self.menu_is(ComposerMenu::Add), |d| d.bg(content(0.2)))
-                                    .child(self.add_anchor.probe())
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.toggle_menu(ComposerMenu::Add, window, cx)
-                                    }))
-                                    .w(px(26.))
-                                    .justify_center()
-                                    .text_color(content(0.5))
-                                    .child(
-                                        icon("plus", 14.)
-                                            .text_color(content(0.5))
-                                            .group_hover("composer-add", |s| {
-                                                s.text_color(content(1.))
-                                            }),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(
+                    .child(self.composer_toolbar(
+                        "composer-toolbar",
+                        {
+                            let mut middle: Vec<AnyElement> = vec![
                                         tool_pill("composer-model", "Model")
                                             .min_w_0()
                                             .max_w(px(220.))
@@ -3507,10 +3540,11 @@ impl Conversation {
                                             .when(trigger_fast, |d| {
                                                 d.child(fast_bolt())
                                             })
-                                            .child(icon("chevron-down", 12.)),
-                                    )
-                                    .children(controls)
-                                    .child(
+                                            .child(icon("chevron-down", 12.))
+                                    .into_any_element(),
+                            ];
+                            middle.extend(controls);
+                            middle.push(
                                         tool_pill("composer-access", "Access")
                                             .aria_label(format!(
                                                 "Access, {}",
@@ -3544,11 +3578,14 @@ impl Conversation {
                                                 ),
                                             )
                                             .child(pill_label(self.settings.access.label()))
-                                            .child(icon("chevron-down", 12.)),
-                                    ),
-                            )
-                            .child(self.action(has_value, window, cx)),
-                    )
+                                            .child(icon("chevron-down", 12.))
+                                    .into_any_element(),
+                            );
+                            middle
+                        },
+                        vec![self.action(has_value, window, cx).into_any_element()],
+                        cx,
+                    ))
                     .children(self.attachment_drop_overlay(12.)),
             )
             .children(runner.map(|runner| {

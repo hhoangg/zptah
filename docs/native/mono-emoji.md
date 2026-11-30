@@ -131,6 +131,17 @@ Removing a pack updates the roster first and the chat gets one push from the lib
 change. Open habit run transcripts of a Mono get the library too; the Ask view of a workflow
 run gets it when it starts only.
 
+## The Chief's Settings > Chief > Emoji section
+
+The Chief has the same setting as a Mono, stored on `Chief.emoji` (`monocode_core::mono::chief`,
+omitted from the roster while it is the default, so older data loads and a new Chief starts with
+emoji off). Settings > Chief draws the very same cards as a Mono's page (`emoji_ui::emoji_sections`:
+the library error, the switch and "How often", the packs or a loading placeholder), with "the Chief"
+in place of "this Mono" and no Badge row. The Chief's turn context gets the same `<emoji>` block
+through `emoji::turn_block` (`runtime.rs`), its chat draws the pictures like a Mono's, and a phone
+or the web gets them through `mono.emoji` with `monoId` `chief` (allowed for a device that may
+see the Chief). A removed pack leaves the Chief's selection too.
+
 ## Import dialog
 
 Built from the shared modal pieces in `crates/monocode-gpui/src/modal.rs` (barrier, card,

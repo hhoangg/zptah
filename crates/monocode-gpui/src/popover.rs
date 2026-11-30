@@ -1264,6 +1264,23 @@ impl Menu {
             })
             .collect()
     }
+    /// The ids of the submenu rows of the action `id`, for tests.
+    #[cfg(test)]
+    pub(crate) fn submenu_ids_for_test(&self, id: &str) -> Vec<String> {
+        self.items
+            .iter()
+            .find_map(|item| match item {
+                MenuItem::Action(action) if action.id == id => Some(
+                    action
+                        .submenu
+                        .iter()
+                        .map(|sub| sub.id.to_string())
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
     /// Rows of the open submenu or flyout's anchor, for anchoring follow-ups.
     pub(crate) fn row_bounds(&self, ix: usize) -> Option<Bounds<Pixels>> {
         self.rows.get(ix).and_then(AnchorSlot::get)
