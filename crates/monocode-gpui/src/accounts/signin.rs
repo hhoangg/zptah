@@ -81,6 +81,22 @@ impl Accounts {
                     signin.code = Some(prompt);
                 }
             },
+            accounts::AuthProgress::DeviceCode { url, code } => {
+                // Re-checked: only a remote https page and a plain code are kept.
+                // Nothing is opened here: the user decides where to enter the code.
+                if mode == accounts::SignInMode::Device
+                    && let (Some(url), Some(code)) = (
+                        accounts::device_sign_in_url(&url),
+                        accounts::device_user_code(&code),
+                    )
+                {
+                    signin.device = Some(DevicePrompt {
+                        url,
+                        code,
+                        copied: None,
+                    });
+                }
+            }
             accounts::AuthProgress::CodeRejected(message) => {
                 if let Some(prompt) = &mut signin.code {
                     prompt.checking = false;
@@ -114,11 +130,180 @@ impl Accounts {
         }
         cx.notify();
     }
-    /// A code-mode sign-in is running: the browser is not what it waits for.
-    pub(super) fn code_mode_running(&self) -> bool {
-        self.signin.as_ref().is_some_and(|s| {
-            s.mode == accounts::SignInMode::Code && !s.complete && s.error.is_none()
-        })
+    /// What the sign-in is waiting for, for buttons and titles.
+    pub(super) fn waiting_label(&self) -> &'static str {
+        match self.signin.as_ref().map(|s| (s.mode, s.device.is_some())) {
+            Some((accounts::SignInMode::Code, _)) => "Waiting for code…",
+            Some((accounts::SignInMode::Device, true)) => "Waiting for sign-in…",
+            Some((accounts::SignInMode::Device, false)) => "Getting a device code…",
+            _ => "Waiting for browser…",
+        }
+    }
+    /// Copy one line of the device prompt. Only on the user's request.
+    pub(super) fn copy_device(&mut self, which: DeviceCopy, cx: &mut Context<Self>) {
+        let Some(prompt) = self.signin.as_mut().and_then(|s| s.device.as_mut()) else {
+            return;
+        };
+        let text = match which {
+            DeviceCopy::Url => prompt.url.clone(),
+            DeviceCopy::Code => prompt.code.clone(),
+        };
+        prompt.copied = Some(which);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        cx.notify();
+    }
+    /// Open the verification page, on the user's request. Checked once more here.
+    pub(super) fn open_device_page(&self, cx: &mut Context<Self>) {
+        if let Some(url) = self
+            .signin
+            .as_ref()
+            .and_then(|s| s.device.as_ref())
+            .and_then(|p| accounts::device_sign_in_url(&p.url))
+        {
+            cx.open_url(&url);
+        }
+    }
+    /// The URL and one-time code of a running device-code sign-in, each with a
+    /// Copy button, and an "Open in browser" button the user presses
+    /// themselves (a private window or another device works as well). One
+    /// helper for the Settings dialog, the inline add-account editor and the
+    /// footer panel. `prefix` keeps element ids unique per surface.
+    pub(super) fn device_entry(
+        &self,
+        prefix: &'static str,
+        with_cancel: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let signin = self.signin.as_ref().filter(|s| !s.complete)?;
+        if signin.mode != accounts::SignInMode::Device || signin.error.is_some() {
+            return None;
+        }
+        let id = |name: &str| SharedString::from(format!("{prefix}-device-{name}"));
+        let note = |text: &'static str| {
+            div()
+                .text_size(px(11.))
+                .line_height(px(16.))
+                .text_color(content(0.55))
+                .child(text)
+        };
+        let Some(prompt) = &signin.device else {
+            return Some(
+                div()
+                    .id(id("starting"))
+                    .role(Role::Status)
+                    .w_full()
+                    .mt_3()
+                    .child(note("Getting a one-time code…"))
+                    .into_any_element(),
+            );
+        };
+        let copied = prompt.copied;
+        let link = |id: SharedString, label: &'static str| {
+            div()
+                .id(id)
+                .role(Role::Button)
+                .aria_label(label)
+                .px(px(6.))
+                .py(px(2.))
+                .rounded(px(4.))
+                .text_size(px(11.))
+                .line_height(px(16.))
+                .text_color(content(0.55))
+                .cursor_pointer()
+                .hover(|s| s.text_color(content(0.9)))
+                .child(label)
+        };
+        let value = |text: String, size: f32| {
+            div()
+                .min_w_0()
+                .flex_1()
+                .h_8()
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .rounded_lg()
+                .bg(content(0.04))
+                .border_1()
+                .border_color(content(0.1))
+                .text_size(px(size))
+                .truncate()
+                .child(text)
+        };
+        Some(
+            div()
+                .id(id("entry"))
+                .role(Role::Group)
+                .aria_label("Device code sign-in")
+                .w_full()
+                .mt_3()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(note(
+                    "1. Open this page in any browser, a private window or another device, and sign in.",
+                ))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(value(prompt.url.clone(), 11.))
+                        .child(
+                            link(
+                                id("copy-url"),
+                                if copied == Some(DeviceCopy::Url) {
+                                    "Copied"
+                                } else {
+                                    "Copy"
+                                },
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.copy_device(DeviceCopy::Url, cx)
+                            })),
+                        )
+                        .child(link(id("open"), "Open in browser").on_click(cx.listener(
+                            |this, _, _, cx| this.open_device_page(cx),
+                        ))),
+                )
+                .child(note("2. Enter this one-time code. It expires in 15 minutes."))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(value(prompt.code.clone(), 15.).font_weight(FontWeight::MEDIUM))
+                        .child(
+                            link(
+                                id("copy-code"),
+                                if copied == Some(DeviceCopy::Code) {
+                                    "Copied"
+                                } else {
+                                    "Copy"
+                                },
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.copy_device(DeviceCopy::Code, cx)
+                            })),
+                        ),
+                )
+                .child(note(
+                    "This window finishes by itself once you have signed in. Only enter the code if you started this sign-in.",
+                ))
+                .when(with_cancel, |d| {
+                    d.child(div().flex().child(link(id("cancel"), "Cancel").on_click(
+                        cx.listener(|this, _, window, cx| {
+                            if this.has_modal_auth() {
+                                this.close_auth(window, cx);
+                            } else {
+                                this.cancel_auth(cx);
+                            }
+                        }),
+                    )))
+                })
+                .into_any_element(),
+        )
     }
     /// Open the hosted code page again. Checked once more here, so a localhost
     /// callback URL can never be opened even if one were stored by mistake.
@@ -271,7 +456,10 @@ impl Accounts {
         self.signin
             .as_ref()
             .filter(|s| s.adding.is_some())
-            .and_then(|_| self.code_entry("account-editor", true, cx))
+            .and_then(|_| {
+                self.code_entry("account-editor", true, cx)
+                    .or_else(|| self.device_entry("account-editor", true, cx))
+            })
     }
     pub(crate) fn has_modal_auth(&self) -> bool {
         self.signin
@@ -292,6 +480,7 @@ impl Accounts {
             adding: None,
             started: Instant::now(),
             code: None,
+            device: None,
         });
         cx.notify();
     }
@@ -332,11 +521,7 @@ impl Accounts {
             .is_some_and(|s| !s.complete && s.error.is_none());
         let disabled = auth_running || complete || self.working;
         let label: SharedString = if running {
-            if self.code_mode_running() {
-                "Waiting for code…".into()
-            } else {
-                "Waiting for browser…".into()
-            }
+            self.waiting_label().into()
         } else if complete {
             "Signed in".into()
         } else {
@@ -506,7 +691,53 @@ impl Accounts {
                     )
                 },
             )
+            .when(
+                accounts::offers_device_code(kind) && !auth_running && !complete && !self.working,
+                |d| {
+                    let device_id = id.to_owned();
+                    let key_id = id.to_owned();
+                    d.child(
+                        div()
+                            .id("footer-provider-auth-with-device-code")
+                            .role(Role::Button)
+                            .aria_label("Sign in with device code")
+                            .tab_index(0)
+                            .mt(px(8.))
+                            .px(px(8.))
+                            .py(px(2.))
+                            .rounded(px(4.))
+                            .text_size(px(11.))
+                            .line_height(px(16.))
+                            .text_color(content(0.5))
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(content(0.8)))
+                            .child("Sign in with device code")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.begin_footer_auth_with(
+                                    kind,
+                                    &device_id,
+                                    accounts::SignInMode::Device,
+                                    cx,
+                                );
+                            }))
+                            .on_key_down(cx.listener(
+                                move |this, event: &gpui::KeyDownEvent, _, cx| {
+                                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                        this.begin_footer_auth_with(
+                                            kind,
+                                            &key_id,
+                                            accounts::SignInMode::Device,
+                                            cx,
+                                        );
+                                        cx.stop_propagation();
+                                    }
+                                },
+                            )),
+                    )
+                },
+            )
             .children(signin.and_then(|_| self.code_entry("footer-provider-signin", false, cx)))
+            .children(signin.and_then(|_| self.device_entry("footer-provider-signin", false, cx)))
             // The CLI cannot see a closed browser tab; let the user give up
             // on a waiting sign-in (from any surface) and start again.
             .when(auth_running && !complete, |d| {
@@ -568,6 +799,7 @@ mod tests {
                 adding: None,
                 started: std::time::Instant::now(),
                 code: None,
+                device: None,
             });
             assert!(!accounts.has_modal_auth());
             accounts.signin.as_mut().unwrap().complete = true;
@@ -603,6 +835,7 @@ mod tests {
                     adding: None,
                     started: std::time::Instant::now(),
                     code: None,
+                    device: None,
                 });
                 cx.notify();
                 previous
@@ -669,6 +902,7 @@ mod tests {
             adding: None,
             started: std::time::Instant::now() - std::time::Duration::from_secs(30),
             code: None,
+            device: None,
         };
         window
             .update(cx, |accounts, window, cx| {
@@ -714,6 +948,7 @@ mod tests {
             adding,
             started: std::time::Instant::now() - std::time::Duration::from_secs(30),
             code: None,
+            device: None,
         };
         (signin, cancel)
     }
@@ -1174,6 +1409,124 @@ mod tests {
                 assert_eq!(mode(accounts), Some(Browser));
                 accounts.cancel_auth(cx);
             })
+            .unwrap();
+    }
+
+    fn device_signin(attempt: &Arc<AtomicBool>, mode: accounts::SignInMode) -> SignIn {
+        SignIn {
+            kind: Kind::Codex,
+            profile: Profile::default(),
+            action: AuthAction::SignIn,
+            mode,
+            surface: Surface::Footer,
+            cancel: attempt.clone(),
+            complete: false,
+            error: None,
+            adding: None,
+            started: std::time::Instant::now() - std::time::Duration::from_secs(30),
+            code: None,
+            device: None,
+        }
+    }
+    fn device_event(url: &str, code: &str) -> accounts::AuthProgress {
+        accounts::AuthProgress::DeviceCode {
+            url: url.into(),
+            code: code.into(),
+        }
+    }
+    #[gpui::test]
+    fn a_device_code_is_shown_copied_on_request_and_survives_returning_to_the_app(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let store = Arc::new(std::sync::Mutex::new(
+            monocode_core::store::Store::open(Path::new(":memory:")).unwrap(),
+        ));
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| Accounts::new(PathBuf::from("/fixture"), Book::default(), store, cx))
+            })
+            .unwrap()
+        });
+        activate(&window, cx);
+        let attempt = Arc::new(AtomicBool::new(false));
+        let (sender, _codes) = std::sync::mpsc::channel();
+        let good = device_event("https://auth.example.test/codex/device", "FAKE-1234");
+        window
+            .update(cx, |accounts, _, cx| {
+                // The browser flow never takes a device code.
+                accounts.signin = Some(device_signin(&attempt, accounts::SignInMode::Browser));
+                accounts.sign_in_progress(&attempt, sender.clone(), good.clone(), cx);
+                assert!(accounts.signin.as_ref().unwrap().device.is_none());
+                assert!(accounts.device_entry("test", true, cx).is_none());
+
+                accounts.signin = Some(device_signin(&attempt, accounts::SignInMode::Device));
+                assert_eq!(accounts.waiting_label(), "Getting a device code…");
+                // Unsafe values are dropped, nothing is shown.
+                for (url, code) in [
+                    ("http://auth.example.test/d", "FAKE-1234"),
+                    ("https://localhost:1455/cb", "FAKE-1234"),
+                    ("https://auth.example.test/d", "not a code"),
+                ] {
+                    accounts.sign_in_progress(
+                        &attempt,
+                        sender.clone(),
+                        device_event(url, code),
+                        cx,
+                    );
+                    assert!(accounts.signin.as_ref().unwrap().device.is_none());
+                }
+                // An event from another attempt is ignored.
+                let other = Arc::new(AtomicBool::new(false));
+                accounts.sign_in_progress(&other, sender.clone(), good.clone(), cx);
+                assert!(accounts.signin.as_ref().unwrap().device.is_none());
+
+                accounts.sign_in_progress(&attempt, sender.clone(), good.clone(), cx);
+                let prompt = accounts.signin.as_ref().unwrap().device.as_ref().unwrap();
+                assert_eq!(prompt.url, "https://auth.example.test/codex/device");
+                assert_eq!(prompt.code, "FAKE-1234");
+                assert!(prompt.copied.is_none());
+                assert_eq!(accounts.waiting_label(), "Waiting for sign-in…");
+                assert!(accounts.device_entry("test", true, cx).is_some());
+                // Nothing was copied until the user asks.
+                accounts.copy_device(DeviceCopy::Code, cx);
+            })
+            .unwrap();
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()),
+            Some("FAKE-1234".into())
+        );
+        window
+            .update(cx, |accounts, _, cx| {
+                accounts.copy_device(DeviceCopy::Url, cx);
+                let prompt = accounts.signin.as_ref().unwrap().device.as_ref().unwrap();
+                assert_eq!(prompt.copied, Some(DeviceCopy::Url));
+            })
+            .unwrap();
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()),
+            Some("https://auth.example.test/codex/device".into())
+        );
+        // Coming back from the browser (or another device) must not cancel it.
+        window
+            .update(cx, |accounts, window, cx| {
+                accounts.app_reactivated(window, cx)
+            })
+            .unwrap();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(120));
+        cx.run_until_parked();
+        window
+            .update(cx, |accounts, _, cx| {
+                let signin = accounts.signin.as_ref().expect("still signing in");
+                assert!(!signin.cancel.load(Ordering::Relaxed));
+                assert!(signin.device.is_some());
+                // Cancel ends it and the process is told to stop.
+                accounts.cancel_auth(cx);
+            })
+            .unwrap();
+        assert!(attempt.load(Ordering::Relaxed));
+        window
+            .update(cx, |accounts, _, _| assert!(accounts.signin.is_none()))
             .unwrap();
     }
 }

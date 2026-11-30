@@ -30,6 +30,20 @@ pub fn arguments(kind: Kind, action: AuthAction) -> Option<&'static [&'static st
         _ => None,
     }
 }
+/// The CLI arguments of the device-code sign-in, for providers that have one.
+/// `codex login --device-auth` prints a verification URL and a one-time code,
+/// opens no browser and no localhost callback, then polls until the user has
+/// entered the code on any device.
+pub fn device_arguments(kind: Kind) -> Option<&'static [&'static str]> {
+    match kind {
+        Kind::Codex => Some(&["login", "--device-auth"]),
+        _ => None,
+    }
+}
+/// Whether the provider can sign in with a device code (see [`device_arguments`]).
+pub fn offers_device_code(kind: Kind) -> bool {
+    device_arguments(kind).is_some()
+}
 /// Whether this provider's sign-in CLI reads a pasted verification code from
 /// its stdin while it also waits for the browser callback. Only Claude Code is
 /// known to: its `auth login` prints "Paste code here if prompted" and reads
@@ -41,18 +55,22 @@ pub fn accepts_pasted_code(kind: Kind) -> bool {
 /// opens the browser on a localhost callback. `Code` keeps the same CLI process
 /// but stops it opening anything: the app opens the CLI's hosted code page
 /// (see [`manual_sign_in_url`]) and the user pastes the code it shows.
+/// `Device` is the device-code flow: the CLI shows a verification URL and a
+/// one-time code, nothing is opened for the user, and the CLI polls until the
+/// code was entered on any device (see [`device_arguments`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SignInMode {
     #[default]
     Browser,
     Code,
+    Device,
 }
 /// The hosted code page URL, or `None` when `raw` is anything else. The CLI
 /// prints two authorize URLs with the same state and PKCE challenge: this one
 /// redirects to an https page that shows a code, the other to a localhost
 /// callback that never shows one. Only the former may be offered or opened.
 pub fn manual_sign_in_url(raw: &str) -> Option<String> {
-    use url::{Host, Url};
+    use url::Url;
     let url = Url::parse(raw).ok()?;
     if url.scheme() != "https" {
         return None;
@@ -70,7 +88,14 @@ pub fn manual_sign_in_url(raw: &str) -> Option<String> {
     if redirect.scheme() != "https" {
         return None;
     }
-    let local = match redirect.host()? {
+    let local = is_local_host(redirect.host()?);
+    (!local).then(|| raw.to_owned())
+}
+/// Whether `host` names this machine (loopback or unspecified addresses,
+/// `localhost` and its subdomains).
+fn is_local_host(host: url::Host<&str>) -> bool {
+    use url::Host;
+    match host {
         Host::Domain(name) => {
             let name = name.trim_end_matches('.').to_ascii_lowercase();
             name == "localhost" || name.ends_with(".localhost")
@@ -83,8 +108,7 @@ pub fn manual_sign_in_url(raw: &str) -> Option<String> {
                     .to_ipv4_mapped()
                     .is_some_and(|v4| v4.is_loopback() || v4.is_unspecified())
         }
-    };
-    (!local).then(|| raw.to_owned())
+    }
 }
 /// In code mode, stop the CLI from opening its own (localhost) browser page.
 /// The CLI opens pages by running `$BROWSER <url>` and ignores the result, so
@@ -92,7 +116,13 @@ pub fn manual_sign_in_url(raw: &str) -> Option<String> {
 /// `BROWSER` is not verified, so there it may also open the localhost page,
 /// which is harmless because either path can finish the same sign-in.
 fn apply_mode(command: &mut Command, kind: Kind, mode: SignInMode) {
-    if cfg!(unix) && kind == Kind::Claude && mode == SignInMode::Code {
+    let silenced = match mode {
+        SignInMode::Code => kind == Kind::Claude,
+        // The device flow opens no page itself; this makes sure it never does.
+        SignInMode::Device => offers_device_code(kind),
+        SignInMode::Browser => false,
+    };
+    if cfg!(unix) && silenced {
         command.env("BROWSER", "true");
     }
 }
@@ -106,12 +136,16 @@ pub enum AuthProgress {
     CodePrompt { url: Option<String> },
     /// The CLI (or validation) refused a pasted code but still waits for one.
     CodeRejected(String),
+    /// A device-code sign-in printed where to enter its one-time code. The CLI
+    /// keeps polling; nothing is sent back.
+    DeviceCode { url: String, code: String },
 }
 impl std::fmt::Debug for AuthProgress {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::CodePrompt { .. } => "AuthProgress::CodePrompt",
             Self::CodeRejected(_) => "AuthProgress::CodeRejected",
+            Self::DeviceCode { .. } => "AuthProgress::DeviceCode",
         })
     }
 }
@@ -248,6 +282,90 @@ fn sign_in_url(text: &str) -> Option<String> {
         .or_else(|| link.find_iter(before).last())
         .map(|m| clean(m.as_str()))
 }
+/// Finds the verification URL and one-time code in the output of
+/// `codex login --device-auth`, which arrives in arbitrary pieces:
+///
+/// ```text
+/// 1. Open this link in your browser and sign in to your account
+///    https://auth.openai.com/codex/device
+///
+/// 2. Enter this one-time code (expires in 15 minutes)
+///    ABCD-EFGH
+/// ```
+///
+/// Only complete lines are read, so a code cut in half is never reported.
+/// Keeps a bounded tail until both are seen, then nothing.
+#[derive(Default)]
+struct DeviceScanner {
+    buffer: Vec<u8>,
+    done: bool,
+}
+impl DeviceScanner {
+    fn feed(&mut self, chunk: &[u8]) -> Option<AuthProgress> {
+        if self.done {
+            return None;
+        }
+        self.buffer.extend_from_slice(chunk);
+        if self.buffer.len() > 16_384 {
+            self.buffer.drain(..self.buffer.len() - 16_384);
+        }
+        let (url, code) =
+            parse_device_code(&strip_escapes(&String::from_utf8_lossy(&self.buffer)))?;
+        self.done = true;
+        self.buffer = Vec::new();
+        Some(AuthProgress::DeviceCode { url, code })
+    }
+}
+/// The verification URL and one-time code of a device-code sign-in, or `None`
+/// until both appear on complete lines. The URL is the first one printed (it
+/// must pass [`device_sign_in_url`]); the code is the first line after the
+/// "one-time code" line that looks like a code (see [`device_user_code`]).
+fn parse_device_code(text: &str) -> Option<(String, String)> {
+    let link = regex::Regex::new(r"https://[^\s\x00-\x1f]+").unwrap();
+    let mut lines: Vec<&str> = text.split_inclusive('\n').collect();
+    // A trailing line without its newline may still be growing.
+    if lines.last().is_some_and(|line| !line.ends_with('\n')) {
+        lines.pop();
+    }
+    let marker = lines
+        .iter()
+        .position(|line| line.to_ascii_lowercase().contains("one-time code"))?;
+    let url = lines[..marker]
+        .iter()
+        .flat_map(|line| link.find_iter(line))
+        .find_map(|m| device_sign_in_url(m.as_str()))?;
+    let code = lines[marker + 1..]
+        .iter()
+        .map(|line| line.trim())
+        .find(|line| !line.is_empty())
+        .and_then(device_user_code)?;
+    Some((url, code))
+}
+/// A verification URL the app may show and open: https, a real remote host and
+/// no embedded credentials.
+pub fn device_sign_in_url(raw: &str) -> Option<String> {
+    use url::Url;
+    let raw = raw.trim_end_matches(['.', ',', ')', ';']);
+    let url = Url::parse(raw).ok()?;
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    if is_local_host(url.host()?) {
+        return None;
+    }
+    (raw.len() <= 2048).then(|| raw.to_owned())
+}
+/// A one-time user code: letters and digits in short groups joined by dashes
+/// (`ABCD-EFGH`), nothing else.
+pub fn device_user_code(raw: &str) -> Option<String> {
+    let code = raw.trim();
+    let groups: Vec<&str> = code.split('-').collect();
+    let valid = (1..=4).contains(&groups.len())
+        && groups
+            .iter()
+            .all(|g| (3..=12).contains(&g.len()) && g.bytes().all(|b| b.is_ascii_alphanumeric()));
+    valid.then(|| code.to_owned())
+}
 /// Counts the CLI's "Invalid code" lines, which it prints to stderr while it
 /// keeps waiting for another code.
 #[derive(Default)]
@@ -307,8 +425,12 @@ pub fn authenticate_with(
             );
         }
     }
-    let args = arguments(kind, action)
-        .ok_or("This provider does not offer a single browser sign-in flow")?;
+    let args = if mode == SignInMode::Device && action == AuthAction::SignIn {
+        device_arguments(kind).ok_or("This provider does not offer device-code sign-in")?
+    } else {
+        arguments(kind, action)
+            .ok_or("This provider does not offer a single browser sign-in flow")?
+    };
     let binary =
         provider::resolve(kind).ok_or_else(|| format!("{} CLI not installed", kind.label()))?;
     let mut command = Command::new(binary);
@@ -318,37 +440,68 @@ pub fn authenticate_with(
     if let Some(home) = super::home() {
         command.current_dir(home);
     }
-    let io = code_io(kind, action, io);
+    let io = code_io(kind, action, mode, io);
     // Without the code channel nothing could finish the sign-in, so the CLI
     // keeps its own browser flow.
     if io.is_some() {
         apply_mode(&mut command, kind, mode);
     }
-    let timeout = Duration::from_secs(if action == AuthAction::SignIn {
-        600
-    } else {
-        30
+    let timeout = Duration::from_secs(match (action, mode) {
+        (AuthAction::SignOut, _) => 30,
+        // The one-time code expires after 15 minutes.
+        (AuthAction::SignIn, SignInMode::Device) => 16 * 60,
+        (AuthAction::SignIn, _) => 600,
     });
-    run(command, kind, profile, timeout, cancel, io)
+    let device = mode == SignInMode::Device && action == AuthAction::SignIn;
+    run_with(command, kind, profile, timeout, cancel, io, device)
 }
-/// Keep the code channel only where the CLI can use it.
-fn code_io(kind: Kind, action: AuthAction, io: Option<AuthIo>) -> Option<AuthIo> {
-    io.filter(|_| action == AuthAction::SignIn && accepts_pasted_code(kind))
+/// Keep the progress channel only where the CLI can use it: a pasted code for
+/// the browser flows, the printed device code for the device flow.
+fn code_io(kind: Kind, action: AuthAction, mode: SignInMode, io: Option<AuthIo>) -> Option<AuthIo> {
+    io.filter(|_| {
+        action == AuthAction::SignIn
+            && if mode == SignInMode::Device {
+                offers_device_code(kind)
+            } else {
+                accepts_pasted_code(kind)
+            }
+    })
 }
+#[cfg(test)]
 fn run(
-    mut command: Command,
+    command: Command,
     kind: Kind,
     profile: &Profile,
     timeout: Duration,
     cancel: Arc<AtomicBool>,
     io: Option<AuthIo>,
 ) -> Result<(), String> {
+    run_with(command, kind, profile, timeout, cancel, io, false)
+}
+/// `device`: the CLI is a device-code sign-in. It reads no stdin, and its stdout
+/// is scanned for the verification URL and one-time code instead of a prompt.
+fn run_with(
+    mut command: Command,
+    kind: Kind,
+    profile: &Profile,
+    timeout: Duration,
+    cancel: Arc<AtomicBool>,
+    io: Option<AuthIo>,
+    device: bool,
+) -> Result<(), String> {
     if cancel.load(Ordering::Relaxed) {
         return Err("Sign-in cancelled".into());
     }
     command.stderr(Stdio::piped());
     if io.is_some() {
-        command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        // The device flow reads nothing: its stdin stays closed.
+        command
+            .stdin(if device {
+                Stdio::null()
+            } else {
+                Stdio::piped()
+            })
+            .stdout(Stdio::piped());
     } else {
         command.stdin(Stdio::null()).stdout(Stdio::null());
     }
@@ -364,7 +517,7 @@ fn run(
     let mut stderr = child.stderr.take().unwrap();
     let (tx, rx) = mpsc::sync_channel(1);
     let progress = io.as_ref().map(|io| io.progress.clone());
-    let rejects = progress.clone();
+    let rejects = progress.clone().filter(|_| !device);
     let reader_done = spawn_bounded(move || {
         let mut bytes = Vec::new();
         let mut buffer = [0; 4096];
@@ -392,14 +545,20 @@ fn run(
         .zip(progress.clone())
         .map(|(mut out, progress)| {
             spawn_bounded(move || {
-                let mut scanner = PromptScanner::default();
+                let mut prompt = PromptScanner::default();
+                let mut device_code = DeviceScanner::default();
                 let mut buffer = [0; 4096];
                 // Never stop reading: a full pipe would block the CLI.
                 while let Ok(n) = out.read(&mut buffer) {
                     if n == 0 {
                         break;
                     }
-                    if let Some(event) = scanner.feed(&buffer[..n]) {
+                    let event = if device {
+                        device_code.feed(&buffer[..n])
+                    } else {
+                        prompt.feed(&buffer[..n])
+                    };
+                    if let Some(event) = event {
                         progress(event);
                     }
                 }
@@ -574,6 +733,142 @@ mod tests {
             "Complete at sign-in link"
         );
         assert_eq!(safe_detail(&"a".repeat(300)).len(), 240);
+    }
+
+    #[test]
+    fn device_code_sign_in_uses_codex_device_auth_only() {
+        assert_eq!(
+            device_arguments(Kind::Codex),
+            Some(["login", "--device-auth"].as_slice())
+        );
+        assert!(offers_device_code(Kind::Codex));
+        for kind in [
+            Kind::Claude,
+            Kind::Cursor,
+            Kind::Grok,
+            Kind::Fx,
+            Kind::Devin,
+        ] {
+            assert!(!offers_device_code(kind), "{kind:?}");
+        }
+        // The browser flow is untouched.
+        assert_eq!(
+            arguments(Kind::Codex, AuthAction::SignIn),
+            Some(["login"].as_slice())
+        );
+        assert_eq!(SignInMode::default(), SignInMode::Browser);
+    }
+    #[test]
+    fn device_mode_keeps_the_io_channel_for_codex_only() {
+        let io = || {
+            let (_tx, codes) = mpsc::channel();
+            Some(AuthIo {
+                codes,
+                progress: Arc::new(|_| {}),
+            })
+        };
+        let keep = |kind, action, mode| code_io(kind, action, mode, io()).is_some();
+        assert!(keep(Kind::Codex, AuthAction::SignIn, SignInMode::Device));
+        assert!(!keep(Kind::Codex, AuthAction::SignOut, SignInMode::Device));
+        assert!(!keep(Kind::Claude, AuthAction::SignIn, SignInMode::Device));
+        // Codex has no pasted code in its browser flow.
+        assert!(!keep(Kind::Codex, AuthAction::SignIn, SignInMode::Browser));
+        assert!(keep(Kind::Claude, AuthAction::SignIn, SignInMode::Browser));
+    }
+    #[cfg(unix)]
+    #[test]
+    fn device_mode_silences_the_browser_for_codex_only() {
+        let browser = |kind, mode| {
+            let mut command = Command::new("codex");
+            apply_mode(&mut command, kind, mode);
+            command
+                .get_envs()
+                .find(|(key, _)| *key == "BROWSER")
+                .and_then(|(_, value)| value.map(|v| v.to_owned()))
+        };
+        assert_eq!(
+            browser(Kind::Codex, SignInMode::Device),
+            Some("true".into())
+        );
+        assert_eq!(browser(Kind::Codex, SignInMode::Browser), None);
+        assert_eq!(browser(Kind::Grok, SignInMode::Device), None);
+    }
+
+    const DEVICE_OUTPUT: &str = "\nWelcome to Codex [v0.0.0]\nOpenAI's command-line coding agent\n\nFollow these steps to sign in with ChatGPT using device code authorization:\n\n1. Open this link in your browser and sign in to your account\n   https://auth.example.test/codex/device\n\n2. Enter this one-time code (expires in 15 minutes)\n   FAKE-1234\n\nContinue only if you started this login in Codex.\n";
+    fn device(url: &str, code: &str) -> Option<AuthProgress> {
+        Some(AuthProgress::DeviceCode {
+            url: url.into(),
+            code: code.into(),
+        })
+    }
+    fn scan_device(chunks: &[&[u8]]) -> Option<AuthProgress> {
+        let mut scanner = DeviceScanner::default();
+        chunks.iter().find_map(|chunk| scanner.feed(chunk))
+    }
+    #[test]
+    fn device_scanner_reads_the_url_and_code_in_any_chunking() {
+        let expected = device("https://auth.example.test/codex/device", "FAKE-1234");
+        assert_eq!(scan_device(&[DEVICE_OUTPUT.as_bytes()]), expected);
+        for cut in 1..DEVICE_OUTPUT.len() {
+            let (a, b) = DEVICE_OUTPUT.as_bytes().split_at(cut);
+            assert_eq!(scan_device(&[a, b]), expected, "cut at {cut}");
+        }
+        // Reported once, then ignored.
+        let mut scanner = DeviceScanner::default();
+        assert!(scanner.feed(DEVICE_OUTPUT.as_bytes()).is_some());
+        assert!(scanner.feed(DEVICE_OUTPUT.as_bytes()).is_none());
+    }
+    #[test]
+    fn device_scanner_strips_color_codes_and_never_reports_half_a_code() {
+        let colored = "Follow these steps\n\n1. Open this link\n   \x1b[94mhttps://auth.example.test/codex/device\x1b[0m\n\n2. Enter this one-time code \x1b[90m(expires in 15 minutes)\x1b[0m\n   \x1b[94mFAKE-1234\x1b[0m\n";
+        assert_eq!(
+            scan_device(&[colored.as_bytes()]),
+            device("https://auth.example.test/codex/device", "FAKE-1234")
+        );
+        // The code line has no newline yet: it may still be growing.
+        let growing = colored.trim_end();
+        assert_eq!(scan_device(&[growing.as_bytes()]), None);
+        assert_eq!(scan_device(&[b"Welcome to Codex\n"]), None);
+    }
+    #[test]
+    fn device_output_with_an_unsafe_url_or_code_is_not_offered() {
+        let with = |url: &str, code: &str| {
+            format!("1. Open\n   {url}\n2. Enter this one-time code\n   {code}\n")
+        };
+        assert!(parse_device_code(&with("https://auth.example.test/d", "FAKE-1234")).is_some());
+        for url in [
+            "http://auth.example.test/d",
+            "https://localhost:1455/auth/callback",
+            "https://127.0.0.1/d",
+            "https://user:pw@auth.example.test/d",
+        ] {
+            assert_eq!(parse_device_code(&with(url, "FAKE-1234")), None, "{url}");
+        }
+        for code in [
+            "",
+            "a b",
+            "FAKE-12 34",
+            "AB",
+            "rm -rf /",
+            "FAKE-12-34-56-78",
+        ] {
+            assert_eq!(
+                parse_device_code(&with("https://auth.example.test/d", code)),
+                None,
+                "{code}"
+            );
+        }
+        assert_eq!(device_user_code("  ABCD-EFGH \n"), Some("ABCD-EFGH".into()));
+        assert_eq!(device_user_code("ABCD1234"), Some("ABCD1234".into()));
+        assert_eq!(
+            device_sign_in_url("https://auth.example.test/d."),
+            Some("https://auth.example.test/d".into())
+        );
+    }
+    #[test]
+    fn device_progress_has_no_printing_debug_of_its_values() {
+        let text = format!("{:?}", device("https://x.test/d", "FAKE-1234").unwrap());
+        assert_eq!(text, "AuthProgress::DeviceCode");
     }
 
     fn scan(chunks: &[&[u8]]) -> Option<AuthProgress> {
@@ -943,9 +1238,11 @@ done"#,
                 let (_tx, codes) = mpsc::channel();
                 Some(AuthIo { codes, progress })
             };
-            assert!(code_io(Kind::Codex, AuthAction::SignIn, io()).is_none());
-            assert!(code_io(Kind::Claude, AuthAction::SignOut, io()).is_none());
-            assert!(code_io(Kind::Claude, AuthAction::SignIn, io()).is_some());
+            assert!(code_io(Kind::Codex, AuthAction::SignIn, SignInMode::Browser, io()).is_none());
+            assert!(
+                code_io(Kind::Claude, AuthAction::SignOut, SignInMode::Browser, io()).is_none()
+            );
+            assert!(code_io(Kind::Claude, AuthAction::SignIn, SignInMode::Browser, io()).is_some());
         }
         fn alive(pid: i32) -> bool {
             unsafe { libc::kill(pid, 0) == 0 }
