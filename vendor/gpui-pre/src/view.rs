@@ -555,12 +555,18 @@ fn prepaint_view(
 
                 let refreshing = mem::replace(&mut window.refreshing, true);
                 let prepaint_start = window.prepaint_index();
-                let (element, accessed_entities) = cx.detect_accessed_entities(|cx| {
+                let (element, mut accessed_entities) = cx.detect_accessed_entities(|cx| {
                     let mut element = render(window, cx);
                     element.layout_as_root(Size::<AvailableSpace>::from(bounds.size), window, cx);
                     element.prepaint_at(bounds.origin, window, cx);
                     element
                 });
+                // `detect_accessed_entities` keeps only what the render added to the set. An
+                // entity made during this same draw (`Context::new` marks it accessed) is already
+                // in the set when it renders, so its own id would be left out. A frame that then
+                // reuses the view would not track it, and a `notify` on it would not invalidate
+                // the window: the cached subtree would stay stale until a full refresh.
+                accessed_entities.insert(entity_id);
 
                 let prepaint_end = window.prepaint_index();
                 window.refreshing = refreshing;
