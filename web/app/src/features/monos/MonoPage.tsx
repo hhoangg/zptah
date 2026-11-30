@@ -4,12 +4,19 @@ import type { ReactNode } from "react";
 import { Button } from "@/ui/button";
 import { Icon } from "@/ui/Icon";
 
-export function MonoPage({ back, title, actions, children, testId }: { back: ReactNode; title: string; actions?: ReactNode; children: ReactNode; testId?: string }) {
+export function MonoPage({ back, title, badge, actions, children, testId }: { back: ReactNode; title: string; badge?: ReactNode; actions?: ReactNode; children: ReactNode; testId?: string }) {
   return (
     <div className="mx-auto flex w-full max-w-[768px] flex-col gap-4 px-3 pb-10" data-testid={testId}>
       <header className="flex items-center gap-2 py-2">
         {back}
-        <h1 className="min-w-0 flex-1 truncate text-headline font-semibold">{title}</h1>
+        {badge ? (
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <h1 className="min-w-0 truncate text-headline font-semibold">{title}</h1>
+            {badge}
+          </div>
+        ) : (
+          <h1 className="min-w-0 flex-1 truncate text-headline font-semibold">{title}</h1>
+        )}
         {actions ? <div className="flex shrink-0 items-center gap-2">{actions}</div> : null}
       </header>
       {children}

@@ -35,6 +35,7 @@ import { safeHexColor } from "@/lib/color";
 import { useLinkMutation } from "@/data";
 import { Badge } from "@/ui/badge";
 import { Glass } from "@/ui/Glass";
+import { BetaBadge } from "@/ui/BetaBadge";
 import { Icon } from "@/ui/Icon";
 import { Notice } from "@/ui/Notice";
 import { useMonoAccentStyle } from "./monoAccent";
@@ -177,7 +178,14 @@ export function MonoScreen({ desktopId, monoId, chief = false }: { desktopId: st
         )}
         <MonoAvatar monoId={monoId} name={name} mascot={mono?.mascot} emoji={chiefEmoji} color={mono?.color} working={working} size={32} />
         <div className="min-w-0 flex-1">
-          <PaneHeading className="truncate text-h font-semibold">{name}</PaneHeading>
+          {chief ? (
+            <div className="flex min-w-0 items-center gap-2">
+              <PaneHeading className="min-w-0 truncate text-h font-semibold">{name}</PaneHeading>
+              <BetaBadge />
+            </div>
+          ) : (
+            <PaneHeading className="truncate text-h font-semibold">{name}</PaneHeading>
+          )}
           {working ? <p className="truncate text-meta text-muted-text">Working</p> : null}
         </div>
         <div className="flex shrink-0 items-center gap-2">

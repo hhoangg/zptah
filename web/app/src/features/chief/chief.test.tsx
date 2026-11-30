@@ -136,6 +136,7 @@ describe("Chief in the lists", () => {
     const rows = screen.getAllByRole("link").filter((candidate) => candidate.getAttribute("data-testid") === "chief-row" || candidate.getAttribute("data-testid") === "mono-row");
     expect(rows[0]).toBe(row);
     expect(within(row).getByTestId("chief-tag")).toHaveTextContent("Chief");
+    expect(within(row).getByTestId("beta-badge")).toHaveTextContent("Beta");
     expect(within(row).getByTestId("chief-dot")).toHaveAccessibleName("2 commands waiting for you");
     expect(row).toHaveAttribute("href", `/d/${DESKTOP_ID}/monos/chief`);
   });
@@ -304,12 +305,25 @@ describe("Chief chat cards", () => {
     expect(await screen.findByRole("link", { name: "Chief profile" })).toHaveAttribute("href", `/d/${DESKTOP_ID}/monos/chief/profile`);
     expect(await screen.findByRole("heading", { level: 1, name: "Chief" })).toBeInTheDocument();
   });
+
+  it("marks the Chief chat header as Beta, beside the name and not inside it", async () => {
+    mount("/monos/chief");
+    const title = await screen.findByRole("heading", { level: 1, name: "Chief" });
+    expect(title.nextElementSibling).toBe(screen.getByTestId("beta-badge"));
+    expect(screen.getByTestId("beta-badge")).toHaveTextContent("Beta");
+  });
 });
 
 describe("Chief profile", () => {
   it("shows the name, status, harness, Send from the web, open commands and where to change settings", async () => {
     mount("/monos/chief/profile");
     expect(await screen.findByRole("heading", { level: 2, name: "Chief" })).toBeInTheDocument();
+    // The title keeps its name; the badge sits beside it, in the page header.
+    const title = screen.getByRole("heading", { level: 1, name: "Chief" });
+    expect(within(screen.getByTestId("chief-profile")).getByTestId("beta-badge")).toHaveTextContent("Beta");
+    // The badge is the heading's next sibling, and the heading no longer stretches (flex-1) to push it away.
+    expect(title.nextElementSibling).toBe(screen.getByTestId("beta-badge"));
+    expect(title).not.toHaveClass("flex-1");
     expect(await screen.findByTestId("chief-harness")).toHaveTextContent("Claude Code");
     expect(screen.getByTestId("chief-allow-web-send")).toHaveTextContent("Off");
     expect(screen.getByTestId("chief-open-count")).toHaveTextContent("2");

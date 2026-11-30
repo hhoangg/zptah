@@ -1743,7 +1743,13 @@ impl Monos {
                                                     .id(SharedString::from(row_id.clone()))
                                                     .debug_selector(move || row_id.clone())
                                                     .role(Role::Button)
-                                                    .aria_label(label)
+                                                    .aria_label(
+                                                        if tab == SettingsSection::Browser {
+                                                            format!("{label}, Beta")
+                                                        } else {
+                                                            label.to_string()
+                                                        },
+                                                    )
                                                     .w_full()
                                                     .h(px(32.))
                                                     .flex_shrink_0()
@@ -1802,6 +1808,11 @@ impl Monos {
                                                             })
                                                             .child(label),
                                                     )
+                                                    .when(tab == SettingsSection::Browser, |d| {
+                                                        d.child(crate::beta_badge::beta_badge(
+                                                            "browser-tab",
+                                                        ))
+                                                    })
                                                     .on_click(cx.listener(
                                                         move |this, _, window, cx| {
                                                             this.save_open_file(cx);

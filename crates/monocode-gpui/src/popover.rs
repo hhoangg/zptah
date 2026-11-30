@@ -926,6 +926,8 @@ pub(crate) struct MenuAction {
     pub value_image: Option<&'static str>,
     pub value: Option<SharedString>,
     pub badge: Option<SharedString>,
+    /// The shared Beta badge beside the label.
+    pub beta: bool,
     pub disabled: bool,
     pub danger: bool,
     pub checked: bool,
@@ -974,6 +976,11 @@ impl MenuAction {
     }
     pub(crate) fn badge(mut self, text: impl Into<SharedString>) -> Self {
         self.badge = Some(text.into());
+        self
+    }
+    /// Marks the feature as Beta with the shared badge beside the label.
+    pub(crate) fn beta(mut self) -> Self {
+        self.beta = true;
         self
     }
     pub(crate) fn disabled(mut self, disabled: bool) -> Self {
@@ -1502,7 +1509,11 @@ impl Menu {
             } else {
                 Role::MenuItem
             })
-            .aria_label(action.label.clone())
+            .aria_label(if action.beta {
+                format!("{}, Beta", action.label).into()
+            } else {
+                action.label.clone()
+            })
             .when_some(action.description.clone(), |d, s| d.aria_description(s))
             .when_some(action.shortcut.clone(), |d, s| d.aria_keyshortcuts(s))
             .when(action.checked || action.switch, |d| {
@@ -1737,29 +1748,36 @@ impl Menu {
         div()
             .flex_1()
             .min_w_0()
-            .child(match &action.badge {
-                // The Orchestrator row's "v1" pill beside its title.
-                Some(badge) => div()
+            .child(if action.badge.is_some() || action.beta {
+                // The Orchestrator row's "v1" pill and the shared Beta badge sit beside the
+                // title, both when a row has both.
+                div()
                     .flex()
                     .items_center()
                     .gap(px(6.))
                     .child(title)
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .mb(px(1.))
-                            .px(px(6.))
-                            .py(px(2.))
-                            .rounded_full()
-                            .bg(gpui::hsla(0.82, 1., 0.83, 0.1))
-                            .text_size(px(9.))
-                            .line_height(px(9.))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(gpui::hsla(0.81, 1., 0.9, 0.55))
-                            .child(badge.clone()),
-                    )
-                    .into_any(),
-                None => title.into_any(),
+                    .when_some(action.badge.clone(), |d, badge| {
+                        d.child(
+                            div()
+                                .flex_shrink_0()
+                                .mb(px(1.))
+                                .px(px(6.))
+                                .py(px(2.))
+                                .rounded_full()
+                                .bg(gpui::hsla(0.82, 1., 0.83, 0.1))
+                                .text_size(px(9.))
+                                .line_height(px(9.))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(gpui::hsla(0.81, 1., 0.9, 0.55))
+                                .child(badge),
+                        )
+                    })
+                    .when(action.beta, |d| {
+                        d.child(crate::beta_badge::beta_badge("menu"))
+                    })
+                    .into_any()
+            } else {
+                title.into_any()
             })
             .children(hint)
     }

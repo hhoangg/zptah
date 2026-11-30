@@ -93,7 +93,8 @@ impl Status {
         if let Some(name) = chief {
             menu.addItem(&Item::new(
                 mtm,
-                &format!("Ask {name}..."),
+                // A text-only menu cannot carry the badge, so the label says it.
+                &format!("Ask {name}... (Beta)"),
                 super::chief_ui::CHIEF_ID.into(),
                 None,
                 run.clone(),

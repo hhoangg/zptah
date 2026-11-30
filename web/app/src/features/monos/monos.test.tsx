@@ -140,6 +140,7 @@ describe("Mono header (F-70)", () => {
     setScreen();
     mount(`/monos/${MONO}`);
     expect(await screen.findByRole("link", { name: "Mono profile" })).toHaveAttribute("href", `/d/${DESKTOP_ID}/monos/${MONO}/profile`);
+    expect(screen.queryByTestId("beta-badge")).toBeNull();
     expect(screen.queryByRole("button", { name: "Mono actions" })).toBeNull();
     noReset();
     expect(screen.queryByText("Settings", { selector: "a" })).toBeNull();

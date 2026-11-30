@@ -13,6 +13,7 @@ mod arcade;
 mod ardia_platform;
 mod assets;
 mod attachment_tray;
+mod beta_badge;
 mod changes;
 mod cli_auth;
 mod cloud_actions;

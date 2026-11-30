@@ -321,9 +321,9 @@ impl Monos {
             .map_or("idle", |c| c.read(cx).mono_status());
         let name = chief.label();
         let label = if open == 0 {
-            format!("{name}, Chief, {state}")
+            format!("{name}, Chief, Beta, {state}")
         } else {
-            format!("{name}, Chief, {state}, {open} waiting for Send")
+            format!("{name}, Chief, Beta, {state}, {open} waiting for Send")
         };
         let (mascot, color) = (chief.mascot.clone(), chief.color);
         Some(
@@ -377,7 +377,7 @@ impl Monos {
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .child(name),
                             )
-                            .child(chief_tag())
+                            .child(chief_tags("chief-rail"))
                         })
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.open(CHIEF_ID, window, cx);
@@ -394,6 +394,32 @@ impl Monos {
                 .into_any_element(),
         )
     }
+}
+
+/// The "Chief" tag with the shared Beta badge tight beside it. Use this wherever the Chief's name
+/// shows, so the two always travel together.
+pub(super) fn chief_tags(place: &'static str) -> gpui::Div {
+    div()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(3.))
+        .child(chief_tag())
+        .child(crate::beta_badge::beta_badge(place))
+}
+
+/// The same two pills stacked, for a narrow column such as the floating panel's 56px rail, where
+/// side by side they would overflow.
+pub(super) fn chief_tags_stacked(place: &'static str) -> gpui::Div {
+    div()
+        .debug_selector(move || format!("chief-tags-stacked-{place}"))
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(2.))
+        .child(chief_tag())
+        .child(crate::beta_badge::beta_badge(place))
 }
 
 /// The small "Chief" tag that keeps it from looking like one more Mono.

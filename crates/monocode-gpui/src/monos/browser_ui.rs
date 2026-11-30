@@ -614,7 +614,7 @@ impl Monos {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(Self::settings_page_header("Browser"))
+            .child(Self::settings_page_header_beta("Browser"))
             .child(
                 div()
                     .id("mono-browser-scroll")

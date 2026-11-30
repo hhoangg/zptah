@@ -101,6 +101,8 @@ pub(crate) mod surface_tests;
 mod terminal_dock;
 mod terminal_panes;
 use terminal_panes::terminal_drag_ghost;
+#[cfg(test)]
+mod beta_visibility_tests;
 mod title_tabs;
 mod today_sessions;
 mod tui_busy;
@@ -1735,6 +1737,7 @@ impl Shell {
             cx,
         ));
         this.monos = Some(monos);
+        this.settle_workflows_visibility(cx);
         this.load_workflow_steps(cx);
         this.bind_notices(cx);
         this.init_app_bridge(cx);
@@ -6128,6 +6131,20 @@ impl Shell {
             cx.notify();
         }
     }
+    /// Opens the sidebar options menu, or closes it when it is open. Both the Focused sidebar's
+    /// header and the classic rail's footer run this, so the one item list serves every layout.
+    pub(super) fn toggle_sidebar_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu_open(&MenuTarget::SidebarOptions) {
+            self.close_menu(cx);
+        } else {
+            self.open_menu(
+                MenuTarget::SidebarOptions,
+                Anchor::Slot(self.sidebar_options_anchor.clone()),
+                window,
+                cx,
+            );
+        }
+    }
     pub(crate) fn open_menu(
         &mut self,
         target: MenuTarget,
@@ -7822,18 +7839,7 @@ impl Shell {
                                     .child(self.sidebar_options_anchor.probe())
                                     .on_click(cx.listener(
                                         |this, _, window, cx| {
-                                            if this.menu_open(&MenuTarget::SidebarOptions) {
-                                                this.close_menu(cx);
-                                            } else {
-                                                this.open_menu(
-                                                    MenuTarget::SidebarOptions,
-                                                    Anchor::Slot(
-                                                        this.sidebar_options_anchor.clone(),
-                                                    ),
-                                                    window,
-                                                    cx,
-                                                );
-                                            }
+                                            this.toggle_sidebar_options(window, cx)
                                         },
                                     )),
                                 ),

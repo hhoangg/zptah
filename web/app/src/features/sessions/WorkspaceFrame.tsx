@@ -30,6 +30,8 @@ export const WIDE_QUERY = "(min-width: 640px)";
 export interface WorkspaceFrameProps {
   desktopId: string;
   title: string;
+  /** Beside the title, outside the heading so the heading keeps its name (the Beta badge). */
+  titleBadge?: ReactNode;
   /** Under the title, for example the project path. */
   subtitle?: ReactNode;
   actions?: ReactNode;
@@ -52,7 +54,7 @@ export interface WorkspaceFrameProps {
   leading?: ReactNode;
 }
 
-export function WorkspaceFrame({ desktopId, title, subtitle, actions, children, testId = "workspace-frame", back, fill = false, narrow = false, flush = false, compact = false, hideTitle = false, leading }: WorkspaceFrameProps) {
+export function WorkspaceFrame({ desktopId, title, titleBadge, subtitle, actions, children, testId = "workspace-frame", back, fill = false, narrow = false, flush = false, compact = false, hideTitle = false, leading }: WorkspaceFrameProps) {
   useRememberPlace();
   useActivityTracking(desktopId);
   const readOnly = useReadOnly();
@@ -75,9 +77,18 @@ export function WorkspaceFrame({ desktopId, title, subtitle, actions, children, 
             {leading}
             <div className="min-w-0 flex-1">
               {hideTitle ? null : (
-                <h1 className={cn("text-headline font-semibold", compact ? "truncate" : "wrap-anywhere")} title={compact ? title : undefined}>
-                  {title}
-                </h1>
+                titleBadge ? (
+                  <div className="flex min-w-0 items-center gap-2">
+                    <h1 className={cn("min-w-0 text-headline font-semibold", compact ? "truncate" : "wrap-anywhere")} title={compact ? title : undefined}>
+                      {title}
+                    </h1>
+                    {titleBadge}
+                  </div>
+                ) : (
+                  <h1 className={cn("text-headline font-semibold", compact ? "truncate" : "wrap-anywhere")} title={compact ? title : undefined}>
+                    {title}
+                  </h1>
+                )
               )}
               {subtitle ? (
                 // A path loses its start, not the folder that tells projects apart: the ellipsis goes on the left.

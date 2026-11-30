@@ -117,7 +117,7 @@ impl Monos {
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .child(chief.label()),
                 )
-                .child(super::chief_ui::chief_tag())
+                .child(super::chief_ui::chief_tags("chief-main-header"))
             })
             .child(
                 div()
@@ -192,7 +192,7 @@ impl Monos {
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(chief.label()),
                     )
-                    .child(super::chief_ui::chief_tag()),
+                    .child(super::chief_ui::chief_tags("chief-main-details")),
             )
             .child(
                 div()
