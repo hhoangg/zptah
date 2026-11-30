@@ -1,7 +1,7 @@
 //! What is shared by every Mono's Ardia upstream: one Ardia runs per machine, so the readiness
 //! checks, the on-demand launch, the idle quit, the "who started this Ardia" record and the list
 //! of tabs zptah opened are process-wide state (design spec sections 2, 2a, 4).
-use super::platform::{Platform, RealPlatform};
+use super::platform::{AppId, Platform, RealPlatform};
 use super::runner::{session_params, Cli, Failure, LineStream, ProcessRunner, Runner};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -24,6 +24,12 @@ pub const QUIT_WAIT: Duration = Duration::from_secs(60);
 pub const HOLD_SECONDS: u64 = 120;
 /// After a launch, `window.opened` events are ignored this long (Ardia restores its windows).
 const RESTORE_GRACE_MS: u64 = 5_000;
+/// Events (`app.activated`, `window.opened`) are ignored this long after a call that may show a
+/// window of Ardia: they are zptah's own doing, not the user's.
+const QUIET_AFTER_MS: u64 = 1_000;
+/// How many times the visibility of Ardia is looked at after such a call (a window may show a
+/// moment after the command answered).
+const SETTLE_LOOKS: u32 = 3;
 /// How many times the event stream is started before it counts as lost.
 const WATCH_RETRIES: u32 = 3;
 /// How many times ending a session looks again for tabs opened while it was closing them.
@@ -197,6 +203,16 @@ struct Inner {
     quitting: bool,
     /// The last `hello` was answered (cheap to read; the Browser tab and the conversation row use it).
     up: bool,
+    /// How many calls that may show an Ardia window are running ([`Controller::keep_focus`]).
+    focus_guards: usize,
+    /// Events before this time are the doing of such a call.
+    quiet_until_ms: u64,
+    /// The application to hand the focus back to when Ardia takes it (what was in front before
+    /// zptah started or used Ardia).
+    restore_to: Option<AppId>,
+    /// Ardia was the frontmost application when the last launch or call started: it is never
+    /// pulled away from then.
+    was_active_at_start: bool,
 }
 
 /// See the module docs. One per process in the app ([`controller`]); tests build their own.
@@ -261,6 +277,10 @@ impl Controller {
                 windows_from_ms: 0,
                 quitting: false,
                 up: false,
+                focus_guards: 0,
+                quiet_until_ms: 0,
+                restore_to: None,
+                was_active_at_start: false,
             }),
             quit_done: Condvar::new(),
             launch_lock: Mutex::new(()),
@@ -448,6 +468,14 @@ impl Controller {
         if !self.platform.installed() {
             return Err(Readiness::NotInstalled);
         }
+        // `open -g -j` starts Ardia hidden and behind, but it restores its windows (or opens a
+        // first one) while it comes up, which can show it. It stays hidden and behind: once it
+        // answers, the restore grace turns every event of that window into a hide and a hand-back
+        // of the focus (see [`Controller::note_event`]). No guard is held while waiting: a user
+        // who switches to Ardia during the wait is the user.
+        let front = self.platform.frontmost_app();
+        let was_active = self.platform.is_active();
+        self.remember_front(&front, was_active);
         self.platform.launch().map_err(|_| Readiness::DidntStart)?;
         self.set_launched();
         let started = std::time::Instant::now();
@@ -456,12 +484,14 @@ impl Controller {
                 Ok(info) => {
                     self.session_restored();
                     self.ensure_watcher();
+                    self.settle(true, &front, was_active);
                     return Ok(info);
                 }
                 // Up, but refusing: the caller reports it.
                 Err(Failure::ControlOff) => {
                     self.session_restored();
                     self.ensure_watcher();
+                    self.settle(true, &front, was_active);
                     return Err(Readiness::ControlOff);
                 }
                 Err(_) => {}
@@ -477,7 +507,85 @@ impl Controller {
         }
     }
 
-    /// Ardia answered after the launch: events count from now, windows after a short grace.
+    fn remember_front(&self, front: &Option<AppId>, was_active: Option<bool>) {
+        let mut inner = self.lock();
+        inner.was_active_at_start = was_active == Some(true);
+        // Never keep an older target: with Ardia in front there is nobody to hand the focus to.
+        inner.restore_to = if was_active == Some(true) {
+            None
+        } else {
+            *front
+        };
+    }
+
+    /// Runs `work`, a call that may create or show a window of Ardia (`tabs open` in a profile no
+    /// window shows opens one), and makes sure zptah never brings Ardia to the front by it:
+    ///
+    /// * an Ardia zptah started hidden is hidden again when the call left it visible;
+    /// * when Ardia took the focus from the application the user was in, that application gets it
+    ///   back (also for an Ardia the user runs, which is never hidden here);
+    /// * the `app.activated` and `window.opened` events of the call do not make Ardia the user's
+    ///   (and, as they arrive, do the same hide and hand-back: a window can show after the call).
+    ///
+    /// An Ardia the user had in front before the call is left alone.
+    pub fn keep_focus<T>(&self, work: impl FnOnce() -> T) -> T {
+        let ours = {
+            let inner = self.lock();
+            inner.owner == Owner::Zptah && !inner.takeover
+        };
+        let hidden_and_ours = ours && self.platform.is_hidden() == Some(true);
+        let front = self.platform.frontmost_app();
+        let was_active = self.platform.is_active();
+        self.remember_front(&front, was_active);
+        let guard = FocusGuard::new(self);
+        let out = work();
+        self.settle(hidden_and_ours, &front, was_active);
+        drop(guard);
+        out
+    }
+
+    /// Looks at Ardia after a call and puts things right. No sleep when nothing needed doing (or
+    /// when the platform can not tell), a few short looks while it did.
+    fn settle(&self, hidden_and_ours: bool, front: &Option<AppId>, was_active: Option<bool>) {
+        for look in 0..SETTLE_LOOKS {
+            if !self.reconcile(hidden_and_ours, front, was_active) {
+                break;
+            }
+            if look + 1 < SETTLE_LOOKS {
+                std::thread::sleep(self.poll_every.min(Duration::from_millis(150)));
+            }
+        }
+    }
+
+    /// Hides Ardia when `may_hide` and it is zptah's and visible; gives the focus back to `front`
+    /// when Ardia took it (and was not in front before). `true` when it had to act.
+    fn reconcile(&self, may_hide: bool, front: &Option<AppId>, was_active: Option<bool>) -> bool {
+        let (still_ours, taken) = {
+            let inner = self.lock();
+            (
+                inner.owner == Owner::Zptah && !inner.takeover,
+                inner.takeover,
+            )
+        };
+        let mut acted = false;
+        if may_hide && still_ours && self.platform.is_hidden() == Some(false) {
+            if let Err(e) = self.platform.hide() {
+                eprintln!("zptah: could not hide Ardia: {e}");
+            }
+            acted = true;
+        }
+        if !taken && was_active != Some(true) && self.platform.is_active() == Some(true) {
+            if let Some(app) = front {
+                if let Err(e) = self.platform.activate(app) {
+                    eprintln!("zptah: could not give the focus back: {e}");
+                }
+                acted = true;
+            }
+        }
+        acted
+    }
+
+    /// Ardia answered after the launch: activations count from now, windows after a short grace.
     fn session_restored(&self) {
         let now = self.now();
         let mut inner = self.lock();
@@ -672,20 +780,38 @@ impl Controller {
         }
     }
 
-    /// One line of the event stream.
+    /// One line of the event stream. An event of zptah's own doing (a call in flight, the quiet
+    /// moment after one, the restore grace after a launch) is not the user: when Ardia is zptah's
+    /// the window is hidden again and the focus goes back, because it can show after the call
+    /// that caused it returned.
     pub(super) fn note_event(&self, line: &str) {
         let Some(kind) = takeover_kind(line) else {
             return;
         };
         let now = self.now();
-        let counts = {
+        let (ours_doing, restore_to, was_active, taken) = {
             let inner = self.lock();
-            match kind {
-                "app.activated" => now >= inner.events_from_ms,
-                _ => now >= inner.windows_from_ms,
-            }
+            let grace = match kind {
+                "app.activated" => now < inner.events_from_ms,
+                _ => now < inner.windows_from_ms,
+            };
+            (
+                grace || inner.focus_guards > 0 || now < inner.quiet_until_ms,
+                inner.restore_to,
+                inner.was_active_at_start,
+                inner.takeover,
+            )
         };
-        if counts {
+        if ours_doing && taken {
+            // The user already took Ardia: nothing of ours to put right.
+        } else if ours_doing {
+            // The window and the activation of one doing come as two events: once it was put
+            // right, the second one is covered too.
+            if self.reconcile(true, &restore_to, Some(was_active)) {
+                let mut inner = self.lock();
+                inner.quiet_until_ms = inner.quiet_until_ms.max(now + QUIET_AFTER_MS);
+            }
+        } else {
             self.note_user_event();
         }
     }
@@ -1199,4 +1325,35 @@ pub fn shutdown(limit: Duration) {
         let _ = done.send(());
     });
     let _ = wait.recv_timeout(limit);
+}
+
+/// Marks a call that may show a window of Ardia as running; panic-safe. The quiet moment after it
+/// starts when it drops.
+struct FocusGuard<'a> {
+    controller: &'a Controller,
+}
+
+impl<'a> FocusGuard<'a> {
+    fn new(controller: &'a Controller) -> Self {
+        controller.lock().focus_guards += 1;
+        Self { controller }
+    }
+}
+
+impl Drop for FocusGuard<'_> {
+    fn drop(&mut self) {
+        let mut inner = self.controller.lock();
+        inner.focus_guards = inner.focus_guards.saturating_sub(1);
+        inner.quiet_until_ms = inner
+            .quiet_until_ms
+            .max(self.controller.now() + QUIET_AFTER_MS);
+    }
+}
+
+impl Controller {
+    /// How many calls that may show a window are running (tests).
+    #[cfg(test)]
+    pub(super) fn focus_guards(&self) -> usize {
+        self.lock().focus_guards
+    }
 }

@@ -1217,10 +1217,6 @@ impl ArdiaUpstream {
             self.post_password_notice(&read.url);
         }
 
-        // A link that led to another site: reading there is free, acting asks.
-        if registrable_domain_of(&after) != registrable_domain_of(&read.url) {
-            self.with_trust(id, |state, _| state.note_link_followed(&after));
-        }
         let navigated = polled || changes["document"] == "new" || after != read.url;
         let (listed, shown) = if polled {
             (HashMap::new(), Vec::new())
@@ -1503,11 +1499,11 @@ impl ArdiaUpstream {
     }
 
     /// The decision for an address the Mono moves a tab to (`browser_navigate`, `browser_open`
-    /// as the extension's new tab): the shared classifier with the target address, so an address
-    /// outside the task (UnrelatedDomain), one that carries what the Mono read on another site
-    /// (Tainted) and the first entry to a sensitive site ask, at every level, exactly as the
-    /// extension backend did. A Mono with no act settings loaded has no card to show and nothing
-    /// to judge with: the move is refused. `Err` is the text for the Mono (audited).
+    /// as the extension's new tab): the shared classifier with the target address. Going to a
+    /// site never asks, named in the task or not; only an address that carries what the Mono read
+    /// on another site (Tainted) or a browser rule of the user does. A Mono with no act settings
+    /// loaded has no card to show and nothing to judge with: the move is refused. `Err` is the
+    /// text for the Mono (audited).
     pub(super) fn judge_navigation(
         &self,
         id: i64,

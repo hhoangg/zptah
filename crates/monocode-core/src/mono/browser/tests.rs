@@ -288,6 +288,18 @@ fn claude_and_codex_are_pointed_at_the_gate_with_no_process_and_no_secret() {
 }
 
 #[test]
+fn the_prompt_block_says_browsing_never_needs_approval_and_risky_acts_ask() {
+    for trust in [BrowserLevel::ReadOnly, BrowserLevel::Act] {
+        let text = prompt_block(&at(trust));
+        assert!(
+            text.contains("Opening, navigating and reading pages never need the user's approval"),
+            "{trust:?}"
+        );
+        assert!(text.contains("Only risky acts ask"), "{trust:?}");
+    }
+}
+
+#[test]
 fn the_prompt_block_carries_the_safety_rules_only_when_the_browser_is_active() {
     let mut mono = Mono::default();
     let exe = Path::new("/bin/app");

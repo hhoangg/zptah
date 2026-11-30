@@ -266,6 +266,49 @@ Ardia the gate builds them from what it can read:
 - the risk lexicon and site table, moved from `extensions/zptah-browser/shared/*.json` into
   `BD/risk/data/` **before** the extension folder is deleted (the core build embeds them).
 
+### Approval policy: browse freely, ask for risky acts
+
+Autonomy within the user's task. Opening a page or a tab, navigating, going back or forward,
+reading (`browser_snapshot`, `browser_read`, screenshot), scrolling and listing tabs **never ask**,
+whether or not the user named the site. There is no "unrelated domain" or "first visit to a
+sensitive site" card for them. The only refusals are the Mono's blocked origins, browser pages and
+(with an allowed list) sites off that list, which are refused, not asked.
+
+Approval is asked only for risky acts: payment or buy-now-pay-later, deleting or destroying,
+sending a message, posting, publishing or sharing (also to a recipient the user did not name),
+uploads, entering a password or card (a one-time code stays blocked outright), security settings,
+the soul rules, and `unclear` (the gate could not read what the act does).
+
+`unrelated_domain` is retired: nothing raises it (the name stays so old audit rows and grants
+still read). A plain write on a site the user did not name (typing in its search box, clicking a
+plain link or button) does not ask either; a payment, delete, send or post there does. Sites on the
+banking and payment list (`sensitive_site`) still make a write ask.
+
+What protects the Mono after it read an untrusted page, truthfully: page content is fenced as
+untrusted data and scanned; a detected injection pattern makes every write of the run ask
+(`injection`); data read on one site and carried into a field or an address on another asks
+(`tainted`, never granted); and risky acts always ask. The older per-turn guard
+`defense::Turn::check` (asks when an undeclared act follows untrusted content, and for addresses
+the request never gave) is **not wired on the Ardia path**: only its fencing, scan and `tainted`
+flag are used. An address with a query is therefore not asked after a read, by decision; only
+page-read data in it (`tainted`) is. The Mono's rules tell it that browsing and reading never need
+approval.
+
+### Ardia never comes to the front
+
+zptah launches Ardia hidden (`open -g -j`) and works in background tabs in the Mono's profile (never
+`--activate`). A call that can create or show a window (the launch, `tabs open` in a profile no
+window shows) is wrapped: if zptah owns a hidden Ardia and it became visible, zptah hides it again;
+if Ardia took the focus from the application the user was in (found by process id), that application
+gets the focus back (also for an Ardia the user runs, which is never hidden). A window can show
+after the call returned, so it is event driven too: an `app.activated` or `window.opened` event
+during a call, in the short quiet moment after it (1 s) or in the restore grace after a launch (5 s
+for windows) is zptah's own doing and is answered with the same hide and hand-back; it never turns
+the owner into the user. An Ardia the user brought forward (an event outside those moments, or in
+front before the call) is never hidden or taken the focus from. No guard is held during the launch
+wait (up to 20 s): a user who switches to Ardia then is the user. Nothing sleeps when Ardia is
+neither visible nor active or the platform cannot tell (Linux, Windows).
+
 Fidelity drops where the extension used live DOM facts (autocomplete hints, hidden fields).
 When signals are incomplete, the gate leans to asking.
 
@@ -333,7 +376,7 @@ step. Policy for `flow_run`:
    that uses them (a parameter filled into a password or OTP field blocks the run, section 6), and
    they are part of the hash below.
 3. Every URL a step names, on any origin, is checked against the blocked origins before the run; a
-   blocked one refuses the run. A step that leaves the Mono's allowed origins counts as risky.
+   blocked one refuses the run. A step that leaves the Mono's allowed origins is refused (not asked), like a blocked one.
 4. If any step is risky, ask once for the whole run, listing those steps and the parameters. The
    approval and the grant "allow this flow in this conversation" are keyed by a content hash of the
    `flow show` output plus the parameters.
@@ -358,7 +401,9 @@ a flow name.
 
 - Ardia already wraps page content in nonce markers. The gate does not fence `ardia browse`
   output again; it still runs `strip_invisible`, `redact_secrets` and the injection scan on it,
-  and keeps the per-turn taint guard.
+  and flags the turn as tainted. The older per-turn guard `Turn::check` is not wired on the Ardia
+  path (see section 6): after a read, protection is fencing, the injection flag (writes ask),
+  `tainted` for page-read data in fields and addresses, and risky acts always asking.
 - `defense.rs` stays except for the recipe-suggestion helpers (`typed_summary`, `useful_steps`, `shape_of`, the task-shape and no-suggest store methods) and four `Turn` fields (`suggested`, `save_ok`, `save_notice_due`, `seen_before`), which went with the recipe code (M4). The helpers the Chief spec reuses (`fence`, `neutralize`, `strip_invisible`, `redact_secrets`) stay.
 
 ## 9. Stop

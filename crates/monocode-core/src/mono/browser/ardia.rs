@@ -30,6 +30,8 @@ mod flow_fix_tests;
 #[cfg(test)]
 mod flow_tests;
 #[cfg(test)]
+mod focus_tests;
+#[cfg(test)]
 mod load_failed_tests;
 #[cfg(test)]
 mod nits_tests;

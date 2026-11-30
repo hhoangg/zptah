@@ -13,9 +13,9 @@
 
 use super::super::copy::{self, CardFacts, CardText, Lang};
 use super::super::risk::Category;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -112,6 +112,8 @@ struct Inner {
     open: Vec<Open>,
     listeners: Vec<(u64, Notify)>,
     notices: Vec<Notice>,
+    /// The app sessions whose latest run cannot answer a card (plan, read-only, no controls).
+    mute: HashSet<i64>,
 }
 
 /// Something the user must know that is not a question.
@@ -151,8 +153,6 @@ pub struct ApprovalQueue {
     mono_id: String,
     inner: Mutex<Inner>,
     next: AtomicU64,
-    /// Plan, read-only and control-less runs cannot answer a card.
-    can_answer: AtomicBool,
 }
 
 impl std::fmt::Debug for ApprovalQueue {
@@ -189,7 +189,6 @@ impl ApprovalQueue {
             mono_id: mono_id.to_owned(),
             inner: Mutex::new(Inner::default()),
             next: AtomicU64::new(1),
-            can_answer: AtomicBool::new(true),
         })
     }
 
@@ -261,10 +260,22 @@ impl ApprovalQueue {
         !self.lock().listeners.is_empty()
     }
 
-    /// The run sets this to `false` when nobody can answer a card (plan mode, read-only access,
-    /// no controls), `true` again for a run that can.
-    pub fn set_can_answer(&self, can: bool) {
-        self.can_answer.store(can, Ordering::SeqCst);
+    /// The run of app session `session_id` sets this to `false` when nobody can answer its cards
+    /// (plan mode, read-only access, no controls), `true` again for a run that can. It is per
+    /// session: the queue is the Mono's, and another run of the same Mono (a habit, a plan turn)
+    /// must not take the answer away from the chat that is waiting for one.
+    pub fn set_can_answer(&self, session_id: i64, can: bool) {
+        let mut inner = self.lock();
+        if can {
+            inner.mute.remove(&session_id);
+        } else {
+            inner.mute.insert(session_id);
+        }
+    }
+
+    /// Whether the latest run of `session_id` can answer a card.
+    fn can_answer(&self, session_id: i64) -> bool {
+        !self.lock().mute.contains(&session_id)
     }
 
     /// Whether a card is open (no copy of the cards).
@@ -357,7 +368,7 @@ impl ApprovalQueue {
         mut tick: impl FnMut(),
     ) -> (String, Outcome) {
         let id = format!("{:032x}", rand::random::<u128>());
-        if !self.can_answer.load(Ordering::SeqCst) || !self.has_listener() {
+        if !self.can_answer(request.session_id) || !self.has_listener() {
             return (id, Outcome::Withdrawn);
         }
         let now = crate::time::now_ms();

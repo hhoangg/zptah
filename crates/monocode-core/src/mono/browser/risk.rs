@@ -30,6 +30,8 @@ pub enum Category {
     Upload,
     CredentialEntry,
     Terms,
+    /// Retired: nothing raises it any more (only risky acts ask). It stays so old audit rows and
+    /// saved grants still read.
     UnrelatedDomain,
     SensitiveSite,
     SoulRule,

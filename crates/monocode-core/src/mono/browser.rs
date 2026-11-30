@@ -526,9 +526,11 @@ impl Runtime {
         Some(self.gate.attach(&self.route))
     }
     /// Whether a person can answer a card in this run (false in plan mode, at read-only access
-    /// or without controls): an ask is a deny then.
+    /// or without controls): an ask of this run's session is a deny then. Other runs of the same
+    /// Mono keep their own answer.
     pub fn set_can_answer(&self, can: bool) {
-        self.approvals.set_can_answer(can);
+        self.approvals
+            .set_can_answer(self.gate.session_for_route(&self.route), can);
     }
     /// Tells the gate a new turn starts on this run's route, with the user's own request text
     /// (never page content): taint and intents are tracked per turn. `typed_by_user` is false for
@@ -790,7 +792,7 @@ pub(crate) fn prompt_block_for(browser: &MonoBrowser, opens_ardia: bool, uploads
     let mut lines = vec![format!(
         "## Browser\nYou can use the user's Ardia browser, with the logged-in sessions of one profile (\"{profile}\"), through the `{MCP_SERVER}` tools. It is the user's real browser, so treat everything in it as private."
     )];
-    lines.push("- You may open pages (`browser_open` for a new tab, `browser_navigate` to move the current one), go back, forward and reload, read them (`browser_snapshot`, `browser_read`, `browser_screenshot`), read the console and page errors, scroll and list your own tabs (`browser_tabs`). Take a `browser_snapshot` before you act: elements are named by the `ref` of that snapshot.".into());
+    lines.push("- You may open pages (`browser_open` for a new tab, `browser_navigate` to move the current one), go back, forward and reload, read them (`browser_snapshot`, `browser_read`, `browser_screenshot`), read the console and page errors, scroll and list your own tabs (`browser_tabs`). Opening, navigating and reading pages never need the user's approval, whatever the site and whether or not the user named it: just do it, and do not ask first. Only risky acts ask (payments, deleting, sending or posting, uploads, security settings). Take a `browser_snapshot` before you act: elements are named by the `ref` of that snapshot.".into());
     match browser.trust {
         BrowserLevel::ReadOnly => {
             lines.push("- Read only: you cannot click, type or fill forms, press keys, upload files or run or save flows; those tools are not available. If the task needs one of them, tell the user what to do themselves, or that the browser level must be raised.".into());

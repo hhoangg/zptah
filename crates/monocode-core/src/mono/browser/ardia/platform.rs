@@ -18,7 +18,29 @@ pub trait Platform: Send + Sync {
     fn quit(&self) -> Result<(), String>;
     /// Whether the running Ardia is hidden; `None` when that can not be told.
     fn is_hidden(&self) -> Option<bool>;
+    /// The application in front now (macOS: its process identifier); `None` when that can not be told.
+    /// Kept so the focus can be given back (see [`Platform::activate`]).
+    fn frontmost_app(&self) -> Option<AppId> {
+        None
+    }
+    /// Whether Ardia is the active (frontmost) application; `None` when that can not be told.
+    fn is_active(&self) -> Option<bool> {
+        None
+    }
+    /// Hides every window of Ardia, like Cmd+H in it. Used only on an Ardia zptah started hidden.
+    fn hide(&self) -> Result<(), String> {
+        Ok(())
+    }
+    /// Brings `app` (from [`Platform::frontmost_app`]) back to the front, after Ardia took the
+    /// focus away from it.
+    fn activate(&self, _app: &AppId) -> Result<(), String> {
+        Ok(())
+    }
 }
+
+/// An application as the platform names it (macOS: the process identifier, which stays right when
+/// two copies of an app run).
+pub type AppId = i32;
 
 /// The machine's real platform.
 pub struct RealPlatform;

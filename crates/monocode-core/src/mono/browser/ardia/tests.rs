@@ -81,6 +81,8 @@ pub(super) struct State {
     pub gone_on_next_browse: bool,
     /// `tabs open` makes the tab but the answer never comes (the process timed out).
     pub open_times_out: bool,
+    /// Runs once, inside the next `tabs open` (Ardia shows a window for it).
+    pub on_open: Option<Box<dyn FnOnce() + Send>>,
     /// The profile of each open tab.
     pub tab_profile: HashMap<String, String>,
     /// The event stream ends at once instead of staying open.
@@ -391,6 +393,9 @@ impl Runner for FakeRunner {
                 let id = format!("tab-fake-{}", st.next_tab);
                 st.tabs.push(id.clone());
                 st.tab_profile.insert(id.clone(), arg(4).to_owned());
+                if let Some(hook) = st.on_open.take() {
+                    hook();
+                }
                 if st.open_times_out {
                     return Err(RunFailure::TimedOut);
                 }
@@ -664,6 +669,8 @@ pub(super) struct FakePlatform {
     pub can_launch: bool,
     /// Launching brings Ardia up.
     pub launch_works: bool,
+    /// Launching shows Ardia and brings it to the front (it opened a window).
+    pub launch_shows: bool,
     pub hidden: Mutex<Option<bool>>,
     pub launches: AtomicUsize,
     pub quits: AtomicUsize,
@@ -676,7 +683,16 @@ pub(super) struct FakePlatform {
     /// When set, a quit announces that it started and then blocks until the test releases it
     /// (instead of sleeping for `quit_delay`), so a test needs no wall-clock timing.
     pub quit_gate: Option<QuitGate>,
+    /// The application in front (the user's own at first).
+    pub front: Mutex<Option<super::platform::AppId>>,
+    /// Ardia is the active application.
+    pub active: Mutex<bool>,
+    pub hides: AtomicUsize,
+    /// The applications the focus was handed back to.
+    pub activations: Mutex<Vec<super::platform::AppId>>,
 }
+/// The user's own application in the fake: the one in front when a test starts.
+pub(super) const USER_APP: super::platform::AppId = 100;
 /// The two ends a held quit uses: it sends on `started`, then waits on `release`.
 pub(super) struct QuitGate {
     pub started: Mutex<std::sync::mpsc::Sender<()>>,
@@ -689,6 +705,7 @@ impl FakePlatform {
             installed: true,
             can_launch: true,
             launch_works: true,
+            launch_shows: false,
             hidden: Mutex::new(Some(true)),
             launches: AtomicUsize::new(0),
             quits: AtomicUsize::new(0),
@@ -696,6 +713,10 @@ impl FakePlatform {
             quit_delay: Duration::ZERO,
             stays_up: false,
             quit_gate: None,
+            front: Mutex::new(Some(USER_APP)),
+            active: Mutex::new(false),
+            hides: AtomicUsize::new(0),
+            activations: Mutex::new(Vec::new()),
         })
     }
 }
@@ -710,6 +731,9 @@ impl Platform for FakePlatform {
         self.launches.fetch_add(1, Ordering::SeqCst);
         if self.launch_works {
             self.runner.lock().up = true;
+        }
+        if self.launch_shows {
+            self.ardia_comes_forward();
         }
         Ok(())
     }
@@ -736,7 +760,38 @@ impl Platform for FakePlatform {
         }
         *self.hidden.lock().unwrap()
     }
+    fn frontmost_app(&self) -> Option<super::platform::AppId> {
+        *self.front.lock().unwrap()
+    }
+    fn is_active(&self) -> Option<bool> {
+        Some(*self.active.lock().unwrap())
+    }
+    fn hide(&self) -> Result<(), String> {
+        self.hides.fetch_add(1, Ordering::SeqCst);
+        *self.hidden.lock().unwrap() = Some(true);
+        // Like macOS: the application that was behind comes back to the front.
+        if std::mem::take(&mut *self.active.lock().unwrap()) {
+            *self.front.lock().unwrap() = Some(USER_APP);
+        }
+        Ok(())
+    }
+    fn activate(&self, app: &super::platform::AppId) -> Result<(), String> {
+        self.activations.lock().unwrap().push(*app);
+        *self.front.lock().unwrap() = Some(*app);
+        *self.active.lock().unwrap() = false;
+        Ok(())
+    }
 }
+impl FakePlatform {
+    /// Ardia shows a window and takes the focus, as a window made for a new tab does.
+    pub fn ardia_comes_forward(&self) {
+        *self.hidden.lock().unwrap() = Some(false);
+        *self.active.lock().unwrap() = true;
+        *self.front.lock().unwrap() = Some(ARDIA_APP);
+    }
+}
+/// Ardia's own process in the fake.
+pub(super) const ARDIA_APP: super::platform::AppId = 200;
 
 pub(super) struct Rig {
     pub runner: Arc<FakeRunner>,

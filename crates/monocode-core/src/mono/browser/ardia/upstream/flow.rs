@@ -888,7 +888,7 @@ impl ArdiaUpstream {
                     ),
                 );
                 let (after, _) = self.after_flow(id, &tab, &before)?;
-                self.after_state(id, &tab, &before, &after);
+                self.after_state(id, &tab, &after);
                 return Err(note);
             }
             Err(other) => {
@@ -962,7 +962,7 @@ impl ArdiaUpstream {
                 short(&detail, 120)
             ));
         }
-        self.after_state(id, &tab, &before, &after);
+        self.after_state(id, &tab, &after);
         // A reload (or a step back) of a page a flow posted to may send the form again.
         if Self::flow_posted(cls, &data) {
             self.conv(id, |c| c.posted.insert(tab.clone()));
@@ -1205,10 +1205,7 @@ impl ArdiaUpstream {
     }
 
     /// What the page being somewhere else means for the next call.
-    fn after_state(&self, id: i64, tab: &str, before: &str, after: &str) {
-        if registrable_domain_of(after) != registrable_domain_of(before) {
-            self.with_trust(id, |state, _| state.note_link_followed(after));
-        }
+    fn after_state(&self, id: i64, tab: &str, after: &str) {
         // The refs the Mono holds belong to the page before the flow.
         self.conv(id, |c| {
             c.seen.insert(

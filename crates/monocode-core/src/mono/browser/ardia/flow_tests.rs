@@ -258,6 +258,30 @@ pub(super) fn quiet_flow() -> Value {
     flow
 }
 
+/// The task's flow plus one step that deletes the account: the one thing in it that asks (going to
+/// another site does not).
+pub(super) fn risky_flow() -> Value {
+    with_step(
+        example_flow(),
+        step(
+            13,
+            &[
+                "find",
+                "role",
+                "button",
+                "click",
+                "--name",
+                "Delete account",
+                "--exact",
+            ],
+            "https://example.com/more",
+            "click the \"Delete account\" button",
+            "Delete account",
+            "button",
+        ),
+    )
+}
+
 /// A flow that only reads (not measured: `kind` absent, `writes: false`, GET requests).
 pub(super) fn data_flow() -> Value {
     let mut flow = quiet_flow();
@@ -756,9 +780,10 @@ fn a_risky_flow_asks_once_for_the_whole_run_listing_the_steps_and_the_parameter_
         risky.iter().any(|r| r.contains("Delete account")),
         "{risky:?}"
     );
-    assert!(risky.iter().any(|r| r.contains("iana.org")), "{risky:?}");
+    // Policy: the second step goes to another site (iana.org), which never asks by itself.
+    assert!(!risky.iter().any(|r| r.contains("iana.org")), "{risky:?}");
     assert!(card.facts.categories.contains(&Category::Destructive));
-    assert!(card.facts.categories.contains(&Category::UnrelatedDomain));
+    assert!(!card.facts.categories.contains(&Category::UnrelatedDomain));
     let lines = card_lines(&a, 0).join("\n");
     assert!(lines.contains("run the flow \"zptah-m0-test\""), "{lines}");
     assert!(lines.contains("Steps that need your OK:"), "{lines}");
@@ -795,7 +820,7 @@ fn a_risky_flow_asks_once_for_the_whole_run_listing_the_steps_and_the_parameter_
 
 #[test]
 fn denying_the_card_runs_nothing_and_opens_nothing() {
-    let a = flow_act_with(BrowserLevel::Act, no_limits(), example_flow());
+    let a = flow_act_with(BrowserLevel::Act, no_limits(), risky_flow());
     a.answer(Some(UserAnswer::Deny));
     let (error, text) = run(&a, json!({"name": NAME}));
     assert!(error && text.contains("Denied by the user"), "{text}");
@@ -842,24 +867,15 @@ fn unknown_step_kinds_and_scripts_ask_and_are_never_granted() {
 }
 
 #[test]
-fn leaving_the_allowed_origins_is_risky_not_forbidden() {
+fn leaving_the_allowed_origins_is_refused_not_asked() {
     let mut flow = quiet_flow();
     flow["hosts"] = json!(["https://example.com", "https://cdn.example.com"]);
     let allowed = Origins::new(&["https://example.com".to_owned()], &[]);
     let a = flow_act_with(BrowserLevel::Act, allowed, flow);
     let (error, text) = run(&a, json!({"name": NAME}));
-    assert!(!error, "{text}");
-    assert_eq!(a.cards().len(), 1);
-    assert!(a.cards()[0]
-        .facts
-        .categories
-        .contains(&Category::UnrelatedDomain));
-    assert!(
-        risky_of(&a, 0).iter().any(|r| r.contains("hosts")),
-        "{:?}",
-        risky_of(&a, 0)
-    );
-    assert_eq!(runs(&a).len(), 1);
+    assert!(error && text.contains("allowed list"), "{text}");
+    assert!(a.cards().is_empty(), "a refusal, not a card");
+    assert!(runs(&a).is_empty());
 }
 
 // ---- refusals nothing overrides ----
@@ -1076,13 +1092,13 @@ fn a_card_number_in_a_parameter_asks_every_time_and_a_parameter_the_flow_lacks_i
 
 fn searchy_flow() -> Value {
     let mut flow = with_step(
-        example_flow(),
+        risky_flow(),
         step(
-            13,
+            14,
             &[
                 "find", "role", "textbox", "fill", "{{q}}", "--name", "Search", "--exact",
             ],
-            "https://www.iana.org/help/example-domains",
+            "https://example.com/more",
             "type into Search",
             "Search",
             "textbox",
@@ -1101,7 +1117,7 @@ fn a_conversation_grant_covers_the_same_hash_and_nothing_else() {
     assert_eq!(a.cards().len(), 1);
     assert!(
         a.cards()[0].offer_conversation,
-        "UnrelatedDomain can be granted"
+        "Destructive can be granted"
     );
     assert_eq!(a.rows_of("flow_run")[0].decision, "asked_allowed_task");
     // The same flow with the same parameters: no card.
@@ -1130,7 +1146,7 @@ fn a_conversation_grant_covers_the_same_hash_and_nothing_else() {
 
 #[test]
 fn a_flow_that_changes_between_the_check_and_the_run_is_checked_and_asked_again() {
-    let a = flow_act_with(BrowserLevel::Act, no_limits(), example_flow());
+    let a = flow_act_with(BrowserLevel::Act, no_limits(), risky_flow());
     a.r.runner.lock().on_flow_show = Some((
         2,
         Box::new(|st: &mut State| {
@@ -1143,12 +1159,12 @@ fn a_flow_that_changes_between_the_check_and_the_run_is_checked_and_asked_again(
                     "button",
                     "click",
                     "--name",
-                    "Delete account",
+                    "Send message",
                     "--exact",
                 ],
                 "https://example.com/",
-                "click the \"Delete account\" button",
-                "Delete account",
+                "click the \"Send message\" button",
+                "Send message",
                 "button",
             ));
         }),
@@ -1156,8 +1172,8 @@ fn a_flow_that_changes_between_the_check_and_the_run_is_checked_and_asked_again(
     let (error, text) = run(&a, json!({"name": NAME}));
     assert!(!error, "{text}");
     assert_eq!(a.cards().len(), 2, "the changed flow was asked about again");
-    assert!(!risky_of(&a, 0).iter().any(|r| r.contains("Delete")));
-    assert!(risky_of(&a, 1).iter().any(|r| r.contains("Delete")));
+    assert!(!risky_of(&a, 0).iter().any(|r| r.contains("Send")));
+    assert!(risky_of(&a, 1).iter().any(|r| r.contains("Send")));
     assert_eq!(
         runs(&a).len(),
         1,

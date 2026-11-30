@@ -1168,6 +1168,9 @@ impl Conversation {
                     )
                     .children(self.usage_notice(true, cx))
                     .children(self.auth_notice(cx))
+                    // The Mono's browser cards (and its "Working in Ardia" rows) sit above the
+                    // composer, as in a plain chat: a Mono chat does not use `composer()`.
+                    .child(self.browser_shelf(cx))
                     .child(self.approval_shelf(window, cx))
                     .child({
                         let composer = div()
