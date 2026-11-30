@@ -39,7 +39,7 @@ fn first_and_last(edge: &RoutedEdge) -> (Point, Point) {
 }
 
 #[test]
-fn the_outs_of_a_switch_leave_in_order_by_case_then_default() {
+fn the_links_of_a_switch_leave_its_right_side_at_the_places_of_their_handles() {
     let w = workflow(
         json!([
             {"id": "route", "type": "switch", "value": "{{a.kind}}", "cases": ["bug", "feature"]},
@@ -66,8 +66,13 @@ fn the_outs_of_a_switch_leave_in_order_by_case_then_default() {
         bug < feature && feature < default,
         "{bug} {feature} {default}"
     );
-    for (got, index) in [(bug, 0), (feature, 1), (default, 2)] {
-        assert!((got - rect.h * out_at(index, 3)).abs() < 0.01, "{got}");
+    // Each branch leaves its right side at the place of its handle.
+    for (got, share) in [
+        (bug, out_at(0, 3)),
+        (feature, out_at(1, 3)),
+        (default, out_at(2, 3)),
+    ] {
+        assert!((got - rect.h * share).abs() < 0.01, "{got}");
     }
 }
 
@@ -305,21 +310,21 @@ fn a_loop_edge_leaves_the_bottom_of_the_later_card_and_comes_back_into_the_earli
     assert_eq!(
         start,
         Point {
-            x: review.x + NODE_W * 0.7,
+            x: review.x + NODE_W * 0.5,
             y: review.bottom()
         }
     );
     assert_eq!(
         end,
         Point {
-            x: dev.x + NODE_W * 0.3,
+            x: dev.x + NODE_W * 0.5,
             y: dev.bottom()
         }
     );
     let label = edge.label.as_ref().expect("a label");
     assert_eq!(label.text, "\u{2264} 3 rounds");
     assert_eq!(label.full, "AI decides \u{b7} max 3");
-    // Centred on the top of the arc, which dips below the cards and sits on the curve.
+    // Centred on the middle of the curve, which dips below the cards.
     assert!(label.at.y > review.bottom() + 25., "{:?}", label.at);
     assert!((label.at.x + label.width / 2. - (start.x + end.x) / 2.).abs() < 0.01);
     assert!(
@@ -549,11 +554,7 @@ fn nested_loops() -> Scene {
     scene_of(&w)
 }
 
-fn assert_arc_and_pill(scene: &Scene, id_from: &str, above: bool) {
-    let cards = super::geometry::bounds_of(
-        ["build", "tests", "review", "verdict"].map(|id| node(scene, id).rect),
-    )
-    .unwrap();
+fn assert_pill_on_curve(scene: &Scene, id_from: &str) {
     let edge = scene
         .edges
         .iter()
@@ -568,34 +569,34 @@ fn assert_arc_and_pill(scene: &Scene, id_from: &str, above: bool) {
         edge.poly
             .iter()
             .any(|p| (p.x - mid.x).abs() < 0.5 && (p.y - mid.y).abs() < 0.5),
-        "pill on the arc"
+        "pill on the curve"
     );
-    if above {
-        assert!(mid.y < cards.y - 20., "{mid:?} {cards:?}");
-        assert!(
-            edge.poly
-                .iter()
-                .all(|p| p.y <= node(scene, "build").rect.y + 0.001)
-        );
-    } else {
-        assert!(mid.y > cards.bottom() + 20., "{mid:?} {cards:?}");
-        assert!(
-            edge.poly
-                .iter()
-                .all(|p| p.y >= node(scene, "build").rect.bottom() - 0.001)
-        );
-    }
 }
 
 #[test]
-fn the_outer_of_two_nested_loops_arcs_above_the_cards_and_the_inner_one_below() {
+fn two_loops_into_one_card_each_keep_their_pill_on_their_curve_and_their_own_port() {
     let scene = nested_loops();
-    assert_arc_and_pill(&scene, "verdict", true);
-    assert_arc_and_pill(&scene, "tests", false);
+    assert_pill_on_curve(&scene, "verdict");
+    assert_pill_on_curve(&scene, "tests");
+    let (outer, inner) = (
+        scene
+            .edges
+            .iter()
+            .find(|e| e.id.starts_with("verdict"))
+            .unwrap(),
+        scene
+            .edges
+            .iter()
+            .find(|e| e.is_loop && e.id.starts_with("tests"))
+            .unwrap(),
+    );
+    // Both enter build by its bottom, spread over it so they never share a port.
+    assert_eq!(outer.sides.1, inner.sides.1);
+    assert_ne!(first_and_last(outer).1, first_and_last(inner).1);
 }
 
 #[test]
-fn moving_a_card_keeps_which_side_a_loop_arcs_on_like_laying_the_scene_out_again() {
+fn moving_a_card_routes_the_loops_like_laying_the_scene_out_again() {
     let w = workflow(
         json!([
             {"id": "start", "type": "manual"}, session("build"), session("tests"),
@@ -612,7 +613,7 @@ fn moving_a_card_keeps_which_side_a_loop_arcs_on_like_laying_the_scene_out_again
     );
     let mut flow = to_flow(&w);
     let mut scene = Scene::build(&flow.nodes, &flow.edges, Vec::new(), "k".into());
-    // Move "tests" past "verdict": the loop from it now spans more than the one from verdict.
+    // Move "tests" past "verdict": the loops change sides and ports.
     let far = flow.nodes.iter().position(|n| n.id == "verdict").unwrap();
     let x = flow.nodes[far].position.x + 400.;
     let at = flow.nodes.iter().position(|n| n.id == "tests").unwrap();
@@ -626,34 +627,45 @@ fn moving_a_card_keeps_which_side_a_loop_arcs_on_like_laying_the_scene_out_again
 }
 
 #[test]
-fn a_link_back_to_a_card_behind_goes_round_under_both_cards() {
-    // Targets behind, level, below, above and half over the source.
+fn a_link_to_a_card_behind_below_or_above_leaves_by_the_side_that_faces_it() {
     let w = workflow(
         json!([
-            {"id": "a", "type": "manual"},
-            {"id": "src", "type": "session", "project": "p", "prompt": "x", "checkout": "root", "output": {}, "ui": {"x": 600, "y": 200}},
-            {"id": "behind", "type": "session", "project": "p", "prompt": "x", "checkout": "root", "output": {}, "ui": {"x": 100, "y": 200}},
-            {"id": "lower", "type": "session", "project": "p", "prompt": "x", "checkout": "root", "output": {}, "ui": {"x": 300, "y": 420}},
-            {"id": "upper", "type": "session", "project": "p", "prompt": "x", "checkout": "root", "output": {}, "ui": {"x": 300, "y": -100}},
-            {"id": "under", "type": "session", "project": "p", "prompt": "x", "checkout": "root", "output": {}, "ui": {"x": 650, "y": 420}},
+            {"id": "a", "type": "manual"}, session("src"), session("behind"),
+            session("lower"), session("upper"), session("ahead"),
         ]),
         json!([
             {"from": "src", "to": "behind"}, {"from": "src", "to": "lower"},
-            {"from": "src", "to": "upper"}, {"from": "src", "to": "under"},
+            {"from": "src", "to": "upper"}, {"from": "src", "to": "ahead"},
         ]),
     );
-    let scene = scene_of(&w);
+    let mut flow = to_flow(&w);
+    // Targets behind, below, above and ahead of the source.
+    for (id, x, y) in [
+        ("src", 600., 200.),
+        ("behind", 100., 200.),
+        ("lower", 640., 520.),
+        ("upper", 640., -200.),
+        ("ahead", 1100., 200.),
+    ] {
+        flow.nodes.iter_mut().find(|n| n.id == id).unwrap().position = Point { x, y };
+    }
+    let scene = Scene::build(&flow.nodes, &flow.edges, Vec::new(), "fit".into());
     let src = node(&scene, "src").rect;
-    for target in ["behind", "lower", "upper", "under"] {
+    use super::geometry::Side;
+    for (target, sides) in [
+        ("behind", (Side::Left, Side::Right)),
+        ("lower", (Side::Bottom, Side::Top)),
+        ("upper", (Side::Top, Side::Bottom)),
+        ("ahead", (Side::Right, Side::Left)),
+    ] {
         let t = node(&scene, target).rect;
         let edge = scene
             .edges
             .iter()
             .find(|e| e.id.ends_with(&format!("->{target}")))
             .unwrap();
-        let (start, end) = first_and_last(edge);
-        assert_eq!(start.x, src.right(), "{target}");
-        assert_eq!(end.x, t.x, "{target}");
+        assert_eq!(edge.sides, sides, "{target}");
+        assert!(!edge.crossed, "{target}");
         // Never through the inside of either card (touching the ports is fine).
         for card in [src, t] {
             let inside = edge.poly.iter().find(|p| {
@@ -664,56 +676,28 @@ fn a_link_back_to_a_card_behind_goes_round_under_both_cards() {
             });
             assert!(inside.is_none(), "{target}: {inside:?} in {card:?}");
         }
-        // Arrives level from the left.
-        let arrow = edge.arrow.unwrap();
-        assert!(arrow[1].x < end.x && arrow[2].x < end.x, "{target}");
+        assert_eq!(edge.arrow.unwrap()[0], first_and_last(edge).1, "{target}");
     }
 }
 
 #[test]
-fn loop_handles_and_dots_follow_the_side_each_loop_is_attached_to() {
+fn loop_handles_sit_on_the_bottom_of_their_cards() {
     use super::hit::{HandleKind, handles_of};
     let scene = nested_loops();
-    let handle = |id: &str, kind: HandleKind, top: bool| {
-        handles_of(node(&scene, id))
+    for id in ["build", "tests", "review", "verdict"] {
+        let card = node(&scene, id);
+        let loops: Vec<_> = handles_of(card)
             .into_iter()
-            .find(|h| h.kind == kind && h.top == top)
-    };
-    let outer = scene
-        .edges
-        .iter()
-        .find(|e| e.is_loop && e.id.starts_with("verdict"))
-        .unwrap();
-    let inner = scene
-        .edges
-        .iter()
-        .find(|e| e.is_loop && e.id.starts_with("tests"))
-        .unwrap();
-    // The outer loop leaves verdict by its top handle and enters build by its top handle.
-    let (start, end) = first_and_last(outer);
-    assert_eq!(
-        handle("verdict", HandleKind::LoopOut, true).unwrap().at,
-        start
-    );
-    assert_eq!(handle("build", HandleKind::LoopIn, true).unwrap().at, end);
-    // The inner loop uses the bottom ones, and build has both because two loops enter it.
-    let (start, end) = first_and_last(inner);
-    assert_eq!(
-        handle("tests", HandleKind::LoopOut, false).unwrap().at,
-        start
-    );
-    assert_eq!(handle("build", HandleKind::LoopIn, false).unwrap().at, end);
-    // A card whose loop is below has no top handle, and keeps its free bottom one.
-    assert!(handle("tests", HandleKind::LoopOut, true).is_none());
-    assert!(handle("review", HandleKind::LoopIn, true).is_none());
-    assert!(handle("review", HandleKind::LoopIn, false).is_some());
-    let sides = node(&scene, "build").loops;
-    assert!(sides.in_top && sides.in_bottom && !sides.out_top);
-    assert!(node(&scene, "verdict").loops.out_top && !node(&scene, "verdict").loops.out_bottom);
+            .filter(|h| matches!(h.kind, HandleKind::LoopIn | HandleKind::LoopOut))
+            .collect();
+        // One to arrive and one to leave (a session has both).
+        assert_eq!(loops.len(), 2, "{id}");
+        assert!(loops.iter().all(|h| h.at.y == card.rect.bottom()), "{id}");
+    }
 }
 
 #[test]
-fn two_loops_with_the_same_span_take_opposite_sides() {
+fn two_loops_between_the_same_cards_never_lie_on_one_another() {
     let w = workflow(
         json!([{"id": "start", "type": "manual"}, session("dev"), session("review")]),
         json!([
@@ -727,7 +711,8 @@ fn two_loops_with_the_same_span_take_opposite_sides() {
     let scene = Scene::build(&flow.nodes, &flow.edges, Vec::new(), "k".into());
     let loops: Vec<&RoutedEdge> = scene.edges.iter().filter(|e| e.is_loop).collect();
     assert_eq!(loops.len(), 2);
-    assert_ne!(loops[0].above, loops[1].above);
+    // Spread over the same sides: never the same ports.
+    assert_ne!(first_and_last(loops[0]), first_and_last(loops[1]));
     assert_ne!(loops[0].poly, loops[1].poly);
 }
 
@@ -760,5 +745,205 @@ fn a_link_to_a_card_just_right_of_its_source_stays_one_s_curve() {
             .iter()
             .all(|p| p.y >= a.y.min(b.y) - 0.01 && p.y <= a.y.max(b.y) + 0.01),
         "no detour below the cards"
+    );
+}
+
+#[test]
+fn the_name_of_a_branch_is_a_pill_on_its_link_at_20_percent_of_its_length() {
+    let w = workflow(
+        json!([
+            {"id": "start", "type": "manual"},
+            {"id": "check", "type": "if", "condition": "{{trigger.x}} == 1"},
+            session("yes"), session("no"),
+        ]),
+        json!([
+            {"from": "start", "to": "check"},
+            {"from": "check", "to": "yes", "handle": "true"},
+            {"from": "check", "to": "no", "handle": "false"},
+        ]),
+    );
+    let scene = scene_of(&w);
+    for (target, name) in [("yes", "true"), ("no", "false")] {
+        let edge = scene
+            .edges
+            .iter()
+            .find(|e| e.id.ends_with(&format!("->{target}")))
+            .unwrap();
+        let label = edge.label.as_ref().expect("a branch pill");
+        assert!(label.branch && label.text == name && label.full == name);
+        let mid = Point {
+            x: label.at.x + label.width / 2.,
+            y: label.at.y,
+        };
+        let total: f32 = edge
+            .poly
+            .windows(2)
+            .map(|w| ((w[1].x - w[0].x).powi(2) + (w[1].y - w[0].y).powi(2)).sqrt())
+            .sum();
+        // It sits on the link, a fifth of the way along it.
+        let near = edge
+            .poly
+            .windows(2)
+            .map(|w| {
+                let (dx, dy) = (w[1].x - w[0].x, w[1].y - w[0].y);
+                let span = (dx * dx + dy * dy).max(1e-6);
+                let t = (((mid.x - w[0].x) * dx + (mid.y - w[0].y) * dy) / span).clamp(0., 1.);
+                ((mid.x - w[0].x - t * dx).powi(2) + (mid.y - w[0].y - t * dy).powi(2)).sqrt()
+            })
+            .fold(f32::MAX, f32::min);
+        assert!(near < 0.5, "on the link: {near}");
+        // A fifth of the way, or as far as the pill needs to clear the card it leaves.
+        let along = mid.x - edge.poly[0].x;
+        assert!(along >= total * 0.19, "{mid:?}");
+        assert!(
+            along <= (total * 0.2).max(label.width / 2. + 6.) + 1.,
+            "{mid:?}"
+        );
+    }
+}
+
+/// Whether two polylines cross (a proper crossing of one piece of each).
+fn polylines_cross(a: &[Point], b: &[Point]) -> bool {
+    let side = |p: Point, q: Point, r: Point| (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+    a.windows(2).any(|s| {
+        b.windows(2).any(|t| {
+            let (d1, d2) = (side(s[0], s[1], t[0]), side(s[0], s[1], t[1]));
+            let (d3, d4) = (side(t[0], t[1], s[0]), side(t[0], t[1], s[1]));
+            d1 * d2 < 0. && d3 * d4 < 0.
+        })
+    })
+}
+
+#[test]
+fn two_nested_loops_into_one_card_do_not_cross() {
+    let scene = nested_loops();
+    let loops: Vec<&RoutedEdge> = scene.edges.iter().filter(|e| e.is_loop).collect();
+    assert_eq!(loops.len(), 2);
+    assert!(!polylines_cross(&loops[0].poly, &loops[1].poly));
+}
+
+#[test]
+fn two_loops_with_the_same_ends_do_not_cross_either() {
+    let w = workflow(
+        json!([{"id": "start", "type": "manual"}, session("dev"), session("review")]),
+        json!([
+            {"from": "start", "to": "dev"},
+            {"from": "dev", "to": "review"},
+            {"from": "review", "to": "dev", "loop": {"maxRounds": 3, "decide": "ai"}},
+            {"from": "review", "to": "dev", "loop": {"maxRounds": 2, "decide": "x == 1"}},
+        ]),
+    );
+    let scene = scene_of(&w);
+    let loops: Vec<&RoutedEdge> = scene.edges.iter().filter(|e| e.is_loop).collect();
+    assert_eq!(loops.len(), 2);
+    assert!(!polylines_cross(&loops[0].poly, &loops[1].poly));
+}
+
+#[test]
+fn a_loop_between_the_children_of_a_for_each_stays_inside_its_frame_below_the_header() {
+    use monocode_core::mono::workflows::board_model::{GROUP_HEADER, GROUP_LOOP};
+    let flow = to_flow(&super::super::board_tests::ticket(json!({})));
+    let scene = Scene::build(&flow.nodes, &flow.edges, Vec::new(), "k".into());
+    let frame = node(&scene, "each").rect;
+    let (dev, review) = (node(&scene, "dev").rect, node(&scene, "review").rect);
+    let edge = scene.edges.iter().find(|e| e.is_loop).unwrap();
+    for p in &edge.poly {
+        assert!(p.x >= frame.x && p.x <= frame.right(), "{p:?} in {frame:?}");
+        assert!(
+            p.y >= frame.y + GROUP_HEADER,
+            "{p:?} is in the header of {frame:?}"
+        );
+        assert!(p.y <= frame.bottom(), "{p:?} below {frame:?}");
+    }
+    // It dips no further than the room the frame leaves under the cards.
+    let low = edge.poly.iter().map(|p| p.y).fold(f32::MIN, f32::max);
+    assert!(
+        low - dev.bottom().max(review.bottom()) <= GROUP_LOOP + 0.5,
+        "{low}"
+    );
+    assert!(!edge.crossed);
+}
+
+#[test]
+fn links_between_for_each_children_and_from_the_trigger_frame_are_not_crossed_by_their_own_frame() {
+    let flow = to_flow(&super::super::board_tests::ticket(json!({})));
+    let scene = Scene::build(&flow.nodes, &flow.edges, Vec::new(), "k".into());
+    for edge in &scene.edges {
+        assert!(!edge.crossed, "{} is flagged crossed", edge.id);
+    }
+    // The merged trigger edge, and the link between two cards inside the frame, are there.
+    assert!(scene.edges.iter().any(|e| e.id.starts_with("start")));
+    assert!(scene.edges.iter().any(|e| e.id.starts_with("dev->")));
+}
+
+#[test]
+fn a_link_leaving_its_own_trigger_does_not_pass_through_a_stacked_sibling_trigger() {
+    let w = workflow(
+        json!([
+            {"id": "start", "type": "manual"}, {"id": "other", "type": "manual"},
+            session("dev"),
+        ]),
+        json!([{"from": "start", "to": "dev"}]),
+    );
+    let mut flow = to_flow(&w);
+    for (id, x, y) in [("start", 0., 0.), ("other", 0., 60.), ("dev", 0., 400.)] {
+        flow.nodes.iter_mut().find(|n| n.id == id).unwrap().position = Point { x, y };
+    }
+    let scene = Scene::build(&flow.nodes, &flow.edges, Vec::new(), "k".into());
+    let edge = scene
+        .edges
+        .iter()
+        .find(|e| e.id.starts_with("start"))
+        .unwrap();
+    let other = node(&scene, "other").rect;
+    let inside = edge
+        .poly
+        .iter()
+        .find(|p| p.x > other.x && p.x < other.right() && p.y > other.y && p.y < other.bottom());
+    assert!(inside.is_none(), "{inside:?}");
+    assert!(!edge.crossed);
+}
+
+#[test]
+fn the_pill_of_a_short_branch_link_clears_the_card_it_leaves() {
+    let w = workflow(
+        json!([
+            {"id": "start", "type": "manual"},
+            {"id": "check", "type": "if", "condition": "{{trigger.x}} == 1"},
+            session("yes"),
+        ]),
+        json!([
+            {"from": "start", "to": "check"},
+            {"from": "check", "to": "yes", "handle": "true"},
+        ]),
+    );
+    let mut flow = to_flow(&w);
+    let check = flow
+        .nodes
+        .iter()
+        .find(|n| n.id == "check")
+        .unwrap()
+        .position;
+    // A card just 80 px to the right: the link is not much longer.
+    flow.nodes
+        .iter_mut()
+        .find(|n| n.id == "yes")
+        .unwrap()
+        .position = Point {
+        x: check.x + NODE_W + 80.,
+        y: check.y,
+    };
+    let scene = Scene::build(&flow.nodes, &flow.edges, Vec::new(), "k".into());
+    let card = node(&scene, "check").rect;
+    let edge = scene
+        .edges
+        .iter()
+        .find(|e| e.id.ends_with("->yes"))
+        .unwrap();
+    let label = edge.label.as_ref().unwrap();
+    assert!(
+        label.at.x >= card.right() - 0.5,
+        "{:?} vs {card:?}",
+        label.at
     );
 }

@@ -24,7 +24,8 @@ pub(in crate::monos) enum HandleKind {
     /// Where lines leave, on the right; an If has one for true and one for false, a Switch one
     /// for each case and one for the default.
     Out(Option<String>),
-    /// Where a loop arrives and leaves, on the bottom.
+    /// Where a loop arrives and leaves, on the bottom (the link itself takes whichever sides the
+    /// router picks).
     LoopIn,
     LoopOut,
 }
@@ -34,8 +35,6 @@ pub(in crate::monos) struct Handle {
     pub kind: HandleKind,
     /// On the canvas.
     pub at: Point,
-    /// A loop handle on the top of the card, for a loop that arcs over the cards.
-    pub top: bool,
 }
 
 /// The handles a card has, at the places its edges leave and arrive.
@@ -44,12 +43,6 @@ pub(in crate::monos) fn handles_of(node: &SceneNode) -> Vec<Handle> {
     let handle = |kind, x, y| Handle {
         kind,
         at: Point { x, y },
-        top: false,
-    };
-    let top_handle = |kind, x| Handle {
-        kind,
-        at: Point { x, y: r.y },
-        top: true,
     };
     if node.flow.kind == FlowKind::Group {
         let y = group_anchor(&r);
@@ -63,13 +56,11 @@ pub(in crate::monos) fn handles_of(node: &SceneNode) -> Vec<Handle> {
     let mut out = Vec::new();
     if !trigger {
         out.push(handle(HandleKind::In, r.x, r.y + r.h / 2.));
-        // The bottom one is always there (free, where a new loop is drawn); a loop that arcs over
-        // the cards has its own on the top.
-        let x = r.x + r.w * LOOP_IN_AT;
-        out.push(handle(HandleKind::LoopIn, x, r.bottom()));
-        if node.loops.in_top {
-            out.push(top_handle(HandleKind::LoopIn, x));
-        }
+        out.push(handle(
+            HandleKind::LoopIn,
+            r.x + r.w * LOOP_IN_AT,
+            r.bottom(),
+        ));
     }
     match kind {
         NodeKind::If { .. } | NodeKind::Switch { .. } => {
@@ -85,13 +76,28 @@ pub(in crate::monos) fn handles_of(node: &SceneNode) -> Vec<Handle> {
         _ => out.push(handle(HandleKind::Out(None), r.right(), r.y + r.h / 2.)),
     }
     if matches!(kind, NodeKind::Session { .. } | NodeKind::Command { .. }) {
-        let x = r.x + r.w * LOOP_OUT_AT;
-        out.push(handle(HandleKind::LoopOut, x, r.bottom()));
-        if node.loops.out_top {
-            out.push(top_handle(HandleKind::LoopOut, x));
-        }
+        out.push(handle(
+            HandleKind::LoopOut,
+            r.x + r.w * LOOP_OUT_AT,
+            r.bottom(),
+        ));
     }
     out
+}
+
+/// The card the pointer is over at `p` (on the canvas), with `pad` of margin around each so a
+/// handle that sticks out of its card counts as the card; else the For each frame it is over. The
+/// smallest gap wins.
+pub(in crate::monos) fn card_under(p: Point, nodes: &[SceneNode], pad: f32) -> Option<String> {
+    let pick = |group: bool| {
+        nodes
+            .iter()
+            .filter(|n| (n.flow.kind == FlowKind::Group) == group)
+            .filter(|n| contains(inflate(n.rect, pad), p))
+            .min_by(|a, b| gap(a.rect, p).total_cmp(&gap(b.rect, p)))
+            .map(|n| n.flow.id.clone())
+    };
+    pick(false).or_else(|| pick(true))
 }
 
 /// `r` grown by `by` on every side.

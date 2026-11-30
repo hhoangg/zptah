@@ -1,6 +1,6 @@
 //! The maths of editing on the canvas: where the handles of a card are, how far a drag moved a
 //! node, which card a connection was dropped on and which edge a click was on.
-use super::geometry::{Curve, Rect};
+use super::geometry::{Curve, Rect, Side};
 use super::hit::*;
 use super::scene::{RoutedEdge, Scene, SceneNode};
 use monocode_core::mono::workflows::{
@@ -115,7 +115,7 @@ fn a_switch_leaves_by_each_case_and_default_spread_down_its_right_side() {
 }
 
 #[test]
-fn the_line_of_a_case_leaves_from_the_handle_of_that_case() {
+fn the_handle_of_a_linked_branch_sits_on_its_line_when_it_leaves_by_the_right_side() {
     let scene = scene();
     for (target, case) in [("report", "feature"), ("a", "default")] {
         let handle = handles_of(node(&scene, "route"))
@@ -127,7 +127,17 @@ fn the_line_of_a_case_leaves_from_the_handle_of_that_case() {
             .iter()
             .find(|e| e.id == format!("route.{case}->{target}"))
             .unwrap();
-        assert_eq!(edge.poly[0], handle.at, "{case}");
+        let route = node(&scene, "route").rect;
+        if edge.sides.0 == super::geometry::Side::Right {
+            // The dot is where its line starts.
+            assert_eq!(handle.at, edge.poly[0], "{case}");
+        } else {
+            // A line that leaves another side leaves the dot at the place of its branch.
+            assert_eq!(handle.at.x, route.right(), "{case}");
+        }
+        if target == "report" {
+            assert_eq!(edge.sides.0, super::geometry::Side::Right);
+        }
     }
 }
 
@@ -205,13 +215,16 @@ fn the_handles_sit_where_the_edges_leave_and_arrive() {
             y: a.rect.bottom()
         }
     );
-    // The edge from a to the If starts exactly on the out handle.
+    // The edge from a to the If leaves the side the out handle is on (the router spreads the
+    // links of a side, so it need not start exactly on the handle).
     let edge = &scene
         .edges
         .iter()
         .find(|e| e.id.starts_with("a->"))
         .unwrap();
-    assert_eq!(edge.poly[0], at(HandleKind::Out(None)));
+    let out = at(HandleKind::Out(None));
+    assert_eq!(edge.poly[0].x, out.x);
+    assert!(edge.poly[0].y > a.rect.y && edge.poly[0].y < a.rect.bottom());
 }
 
 #[test]
@@ -335,8 +348,11 @@ fn a_card_wins_over_the_frame_it_sits_in() {
 fn straight(id: &str, a: Point, b: Point) -> RoutedEdge {
     RoutedEdge {
         id: id.into(),
+        source: String::new(),
+        handle: None,
         is_loop: false,
-        above: false,
+        sides: (Side::Right, Side::Left),
+        crossed: false,
         state: None,
         poly: vec![a, b],
         arrow: None,
@@ -365,7 +381,7 @@ fn a_click_near_a_line_picks_the_edge_and_far_from_it_picks_nothing() {
 }
 
 fn curved(id: &str, a: Point, b: Point) -> RoutedEdge {
-    let curve = Curve::link(a, b);
+    let curve = Curve::between(a, Side::Right, b, Side::Left);
     RoutedEdge {
         poly: curve.flatten(),
         ..straight(id, a, b)
@@ -376,7 +392,7 @@ fn curved(id: &str, a: Point, b: Point) -> RoutedEdge {
 fn a_click_on_the_middle_of_a_curve_picks_it_and_one_on_the_old_chord_does_not() {
     let (a, b) = (Point { x: 0., y: 0. }, Point { x: 200., y: 120. });
     let edge = curved("c", a, b);
-    let middle = Curve::link(a, b).at(0.5);
+    let middle = Curve::between(a, Side::Right, b, Side::Left).at(0.5);
     assert_eq!(
         edge_at(middle, std::slice::from_ref(&edge)).as_deref(),
         Some("c")

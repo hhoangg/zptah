@@ -383,15 +383,24 @@ fn dragging_from_a_handle_draws_a_connection_and_letting_go_on_a_card_connects(
     let mut visual = open_board(&s, &w, cx);
     let visual = &mut visual;
     visual.refresh().unwrap();
+    let target = visual.debug_bounds("wf-node-fetch").unwrap().center();
+    // The handle is not there (nor pressable) until the pointer is over its card; then it can be
+    // pressed on its outer half, which sticks out of the card.
+    let card = visual.debug_bounds("wf-node-start").unwrap();
+    assert!(visual.debug_bounds("wf-handle-start-out").is_none());
+    visual.simulate_mouse_move(card.center(), None, Modifiers::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
     let handle = visual
         .debug_bounds("wf-handle-start-out")
-        .expect("a handle");
-    let target = visual.debug_bounds("wf-node-fetch").unwrap().center();
-    visual.simulate_mouse_down(
-        handle.center(),
-        gpui::MouseButton::Left,
-        Modifiers::default(),
-    );
+        .expect("shown on hover");
+    let outer = handle.center() + gpui::point(handle.size.width / 4., px(0.));
+    assert!(!card.contains(&outer));
+    visual.simulate_mouse_move(outer, None, Modifiers::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("wf-handle-start-out").is_some());
+    visual.simulate_mouse_down(outer, gpui::MouseButton::Left, Modifiers::default());
     visual.simulate_mouse_move(target, gpui::MouseButton::Left, Modifiers::default());
     let canvas = on_board(&s, visual, |b| b.canvas.clone());
     assert!(canvas.read_with(visual, |c, _| c.connecting()));
@@ -399,6 +408,82 @@ fn dragging_from_a_handle_draws_a_connection_and_letting_go_on_a_card_connects(
     visual.run_until_parked();
     assert!(edges_of(&s, visual).contains(&("start".into(), "fetch".into(), false)));
     assert!(!canvas.read_with(visual, |c, _| c.connecting()));
+}
+
+#[gpui::test]
+fn hovering_an_unpicked_card_shows_its_loop_handle_and_it_starts_a_loop_connection(
+    cx: &mut TestAppContext,
+) {
+    let s = setup(cx);
+    let mut w = ticket(json!({}));
+    w.edges.retain(|e| e.loop_spec.is_none());
+    let mut visual = open_board(&s, &w, cx);
+    let visual = &mut visual;
+    visual.refresh().unwrap();
+    let card = visual.debug_bounds("wf-node-fetch").unwrap();
+    for handle in ["wf-handle-fetch-loop-out", "wf-handle-fetch-out"] {
+        assert!(visual.debug_bounds(handle).is_none(), "{handle} before");
+    }
+    visual.simulate_mouse_move(card.center(), None, Modifiers::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    let handle = visual
+        .debug_bounds("wf-handle-fetch-loop-out")
+        .expect("the loop handle shows on hover");
+    assert!(visual.debug_bounds("wf-handle-fetch-out").is_some());
+    // Pressed on its outer half (under the card), it starts a connection that lands on a card.
+    let outer = handle.center() + gpui::point(px(0.), handle.size.height / 4.);
+    assert!(!card.contains(&outer));
+    visual.simulate_mouse_move(outer, None, Modifiers::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    visual.simulate_mouse_down(outer, gpui::MouseButton::Left, Modifiers::default());
+    let target = visual.debug_bounds("wf-node-dev").unwrap().center();
+    visual.simulate_mouse_move(target, gpui::MouseButton::Left, Modifiers::default());
+    let canvas = on_board(&s, visual, |b| b.canvas.clone());
+    assert!(canvas.read_with(visual, |c, _| c.connecting()));
+    visual.simulate_mouse_up(target, gpui::MouseButton::Left, Modifiers::default());
+    visual.run_until_parked();
+    assert!(!canvas.read_with(visual, |c, _| c.connecting()));
+}
+
+#[gpui::test]
+fn an_if_branch_without_a_link_shows_its_name_beside_its_handle_while_hovered(
+    cx: &mut TestAppContext,
+) {
+    let s = setup(cx);
+    let mut visual = open_board(&s, &ticket(json!({})), cx);
+    let visual = &mut visual;
+    do_with(&s, visual, |m, cx| m.board_add(NodeType::If, cx));
+    let id = on_board(&s, visual, |b| {
+        b.flow
+            .nodes
+            .iter()
+            .find(|n| {
+                matches!(
+                    n.data.node.kind,
+                    monocode_core::mono::workflows::model::NodeKind::If { .. }
+                )
+            })
+            .map(|n| n.id.clone())
+            .unwrap()
+    });
+    visual.refresh().unwrap();
+    // Adding picks the card: let go of it, and move the pointer away.
+    let label: &'static str = Box::leak(format!("wf-port-label-{id}-true").into_boxed_str());
+    event(&s, visual, GraphEvent::PaneClick);
+    visual.simulate_mouse_move(gpui::point(px(2.), px(2.)), None, Modifiers::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds(label).is_none());
+    let card = visual
+        .debug_bounds(Box::leak(format!("wf-node-{id}").into_boxed_str()))
+        .unwrap()
+        .center();
+    visual.simulate_mouse_move(card, None, Modifiers::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds(label).is_some());
 }
 
 fn ask_loop(s: &Setup, visual: &mut VisualTestContext) {
