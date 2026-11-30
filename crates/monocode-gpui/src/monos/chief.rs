@@ -828,7 +828,7 @@ impl Monos {
     }
     /// Applies the settings to the open chat as a Mono's settings changes are applied: its look,
     /// model and effort now (the next turn reads them), its account once the chat is idle.
-    fn configure_chief_chat(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn configure_chief_chat(&mut self, cx: &mut Context<Self>) {
         let (Some(chief), Some(view)) = (self.roster.chief.clone(), self.chief_chat.clone()) else {
             return;
         };
@@ -843,6 +843,8 @@ impl Monos {
             view.configure_chief(&chief, root, env, cx);
             view.chief_apply_settings(&chief, default_model, cx);
         });
+        // The chat draws the Chief's picture emoji, or none when its switch is off.
+        self.push_emoji(super::chief_ui::CHIEF_ID, &view, cx);
         self.chief_reconcile_account(cx);
     }
     /// Moves the chat to the account [`Monos::chief_account`] picks, when it is idle. A busy
@@ -982,6 +984,7 @@ impl Monos {
                     },
                 ));
                 this.chief_attach(&view, cx);
+                this.push_emoji(super::chief_ui::CHIEF_ID, &view, cx);
                 this.chief_chat = Some(view);
                 this.save(cx);
                 this.chief_sync_cards(cx);

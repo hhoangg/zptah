@@ -1679,14 +1679,9 @@ impl Shell {
         ));
         this.observations.push(cx.subscribe(
             &monos,
-            |_, _, event: &crate::monos::ShowChiefSettings, cx| {
-                let history = event.history;
+            |_, _, _: &crate::monos::ShowChiefSettings, cx| {
                 cx.spawn(async move |this, cx| {
                     let _ = this.update_in(cx, |this, window, cx| {
-                        if let Some(monos) = this.monos.clone() {
-                            monos
-                                .update(cx, |monos, cx| monos.set_chief_history_first(history, cx));
-                        }
                         this.open_settings(crate::settings::Section::Chief, window, cx)
                     });
                 })

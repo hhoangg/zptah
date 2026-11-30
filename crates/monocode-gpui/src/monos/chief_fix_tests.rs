@@ -8,7 +8,7 @@ use super::chief_start_tests::{START, confirmed_start};
 use super::chief_tests::{call_world, world};
 use super::*;
 use crate::conversation::FollowUpStatus;
-use gpui::TestAppContext;
+use gpui::{TestAppContext, VisualTestContext};
 use monocode_core::mono::chief::{self as core_chief, ProposalState};
 use serde_json::json;
 
@@ -496,15 +496,24 @@ fn reasons_projects_and_paths_reach_the_chief_fenced(cx: &mut TestAppContext) {
 // ---- N8 and N9: the History link and the restored Chief tab ----
 
 #[gpui::test]
-fn the_history_section_comes_first_only_when_asked_for(cx: &mut TestAppContext) {
+fn the_chief_history_lives_on_the_settings_page_after_commands(cx: &mut TestAppContext) {
     let w = world(cx, "claude");
-    cx.update(|cx| assert!(!w.manager.read(cx).chief_history_first()));
-    w.manager
-        .update(cx, |m, cx| m.set_chief_history_first(true, cx));
-    cx.update(|cx| assert!(w.manager.read(cx).chief_history_first()));
-    w.manager
-        .update(cx, |m, cx| m.set_chief_history_first(false, cx));
-    cx.update(|cx| assert!(!w.manager.read(cx).chief_history_first()));
+    let manager = w.manager.clone();
+    let window = cx.update(|cx| {
+        cx.open_window(Default::default(), |_, cx| {
+            cx.new(|cx| super::chief_settings::ChiefSettings::new(manager, cx))
+        })
+        .unwrap()
+    });
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    let history = visual.debug_bounds("chief-history").unwrap();
+    let settings = visual.debug_bounds("chief-settings").unwrap();
+    assert!(settings.contains(&history.center()));
+    // The page always draws the same order: the history comes after the commands switches.
+    let notify = visual.debug_bounds("chief-notify-on-delivery").unwrap();
+    assert!(notify.bottom() <= history.top());
 }
 
 #[gpui::test]

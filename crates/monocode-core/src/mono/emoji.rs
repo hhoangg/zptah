@@ -625,6 +625,17 @@ pub fn format_counts(pack: &Pack) -> Vec<(Format, usize)> {
         .collect()
 }
 
+/// The emoji block a turn adds to the context of a Mono or the Chief: the library in `dir` read
+/// for `settings`. A library that cannot be read adds none (the turn still runs); reading never
+/// removes anything.
+pub fn turn_block(dir: &Path, settings: &MonoEmoji) -> Option<String> {
+    if !settings.enabled {
+        return None;
+    }
+    let loaded = load(dir).ok()?;
+    context_block(&loaded.library, settings)
+}
+
 /// The `<emoji>` block of the Mono context, or none when the Mono's switch is off or no
 /// emotion has a picture in the packs it selected.
 pub fn context_block(library: &Library, mono: &MonoEmoji) -> Option<String> {

@@ -586,6 +586,51 @@ fn a_failed_library_edit_after_a_pack_removal_still_pushes_the_chats(cx: &mut Te
     assert_eq!(rebuilds(&s, &visual), before + 1, "the chat was pushed");
 }
 
+#[gpui::test]
+fn the_chief_chooses_packs_on_its_page_and_loses_a_removed_pack(cx: &mut TestAppContext) {
+    let (s, mut visual) = open(cx);
+    visual.run_until_parked();
+    two_packs(&s, &mut visual);
+    let manager = s.manager.clone();
+    let window = cx.update(|cx| {
+        // Tall enough that the packs, far down the page, are on screen.
+        let options = gpui::WindowOptions {
+            window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds {
+                origin: gpui::point(px(0.), px(0.)),
+                size: gpui::size(px(900.), px(5000.)),
+            })),
+            ..Default::default()
+        };
+        cx.open_window(options, |_, cx| {
+            cx.new(|cx| super::chief_settings::ChiefSettings::new(manager, cx))
+        })
+        .unwrap()
+    });
+    let page = &mut VisualTestContext::from_window(window.into(), cx);
+    page.run_until_parked();
+    page.refresh().unwrap();
+    let chief_packs = |visual: &VisualTestContext| {
+        s.manager.read_with(visual, |m, _| {
+            m.roster.chief.clone().unwrap_or_default().emoji.packs
+        })
+    };
+    click(page, "mono-emoji-use-pack-a");
+    click(page, "mono-emoji-use-pack-b");
+    assert_eq!(chief_packs(page), ["pack-a", "pack-b"]);
+    let saved = mono::Roster::load(&locked(&s.store).unwrap()).unwrap();
+    assert_eq!(saved.chief.unwrap().emoji.packs, ["pack-a", "pack-b"]);
+    click(page, "mono-emoji-use-pack-a");
+    assert_eq!(chief_packs(page), ["pack-b"]);
+    click(page, "mono-emoji-use-pack-a");
+    // A pack leaving the library leaves the Chief's selection, saved with the roster.
+    let store = store(&s, page);
+    store.update(page, |st, cx| st.remove_pack("pack-a", cx));
+    page.run_until_parked();
+    assert_eq!(chief_packs(page), ["pack-b"]);
+    let saved = mono::Roster::load(&locked(&s.store).unwrap()).unwrap();
+    assert_eq!(saved.chief.unwrap().emoji.packs, ["pack-b"]);
+}
+
 mod web_pictures {
     use super::*;
     use base64::Engine as _;
@@ -689,5 +734,56 @@ mod web_pictures {
             .expect("the switch is on and the library is loaded");
         assert_eq!(source.session, s.session.to_string());
         assert_eq!(source.packs, ["pack-a"]);
+    }
+
+    #[gpui::test]
+    fn the_chief_emoji_source_and_files_follow_the_chief_setting(cx: &mut TestAppContext) {
+        let (s, mut visual) = open(cx);
+        visual.run_until_parked();
+        two_packs(&s, &mut visual);
+        let chief = |enabled: bool, visual: &mut VisualTestContext| {
+            s.manager.update(visual, |m, _| {
+                let chief = m.roster.chief.get_or_insert_with(Default::default);
+                chief.session_id = Some(77);
+                chief.emoji = emoji::MonoEmoji {
+                    enabled,
+                    frequency: emoji::Frequency::Sometimes,
+                    packs: vec!["pack-a".into()],
+                };
+            });
+        };
+        let source = |visual: &VisualTestContext| {
+            s.manager.read_with(visual, |m, cx| {
+                m.mobile_emoji_source(crate::monos::CHIEF_ID, cx)
+            })
+        };
+        let fetch_chief = |hash: &str, visual: &mut VisualTestContext| {
+            let slot: Arc<Mutex<Option<Result<serde_json::Value, Code>>>> = Default::default();
+            let out = slot.clone();
+            s.manager.update(visual, |m, cx| {
+                let task = m.mobile_emoji_file(crate::monos::CHIEF_ID, hash, cx);
+                cx.spawn(async move |_, _| *out.lock().unwrap() = Some(task.await))
+                    .detach();
+            });
+            visual.run_until_parked();
+            let answer = slot.lock().unwrap().clone();
+            answer.expect("the read finished")
+        };
+        chief(false, &mut visual);
+        assert!(
+            source(&visual).is_none(),
+            "no picks with the Chief's switch off"
+        );
+        assert_eq!(fetch_chief("hash-a.png", &mut visual), Err(Code::NotFound));
+        chief(true, &mut visual);
+        let source = source(&visual).expect("the Chief's switch is on and the library loaded");
+        assert_eq!(source.session, "77");
+        assert_eq!(source.packs, ["pack-a"]);
+        assert_eq!(
+            fetch_chief("hash-a.png", &mut visual).unwrap()["mime"],
+            "image/png"
+        );
+        // A pack the Chief did not select stays out of reach.
+        assert_eq!(fetch_chief("hash-c.png", &mut visual), Err(Code::NotFound));
     }
 }

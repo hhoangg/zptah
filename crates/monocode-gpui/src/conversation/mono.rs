@@ -6,7 +6,6 @@ use std::path::PathBuf;
 #[derive(Default)]
 pub(super) struct ChatState {
     pub(super) pending: Vec<Message>,
-    pub(super) emoji: bool,
     pub(super) delivered: std::collections::HashSet<String>,
     pub(super) sending: Option<String>,
     pub(super) failed: Vec<(String, String)>,
@@ -16,6 +15,8 @@ pub(super) struct ChatState {
     /// The setting pills' anchors, by `ComposerMenu::Setting` index.
     pub(super) setting_anchors: Vec<AnchorSlot>,
 }
+/// The emoji the Add menu offers where the system has no character palette to open.
+const QUICK_EMOJI: [&str; 8] = ["👍", "❤️", "🙂", "🎉", "👀", "✨", "🙏", "🚀"];
 pub(crate) struct Submitted {
     pub text: String,
     pub attachments: Vec<PathBuf>,
@@ -1170,8 +1171,8 @@ impl Conversation {
                     .child(self.approval_shelf(window, cx))
                     .child({
                         let composer = div()
+                            .debug_selector(|| "mono-composer-wrap".into())
                             .child(self.mono_composer_box(window, cx))
-                            .child(self.mono_composer_tools(cx))
                             .into_any_element();
                         let focus = self.input.focus_handle(cx);
                         let card = self.questions.front().map(|(card, _)| card);
@@ -1186,6 +1187,32 @@ impl Conversation {
     #[cfg(test)]
     pub(crate) fn mono_menus_open(&self) -> (bool, bool) {
         (self.mono_ui.models.is_some(), self.menu.is_some())
+    }
+    /// The rows of the open composer menu: each action's id and whether it is checked.
+    #[cfg(test)]
+    pub(crate) fn open_menu_rows(&self, cx: &App) -> Vec<(String, bool)> {
+        self.menu
+            .as_ref()
+            .map(|open| open.menu.read(cx).rows_for_test())
+            .unwrap_or_default()
+    }
+    /// The ids of the submenu rows of the action `id` in the open composer menu.
+    #[cfg(test)]
+    pub(crate) fn open_menu_submenu(&self, id: &str, cx: &App) -> Vec<String> {
+        self.menu
+            .as_ref()
+            .map(|open| open.menu.read(cx).submenu_ids_for_test(id))
+            .unwrap_or_default()
+    }
+    /// Picks `id` in the open composer menu as a click on its row would.
+    #[cfg(all(test, not(target_os = "macos")))]
+    pub(crate) fn pick_open_menu(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(open) = &self.menu {
+            let id = SharedString::from(id.to_owned());
+            open.menu.update(cx, |_, cx| {
+                cx.emit(crate::popover::MenuEvent::Picked(id, None))
+            });
+        }
     }
     /// `ModelPicker` with `hideSettings`: its trigger opens the model list.
     pub(super) fn toggle_mono_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1339,6 +1366,7 @@ impl Conversation {
             || self.menu_is(ComposerMenu::Recent)
             || self.mono_ui.models.is_some();
         let kind = Kind::from_id(&self.summary.provider);
+        let meter = self.mono_context_meter(cx);
         div()
             .id("mono-composer")
             .debug_selector(|| "mono-composer".into())
@@ -1373,102 +1401,95 @@ impl Conversation {
                     .pb(px(14.))
                     .child(self.completion.clone()),
             )
-            .child(
-                div()
-                    .debug_selector(|| "mono-composer-toolbar".into())
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .px_2()
-                    .pb(px(10.))
-                    .child(
-                        div()
-                            .flex_1()
+            .child(self.composer_toolbar(
+                "mono-composer-toolbar",
+                {
+                    let mut middle: Vec<AnyElement> = vec![
+                        tool_pill("mono-model", "Model")
+                            .debug_selector(|| "mono-model".into())
                             .min_w_0()
-                            .overflow_hidden()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                tool_pill("mono-model", "Model")
-                                    .debug_selector(|| "mono-model".into())
-                                    .min_w_0()
-                                    .max_w(px(220.))
-                                    .flex_shrink(1.)
-                                    .aria_label(format!(
-                                        "{}, {}{}",
-                                        kind.label(),
-                                        self.model_label(),
-                                        trigger_effort
-                                            .as_ref()
-                                            .map(|effort| format!(", effort {effort}"))
-                                            .unwrap_or_default()
-                                    ))
-                                    .aria_expanded(models_open)
-                                    .child(self.model_anchor.probe())
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.mono_ui.models = None;
-                                        this.toggle_menu(ComposerMenu::Model, window, cx)
-                                    }))
-                                    .on_mouse_down(
-                                        MouseButton::Right,
-                                        cx.listener(|this, _, window, cx| {
-                                            cx.stop_propagation();
-                                            this.open_recent_models(window, cx)
-                                        }),
-                                    )
-                                    .child(provider_icon(&self.summary.provider, 16.))
-                                    .child(pill_label(self.model_label()))
-                                    .when_some(trigger_effort, |d, effort| {
-                                        d.child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .text_size(px(11.))
-                                                .text_color(content(0.5))
-                                                .child(effort),
-                                        )
-                                    })
-                                    .when(trigger_fast, |d| d.child(fast_bolt()))
-                                    .child(icon("chevron-down", 12.)),
+                            .max_w(px(220.))
+                            .flex_shrink(1.)
+                            .aria_label(format!(
+                                "{}, {}{}",
+                                kind.label(),
+                                self.model_label(),
+                                trigger_effort
+                                    .as_ref()
+                                    .map(|effort| format!(", effort {effort}"))
+                                    .unwrap_or_default()
+                            ))
+                            .aria_expanded(models_open)
+                            .child(self.model_anchor.probe())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.mono_ui.models = None;
+                                this.toggle_menu(ComposerMenu::Model, window, cx)
+                            }))
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_recent_models(window, cx)
+                                }),
                             )
-                            .children(controls)
+                            .child(provider_icon(&self.summary.provider, 16.))
+                            .child(pill_label(self.model_label()))
+                            .when_some(trigger_effort, |d, effort| {
+                                d.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_size(px(11.))
+                                        .text_color(content(0.5))
+                                        .child(effort),
+                                )
+                            })
+                            .when(trigger_fast, |d| d.child(fast_bolt()))
+                            .child(icon("chevron-down", 12.))
+                            .into_any_element(),
+                    ];
+                    middle.extend(controls);
+                    middle.push(
+                        tool_pill("mono-access", "Access")
+                            .aria_label(format!("Access, {}", self.settings.access.label()))
+                            .aria_expanded(self.menu_is(ComposerMenu::Access))
+                            .child(self.access_anchor.probe())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_menu(ComposerMenu::Access, window, cx)
+                            }))
                             .child(
-                                tool_pill("mono-access", "Access")
-                                    .aria_label(format!("Access, {}", self.settings.access.label()))
-                                    .aria_expanded(self.menu_is(ComposerMenu::Access))
-                                    .child(self.access_anchor.probe())
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.toggle_menu(ComposerMenu::Access, window, cx)
-                                    }))
-                                    .child(
-                                        icon(
-                                            match self.settings.access {
-                                                AccessMode::FullAccess => "shield-alert",
-                                                AccessMode::AutoAcceptEdits => "pencil-edit",
-                                                AccessMode::Auto => "sparkles",
-                                                _ => "square-lock",
-                                            },
-                                            14.,
-                                        )
-                                        .text_color(
-                                            if self.settings.access == AccessMode::FullAccess {
-                                                tint(AMBER_400, 0.9)
-                                            } else {
-                                                content(1.)
-                                            },
-                                        ),
-                                    )
-                                    .child(pill_label(self.settings.access.label()))
-                                    .child(icon("chevron-down", 12.)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(|| "mono-send".into())
-                            .flex_shrink_0()
-                            .child(self.action(has_value, window, cx)),
-                    ),
-            )
+                                icon(
+                                    match self.settings.access {
+                                        AccessMode::FullAccess => "shield-alert",
+                                        AccessMode::AutoAcceptEdits => "pencil-edit",
+                                        AccessMode::Auto => "sparkles",
+                                        _ => "square-lock",
+                                    },
+                                    14.,
+                                )
+                                .text_color(
+                                    if self.settings.access == AccessMode::FullAccess {
+                                        tint(AMBER_400, 0.9)
+                                    } else {
+                                        content(1.)
+                                    },
+                                ),
+                            )
+                            .child(pill_label(self.settings.access.label()))
+                            .child(icon("chevron-down", 12.))
+                            .into_any_element(),
+                    );
+                    middle
+                },
+                vec![
+                    meter,
+                    div()
+                        .debug_selector(|| "mono-send".into())
+                        .flex_shrink_0()
+                        .child(self.action(has_value, window, cx))
+                        .into_any_element(),
+                ],
+                cx,
+            ))
             .children(self.attachment_drop_overlay(12.))
             .into_any_element()
     }
@@ -1605,10 +1626,47 @@ impl Conversation {
         }
         pills
     }
-    /// Under the box: attach and emoji on the left, the context meter on the
-    /// right.
-    fn mono_composer_tools(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let tool = crate::composer_box::tool;
+    /// The "Emoji" row of the Add menu. macOS opens the system character palette; elsewhere a
+    /// submenu lists a few common emoji to insert into the message.
+    pub(super) fn emoji_menu_action(&self) -> MenuAction {
+        let action = MenuAction::new("emoji", "Emoji")
+            .icon("smile")
+            .description("Insert an emoji into the message");
+        if cfg!(target_os = "macos") {
+            action
+        } else {
+            action.submenu(
+                QUICK_EMOJI
+                    .into_iter()
+                    .map(|emoji| MenuAction::new(format!("emoji:{emoji}"), emoji))
+                    .collect(),
+            )
+        }
+    }
+    /// Handle a pick of the Add menu's emoji row. Returns whether `id` was one.
+    pub(super) fn emoji_menu_pick(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if id == "emoji" {
+            window.focus(&self.input.focus_handle(cx), cx);
+            window.show_character_palette();
+            return true;
+        }
+        let Some(emoji) = id.strip_prefix("emoji:") else {
+            return false;
+        };
+        window.focus(&self.input.focus_handle(cx), cx);
+        self.input.update(cx, |input, cx| {
+            input.replace_text_in_range(None, emoji, window, cx)
+        });
+        true
+    }
+    /// How full the current thread of this Mono is, as a ring in the composer toolbar. A Mono is
+    /// one long conversation; it rotates threads itself.
+    fn mono_context_meter(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let ratio = self.context.and_then(|usage| usage.ratio());
         let headline = ratio
             .map(|r| format!("{:.0}% context used", r * 100.))
@@ -1621,126 +1679,58 @@ impl Conversation {
             )
         });
         div()
-            .min_w_0()
+            .id("mono-context-meter")
+            .debug_selector(|| "mono-context-meter".into())
+            .role(Role::Image)
+            .aria_label(format!(
+                "{headline}{}",
+                detail
+                    .as_ref()
+                    .map(|s| format!(", {s}"))
+                    .unwrap_or_default()
+            ))
+            .flex_shrink_0()
+            .size(px(26.))
+            .rounded_full()
             .flex()
             .items_center()
-            .gap(px(2.))
-            .pt_1()
-            .pl_1()
-            // The box's 1px border plus its toolbar's 8px: the meter sits
-            // straight under send.
-            .pr(px(9.))
-            .child(
-                crate::composer_box::attach_tool("mono-attach")
-                    .on_click(cx.listener(|this, _, _, cx| this.choose_attachments(cx))),
-            )
-            .child(
-                tool("mono-emoji", "Add emoji")
-                    .when(self.mono_ui.emoji, |d| d.bg(content(0.08)))
-                    .child(
-                        icon("smile", 13.)
-                            .text_color(content(if self.mono_ui.emoji { 1. } else { 0.55 }))
-                            .group_hover("mono-emoji", |s| s.text_color(content(1.))),
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if cfg!(target_os = "macos") {
-                            window.focus(&this.input.focus_handle(cx), cx);
-                            window.show_character_palette();
-                            return;
-                        }
-                        this.mono_ui.emoji = !this.mono_ui.emoji;
-                        cx.notify();
-                    })),
-            )
-            .when(self.mono_ui.emoji, |d| {
+            .justify_center()
+            .hover(|s| s.bg(content(0.08)))
+            .child(self.context_anchor.probe())
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                this.context_hovered = *hovered;
+                cx.notify();
+            }))
+            .child(crate::context_meter::ring(ratio.unwrap_or(0.)))
+            .when(self.context_hovered, |d| {
                 d.child(
-                    div().flex().gap_1().children(
-                        ["👍", "❤️", "🙂", "🎉", "👀", "✨", "🙏", "🚀"]
-                            .into_iter()
-                            .enumerate()
-                            .map(|(ix, emoji)| {
-                                div()
-                                    .id(("mono-emoji", ix))
-                                    .text_size(px(18.))
-                                    .rounded_md()
-                                    .hover(|s| s.bg(content(0.1)))
-                                    .child(emoji)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.input.update(cx, |i, cx| {
-                                            i.replace_text_in_range(None, emoji, window, cx)
-                                        });
-                                        this.mono_ui.emoji = false;
-                                        cx.notify();
-                                    }))
+                    popover(
+                        "mono-context-tooltip",
+                        Anchor::Slot(self.context_anchor.clone()),
+                    )
+                    .side(Side::Top)
+                    .align(Align::End)
+                    .max_width(240.)
+                    .padding(10.)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .text_color(content(1.))
+                            .child(headline)
+                            .when_some(detail, |d, detail| {
+                                d.child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(content(0.5))
+                                        .child(detail),
+                                )
                             }),
                     ),
                 )
             })
-            .child(
-                div()
-                    .ml_auto()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        // A Mono is one long conversation; this is how full its
-                        // current thread is. It rotates threads itself.
-                        div()
-                            .id("mono-context-meter")
-                            .debug_selector(|| "mono-context-meter".into())
-                            .role(Role::Image)
-                            .aria_label(format!(
-                                "{headline}{}",
-                                detail
-                                    .as_ref()
-                                    .map(|s| format!(", {s}"))
-                                    .unwrap_or_default()
-                            ))
-                            .flex_shrink_0()
-                            .size(px(26.))
-                            .rounded_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .hover(|s| s.bg(content(0.08)))
-                            .child(self.context_anchor.probe())
-                            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                                this.context_hovered = *hovered;
-                                cx.notify();
-                            }))
-                            .child(crate::context_meter::ring(ratio.unwrap_or(0.)))
-                            .when(self.context_hovered, |d| {
-                                d.child(
-                                    popover(
-                                        "mono-context-tooltip",
-                                        Anchor::Slot(self.context_anchor.clone()),
-                                    )
-                                    .side(Side::Top)
-                                    .align(Align::End)
-                                    .max_width(240.)
-                                    .padding(10.)
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .text_size(px(12.))
-                                            .line_height(px(16.))
-                                            .text_color(content(1.))
-                                            .child(headline)
-                                            .when_some(detail, |d, detail| {
-                                                d.child(
-                                                    div()
-                                                        .text_size(px(11.))
-                                                        .text_color(content(0.5))
-                                                        .child(detail),
-                                                )
-                                            }),
-                                    ),
-                                )
-                            }),
-                    ),
-            )
             .into_any_element()
     }
 }

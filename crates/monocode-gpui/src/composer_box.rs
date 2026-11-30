@@ -89,7 +89,7 @@ pub(crate) fn send_button(id: &'static str, ready: bool) -> Stateful<Div> {
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
-/// A 26px round tool button under the field (attach, emoji...). `id` is also
+/// A 26px round tool button under a field (the Today note composer's attach). `id` is also
 /// its hover group.
 pub(crate) fn tool(id: &'static str, label: &'static str) -> Stateful<Div> {
     div()

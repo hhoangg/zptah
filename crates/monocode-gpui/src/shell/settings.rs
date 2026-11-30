@@ -207,13 +207,7 @@ impl Shell {
             &view,
             window,
             |this, _, event: &SettingsEvent, window, cx| match event {
-                SettingsEvent::Section(section) => {
-                    // Picked from the sidebar: Chief settings in their usual order.
-                    if let Some(monos) = this.monos.clone() {
-                        monos.update(cx, |monos, cx| monos.set_chief_history_first(false, cx));
-                    }
-                    this.select_settings(*section, cx)
-                }
+                SettingsEvent::Section(section) => this.select_settings(*section, cx),
                 SettingsEvent::ManageInboxProvider(provider) => {
                     this.open_inbox(window, cx);
                     if let Some(inbox) = &this.inbox {

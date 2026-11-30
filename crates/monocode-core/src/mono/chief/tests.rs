@@ -979,3 +979,87 @@ fn a_fenced_value_comes_back_as_the_plain_text() {
     )
     .is_ok());
 }
+
+fn chief_files() -> files::AgentFiles {
+    files::AgentFiles {
+        id: FILES_ID.into(),
+        dir: String::new(),
+        soul: None,
+        soul_hash: String::new(),
+        memory: String::new(),
+        memory_hash: String::new(),
+        memory_path: String::new(),
+        topics: Vec::new(),
+    }
+}
+
+#[test]
+fn a_chief_without_emoji_settings_loads_with_them_off_and_does_not_write_them() {
+    let old: Chief = serde_json::from_str(r#"{"sessionId":3}"#).unwrap();
+    assert_eq!(old.emoji, crate::mono::emoji::MonoEmoji::default());
+    assert!(!old.emoji.enabled);
+    let saved = serde_json::to_value(&old).unwrap();
+    assert!(saved.get("emoji").is_none());
+}
+
+#[test]
+fn the_chief_emoji_setting_round_trips_through_the_roster() {
+    let mut chief = Chief::default();
+    chief.emoji.enabled = true;
+    chief.emoji.frequency = crate::mono::emoji::Frequency::Often;
+    chief.emoji.set_pack("pack-1", true);
+    let roster = Roster {
+        chief: Some(chief.clone()),
+        ..Default::default()
+    };
+    let raw = serde_json::to_string(&roster).unwrap();
+    assert!(raw.contains("\"emoji\":{"));
+    let back: Roster = serde_json::from_str(&raw).unwrap();
+    assert_eq!(back.chief, Some(chief));
+    assert!(back.chief.unwrap().emoji.uses("pack-1"));
+}
+
+#[test]
+fn the_chief_prompt_has_emoji_guidance_only_when_its_switch_is_on() {
+    use crate::mono::emoji::{self, Emoji, Format, Library};
+    let dir = std::env::temp_dir().join(format!("monocode-chief-emoji-{}", crate::mono::new_id()));
+    let mut library = Library::default();
+    let pack = library.add_pack(
+        "Pack",
+        None,
+        vec![Emoji {
+            file: "a.png".into(),
+            hash: "hash-a".into(),
+            name: "a".into(),
+            format: Format::Png,
+            emotion: Some("happy".into()),
+        }],
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+    emoji::save(&dir, &library).unwrap();
+    let mut chief = Chief::default();
+    chief.emoji.set_pack(&pack, true);
+    let prompt = |chief: &Chief| {
+        let block = emoji::turn_block(&dir, &chief.emoji);
+        context(chief, &chief_files(), true, block.as_deref())
+    };
+    // Packs chosen but the switch off: nothing is added.
+    assert!(!prompt(&chief).contains("<emoji>"));
+    chief.emoji.enabled = true;
+    let on = prompt(&chief);
+    let (memory, block, end) = (
+        on.find("</memory>").unwrap(),
+        on.find("<emoji>").unwrap(),
+        on.find("</monocode_context>").unwrap(),
+    );
+    assert!(memory < block && block < end);
+    assert!(on.contains("- happy:"));
+    // Switched off again: the block is gone.
+    chief.emoji.enabled = false;
+    assert!(!prompt(&chief).contains("<emoji>"));
+    // On, but no pack selected: no pictures to offer, so no block.
+    chief.emoji.enabled = true;
+    chief.emoji.packs.clear();
+    assert!(!prompt(&chief).contains("<emoji>"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

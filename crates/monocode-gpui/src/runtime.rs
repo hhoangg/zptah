@@ -535,19 +535,16 @@ fn run_turn_using(
                 .as_deref()
                 .and_then(|r| serde_json::from_str::<serde_json::Value>(r).ok())
                 .and_then(|r| r["rules"].as_str().map(str::to_owned));
-            // A library that cannot be read adds no emoji block; the turn still runs. Reading never
-            // removes anything.
-            let emoji = (mono.mono.emoji.enabled && chief.is_none())
-                .then(|| {
-                    monocode_core::mono::emoji::load(&monocode_core::mono::emoji::dir_for_root(
-                        &mono.root,
-                    ))
-                    .ok()
-                })
-                .flatten()
-                .and_then(|loaded| {
-                    monocode_core::mono::emoji::context_block(&loaded.library, &mono.mono.emoji)
-                });
+            // The Chief and a Mono share one library and one block; only their settings differ.
+            let (emoji_settings, emoji_dir) = match chief {
+                // The Chief's root is the app data folder itself.
+                Some(chief) => (&chief.emoji, monocode_core::mono::emoji::dir(&mono.root)),
+                None => (
+                    &mono.mono.emoji,
+                    monocode_core::mono::emoji::dir_for_root(&mono.root),
+                ),
+            };
+            let emoji = monocode_core::mono::emoji::turn_block(&emoji_dir, emoji_settings);
             let in_system = monocode_core::mono::rules_in_system(
                 kind,
                 provider_id.is_some(),
@@ -555,7 +552,9 @@ fn run_turn_using(
                 &rules,
             );
             let added = match chief {
-                Some(chief) => monocode_core::mono::chief::context(chief, &files, in_system),
+                Some(chief) => {
+                    monocode_core::mono::chief::context(chief, &files, in_system, emoji.as_deref())
+                }
                 None => monocode_core::mono::context(
                     &mono.mono,
                     &files,

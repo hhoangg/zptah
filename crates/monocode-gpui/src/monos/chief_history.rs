@@ -84,16 +84,6 @@ pub(super) fn history_rows(proposals: &[Proposal], roster: &Roster) -> Vec<Histo
 }
 
 impl Monos {
-    /// Whether Settings > Chief puts its History section first.
-    pub(crate) fn chief_history_first(&self) -> bool {
-        self.chief_history_first
-    }
-    pub(crate) fn set_chief_history_first(&mut self, first: bool, cx: &mut Context<Self>) {
-        if self.chief_history_first != first {
-            self.chief_history_first = first;
-            cx.notify();
-        }
-    }
     /// The Chief's command log (`<app data>/chief/commands.jsonl`).
     pub(crate) fn chief_log_path(&self) -> std::path::PathBuf {
         core_chief::dir(&self.chief_root()).join(core_chief::AUDIT_FILE)
