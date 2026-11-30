@@ -188,6 +188,80 @@ pub(super) fn selection(run: &WorkflowRun, picked: Option<&str>) -> Option<Strin
     }
 }
 
+/// The persisted id of the session a card shows when it is clicked: the card is a session step
+/// that has started and was not skipped. A card of another kind, one that has not started and one
+/// that was skipped show the inspector instead.
+pub(super) fn step_session(run: &WorkflowRun, key: &str) -> Option<String> {
+    let node = *node_runs_by_key(run).get(key)?;
+    let is_session = run
+        .definition
+        .nodes
+        .iter()
+        .any(|n| n.id == node.node_id && matches!(n.kind, NodeKind::Session { .. }));
+    let started = !matches!(
+        status_of(Some(node)),
+        RunNodeStatus::Pending | RunNodeStatus::Skipped
+    );
+    if is_session && started {
+        node.session_id.clone()
+    } else {
+        None
+    }
+}
+
+/// Which of its card's sessions `persisted` is, when the card has several: "Round 2" for a
+/// finished or current round of a loop, "Attempt 1" for a session an interrupted run left. A card
+/// with one session has no name (a For each item is already in the card's heading).
+pub(super) fn session_name(run: &WorkflowRun, key: &str, persisted: &str) -> Option<String> {
+    let node = *node_runs_by_key(run).get(key)?;
+    let rounds: Vec<_> = node
+        .history
+        .iter()
+        .flatten()
+        .filter(|round| round.session_id.is_some())
+        .collect();
+    let attempts = node.interrupted_sessions.as_deref().unwrap_or_default();
+    if rounds.is_empty() && attempts.is_empty() {
+        return None;
+    }
+    if let Some(round) = rounds
+        .iter()
+        .find(|round| round.session_id.as_deref() == Some(persisted))
+    {
+        return Some(format!("Round {}", round.round));
+    }
+    if let Some(at) = attempts.iter().position(|id| id == persisted) {
+        return Some(format!("Attempt {}", at + 1));
+    }
+    if node.session_id.as_deref() != Some(persisted) {
+        return None;
+    }
+    Some(if rounds.is_empty() {
+        format!("Attempt {}", attempts.len() + 1)
+    } else {
+        format!("Round {}", node.round)
+    })
+}
+
+/// The card whose sessions include `persisted`: its current one, a finished round's or an
+/// earlier attempt's.
+pub(super) fn node_key_of_session(run: &WorkflowRun, persisted: &str) -> Option<String> {
+    run.nodes
+        .iter()
+        .find(|n| {
+            n.session_id.as_deref() == Some(persisted)
+                || n.history
+                    .iter()
+                    .flatten()
+                    .any(|round| round.session_id.as_deref() == Some(persisted))
+                || n.interrupted_sessions
+                    .iter()
+                    .flatten()
+                    .any(|id| id == persisted)
+        })
+        .map(|n| node_run_key(&n.node_id, &n.branch))
+}
+
 // --- the details ------------------------------------------------------------------------------
 
 /// How long a node took, as the details say it.

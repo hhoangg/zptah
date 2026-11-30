@@ -139,7 +139,6 @@ impl BoardField {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::monos) enum BoardPick {
     Checkout(String),
-    NestUnder(String),
     RunsIn(String),
     Effort(String),
     /// The app account of a session step's harness (empty: the default account).
@@ -174,9 +173,8 @@ pub(in crate::monos) enum BoardPick {
     EventKind(String),
     EventProject(String),
     EventSpace(String),
-    /// The access, and the session folder, of a session step.
+    /// The access of a session step.
     Access(String),
-    Folder(String),
 }
 
 /// The loop being asked for after a connection back up a branch.

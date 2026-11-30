@@ -88,22 +88,6 @@ fn utf16_slices_never_split_a_character() {
 }
 
 #[test]
-fn the_workflow_folder_is_named_after_the_workflow() {
-    assert_eq!(workflow_folder_name("Ship it"), "Ship it");
-    // White space runs collapse and the ends are trimmed.
-    assert_eq!(workflow_folder_name("  Ship \n\t it  "), "Ship it");
-    assert_eq!(workflow_folder_name("   "), "Workflow");
-}
-
-#[test]
-fn the_workflow_folder_name_stays_within_100_characters() {
-    let name = workflow_folder_name(&"w".repeat(300));
-    assert_eq!(name.encode_utf16().count(), 100);
-    let wide = workflow_folder_name(&"😀".repeat(300));
-    assert!(wide.encode_utf16().count() <= 100);
-}
-
-#[test]
 fn a_turn_maps_to_the_outcome_a_run_reads() {
     use crate::conversation::{TurnEnd, WorkflowTurn};
     let turn = |end| WorkflowTurn {
@@ -454,8 +438,10 @@ fn a_run_starts_a_session_per_node_and_posts_one_report(cx: &mut TestAppContext)
     assert_eq!(request.project, "/code/app");
     assert!(!request.new_worktree);
     assert!(request.prompt.contains("Do dev") && request.prompt.contains("app workflow.output"));
-    // The session is filed in the workflow's own folder, named after it.
-    assert_eq!(request.folder_name.as_deref(), Some("Ship it"));
+    // The session is marked as the one of this step of this run, which keeps it out of the lists.
+    assert_eq!(request.step.workflow_id, run.workflow_id);
+    assert_eq!(request.step.run_id, "run-1");
+    assert_eq!(request.step.node_id, "dev");
 
     assert_eq!(w.posts.len(), 1);
     let post = &w.posts[0];
@@ -965,7 +951,9 @@ fn a_session_that_ends_in_error_fails_its_node_with_the_error(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn it_nests_under_another_nodes_session_and_uses_its_worktree(cx: &mut TestAppContext) {
+fn it_uses_another_nodes_worktree_and_ignores_the_nest_under_a_file_still_has(
+    cx: &mut TestAppContext,
+) {
     let def = workflow(
         vec![
             trigger(),
@@ -985,9 +973,9 @@ fn it_nests_under_another_nodes_session_and_uses_its_worktree(cx: &mut TestAppCo
     let w = rig.fake.world();
     let second = &w.starts[1];
     assert!(!second.new_worktree);
-    assert_eq!(second.parent_session_id.as_deref(), Some("s1"));
+    // `nestUnder` still parses, but the runner no longer nests: the request has no parent.
     assert_eq!(second.worktree_cwd.as_deref(), Some("/code/app-wt-s1"));
-    assert_eq!(second.folder_name, w.starts[0].folder_name);
+    assert_eq!(second.step.node_id, "review");
 }
 
 #[gpui::test]
@@ -1046,7 +1034,7 @@ fn it_fails_the_node_when_the_worktree_it_wants_is_not_there(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn every_session_of_a_workflow_is_filed_in_the_folder_named_after_it(cx: &mut TestAppContext) {
+fn every_session_of_a_run_is_marked_with_its_workflow_run_and_node(cx: &mut TestAppContext) {
     let def = workflow(
         vec![
             trigger(),
@@ -1065,10 +1053,17 @@ fn every_session_of_a_workflow_is_filed_in_the_folder_named_after_it(cx: &mut Te
     cx.run_until_parked();
     assert_eq!(rig.last_run().status, RunStatus::Done);
     let w = rig.fake.world();
-    // The folder is the workflow's, whatever the project and the run: the host finds it by name
-    // in the project's folders or makes it.
-    let folders: Vec<_> = w.starts.iter().map(|s| s.folder_name.as_deref()).collect();
-    assert_eq!(folders, [Some("Ship it"), Some("Ship it"), Some("Ship it")]);
+    // Whatever the project, each session names the step it is for.
+    let steps: Vec<_> = w
+        .starts
+        .iter()
+        .map(|s| (s.step.run_id.as_str(), s.step.node_id.as_str()))
+        .collect();
+    assert_eq!(
+        steps,
+        [("run-1", "dev"), ("run-1", "docs"), ("run-1", "more")]
+    );
+    assert!(w.starts.iter().all(|s| s.step.workflow_id == def.id));
     assert_eq!(w.starts[0].project, "/code/app");
     assert_eq!(w.starts[1].project, "/code/lib");
 }

@@ -281,7 +281,7 @@ fn the_inspector_says_why_a_stored_model_is_not_available(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn the_checkout_nest_and_if_fields_write_their_values(cx: &mut TestAppContext) {
+fn the_checkout_and_if_fields_write_their_values(cx: &mut TestAppContext) {
     let s = setup(cx);
     let mut visual = open_board(&s, &ticket(json!({})), cx);
     let visual = &mut visual;
@@ -295,11 +295,6 @@ fn the_checkout_nest_and_if_fields_write_their_values(cx: &mut TestAppContext) {
         panic!()
     };
     assert_eq!(checkout, Checkout::WorktreeOf("fetch".into()));
-    pick(&s, visual, BoardPick::NestUnder("review".into()), "");
-    let NodeKind::Session { nest_under, .. } = node_of(&s, visual, "review").kind else {
-        panic!()
-    };
-    assert_eq!(nest_under, None);
     do_with(&s, visual, |m, cx| m.board_add(NodeType::If, cx));
     let check = node_ids(&s, visual)
         .into_iter()
@@ -1015,7 +1010,6 @@ fn every_select_of_a_step_is_the_shared_full_width_field(cx: &mut TestAppContext
         // The account row is the same shared field.
         "wf-pick:Account(\"fetch\")",
         "wf-pick:Checkout(\"fetch\")",
-        "wf-pick:NestUnder(\"fetch\")",
     ] {
         let field = visual
             .debug_bounds(selector)

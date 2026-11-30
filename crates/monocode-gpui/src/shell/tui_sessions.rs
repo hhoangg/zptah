@@ -134,15 +134,6 @@ impl Shell {
         Some(tui)
     }
 
-    /// Gives a session a tab without showing it, so `sync_tui` finds it open and keeps its CLI
-    /// alive, and the focused project and the keyboard stay where they are.
-    pub(super) fn place_background_tab(&mut self, id: i64) {
-        if !self.workspace.tabs.contains(&id) {
-            self.workspace.tabs.push(id);
-            self.workspace.title_order.push(TitleTab::Session(id));
-        }
-    }
-
     /// Opens the terminal session's pane and starts its CLI with `prompt` as the first prompt,
     /// without waiting to be shown (a background run has no one looking at it).
     pub(super) fn start_tui_with_prompt(
@@ -189,11 +180,13 @@ impl Shell {
             }
         }
         let open: HashSet<i64> = self.workspace.open_sessions().into_iter().collect();
+        // A step's CLI stays alive in no tab while its run works with it, and while the Workflows
+        // board shows it (`shown`); it goes when neither holds.
         let gone: Vec<i64> = self
             .tui_sessions
             .keys()
             .copied()
-            .filter(|id| !open.contains(id))
+            .filter(|id| !open.contains(id) && !shown.contains(id) && !self.step_tuis.contains(id))
             .collect();
         for id in gone {
             self.stop_tui(id, cx);

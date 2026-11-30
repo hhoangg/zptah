@@ -30,29 +30,6 @@ pub(crate) use runner::{SessionRequest, WaitNotice};
 pub(crate) use schedule::begin_quit;
 pub(crate) use waits::WaitBanner;
 
-/// The persisted ids of every session the run files name, for the zap badge. Blocks (reads the
-/// files): use it off the UI thread.
-pub(crate) fn run_session_ids(dir: &WorkflowsDir) -> Vec<String> {
-    use monocode_core::mono::workflows::store::{load_runs, load_workflows};
-    let Ok(loaded) = load_workflows(dir) else {
-        return Vec::new();
-    };
-    let mut ids = Vec::new();
-    for workflow in &loaded.workflows {
-        for run in load_runs(dir, &workflow.id).unwrap_or_default() {
-            for node in &run.nodes {
-                ids.extend(node.session_id.clone());
-                for round in node.history.iter().flatten() {
-                    ids.extend(round.session_id.clone());
-                }
-            }
-        }
-    }
-    ids.sort();
-    ids.dedup();
-    ids
-}
-
 /// How the app judges what a workflow needs, injected so tests never reach real CLIs, shells or
 /// MCP servers.
 #[derive(Clone, Copy)]

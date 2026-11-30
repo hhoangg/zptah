@@ -41,6 +41,27 @@ impl Shell {
         })
     }
 
+    /// The project's recent chats a task can be continued in, newest first.
+    fn today_candidates(&self, project: Option<&str>, cx: &App) -> Vec<SessionRow> {
+        let mut recent: Vec<&Session> = project
+            .iter()
+            .flat_map(|project| {
+                self.session_summaries
+                    .values()
+                    .filter(|s| s.cwd == *project)
+            })
+            // A terminal session has no composer to leave a mention in, and a step's session
+            // is seen on its run page, not continued from a task.
+            .filter(|s| !s.archived && !runs_in_terminal(s) && !self.is_workflow_step(s.id))
+            .collect();
+        recent.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
+        recent
+            .into_iter()
+            .take(CONTINUE_LIMIT)
+            .filter_map(|s| self.today_session_row(s.id, cx))
+            .collect()
+    }
+
     /// Pushes the selected task's sessions to the Today page while it is on
     /// screen: its linked ones, and the project's recent chats to continue in.
     /// Cheap when nothing changed; `Today` ignores an equal snapshot.
@@ -56,22 +77,7 @@ impl Shell {
             .into_iter()
             .filter_map(|id| self.today_session_row(id, cx))
             .collect();
-        let mut recent: Vec<&Session> = project
-            .iter()
-            .flat_map(|project| {
-                self.session_summaries
-                    .values()
-                    .filter(|s| s.cwd == *project)
-            })
-            // A terminal session has no composer to leave a mention in.
-            .filter(|s| !s.archived && !runs_in_terminal(s))
-            .collect();
-        recent.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
-        let candidates: Vec<SessionRow> = recent
-            .into_iter()
-            .take(CONTINUE_LIMIT)
-            .filter_map(|s| self.today_session_row(s.id, cx))
-            .collect();
+        let candidates = self.today_candidates(project.as_deref(), cx);
         today.update(cx, |today, cx| {
             today.set_session_rows(linked, candidates, cx)
         });
@@ -172,6 +178,35 @@ mod tests {
             .read(cx)
             .content
             .to_string()
+    }
+
+    #[gpui::test]
+    fn a_step_session_is_never_offered_to_continue_a_task_in(cx: &mut TestAppContext) {
+        let (window, saved, _) = crate::shell::tests::window(cx);
+        window
+            .update(cx, |shell, _, cx| {
+                let cwd = shell.session_summaries[&saved].cwd.clone();
+                let ids = |shell: &Shell, cx: &App| {
+                    shell
+                        .today_candidates(Some(&cwd), cx)
+                        .into_iter()
+                        .map(|row| row.id)
+                        .collect::<Vec<_>>()
+                };
+                assert!(ids(shell, cx).contains(&saved));
+                shell.workflow_step_started(
+                    saved,
+                    &saved.to_string(),
+                    monocode_core::store::WorkflowStepMark {
+                        workflow_id: "wf-aaaaaaaa".into(),
+                        run_id: "run-1".into(),
+                        node_id: "dev".into(),
+                    },
+                    cx,
+                );
+                assert!(!ids(shell, cx).contains(&saved));
+            })
+            .unwrap();
     }
 
     #[gpui::test]

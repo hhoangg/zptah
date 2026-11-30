@@ -62,6 +62,8 @@ pub(super) struct RunPage {
     /// Outputs shown whole, by `<node key>:<name>`.
     pub(super) show_all: HashSet<String>,
     pub(super) canvas: Option<Entity<GraphCanvas>>,
+    /// The session shown in the right column in place of the inspector.
+    pub(super) shown: Option<super::run_session::ShownSession>,
     _events: Option<Subscription>,
 }
 
@@ -70,6 +72,22 @@ impl RunPage {
     pub(super) fn view(&self) -> Option<RunView> {
         let run = self.run.as_ref()?;
         Some(self.chosen.unwrap_or_else(|| default_run_view(run)))
+    }
+}
+
+/// Where the run's worktree started from: the workflow's base branch when it names one, else the
+/// short commit it was made at.
+pub(super) fn worktree_base(run: &WorkflowRun, commit: &str) -> String {
+    match run
+        .definition
+        .workspace
+        .base_branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|branch| !branch.is_empty())
+    {
+        Some(branch) => branch.to_owned(),
+        None => commit.chars().take(8).collect(),
     }
 }
 
@@ -234,6 +252,7 @@ impl Monos {
             ..RunPage::default()
         };
         self.run_view_read(workflow, cx);
+        self.run_session_width_read(cx);
         self.run_page_sync(cx);
     }
 
@@ -313,6 +332,7 @@ impl Monos {
     }
 
     pub(super) fn run_page_rebuild_at(&mut self, now: u64, cx: &mut Context<Self>) {
+        self.run_shown_sync(cx);
         let page = &mut self.wf.run;
         let (Some(run), Some(view)) = (page.run.as_ref(), page.view()) else {
             page.selection = None;
@@ -340,9 +360,14 @@ impl Monos {
     }
 
     fn run_graph_event(&mut self, event: &GraphEvent, cx: &mut Context<Self>) {
+        if let GraphEvent::Select(key) = event {
+            self.wf.run.picked = Some(key.clone());
+            self.run_pick_card(key, cx);
+            self.run_page_rebuild(cx);
+            return;
+        }
         let page = &mut self.wf.run;
         match event {
-            GraphEvent::Select(key) => page.picked = Some(key.clone()),
             GraphEvent::PickItem { group, index } => {
                 page.picks.entry(group.clone()).or_default().item = Some(*index);
             }
@@ -393,12 +418,24 @@ impl Monos {
         );
     }
 
-    /// Opens a session the run used, as the app opens any session.
+    /// Opens a session the run used. One of the run on this page shows beside the canvas; any
+    /// other opens as the app opens any session. The id is resolved like the runner does, so a
+    /// shared database's ids and `remote:` ids work as well as a plain number.
     pub(super) fn open_run_session(&mut self, session: &str, cx: &mut Context<Self>) {
         self.workflow_said(None, true, cx);
-        match session.parse::<i64>() {
-            Ok(id) => cx.emit(OpenWorkflowSession(id)),
-            Err(_) => self.workflow_said(Some("Could not open this session.".into()), true, cx),
+        let here = self.wf.run.run.as_ref().and_then(|run| {
+            let key = node_key_of_session(run, session)?;
+            Some((step_session(run, &key).as_deref() == Some(session), key))
+        });
+        if let Some((current, key)) = here {
+            self.wf.run.picked = Some(key.clone());
+            self.run_show_session(&key, session.to_owned(), current, cx);
+            self.run_page_rebuild(cx);
+            return;
+        }
+        match self.run_local_session(session, cx) {
+            Some(id) => cx.emit(OpenWorkflowSession(id)),
+            None => self.workflow_said(Some("Could not open this session.".into()), true, cx),
         }
     }
 
@@ -417,10 +454,28 @@ impl Monos {
         let focus = self.wf.focus_canvas;
         let list = (!focus).then(|| self.runs_list(scope, &workflow, picked.as_deref(), cx));
         let center = self.run_center(scope, &workflow, picked.is_some(), cx);
-        let inspector = (!focus).then(|| self.run_inspector(picked.is_some(), scope.color, cx));
+        // A session that started shows in the right column in place of the inspector.
+        let inspector = (!focus).then(|| {
+            if picked.is_some() && self.wf.run.shown.is_some() {
+                self.run_session_column(scope.color, cx)
+            } else {
+                self.run_inspector(picked.is_some(), scope.color, cx)
+            }
+        });
         div()
             .id("mono-workflow-run-page")
             .debug_selector(|| "mono-workflow-run-page".into())
+            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
+                this.run_session_drag(f32::from(event.position.x), cx)
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.run_session_drop(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.run_session_drop(cx)),
+            )
             .flex_1()
             .min_h_0()
             .min_w_0()
@@ -833,7 +888,24 @@ impl Monos {
                             .debug_selector(|| "wf-run-remove-tree".into())
                             .on_click(cx.listener(|this, _, _, cx| this.run_tree_open(cx))),
                     )
-                }),
+                })
+                .child({
+                    let path = tree.path.clone();
+                    crate::modal::ghost_button("wf-run-open-terminal", "Open in terminal")
+                        .debug_selector(|| "wf-run-open-terminal".into())
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(OpenWorkflowTerminal(path.clone()))
+                        }))
+                })
+                // Where the run started from, to tell what it changed.
+                .child(
+                    div()
+                        .id("wf-run-worktree-base")
+                        .debug_selector(|| "wf-run-worktree-base".into())
+                        .flex_shrink_0()
+                        .text_color(content(0.45))
+                        .child(format!("from {}", worktree_base(run, &tree.base))),
+                ),
         ))
     }
 

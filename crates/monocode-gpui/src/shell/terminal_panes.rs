@@ -224,11 +224,24 @@ impl Shell {
     /// Title bar placement: a fresh shell opens as its own title tab. With
     /// no session to borrow a scope from, it opens in the dock instead.
     pub(super) fn new_title_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let cwd = self.terminal_cwd(cx);
+        self.new_title_terminal_at(cwd, window, cx);
+    }
+
+    /// `new_title_terminal` rooted in `cwd` (a workflow run's worktree, say).
+    pub(super) fn new_title_terminal_at(
+        &mut self,
+        cwd: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(owner) = self.terminal_owner() else {
-            self.new_terminal(window, cx);
+            // No session to borrow a scope from: a dock terminal, in `cwd`. The dock is in the
+            // workspace, so an app view (the board) is left first.
+            self.leave_app_views(cx);
+            self.new_terminal_at(cwd, window, cx);
             return;
         };
-        let cwd = self.terminal_cwd(cx);
         let terminal = self.spawn_terminal(cwd.clone(), cx);
         let pane = self.workspace.next_pane_id();
         self.workspace

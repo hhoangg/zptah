@@ -323,7 +323,9 @@ fn clicking_a_node_shows_its_details_and_round_history(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn a_nodes_session_opens_as_an_app_session(cx: &mut TestAppContext) {
+fn a_nodes_session_shows_beside_the_canvas_and_one_outside_the_run_opens_as_an_app_session(
+    cx: &mut TestAppContext,
+) {
     let s = setup(cx);
     // A session the app lists, as a workflow run leaves them.
     let session = s
@@ -347,18 +349,37 @@ fn a_nodes_session_opens_as_an_app_session(cx: &mut TestAppContext) {
     // A node without a session has nothing to open.
     click(visual, "wf-node-report");
     assert!(visual.debug_bounds("wf-open-session").is_none());
+    // The session card shows its session beside the canvas, in place of the inspector.
     click(visual, "wf-node-dev");
+    assert!(visual.debug_bounds("wf-session-column").is_some());
+    assert!(visual.debug_bounds("wf-open-session").is_none());
+    cx.update(crate::shell::bind_keys);
+    // Back on the inspector, its Open session button shows the same view, with no notice and
+    // without leaving the Workflows view.
+    visual.simulate_keystrokes("escape");
+    settle(&s, visual);
     click(visual, "wf-open-session");
     assert_eq!(page_notice(&s, visual), None);
-    // The session opens as the app opens any session: the Workflows view is left for it.
-    assert!(visual.debug_bounds("workflows-view").is_none());
+    assert!(visual.debug_bounds("wf-session-column").is_some());
+    assert!(visual.debug_bounds("workflows-view").is_some());
     assert_eq!(
-        s.window
-            .update(visual, |shell, _, _| shell.workspace.active)
-            .unwrap(),
-        Some(session)
+        route(&s, visual),
+        Some(WfRoute::Run(A.into(), "run-1".into()))
     );
-    assert_eq!(route(&s, visual), None, "the view is closed with its page");
+    // A session that is not one of the run's opens as the app opens any session.
+    let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = opened.clone();
+    visual
+        .update(|_, cx| {
+            cx.subscribe(&s.manager, move |_, event: &OpenWorkflowSession, _| {
+                seen.borrow_mut().push(event.0)
+            })
+        })
+        .detach();
+    s.manager.update(visual, |m, cx| {
+        m.open_run_session(&s.session.to_string(), cx)
+    });
+    assert_eq!(*opened.borrow(), vec![s.session]);
 }
 
 #[gpui::test]

@@ -31,6 +31,7 @@ use monocode_core::mono::workflows::{
     template::render_template,
     validate::{DecisionModelSource, decision_model_for},
 };
+use monocode_core::store::WorkflowStepMark;
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeSet, HashMap, HashSet},
@@ -55,7 +56,7 @@ pub(crate) use host::Live;
 pub(in crate::workflows) use host::model_harness;
 #[cfg(test)]
 pub(crate) use host::{trusting_preflight, trusting_probe};
-use text::{cap_map, cap_string, clip, utf16_tail, workflow_folder_name};
+use text::{cap_map, cap_string, clip, utf16_tail};
 
 pub(crate) type Fut<T> = Pin<Box<dyn Future<Output = T>>>;
 
@@ -130,7 +131,7 @@ struct Exec {
     nudge: Nudge,
     flushed: Nudge,
     waits: Waits,
-    /// Sessions start one at a time so the first makes the run's folder and the rest reuse it.
+    /// Sessions start one at a time, so a step that reuses what an earlier one made finds it.
     starts: Gate,
     /// Worktrees of For each branches are made one at a time, so a branch gets exactly one.
     trees: Gate,
@@ -770,11 +771,9 @@ impl Exec {
                     harness,
                     model,
                     effort,
-                    nest_under,
                     timeout_minutes,
                     target,
                     account,
-                    folder,
                     ..
                 },
             ..
@@ -889,10 +888,14 @@ impl Exec {
                     );
                 }
             }
-            let parent_session_id = nest_under
-                .as_ref()
-                .and_then(|parent| self.session_of(parent, &branch));
-            let folder_name = workflow_folder_name(&self.state.borrow().run.definition.name);
+            let step = {
+                let state = self.state.borrow();
+                WorkflowStepMark {
+                    workflow_id: state.run.workflow_id.clone(),
+                    run_id: state.run.id.clone(),
+                    node_id: node_id.clone(),
+                }
+            };
             let is_cloud = cloud.is_some();
             // Only a step that asks for a new instance creates one: a later round or a resumed
             // step goes on in an instance that exists.
@@ -927,10 +930,7 @@ impl Exec {
                 account: account.filter(|a| !a.trim().is_empty() && !is_cloud),
                 new_worktree: checkout == Checkout::NewWorktree,
                 worktree_cwd,
-                parent_session_id,
-                folder_name: Some(folder_name),
-                // A folder is for local sessions: a cloud one is filed by its instance.
-                folder_id: folder.filter(|_| !is_cloud),
+                step,
                 access,
                 work_item: work_item.filter(|_| !is_cloud),
                 target: cloud,

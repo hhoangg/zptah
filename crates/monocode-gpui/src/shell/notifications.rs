@@ -451,6 +451,19 @@ impl Shell {
     }
 
     pub(super) fn notice_session_visible(&self, id: i64, cx: &App) -> bool {
+        // The board shows a step's session beside its canvas, in no tab: the user watching it
+        // in the active window is not told about it.
+        if self.active_app_view == Some(app_views::AppView::Workflows)
+            && self.settings.is_none()
+            && !self.search_page()
+            && self.window_active
+            && self
+                .monos
+                .as_ref()
+                .is_some_and(|m| m.read(cx).workflow_hosted_session() == Some(id))
+        {
+            return true;
+        }
         if self.app_view_open() || self.settings.is_some() || self.search_page() {
             return false;
         }
@@ -804,6 +817,11 @@ impl Shell {
                     }
                 };
                 this.close_settings(window, cx);
+                // A step's session is not opened in a tab: its run page shows it.
+                if this.open_workflow_step(id, window, cx) {
+                    window.activate_window();
+                    return;
+                }
                 this.leave_app_views(cx);
                 this.leave_app_search(cx);
                 if let Some(monos) = this.monos.clone()
@@ -1481,6 +1499,36 @@ impl Shell {
 mod tests {
     use super::*;
     use gpui::{TestAppContext, VisualTestContext};
+
+    #[gpui::test]
+    fn a_notice_of_a_step_session_opens_the_board(cx: &mut TestAppContext) {
+        let (window, saved, _) = crate::shell::tests::window(cx);
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        window
+            .update(visual, |shell, _, cx| {
+                shell.workflow_step_started(
+                    saved,
+                    &saved.to_string(),
+                    monocode_core::store::WorkflowStepMark {
+                        workflow_id: "wf-aaaaaaaa".into(),
+                        run_id: "run-1".into(),
+                        node_id: "dev".into(),
+                    },
+                    cx,
+                );
+                shell.open_notice_target(Target::Session(saved), cx);
+            })
+            .unwrap();
+        visual.run_until_parked();
+        window
+            .read_with(visual, |shell, _| {
+                assert_eq!(
+                    shell.active_app_view,
+                    Some(crate::shell::app_views::AppView::Workflows)
+                );
+            })
+            .unwrap();
+    }
 
     #[gpui::test]
     fn error_cards_share_top_right_stack_and_dismiss_independently(cx: &mut TestAppContext) {

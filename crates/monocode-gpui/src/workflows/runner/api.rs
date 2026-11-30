@@ -101,13 +101,9 @@ pub(crate) struct SessionRequest {
     /// `workspaceMode: "worktree"`: a new worktree for the session.
     pub new_worktree: bool,
     pub worktree_cwd: Option<String>,
-    pub parent_session_id: Option<String>,
-    /// The sidebar folder the session is filed in: the workflow's own, made on demand and shared
-    /// by all its runs.
-    pub folder_name: Option<String>,
-    /// The session folder the node chose (D31). It wins over `folder_name`; a folder that is gone
-    /// falls back to `folder_name`. Local sessions only.
-    pub folder_id: Option<String>,
+    /// The step the session is started for. It is marked in the store when the session is made,
+    /// which keeps the session out of the sidebar, the catalog and the title tabs.
+    pub step: monocode_core::store::WorkflowStepMark,
     /// How much the agent may do without asking (an `AccessMode` id). The node's `access`, else
     /// `auto-accept-edits`.
     pub access: String,

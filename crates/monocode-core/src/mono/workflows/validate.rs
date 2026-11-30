@@ -1216,7 +1216,6 @@ impl<'a> Checker<'a> {
                 output,
                 harness,
                 model,
-                nest_under,
                 timeout_minutes,
                 target,
                 account,
@@ -1293,9 +1292,7 @@ impl<'a> Checker<'a> {
                         );
                     }
                 }
-                if let Some(target) = nest_under {
-                    self.check_session_ref(target, "nestUnder", node);
-                }
+                // `nestUnder` still parses, but the runner ignores it: nothing to check.
                 self.check_timeout(node, *timeout_minutes);
             }
             NodeKind::Command {

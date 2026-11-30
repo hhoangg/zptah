@@ -57,6 +57,10 @@ impl Shell {
             .order
             .iter()
             .filter_map(|id| {
+                // A step's agent is watched on its run page, not in the sidebar.
+                if self.is_workflow_step(*id) {
+                    return None;
+                }
                 let view = self.sessions.get(id)?.read(cx);
                 let done = !view.busy && self.unseen_finished.contains(id);
                 if view.summary.archived || !(view.responding() || done) {
@@ -386,5 +390,33 @@ impl Shell {
                 cx.notify();
             }))
             .into_any()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn a_step_session_is_not_a_live_agent_of_the_sidebar(cx: &mut TestAppContext) {
+        let (window, saved, _) = crate::shell::tests::window(cx);
+        window
+            .update(cx, |shell, _, cx| {
+                // A finished turn nobody saw yet is a live agent card.
+                shell.unseen_finished.insert(saved);
+                assert!(shell.live_agents(cx).iter().any(|a| a.id == saved));
+                shell.workflow_step_started(
+                    saved,
+                    &saved.to_string(),
+                    monocode_core::store::WorkflowStepMark {
+                        workflow_id: "wf-aaaaaaaa".into(),
+                        run_id: "run-1".into(),
+                        node_id: "dev".into(),
+                    },
+                    cx,
+                );
+                assert!(!shell.live_agents(cx).iter().any(|a| a.id == saved));
+            })
+            .unwrap();
     }
 }

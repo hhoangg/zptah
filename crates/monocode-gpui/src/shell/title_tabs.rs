@@ -94,6 +94,7 @@ impl Shell {
                         // A cloud session's cwd is its remote path; it belongs to the
                         // local project it twins.
                         self.session_summaries.contains_key(&session)
+                            && !self.is_workflow_step(session)
                             && self.project_of(
                                 session,
                                 &self.session_metadata(session, cx).summary.cwd,
