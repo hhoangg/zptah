@@ -2,8 +2,12 @@
 //! positioned divs, the dots behind and the edges are painted, and the view answers the wheel,
 //! a drag on the background, a pinch and the zoom buttons. It only reports what was picked
 //! ([`GraphEvent`]); the page that owns it decides what a pick means.
-use super::geometry::{Curve, Viewport, fit_scene, zoom_about, zoom_in, zoom_out};
-use super::hit::{EDGE_SLOP, HandleKind, dragged_to, drop_target, edge_near, past_threshold};
+use super::geometry::{
+    Curve, Side, Viewport, fit_scene, preview_curve, zoom_about, zoom_in, zoom_out,
+};
+use super::hit::{
+    EDGE_SLOP, HandleKind, card_under, dragged_to, drop_target, edge_near, past_threshold,
+};
 use super::scene::{RoutedEdge, Scene};
 use crate::monos::*;
 use crate::popover::AnchorSlot;
@@ -67,8 +71,6 @@ pub(super) struct Connection {
     pub source: String,
     pub kind: HandleKind,
     pub from: Point,
-    /// Started from a handle on the top of a card (a loop that arcs over the cards).
-    pub above: bool,
     pub to: Point,
     /// The card it would connect to if let go now.
     pub hover: Option<String>,
@@ -117,10 +119,16 @@ pub(in crate::monos) struct GraphCanvas {
     /// The card being carried: it is drawn above the layers, which leave it out, so each step of
     /// the carry draws one card and not all of them.
     lifted: Option<String>,
+    /// The card the pointer is over on the board (the margin of half a handle counts): its
+    /// handles are shown.
+    pub(super) hovered: Option<String>,
 }
 
 impl EventEmitter<GraphEvent> for GraphCanvas {}
 
+/// How far outside a card (graph pixels) the pointer still counts as over it: a handle sticks
+/// out by half its size.
+const HANDLE_REACH: f32 = 8.;
 /// Pixels a click may move and still be a click, not the end of a pan.
 const CLICK_SLOP: f64 = 4.;
 /// Dots of the background: one every this many graph pixels.
@@ -156,6 +164,7 @@ impl GraphCanvas {
             root_focus: None,
             layers: None,
             lifted: None,
+            hovered: None,
         }
     }
 
@@ -260,14 +269,12 @@ impl GraphCanvas {
         source: &str,
         kind: HandleKind,
         from: Point,
-        above: bool,
         at: gpui::Point<Pixels>,
     ) {
         self.connection = Some(Connection {
             source: source.to_string(),
             kind,
             from,
-            above,
             to: from,
             hover: None,
             at,
@@ -424,6 +431,7 @@ impl GraphCanvas {
             return;
         }
         let Some(drag) = self.drag else {
+            self.hover(event.position, cx);
             return;
         };
         if event.pressed_button != Some(MouseButton::Left) {
@@ -436,6 +444,25 @@ impl GraphCanvas {
             ..drag.view
         };
         self.changed(cx);
+    }
+
+    /// The pointer moved over the board with nothing in hand: the card under it shows its
+    /// handles (those that start a link are drawn, and pressable, only then).
+    fn hover(&mut self, at: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        if !self.editable {
+            return;
+        }
+        // A pointer over some other part of the window maps to a place of the canvas that holds
+        // a card only where the card is itself clipped, so no check that it is on the canvas.
+        let hovered = card_under(
+            self.view.to_graph(self.local(at)),
+            &self.scene.nodes,
+            HANDLE_REACH,
+        );
+        if hovered != self.hovered {
+            self.hovered = hovered;
+            self.changed(cx);
+        }
     }
 
     /// The pointer moved with a card or a connection in hand.
@@ -634,14 +661,15 @@ impl GraphCanvas {
     fn edges(&self) -> impl IntoElement {
         let (scene, view, accent) = (self.scene.clone(), self.view, self.color);
         let connection = self.connection.clone();
+        let editable = self.editable;
         canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
                 for edge in &scene.edges {
-                    paint_edge(edge, view, accent, bounds.origin, window);
+                    paint_edge(edge, editable, view, accent, bounds.origin, window);
                 }
                 if let Some(c) = &connection {
-                    paint_connection(c, view, accent, bounds.origin, window);
+                    paint_connection(c, &scene, view, accent, bounds.origin, window);
                 }
             },
         )
@@ -813,6 +841,7 @@ fn stroke_poly(
 
 fn paint_edge(
     edge: &RoutedEdge,
+    editable: bool,
     view: Viewport,
     accent: u32,
     origin: gpui::Point<Pixels>,
@@ -847,6 +876,14 @@ fn paint_edge(
     } else {
         (color, width)
     };
+    // On the board, a link that has to go through a card is drawn in the error tone (the cards
+    // do not move: the person does).
+    let (color, accent) = if editable && edge.crossed {
+        let danger = crate::theme::danger_color();
+        (danger, danger)
+    } else {
+        (color, accent)
+    };
     stroke_poly(&edge.poly, view, origin, width, dash, color, window);
     if let Some([tip, a, b]) = edge.arrow {
         let to = |p: Point| {
@@ -864,17 +901,27 @@ fn paint_edge(
     }
 }
 
-/// The line from a handle to the pointer while a connection is drawn.
+/// The line from a handle to the card under the pointer (or the pointer) while a connection is
+/// drawn.
 fn paint_connection(
     c: &Connection,
+    scene: &Scene,
     view: Viewport,
     accent: u32,
     origin: gpui::Point<Pixels>,
     window: &mut Window,
 ) {
-    let curve = match c.kind {
-        HandleKind::LoopOut | HandleKind::LoopIn => Curve::loop_back(c.from, c.to, c.above),
-        _ => Curve::link(c.from, c.to),
+    // The wire leaves its handle (the right of a card, the bottom for a loop) and goes the way
+    // the router would send a link to the card under the pointer, or to the pointer itself.
+    let side = match c.kind {
+        HandleKind::LoopOut | HandleKind::LoopIn => Side::Bottom,
+        _ => Side::Right,
+    };
+    let rect_of = |id: &str| scene.nodes.iter().find(|n| n.flow.id == id).map(|n| n.rect);
+    let target = c.hover.as_deref().and_then(rect_of);
+    let curve = match rect_of(&c.source) {
+        Some(source) => preview_curve(c.from, side, source, target, c.to),
+        None => Curve::between(c.from, side, c.to, Side::Left),
     };
     stroke_poly(
         &curve.flatten(),

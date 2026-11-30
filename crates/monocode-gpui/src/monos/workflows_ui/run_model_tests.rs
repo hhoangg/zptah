@@ -2,7 +2,7 @@
 //! window: what the graph of a run shows (cards, lanes, tabs, rounds), which node is picked when
 //! none was, and what the details of a node say. The rest of the two files runs in a real page
 //! in `run_tests.rs`.
-use super::graph::{BarKind, Scene};
+use super::graph::{BarKind, Rect, Scene};
 use super::run_model::*;
 use monocode_core::mono::workflows::{
     board_model::FlowKind,
@@ -808,4 +808,68 @@ fn a_session_is_found_on_the_card_that_ran_it_in_any_round_or_attempt() {
     assert_eq!(node_key_of_session(&run, "s-other"), None);
     // Only the current one is what a click on the card shows.
     assert_eq!(step_session(&run, "dev|").as_deref(), Some("s-now"));
+}
+
+#[test]
+fn a_loop_inside_a_lane_stays_in_its_lane_and_never_runs_over_a_lane_bar() {
+    let w = workflow(
+        json!([
+            {"id": "start", "type": "manual"},
+            {"id": "each", "type": "forEach", "in": "{{trigger.tickets}}", "title": "Tickets"},
+            session("dev", json!({"parent": "each"})),
+            session("review", json!({"parent": "each"})),
+        ]),
+        json!([
+            {"from": "start", "to": "each"},
+            {"from": "dev", "to": "review"},
+            {"from": "review", "to": "dev", "loop": {"maxRounds": 3, "decide": "ai"}},
+        ]),
+    );
+    let mut nodes = vec![
+        nr("start", "", "done", json!({})),
+        nr("each", "", "running", json!({})),
+    ];
+    for i in 0..3 {
+        nodes.push(nr("dev", &format!("each#{i}"), "running", json!({})));
+        nodes.push(nr("review", &format!("each#{i}"), "pending", json!({})));
+    }
+    let items: Vec<Value> = (1..=3)
+        .map(|i| json!({"title": format!("Ticket {i}")}))
+        .collect();
+    let run = run_of(&w, "running", json!({"each": items}), Value::Array(nodes));
+    let s = scene(&run, RunView::Lanes);
+    let bars: Vec<Rect> = s.bars.iter().map(|b| b.rect).collect();
+    let loops: Vec<_> = s.edges.iter().filter(|e| e.is_loop).collect();
+    assert_eq!(loops.len(), 3);
+    for edge in loops {
+        let lane = edge.id.rsplit_once('@').map_or("", |(_, b)| b).to_string();
+        let cards: Vec<Rect> = s
+            .nodes
+            .iter()
+            .filter(|n| n.flow.id.ends_with(&format!("@{lane}")))
+            .map(|n| n.rect)
+            .collect();
+        let (top, bottom) = (
+            cards.iter().map(|r| r.y).fold(f32::MAX, f32::min),
+            cards.iter().map(|r| r.bottom()).fold(f32::MIN, f32::max),
+        );
+        // The next lane's title is the first thing under this lane.
+        let next_bar = bars
+            .iter()
+            .filter(|b| b.y > bottom)
+            .map(|b| b.y)
+            .fold(f32::MAX, f32::min);
+        for p in &edge.poly {
+            assert!(p.y >= top - 0.01, "{}: {p:?} above its cards", edge.id);
+            assert!(p.y <= bottom + 36. + 0.5, "{}: {p:?} too deep", edge.id);
+            assert!(p.y < next_bar, "{}: {p:?} reaches the next lane", edge.id);
+            assert!(
+                !bars
+                    .iter()
+                    .any(|b| p.x > b.x && p.x < b.right() && p.y > b.y && p.y < b.bottom()),
+                "{}: {p:?} is on a lane bar",
+                edge.id
+            );
+        }
+    }
 }

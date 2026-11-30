@@ -23,10 +23,10 @@ const RED: u32 = 0xef4444;
 const TILE_ALPHA: f32 = 0.16;
 /// About how wide a character of a port label is, at its 11 pixel size.
 const PORT_CHAR: f32 = 6.;
-/// How far right of its out a port label starts.
+/// How far right of its handle the name of a branch without a link starts.
 const PORT_LABEL_GAP: f32 = 8.;
-/// How wide a port label may be: the room between a card and the next column, less the gap and
-/// the arrowhead.
+/// How wide the name of a branch may be on its link: the room between a card and the next column,
+/// less a gap and the arrowhead.
 const PORT_LABEL_W: f32 = GAP_X - PORT_LABEL_GAP - 12.;
 
 fn hue(color: u32, alpha: f32) -> Hsla {
@@ -284,9 +284,10 @@ impl GraphCanvas {
     }
 
     /// The small rings on the sides of a card on the board: pressing one starts a connection.
-    /// Lines come out of the right (an If has two) and arrive at the left, and loops leave and
-    /// arrive at the bottom (or the top, where they arc over the cards);
-    /// while a connection is drawn the ones it could land on light up.
+    /// Lines come out of the right (an If has two) and loops leave at the bottom; the rings
+    /// that start a connection show only while the pointer is over the card or the card is
+    /// picked (a link may leave by any side now, so a ring that is not wanted would sit beside an
+    /// unused one). While a connection is drawn the cards it could land on light up.
     fn handle_dots(&mut self, node: &SceneNode, cx: &mut Context<Self>) -> Vec<AnyElement> {
         if !self.editable {
             return Vec::new();
@@ -294,19 +295,16 @@ impl GraphCanvas {
         let connecting = self.connection.clone();
         let hit = self.scaled(16.).max(10.);
         let group: SharedString = format!("wf-card-{}", node.flow.id).into();
+        let shown = self.handles_shown(node);
+        let hovered = self.hovered.as_deref() == Some(node.flow.id.as_str());
         handles_of(node)
             .into_iter()
+            // A handle that starts a link is not there (so not pressable) until the pointer is
+            // over its card or the card is picked.
+            .filter(|h| shown || !matches!(h.kind, HandleKind::Out(_) | HandleKind::LoopOut))
             .map(|handle| {
                 let (x, y) = (handle.at.x - node.rect.x, handle.at.y - node.rect.y);
                 let leaves = matches!(handle.kind, HandleKind::Out(_) | HandleKind::LoopOut);
-                let loops = node.loops;
-                let used = match (&handle.kind, handle.top) {
-                    (HandleKind::LoopOut, false) => loops.out_bottom,
-                    (HandleKind::LoopOut, true) => loops.out_top,
-                    (HandleKind::LoopIn, false) => loops.in_bottom,
-                    (HandleKind::LoopIn, true) => loops.in_top,
-                    _ => false,
-                };
                 let target = connecting.as_ref().is_some_and(|c| {
                     let from = match &c.kind {
                         HandleKind::Out(h) => h.as_deref(),
@@ -314,9 +312,11 @@ impl GraphCanvas {
                     };
                     !leaves && self.may_connect(&c.source, from, &node.flow.id)
                 });
+                // Handles that start a link: full while the pointer is over the card, half when
+                // the card is only picked. The in handle shows when the card is hovered too.
                 let rest = match handle.kind {
-                    HandleKind::Out(_) => 0.5,
-                    HandleKind::LoopOut | HandleKind::LoopIn if used => 1.,
+                    HandleKind::Out(_) | HandleKind::LoopOut if hovered => 1.,
+                    HandleKind::Out(_) | HandleKind::LoopOut => 0.5,
                     _ => 0.,
                 };
                 let ring = div()
@@ -333,12 +333,7 @@ impl GraphCanvas {
                     .bg(pane_fill());
                 let id = node.flow.id.clone();
                 let kind = handle.kind.clone();
-                let selector = format!(
-                    "wf-handle-{}-{}{}",
-                    node.flow.id,
-                    handle_name(&handle.kind),
-                    if handle.top { "-top" } else { "" }
-                );
+                let selector = format!("wf-handle-{}-{}", node.flow.id, handle_name(&handle.kind));
                 div()
                     .id(SharedString::from(selector.clone()))
                     .debug_selector(move || selector.clone())
@@ -363,13 +358,7 @@ impl GraphCanvas {
                             cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                                 let focus = this.root_focus(cx);
                                 window.focus(&focus, cx);
-                                this.begin_connection(
-                                    &id,
-                                    kind.clone(),
-                                    handle.at,
-                                    handle.top,
-                                    event.position,
-                                );
+                                this.begin_connection(&id, kind.clone(), handle.at, event.position);
                                 this.changed(cx);
                                 cx.stop_propagation();
                             }),
@@ -379,6 +368,18 @@ impl GraphCanvas {
                     .into_any_element()
             })
             .collect()
+    }
+
+    /// Whether the handles that start a link are drawn: the pointer is over the card, the card
+    /// is picked, or a connection from it is being drawn.
+    fn handles_shown(&self, node: &SceneNode) -> bool {
+        self.editable
+            && (self.picked(node)
+                || self.hovered.as_deref() == Some(node.flow.id.as_str())
+                || self
+                    .connection
+                    .as_ref()
+                    .is_some_and(|c| c.source == node.flow.id))
     }
 
     fn click(&mut self, key: &Option<String>, event: &ClickEvent, cx: &mut Context<Self>) {
@@ -579,30 +580,42 @@ impl GraphCanvas {
             .children(handles)
             .into_any_element();
         let mut out = vec![card];
-        // Beside an If, which line is the true one and which the false one; beside a Switch,
-        // which line is which case. Each label starts just right of its out, above the line.
-        let outs = out_handles(&data.node);
-        for (index, word) in outs.iter().enumerate() {
-            let at = out_at(index, outs.len());
-            let (x, y) = self.at(Point {
-                x: node.rect.right() + PORT_LABEL_GAP,
-                y: node.rect.y + node.rect.h * at - 15.,
-            });
-            let width = port_label_width();
-            out.push(
-                div()
-                    .absolute()
-                    .left(x)
-                    .top(y)
-                    .w(self.px(width))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_size(self.px(11.))
-                    .line_height(self.px(14.))
-                    .text_color(content(0.42))
-                    .child(port_label(word, width))
-                    .into_any_element(),
-            );
+        // Beside an If or a Switch, the name of each branch that has no link yet, while its
+        // handles show (a branch with a link has its name on the link).
+        if self.handles_shown(node) {
+            let outs = out_handles(&data.node);
+            for (index, word) in outs.iter().enumerate() {
+                let linked = self
+                    .scene
+                    .edges
+                    .iter()
+                    .any(|e| e.source == node.flow.id && e.handle.as_deref() == Some(word));
+                if linked {
+                    continue;
+                }
+                let at = out_at(index, outs.len());
+                let (x, y) = self.at(Point {
+                    x: node.rect.right() + PORT_LABEL_GAP,
+                    y: node.rect.y + node.rect.h * at - 15.,
+                });
+                let width = port_label_width();
+                let selector = format!("wf-port-label-{}-{word}", node.flow.id);
+                out.push(
+                    div()
+                        .debug_selector(move || selector.clone())
+                        .absolute()
+                        .left(x)
+                        .top(y)
+                        .w(self.px(width))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_size(self.px(11.))
+                        .line_height(self.px(14.))
+                        .text_color(content(0.42))
+                        .child(port_label(word, width))
+                        .into_any_element(),
+                );
+            }
         }
         out
     }
@@ -777,14 +790,21 @@ impl GraphCanvas {
             .into_any_element()
     }
 
-    /// The pill on the loop edge: how many rounds at most (the tooltip says who decides).
+    /// The pill on an edge: how many rounds a loop runs at most (the tooltip says who decides),
+    /// or the name of the If or Switch branch the link is.
     pub(super) fn edge_label(&self, id: &str, label: &EdgeLabel) -> AnyElement {
         let (left, top) = self.at(Point {
             x: label.at.x,
             y: label.at.y - LABEL_H / 2.,
         });
         let full: SharedString = label.full.clone().into();
-        let selector = format!("wf-loop-label-{id}");
+        let kind = if label.branch { "branch" } else { "loop" };
+        let selector = format!("wf-{kind}-label-{id}");
+        let (fill, text) = if label.branch {
+            (content(0.08), content(0.6))
+        } else {
+            (hue(self.color, 0.12), hue(self.color, 1.))
+        };
         div()
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector.clone())
@@ -796,10 +816,10 @@ impl GraphCanvas {
             .items_center()
             .px(self.px(6.))
             .rounded_full()
-            .bg(hue(self.color, 0.12))
+            .bg(fill)
             .text_size(self.px(11.))
             .line_height(self.px(16.))
-            .text_color(hue(self.color, 1.))
+            .text_color(text)
             .whitespace_nowrap()
             .tooltip(move |_, cx| cx.new(|_| crate::theme::Tip(full.clone())).into())
             .child(label.text.clone())
