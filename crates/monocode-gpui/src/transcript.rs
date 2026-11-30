@@ -4856,9 +4856,7 @@ impl TranscriptView {
         self.host_changes.push(now);
         let alternating = self.host_changes.len() >= 2;
         if alternating && !std::mem::replace(&mut self.host_warned, true) {
-            crate::native_log::warn(
-                "the same transcript is drawn by two windows in turn; each draw resizes it",
-            );
+            log::warn!("the same transcript is drawn by two windows in turn; each draw resizes it");
         }
         alternating
     }
