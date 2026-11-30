@@ -467,7 +467,8 @@ fn code_io(kind: Kind, action: AuthAction, mode: SignInMode, io: Option<AuthIo>)
             }
     })
 }
-#[cfg(test)]
+/// Only the unix process tests call this wrapper; the app goes through `run_with`.
+#[cfg(all(test, unix))]
 fn run(
     command: Command,
     kind: Kind,
