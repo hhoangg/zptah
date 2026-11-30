@@ -7,6 +7,9 @@ import { ModelNamesContext } from "./modelNames";
 import { resetCollapsedToolCalls, setCollapsedToolCalls, TOOL_CALLS_KEY } from "./toolCallsSetting";
 import { TranscriptTurn } from "./TranscriptTurn";
 
+// A Mono reply asks the desktop for its capabilities; none are needed here.
+vi.mock(import("@/version"), async (original) => ({ ...(await original()), useCapability: () => false }));
+
 beforeAll(() => {
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as never;
   Element.prototype.hasPointerCapture ??= () => false;
@@ -296,5 +299,81 @@ describe("notices (F-41)", () => {
   it("titles the removed-account error specially", () => {
     show({ id: "t", items: [{ type: "notice", id: "n", text: "removed provider account X", error: true }] });
     expect(screen.getByRole("button", { name: "Account unavailable. View details" })).toBeInTheDocument();
+  });
+});
+
+describe("Mono reply divider", () => {
+  const text = (id: string) => ({ type: "text", id, text: `reply ${id}` });
+  const dividers = () => screen.queryAllByTestId("mono-reply-divider");
+  const mono = { name: "Mono" };
+
+  it("separates two back-to-back replies once, and three replies twice", () => {
+    const { unmount } = show({ id: "t", items: [text("a"), text("b")] }, {}, mono);
+    expect(dividers()).toHaveLength(1);
+    unmount();
+    show({ id: "t", items: [text("a"), text("b"), text("c")] }, {}, mono);
+    expect(dividers()).toHaveLength(2);
+  });
+
+  it("is a labelled separator whose drawing is hidden from screen readers", () => {
+    show({ id: "t", items: [text("a"), text("b")] }, {}, mono);
+    const separator = screen.getByRole("separator", { name: "New message" });
+    const svg = separator.querySelector("svg");
+    expect(svg?.getAttribute("aria-hidden")).toBe("true");
+    expect(svg?.getAttribute("focusable")).toBe("false");
+    expect(svg?.getAttribute("viewBox")).toBe("0 0 144 18");
+  });
+
+  it("is drawn as 3px cells across the whole 144px width", () => {
+    show({ id: "t", items: [text("a"), text("b")] }, {}, mono);
+    const d = dividers()[0]?.querySelector("path")?.getAttribute("d") ?? "";
+    const runs = [...d.matchAll(/M(\d+) (\d+)h(\d+)v3h-\d+z/g)].map((m) => [Number(m[1]), Number(m[2]), Number(m[3])] as const);
+    expect(runs.length).toBeGreaterThan(0);
+    expect(Math.min(...runs.map((r) => r[0]))).toBe(0);
+    expect(Math.max(...runs.map((r) => r[0] + r[2]))).toBeGreaterThan(138);
+    expect(Math.max(...runs.map((r) => r[0] + r[2]))).toBeLessThanOrEqual(144);
+    expect(runs.every((r) => r[0] % 3 === 0 && r[1] % 3 === 0 && r[2] % 3 === 0)).toBe(true);
+  });
+
+  it("is not drawn for a single reply", () => {
+    show({ id: "t", items: [text("a")] }, {}, mono);
+    expect(dividers()).toHaveLength(0);
+  });
+
+  it.each([
+    ["sessions", { type: "sessions", id: "x", sessions: [] }],
+    ["choices", { type: "choices", id: "x", options: ["A", "B"] }],
+    ["document", { type: "document", id: "x", documentId: "d", title: "Doc", kind: "markdown" }],
+    ["visual", { type: "visual", id: "x", title: "V", tree: {} }],
+    ["notice", { type: "notice", id: "x", text: "Note" }],
+    ["user", { type: "user", id: "x", text: "hi" }],
+  ])("is not drawn when a %s item sits between replies", (_name, between) => {
+    show({ id: "t", items: [text("a"), between, text("b")] } as Turn, {}, mono);
+    expect(dividers()).toHaveLength(0);
+  });
+
+  it("is not drawn before the first reply after a user message", () => {
+    show({ id: "t", items: [{ type: "user", id: "u", text: "hi" }, text("a")] }, {}, mono);
+    expect(dividers()).toHaveLength(0);
+  });
+
+  it("is not drawn in a chat that is not a Mono's", () => {
+    show({ id: "t", items: [text("a"), text("b")] });
+    expect(dividers()).toHaveLength(0);
+  });
+
+  it("is not drawn across two turns", () => {
+    render(
+      <TranscriptActionsContext value={{}}>
+        <TranscriptTurn turn={{ id: "t1", items: [text("a")] }} agent={mono} />
+        <TranscriptTurn turn={{ id: "t2", items: [text("b")] }} agent={mono} />
+      </TranscriptActionsContext>,
+    );
+    expect(dividers()).toHaveLength(0);
+  });
+
+  it("ignores unknown items between replies, as they are not rendered", () => {
+    show({ id: "t", items: [text("a"), { type: "from-the-future", id: "z" }, text("b")] } as Turn, {}, mono);
+    expect(dividers()).toHaveLength(1);
   });
 });
