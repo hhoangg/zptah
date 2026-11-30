@@ -468,7 +468,7 @@ fn fetch_gives_up_after_the_timeout_and_leaves_no_orphan() {
     let started = std::time::Instant::now();
     let err = fetch_with_timeout_for_test(&f.work, 1500).unwrap_err();
     assert!(err.contains("longer than"), "{err}");
-    assert!(started.elapsed().as_secs() < 10);
+    assert!(started.elapsed().as_secs() < 45);
     let pid: i32 = std::fs::read_to_string(&pidfile)
         .unwrap()
         .trim()

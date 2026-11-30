@@ -513,7 +513,8 @@ fn a_second_open_waits_a_bounded_time_for_the_first_upload_and_then_is_busy() {
         Some(Code::Busy)
     );
     assert!(started.elapsed() >= std::time::Duration::from_millis(200));
-    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    // The passed wait applied, not the 60 s default.
+    assert!(started.elapsed() < std::time::Duration::from_secs(30));
     assert_eq!(*store.puts.lock().unwrap(), 0);
     // Once it is done, the same call goes through.
     drop(held);

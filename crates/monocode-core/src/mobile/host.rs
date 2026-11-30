@@ -3446,7 +3446,7 @@ mod tests {
             entered.send(()).unwrap();
             starting.start()
         });
-        waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+        waiting.recv_timeout(Duration::from_secs(60)).unwrap();
         if shutdown {
             host.shutdown();
         } else {

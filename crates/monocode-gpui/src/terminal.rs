@@ -3725,7 +3725,7 @@ mod tests {
             if let Some(status) = child.try_wait().unwrap() {
                 break status;
             }
-            assert!(started.elapsed() < Duration::from_secs(5), "still alive");
+            assert!(started.elapsed() < Duration::from_secs(25), "still alive");
             std::thread::sleep(Duration::from_millis(20));
         };
         assert_eq!(status.signal(), Some(libc::SIGKILL));

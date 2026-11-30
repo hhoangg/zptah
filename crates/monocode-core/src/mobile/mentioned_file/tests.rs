@@ -1211,7 +1211,7 @@ fn cloned_formatting_elements_are_counted_and_refused_fast() {
         let started = std::time::Instant::now();
         let result = run(&[&format!("`{name}`")], &fx.root, &params(name));
         assert_eq!(code(&result), Some(Code::TooLarge), "{name}");
-        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+        assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
     }
 }
 

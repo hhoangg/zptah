@@ -2192,7 +2192,6 @@ else:
     #[test]
     fn a_timeout_on_a_long_operation_says_it_may_still_be_running() {
         let (endpoint, server) = slow_server(std::time::Duration::from_millis(600));
-        let started = std::time::Instant::now();
         let error = rpc_with(
             &endpoint,
             "t",
@@ -2203,8 +2202,8 @@ else:
             false,
         )
         .unwrap_err();
-        // The passed limit applied (not the 30 s default).
-        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        // The passed limit applied: the 30 s default would have let the 600 ms
+        // reply through and this call would not have failed.
         assert_eq!(error, MAY_STILL_RUN);
         // The client dropped the connection, so the late reply is never read.
         assert!(server.join().unwrap(), "the client should have hung up");

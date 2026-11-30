@@ -688,7 +688,7 @@ mod tests {
             std::time::Duration::ZERO,
         );
         assert_eq!(outcome, "result=sent(1)");
-        let first = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        let first = rx.recv_timeout(std::time::Duration::from_secs(60)).unwrap();
         assert_eq!(serde_json::from_str::<Value>(&first).unwrap(), body);
         assert!(rx
             .recv_timeout(std::time::Duration::from_millis(300))

@@ -89,7 +89,7 @@ fn a_failing_command_is_ok_with_success_false_and_a_bad_id_never_spawns() {
 #[test]
 fn abort_kills_a_running_command() {
     let dir = tempfile::tempdir().unwrap();
-    let ssh = fake_ssh(dir.path(), "echo started\nsleep 30");
+    let ssh = fake_ssh(dir.path(), "echo started\nexec sleep 3600");
     let shell = SystemShell::with_program(ssh);
     let stop = AtomicBool::new(false);
     let started = std::time::Instant::now();
@@ -104,7 +104,8 @@ fn abort_kills_a_running_command() {
         )
         .unwrap_err();
     assert_eq!(error, SHELL_ABORTED);
-    assert!(started.elapsed() < Duration::from_secs(10));
+    // Hang guard only: the command sleeps an hour, so a lost kill ends far later.
+    assert!(started.elapsed() < Duration::from_secs(45));
 }
 
 #[cfg(unix)]
