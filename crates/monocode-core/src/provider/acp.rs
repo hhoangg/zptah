@@ -58,6 +58,28 @@ thread_local! {
     pub(super) static DEADLINE_CAP: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
+/// Seconds a provider request may stay unanswered. Release builds use `seconds` as is. Tests
+/// stretch it to ten minutes so a loaded runner cannot fail a fake provider that is only slow
+/// to start, unless the test shortens it with `DEADLINE_CAP` to assert a timeout.
+pub(super) fn deadline_seconds(seconds: u64) -> u64 {
+    #[cfg(test)]
+    return DEADLINE_CAP
+        .get()
+        .map_or(seconds.max(600), |cap| seconds.min(cap));
+    #[cfg(not(test))]
+    seconds
+}
+
+/// Like `deadline_seconds` for waits that run on a wall clock of their own (discovery and
+/// background text budgets): tests stretch them and `DEADLINE_CAP` never shortens them, so a
+/// capped request deadline stays the one that fires.
+pub(super) fn budget_seconds(seconds: u64) -> u64 {
+    #[cfg(test)]
+    return seconds.max(600);
+    #[cfg(not(test))]
+    seconds
+}
+
 /// The legacy `agy_acp_server.par` speaks ACP with no arguments. Every other Antigravity
 /// binary (`agy`, `agy.exe`, a user override) is the current CLI, which needs `acp`.
 pub(crate) fn is_legacy_antigravity_server(binary: &Path) -> bool {
@@ -282,9 +304,7 @@ impl Protocol {
                 _ => None,
             }
         };
-        #[cfg(test)]
-        let seconds =
-            seconds.map(|seconds| DEADLINE_CAP.get().map_or(seconds, |cap| seconds.min(cap)));
+        let seconds = seconds.map(deadline_seconds);
         self.acp.request_seconds = seconds.unwrap_or(0);
         if method == "session/prompt" {
             self.acp.replied = false;
@@ -953,7 +973,8 @@ impl Protocol {
                                 .map(|(value, _)| value)
                                 .filter(|value| !value.starts_with("fusion-"))
                                 .collect();
-                            self.acp.probe_budget = Some(Instant::now() + Duration::from_secs(20));
+                            self.acp.probe_budget =
+                                Some(Instant::now() + Duration::from_secs(deadline_seconds(20)));
                         }
                         self.acp_probe_next(stdin)?;
                     } else {
