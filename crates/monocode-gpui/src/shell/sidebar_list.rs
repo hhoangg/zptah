@@ -593,6 +593,7 @@ impl Shell {
                 .into(),
             MenuAction::new("sidebar-workflows", "Workflows")
                 .icon("zap")
+                .beta()
                 .toggle(self.workspace.sidebar_workflows_visible)
                 .into(),
             MenuAction::new("sidebar-inbox", "Inbox")
@@ -618,6 +619,23 @@ impl Shell {
                 .toggle(self.workspace.compact_session_cards)
                 .into(),
         ]
+    }
+
+    /// Applies the one-time Workflows opt-in once the workflow list can be read: an existing
+    /// user keeps the sidebar entry only when they have a workflow (see
+    /// `Workspace::settle_workflows_visibility`). Hiding the entry changes nothing else: the
+    /// runner, schedules and event triggers start with the `Workflows` entity, not from this flag.
+    pub(super) fn settle_workflows_visibility(&mut self, cx: &mut Context<Self>) {
+        if self.workspace.workflows_beta_visibility_migrated {
+            return;
+        }
+        let has_workflows = self
+            .workflows
+            .as_ref()
+            .is_some_and(|workflows| workflows.read(cx).any_workflow());
+        if self.workspace.settle_workflows_visibility(has_workflows) {
+            self.save_state(cx);
+        }
     }
 
     pub(super) fn change_sidebar_option(&mut self, action: &str, cx: &mut Context<Self>) {
@@ -783,6 +801,8 @@ impl Shell {
                         .role(Role::Button)
                         .aria_label(if unread {
                             "Inbox, new items".to_string()
+                        } else if label == "Workflows" {
+                            "Workflows, Beta".to_string()
                         } else if open_count > 0 {
                             format!("{label}, {open_count} open")
                         } else {
@@ -811,7 +831,18 @@ impl Shell {
                         } else {
                             0.35
                         })))
-                        .child(div().flex_1().child(label))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(label)
+                                .when(label == "Workflows", |d| {
+                                    d.child(crate::beta_badge::beta_badge("workflows-nav"))
+                                }),
+                        )
                         .when_some(
                             match label {
                                 "New" => Some(format!("{MOD}T").into_any_element()),
@@ -1135,7 +1166,11 @@ mod tests {
     ) {
         let (window, _, _) = super::super::tests::window(cx);
         window
-            .update(cx, |shell, w, cx| shell.open_notes(w, cx))
+            .update(cx, |shell, w, cx| {
+                // Workflows is off by default; this test walks every switch from "on".
+                shell.workspace.sidebar_workflows_visible = true;
+                shell.open_notes(w, cx)
+            })
             .unwrap();
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         visual.run_until_parked();

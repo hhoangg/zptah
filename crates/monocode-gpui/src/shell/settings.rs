@@ -922,6 +922,30 @@ mod tests {
             .unwrap();
     }
     #[gpui::test]
+    fn only_the_chief_settings_title_carries_the_beta_badge(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, _, _) = window(cx);
+        window
+            .update(cx, |shell, w, cx| {
+                shell.open_settings(Section::General, w, cx)
+            })
+            .unwrap();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("beta-badge-settings-title").is_none());
+        let chief = visual.debug_bounds("settings-nav-chief").unwrap();
+        visual.simulate_click(chief.center(), Default::default());
+        visual.run_until_parked();
+        let header = visual.debug_bounds("settings-page-header").unwrap();
+        let badge = visual.debug_bounds("beta-badge-settings-title").unwrap();
+        assert!(header.contains(&badge.center()));
+        assert!(badge.top() < header.top() + px(30.), "on the title line");
+        let skills = visual.debug_bounds("settings-nav-skills").unwrap();
+        visual.simulate_click(skills.center(), Default::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("beta-badge-settings-title").is_none());
+    }
+    #[gpui::test]
     fn settings_replace_native_rail_and_tabs_and_return_to_the_same_session(
         cx: &mut TestAppContext,
     ) {

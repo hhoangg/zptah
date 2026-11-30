@@ -218,6 +218,7 @@ impl SettingsView {
             .child(page_header(
                 "Skills",
                 "Discover and manage file skills from project, personal, and harness folders.",
+                false,
             ))
             .child(
                 div()

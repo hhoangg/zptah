@@ -125,6 +125,18 @@ fn sync(w: &World, cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
+/// The Beta badge sits right after the "Chief" tag, on the same line, close to it.
+fn beta_beside_the_chief_tag(visual: &mut VisualTestContext, selector: &'static str) {
+    let tag = visual.debug_bounds("chief-tag").expect("the Chief tag");
+    let beta = visual.debug_bounds(selector).expect(selector);
+    assert!(beta.left() >= tag.right(), "Beta follows the tag");
+    assert!(beta.left() - tag.right() <= gpui::px(6.), "and stays tight");
+    assert!(
+        (beta.center().y - tag.center().y).abs() < gpui::px(1.),
+        "on one line"
+    );
+}
+
 /// Opens the floating panel on `id` and returns a context drawing it.
 fn panel(w: &World, id: &str, cx: &mut TestAppContext) -> VisualTestContext {
     w.manager
@@ -316,6 +328,24 @@ fn the_chief_is_pinned_first_with_a_tag_and_a_badge_while_commands_wait(cx: &mut
         .expect("the Mono is in the rail");
     assert!(chief.top() < mono.top(), "the Chief is first");
     assert!(visual.debug_bounds("chief-tag").is_some());
+    // In the 56px rail the Chief tag and the badge are stacked and both stay inside it.
+    let rail = visual.debug_bounds("floating-mono-rail").expect("the rail");
+    let tags = visual
+        .debug_bounds("chief-tags-stacked-chief-floating-rail")
+        .expect("the stacked tags");
+    let beta = visual
+        .debug_bounds("beta-badge-chief-floating-rail")
+        .expect("the badge");
+    for part in [tags, beta] {
+        assert!(
+            part.left() >= rail.left()
+                && part.right() <= rail.right()
+                && part.top() >= rail.top()
+                && part.bottom() <= rail.bottom(),
+            "{part:?} is inside {rail:?}"
+        );
+    }
+    assert!(beta.top() >= tags.top() && beta.bottom() <= tags.bottom());
     assert!(visual.debug_bounds("floating-chief-badge").is_none());
     // Selecting it opens the Chief's chat in the panel.
     let selected = cx.update(|cx| {
@@ -394,6 +424,7 @@ fn the_sidebar_rail_pins_the_chief_above_the_monos(cx: &mut TestAppContext) {
         let mono = bounds(&mut visual, format!("mono-rail-{}", w.mono)).unwrap();
         assert!(chief.top() < mono.top(), "classic: {classic}");
         assert!(visual.debug_bounds("chief-tag").is_some());
+        beta_beside_the_chief_tag(&mut visual, "beta-badge-chief-rail");
     }
 }
 
@@ -464,6 +495,11 @@ fn picking_the_chief_in_the_main_window_shows_its_chat_without_mono_panels(
     visual.run_until_parked();
     visual.refresh().unwrap();
     assert!(visual.debug_bounds("chief-main").is_some());
+    assert!(
+        visual
+            .debug_bounds("beta-badge-chief-main-header")
+            .is_some()
+    );
     assert!(visual.debug_bounds("chief-main-settings").is_some());
     assert!(visual.debug_bounds("chief-main-history").is_some());
     assert!(visual.debug_bounds("mono-settings").is_none());

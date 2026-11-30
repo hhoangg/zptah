@@ -105,6 +105,7 @@ impl Floating {
             .collect();
         div()
             .id("floating-mono-rail")
+            .debug_selector(|| "floating-mono-rail".into())
             .role(Role::Navigation)
             .aria_label("Monos")
             .w(px(56.))
@@ -208,7 +209,7 @@ impl Floating {
                         .items_center()
                         .gap(px(4.))
                         .child(row)
-                        .child(super::chief_ui::chief_tag())
+                        .child(super::chief_ui::chief_tags_stacked("chief-floating-rail"))
                         .child(div().h(px(1.)).w(px(28.)).my_1().bg(content(0.12)))
                         .into_any_element()
                 } else {
@@ -303,7 +304,9 @@ impl Floating {
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .child(mono.label()),
                             )
-                            .when(is_chief, |d| d.child(super::chief_ui::chief_tag())),
+                            .when(is_chief, |d| {
+                                d.child(super::chief_ui::chief_tags("chief-floating-header"))
+                            }),
                     )
                     .child(
                         div()

@@ -116,6 +116,13 @@ impl Monos {
             .into_any_element()
     }
     pub(super) fn settings_page_header(title: &'static str) -> gpui::Div {
+        Self::settings_page_header_with(title, false)
+    }
+    /// The page header of a page whose feature is Beta: the title with the shared badge.
+    pub(super) fn settings_page_header_beta(title: &'static str) -> gpui::Div {
+        Self::settings_page_header_with(title, true)
+    }
+    fn settings_page_header_with(title: &'static str, beta: bool) -> gpui::Div {
         div()
             .h(px(40.))
             .flex_shrink_0()
@@ -128,7 +135,18 @@ impl Monos {
             .border_color(content(0.04))
             .text_size(px(13.))
             .font_weight(gpui::FontWeight::MEDIUM)
-            .child(div().flex_1().min_w_0().child(title))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(title)
+                    .when(beta, |d| {
+                        d.child(crate::beta_badge::beta_badge("page-title"))
+                    }),
+            )
     }
     pub(super) fn bind_settings_blurs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let fields = self

@@ -110,6 +110,13 @@ pub(crate) struct Workspace {
     /// Saved as `sidebar_automations_visible` before Workflows replaced Automations.
     #[serde(alias = "sidebar_automations_visible")]
     pub sidebar_workflows_visible: bool,
+    /// Set once Workflows became opt-in (Beta). Until then the saved visibility was the old
+    /// default of "shown", so `settle_workflows_visibility` decides it from the user's workflows.
+    pub workflows_beta_visibility_migrated: bool,
+    /// Set by `restore` when there was no saved state, or it could not be read: a saved `false`
+    /// is then not a choice. Never saved.
+    #[serde(skip)]
+    pub restored_without_saved_state: bool,
     pub sidebar_contributors_visible: bool,
     pub sidebar_today_visible: bool,
     pub sidebar_inbox_visible: bool,
@@ -469,7 +476,9 @@ impl Default for Workspace {
             compact_session_cards: true,
             sidebar_search_visible: true,
             sidebar_notes_visible: true,
-            sidebar_workflows_visible: true,
+            sidebar_workflows_visible: false,
+            workflows_beta_visibility_migrated: false,
+            restored_without_saved_state: false,
             sidebar_contributors_visible: true,
             sidebar_today_visible: true,
             sidebar_inbox_visible: true,
@@ -575,10 +584,29 @@ impl Workspace {
         self.classic_layout || self.new_layout_boxy
     }
 
+    /// The one-time step that made Workflows opt-in. Workflows used to be shown by default, so a
+    /// saved `true` says nothing about the user's choice: it stays only when the user has a
+    /// workflow. A saved `false` was a choice and stays. Returns whether anything changed, so
+    /// the caller saves.
+    pub fn settle_workflows_visibility(&mut self, has_workflows: bool) -> bool {
+        if self.workflows_beta_visibility_migrated {
+            return false;
+        }
+        if self.restored_without_saved_state {
+            // No saved choice to keep (lost or unreadable state): whoever has workflows sees them.
+            self.sidebar_workflows_visible = has_workflows;
+        } else {
+            self.sidebar_workflows_visible &= has_workflows;
+        }
+        self.workflows_beta_visibility_migrated = true;
+        true
+    }
+
     pub fn restore(saved: Option<&str>, sessions: &[(i64, String)], cwd: &str) -> Self {
-        let mut state = saved
-            .and_then(|s| serde_json::from_str::<Self>(s).ok())
-            .unwrap_or_default();
+        let parsed = saved.and_then(|s| serde_json::from_str::<Self>(s).ok());
+        let without_saved_state = parsed.is_none();
+        let mut state = parsed.unwrap_or_default();
+        state.restored_without_saved_state = without_saved_state;
         // Before the project rail returned, "classic" meant the boxy version
         // of the single-sidebar layout. Keep that appearance for existing users.
         if let Some(saved) = saved.and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok()) {
@@ -1862,6 +1890,74 @@ mod tests {
         let written = serde_json::to_value(&restored).unwrap();
         assert_eq!(written["sidebar_workflows_visible"], json!(false));
         assert!(written.get("sidebar_automations_visible").is_none());
+    }
+    #[test]
+    fn an_old_saved_workspace_restores_unmigrated_and_settling_follows_the_workflows() {
+        // Saved before Workflows became Beta: shown (the old default), no marker.
+        let old = json!({"sidebar_workflows_visible": true}).to_string();
+        let restored = Workspace::restore(Some(&old), &[], "/a");
+        assert!(restored.sidebar_workflows_visible);
+        assert!(!restored.workflows_beta_visibility_migrated);
+
+        let mut with = restored.clone();
+        assert!(with.settle_workflows_visibility(true));
+        assert!(with.sidebar_workflows_visible && with.workflows_beta_visibility_migrated);
+
+        let mut without = restored;
+        assert!(without.settle_workflows_visibility(false));
+        assert!(!without.sidebar_workflows_visible && without.workflows_beta_visibility_migrated);
+
+        // An explicit "off" stays off, with or without workflows.
+        let off = json!({"sidebar_workflows_visible": false}).to_string();
+        let mut chosen = Workspace::restore(Some(&off), &[], "/a");
+        assert!(chosen.settle_workflows_visibility(true));
+        assert!(!chosen.sidebar_workflows_visible);
+
+        // The legacy key counts as the saved choice too.
+        let legacy = json!({"sidebar_automations_visible": true}).to_string();
+        let mut legacy = Workspace::restore(Some(&legacy), &[], "/a");
+        assert!(legacy.settle_workflows_visibility(true));
+        assert!(legacy.sidebar_workflows_visible);
+    }
+    #[test]
+    fn with_no_readable_saved_state_having_a_workflow_shows_the_entry() {
+        for saved in [None, Some("{not json"), Some("42")] {
+            let mut with = Workspace::restore(saved, &[], "/a");
+            assert!(with.restored_without_saved_state, "{saved:?}");
+            assert!(with.settle_workflows_visibility(true), "{saved:?}");
+            assert!(with.sidebar_workflows_visible, "{saved:?}");
+            let mut without = Workspace::restore(saved, &[], "/a");
+            assert!(without.settle_workflows_visibility(false));
+            assert!(!without.sidebar_workflows_visible, "{saved:?}");
+        }
+        // A readable state is a saved choice: an explicit "off" is kept even with workflows.
+        let saved = json!({"sidebar_workflows_visible": false}).to_string();
+        let mut chosen = Workspace::restore(Some(&saved), &[], "/a");
+        assert!(!chosen.restored_without_saved_state);
+        chosen.settle_workflows_visibility(true);
+        assert!(!chosen.sidebar_workflows_visible);
+        // The flag is never written out.
+        let written = serde_json::to_value(&chosen).unwrap();
+        assert!(written.get("restored_without_saved_state").is_none());
+    }
+    #[test]
+    fn settling_runs_once_and_a_later_choice_is_respected() {
+        let mut state = Workspace::default();
+        assert!(state.settle_workflows_visibility(true));
+        assert!(
+            !state.sidebar_workflows_visible,
+            "a fresh profile stays hidden"
+        );
+        state.sidebar_workflows_visible = true;
+        assert!(
+            !state.settle_workflows_visibility(false),
+            "nothing left to do"
+        );
+        assert!(state.sidebar_workflows_visible);
+        let saved = serde_json::to_string(&state).unwrap();
+        let mut again = Workspace::restore(Some(&saved), &[], "/a");
+        assert!(!again.settle_workflows_visibility(false));
+        assert!(again.sidebar_workflows_visible);
     }
     #[test]
     fn restoring_history_keeps_only_remembered_or_selected_projects() {

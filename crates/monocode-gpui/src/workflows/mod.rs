@@ -184,6 +184,14 @@ impl Workflows {
         &self.dir
     }
 
+    /// Whether the app has any workflow, including entries this version cannot read. It fails
+    /// open: a file that is missing is none, but one that cannot be read or is not a JSON list
+    /// counts as having workflows, so nobody loses the entry over a file this check cannot judge.
+    pub(crate) fn any_workflow(&self) -> bool {
+        use monocode_core::mono::{files::WORKFLOWS_FILE, workflows::store::MonoFiles as _};
+        has_workflows(self.dir.read(WORKFLOWS_FILE).map(|file| file.text))
+    }
+
     /// Whether the runner holds the run (going, stopping) or a start or resume was claimed for it.
     pub(crate) fn run_is_held(&self, run_id: &str) -> bool {
         self.runner.is_run_live(run_id) || self.signals.has_run_anywhere(run_id)
@@ -255,5 +263,44 @@ impl Workflows {
     /// False when none was going.
     pub(crate) fn stop_run(&mut self, workflow_id: &str, run_id: Option<&str>) -> bool {
         self.runner.stop(workflow_id, run_id)
+    }
+}
+
+/// The decision behind `Workflows::any_workflow`, from what reading workflows.json gave.
+fn has_workflows(read: Result<Option<String>, String>) -> bool {
+    match read {
+        // Not there: the user never made one.
+        Ok(None) => false,
+        Ok(Some(text)) => monocode_core::mono::workflows::parse::read_workflow_file(&text)
+            // Not a JSON list: something is there that this check cannot judge.
+            .is_none_or(|file| !file.workflows.is_empty() || !file.unreadable.is_empty()),
+        // An error other than "not found" (the folder maps that to `Ok(None)`).
+        Err(_) => true,
+    }
+}
+
+#[cfg(test)]
+mod has_workflows_tests {
+    use super::has_workflows;
+
+    #[test]
+    fn a_missing_or_empty_file_has_none() {
+        assert!(!has_workflows(Ok(None)));
+        assert!(!has_workflows(Ok(Some(String::new()))));
+        assert!(!has_workflows(Ok(Some("  \n".into()))));
+        assert!(!has_workflows(Ok(Some("[]".into()))));
+    }
+
+    #[test]
+    fn an_entry_even_an_unreadable_one_counts() {
+        assert!(has_workflows(Ok(Some(r#"[{"id": "wf-bbbbbbbb"}]"#.into()))));
+        assert!(has_workflows(Ok(Some("[7]".into()))));
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_judged_fails_open() {
+        assert!(has_workflows(Ok(Some("not json".into()))));
+        assert!(has_workflows(Ok(Some(r#"{"id": "wf-aaaaaaaa"}"#.into()))));
+        assert!(has_workflows(Err("permission denied".into())));
     }
 }

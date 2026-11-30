@@ -26,17 +26,23 @@ pub(super) fn accent(alpha: f32) -> Hsla {
 }
 
 /// PageHeader: the page's title and what it is for.
-pub(super) fn page_header(title: &'static str, description: &'static str) -> Div {
+pub(super) fn page_header(title: &'static str, description: &'static str, beta: bool) -> Div {
     div()
         .debug_selector(|| "settings-page-header".into())
         .pb_4()
         .child(
             div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
                 .text_size(px(20.))
                 .line_height(px(25.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(content(1.))
-                .child(title),
+                .child(title)
+                .when(beta, |d| {
+                    d.child(crate::beta_badge::beta_badge("settings-title"))
+                }),
         )
         .child(
             div()

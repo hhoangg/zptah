@@ -14,6 +14,8 @@ fn setup(cx: &mut TestAppContext, classic: bool, rail: bool) -> (WindowHandle<Sh
             shell.workspace.sidebar_visible = true;
             shell.workspace.project_rail_open = rail;
             shell.workspace.right_panel_open = false;
+            // Workflows is hidden by default (Beta); these tests need its entry.
+            shell.workspace.sidebar_workflows_visible = true;
             shell.open(session, window, cx);
             shell.layout_changed(cx);
         })

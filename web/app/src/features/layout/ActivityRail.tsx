@@ -12,6 +12,7 @@ import { useThisDevice } from "@/features/desktops/thisDevice";
 import { safeName } from "@/features/desktops/format";
 import { CLOUD_NAV_LABEL } from "@/features/cloud/copy";
 import { WORKFLOWS_NAV_LABEL } from "@/features/workflows/copy";
+import { BetaBadge } from "@/ui/BetaBadge";
 import { useLinkState } from "@/link";
 import { cn } from "@/lib/utils";
 import { AccountMenu } from "@/ui/AccountMenu";
@@ -50,12 +51,15 @@ function useRailDesktops(desktopId: string): RailDesktop[] {
   return items;
 }
 
-function RailTip({ label, detail, children }: { label: string; detail?: string; children: ReactNode }) {
+function RailTip({ label, detail, beta = false, children }: { label: string; detail?: string; beta?: boolean; children: ReactNode }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>{children}</TooltipTrigger>
       <TooltipContent side="right" className="hidden pointer-fine:block">
-        <span className="block font-medium">{label}</span>
+        <span className="flex items-center gap-1.5 font-medium">
+          {label}
+          {beta ? <BetaBadge /> : null}
+        </span>
         {detail ? <span className="block text-muted-text">{detail}</span> : null}
       </TooltipContent>
     </Tooltip>
@@ -108,21 +112,25 @@ function DesktopAvatar({ desktop, current, tabStop, onFocus }: { desktop: RailDe
   );
 }
 
-function RailLink({ to, desktopId, label, icon }: { to: "/d/$desktopId/cloud" | "/d/$desktopId/workflows" | "/settings/desktops/$id"; desktopId: string; label: string; icon: IconName }) {
+function RailLink({ to, desktopId, label, icon, beta = false }: { to: "/d/$desktopId/cloud" | "/d/$desktopId/workflows" | "/settings/desktops/$id"; desktopId: string; label: string; icon: IconName; beta?: boolean }) {
+  // The rail is icons only: the badge is in the tooltip and the name says Beta too.
+  const name = beta ? `${label}, Beta` : label;
   // /settings/desktops/$id names its param `id`, the desktop routes `desktopId`.
   const link =
     to === "/settings/desktops/$id" ? (
-      <Link to={to} params={{ id: desktopId }} aria-label={label} className={button}>
+      <Link to={to} params={{ id: desktopId }} aria-label={name} className={button}>
         <Icon name={icon} />
       </Link>
     ) : (
-      <Link to={to} params={{ desktopId }} aria-label={label} className={button}>
+      <Link to={to} params={{ desktopId }} aria-label={name} className={button}>
         <Icon name={icon} />
       </Link>
     );
   return (
     <li className="flex w-full justify-center">
-      <RailTip label={label}>{link}</RailTip>
+      <RailTip label={label} beta={beta}>
+        {link}
+      </RailTip>
     </li>
   );
 }
@@ -165,7 +173,7 @@ export function ActivityRail({ desktopId }: { desktopId: string }) {
         </ul>
         <ul data-testid="rail-actions" className="m-0 flex w-full list-none flex-col items-center gap-1 border-t border-stroke p-0 pt-2">
           {cloud ? <RailLink to="/d/$desktopId/cloud" desktopId={desktopId} label={CLOUD_NAV_LABEL} icon="cloud" /> : null}
-          {workflows ? <RailLink to="/d/$desktopId/workflows" desktopId={desktopId} label={WORKFLOWS_NAV_LABEL} icon="branch" /> : null}
+          {workflows ? <RailLink to="/d/$desktopId/workflows" desktopId={desktopId} label={WORKFLOWS_NAV_LABEL} icon="branch" beta /> : null}
           <RailLink to="/settings/desktops/$id" desktopId={desktopId} label="Desktop settings" icon="settings" />
           <li className="flex w-full justify-center">
             <AccountMenu side="right" />
