@@ -1038,30 +1038,76 @@ impl ArdiaUpstream {
         // The URL after the action. A page that can not be read is a hit: where the tab is now is
         // not known, so it is stopped like a blocked page. When `get url` fails but the act's own
         // reply says where the tab went (`changes.url.to`), that address is used.
+        // An empty address is a navigation that has not committed yet: it is waited for. When
+        // that wait ended without an address, the reply's own `changes.url.to` is not trusted.
+        let unknown = |this: &Self| {
+            this.row(
+                id,
+                &plan.tool,
+                &read.url,
+                &format!("{}; url after: unknown", plan.summary),
+                user_tab,
+                Some(ev),
+                decision,
+                &format!("{reason}; the page after the action could not be read"),
+                approval_id.clone(),
+            );
+        };
+        let mut polled = false;
         let after = match self.url_now(id) {
             Ok(url) if !url.is_empty() => url,
-            _ => match changes["url"]["to"].as_str().filter(|u| !u.is_empty()) {
-                Some(reported) if self.not_stopped(id).is_ok() => reported.to_owned(),
-                _ => {
-                    self.row(
+            Ok(_) => match self.settle(id, &read.tab, "", false) {
+                Ok(Some(url)) => {
+                    polled = true;
+                    url
+                }
+                Ok(None) => {
+                    unknown(self);
+                    // The reply's own target is still checked: a blocked one halts as before.
+                    if let Some(to) = changes["url"]["to"]
+                        .as_str()
+                        .filter(|u| !u.is_empty() && !load_failed(u))
+                    {
+                        if let Err(refusal) = self.config().origins.check(to) {
+                            return Err(self.halt(
+                                id,
+                                &read.tab,
+                                to,
+                                &plan.tool,
+                                tabs_origin_refusal(refusal),
+                            ));
+                        }
+                    }
+                    return Err(self.not_loaded(
                         id,
                         &plan.tool,
-                        &read.url,
-                        &format!("{}; url after: unknown", plan.summary),
-                        user_tab,
-                        Some(ev),
-                        decision,
-                        &format!("{reason}; the page after the action could not be read"),
-                        approval_id,
-                    );
+                        Some("the address never committed"),
+                        changes["url"]["to"].as_str(),
+                    ));
+                }
+                Err(_) => {
+                    unknown(self);
+                    return Err(self.halt_unknown(id, &read.tab, &read.url, &plan.tool));
+                }
+            },
+            Err(_) => match changes["url"]["to"].as_str().filter(|u| !u.is_empty()) {
+                Some(reported) if self.not_stopped(id).is_ok() => reported.to_owned(),
+                _ => {
+                    unknown(self);
                     return Err(self.halt_unknown(id, &read.tab, &read.url, &plan.tool));
                 }
             },
         };
-        let title = changes["title"]["to"]
-            .as_str()
-            .map(str::to_owned)
-            .unwrap_or_else(|| read.title.clone());
+        // After a wait, what the reply says about the page is not tied to the address that was
+        // checked: no title and no new elements are shown.
+        let title = if polled {
+            String::new()
+        } else {
+            changes["title"]["to"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| read.title.clone())
+        };
         let writes = fresh::writes_of(changes);
         // A reload of a page an act posted to may send the form again.
         self.conv(id, |c| {
@@ -1154,8 +1200,12 @@ impl ArdiaUpstream {
         if registrable_domain_of(&after) != registrable_domain_of(&read.url) {
             self.with_trust(id, |state, _| state.note_link_followed(&after));
         }
-        let navigated = changes["document"] == "new" || after != read.url;
-        let (listed, shown) = added_elements(changes);
+        let navigated = polled || changes["document"] == "new" || after != read.url;
+        let (listed, shown) = if polled {
+            (HashMap::new(), Vec::new())
+        } else {
+            added_elements(changes)
+        };
         self.conv(id, |c| {
             let seen = c.seen.entry(read.tab.clone()).or_default();
             if navigated {
@@ -1168,7 +1218,13 @@ impl ArdiaUpstream {
             seen.refs.extend(listed);
         });
         // The tab must not be left on a page this Mono may not use (page scripts can navigate).
-        self.after(id, &read.tab, &after, &plan.tool)?;
+        self.after_to(
+            id,
+            &read.tab,
+            &after,
+            &plan.tool,
+            changes["url"]["to"].as_str(),
+        )?;
 
         let mut body = String::from("### Result\n");
         body.push_str(&format!(
@@ -1304,6 +1360,15 @@ impl ArdiaUpstream {
         }
         if url.trim().is_empty() {
             return Err("The user's tab shows no page yet, so it was not taken.".into());
+        }
+        if load_failed(&url) {
+            self.audit(
+                id,
+                "load_failed",
+                "",
+                "adopt the user's tab: it shows Ardia's error page",
+            );
+            return Err("The user's tab shows Ardia's network error page (the page did not load), so it was not taken. Ask the user to open the page in Ardia first.".into());
         }
         if let Err(refusal) = self.config().origins.check(&url) {
             self.row(

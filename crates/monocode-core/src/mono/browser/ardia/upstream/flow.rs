@@ -887,7 +887,7 @@ impl ArdiaUpstream {
                         code.as_deref().unwrap_or("failed")
                     ),
                 );
-                let after = self.after_flow(id, &tab, &before)?;
+                let (after, _) = self.after_flow(id, &tab, &before)?;
                 self.after_state(id, &tab, &before, &after);
                 return Err(note);
             }
@@ -918,7 +918,7 @@ impl ArdiaUpstream {
             }
         };
         let effects = self.watch_after(id, &tab, watch);
-        let after = match self.after_flow(id, &tab, &before) {
+        let (after, polled) = match self.after_flow(id, &tab, &before) {
             Ok(after) => after,
             Err(stop) => {
                 row(
@@ -1019,7 +1019,13 @@ impl ArdiaUpstream {
                 output.insert(key.to_owned(), data[key].clone());
             }
         }
-        if !output.is_empty() {
+        if polled && !output.is_empty() {
+            // The page had not committed when the flow ended: its data is not tied to the address
+            // that was checked.
+            body.push_str(
+                "- The page had not loaded when the flow ended, so its data is not shown.\n",
+            );
+        } else if !output.is_empty() {
             body.push_str(&format!(
                 "### Data\n{}\n",
                 cap(&Value::Object(output).to_string())
@@ -1160,13 +1166,30 @@ impl ArdiaUpstream {
 
     /// The tab's address after a flow: read, and checked against the origin lists. A page that
     /// can not be read counts as a hit.
-    fn after_flow(&self, id: i64, tab: &str, before: &str) -> Result<String, String> {
+    fn after_flow(&self, id: i64, tab: &str, before: &str) -> Result<(String, bool), String> {
+        let mut polled = false;
         let after = match self.url_now(id) {
             Ok(url) if !url.is_empty() => url,
-            _ => return Err(self.halt_unknown(id, tab, before, "flow_run")),
+            // An empty address is a navigation that has not committed yet: wait for it.
+            Ok(_) => match self.settle(id, tab, "", false) {
+                Ok(Some(url)) => {
+                    polled = true;
+                    url
+                }
+                Ok(None) => {
+                    return Err(self.not_loaded(
+                        id,
+                        "flow_run",
+                        Some("the address never committed"),
+                        None,
+                    ))
+                }
+                Err(_) => return Err(self.halt_unknown(id, tab, before, "flow_run")),
+            },
+            Err(_) => return Err(self.halt_unknown(id, tab, before, "flow_run")),
         };
         self.after(id, tab, &after, "flow_run")?;
-        Ok(after)
+        Ok((after, polled))
     }
 
     /// What the page being somewhere else means for the next call.

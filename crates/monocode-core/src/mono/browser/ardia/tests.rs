@@ -199,6 +199,15 @@ pub(super) struct State {
     pub flow_changes_each_show: bool,
     /// A `flow save` is refused with this message.
     pub flow_save_refused: Option<String>,
+    // ---- a page that has not committed yet (see `load_failed_tests`) ----
+    /// What the bind reply reports as `url` (`Value::Null`: no address yet).
+    pub bind_url: Option<Value>,
+    /// What the `open` reply reports as `url`.
+    pub open_url: Option<Value>,
+    /// What `back`, `forward` and `reload` report as `url`.
+    pub history_url: Option<Value>,
+    /// What the next `get url` calls answer, in order; then the tab's own address.
+    pub get_urls: std::collections::VecDeque<Value>,
 }
 
 /// The `targetId` the bind reply gives the bound tab (the recorded one).
@@ -480,6 +489,9 @@ impl Runner for FakeRunner {
                         let mut reply = json_of(BIND);
                         reply["data"]["appTabId"] = json!(id);
                         reply["data"]["url"] = json!(st.url);
+                        if let Some(url) = st.bind_url.clone() {
+                            reply["data"]["url"] = url;
+                        }
                         if st.bind_no_target {
                             if let Some(data) = reply["data"].as_object_mut() {
                                 data.remove("targetId");
@@ -489,7 +501,18 @@ impl Runner for FakeRunner {
                     }
                     ["get", "url"] => {
                         let mut reply = json_of(GET_URL);
-                        reply["data"]["url"] = json!(st.url);
+                        reply["data"]["url"] = match st.get_urls.pop_front() {
+                            // `{"fail": "<code>"}` makes this `get url` fail with that code.
+                            Some(url) if url["fail"].is_string() => {
+                                return Ok(Output {
+                                    code: 1,
+                                    stdout: json!({"success": false, "data": null, "error": "failed", "code": url["fail"]}).to_string(),
+                                    stderr: String::new(),
+                                });
+                            }
+                            Some(url) => url,
+                            None => json!(st.url),
+                        };
                         ok(reply.to_string())
                     }
                     ["open"] => {
@@ -497,7 +520,7 @@ impl Runner for FakeRunner {
                         let landed = st.redirects.get(url).cloned().unwrap_or(url.to_owned());
                         st.url = landed.clone();
                         let mut reply = json_of(OPEN);
-                        reply["data"]["url"] = json!(landed);
+                        reply["data"]["url"] = st.open_url.clone().unwrap_or(json!(landed));
                         ok(reply.to_string())
                     }
                     ["snapshot", ..] => {
@@ -527,7 +550,7 @@ impl Runner for FakeRunner {
                     }
                     ["back"] | ["forward"] | ["reload"] => {
                         let mut reply = json_of(BACK);
-                        reply["data"]["url"] = json!(st.url);
+                        reply["data"]["url"] = st.history_url.clone().unwrap_or(json!(st.url));
                         ok(reply.to_string())
                     }
                     ["close"] => browse_ok(json!({"closed": true, "tabs": 0, "keptOpen": []})),
