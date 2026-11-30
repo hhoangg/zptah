@@ -2074,7 +2074,9 @@ fn run_operation(
                 stop_confirmed = true;
                 return Err("Stopped".into());
             }
-            if protocol.request.settings.text_only && started.elapsed() >= Duration::from_secs(45) {
+            if protocol.request.settings.text_only
+                && started.elapsed() >= Duration::from_secs(acp::budget_seconds(45))
+            {
                 return Err("Background text request timed out".into());
             }
             match rx.recv_timeout(TICK) {
@@ -2266,7 +2268,7 @@ fn run_operation(
                 }
                 return Ok(protocol.catalog_result.take());
             }
-            if command_probe && started.elapsed() > Duration::from_secs(45) {
+            if command_probe && started.elapsed() > Duration::from_secs(acp::budget_seconds(45)) {
                 return Err("Command discovery timed out".into());
             }
             let discovery_timeout = match protocol.request.kind {
@@ -2277,8 +2279,9 @@ fn run_operation(
                 _ => Some(60),
             };
             if probe
-                && discovery_timeout
-                    .is_some_and(|seconds| started.elapsed() > Duration::from_secs(seconds))
+                && discovery_timeout.is_some_and(|seconds| {
+                    started.elapsed() > Duration::from_secs(acp::budget_seconds(seconds))
+                })
             {
                 return Err("Model discovery timed out".into());
             }
