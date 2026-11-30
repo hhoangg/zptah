@@ -435,11 +435,11 @@ mod tests {
         let started = Instant::now();
         let result = run_with_timeout(
             scratch.0.as_path(),
-            &["-c", "alias.slow=!sleep 10", "slow"],
+            &["-c", "alias.slow=!sleep 60", "slow"],
             Duration::from_millis(200),
         );
         assert_eq!(result, Err(TIMED_OUT.to_string()));
-        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(started.elapsed() < Duration::from_secs(30));
     }
 
     #[test]

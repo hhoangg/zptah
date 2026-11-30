@@ -49,6 +49,15 @@ mod unix {
     /// Time between SIGHUP and SIGKILL of the shell's processes.
     const HANGUP_GRACE: Duration = Duration::from_millis(500);
 
+    /// `HANGUP_GRACE`, or a test's override, read on the thread that calls `kill`.
+    fn hangup_grace() -> Duration {
+        #[cfg(test)]
+        if let Some(grace) = tests::GRACE_OVERRIDE.with(std::cell::Cell::get) {
+            return grace;
+        }
+        HANGUP_GRACE
+    }
+
     static WINDOW_IDS: AtomicU64 = AtomicU64::new(1);
 
     struct Shell {
@@ -194,11 +203,12 @@ mod unix {
             let foreground = self.foreground_group();
             signal_all(self.pid, foreground, libc::SIGHUP);
             let pid = self.pid;
+            let grace = hangup_grace();
             let pty = self.pty.lock().unwrap_or_else(|e| e.into_inner()).take();
             let _ = std::thread::Builder::new()
                 .name("web-terminal-reap".into())
                 .spawn(move || {
-                    std::thread::sleep(HANGUP_GRACE);
+                    std::thread::sleep(grace);
                     // The shell is still unreaped (only the drop below waits for
                     // it), so its pid cannot have been handed to anything else.
                     // Looked up again: the pty is still open, and jobs started
@@ -286,6 +296,11 @@ mod unix {
 
     #[cfg(test)]
     pub(super) mod tests {
+        thread_local!(pub(super) static GRACE_OVERRIDE: std::cell::Cell<Option<std::time::Duration>> = const { std::cell::Cell::new(None) });
+        /// Makes the next `kill` on this thread wait `grace` before SIGKILL.
+        pub(in super::super) fn set_hangup_grace(grace: std::time::Duration) {
+            GRACE_OVERRIDE.with(|cell| cell.set(Some(grace)));
+        }
         use super::*;
 
         pub(in super::super) fn start(
@@ -342,11 +357,11 @@ mod tests {
         let out = Output::new(64 * 1024);
         let shell = start(&out, "/bin/sh", &[]);
         shell.write(b"echo web-terminal-$((20+22))\n").unwrap();
-        let text = read_until(&out, "web-terminal-42", Duration::from_secs(10));
+        let text = read_until(&out, "web-terminal-42", Duration::from_secs(60));
         assert!(text.contains("web-terminal-42"), "{text:?}");
         shell.resize(100, 30);
         shell.write(b"stty size\n").unwrap();
-        let text = read_until(&out, "30 100", Duration::from_secs(10));
+        let text = read_until(&out, "30 100", Duration::from_secs(60));
         assert!(text.contains("30 100"), "{text:?}");
         shell.kill();
     }
@@ -356,7 +371,7 @@ mod tests {
         let out = Output::new(64 * 1024);
         // Not interactive, so the background job stays in the shell's group.
         let shell = start(&out, "/bin/sh", &["-c", "sleep 300 & echo job=$!; wait"]);
-        let text = read_until(&out, "\n", Duration::from_secs(10));
+        let text = read_until(&out, "\n", Duration::from_secs(60));
         let pid: i32 = text
             .split("job=")
             .nth(1)
@@ -364,14 +379,11 @@ mod tests {
             .and_then(|digits| digits.parse().ok())
             .unwrap_or_else(|| panic!("no job pid in {text:?}"));
         assert!(alive(pid), "the background job runs before the kill");
-        let started = Instant::now();
+        // A second kill is a no-op. No timing is asserted: the only wait a kill
+        // could add is the 500 ms hangup grace.
         shell.kill();
         shell.kill();
-        assert!(
-            started.elapsed() < Duration::from_millis(200),
-            "kill does not wait"
-        );
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while alive(pid) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -408,18 +420,65 @@ mod tests {
                 break pid;
             }
             assert!(
-                started.elapsed() < Duration::from_secs(10),
+                started.elapsed() < Duration::from_secs(60),
                 "no job pid in {seen:?}"
             );
             std::thread::sleep(Duration::from_millis(10));
         };
         assert!(alive(pid), "the job runs before the kill");
         shell.kill();
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while alive(pid) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert!(!alive(pid), "the nohup job died with the session");
+    }
+
+    #[test]
+    fn kill_does_not_wait_for_the_sigkill_on_the_caller() {
+        let out = Output::new(64 * 1024);
+        let shell = start(
+            &out,
+            "/bin/sh",
+            &[
+                "-c",
+                "trap '' HUP; echo inline-check; while true; do sleep 1; done",
+            ],
+        );
+        assert!(read_until(&out, "inline-check", Duration::from_secs(60)).contains("inline-check"));
+        let pid = String::from_utf8_lossy(
+            &std::process::Command::new("pgrep")
+                .args(["-f", "echo inline-check"])
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .split_whitespace()
+        .next()
+        .and_then(|pid| pid.parse::<i32>().ok())
+        .expect("the shell has a pid");
+        // The grace is an hour: a kill that slept it on the caller would block here.
+        let (returned, outcome) = std::sync::mpsc::channel();
+        let caller = shell.clone();
+        std::thread::spawn(move || {
+            super::unix::tests::set_hangup_grace(Duration::from_secs(3600));
+            caller.kill();
+            caller.kill();
+            let _ = returned.send(());
+        });
+        outcome
+            .recv_timeout(Duration::from_secs(60))
+            .expect("kill waited on the caller");
+        // The SIGKILL follows only after the grace, so a shell that ignores
+        // SIGHUP is still running: the escalation did not happen inline.
+        assert!(alive(pid), "the SIGKILL must not happen on the caller");
+        // SAFETY: the shell is its own group leader; this ends it and its jobs.
+        unsafe { libc::kill(-pid, libc::SIGKILL) };
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while alive(pid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!alive(pid));
     }
 
     #[test]
@@ -433,7 +492,7 @@ mod tests {
                 "trap '' HUP; echo ready; while true; do sleep 1; done",
             ],
         );
-        assert!(read_until(&out, "ready", Duration::from_secs(10)).contains("ready"));
+        assert!(read_until(&out, "ready", Duration::from_secs(60)).contains("ready"));
         let pid = {
             // The shell is the first process the spawner made.
             let text = std::process::Command::new("pgrep")
@@ -447,7 +506,7 @@ mod tests {
                 .expect("the shell has a pid")
         };
         shell.kill();
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while alive(pid) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -466,7 +525,7 @@ mod tests {
                 break;
             }
             assert!(
-                started.elapsed() < Duration::from_secs(10),
+                started.elapsed() < Duration::from_secs(60),
                 "the end was not noticed"
             );
             std::thread::sleep(Duration::from_millis(10));

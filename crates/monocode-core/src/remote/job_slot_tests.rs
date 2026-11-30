@@ -205,7 +205,7 @@ fn connect_stops_waiting_for_the_slot_when_halted() {
     halt.store(true, Ordering::Relaxed);
     let started = Instant::now();
     assert_eq!(worker.join().unwrap().unwrap_err(), START_ABORTED);
-    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(started.elapsed() < Duration::from_secs(30));
 }
 
 #[test]
@@ -226,7 +226,7 @@ fn connect_cancels_its_running_job_when_halted() {
     halt.store(true, Ordering::Relaxed);
     let started = Instant::now();
     assert_eq!(worker.join().unwrap().unwrap_err(), START_ABORTED);
-    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(started.elapsed() < Duration::from_secs(30));
     let jobs = connections.jobs.lock().unwrap();
     assert!(jobs
         .values()

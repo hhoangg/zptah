@@ -1124,7 +1124,7 @@ fn invalidate_returns_while_an_exchange_holds_the_slot_and_still_applies() {
         });
     }
     done_rx
-        .recv_timeout(std::time::Duration::from_secs(2))
+        .recv_timeout(std::time::Duration::from_secs(60))
         .expect("invalidate did not block on the exchange in flight");
     release_tx.send(()).unwrap();
     first.join().unwrap().unwrap();

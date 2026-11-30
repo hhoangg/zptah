@@ -339,7 +339,7 @@ mod tests {
         );
         let mut seen = 0;
         while lines.intake().delivered() < written {
-            let Ok(Ok(_)) = lines.recv_timeout(Duration::from_secs(5)) else {
+            let Ok(Ok(_)) = lines.recv_timeout(Duration::from_secs(60)) else {
                 panic!("the output stopped after {seen} lines");
             };
             seen += 1;
@@ -379,12 +379,18 @@ mod tests {
             writeln!(stdin).unwrap();
         }
         assert_eq!(
-            lines.recv_timeout(Duration::from_secs(5)).unwrap().unwrap(),
+            lines
+                .recv_timeout(Duration::from_secs(60))
+                .unwrap()
+                .unwrap(),
             b"abcd\n"
         );
         // The unterminated tail is still a line at end of file.
         assert_eq!(
-            lines.recv_timeout(Duration::from_secs(5)).unwrap().unwrap(),
+            lines
+                .recv_timeout(Duration::from_secs(60))
+                .unwrap()
+                .unwrap(),
             b"ef"
         );
         child.wait().unwrap();

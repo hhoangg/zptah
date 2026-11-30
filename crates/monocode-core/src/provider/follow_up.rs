@@ -602,10 +602,21 @@ for line in sys.stdin:
             result()
             sys.exit(0)"#,
         );
-        let started = Instant::now();
-        let (result, output) = run_fake_claude(binary, dir.path());
+        // The run happens on a thread only so a hang fails loudly; the limit is a
+        // hang guard far above any runner delay, not a timing assertion.
+        let (done, outcome) = mpsc::channel();
+        let cwd = dir.path().to_path_buf();
+        std::thread::spawn(move || {
+            // Only the process exit can end the wait; a deadline would hang.
+            tests_resume_wait::set(Duration::from_secs(3600));
+            let _ = done.send(run_fake_claude(binary, &cwd));
+        });
+        let (result, output) = outcome
+            .recv_timeout(Duration::from_secs(120))
+            .expect("the run hung after the provider process exited");
         assert_eq!(output, "ALPHA");
+        // No wall-clock bound: the resume deadline is an hour, so this error can
+        // only come from observing the exit.
         assert!(result.unwrap_err().contains("Provider exited"));
-        assert!(started.elapsed() < Duration::from_secs(10));
     }
 }

@@ -71,6 +71,20 @@ const STALE_TEMPORARY: Duration = Duration::from_secs(60);
 #[cfg(unix)]
 const RELEASE_WAIT: Duration = Duration::from_secs(2);
 
+/// `RELEASE_WAIT`, or a test's override so only noticing the exit can end the wait.
+#[cfg(unix)]
+fn release_wait() -> Duration {
+    #[cfg(test)]
+    if let Some(wait) = RELEASE_WAIT_OVERRIDE.get() {
+        return wait;
+    }
+    RELEASE_WAIT
+}
+#[cfg(all(test, unix))]
+thread_local! {
+    static RELEASE_WAIT_OVERRIDE: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
 #[cfg(test)]
 thread_local! {
     static LAST_WATCHDOG: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
@@ -259,7 +273,7 @@ impl ChildGuard {
             if let Some((mut dog, pipe)) = self.watchdog.take() {
                 // EOF on its stdin makes the watchdog kill the group and itself.
                 drop(pipe);
-                let deadline = Instant::now() + RELEASE_WAIT;
+                let deadline = Instant::now() + release_wait();
                 let mut reaped = false;
                 while Instant::now() < deadline {
                     match dog.try_wait() {
@@ -631,9 +645,17 @@ mod tests {
         cleanup.0.push(grand);
         let watchdog = guard.watchdog_pid().expect("a watchdog") as i32;
         crate::process::terminate(&mut child);
-        let started = Instant::now();
-        guard.finish();
-        assert!(started.elapsed() < Duration::from_secs(2));
+        // The wait is an hour, so only noticing the watchdog's exit can end `finish`;
+        // the thread and its limit are a hang guard, not a timing assertion.
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            RELEASE_WAIT_OVERRIDE.set(Some(Duration::from_secs(3600)));
+            guard.finish();
+            let _ = done.send(());
+        });
+        finished
+            .recv_timeout(Duration::from_secs(60))
+            .expect("finish did not notice the watchdog exit");
         // Reaped, not left as a zombie: the pid no longer exists at all.
         assert_ne!(unsafe { libc::kill(watchdog, 0) }, 0);
         assert!(wait_gone(grand));

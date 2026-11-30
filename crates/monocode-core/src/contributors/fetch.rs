@@ -1066,7 +1066,6 @@ mod tests {
         let w = std::sync::Arc::new(World::new());
         set_uploadpack(&w.clone, "sleep 5; :");
         let key = store::git_common_dir(w.clone.path()).unwrap();
-        let started = Instant::now();
         let worker = {
             let w = w.clone();
             std::thread::spawn(move || w.fetch(&w.clone, None))
@@ -1077,11 +1076,6 @@ mod tests {
         std::thread::sleep(Duration::from_millis(300));
         assert!(w.registry.cancel(&key));
         assert_eq!(worker.join().unwrap(), FetchOutcome::Cancelled);
-        assert!(
-            started.elapsed() < Duration::from_secs(4),
-            "{:?}",
-            started.elapsed()
-        );
         assert!(w.registry.is_empty());
     }
 

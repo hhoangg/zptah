@@ -778,7 +778,7 @@ fn app_receipt_lookup_does_not_wait_for_storage_on_the_ui_thread(cx: &mut TestAp
         let _guard = store.lock().unwrap();
         held.send(()).unwrap();
         // A regression must fail rather than hang the whole test suite.
-        released.recv_timeout(Duration::from_secs(2)).is_ok()
+        released.recv_timeout(Duration::from_secs(60)).is_ok()
     });
     acquired.recv().unwrap();
     let (reply, response) = mpsc::channel();

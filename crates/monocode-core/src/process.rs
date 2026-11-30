@@ -102,6 +102,18 @@ const EXIT_GRACE: std::time::Duration = std::time::Duration::from_millis(1500);
 #[cfg(unix)]
 const TERM_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// `EXIT_GRACE`, or a test's override so that only observing the exit can end the wait.
+#[cfg(unix)]
+fn exit_grace() -> std::time::Duration {
+    #[cfg(test)]
+    if let Some(grace) = EXIT_GRACE_OVERRIDE.with(Cell::get) {
+        return grace;
+    }
+    EXIT_GRACE
+}
+#[cfg(all(test, unix))]
+thread_local!(static EXIT_GRACE_OVERRIDE: Cell<Option<std::time::Duration>> = const { Cell::new(None) });
+
 /// Stop a provider child without cutting off a credential write, on a
 /// background thread. Close its stdin before calling this.
 ///
@@ -142,7 +154,7 @@ pub(crate) fn retire_pid(pid: u32, after: impl FnOnce()) {
             }
         }
     };
-    if !exited(EXIT_GRACE) {
+    if !exited(exit_grace()) {
         unsafe { libc::kill(pid, libc::SIGTERM) };
         if !exited(TERM_GRACE) {
             unsafe { libc::kill(-pid, libc::SIGKILL) };
@@ -454,9 +466,18 @@ mod tests {
         ));
         let pid = child.id();
         drop(child.stdin.take());
-        let started = Instant::now();
-        retire_pid(pid, || {});
-        assert!(started.elapsed() < EXIT_GRACE);
+        // The grace is an hour here, so only noticing the exit can end the call; the
+        // thread and its limit are a hang guard, not a timing assertion.
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            EXIT_GRACE_OVERRIDE.with(|cell| cell.set(Some(Duration::from_secs(3600))));
+            retire_pid(pid, || {});
+            let _ = done.send(());
+        });
+        finished
+            .recv_timeout(Duration::from_secs(60))
+            .expect("retire_pid did not notice the child exit");
+        // The child ignores TERM, so the file proves it was not cut short by SIGKILL.
         assert_eq!(std::fs::read_to_string(&dir).unwrap().trim(), "saved");
         let _ = std::fs::remove_file(&dir);
     }

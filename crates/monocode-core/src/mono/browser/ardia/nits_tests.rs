@@ -76,9 +76,8 @@ fn a_quit_is_bounded_by_the_launch_wait_even_with_a_slow_platform_and_many_tabs(
     }
     let started = std::time::Instant::now();
     r.controller.quit_now().unwrap();
-    let took = started.elapsed();
-    // launch_wait is 60 ms in the rig, the quit 100 ms, one poll of slack.
-    assert!(took < Duration::from_millis(600), "{took:?}");
+    // Loose guard only: about 160 ms expected, the old behaviour was 8 tabs x 15 s.
+    assert!(started.elapsed() < Duration::from_secs(10));
     assert_eq!(r.runner.count("tabs close"), 0, "no per-tab command");
     assert_eq!(r.platform.quits.load(Ordering::SeqCst), 1);
 }

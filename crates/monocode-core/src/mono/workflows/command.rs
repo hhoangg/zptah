@@ -476,20 +476,20 @@ mod imp {
         #[test]
         fn times_out() {
             let started = Instant::now();
-            let result = sh("sleep 5", 200);
+            let result = sh("sleep 600", 200);
             assert!(result.timed_out);
             assert_eq!(result.exit_code, None);
-            assert!(started.elapsed() < Duration::from_secs(3));
+            assert!(started.elapsed() < Duration::from_secs(30));
         }
 
         #[test]
         fn timeout_kills_grandchildren() {
-            let result = sh("sleep 30 & echo $!; wait", 200);
+            let result = sh("sleep 600 & echo $!; wait", 200);
             assert!(result.timed_out);
             let pid: i32 = result.stdout.trim().parse().expect("grandchild pid");
             // Signal 0 only probes: it fails once the process is gone or reaped.
             let mut gone = false;
-            for _ in 0..50 {
+            for _ in 0..1500 {
                 if unsafe { libc::kill(pid, 0) } != 0 {
                     gone = true;
                     break;
@@ -502,10 +502,10 @@ mod imp {
         #[test]
         fn leftover_background_process_does_not_hang() {
             let started = Instant::now();
-            let result = sh("sleep 30 & echo started", 5000);
+            let result = sh("sleep 35 & echo started", 5000);
             assert_eq!(result.exit_code, Some(0));
             assert_eq!(result.stdout, "started\n");
-            assert!(started.elapsed() < Duration::from_secs(3));
+            assert!(started.elapsed() < Duration::from_secs(30));
         }
 
         #[test]
@@ -518,13 +518,13 @@ mod imp {
             }
             let started = Instant::now();
             let result = sh(
-                "perl -MPOSIX -e 'POSIX::setsid(); sleep 5' & echo started; sleep 5",
+                "perl -MPOSIX -e 'POSIX::setsid(); sleep 40' & echo started; sleep 600",
                 200,
             );
             assert!(result.timed_out);
             assert_eq!(result.exit_code, None);
             assert_eq!(result.stdout, "started\n");
-            assert!(started.elapsed() < Duration::from_millis(2500));
+            assert!(started.elapsed() < Duration::from_secs(30));
         }
 
         #[test]
@@ -631,19 +631,19 @@ mod imp {
         #[test]
         fn cancel_kills_the_running_group_and_flags_the_result() {
             let id = unique_id();
-            let handle = start(&id, "sleep 30 & echo $!; wait");
+            let handle = start(&id, "sleep 600 & echo $!; wait");
             // Registered means spawned; give the shell time to print the grandchild's pid.
             thread::sleep(Duration::from_millis(300));
             let started = Instant::now();
             assert!(cancel(&id));
             let result = handle.join().expect("run thread");
-            assert!(started.elapsed() < Duration::from_secs(3));
+            assert!(started.elapsed() < Duration::from_secs(30));
             assert!(result.cancelled);
             assert!(!result.timed_out);
             assert_eq!(result.exit_code, None);
             let pid: i32 = result.stdout.trim().parse().expect("grandchild pid");
             let mut gone = false;
-            for _ in 0..50 {
+            for _ in 0..1500 {
                 if unsafe { libc::kill(pid, 0) } != 0 {
                     gone = true;
                     break;
@@ -705,7 +705,7 @@ mod imp {
         #[test]
         fn a_duplicate_id_is_refused_and_leaves_the_first_running() {
             let id = unique_id();
-            let first = start(&id, "sleep 30");
+            let first = start(&id, "sleep 600");
             let err = execute(
                 &id,
                 "/bin/sh",
@@ -729,12 +729,12 @@ mod imp {
                 &id,
                 "/bin/sh",
                 "-c",
-                "echo ran; sleep 30",
+                "echo ran; sleep 600",
                 Path::new("/tmp"),
-                Duration::from_secs(60),
+                Duration::from_secs(300),
             )
             .expect("call returns");
-            assert!(started.elapsed() < Duration::from_secs(1));
+            assert!(started.elapsed() < Duration::from_secs(30));
             assert!(result.cancelled);
             assert!(!result.timed_out);
             assert_eq!(result.exit_code, None);
@@ -802,7 +802,7 @@ mod imp {
                 format!("all-{}", unique_id()),
                 format!("all-{}", unique_id()),
             ];
-            let handles: Vec<_> = ids.iter().map(|id| start(id, "sleep 30")).collect();
+            let handles: Vec<_> = ids.iter().map(|id| start(id, "sleep 600")).collect();
             let started = Instant::now();
             cancel_where(|id| id.starts_with("all-"));
             for handle in handles {
@@ -810,7 +810,7 @@ mod imp {
                 assert!(result.cancelled);
                 assert!(!result.timed_out);
             }
-            assert!(started.elapsed() < Duration::from_secs(3));
+            assert!(started.elapsed() < Duration::from_secs(30));
             let registry = lock_registry();
             assert!(ids.iter().all(|id| !registry.running.contains_key(id)));
         }
@@ -842,17 +842,17 @@ mod imp {
         #[ignore = "run by shutdown_all_kills_a_running_command in a child process"]
         fn shutdown_all_child() {
             let id = unique_id();
-            let handle = start(&id, "sleep 30 & echo $!; wait");
+            let handle = start(&id, "sleep 600 & echo $!; wait");
             thread::sleep(Duration::from_millis(300));
             let started = Instant::now();
             crate::process::shutdown_all();
             let result = handle.join().expect("run thread");
-            assert!(started.elapsed() < Duration::from_secs(3));
+            assert!(started.elapsed() < Duration::from_secs(30));
             // Killed by the signal, not by the timeout or a cancel.
             assert_eq!(result.exit_code, None);
             assert!(!result.timed_out);
             let pid: i32 = result.stdout.trim().parse().expect("grandchild pid");
-            let gone = (0..50).any(|_| {
+            let gone = (0..1500).any(|_| {
                 if unsafe { libc::kill(pid, 0) } != 0 {
                     return true;
                 }

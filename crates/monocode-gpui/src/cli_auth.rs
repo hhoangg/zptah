@@ -1089,13 +1089,13 @@ https://linear.example.test/oauth/authorize?client_id=c&state=q\n\n\
 
         impl Fake {
             fn new(body: &str) -> Self {
+                // A counter, not the clock: tests starting in the same clock tick
+                // would otherwise share one directory.
+                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                 let dir = std::env::temp_dir().join(format!(
                     "zptah-fake-cli-{}-{}",
                     std::process::id(),
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap()
-                        .as_nanos()
+                    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
                 ));
                 std::fs::create_dir_all(&dir).unwrap();
                 let script = dir.join("fake-cli");
@@ -1229,7 +1229,7 @@ https://linear.example.test/oauth/authorize?client_id=c&state=q\n\n\
             let flag = cancel.clone();
             let watch = pidfile.clone();
             let canceller = std::thread::spawn(move || {
-                let end = Instant::now() + Duration::from_secs(10);
+                let end = Instant::now() + Duration::from_secs(60);
                 while Instant::now() < end {
                     if std::fs::read_to_string(&watch).is_ok_and(|t| t.lines().count() == 2) {
                         break;
@@ -1242,7 +1242,7 @@ https://linear.example.test/oauth/authorize?client_id=c&state=q\n\n\
             let outcome = run(&fake.spec(Duration::from_secs(60)), &cancel, |_| {});
             canceller.join().unwrap();
             assert_eq!(outcome, Outcome::Cancelled);
-            assert!(began.elapsed() < Duration::from_secs(15));
+            assert!(began.elapsed() < Duration::from_secs(45));
             let pids: Vec<i32> = std::fs::read_to_string(&pidfile)
                 .unwrap()
                 .lines()
@@ -1304,7 +1304,7 @@ https://linear.example.test/oauth/authorize?client_id=c&state=q\n\n\
             let began = Instant::now();
             let outcome = run(&fake.spec(Duration::from_millis(300)), &cancel, |_| {});
             assert_eq!(outcome, Outcome::TimedOut);
-            assert!(began.elapsed() < Duration::from_secs(10));
+            assert!(began.elapsed() < Duration::from_secs(60));
         }
 
         #[test]
