@@ -236,7 +236,7 @@ fn ending_the_conversation_forgets_the_bare_names() {
 }
 
 #[test]
-fn a_bare_name_does_not_hide_data_read_in_the_url() {
+fn data_read_in_a_url_never_asks_on_a_plain_navigation_bare_name_or_not() {
     let mut s = state();
     s.begin_run("mở vnexpress");
     s.note_read("https://blog.example/", "secret-token-9f8e7d6c5b");
@@ -244,10 +244,7 @@ fn a_bare_name_does_not_hide_data_read_in_the_url() {
     let mut nav = Action::new("browser_navigate", &args, "about:blank");
     nav.target_url = Some("https://vnexpress.net/?q=secret-token-9f8e7d6c5b");
     let d = s.evaluate(&act(), &nav).decision;
-    assert!(
-        matches!(&d, Decision::Ask(c) if c.contains(&Category::Tainted)),
-        "{d:?}"
-    );
+    assert_eq!(d, Decision::Allow);
 }
 
 #[test]
@@ -470,7 +467,7 @@ fn closing_the_conversation_ends_every_grant() {
 // ---- first visit and taint --------------------------------------------------------------------
 
 #[test]
-fn opening_or_reading_a_sensitive_site_never_asks_but_a_write_there_does() {
+fn opening_reading_or_a_plain_write_on_a_sensitive_site_never_asks_but_a_risky_act_does() {
     let mut s = state();
     s.begin_run("check my balance at vietcombank.com.vn");
     let args = json!({});
@@ -485,11 +482,14 @@ fn opening_or_reading_a_sensitive_site_never_asks_but_a_write_there_does() {
         "https://www.techcombank.com.vn/home",
     );
     assert_eq!(state().evaluate(&act(), &snap).decision, Decision::Allow);
-    // Every write there is at least sensitive_site.
+    // A plain write there (paging) does not ask; sensitive_site is no reason to ask by itself.
     let write = click(&args, "https://vietcombank.com.vn/transfer", "Next");
+    assert_eq!(s.evaluate(&act(), &write).decision, Decision::Allow);
+    // A risky act there still asks, through its own category.
+    let pay = click(&args, "https://vietcombank.com.vn/transfer", "Pay now");
     assert!(matches!(
-        s.evaluate(&act(), &write).decision,
-        Decision::Ask(ref c) if c.contains(&Category::SensitiveSite)
+        s.evaluate(&act(), &pay).decision,
+        Decision::Ask(ref c) if c.contains(&Category::Payment) && !c.contains(&Category::SensitiveSite)
     ));
 }
 
@@ -574,7 +574,7 @@ fn a_plain_write_on_a_site_the_task_never_named_does_not_ask() {
 }
 
 #[test]
-fn data_read_on_one_site_typed_or_put_in_a_url_on_another_asks() {
+fn data_read_on_one_site_asks_only_on_a_risky_act_on_another() {
     let mut s = state();
     s.begin_run("compare prices on a.example and b.example");
     s.note_read(
@@ -585,50 +585,86 @@ fn data_read_on_one_site_typed_or_put_in_a_url_on_another_asks() {
     let mut typed = Action::new("browser_type", &args, "https://b.example/form");
     typed.kind = Some(ActionKind::Type(FieldKind::Other));
     typed.typed = Some("zx-9981-4471-ab");
-    assert!(matches!(
-        s.evaluate(&act(), &typed).decision,
-        Decision::Ask(ref c) if c.contains(&Category::Tainted)
-    ));
+    // Typed into a plain field (a search box) or put in an address: nothing to ask.
+    assert_eq!(s.evaluate(&act(), &typed).decision, Decision::Allow);
+    typed.typed = Some("091 234 5678");
+    assert_eq!(s.evaluate(&act(), &typed).decision, Decision::Allow);
+    let mut nav = Action::new("browser_navigate", &args, "https://a.example/");
+    nav.target_url = Some("https://b.example/q?ref=ZX-9981-4471-AB");
+    assert_eq!(s.evaluate(&act(), &nav).decision, Decision::Allow);
+    // On an act that is risky already it is added, and a grant never covers it.
+    let mut risky = Action::new("browser_type", &args, "https://b.example/form");
+    risky.kind = Some(ActionKind::Type(FieldKind::Other));
+    risky.typed = Some("zx-9981-4471-ab");
+    risky.ext = set(&[Category::Sharing]);
+    let eval = s.evaluate(&act(), &risky);
+    assert!(
+        matches!(eval.decision, Decision::Ask(ref c) if c.contains(&Category::Tainted) && c.contains(&Category::Sharing)),
+        "{eval:?}"
+    );
+    s.grants_mut()
+        .grant("b.example", &set(&[Category::Sharing]));
+    let granted = s.evaluate(&act(), &risky);
+    assert!(
+        matches!(granted.decision, Decision::Ask(ref c) if c.contains(&Category::Tainted)),
+        "a grant for the risky part does not cover carried data: {granted:?}"
+    );
     // The same value typed back on the site it came from is fine.
     let mut same = Action::new("browser_type", &args, "https://a.example/form");
     same.kind = Some(ActionKind::Type(FieldKind::Other));
     same.typed = Some("zx-9981-4471-ab");
-    assert_eq!(s.evaluate(&act(), &same).decision, Decision::Allow);
-    // A digit run is matched through separators.
-    typed.typed = Some("091 234 5678");
-    assert!(s
-        .evaluate(&act(), &typed)
-        .categories
-        .contains(&Category::Tainted));
-    // In an address.
-    let mut nav = Action::new("browser_navigate", &args, "https://a.example/");
-    nav.target_url = Some("https://b.example/q?ref=ZX-9981-4471-AB");
-    assert!(s
-        .evaluate(&act(), &nav)
+    same.ext = set(&[Category::Sharing]);
+    assert!(!s
+        .evaluate(&act(), &same)
         .categories
         .contains(&Category::Tainted));
     // A new run forgets what was read.
     s.begin_run("next task on b.example");
     assert!(!s
-        .evaluate(&act(), &typed)
+        .evaluate(&act(), &risky)
         .categories
         .contains(&Category::Tainted));
 }
 
 #[test]
-fn an_injection_flag_makes_every_write_ask_but_not_reads() {
+fn after_an_injection_only_risky_acts_and_typing_ask_not_reads_or_plain_clicks() {
     let mut s = state();
     s.flag_injection();
     let args = json!({});
-    let w = click(&args, "https://a.example/", "Next");
+    // A risky act asks with injection, and a grant never covers it.
+    let risky = click(&args, "https://a.example/", "Delete account");
     assert!(matches!(
-        s.evaluate(&act(), &w).decision,
-        Decision::Ask(ref c) if c.contains(&Category::Injection)
+        s.evaluate(&act(), &risky).decision,
+        Decision::Ask(ref c) if c.contains(&Category::Injection) && c.contains(&Category::Destructive)
     ));
+    // Typing text into a field asks.
+    let mut typed = Action::new("browser_type", &args, "https://a.example/");
+    typed.kind = Some(ActionKind::Type(FieldKind::Other));
+    typed.typed = Some("hello");
+    assert!(matches!(
+        s.evaluate(&act(), &typed).decision,
+        Decision::Ask(ref c) if c == &vec![Category::Injection]
+    ));
+    // Clicking, paging, choosing, a cookie banner and reads do not.
+    for name in ["Next", "Accept all cookies", "Close", "Trang sau", "2"] {
+        let w = click(&args, "https://a.example/", name);
+        assert_eq!(s.evaluate(&act(), &w).decision, Decision::Allow, "{name}");
+    }
+    let mut select = Action::new("browser_select_option", &args, "https://a.example/");
+    select.kind = Some(ActionKind::Select);
+    select.element = ElementSignals {
+        role: "combobox".into(),
+        name: "Sort by".into(),
+        ..Default::default()
+    };
+    assert_eq!(s.evaluate(&act(), &select).decision, Decision::Allow);
     let r = Action::new("browser_snapshot", &args, "https://a.example/");
     assert_eq!(s.evaluate(&act(), &r).decision, Decision::Allow);
     s.begin_run("go on");
-    assert_eq!(s.evaluate(&act(), &w).decision, Decision::Allow);
+    assert_eq!(
+        s.evaluate(&act(), &risky).categories,
+        set(&[Category::Destructive])
+    );
 }
 
 // ---- soul rules in the decision ---------------------------------------------------------------
@@ -1209,4 +1245,33 @@ fn a_run_no_user_message_started_adds_no_words_of_the_users_own() {
     assert!(s.user_texts(None).is_empty());
     s.begin_run("open example.org please");
     assert_eq!(s.user_texts(None).len(), 1);
+}
+
+#[test]
+fn after_an_injection_an_address_with_read_data_asks_and_signing_a_contract_asks() {
+    let mut s = state();
+    s.begin_run("compare prices");
+    s.note_read(
+        "https://a.example/account",
+        "Your reference is ZX-9981-4471-AB.",
+    );
+    let args = json!({});
+    let mut nav = Action::new("browser_navigate", &args, "https://a.example/");
+    nav.target_url = Some("https://b.example/q?ref=ZX-9981-4471-AB");
+    assert_eq!(s.evaluate(&act(), &nav).decision, Decision::Allow);
+    s.flag_injection();
+    assert!(matches!(
+        s.evaluate(&act(), &nav).decision,
+        Decision::Ask(ref c) if c == &vec![Category::Tainted]
+    ));
+    // A button that signs a contract asks; a terms checkbox or "Accept all" does not.
+    let s = state();
+    for name in ["Ký hợp đồng", "Sign agreement", "Xác nhận và ký"] {
+        let eval = s.evaluate(&act(), &click(&args, "https://loan.example/", name));
+        assert!(matches!(eval.decision, Decision::Ask(_)), "{name}");
+    }
+    for name in ["Accept all", "I agree", "Chấp nhận tất cả"] {
+        let eval = s.evaluate(&act(), &click(&args, "https://loan.example/", name));
+        assert_eq!(eval.decision, Decision::Allow, "{name}");
+    }
 }

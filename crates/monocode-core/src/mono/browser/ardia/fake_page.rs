@@ -257,6 +257,22 @@ impl State {
                     json!({"success": true, "data": {"method": "Target.getTargets", "target": "browser", "session": "attached", "result": {"targetInfos": infos}}, "error": null}),
                 ))
             }
+            (["cdp"], ["Page.getNavigationHistory"]) => {
+                // Measured on Ardia: `data.result.{currentIndex, entries[]}` of the attached tab.
+                let Some((at, entries)) = self.nav_history.clone() else {
+                    return Some(refused(
+                        r#"{"success":false,"data":null,"error":"cdp is unavailable","code":"command_failed"}"#,
+                    ));
+                };
+                let entries: Vec<Value> = entries
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (url, transition))| json!({"id": 40 + i, "url": url, "userTypedURL": url, "title": "", "transitionType": transition}))
+                    .collect();
+                Some(ok(
+                    json!({"success": true, "data": {"method": "Page.getNavigationHistory", "target": "t6", "session": "attached", "result": {"currentIndex": at, "entries": entries}}, "error": null}),
+                ))
+            }
             (["cdp", "--param", param, "--target", "browser"], ["Target.closeTarget"]) => {
                 let target = param.strip_prefix("targetId=").unwrap_or("").to_owned();
                 self.target_closes.push(target.clone());
@@ -405,6 +421,9 @@ impl State {
                 with_data(CLICK_LINK, |d| {
                     d["clicked"] = json!(target);
                     d["changes"]["url"] = json!({"from": url, "to": to});
+                    if let Some(network) = el.attrs.get("network") {
+                        d["changes"]["network"] = serde_json::from_str(network).unwrap();
+                    }
                 })
             }
             "click" => {
@@ -430,6 +449,10 @@ impl State {
                     // The recorded click inserted a button `e12`; only an element that does so here.
                     if !el.attrs.contains_key("adds") {
                         d["changes"]["added"] = json!([]);
+                    }
+                    // `network`: the requests the click caused, as a JSON list.
+                    if let Some(network) = el.attrs.get("network") {
+                        d["changes"]["network"] = serde_json::from_str(network).unwrap();
                     }
                 })
             }
@@ -486,7 +509,7 @@ impl State {
                         d["changes"]["network"] = Value::Array(
                             self.posts
                                 .iter()
-                                .map(|u| json!({"method": "POST", "url": u, "type": "Fetch", "statuses": [], "status": 200, "failed": null}))
+                                .map(|u| json!({"method": "POST", "url": u, "type": "Document", "statuses": [], "status": 200, "failed": null}))
                                 .collect(),
                         );
                     }

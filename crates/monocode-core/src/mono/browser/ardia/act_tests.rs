@@ -1616,7 +1616,7 @@ fn select_check_and_hover_run_the_matching_commands() {
 }
 
 #[test]
-fn a_terms_checkbox_asks() {
+fn a_terms_checkbox_does_not_ask() {
     let a = act();
     let mut page = login_page();
     page.elements.push(
@@ -1625,9 +1625,9 @@ fn a_terms_checkbox_asks() {
     a.on(page);
     let (error, text) = a.call("browser_check", json!({"ref": "e60"}));
     assert!(!error, "{text}");
-    let cards = a.cards();
-    assert_eq!(cards.len(), 1);
-    assert!(cards[0].facts.categories.contains(&Category::Terms));
+    // Accepting terms is not a reason to ask by itself (the submit that follows is judged on its
+    // own: a payment, an account change ...).
+    assert!(a.cards().is_empty(), "{:?}", a.cards());
 }
 
 #[test]

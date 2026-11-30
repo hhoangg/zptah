@@ -275,39 +275,97 @@ fn a_parameter_value_is_checked_on_every_site_of_the_flow_even_with_no_typing_st
         .categories
         .contains(&Category::CredentialEntry));
     assert!(!a.cards()[0].offer_conversation);
-    // Text read on another site and carried in a parameter is tainted on this one.
-    let b = flow_act_with(BrowserLevel::Act, no_limits(), flow);
-    b.up.note_user_domain(0, "https://other.example/");
-    let (error, text) = b.call("browser_open", json!({"url": "https://other.example/"}));
-    assert!(!error, "{text}");
-    let (error, text) = b.call("browser_read", json!({}));
-    assert!(!error, "{text}");
-    let (error, text) = run(&b, json!({"name": NAME, "params": {"q": "documentation"}}));
-    assert!(!error, "{text}");
+    // Text read on another site and carried in a parameter is nothing in a flow that carries no
+    // risky step ...
+    let read_elsewhere = |flow: Value| {
+        let b = flow_act_with(BrowserLevel::Act, no_limits(), flow);
+        b.up.note_user_domain(0, "https://other.example/");
+        let (error, text) = b.call("browser_open", json!({"url": "https://other.example/"}));
+        assert!(!error, "{text}");
+        let (error, text) = b.call("browser_read", json!({}));
+        assert!(!error, "{text}");
+        let (error, text) = run(&b, json!({"name": NAME, "params": {"q": "documentation"}}));
+        assert!(!error, "{text}");
+        b
+    };
+    let b = read_elsewhere(flow.clone());
+    assert!(b.cards().is_empty(), "{:?}", b.cards());
+    // ... and is tainted on a flow that is risky already (never granted).
+    let risky = with_step(
+        flow,
+        step(
+            14,
+            &[
+                "find",
+                "role",
+                "button",
+                "click",
+                "--name",
+                "Delete account",
+                "--exact",
+            ],
+            "https://example.com/more",
+            "click the \"Delete account\" button",
+            "Delete account",
+            "button",
+        ),
+    );
+    let c = read_elsewhere(risky);
     assert!(
-        b.cards()[0].facts.categories.contains(&Category::Tainted),
+        c.cards()[0].facts.categories.contains(&Category::Tainted)
+            && c.cards()[0]
+                .facts
+                .categories
+                .contains(&Category::Destructive),
         "{:?}",
-        b.cards()[0].facts.categories
+        c.cards()[0].facts.categories
     );
 }
 
 #[test]
-fn an_address_a_parameter_went_into_is_checked_even_on_an_origin_already_looked_at() {
+fn an_address_a_parameter_went_into_asks_only_in_a_risky_flow() {
     let mut flow = with_step(
         quiet_flow(),
         json!({"seq": 13, "command": ["open", "https://example.com/s?q={{q}}"], "url": "https://example.com/s", "ok": true, "requests": [],
             "action": {"type": "open", "intent": "open the results", "candidates": [], "fingerprint": null, "value": "https://example.com/s?q={{q}}"}}),
     );
     flow["params"] = params_of(&["q"]);
-    let a = flow_act_with(BrowserLevel::Act, no_limits(), flow);
+    let a = flow_act_with(BrowserLevel::Act, no_limits(), flow.clone());
     a.up.note_user_domain(0, "https://other.example/");
     a.call("browser_open", json!({"url": "https://other.example/"}));
     a.call("browser_read", json!({}));
     let (error, text) = run(&a, json!({"name": NAME, "params": {"q": "documentation"}}));
     assert!(!error, "{text}");
-    let risky = risky_of(&a, 0).join("\n");
-    assert!(risky.contains("goes to example.com"), "{risky}");
-    assert!(a.cards()[0].facts.categories.contains(&Category::Tainted));
+    // Opening an address with what was read in it is a navigation: nothing asks.
+    assert!(a.cards().is_empty(), "{:?}", a.cards());
+    // The same flow with a risky step: the carried data is named, and never granted.
+    flow["steps"].as_array_mut().unwrap().push(step(
+        14,
+        &[
+            "find",
+            "role",
+            "button",
+            "click",
+            "--name",
+            "Delete account",
+            "--exact",
+        ],
+        "https://example.com/s",
+        "click the \"Delete account\" button",
+        "Delete account",
+        "button",
+    ));
+    let b = flow_act_with(BrowserLevel::Act, no_limits(), flow);
+    b.up.note_user_domain(0, "https://other.example/");
+    b.call("browser_open", json!({"url": "https://other.example/"}));
+    b.call("browser_read", json!({}));
+    let (error, text) = run(&b, json!({"name": NAME, "params": {"q": "documentation"}}));
+    assert!(!error, "{text}");
+    assert!(b.cards()[0].facts.categories.contains(&Category::Tainted));
+    assert!(b.cards()[0]
+        .facts
+        .categories
+        .contains(&Category::Destructive));
 }
 
 // ---- F3: the card shows the values ----
@@ -927,21 +985,15 @@ fn a_staging_folder_is_swept_by_the_newest_entry_inside_not_its_own_time() {
 // ---- N4: a call that showed a card is not repeated ----
 
 #[test]
-fn a_navigation_that_showed_a_card_is_not_repeated_when_ardia_goes_away() {
+fn an_act_that_showed_a_card_is_not_repeated_when_ardia_goes_away() {
     let a = act();
     let mut page = plain_page();
-    page.elements.push(super::fake_page::El::new(
-        "e3",
-        "text",
-        "Order orderreference1234567890",
-    ));
+    page.elements
+        .push(super::fake_page::El::new("e3", "button", "Pay now").attr("type", "button"));
     a.on_at(page, "https://shop.example/orders");
-    // The address carries what the page said: that is what asks (a plain address never does).
-    a.r.runner.lock().fail_on = Some(("open".into(), FailKind::Gone));
-    let (error, text) = a.call(
-        "browser_navigate",
-        json!({"url": "https://other.example/page?d=orderreference1234567890"}),
-    );
+    // A payment asks; Ardia goes away while the click runs.
+    a.r.runner.lock().fail_on = Some(("click".into(), FailKind::Gone));
+    let (error, text) = a.call("browser_click", json!({"ref": "e3"}));
     assert!(error, "{text}");
     assert_eq!(
         a.cards().len(),
@@ -949,8 +1001,7 @@ fn a_navigation_that_showed_a_card_is_not_repeated_when_ardia_goes_away() {
         "one card, not asked again for the repeat"
     );
     assert_eq!(
-        a.r.runner
-            .count("open -- https://other.example/page?d=orderreference1234567890"),
+        a.r.runner.count("click -- @e3"),
         1,
         "sent once, never again"
     );
@@ -1006,7 +1057,8 @@ fn a_reload_after_an_act_that_posted_asks_first() {
     {
         let mut st = a.r.runner.lock();
         st.enter_to = Some("https://shop.example/done".into());
-        st.posts = vec!["https://shop.example/session".into()];
+        // The form was sent with POST and its answer is the page the key landed on.
+        st.posts = vec!["https://shop.example/done".into()];
     }
     let (error, text) = a.call("browser_press", json!({"key": "Enter", "ref": "e3"}));
     assert!(!error, "{text}");
@@ -1032,7 +1084,8 @@ fn a_reload_after_an_act_that_posted_asks_first() {
         "{vi:?}"
     );
     assert_eq!(a.r.runner.count("reload"), 0, "denied: not reloaded");
-    // Allowed once: it reloads, and the next reload asks nothing.
+    // Allowed once: it reloads. The page is still the answer of the form, so the next reload
+    // asks again (each one may send the form again).
     a.answer(Some(UserAnswer::AllowOnce));
     let (error, text) = a.call("browser_reload", json!({}));
     assert!(!error, "{text}");
@@ -1040,7 +1093,7 @@ fn a_reload_after_an_act_that_posted_asks_first() {
     let cards = a.cards().len();
     let (error, _) = a.call("browser_reload", json!({}));
     assert!(!error);
-    assert_eq!(a.cards().len(), cards);
+    assert_eq!(a.cards().len(), cards + 1);
     // A page no act posted to reloads freely.
     let b = act();
     b.on_login();

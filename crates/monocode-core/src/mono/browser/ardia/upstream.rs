@@ -197,13 +197,26 @@ struct Conv {
     active: bool,
     /// Single keys pressed per tab, for the card-number check only (in memory, never written).
     key_text: HashMap<String, String>,
-    /// Tabs whose last act sent a POST (or another write): a reload may send it again.
-    posted: HashSet<String>,
+    /// Per tab: the addresses of the history entries this conversation's acts and flows made by
+    /// a form sent with POST (a main document loaded with a write). Background POSTs (analytics,
+    /// XHR, beacons) are never recorded. Kept when the tab moves on (back and forward can come
+    /// back to one), dropped when the tab is closed or let go.
+    post_entries: HashMap<String, HashSet<String>>,
+    /// Tabs whose current document came from a POST: a reload may send the form again.
+    on_post: HashSet<String>,
     /// A card was shown in the call that is running (a repeat would ask again).
     carded: bool,
     /// The address `browser_open` or `browser_navigate` was asked for, while its reply is checked
     /// (the load-failed message names it).
     wanted: String,
+}
+
+impl Conv {
+    /// The tab is closed or let go: nothing is remembered about what it posted.
+    fn forget_posts(&mut self, tab: &str) {
+        self.post_entries.remove(tab);
+        self.on_post.remove(tab);
+    }
 }
 
 pub struct ArdiaUpstream {
@@ -994,6 +1007,7 @@ impl ArdiaUpstream {
             if c.bound.as_deref() == Some(tab) {
                 c.bound = None;
             }
+            c.forget_posts(tab);
         });
     }
 
@@ -1153,7 +1167,7 @@ impl ArdiaUpstream {
             }
         }
         let (data, tab) = self.in_tab(id, &["open"], &[url])?;
-        self.conv(id, |c| c.posted.remove(&tab));
+        self.conv(id, |c| c.on_post.remove(&tab));
         let reported = data["url"].as_str().unwrap_or("");
         let polled = reported.is_empty() || reported == "about:blank";
         let shown = match self.settle(id, &tab, reported, true)? {
@@ -1201,12 +1215,18 @@ impl ArdiaUpstream {
     }
 
     fn history(&self, id: i64, command: &str) -> Result<String, String> {
-        if matches!(command, "reload" | "back") {
-            self.ask_before_reload(id, command)?;
-        }
+        // Only a move onto a page that was the answer to a form sent with POST can send it again.
+        let to_post = self.ask_before_history(id, command)?;
         let (data, tab) = self.in_tab(id, &[command], &[])?;
-        // The page is another document now: nothing is waiting to be sent again from it.
-        self.conv(id, |c| c.posted.remove(&tab));
+        // The page is another document now: it came from a POST only when the move went back to
+        // (or reloaded) one the user just approved.
+        self.conv(id, |c| {
+            if to_post {
+                c.on_post.insert(tab.clone());
+            } else {
+                c.on_post.remove(&tab);
+            }
+        });
         let url = data["url"].as_str().unwrap_or("").to_owned();
         // An empty address is a navigation that has not committed yet: wait for it.
         let Some(url) = self.settle(id, &tab, &url, false)? else {
@@ -1426,6 +1446,7 @@ impl ArdiaUpstream {
                             c.bound = None;
                         }
                         c.seen.remove(&tab);
+                        c.forget_posts(&tab);
                     });
                     self.audit(
                         id,
@@ -1445,6 +1466,7 @@ impl ArdiaUpstream {
                         c.bound = None;
                     }
                     c.seen.remove(&tab);
+                    c.forget_posts(&tab);
                 });
                 self.audit(id, "browser_tabs", "", "close tab");
                 Ok(format!("Closed tab {tab}.\n"))

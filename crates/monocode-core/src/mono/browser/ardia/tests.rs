@@ -151,6 +151,9 @@ pub(super) struct State {
     pub act_error: Option<String>,
     /// The POSTs `press Enter` reports (URLs), when it navigates.
     pub posts: Vec<String>,
+    /// What `cdp Page.getNavigationHistory` answers: the current index and the entries (address
+    /// and `transitionType`). `None`: the command is refused (an Ardia that has no `cdp`).
+    pub nav_history: Option<(usize, Vec<(String, String)>)>,
     /// The profile the window shows (`""`: `default`). A click on an element with `opens_popup`
     /// (or a link with a `target`) switches it to the Mono's profile, as Ardia 0.7.0 did.
     pub window_profile: String,

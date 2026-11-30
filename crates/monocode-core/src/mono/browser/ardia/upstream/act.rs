@@ -1130,12 +1130,23 @@ impl ArdiaUpstream {
                 .unwrap_or_else(|| read.title.clone())
         };
         let writes = fresh::writes_of(changes);
-        // A reload of a page an act posted to may send the form again.
+        // A reload (or a step back or forward) of a page that was the answer to a form sent with
+        // POST may send the form again. Only a main document loaded with a write counts: the
+        // beacons and XHR a page fires on every click do not.
+        let committed = changes["url"]["to"].as_str().filter(|u| !u.is_empty());
+        let docs = fresh::committed_posts(&changes["network"], committed);
         self.conv(id, |c| {
-            if writes.is_empty() {
-                c.posted.remove(&read.tab);
+            if docs.is_empty() {
+                // Another address was reached some other way: that document is not a POST.
+                if committed.is_some() {
+                    c.on_post.remove(&read.tab);
+                }
             } else {
-                c.posted.insert(read.tab.clone());
+                c.post_entries
+                    .entry(read.tab.clone())
+                    .or_default()
+                    .extend(docs.iter().map(|u| fresh::without_fragment(u).to_owned()));
+                c.on_post.insert(read.tab.clone());
             }
         });
         let mut head = plan.summary.clone();
@@ -1500,8 +1511,9 @@ impl ArdiaUpstream {
 
     /// The decision for an address the Mono moves a tab to (`browser_navigate`, `browser_open`
     /// as the extension's new tab): the shared classifier with the target address. Going to a
-    /// site never asks, named in the task or not; only an address that carries what the Mono read
-    /// on another site (Tainted) or a browser rule of the user does. A Mono with no act settings
+    /// site never asks, named in the task or not; only a browser rule of the user does, and, after
+    /// an injection pattern was found in a page of the run, an address that carries what the Mono
+    /// read on another site (Tainted). A Mono with no act settings
     /// loaded has no card to show and nothing to judge with: the move is refused. `Err` is the
     /// text for the Mono (audited).
     pub(super) fn judge_navigation(
@@ -1607,8 +1619,9 @@ impl ArdiaUpstream {
         }
     }
 
-    /// The first read of a sensitive site (a bank, a mail or payment page ...) asks once, as for
-    /// the extension. `tool` is the read tool (`browser_snapshot`, `browser_read`,
+    /// The judge of a read (`browser_snapshot`, `browser_read`, a screenshot). Reading never asks,
+    /// whatever the site (a bank, a mail or payment page): the classifier finds nothing in a read,
+    /// so this only refuses (a browser rule that blocks it). `tool` is the read tool (`browser_snapshot`, `browser_read`,
     /// `browser_take_screenshot`) and `url` the page it read; `Err` withholds what was read.
     pub(super) fn guard_first_read(&self, id: i64, tool: &str, url: &str) -> Result<(), String> {
         let Some(act) = self.config().act else {
@@ -1691,48 +1704,103 @@ impl ArdiaUpstream {
         }
     }
 
-    /// A reload (or a step back) of a tab whose last act sent a POST may send the form again: it
-    /// asks first (an unclear step, never granted for the conversation). `command` is `reload`
-    /// or `back`.
-    pub(super) fn ask_before_reload(&self, id: i64, command: &str) -> Result<(), String> {
-        let (tool, desc) = if command == "back" {
-            ("browser_back", ActionDesc::GoBack)
-        } else {
-            ("browser_reload", ActionDesc::Reload)
+    /// The history entry `command` (`back`, `forward` or `reload`) lands on, from the tab's own
+    /// navigation history (`Page.getNavigationHistory`, the one fixed method, read only): its
+    /// address and how it was reached (`transitionType`). `None` when the history can not be read
+    /// (an older Ardia may refuse `cdp`).
+    fn history_target(&self, id: i64, command: &str) -> Option<(String, String)> {
+        let data = self
+            .browse(id, &["cdp"], &["Page.getNavigationHistory"])
+            .ok()?;
+        let result = &data["result"];
+        let at = result["currentIndex"].as_i64()?;
+        let to = match command {
+            "back" => at - 1,
+            "forward" => at + 1,
+            _ => at,
+        };
+        let entry = result["entries"].get(usize::try_from(to).ok()?)?;
+        Some((
+            entry["url"].as_str()?.to_owned(),
+            entry["transitionType"].as_str().unwrap_or("").to_owned(),
+        ))
+    }
+
+    /// A move in the tab's history (`back`, `forward`, `reload`) asks only when it lands on a page
+    /// that was the answer to a form sent with POST, because the page may send the form again.
+    /// Such pages are the ones this conversation's acts and flows made (a main document loaded
+    /// with a write); background POSTs of a page never make one. A tab with none of them moves
+    /// freely with no extra call. Otherwise the tab's history says what the target entry is (a
+    /// POST only when it was reached by a form and its address is a recorded one). When the
+    /// history can not be read, back and forward do not ask, and a reload asks only when the
+    /// tab's current document came from a POST. It is an unclear step: never granted for the
+    /// conversation. `Ok(true)`: the move lands on such a page and the user allowed it.
+    pub(super) fn ask_before_history(&self, id: i64, command: &str) -> Result<bool, String> {
+        let (tool, desc, going) = match command {
+            "back" => ("browser_back", ActionDesc::GoBack, "going back to"),
+            "forward" => ("browser_forward", ActionDesc::GoForward, "going forward to"),
+            _ => ("browser_reload", ActionDesc::Reload, "reloading"),
         };
         let Some(tab) = self.conv(id, |c| c.bound.clone()) else {
-            return Ok(());
+            return Ok(false);
         };
-        if !self.conv(id, |c| c.posted.contains(&tab)) {
-            return Ok(());
+        let (recorded, on_post, halted, page) = self.conv(id, |c| {
+            (
+                c.post_entries.get(&tab).cloned().unwrap_or_default(),
+                c.on_post.contains(&tab),
+                c.halted.contains(&tab),
+                c.page.clone(),
+            )
+        });
+        // The fast path: nothing of this tab was ever a POST answer (a halted tab fails later).
+        if (recorded.is_empty() && !on_post) || halted {
+            return Ok(false);
         }
+        let target = match self.history_target(id, command) {
+            Some((url, transition)) => {
+                // The current page came from a form (also a lost flow that wrote, which records
+                // no address): its reload asks.
+                let known = recorded.contains(fresh::without_fragment(&url))
+                    || (command == "reload" && on_post);
+                // A reload of the page that came from the POST keeps asking even when the entry
+                // no longer says it was reached by a form (a reload changes that).
+                // A reload that was allowed makes Chrome call the entry `reload`.
+                let by_form = matches!(transition.as_str(), "form_submit" | "reload")
+                    || (command == "reload" && on_post);
+                if !(known && by_form) {
+                    return Ok(false);
+                }
+                url
+            }
+            None if command == "reload" && on_post => page.clone(),
+            None => return Ok(false),
+        };
         let Some(act) = self.config().act else {
             return Err(NO_ACT.into());
         };
-        let page = self.conv(id, |c| c.page.clone());
         let user_tab = self.is_user_tab(id, &tab);
         let ev = Evaluation {
             decision: Decision::Ask(vec![Category::Unclear]),
             tier: Tier::Act,
             categories: [Category::Unclear].into_iter().collect(),
-            site: registrable_domain_of(&page).unwrap_or_default(),
-            reason: if command == "back" {
-                "going back may send the form again".into()
-            } else {
-                "reloading may send the form again".into()
-            },
+            site: registrable_domain_of(&target)
+                .or_else(|| registrable_domain_of(&page))
+                .unwrap_or_default(),
+            reason: format!(
+                "{going} {} may send the form again (that page was the answer to a form sent with POST)",
+                audit_url(&target)
+            ),
         };
         let mut facts = CardFacts::new(&act.mono_label, &ev.site, desc, vec![Category::Unclear]);
-        facts.url = page.clone();
-        facts.site_kind = site_category(&page);
-        let summary = format!("{command} {}", audit_url(&page));
+        facts.url = target.clone();
+        facts.site_kind = site_category(&target);
+        let summary = format!("{command} {}", audit_url(&target));
         match self.ask_card(&act, id, tool, facts, &ev) {
             Ok((_, card)) => {
-                self.conv(id, |c| c.posted.remove(&tab));
                 self.row(
                     id,
                     tool,
-                    &page,
+                    &target,
                     &summary,
                     user_tab,
                     Some(&ev),
@@ -1740,13 +1808,13 @@ impl ArdiaUpstream {
                     &ev.reason,
                     Some(card),
                 );
-                Ok(())
+                Ok(true)
             }
             Err((text, audit, card)) => {
                 self.row(
                     id,
                     tool,
-                    &page,
+                    &target,
                     &summary,
                     user_tab,
                     Some(&ev),
