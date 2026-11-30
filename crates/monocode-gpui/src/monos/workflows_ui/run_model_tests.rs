@@ -728,3 +728,84 @@ fn a_node_with_a_decision_shows_it_with_its_reason() {
     // A node without a session has nothing to open.
     assert_eq!(details(&run, "dev|each#1").session, None);
 }
+
+fn two_sessions() -> Workflow {
+    workflow(
+        json!([
+            {"id": "start", "type": "manual"},
+            session("dev", json!({})),
+            session("review", json!({})),
+            {"id": "report", "type": "command", "project": "{{inputs.project}}", "command": "true"},
+        ]),
+        json!([
+            {"from": "start", "to": "dev"},
+            {"from": "dev", "to": "review"},
+            {"from": "review", "to": "report"},
+        ]),
+    )
+}
+
+#[test]
+fn only_a_started_session_card_has_a_session_to_show() {
+    let run = run_of(
+        &two_sessions(),
+        "running",
+        json!({}),
+        json!([
+            nr("start", "", "done", json!({})),
+            nr("dev", "", "running", json!({"sessionId": "s-dev"})),
+            nr("review", "", "pending", json!({})),
+            nr(
+                "report",
+                "",
+                "done",
+                json!({"sessionId": "not-a-session-card"})
+            ),
+        ]),
+    );
+    assert_eq!(step_session(&run, "dev|").as_deref(), Some("s-dev"));
+    // Not started, not a session step, or not there at all: the inspector shows.
+    assert_eq!(step_session(&run, "review|"), None);
+    assert_eq!(step_session(&run, "report|"), None);
+    assert_eq!(step_session(&run, "start|"), None);
+    assert_eq!(step_session(&run, "gone|"), None);
+    // A skipped card has nothing to show, even if a session id was left on it.
+    let skipped = run_of(
+        &two_sessions(),
+        "done",
+        json!({}),
+        json!([nr("dev", "", "skipped", json!({"sessionId": "s-dev"}))]),
+    );
+    assert_eq!(step_session(&skipped, "dev|"), None);
+}
+
+#[test]
+fn a_session_is_found_on_the_card_that_ran_it_in_any_round_or_attempt() {
+    let run = run_of(
+        &two_sessions(),
+        "running",
+        json!({}),
+        json!([
+            nr(
+                "dev",
+                "",
+                "running",
+                json!({"sessionId": "s-now", "round": 2, "history": [
+                    {"round": 1, "status": "done", "sessionId": "s-round-1"}],
+                    "interruptedSessions": ["s-attempt-1"]})
+            ),
+            nr("review", "", "done", json!({"sessionId": "s-review"})),
+        ]),
+    );
+    for (session, key) in [
+        ("s-now", "dev|"),
+        ("s-round-1", "dev|"),
+        ("s-attempt-1", "dev|"),
+        ("s-review", "review|"),
+    ] {
+        assert_eq!(node_key_of_session(&run, session).as_deref(), Some(key));
+    }
+    assert_eq!(node_key_of_session(&run, "s-other"), None);
+    // Only the current one is what a click on the card shows.
+    assert_eq!(step_session(&run, "dev|").as_deref(), Some("s-now"));
+}

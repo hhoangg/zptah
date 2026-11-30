@@ -1434,12 +1434,13 @@ fn flags_references_to_missing_session_nodes() {
         ),
         "ghost"
     ));
-    assert!(flags(
+    // `nestUnder` still parses but the runner ignores it, so a bad one is not a problem.
+    assert!(!flags(
         &patch_node(&example(), "review", r#"{"nestUnder":"ghost"}"#),
         "ghost"
     ));
     let w = patch_node(&example(), "review", r#"{"nestUnder":"each"}"#);
-    assert!(messages(&w).contains(&r#"nestUnder "each" must be a session node"#.to_string()));
+    assert!(!messages(&w).iter().any(|m| m.contains("nestUnder")));
     let c = patch_node(
         &with_command("true"),
         "lint",

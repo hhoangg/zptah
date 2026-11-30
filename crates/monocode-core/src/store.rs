@@ -32,6 +32,8 @@ mod side_threads;
 mod thread_files;
 mod workflow_claims;
 pub use workflow_claims::WorkflowClaim;
+mod workflow_step_sessions;
+pub use workflow_step_sessions::WorkflowStepMark;
 mod today;
 pub use today::{NotePlan, NoteSaved};
 mod today_mention;

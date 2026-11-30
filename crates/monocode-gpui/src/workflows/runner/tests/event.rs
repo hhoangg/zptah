@@ -80,14 +80,11 @@ fn every_session_node_gets_its_own_access(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_nodes_folder_is_passed_beside_the_workflows_folder(cx: &mut TestAppContext) {
+fn a_node_folder_the_file_still_has_starts_the_session_all_the_same(cx: &mut TestAppContext) {
+    // `folder` still parses, but the runner files nothing: the request has no folder.
     let def = one_session(json!({"folder": "fld-9"}));
     let request = start_of(cx, &def, event_run(&def));
-    // The host files the session in the node's folder, and in the workflow's when it is gone.
-    assert_eq!(request.folder_id.as_deref(), Some("fld-9"));
-    assert_eq!(request.folder_name.as_deref(), Some("Ship it"));
-    let plain = one_session(json!({}));
-    assert_eq!(start_of(cx, &plain, event_run(&plain)).folder_id, None);
+    assert_eq!(request.step.node_id, "dev");
 }
 
 #[gpui::test]

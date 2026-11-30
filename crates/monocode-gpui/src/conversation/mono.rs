@@ -725,9 +725,11 @@ impl Conversation {
     pub(crate) fn hold_handoff_for_test(&mut self) {
         self.status = "Preparing handoff…".into();
     }
-    /// Whether a turn is going, or a message sent from outside is waiting to start one.
+    /// Whether a turn is going, a message sent from outside is waiting to start one, or a
+    /// follow-up the user queued will start the next: a workflow step ends with the last queued
+    /// turn, not with the first.
     pub(crate) fn workflow_working(&self) -> bool {
-        self.external_submission_pending() || self.stopping
+        self.external_submission_pending() || self.stopping || self.follow_up_will_run()
     }
     /// How the last turn ended, or `None` while one is going. A workflow run asks this after it
     /// sent a prompt, so it must not be asked before the prompt was taken.

@@ -106,6 +106,9 @@ pub(crate) struct TabOpened(pub String);
 pub(crate) struct ShowDetails(pub String);
 /// A workflow run page asked to open a session the run used (its id).
 pub(crate) struct OpenWorkflowSession(pub i64);
+/// A folder of a workflow run (its worktree) the user asked to open in a terminal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OpenWorkflowTerminal(pub String);
 /// "Ask Mono to build a workflow" picked a Mono (its id): open it and start the sentence.
 pub(crate) struct AskMonoForWorkflow(pub String);
 /// The event inspector's Connect link: open Settings > Inbox.
@@ -334,6 +337,7 @@ impl EventEmitter<Changed> for Monos {}
 impl EventEmitter<TabOpened> for Monos {}
 impl EventEmitter<ShowDetails> for Monos {}
 impl EventEmitter<OpenWorkflowSession> for Monos {}
+impl EventEmitter<OpenWorkflowTerminal> for Monos {}
 impl EventEmitter<AskMonoForWorkflow> for Monos {}
 impl EventEmitter<OpenInboxSettings> for Monos {}
 impl EventEmitter<NeedEventSources> for Monos {}
@@ -1738,6 +1742,11 @@ impl Monos {
             if let Some(chat) = self.chat() {
                 window.focus(&chat.read(cx).input.focus_handle(cx), cx);
             }
+            return true;
+        }
+        // Escape on a step's session shown beside the canvas closes it, back to the inspector.
+        if self.run_session_open() {
+            self.run_close_session(cx);
             return true;
         }
         // Escape on a review cancels it, back to the board.

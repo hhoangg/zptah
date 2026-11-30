@@ -615,3 +615,24 @@ fn re_sending_an_edited_last_turn_adds_no_note_images(cx: &mut TestAppContext) {
         .unwrap();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[gpui::test]
+fn a_queued_follow_up_keeps_a_workflow_step_working_until_it_has_run(cx: &mut TestAppContext) {
+    let window = conversation(cx);
+    window
+        .update(cx, |view, _, _| {
+            assert!(!view.busy);
+            assert!(!view.workflow_working(), "nothing is going or queued");
+            // The user queued a follow-up while the turn ran: after that turn ends the step
+            // still has a turn to wait for.
+            view.follow_ups.state.messages.push(Default::default());
+            assert!(view.workflow_working());
+            // A paused queue sends nothing by itself: the step does not wait for it.
+            view.follow_ups.state.paused = true;
+            assert!(!view.workflow_working());
+            view.follow_ups.state.paused = false;
+            view.follow_ups.state.messages.clear();
+            assert!(!view.workflow_working());
+        })
+        .unwrap();
+}

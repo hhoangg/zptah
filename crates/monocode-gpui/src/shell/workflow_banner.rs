@@ -86,6 +86,99 @@ impl Shell {
         )
     }
 
+    /// What the Workflows board draws for step session `id`: its chat (the shell's own
+    /// conversation, as the Mono panel draws one) or its CLI. Nothing is copied. A terminal pane
+    /// takes the keyboard when it is clicked: no tab or `sync_tui` focus drives it here.
+    pub(crate) fn workflow_session_surface(
+        &mut self,
+        id: i64,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if self.is_terminal(id) {
+            let tui = self.ensure_tui(id, cx)?;
+            let focus = tui.clone();
+            return Some(
+                div()
+                    .id(("workflow-session-tui", id as usize))
+                    .debug_selector(|| "workflow-session-tui".into())
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .overflow_hidden()
+                    .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                        focus.update(cx, |tui, cx| tui.focus(window, cx));
+                    })
+                    .child(tui.cached(StyleRefinement::default().size_full()))
+                    .into_any_element(),
+            );
+        }
+        let view = self.ensure_session(id, cx)?;
+        view.update(cx, |v, cx| v.load(cx));
+        Some(
+            div()
+                .id(("workflow-session-chat", id as usize))
+                .debug_selector(|| "workflow-session-chat".into())
+                .flex_1()
+                .min_h_0()
+                .child(view)
+                .into_any_element(),
+        )
+    }
+
+    /// The line over a step session's view: its agent, surface, access and worktree.
+    pub(crate) fn workflow_session_line(&self, id: i64, cx: &App) -> Option<String> {
+        let summary = self.session_summaries.get(&id)?;
+        let agent = Kind::parse(&summary.provider)
+            .map_or_else(|| summary.provider.clone(), |kind| kind.label().to_owned());
+        let mut parts = vec![agent];
+        parts.push(
+            if self.is_terminal(id) {
+                "Terminal"
+            } else {
+                "Chat"
+            }
+            .to_owned(),
+        );
+        if let Some(view) = self.sessions.get(&id) {
+            parts.push(view.read(cx).settings.access.label().to_owned());
+        }
+        if let Some(tree) = self.session_worktrees.get(&id).cloned().flatten() {
+            let name = std::path::Path::new(&tree)
+                .file_name()
+                .map_or_else(|| tree.clone(), |n| n.to_string_lossy().into_owned());
+            parts.push(format!("Worktree {name}"));
+        }
+        Some(parts.join(" \u{b7} "))
+    }
+
+    /// Shows step session `id` where it lives: the Workflows board in Runs mode on its run, with
+    /// the card selected and the session open. False for a session no run started for a step.
+    pub(crate) fn open_workflow_step(
+        &mut self,
+        id: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(step) = self.workflow_steps.get(&id).cloned() else {
+            return false;
+        };
+        self.close_settings(window, cx);
+        self.leave_app_search(cx);
+        self.open_workflows(window, cx);
+        if let Some(monos) = self.monos.clone() {
+            monos.update(cx, |monos, cx| {
+                monos.workflow_show_step(
+                    &step.mark.workflow_id,
+                    &step.mark.run_id,
+                    &step.persisted,
+                    id,
+                    cx,
+                )
+            });
+        }
+        true
+    }
+
     /// The user pressed a banner button. The step settles once; a press that finds nothing
     /// waiting (already answered, stopped) only redraws.
     pub(crate) fn workflow_answer_wait(
@@ -136,9 +229,9 @@ impl Shell {
         }
     }
 
-    /// Puts a terminal session a workflow step made into the app as a background tab (the
-    /// session is kept alive without being shown, and nobody's focus moves) and starts the CLI
-    /// with `prompt` as its first prompt. False when the terminal could not be opened.
+    /// Puts a terminal session a workflow step made into the app, in no tab (nobody's focus moves),
+    /// and starts the CLI with `prompt` as its first prompt. False when the terminal could not be
+    /// opened.
     pub(crate) fn workflow_install_tui(
         &mut self,
         summary: Session,
@@ -152,7 +245,9 @@ impl Shell {
             self.session_worktrees.insert(id, Some(tree.clone()));
         }
         self.add(summary, cx);
-        self.place_background_tab(id);
+        // In no tab: `sync_tui` keeps the CLI alive while the run works with it (`step_tuis`) and
+        // while the Workflows board shows it.
+        self.step_tuis.insert(id);
         let started = self.start_tui_with_prompt(id, prompt, cx);
         self.persist(cx);
         started

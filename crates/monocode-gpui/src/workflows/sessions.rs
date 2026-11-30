@@ -1,7 +1,7 @@
 //! Starting the session of a workflow step without a Mono: the same path the Operator uses for
 //! `sessions.start` (store row, settings, first prompt, then the shell installs it), with the app's
-//! own defaults where the node sets nothing, the app's projects only, and one sidebar folder per
-//! workflow.
+//! own defaults where the node sets nothing and the app's projects only. The session is marked as a
+//! workflow step's in the store, so it never reaches the sidebar: its run page shows it.
 use super::{
     Workflows,
     runner::{CloudInstance, SessionRequest, StartedSession, model_harness},
@@ -22,7 +22,6 @@ use monocode_core::{
         },
     },
     provider::Kind,
-    session_groups::Groups,
     store::native_model,
 };
 use serde_json::{Value, json};
@@ -50,7 +49,6 @@ struct Made {
     summary: monocode_core::store::Session,
     settings: monocode_core::agent::Settings,
     persisted: String,
-    parent: Option<i64>,
 }
 
 impl Workflows {
@@ -116,11 +114,6 @@ impl Workflows {
                 input["worktreeCwd"] = json!(cwd);
             }
         }
-        // Nesting is decoration: a parent the app does not know is just a top-level session.
-        let parent = req
-            .parent_session_id
-            .as_deref()
-            .and_then(|parent| self.workflow_local_id(parent));
         // The `sessions.start` target, with the instance of another session resolved. The Mono
         // API checks it before a start; this path skips that, so it is checked here, before
         // anything is created.
@@ -265,8 +258,10 @@ impl Workflows {
         let terminal = req.terminal;
         let access = req.access.clone();
         let work_item = req.work_item.clone();
+        let step = req.step.clone();
         let make = {
             let project = project.clone();
+            let step = step.clone();
             let input = input.clone();
             let prompt = req.prompt.clone();
             let provider = kind.id().to_owned();
@@ -283,23 +278,6 @@ impl Workflows {
                     input.get("workspaceMode").and_then(Value::as_str) == Some("worktree");
                 if worktree && monocode_core::git::unborn(std::path::Path::new(&project)) {
                     return Err("This project has no commits yet; make an initial commit before using a new worktree".into());
-                }
-                // Every check that needs the store runs before a codespace is created.
-                let mut parent = parent;
-                {
-                    let db = locked(&store)?;
-                    if let Some(candidate) = parent {
-                        let key = monocode_core::files::path_key(&project);
-                        let known = db.sessions()?.iter().any(|s| {
-                            s.id == candidate && monocode_core::files::path_key(&s.cwd) == key
-                        });
-                        // A session started under another one cannot be a parent: no child of a
-                        // child. A parent that does not qualify only drops the nesting.
-                        let child = db.started_links()?.contains_key(&candidate);
-                        if !known || child {
-                            parent = None;
-                        }
-                    }
                 }
                 let startup = match cloud {
                     Some(target) => {
@@ -377,9 +355,10 @@ impl Workflows {
                     }
                     // A terminal session is listed once the CLI has saved a conversation id.
                     summary.has_messages = !terminal;
-                    if let Some(parent) = parent {
-                        db.save_started_link(summary.id, parent)?;
-                    }
+                    // Marked last, before the shell installs the session: no list ever shows a
+                    // step's session, and a start that failed above leaves no mark, so a kept
+                    // failed sandbox row stays visible.
+                    db.mark_workflow_step_session(&db.persisted_session_id(summary.id)?, &step)?;
                     Ok::<_, String>(())
                 })();
                 if let Err(e) = built {
@@ -408,27 +387,16 @@ impl Workflows {
                     summary,
                     settings,
                     persisted,
-                    parent,
                 })
             }
         };
         let work = cx.background_executor().spawn(async move { make() });
-        let folder = req.folder_name.clone();
-        let folder_id = req.folder_id.clone();
         let terminal_prompt = terminal.then(|| req.prompt.clone());
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
-                let started = result.and_then(|made| {
-                    this.install_started(
-                        made,
-                        &project,
-                        (folder, folder_id),
-                        draft,
-                        terminal_prompt,
-                        cx,
-                    )
-                });
+                let started = result
+                    .and_then(|made| this.install_started(made, step, draft, terminal_prompt, cx));
                 let _ = reply.try_send(started);
             });
         })
@@ -436,12 +404,11 @@ impl Workflows {
         Ok(())
     }
 
-    /// Puts the session a start made into the app, files it, and starts watching it.
+    /// Puts the session a start made into the app and starts watching it.
     fn install_started(
         &mut self,
         made: Made,
-        project: &str,
-        folder: (Option<String>, Option<String>),
+        step: monocode_core::store::WorkflowStepMark,
         draft: bool,
         terminal_prompt: Option<String>,
         cx: &mut Context<Self>,
@@ -450,7 +417,6 @@ impl Workflows {
             summary,
             settings,
             persisted,
-            parent,
         } = made;
         let local = summary.id;
         if let Some(shell) = self.shell.upgrade() {
@@ -459,26 +425,20 @@ impl Workflows {
                 self.live.tui.insert(local, Default::default());
             }
             let opened = shell.update(cx, |shell, cx| {
-                let opened = match &terminal_prompt {
+                // Marked before it is installed, so no list ever draws it.
+                shell.workflow_step_started(local, &persisted, step, cx);
+                match &terminal_prompt {
                     Some(prompt) => shell.workflow_install_tui(summary, &settings, prompt, cx),
                     None => {
                         shell.mono_install_app(summary, settings, draft, cx);
                         true
                     }
-                };
-                shell.workflow_session_started(local, cx);
-                if let Some(parent) = parent {
-                    shell.mono_link_started(local, parent, cx);
                 }
-                opened
             });
             if !opened {
                 self.live.tui.remove(&local);
                 return Err("The terminal session could not be opened.".into());
             }
-            // The node's own folder wins; the workflow's folder is the fallback (D31).
-            let (name, id) = folder;
-            self.file_in_folder(project, local, name.as_deref(), id.as_deref(), cx);
         }
         self.live.ids.insert(persisted.clone(), local);
         // A terminal turn is told by the pane's events, which wake the wait as they come; the CLI
@@ -509,52 +469,5 @@ impl Workflows {
             session_id: persisted,
             settled,
         })
-    }
-
-    /// Files `session` in a folder of `project`: the folder `id` when the node chose one and it
-    /// still exists, else the workflow's folder with its name when there is one (every run uses
-    /// it), else a new one. Nothing is filed without either.
-    pub(in crate::workflows) fn file_in_folder(
-        &mut self,
-        project: &str,
-        session: i64,
-        name: Option<&str>,
-        id: Option<&str>,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(shell) = self.shell.upgrade() else {
-            return;
-        };
-        let mut groups: Groups = shell.read(cx).mono_groups(project);
-        let chosen = id
-            .and_then(|id| groups.folders.iter().find(|f| f.id == id))
-            .map(|f| f.id.clone());
-        if let Some(chosen) = chosen {
-            groups.add_to_folder(&chosen, session);
-            let _ = shell.update(cx, |shell, cx| {
-                shell.mono_apply_groups(project.to_owned(), groups, cx)
-            });
-            return;
-        }
-        let Some(name) = name else {
-            return;
-        };
-        match groups
-            .folders
-            .iter()
-            .find(|f| f.name == name)
-            .map(|f| f.id.clone())
-        {
-            Some(id) => groups.add_to_folder(&id, session),
-            None => {
-                if let Some(folder) = groups.create_folder(&[session], mono::new_id()) {
-                    groups.rename_folder(&folder, name);
-                }
-            }
-        }
-        // A failed save shows in the shell's error line; nobody waits for it here.
-        let _ = shell.update(cx, |shell, cx| {
-            shell.mono_apply_groups(project.to_owned(), groups, cx)
-        });
     }
 }

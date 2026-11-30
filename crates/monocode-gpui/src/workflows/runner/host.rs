@@ -225,33 +225,12 @@ async fn idle(
 }
 
 impl Workflows {
-    pub(in crate::workflows) fn workflow_local_id(&mut self, persisted: &str) -> Option<i64> {
+    pub(crate) fn workflow_local_id(&mut self, persisted: &str) -> Option<i64> {
         if let Some(id) = self.live.ids.get(persisted) {
             return Some(*id);
         }
         let store = locked(&self.store).ok()?;
-        let id = match store.resolve_session_id(persisted) {
-            Ok(id) => id,
-            // A cloud session is not in the sessions table, so its persisted id (`remote:...`)
-            // is found among the remote sessions. The id a start was given while it was still
-            // being made ends in the local id, which stays the session's after the start.
-            Err(_) if persisted.starts_with("remote:") => {
-                let listed = store
-                    .sessions()
-                    .ok()?
-                    .into_iter()
-                    .map(|s| s.id)
-                    .filter(|id| *id < 0)
-                    .find(|id| store.persisted_session_id(*id).ok().as_deref() == Some(persisted));
-                let from_tail = || {
-                    let tail = persisted.rsplit(':').next()?.parse::<i64>().ok()?;
-                    (tail < 0 && store.remote_session(tail).ok().flatten().is_some())
-                        .then_some(tail)
-                };
-                listed.or_else(from_tail)?
-            }
-            Err(_) => return None,
-        };
+        let id = store.resolve_workflow_session_id(persisted)?;
         drop(store);
         self.live.ids.insert(persisted.into(), id);
         Some(id)
@@ -432,7 +411,13 @@ impl Workflows {
         Ok(self.workflow_settled(local, armed, cx))
     }
 
-    fn workflow_stop(&mut self, persisted: &str, cx: &mut Context<Self>) -> Result<(), String> {
+    /// Stops the turn of a step's session (a terminal step ends with its CLI), which fails the
+    /// step as the user stopping it does.
+    pub(crate) fn workflow_stop(
+        &mut self,
+        persisted: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         // A terminal step ends with its CLI.
         if let Some(local) = self
             .workflow_local_id(persisted)
@@ -585,7 +570,17 @@ impl WorkflowHost for AppHost {
     }
 
     fn release_session(&self, session_id: &str) {
-        self.with(|w, _| w.workflow_release(session_id));
+        let released = self.with(|w, _| {
+            let local = w.live.ids.get(session_id).copied();
+            w.workflow_release(session_id);
+            local.zip(w.shell.upgrade())
+        });
+        // Outside the update: the shell may end a terminal step's CLI, which tells the runner.
+        if let Some(Some((local, shell))) = released {
+            shell.update(&mut self.cx.clone(), |shell, cx| {
+                shell.workflow_step_released(local, cx)
+            });
+        }
     }
 
     fn session_info(&self, session_id: &str) -> Option<SessionInfo> {

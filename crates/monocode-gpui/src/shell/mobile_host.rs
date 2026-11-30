@@ -766,6 +766,9 @@ impl Shell {
                 if summary.archived
                     || !summary.has_messages
                     || self.orchestration_worker(id)
+                    // A step's session is read in its run; the phone and web list never has it.
+                    // The Chief still sees it, as it sees what a Mono started.
+                    || (!for_chief && self.is_workflow_step(id))
                     || self.monos.as_ref().is_some_and(|m| {
                         let m = m.read(cx);
                         if for_chief {
@@ -6080,6 +6083,46 @@ mod tests {
                 assert!(!modes.is_empty());
                 assert!(modes.iter().all(|m| m["id"] != "full-access"));
                 assert!(modes.iter().any(|m| m["id"] == "supervised"));
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_workflow_step_session_is_out_of_the_phone_and_web_catalog(cx: &mut gpui::TestAppContext) {
+        let (window, saved, blank) = super::super::tests::window(cx);
+        window
+            .update(cx, |shell, _, cx| {
+                shell.sessions[&blank].update(cx, |chat, _| chat.summary.has_messages = true);
+                let paths = shell.mobile_projects(cx);
+                let ids = |shell: &Shell, cx: &App| {
+                    shell
+                        .mobile_catalog_sessions(&paths, cx)
+                        .into_iter()
+                        .map(|entry| entry.id)
+                        .collect::<Vec<_>>()
+                };
+                assert!(ids(shell, cx).contains(&saved));
+                shell.workflow_step_started(
+                    saved,
+                    &saved.to_string(),
+                    monocode_core::store::WorkflowStepMark {
+                        workflow_id: "wf-aaaaaaaa".into(),
+                        run_id: "run-1".into(),
+                        node_id: "dev".into(),
+                    },
+                    cx,
+                );
+                // The phone and web list never has it; a session that was not marked stays.
+                let listed = ids(shell, cx);
+                assert!(!listed.contains(&saved), "{listed:?}");
+                assert!(listed.contains(&blank), "{listed:?}");
+                // The Chief still sees it, as it sees what a Mono started.
+                assert!(
+                    shell
+                        .catalog_sessions(&paths, true, cx)
+                        .iter()
+                        .any(|entry| entry.id == saved)
+                );
             })
             .unwrap();
     }

@@ -1,9 +1,5 @@
-//! Pure text helpers of a run: UTF-16 slicing (lengths count like JS), the output and error caps
-//! and the workflow folder name.
-use monocode_core::mono::workflows::{
-    ordered::{Json, OrderedMap},
-    template::js_space,
-};
+//! Pure text helpers of a run: UTF-16 slicing (lengths count like JS), the output and error caps.
+use monocode_core::mono::workflows::ordered::{Json, OrderedMap};
 
 /// Longest string kept in a node output, so a run record stays small (UTF-16 units, like JS).
 const OUTPUT_STRING_MAX: usize = 16_000;
@@ -82,28 +78,6 @@ pub(super) fn clip(text: &str) -> String {
     } else {
         text.to_string()
     }
-}
-
-/// The sidebar folder every session of a workflow is filed in: its name with whitespace
-/// collapsed, within the folder name limit.
-pub(super) fn workflow_folder_name(workflow_name: &str) -> String {
-    let mut name = String::new();
-    let mut gap = false;
-    for c in workflow_name.chars() {
-        if js_space(c) {
-            gap = true;
-        } else {
-            if gap && !name.is_empty() {
-                name.push(' ');
-            }
-            gap = false;
-            name.push(c);
-        }
-    }
-    if name.is_empty() {
-        name = "Workflow".into();
-    }
-    utf16_head(&name, 100).to_string()
 }
 
 /// The app executable as a shell word, for the command a session is told to run.

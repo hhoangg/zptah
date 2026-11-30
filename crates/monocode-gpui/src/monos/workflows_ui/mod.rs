@@ -64,6 +64,9 @@ mod run_model;
 #[cfg(test)]
 mod run_model_tests;
 mod run_page;
+mod run_session;
+#[cfg(test)]
+mod run_session_tests;
 #[cfg(test)]
 mod run_tests;
 mod run_tree_dialog;
@@ -162,8 +165,6 @@ pub(super) struct WorkflowsUi {
     ask_anchor: AnchorSlot,
     /// What the Inbox tells the event inspector (see `inspector_event`).
     events: inspector_event::EventSources,
-    /// The session folders of each app project, as (id, name), for the step's folder picker.
-    folders: HashMap<String, Vec<(String, String)>>,
     /// The open page, or the list when `None`.
     route: Option<WfRoute>,
     /// The template the next new board is filled from (see `start_from_template`).
@@ -197,6 +198,8 @@ pub(super) struct WorkflowsUi {
     pick: Option<Pick>,
     /// The open run page.
     run: run_page::RunPage,
+    /// The width of the session column, and a request to show a session on the run page.
+    session_col: run_session::SessionColumn,
     /// The open board editor.
     board: Option<board::BoardState>,
     /// The open "Remove worktree" confirmation of the run page.

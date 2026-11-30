@@ -482,6 +482,20 @@ fn a_run_that_is_still_going_has_no_remove_button(cx: &mut TestAppContext) {
     // The worktree is named, but only a run that is over offers to remove it.
     assert!(visual.debug_bounds("wf-run-worktree").is_some());
     assert!(visual.debug_bounds("wf-run-remove-tree").is_none());
+    // The run bar names where the run started from and offers a terminal in the worktree, which
+    // the app opens: the page only says which folder.
+    assert!(visual.debug_bounds("wf-run-worktree-base").is_some());
+    let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = opened.clone();
+    visual
+        .update(|_, cx| {
+            cx.subscribe(&s.manager, move |_, event: &OpenWorkflowTerminal, _| {
+                seen.borrow_mut().push(event.0.clone())
+            })
+        })
+        .detach();
+    click(visual, "wf-run-open-terminal");
+    assert_eq!(*opened.borrow(), vec!["/wt".to_string()]);
 }
 
 #[gpui::test]

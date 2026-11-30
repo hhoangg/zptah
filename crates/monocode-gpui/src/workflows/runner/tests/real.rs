@@ -30,9 +30,11 @@ pub(super) fn request(s: &Setup) -> SessionRequest {
         account: None,
         new_worktree: false,
         worktree_cwd: None,
-        parent_session_id: None,
-        folder_name: None,
-        folder_id: None,
+        step: monocode_core::store::WorkflowStepMark {
+            workflow_id: "wf-test".into(),
+            run_id: "run-1".into(),
+            node_id: "dev".into(),
+        },
         access: "auto-accept-edits".into(),
         work_item: None,
         target: None,
@@ -162,12 +164,11 @@ pub(super) fn global_dir(s: &Setup, cx: &mut TestAppContext) -> WorkflowsDir {
 // --- workflowSessionStart.test.ts -------------------------------------------------------------
 
 #[gpui::test]
-fn it_starts_a_session_without_a_mono_and_files_it_in_the_workflows_folder(
+fn it_starts_a_session_without_a_mono_marks_it_as_a_step_and_files_it_nowhere(
     cx: &mut TestAppContext,
 ) {
     let s = setup(cx);
-    let mut req = request(&s);
-    req.folder_name = Some("Ship it".into());
+    let req = request(&s);
     let first = begin(&s, cx, req.clone()).unwrap();
     let id = local(&first);
     let view = view_of(&s, cx, id);
@@ -179,35 +180,25 @@ fn it_starts_a_session_without_a_mono_and_files_it_in_the_workflows_folder(
         let monos = s.manager.read(cx);
         assert!(monos.roster.get(&s.id).unwrap().launches.is_empty());
     });
-    let groups = folders_of(&s, cx);
-    assert_eq!(groups.folders.len(), 1);
-    assert_eq!(groups.folders[0].name, "Ship it");
-    assert_eq!(groups.folders[0].session_ids, [id]);
-
-    // The next session, of this run or of a later one, reuses that folder.
+    // It is filed in no folder, whoever the workflow is, and nested under nothing.
     let second = begin(&s, cx, req.clone()).unwrap();
-    let third = begin(&s, cx, req.clone()).unwrap();
-    let groups = folders_of(&s, cx);
-    assert_eq!(groups.folders.len(), 1);
-    assert_eq!(
-        groups.folders[0].session_ids,
-        [id, local(&second), local(&third)]
-    );
-
-    // Another workflow has its own folder.
-    req.folder_name = Some("Nightly".into());
-    let other = begin(&s, cx, req).unwrap();
-    let groups = folders_of(&s, cx);
-    assert_eq!(groups.folders.len(), 2);
-    assert_eq!(
-        groups
-            .folders
-            .iter()
-            .find(|f| f.name == "Nightly")
-            .unwrap()
-            .session_ids,
-        [local(&other)]
-    );
+    assert!(folders_of(&s, cx).folders.is_empty());
+    assert_eq!(started_link(&s, id), None);
+    assert_eq!(started_link(&s, local(&second)), None);
+    // The store marks it as the session of the request's step, under its persisted id, so no
+    // list ever shows it; the shell knows it too.
+    let marks = crate::runtime::locked(&s.store)
+        .unwrap()
+        .workflow_step_sessions()
+        .unwrap();
+    assert_eq!(marks.get(&first.session_id), Some(&req.step));
+    assert_eq!(marks.get(&second.session_id), Some(&req.step));
+    s.window
+        .update(cx, |shell, _, _| {
+            assert!(shell.is_workflow_step(id));
+            assert!(shell.is_workflow_step(local(&second)));
+        })
+        .unwrap();
 }
 
 #[gpui::test]
@@ -314,56 +305,6 @@ fn the_access_of_the_request_is_the_access_of_the_session(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn a_node_folder_wins_and_a_deleted_one_falls_back_to_the_workflows_folder(
-    cx: &mut TestAppContext,
-) {
-    let s = setup(cx);
-    let mut req = request(&s);
-    req.folder_name = Some("Ship it".into());
-    let first = begin(&s, cx, req.clone()).unwrap();
-    let mut other = request(&s);
-    other.folder_name = Some("Nightly".into());
-    let second = begin(&s, cx, other).unwrap();
-    let groups = folders_of(&s, cx);
-    let nightly = groups
-        .folders
-        .iter()
-        .find(|f| f.name == "Nightly")
-        .unwrap()
-        .id
-        .clone();
-    // The node names Nightly: the session goes there, whatever the workflow's folder is.
-    req.folder_id = Some(nightly.clone());
-    let chosen = begin(&s, cx, req.clone()).unwrap();
-    let groups = folders_of(&s, cx);
-    let in_folder = |name: &str| {
-        groups
-            .folders
-            .iter()
-            .find(|f| f.name == name)
-            .unwrap()
-            .session_ids
-            .clone()
-    };
-    assert_eq!(in_folder("Nightly"), [local(&second), local(&chosen)]);
-    assert_eq!(in_folder("Ship it"), [local(&first)]);
-    // A folder that is gone falls back to the workflow's folder.
-    req.folder_id = Some("deleted-folder".into());
-    let fallback = begin(&s, cx, req).unwrap();
-    let groups = folders_of(&s, cx);
-    assert_eq!(groups.folders.len(), 2);
-    assert_eq!(
-        groups
-            .folders
-            .iter()
-            .find(|f| f.name == "Ship it")
-            .unwrap()
-            .session_ids,
-        [local(&first), local(&fallback)]
-    );
-}
-
-#[gpui::test]
 fn a_session_links_the_work_item_of_the_request(cx: &mut TestAppContext) {
     let s = setup(cx);
     let item = monocode_core::session_groups::WorkItem {
@@ -393,13 +334,6 @@ fn a_session_links_the_work_item_of_the_request(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_session_without_a_folder_name_stays_unfiled(cx: &mut TestAppContext) {
-    let s = setup(cx);
-    begin(&s, cx, request(&s)).unwrap();
-    assert!(folders_of(&s, cx).folders.is_empty());
-}
-
-#[gpui::test]
 fn letting_go_of_a_session_drops_its_watch_and_cached_id(cx: &mut TestAppContext) {
     let s = setup(cx);
     let workflows = workflows_of(&s, cx);
@@ -418,31 +352,6 @@ fn letting_go_of_a_session_drops_its_watch_and_cached_id(cx: &mut TestAppContext
     drop(again);
     host.release_session(&started.session_id);
     assert_eq!(kept(cx), 0);
-}
-
-#[gpui::test]
-fn it_nests_under_a_session_a_workflow_started_and_drops_a_parent_it_does_not_know(
-    cx: &mut TestAppContext,
-) {
-    let s = setup(cx);
-    let parent = begin(&s, cx, request(&s)).unwrap();
-    let mut req = request(&s);
-    req.parent_session_id = Some(parent.session_id.clone());
-    let child = begin(&s, cx, req.clone()).unwrap();
-    assert_eq!(started_link(&s, local(&child)), Some(local(&parent)));
-    s.window
-        .update(cx, |shell, _, _| {
-            assert_eq!(shell.mono_started_by(local(&child)), Some(local(&parent)));
-        })
-        .unwrap();
-
-    // A child cannot be a parent and a session the app forgot is no parent: the session just
-    // starts at the top level.
-    for parent in [child.session_id.clone(), "app-gone-dev".into()] {
-        req.parent_session_id = Some(parent.clone());
-        let flat = begin(&s, cx, req.clone()).unwrap_or_else(|e| panic!("{parent}: {e}"));
-        assert_eq!(started_link(&s, local(&flat)), None, "{parent}");
-    }
 }
 
 #[gpui::test]
@@ -757,8 +666,8 @@ fn the_app_starts_a_run_through_the_real_host_and_stops_it(cx: &mut TestAppConte
             [("run-1".to_string(), "Ship it".to_string())]
         );
     });
-    // The step's session is a plain one in the project, in the workflow's folder.
-    assert_eq!(folders_of(&s, cx).folders[0].name, "Ship it");
+    // The step's session is a plain one in the project, filed in no folder.
+    assert!(folders_of(&s, cx).folders.is_empty());
     let stopped = cx.update(|cx| workflows.update(cx, |w, _| w.stop_run(WF, None)));
     assert!(stopped);
     cx.run_until_parked();

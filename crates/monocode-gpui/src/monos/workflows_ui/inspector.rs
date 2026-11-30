@@ -629,7 +629,6 @@ impl Monos {
                 checkout,
                 output,
                 reuse_session,
-                nest_under,
                 timeout_minutes,
                 target,
                 ..
@@ -655,20 +654,11 @@ impl Monos {
                 worktrees.extend(others.iter().map(|s| {
                     (format!("worktree:{}", s.id), format!("Worktree of {}", node_title(s)))
                 }));
-                let mut nests = choices(&[("", "Nothing")]);
-                nests.extend(others.iter().map(|s| (s.id.clone(), node_title(s))));
                 let checkout_row = self.choice_row(
                     "Checkout",
                     BoardPick::Checkout(id.clone()),
                     worktrees,
                     &checkout_value(checkout),
-                    cx,
-                );
-                let nest_row = self.choice_row(
-                    "Nest under",
-                    BoardPick::NestUnder(id.clone()),
-                    nests,
-                    nest_under.as_deref().unwrap_or(""),
                     cx,
                 );
                 let limit = self.board_limit_row(
@@ -711,7 +701,7 @@ impl Monos {
                 let variables = self.board_variables(w, &id, BoardField::Prompt(id.clone()), cx);
                 let outputs = self.board_outputs(&id, output, window, cx);
                 let how = self.board_session_how(w, node, cx);
-                let policy = self.board_session_policy(scope, w, node, cx);
+                let policy = self.board_session_policy(w, node, cx);
                 let warnings = self.board_node_warnings(&id);
                 div()
                     .flex()
@@ -723,7 +713,6 @@ impl Monos {
                             .children(model)
                             .children(target_row)
                             .child(checkout_row)
-                            .child(nest_row)
                             .child(limit),
                     )
                     .child(how)
@@ -977,15 +966,6 @@ impl Monos {
                 },
                 cx,
             ),
-            BoardPick::NestUnder(id) => self.board_node_edit(
-                id,
-                |n| {
-                    if let NodeKind::Session { nest_under, .. } = &mut n.kind {
-                        *nest_under = (!v.is_empty()).then(|| v.clone());
-                    }
-                },
-                cx,
-            ),
             BoardPick::RunsIn(id) => self.board_node_edit(
                 id,
                 |n| {
@@ -1188,9 +1168,7 @@ impl Monos {
                 },
                 cx,
             ),
-            BoardPick::Access(_) | BoardPick::Folder(_) => {
-                self.board_policy_picked(pick, value, cx)
-            }
+            BoardPick::Access(_) => self.board_policy_picked(pick, value, cx),
             BoardPick::EventSource(_)
             | BoardPick::EventKind(_)
             | BoardPick::EventProject(_)

@@ -23,6 +23,13 @@ pub(super) struct QueueEdit {
 }
 
 impl Conversation {
+    /// A queued follow-up that will be sent (the queue is not paused), or one being sent now.
+    pub(super) fn follow_up_will_run(&self) -> bool {
+        let queue = &self.follow_ups;
+        (!queue.state.messages.is_empty() && !queue.state.paused)
+            || queue.sending.is_some()
+            || queue.requested.is_some()
+    }
     pub(super) fn draft_active(&self, cx: &gpui::App) -> bool {
         self.follow_ups.draft_selected
             || monocode_core::composer::consume_command(&self.input.read(cx).content, "draft")

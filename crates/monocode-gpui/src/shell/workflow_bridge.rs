@@ -25,45 +25,68 @@ impl WorkflowDefaults {
     }
 }
 
+/// A session a workflow run started for one of its steps.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StepSession {
+    /// The persisted id run files hold.
+    pub persisted: String,
+    pub mark: monocode_core::store::WorkflowStepMark,
+}
+
 impl Shell {
-    /// Whether a session wears the zap badge: a workflow started it.
-    pub(crate) fn session_zap(&self, id: i64) -> bool {
-        self.workflow_sessions.contains(&id)
+    /// Whether session `id` belongs to a workflow step. Such a session is never listed in the
+    /// sidebar, the phone and web catalog or the title tabs: its run page shows it.
+    pub(crate) fn is_workflow_step(&self, id: i64) -> bool {
+        self.workflow_steps.contains_key(&id)
     }
 
-    /// A workflow started session `id`: it gets the zap badge.
-    pub(crate) fn workflow_session_started(&mut self, id: i64, cx: &mut Context<Self>) {
-        if self.workflow_sessions.insert(id) {
+    /// A workflow started session `id` for a step. The store marked it when the row was made;
+    /// this marks it in the shell before the session is installed.
+    pub(crate) fn workflow_step_started(
+        &mut self,
+        id: i64,
+        persisted: &str,
+        mark: monocode_core::store::WorkflowStepMark,
+        cx: &mut Context<Self>,
+    ) {
+        let step = StepSession {
+            persisted: persisted.to_owned(),
+            mark,
+        };
+        if self.workflow_steps.insert(id, step.clone()) != Some(step) {
             self.notify_sidebar(cx);
         }
     }
 
-    /// Reads which sessions the workflows' run files name, off the UI thread, once at startup.
-    pub(crate) fn load_workflow_sessions(&mut self, cx: &mut Context<Self>) {
-        let Some(workflows) = self.workflows() else {
+    /// The run is done with step session `local`. A terminal step's CLI that nothing shows any
+    /// more ends with it.
+    pub(crate) fn workflow_step_released(&mut self, local: i64, cx: &mut Context<Self>) {
+        if self.step_tuis.remove(&local) {
+            self.update_chat_visibility(cx);
+        }
+    }
+
+    /// Reads the marks the store holds, once at startup and before the first frame: the table is
+    /// small, and a list drawn or pushed to a phone before the marks arrived would show the
+    /// sessions of every step. They are not taken from the run files, so the sessions of a
+    /// pruned run stay marked.
+    pub(crate) fn load_workflow_steps(&mut self, cx: &mut Context<Self>) {
+        let Ok(db) = locked(&self.store) else {
             return;
         };
-        let dir = workflows.read(cx).dir().clone();
-        let store = self.store.clone();
-        let task = cx.background_executor().spawn(async move {
-            let persisted = crate::workflows::run_session_ids(&dir);
-            let db = locked(&store).ok()?;
-            Some(
-                persisted
-                    .iter()
-                    .filter_map(|id| db.resolve_existing_session_id(id))
-                    .collect::<HashSet<i64>>(),
-            )
-        });
-        cx.spawn(async move |this, cx| {
-            if let Some(ids) = task.await {
-                let _ = this.update(cx, |this, cx| {
-                    this.workflow_sessions.extend(ids);
-                    this.notify_sidebar(cx);
-                });
-            }
-        })
-        .detach();
+        let Ok(marks) = db.workflow_step_sessions() else {
+            return;
+        };
+        let steps: Vec<_> = marks
+            .into_iter()
+            .filter_map(|(persisted, mark)| {
+                let id = db.resolve_workflow_session_id(&persisted)?;
+                Some((id, StepSession { persisted, mark }))
+            })
+            .collect();
+        drop(db);
+        self.workflow_steps.extend(steps);
+        self.notify_sidebar(cx);
     }
 
     /// The workflows entity (there is one per app).

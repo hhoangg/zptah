@@ -1,4 +1,4 @@
-//! The access, folder and work item link controls of a session step.
+//! The access and work item link controls of a session step.
 use super::board::BoardPick;
 use super::board_tests::*;
 use super::graph::GraphEvent;
@@ -12,17 +12,16 @@ use serde_json::json;
 fn session(
     s: &crate::monos::tests::Setup,
     visual: &mut VisualTestContext,
-) -> (Option<String>, Option<String>, Option<bool>) {
+) -> (Option<String>, Option<bool>) {
     let NodeKind::Session {
         access,
-        folder,
         link_work_item,
         ..
     } = node_of(s, visual, "dev").kind
     else {
         panic!("a session")
     };
-    (access, folder, link_work_item)
+    (access, link_work_item)
 }
 
 #[gpui::test]
@@ -81,26 +80,17 @@ fn full_access_with_no_event_trigger_has_no_warning(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_folder_picker_offers_the_projects_folders(cx: &mut TestAppContext) {
+fn the_inspector_no_longer_offers_a_folder_or_a_nest_under(cx: &mut TestAppContext) {
     let s = setup(cx);
     let w = flow(&s, json!({}), json!({}));
     let mut visual = open_event(&s, &w, &["github"], Vec::new(), cx);
     let visual = &mut visual;
-    let folders = std::collections::HashMap::from([(
-        s.project.clone(),
-        vec![("fld-1".to_string(), "Reviews".to_string())],
-    )]);
-    do_with(&s, visual, |m, cx| {
-        m.wf.folders = folders;
-        cx.notify();
-    });
     event(&s, visual, GraphEvent::Click("dev".into()));
     settle(&s, visual);
-    assert!(visual.debug_bounds("wf-pick:Folder(\"dev\")").is_some());
-    pick(&s, visual, BoardPick::Folder("dev".into()), "fld-1");
-    assert_eq!(session(&s, visual).1.as_deref(), Some("fld-1"));
-    pick(&s, visual, BoardPick::Folder("dev".into()), "");
-    assert_eq!(session(&s, visual).1, None);
+    // The access picker is still there; the filing and nesting ones are gone.
+    assert!(visual.debug_bounds("wf-pick:Access(\"dev\")").is_some());
+    assert!(visual.debug_bounds("wf-pick:Folder(\"dev\")").is_none());
+    assert!(visual.debug_bounds("wf-pick:NestUnder(\"dev\")").is_none());
 }
 
 #[gpui::test]
@@ -112,9 +102,9 @@ fn the_link_switch_shows_only_after_an_event_trigger(cx: &mut TestAppContext) {
     event(&s, visual, GraphEvent::Click("dev".into()));
     settle(&s, visual);
     click(visual, "wf-link-work-item");
-    assert_eq!(session(&s, visual).2, Some(true));
+    assert_eq!(session(&s, visual).1, Some(true));
     click(visual, "wf-link-work-item");
-    assert_eq!(session(&s, visual).2, None);
+    assert_eq!(session(&s, visual).1, None);
     // A workflow with no event trigger has nothing to link.
     let mut visual = open_board(&s, &ticket(json!({})), cx);
     event(&s, &mut visual, GraphEvent::Click("dev".into()));

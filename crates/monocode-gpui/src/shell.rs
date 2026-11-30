@@ -903,8 +903,12 @@ pub(crate) struct Shell {
     inbox: Option<Entity<crate::inbox::Inbox>>,
     today: Option<Entity<crate::today::Today>>,
     workflows_page: Option<Entity<crate::monos::WorkflowsPage>>,
-    /// The sessions a workflow started (the zap badge); see `session_zap`.
-    workflow_sessions: HashSet<i64>,
+    /// The sessions workflow runs started for their steps, marked in the store. They are never
+    /// listed in the sidebar, the catalog or the title tabs.
+    workflow_steps: HashMap<i64, workflow_bridge::StepSession>,
+    /// The terminal sessions of steps a run still works with: their CLI stays alive without a
+    /// tab, until the run is done with them and nothing shows them.
+    step_tuis: HashSet<i64>,
     contributors: Option<Entity<crate::contributors::ContributorsPage>>,
     /// The app-wide Contributors job model, fed by the core's sinks.
     sync_jobs: Entity<crate::contributors::SyncJobs>,
@@ -1411,7 +1415,8 @@ impl Shell {
             inbox: None,
             today: None,
             workflows_page: None,
-            workflow_sessions: HashSet::new(),
+            workflow_steps: HashMap::new(),
+            step_tuis: HashSet::new(),
             contributors: None,
             sync_jobs: cx.new(crate::contributors::SyncJobs::new),
             contributors_core: None,
@@ -1615,6 +1620,18 @@ impl Shell {
         ));
         this.observations.push(cx.subscribe(
             &monos,
+            |_, _, opened: &crate::monos::OpenWorkflowTerminal, cx| {
+                let cwd = opened.0.clone();
+                cx.spawn(async move |this, cx| {
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.new_title_terminal_at(cwd, window, cx)
+                    });
+                })
+                .detach();
+            },
+        ));
+        this.observations.push(cx.subscribe(
+            &monos,
             |_, _, asked: &crate::monos::AskMonoForWorkflow, cx| {
                 let id = asked.0.clone();
                 cx.spawn(async move |this, cx| {
@@ -1687,11 +1704,14 @@ impl Shell {
         let mut mono_chrome = monos.read(cx).overview_chrome();
         let mut mono_error = monos.read(cx).error.clone();
         let mut mono_session = monos.read(cx).routed_session();
+        let mut hosted_session = monos.read(cx).workflow_hosted_session();
         this.observations
             .push(cx.observe(&monos, move |this, monos, cx| {
                 let session = monos.read(cx).routed_session();
-                if session != mono_session {
+                let hosted = monos.read(cx).workflow_hosted_session();
+                if session != mono_session || hosted != hosted_session {
                     mono_session = session;
+                    hosted_session = hosted;
                     this.update_chat_visibility(cx);
                 }
                 let chrome = monos.read(cx).overview_chrome();
@@ -1715,7 +1735,7 @@ impl Shell {
             cx,
         ));
         this.monos = Some(monos);
-        this.load_workflow_sessions(cx);
+        this.load_workflow_steps(cx);
         this.bind_notices(cx);
         this.init_app_bridge(cx);
         for summary in summaries {
@@ -1792,6 +1812,19 @@ impl Shell {
                 self.monos
                     .as_ref()
                     .and_then(|m| m.read(cx).routed_session()),
+            );
+        }
+        // The session the Workflows board shows in its Runs mode is on screen too, for the same
+        // reason: it is in no tab, and without this its history would be trimmed while watched.
+        if self.app_view_open()
+            && self.active_app_view == Some(app_views::AppView::Workflows)
+            && self.settings.is_none()
+            && !self.search_page()
+        {
+            shown.extend(
+                self.monos
+                    .as_ref()
+                    .and_then(|m| m.read(cx).workflow_hosted_session()),
             );
         }
         // Hidden tabs keep their prepared image and any in-flight load. Only
@@ -4932,6 +4965,11 @@ impl Shell {
         }
     }
     pub(crate) fn open(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        // A step's session is seen on its run page, never in a tab: whatever lists it (search,
+        // the Inbox, the agent API) opens it there.
+        if self.open_workflow_step(id, window, cx) {
+            return;
+        }
         if self.workspace.review_owners.contains_key(&id) {
             self.open_file_pane(id, window, cx);
             return;
@@ -6966,7 +7004,7 @@ impl Shell {
             mark.update(cx, |mark, cx| mark.set_size(side, cx));
         }
         let work_item = self.work_item_badge(id, compact, cx);
-        let has_badges = work_item.is_some() || mode.is_some() || self.session_zap(id);
+        let has_badges = work_item.is_some() || mode.is_some();
         let session = self.session_metadata(id, cx);
         let active = self.selected_sessions.contains(&id)
             || (self.workspace.active == Some(id)
@@ -7126,9 +7164,6 @@ impl Shell {
             .gap_1()
             .flex_shrink_0()
             .children(work_item)
-            .when(self.session_zap(id), |row| {
-                row.child(icon("zap", 12.).text_color(content(0.35)))
-            })
             // Marked on the right like a linked issue or PR, in its mode's colour.
             .when_some(mode, |d, (glyph, color, label)| {
                 d.child(
@@ -7493,6 +7528,7 @@ impl Shell {
                 && self.project_of(id, &s.summary.cwd) == self.workspace.project
                 && s.summary.has_messages
                 && !self.orchestration_worker(id)
+                && !self.is_workflow_step(id)
                 && self.in_sidebar_worktree_scope(id, cx)
         };
         let shown: HashSet<_> = self

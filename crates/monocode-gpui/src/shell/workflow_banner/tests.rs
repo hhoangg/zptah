@@ -160,7 +160,9 @@ fn call_output(
 // --- terminal steps ---------------------------------------------------------------------------
 
 #[gpui::test]
-fn a_terminal_step_opens_the_cli_with_its_prompt_in_a_background_tab(cx: &mut TestAppContext) {
+fn a_terminal_step_opens_the_cli_with_its_prompt_and_stays_alive_in_no_tab(
+    cx: &mut TestAppContext,
+) {
     let s = claude_setup(cx);
     let active_before = s
         .window
@@ -176,16 +178,28 @@ fn a_terminal_step_opens_the_cli_with_its_prompt_in_a_background_tab(cx: &mut Te
             let terminal = shell.tui_sessions[&id].read(cx).terminal().unwrap();
             let args = terminal.read(cx).launched().unwrap().args.clone();
             assert_eq!(args.last().unwrap().to_string_lossy(), "/ship");
-            // A tab without the focus: the user's view did not move.
-            assert!(shell.workspace.tabs.contains(&id));
+            // In no tab, in no title tab, and the user's view did not move.
+            assert!(!shell.workspace.tabs.contains(&id));
+            assert!(!shell.workspace.title_order.contains(&TitleTab::Session(id)));
             assert_eq!(shell.workspace.active, active_before);
-            // Nothing shows it, and the pane is kept all the same.
+            assert!(
+                shell.is_workflow_step(id),
+                "the session is marked as a step's"
+            );
+            // Nothing shows it, and the pane is kept all the same while the run works with it.
             shell.sync_tui(&std::collections::HashSet::new(), cx);
             assert!(
                 shell.tui_sessions.contains_key(&id),
                 "sync_tui kept the CLI"
             );
-            assert!(shell.session_zap(id), "it wears the workflow badge");
+            // The board shows it and the run lets it go: it stays while shown...
+            shell.workflow_step_released(id, cx);
+            let shown = std::collections::HashSet::from([id]);
+            shell.sync_tui(&shown, cx);
+            assert!(shell.tui_sessions.contains_key(&id), "shown on the board");
+            // ...and goes once neither holds.
+            shell.sync_tui(&std::collections::HashSet::new(), cx);
+            assert!(!shell.tui_sessions.contains_key(&id), "nothing holds it");
         })
         .unwrap();
     assert_eq!(ship_status(&workflows, cx), NodeStatus::Running);
@@ -228,10 +242,12 @@ fn a_busy_turn_that_ends_finishes_a_terminal_step(cx: &mut TestAppContext) {
     assert_eq!(ship.status, NodeStatus::Done);
     let output = ship.output.as_ref().unwrap();
     assert!(output.contains_key("sessionId") && !output.contains_key("reply"));
-    // The CLI is still there for the user.
+    // The run is done with the session and no tab or board shows it: its CLI ends (the
+    // conversation is kept, and the run page shows it again).
     s.window
         .update(cx, |shell, _, _| {
-            assert!(shell.tui_sessions.contains_key(&id))
+            assert!(!shell.tui_sessions.contains_key(&id));
+            assert!(shell.is_workflow_step(id));
         })
         .unwrap();
 }
@@ -424,9 +440,11 @@ fn a_terminal_step_on_a_remote_project_is_refused_before_a_session_exists(cx: &m
         account: None,
         new_worktree: false,
         worktree_cwd: None,
-        parent_session_id: None,
-        folder_name: None,
-        folder_id: None,
+        step: monocode_core::store::WorkflowStepMark {
+            workflow_id: WF.into(),
+            run_id: "run-1".into(),
+            node_id: "ship".into(),
+        },
         access: "auto-accept-edits".into(),
         work_item: None,
         target: None,
@@ -576,6 +594,121 @@ fn continue_during_a_running_turn_keeps_the_banner_until_the_turn_ends(cx: &mut 
     turn(&s, cx, id, false);
     assert_eq!(run_of(&workflows, cx).status, RunStatus::Done);
     assert!(cx.update(|cx| workflows.read(cx).wait_banner(id)).is_none());
+}
+
+// --- the step bar of the board -----------------------------------------------------------------
+
+/// Lets the board draw, so what is clicked is where it is drawn.
+fn settle(visual: &mut gpui::VisualTestContext) {
+    for _ in 0..3 {
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        visual.update(|_, _| {});
+    }
+    visual.run_until_parked();
+}
+
+fn click(visual: &mut gpui::VisualTestContext, selector: &'static str) {
+    let bounds = visual
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is not on screen"));
+    visual.simulate_click(bounds.center(), Default::default());
+    visual.run_until_parked();
+}
+
+/// A terminal step that waits for the user, with the board open on its session.
+fn waiting_step_on_the_board(
+    s: &Setup,
+    cx: &mut TestAppContext,
+) -> (Entity<Workflows>, i64, gpui::VisualTestContext) {
+    let def = definition(s, json!({"mode": "waitForMe"}));
+    let workflows = workflows_of(s, cx);
+    let dir = cx.update(|cx| workflows.read(cx).dir().clone());
+    monocode_core::mono::workflows::store::update_workflows(&dir, |_| Ok((vec![def.clone()], ())))
+        .unwrap();
+    let workflows = start(s, cx, &def);
+    let id = ship_session(&workflows, cx);
+    cli_started(s, cx, id);
+    turn(s, cx, id, true);
+    turn(s, cx, id, false);
+    assert_eq!(ship_status(&workflows, cx), NodeStatus::WaitingForUser);
+    // As a "needs you" notice does: the board opens on the run with the session shown.
+    s.window
+        .update(cx, |shell, window, cx| {
+            assert!(shell.open_workflow_step(id, window, cx));
+        })
+        .unwrap();
+    let mut visual = gpui::VisualTestContext::from_window(s.window.into(), cx);
+    settle(&mut visual);
+    (workflows, id, visual)
+}
+
+#[gpui::test]
+fn a_notice_opens_the_board_on_the_step_not_a_tab_and_the_cli_stays_alive(cx: &mut TestAppContext) {
+    let s = claude_setup(cx);
+    let (_, id, mut visual) = waiting_step_on_the_board(&s, cx);
+    for part in [
+        "wf-session-column",
+        "wf-session-bar",
+        "wf-session-continue",
+        "wf-session-fail",
+        "workflow-session-tui",
+    ] {
+        assert!(visual.debug_bounds(part).is_some(), "{part}");
+    }
+    // The in-session banner is for sessions opened in a tab; the board has the step bar instead.
+    assert!(visual.debug_bounds("workflow-wait-banner").is_none());
+    s.window
+        .update(&mut visual, |shell, _, cx| {
+            assert_eq!(shell.active_app_view, Some(app_views::AppView::Workflows));
+            assert!(!shell.workspace.tabs.contains(&id), "no tab was opened");
+            assert!(shell.tui_sessions.contains_key(&id));
+            assert!(!shell.sidebar_session_ids(cx).contains(&id));
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn the_step_bars_continue_ends_the_wait_as_the_banners_did(cx: &mut TestAppContext) {
+    let s = claude_setup(cx);
+    let (workflows, id, mut visual) = waiting_step_on_the_board(&s, cx);
+    click(&mut visual, "wf-session-continue");
+    visual.run_until_parked();
+    assert_eq!(run_of(&workflows, cx).status, RunStatus::Done);
+    assert!(cx.update(|cx| workflows.read(cx).wait_banner(id)).is_none());
+}
+
+#[gpui::test]
+fn the_step_bars_fail_step_fails_the_step_as_the_banners_did(cx: &mut TestAppContext) {
+    let s = claude_setup(cx);
+    let (workflows, id, mut visual) = waiting_step_on_the_board(&s, cx);
+    click(&mut visual, "wf-session-fail");
+    visual.run_until_parked();
+    assert_eq!(run_of(&workflows, cx).status, RunStatus::Failed);
+    assert!(cx.update(|cx| workflows.read(cx).wait_banner(id)).is_none());
+}
+
+#[gpui::test]
+fn the_step_bars_buttons_are_off_while_the_turn_runs(cx: &mut TestAppContext) {
+    let s = claude_setup(cx);
+    let (workflows, id, mut visual) = waiting_step_on_the_board(&s, cx);
+    // Continue was pressed while the CLI still works: the step waits for the turn to end.
+    turn(&s, cx, id, true);
+    s.window
+        .update(&mut visual, |shell, _, cx| {
+            shell.workflow_answer_wait(id, WaitChoice::Continue, cx)
+        })
+        .unwrap();
+    settle(&mut visual);
+    assert!(
+        cx.update(|cx| workflows.read(cx).wait_banner(id))
+            .unwrap()
+            .turn_running
+    );
+    // A press now does nothing: the step is still waiting.
+    click(&mut visual, "wf-session-fail");
+    assert_eq!(ship_status(&workflows, cx), NodeStatus::WaitingForUser);
+    assert_eq!(run_of(&workflows, cx).status, RunStatus::Running);
 }
 
 /// A scheduled or event run starts without the Workflows page ever opening, so the catalog must
