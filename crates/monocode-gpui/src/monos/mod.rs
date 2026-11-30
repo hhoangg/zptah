@@ -30,6 +30,9 @@ mod chief_start_tests;
 mod chief_tests;
 mod chief_ui;
 pub(crate) use chief_ui::CHIEF_ID;
+pub(crate) use floating::placeholder_surface;
+#[cfg(test)]
+pub(crate) use floating::tests as floating_tests;
 #[cfg(test)]
 mod chief_ui_tests;
 mod chief_web;

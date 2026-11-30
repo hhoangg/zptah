@@ -31,9 +31,37 @@ struct Track {
     seen: Instant,
 }
 
+/// A window not drawn for this long is gone or hidden; its tracks are dropped.
+const WINDOW_IDLE: Duration = Duration::from_secs(2);
+
 #[derive(Clone, Default)]
-pub(crate) struct ReflowMotion(Rc<RefCell<BTreeMap<Key, Track>>>);
+pub(crate) struct ReflowMotion {
+    windows: Rc<RefCell<BTreeMap<u64, BTreeMap<Key, Track>>>>,
+    /// Tests drive time themselves, so staleness never depends on the wall clock.
+    #[cfg(test)]
+    clock: Rc<std::cell::Cell<Option<Instant>>>,
+}
 impl ReflowMotion {
+    #[cfg(test)]
+    pub(crate) fn set_clock(&self, now: Instant) {
+        self.clock.set(Some(now));
+    }
+    #[cfg(test)]
+    pub(crate) fn offsets(&self) -> Vec<f32> {
+        self.windows
+            .borrow()
+            .values()
+            .flat_map(|tracks| tracks.values().map(|t| t.offset))
+            .collect()
+    }
+    /// The clock the glide runs on; tests own it.
+    pub(crate) fn now(&self) -> Instant {
+        #[cfg(test)]
+        if let Some(now) = self.clock.get() {
+            return now;
+        }
+        Instant::now()
+    }
     pub(crate) fn wrap(&self, key: Key, child: AnyElement, follow: f32) -> AnyElement {
         Glide {
             motion: self.clone(),
@@ -43,12 +71,30 @@ impl ReflowMotion {
         }
         .into_any_element()
     }
-    fn offset(&self, key: Key, bounds: Bounds<Pixels>, now: Instant, reduced: bool) -> f32 {
-        let mut tracks = self.0.borrow_mut();
+    /// Rows are tracked per window. A transcript drawn by two windows at once
+    /// (a chat open in a tab and in a floating panel) is laid out at each
+    /// window's own width in turn; tracks shared between them would read every
+    /// draw as a resize and glide forever between the two layouts.
+    fn offset(
+        &self,
+        window: u64,
+        key: Key,
+        bounds: Bounds<Pixels>,
+        now: Instant,
+        reduced: bool,
+    ) -> f32 {
+        let mut windows = self.windows.borrow_mut();
         if reduced {
-            tracks.clear();
+            windows.clear();
             return 0.;
         }
+        windows.retain(|&id, tracks| {
+            id == window
+                || tracks
+                    .values()
+                    .any(|t| now.saturating_duration_since(t.seen) < WINDOW_IDLE)
+        });
+        let tracks = windows.entry(window).or_default();
         let (top, width) = (bounds.top(), bounds.size.width);
         let fresh = |t: &Track| now.saturating_duration_since(t.seen) < STALE;
         let offset = match tracks.get(&key).filter(|t| fresh(t)) {
@@ -126,9 +172,13 @@ impl Element for Glide {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let reflow = self
-            .motion
-            .offset(self.key, bounds, Instant::now(), cx.reduce_motion());
+        let reflow = self.motion.offset(
+            window.window_handle().window_id().as_u64(),
+            self.key,
+            bounds,
+            self.motion.now(),
+            cx.reduce_motion(),
+        );
         if reflow != 0. {
             // Notifies the transcript, so its cached view keeps painting.
             window.request_animation_frame();
@@ -167,15 +217,15 @@ mod tests {
     fn rewrap_keeps_the_painted_position_then_eases_into_layout() {
         let motion = ReflowMotion::default();
         let start = Instant::now();
-        assert_eq!(motion.offset((0, 0), at(300., 600.), start, false), 0.);
+        assert_eq!(motion.offset(0, (0, 0), at(300., 600.), start, false), 0.);
         // Narrower: a paragraph above gained a line and pushed this row down.
         let frame = start + Duration::from_millis(16);
-        assert_eq!(motion.offset((0, 0), at(324., 590.), frame, false), -24.);
+        assert_eq!(motion.offset(0, (0, 0), at(324., 590.), frame, false), -24.);
         let mut previous = 24.;
         let mut now = frame;
         for _ in 0..40 {
             now += Duration::from_millis(16);
-            let offset = motion.offset((0, 0), at(324., 590.), now, false);
+            let offset = motion.offset(0, (0, 0), at(324., 590.), now, false);
             assert!(offset <= 0. && (-offset < previous || offset == 0.));
             previous = -offset;
         }
@@ -183,29 +233,57 @@ mod tests {
     }
 
     #[test]
+    fn two_windows_with_their_own_widths_never_glide_against_each_other() {
+        let motion = ReflowMotion::default();
+        let start = Instant::now();
+        let mut now = start;
+        for _ in 0..30 {
+            now += Duration::from_millis(16);
+            assert_eq!(motion.offset(1, (0, 0), at(300., 900.), now, false), 0.);
+            assert_eq!(motion.offset(2, (0, 0), at(420., 330.), now, false), 0.);
+        }
+    }
+
+    #[test]
+    fn a_window_that_stopped_drawing_is_forgotten() {
+        let motion = ReflowMotion::default();
+        let start = Instant::now();
+        motion.offset(1, (0, 0), at(300., 900.), start, false);
+        motion.offset(2, (0, 0), at(300., 330.), start, false);
+        assert_eq!(motion.windows.borrow().len(), 2);
+        let later = start + WINDOW_IDLE + Duration::from_millis(1);
+        motion.offset(1, (0, 0), at(300., 900.), later, false);
+        assert_eq!(
+            motion.windows.borrow().keys().copied().collect::<Vec<_>>(),
+            [1]
+        );
+    }
+
+    #[test]
     fn scrolling_at_a_fixed_width_is_never_smoothed() {
         let motion = ReflowMotion::default();
         let start = Instant::now();
-        motion.offset((0, 0), at(300., 600.), start, false);
+        motion.offset(0, (0, 0), at(300., 600.), start, false);
         let frame = start + Duration::from_millis(16);
-        assert_eq!(motion.offset((0, 0), at(180., 600.), frame, false), 0.);
+        assert_eq!(motion.offset(0, (0, 0), at(180., 600.), frame, false), 0.);
     }
 
     #[test]
     fn stale_rows_reduced_motion_and_scrolled_in_neighbours() {
         let motion = ReflowMotion::default();
         let start = Instant::now();
-        motion.offset((0, 1), at(300., 600.), start, false);
+        motion.offset(0, (0, 1), at(300., 600.), start, false);
         let late = start + STALE + Duration::from_millis(1);
-        assert_eq!(motion.offset((0, 1), at(200., 590.), late, false), 0.);
+        assert_eq!(motion.offset(0, (0, 1), at(200., 590.), late, false), 0.);
         let frame = late + Duration::from_millis(16);
-        let offset = motion.offset((0, 1), at(260., 580.), frame, false);
+        let offset = motion.offset(0, (0, 1), at(260., 580.), frame, false);
         assert_eq!(offset, -60.);
         // A row entering above joins the motion of the row it borders.
-        assert_eq!(motion.offset((0, 0), at(200., 580.), frame, false), -60.);
-        assert_eq!(motion.offset((0, 1), at(0., 300.), frame, true), 0.);
+        assert_eq!(motion.offset(0, (0, 0), at(200., 580.), frame, false), -60.);
+        assert_eq!(motion.offset(0, (0, 1), at(0., 300.), frame, true), 0.);
         assert_eq!(
             motion.offset(
+                0,
                 (0, 1),
                 at(600., 600.),
                 frame + Duration::from_millis(16),

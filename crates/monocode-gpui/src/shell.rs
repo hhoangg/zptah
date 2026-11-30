@@ -1702,8 +1702,15 @@ impl Shell {
         let mut mono_error = monos.read(cx).error.clone();
         let mut mono_session = monos.read(cx).routed_session();
         let mut hosted_session = monos.read(cx).workflow_hosted_session();
+        let mut floating_owned = monos.read(cx).floating_owned(cx);
         this.observations
             .push(cx.observe(&monos, move |this, monos, cx| {
+                // A pane shows a placeholder while a floating panel holds its Mono.
+                let owned = monos.read(cx).floating_owned(cx);
+                if owned != floating_owned {
+                    floating_owned = owned;
+                    cx.notify();
+                }
                 let session = monos.read(cx).routed_session();
                 let hosted = monos.read(cx).workflow_hosted_session();
                 if session != mono_session || hosted != hosted_session {
