@@ -5909,6 +5909,62 @@
    "note": "upper case"
   },
   {
+   "name": "no thanks",
+   "expect": {
+    "categories": [],
+    "dismiss": true
+   },
+   "note": "display form"
+  },
+  {
+   "name": "NO THANKS",
+   "expect": {
+    "categories": [],
+    "dismiss": true
+   },
+   "note": "upper case"
+  },
+  {
+   "name": "no thank you",
+   "expect": {
+    "categories": [],
+    "dismiss": true
+   },
+   "note": "display form"
+  },
+  {
+   "name": "NO THANK YOU",
+   "expect": {
+    "categories": [],
+    "dismiss": true
+   },
+   "note": "upper case"
+  },
+  {
+   "name": "Không cảm ơn",
+   "expect": {
+    "categories": [],
+    "dismiss": true
+   },
+   "note": "display form"
+  },
+  {
+   "name": "KHÔNG CẢM ƠN",
+   "expect": {
+    "categories": [],
+    "dismiss": true
+   },
+   "note": "upper case"
+  },
+  {
+   "name": "Khong cam on",
+   "expect": {
+    "categories": [],
+    "dismiss": true
+   },
+   "note": "without diacritics"
+  },
+  {
    "name": "add to cart",
    "expect": {
     "categories": [],

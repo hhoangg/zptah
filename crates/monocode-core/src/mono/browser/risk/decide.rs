@@ -59,6 +59,25 @@ pub fn never_granted(c: Category) -> bool {
     )
 }
 
+/// Whether a category is a risky act in itself (money, deleting, sending, posting, sharing,
+/// uploading, credentials, account security, a rule of the user). The warnings that follow the
+/// act around (taint, injection) and the gaps in what could be read (unclear) are not.
+pub fn is_risky_act(c: Category) -> bool {
+    matches!(
+        c,
+        Category::Payment
+            | Category::Destructive
+            | Category::AccountSecurity
+            | Category::Sharing
+            | Category::SendUnnamed
+            | Category::PostPublic
+            | Category::Upload
+            | Category::CredentialEntry
+            | Category::Terms
+            | Category::SoulRule
+    )
+}
+
 /// The union of every source of categories.
 pub fn effective(input: &DecisionInput<'_>) -> BTreeSet<Category> {
     input

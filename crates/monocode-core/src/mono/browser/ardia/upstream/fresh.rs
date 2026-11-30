@@ -551,6 +551,93 @@ pub fn writes_of(changes: &Value) -> Vec<String> {
         .collect()
 }
 
+/// Whether `method` is one that only reads (GET, HEAD, OPTIONS).
+pub fn is_read_method(method: &str) -> bool {
+    matches!(method.to_uppercase().as_str(), "GET" | "HEAD" | "OPTIONS")
+}
+
+/// The addresses of the main documents an act or a flow loaded with a write (a form sent with
+/// POST): entries of `requests` whose `type` is `Document` (any case) and whose method is not
+/// GET, HEAD or OPTIONS. A background XHR, fetch or beacon never counts, and an entry with no
+/// `type` is not known to be a document, so it never counts either.
+pub fn document_posts(requests: &Value) -> Vec<String> {
+    requests
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|n| {
+            n["type"]
+                .as_str()
+                .is_some_and(|t| t.eq_ignore_ascii_case("document"))
+                && n["method"].as_str().is_some_and(|m| !is_read_method(m))
+        })
+        .filter_map(|n| n["url"].as_str())
+        .filter(|u| !u.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The pages a set of requests left that came from a form sent with a write: [`document_posts`]
+/// that ended where the act or step did (`committed`, `None` when not known: every one counts).
+/// A POST that answered with a redirect (301, 302, 303 ...) left a page that came from a GET, so
+/// it does not count; a 307 or 308 sends the form again to the new address, so the page that was
+/// reached (`committed`) is the one recorded.
+pub fn committed_posts(requests: &Value, committed: Option<&str>) -> Vec<String> {
+    let mut out = Vec::new();
+    for n in requests.as_array().into_iter().flatten() {
+        if document_posts(&Value::Array(vec![n.clone()])).is_empty() {
+            continue;
+        }
+        let url = n["url"].as_str().unwrap_or("");
+        match n["statuses"][0].as_u64() {
+            Some(307 | 308) => out.extend(committed.map(str::to_owned)),
+            Some(300..=399) => {}
+            _ if committed.is_none_or(|c| without_fragment(url) == without_fragment(c)) => {
+                out.push(url.to_owned())
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// An address without its fragment, to compare a recorded address with a history entry.
+pub fn without_fragment(url: &str) -> &str {
+    url.split('#').next().unwrap_or(url)
+}
+
+/// Whether a label (the accessible name of a control, a placeholder) names a search or a filter:
+/// one of these words as a whole word ("Search", "Tìm kiếm", "Filter"). Never a part of another
+/// word or a possessive ("What's on your mind?").
+pub fn is_search_label(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    // Vietnamese: only phrases that mean search ("Khóa thẻ" is "lock card", not a search).
+    let trimmed = lower.trim();
+    if lower.contains("tìm kiếm")
+        || lower.contains("tim kiem")
+        || lower.contains("từ khóa")
+        || lower.contains("tu khoa")
+        || matches!(trimmed, "tìm" | "lọc")
+    {
+        return true;
+    }
+    lower.split(|c: char| !c.is_alphanumeric()).any(|w| {
+        matches!(
+            w,
+            "search" | "find" | "filter" | "query" | "keyword" | "keywords"
+        )
+    })
+}
+
+/// Whether the `name` attribute of a field is a search field's (`q`, `s`, `query`, `search` ...):
+/// the whole value, never read from a label.
+pub fn is_search_field_name(name: &str) -> bool {
+    matches!(
+        name.trim().to_lowercase().as_str(),
+        "q" | "s" | "query" | "search" | "keyword" | "keywords" | "term" | "searchterm" | "k"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -731,5 +818,20 @@ mod tests {
             Some("https://shop.example/a/pay")
         );
         assert_eq!(resolve("not a url", "/x"), None);
+    }
+
+    #[test]
+    fn a_search_label_is_a_whole_word_or_a_vietnamese_search_phrase() {
+        for yes in ["Search", "Tìm kiếm", "Từ khóa", "Tìm", "Filter results"] {
+            assert!(is_search_label(yes), "{yes}");
+        }
+        for no in [
+            "Khóa thẻ",
+            "What's on your mind?",
+            "Finding Nemo fans",
+            "Kiếm tiền",
+        ] {
+            assert!(!is_search_label(no), "{no}");
+        }
     }
 }

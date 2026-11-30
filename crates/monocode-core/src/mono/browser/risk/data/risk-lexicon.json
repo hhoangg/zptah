@@ -1515,6 +1515,21 @@
    "lang": "en"
   },
   {
+   "phrase": "no thanks",
+   "class": "dismiss",
+   "lang": "en"
+  },
+  {
+   "phrase": "no thank you",
+   "class": "dismiss",
+   "lang": "en"
+  },
+  {
+   "phrase": "Không cảm ơn",
+   "class": "dismiss",
+   "lang": "vi"
+  },
+  {
    "phrase": "cancel",
    "class": "dismiss",
    "lang": "en",

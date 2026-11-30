@@ -500,10 +500,6 @@ pub fn recipient_named(recipient: &str, user_messages: &[String]) -> bool {
 // The table
 // ---------------------------------------------------------------------------------------------
 
-fn is_write_click(el: &ElementSignals) -> bool {
-    !is_real_link(el)
-}
-
 /// A real link: it has a non-empty `href` and is not exposed as a button.
 fn is_real_link(el: &ElementSignals) -> bool {
     el.href.as_deref().is_some_and(|h| !h.trim().is_empty())
@@ -589,6 +585,25 @@ fn send_is_unnamed(form: &FormSignals, task: &TaskContext) -> bool {
     }
 }
 
+/// Whether a button names the signing of a contract or an agreement.
+fn is_signing_phrase(text: &str) -> bool {
+    let folded = normalize(text).joined(true);
+    [
+        "sign agreement",
+        "sign the agreement",
+        "sign contract",
+        "sign the contract",
+        "sign and confirm",
+        "ky hop dong",
+        "ky thoa thuan",
+        "xac nhan va ky",
+        "ky va xac nhan",
+        "dong y va ky",
+    ]
+    .iter()
+    .any(|p| folded.contains(p))
+}
+
 /// Turns signals into categories (spec 7.3, "How signals become categories") plus the site
 /// signals of 7.4 for writes. The gate unions the result with declared, extension, soul and taint
 /// categories (7.6).
@@ -603,7 +618,6 @@ pub fn gate_categories(
     let cats = &mut out.categories;
     let on_checkout = is_checkout_path(&task.page_url);
     let sensitive = site_category(&task.page_url).is_some();
-    let mut write = true;
     match action {
         ActionKind::Type(FieldKind::Password) => {
             out.blocked = Some("typing into a password field is never allowed");
@@ -627,12 +641,6 @@ pub fn gate_categories(
                 || (submit_like && !el.amounts.is_empty() && on_checkout)
             {
                 cats.insert(Category::Payment);
-            }
-            let label = el.label.as_deref().unwrap_or(&el.name);
-            if el.input_type.as_deref() == Some("checkbox")
-                && lex.text_has_phrase_class(label, task.page_vi, Category::Terms)
-            {
-                cats.insert(Category::Terms);
             }
             if class.send && send_is_unnamed(form, task) {
                 cats.insert(Category::SendUnnamed);
@@ -662,11 +670,26 @@ pub fn gate_categories(
             {
                 cats.insert(Category::Payment);
             }
-            write = is_write_click(el) || action == ActionKind::Select;
         }
     }
-    if write && sensitive {
-        cats.insert(Category::SensitiveSite);
+    // Accepting terms (a checkbox, "I agree", a cookie banner) and a plain write on a sensitive
+    // site are not reasons to ask on their own (the variants stay so old audit rows and grants
+    // still read): the risky acts there ask through their own categories. Signing a contract is
+    // not "accepting terms": the button that does it (a loan or a pay-later agreement) asks.
+    let signs = matches!(action, ActionKind::Click)
+        && el.input_type.as_deref() != Some("checkbox")
+        && [
+            el.name.as_str(),
+            el.text.as_str(),
+            el.label.as_deref().unwrap_or(""),
+        ]
+        .iter()
+        .any(|t| is_signing_phrase(t));
+    if signs {
+        cats.insert(Category::Terms);
+    } else {
+        cats.remove(&Category::Terms);
     }
+    cats.remove(&Category::SensitiveSite);
     out
 }

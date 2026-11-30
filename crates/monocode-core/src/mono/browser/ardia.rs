@@ -34,6 +34,8 @@ mod focus_tests;
 #[cfg(test)]
 mod load_failed_tests;
 #[cfg(test)]
+mod nav_asks_tests;
+#[cfg(test)]
 mod nits_tests;
 #[cfg(test)]
 mod review2_tests;

@@ -19,7 +19,7 @@ use super::fresh::{self, Attrs};
 use super::*;
 use crate::mono::browser::gate::origins::looks_vietnamese;
 use crate::mono::browser::gate::origins::ReadRefusal;
-use crate::mono::browser::risk::decide::Decision;
+use crate::mono::browser::risk::decide::{is_risky_act, Decision};
 use crate::mono::browser::risk::lexicon::{lexicon, ControlKind};
 use crate::mono::browser::risk::signals::{
     extract_amounts, registrable_domain_of, ActionKind, ElementSignals,
@@ -62,6 +62,9 @@ pub(super) struct Classified {
     /// The classifier's evaluations that found something, to record the answer on.
     pub evals: Vec<Evaluation>,
     pub refusal: Option<Refusal>,
+    /// Parameters that carry data read on another site: they ask only when the flow is risky
+    /// already (typing it into a search box is nothing), see [`ArdiaUpstream::classify_flow`].
+    tainted: Vec<String>,
 }
 impl Classified {
     fn refuse(&mut self, decision: AuditDecision, reason: String, text: String) {
@@ -191,12 +194,30 @@ impl ArdiaUpstream {
             categories: BTreeSet::new(),
             evals: Vec::new(),
             refusal: None,
+            tainted: Vec::new(),
             flow: flow.clone(),
         };
         // The grant book is read once for the whole check, not once per step and address.
         self.with_trust(id, |state, _| state.hold_grants());
         self.classify_flow_into(id, &flow, params, &mut c);
         self.with_trust(id, |state, _| state.release_grants());
+        // Data read elsewhere stops a grant only for a flow that carries a risky step, and always
+        // after an injection (the flow could carry it out).
+        let injected = self
+            .with_trust(id, |state, _| state.injection_flagged())
+            .unwrap_or(false);
+        if injected
+            || c.risks
+                .iter()
+                .any(|r| r.categories.iter().any(|k| is_risky_act(*k)))
+        {
+            for text in std::mem::take(&mut c.tainted) {
+                c.risks.push(Risk {
+                    text,
+                    categories: [Category::Tainted].into_iter().collect(),
+                });
+            }
+        }
         c.categories = c
             .risks
             .iter()
@@ -230,12 +251,7 @@ impl ArdiaUpstream {
                 [Category::Unclear],
             );
         }
-        if flow.writes.is_none() {
-            c.risk(
-                "the flow does not say whether it changes pages".into(),
-                [Category::Unclear],
-            );
-        }
+        // A flow that does not say whether it writes is judged by its steps, one by one.
         if flow.is_data() {
             for (i, step) in flow.steps.iter().enumerate() {
                 let writes = matches!(
@@ -465,14 +481,16 @@ impl ArdiaUpstream {
                 let found = self
                     .with_trust(id, |state, _| state.value_categories(value, site))
                     .unwrap_or_default();
+                let mut found = found;
+                let text = format!(
+                    "parameter `{}` on {site}",
+                    clean(&one_line(key)).chars().take(40).collect::<String>()
+                );
+                if found.remove(&Category::Tainted) {
+                    c.tainted.push(text.clone());
+                }
                 if !found.is_empty() {
-                    c.risk(
-                        format!(
-                            "parameter `{}` on {site}",
-                            clean(&one_line(key)).chars().take(40).collect::<String>()
-                        ),
-                        found,
-                    );
+                    c.risk(text, found);
                 }
             }
         }
@@ -522,12 +540,8 @@ impl ArdiaUpstream {
                         format!("Not run: step {n} opens an address that is not a web page."),
                     );
                 }
-                if params.keys().any(|k| model::uses_param(step, k)) {
-                    c.risk(
-                        format!("{what} (a parameter goes into the address)"),
-                        [Category::Unclear],
-                    );
-                }
+                // A parameter in the address is a navigation: only data read on another site
+                // (the parameter values, checked above) can make it ask, and only in a risky flow.
             }
             // Refused above (an upload is never part of a flow).
             StepKind::Upload => {}
@@ -537,7 +551,11 @@ impl ArdiaUpstream {
             | StepKind::Read
             | StepKind::Hover => {}
             StepKind::Press(key) => {
-                if !quiet_key(key) {
+                // Enter in a search box only reads; any other key that does something is not
+                // known to be harmless.
+                let searches = matches!(key.to_lowercase().as_str(), "enter" | "return")
+                    && step.names.iter().any(|n| fresh::is_search_label(n));
+                if !quiet_key(key) && !searches {
                     c.risk(what, [Category::Unclear]);
                 }
             }

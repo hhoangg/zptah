@@ -268,31 +268,88 @@ Ardia the gate builds them from what it can read:
 
 ### Approval policy: browse freely, ask for risky acts
 
-Autonomy within the user's task. Opening a page or a tab, navigating, going back or forward,
-reading (`browser_snapshot`, `browser_read`, screenshot), scrolling and listing tabs **never ask**,
-whether or not the user named the site. There is no "unrelated domain" or "first visit to a
-sensitive site" card for them. The only refusals are the Mono's blocked origins, browser pages and
-(with an allowed list) sites off that list, which are refused, not asked.
+Autonomy within the user's task, with as little human approval as possible. Opening a page or a
+tab, navigating, going back, forward or reloading, reading (`browser_snapshot`, `browser_read`,
+screenshot), scrolling, opening links and articles, search boxes (typing in them and submitting
+them), filters, pagination, accepting a cookie banner, dismissing a popup, and listing tabs
+**never ask**, whether or not the user named the site. There is no "unrelated domain" or "first
+visit to a sensitive site" card for them. The only refusals are the Mono's blocked origins, browser
+pages and (with an allowed list) sites off that list, which are refused, not asked.
 
-Approval is asked only for risky acts: payment or buy-now-pay-later, deleting or destroying,
-sending a message, posting, publishing or sharing (also to a recipient the user did not name),
-uploads, entering a password or card (a one-time code stays blocked outright), security settings,
-the soul rules, and `unclear` (the gate could not read what the act does).
+The reasons that can ask, and only these:
 
-`unrelated_domain` is retired: nothing raises it (the name stays so old audit rows and grants
-still read). A plain write on a site the user did not name (typing in its search box, clicking a
-plain link or button) does not ask either; a payment, delete, send or post there does. Sites on the
-banking and payment list (`sensitive_site`) still make a write ask.
+- `payment` (also buy-now-pay-later), `destructive` (deleting, cancelling, destroying),
+  `account_security`, `sharing`, `send_unnamed` (also a recipient the user did not name),
+  `post_public` (posting, publishing), `upload`, `credential_entry` (a card, an ID number, an
+  unknown textbox on a sign-in page; a password or one-time code is blocked outright, not asked),
+- `soul_rule` (a rule of the user, or the Mono's own `browser_request_approval`),
+- `unclear`, narrowed as below,
+- `tainted` and `injection`, which only harden an act that asks already, typing, and (after an injection) an address that carries read data (below),
+- back, forward and reload into a page that came from a form sent with POST (below), and the two
+  grants of ownership: taking over the user's own tab, and saving a flow.
+
+`terms` is raised only for a button that signs a contract ("Sign agreement", "Ký hợp đồng", "Xác
+nhận và ký": a loan or pay-later binding step); a terms checkbox, "I agree", "I accept" and cookie
+accepts do not ask. `sensitive_site` is no longer raised (a plain write on a bank or payment site
+does not ask by itself; a payment, delete, send or post there asks through its own category). `unrelated_domain` is retired too. The names stay so old audit rows and grants still
+read.
+
+`unclear` (the gate could not read what the act does) asks only where a mistake could do harm:
+a bare confirmation word (Confirm, OK, Yes, Continue, Dong y) with no dialog or page text to
+explain it; Delete or Backspace, or Enter or Space, with a focus it could not identify; a modal
+or page whose text could not be matched to the control, unless the control says what it does by
+itself (a dismiss such as Close or No thanks, a cookie accept, a plain harmless name, or a link),
+because a button such as Save or Proceed may take its meaning from the dialog; and a submit
+whose form action, fields or `formaction` could not be read. The gate does not read a form's
+`method`. It treats the submit as a search (which only reads) when the control or a field is named
+like one as a whole word ("Search", "Tìm kiếm", "Filter"), is a `searchbox` or `type=search`
+field, has a field `name` of exactly `q`, `s`, `query` or `search`, or the form's only fields are
+such search fields. Other forms, including a composer ("What's on your mind?"), ask when
+unreadable. A link whose address or window target could not be read, and a control that is not a
+submit, never ask for being unreadable. For flows, `unclear` stays for scripts, unknown kinds of
+step, steps with no readable target name, a bare word, a mismatch between a step's command and
+its action, and keys other than Enter in a search field; it is gone for navigation, reading,
+scrolling, waiting, `writes` missing from the flow, and an address that a parameter goes into.
+
+`tainted` (data read on one site, typed in a field or put in an address on another) is added
+to an act that carries a risky reason already, so it stops a grant from covering such an act
+(never granted), and to any such act or address after an injection was detected (a way to send
+data out). Without an injection, typing page data in a search box, or opening an address that
+carries it, does not ask. `injection` (a detected pattern in a page of the run) makes risky acts ask with it (never
+granted) and typing, filling and pasting text into a field ask; plain clicks, scrolling, select,
+check, hover, pagination, cookie banners and closing popups do not.
+
+**Back, forward and reload.** Going through history asks only when it lands on a page that was
+the answer to a form sent with POST, because the page may send the form again. The gate records a
+POST only from a main document:
+an entry of `changes.network` (and, for a flow run, of its `requests`) whose `type` is `Document`
+(any case) and whose method is not GET, HEAD or OPTIONS. If its first status is a redirect other
+than 307 or 308 (the 303 post-redirect-get pattern) the page reached came from a GET and nothing
+is recorded; for 307 and 308 the address that was reached is recorded; otherwise the entry must
+have ended on the address the act reached. Background writes (XHR, fetch, beacons, analytics) and
+entries with no `type` never count, so a news site that fires POSTs on every click never makes
+Back ask. A flow whose outcome is unknown, that says it writes and has a click or key step, marks
+the tab conservatively. Per tab the upstream remembers the addresses of those entries and whether the tab's
+current document came from one. A tab with none moves freely and costs no extra call. Otherwise
+the gate reads the tab's history with `cdp Page.getNavigationHistory` (this one method, run by
+the gate itself; the Mono has no `cdp`), takes the entry the move lands on (`currentIndex - 1`,
+`+ 1`, or `currentIndex` for reload) and asks only when its `transitionType` is `form_submit` and
+its address is a recorded one (`reload` counts too, which Chrome writes after an allowed reload; a
+GET form, such as a search, also says `form_submit`, but is never recorded). If the history cannot be read, back and forward do not ask and reload asks only when
+the current document came from a POST. The card (unclear, never granted) says: "This page on
+{site} was the answer to a form that was sent. Reloading it may send the form again." (or "Going
+back to it", "Going forward to it"); the audit reason names the page. A GET re-navigation is not
+offered as a substitute, because a GET to a POST endpoint is another request.
 
 What protects the Mono after it read an untrusted page, truthfully: page content is fenced as
-untrusted data and scanned; a detected injection pattern makes every write of the run ask
-(`injection`); data read on one site and carried into a field or an address on another asks
-(`tainted`, never granted); and risky acts always ask. The older per-turn guard
-`defense::Turn::check` (asks when an undeclared act follows untrusted content, and for addresses
-the request never gave) is **not wired on the Ardia path**: only its fencing, scan and `tainted`
-flag are used. An address with a query is therefore not asked after a read, by decision; only
-page-read data in it (`tainted`) is. The Mono's rules tell it that browsing and reading never need
-approval.
+untrusted data and scanned; a detected injection pattern makes risky acts and typing ask
+(`injection`); data read on one site and carried by a risky act asks (`tainted`, never granted),
+and so does an address (a navigation, a flow step) that carries read data once an injection was
+detected; and risky acts always ask. The older per-turn guard `defense::Turn::check` (asks when an
+undeclared act follows untrusted content, and for addresses the request never gave) is **not wired
+on the Ardia path**: only its fencing, scan and `injection` flag are used. An address with a query
+is therefore not asked after a read, by decision. The Mono's rules tell it that browsing and
+reading never need approval, and that `browser_request_approval` is only for a genuinely risky act.
 
 ### Ardia never comes to the front
 
@@ -341,7 +398,7 @@ tool the gate:
 4. asks if needed;
 5. runs the `ardia browse` command and audits its result, including the URL after it.
 
-When the gate cannot read enough of the page to tell what an action does (a destination it could not read, a bare word such as Confirm with no dialog or page text to explain it, a focus it could not identify), the action asks with its own category `unclear` (card line: "zptah could not read enough of this page to tell what this does."), which is never granted for the conversation.
+When the gate cannot read enough of the page to tell what an action does, in the narrow cases listed under "Approval policy" (a bare word such as Confirm with no dialog or page text to explain it, a focus it could not identify, the destination of a POST form it could not read), the action asks with its own category `unclear` (card line: "zptah could not read enough of this page to tell what this does."), which is never granted for the conversation. A link, a search or filter form and pagination never ask for being unreadable.
 
 M0 documents how stable `@eN` refs are: whether they survive a re-snapshot, a scroll, a DOM update
 and a navigation, and whether a stale ref errors or silently points at another element. If a stale
@@ -402,7 +459,7 @@ a flow name.
 - Ardia already wraps page content in nonce markers. The gate does not fence `ardia browse`
   output again; it still runs `strip_invisible`, `redact_secrets` and the injection scan on it,
   and flags the turn as tainted. The older per-turn guard `Turn::check` is not wired on the Ardia
-  path (see section 6): after a read, protection is fencing, the injection flag (writes ask),
+  path (see section 6): after a read, protection is fencing, the injection flag (risky acts and typing ask, and so does an address that carries read data),
   `tainted` for page-read data in fields and addresses, and risky acts always asking.
 - `defense.rs` stays except for the recipe-suggestion helpers (`typed_summary`, `useful_steps`, `shape_of`, the task-shape and no-suggest store methods) and four `Turn` fields (`suggested`, `save_ok`, `save_notice_due`, `seen_before`), which went with the recipe code (M4). The helpers the Chief spec reuses (`fence`, `neutralize`, `strip_invisible`, `redact_secrets`) stay.
 

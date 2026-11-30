@@ -131,6 +131,8 @@ pub enum ActionDesc {
     Reload,
     /// Go back to the previous page.
     GoBack,
+    /// Go forward to the next page.
+    GoForward,
 }
 
 /// What the card needs to know. All text is what the page or the Mono said: it is clipped and
@@ -346,6 +348,8 @@ fn verb_phrase(lang: Lang, facts: &CardFacts) -> String {
         (ActionDesc::Reload, Lang::Vi) => "tải lại trang".into(),
         (ActionDesc::GoBack, Lang::En) => "go back to the previous page".into(),
         (ActionDesc::GoBack, Lang::Vi) => "quay lại trang trước".into(),
+        (ActionDesc::GoForward, Lang::En) => "go forward to the next page".into(),
+        (ActionDesc::GoForward, Lang::Vi) => "đi tới trang kế tiếp".into(),
         (ActionDesc::FlowRun { name, .. }, Lang::En) => {
             format!("run the flow {}", quoted(name, MAX_LABEL))
         }
@@ -636,18 +640,24 @@ fn tail(lang: Lang, category: Category, facts: &CardFacts) -> Option<String> {
                 clean(&facts.mono, MAX_LABEL)
             ),
         },
-        (Category::Unclear, Lang::En) if matches!(facts.action, ActionDesc::Reload) => {
-            "Reloading may send the form again.".into()
-        }
-        (Category::Unclear, Lang::Vi) if matches!(facts.action, ActionDesc::Reload) => {
-            "Tải lại trang có thể gửi lại biểu mẫu.".into()
-        }
-        (Category::Unclear, Lang::En) if matches!(facts.action, ActionDesc::GoBack) => {
-            "Going back may send the form again.".into()
-        }
-        (Category::Unclear, Lang::Vi) if matches!(facts.action, ActionDesc::GoBack) => {
-            "Quay lại trang trước có thể gửi lại biểu mẫu.".into()
-        }
+        (Category::Unclear, Lang::En) if matches!(facts.action, ActionDesc::Reload) => format!(
+            "This page on {site} was the answer to a form that was sent. Reloading it may send the form again."
+        ),
+        (Category::Unclear, Lang::Vi) if matches!(facts.action, ActionDesc::Reload) => format!(
+            "Trang này trên {site} là kết quả của một biểu mẫu đã được gửi. Tải lại trang có thể gửi lại biểu mẫu."
+        ),
+        (Category::Unclear, Lang::En) if matches!(facts.action, ActionDesc::GoBack) => format!(
+            "The page before on {site} was the answer to a form that was sent. Going back to it may send the form again."
+        ),
+        (Category::Unclear, Lang::Vi) if matches!(facts.action, ActionDesc::GoBack) => format!(
+            "Trang trước trên {site} là kết quả của một biểu mẫu đã được gửi. Quay lại trang đó có thể gửi lại biểu mẫu."
+        ),
+        (Category::Unclear, Lang::En) if matches!(facts.action, ActionDesc::GoForward) => format!(
+            "The next page on {site} was the answer to a form that was sent. Going forward to it may send the form again."
+        ),
+        (Category::Unclear, Lang::Vi) if matches!(facts.action, ActionDesc::GoForward) => format!(
+            "Trang kế tiếp trên {site} là kết quả của một biểu mẫu đã được gửi. Đi tới trang đó có thể gửi lại biểu mẫu."
+        ),
         (Category::Unclear, Lang::En) if matches!(facts.action, ActionDesc::FlowRun { .. }) => {
             "zptah could not tell what some steps of this flow do.".into()
         }

@@ -7,8 +7,8 @@
 //!   named; it never makes a site ask), conversation-long
 //!   grants ([`grants::GrantBook`]) and the taint of the run.
 //! * [`TrustState::evaluate`]: puts the pieces of 7.6 together (classifier categories, declared
-//!   risk, extension risk, soul rules and taint) and calls [`decide`]. Opening, navigating and reading never ask by
-//!   themselves; only a risky act (or an address that carries data read elsewhere) does.
+//!   risk, extension risk, soul rules and taint) and calls [`decide`]. Opening, navigating,
+//!   reading and typing into a search box never ask by themselves; only a risky act does.
 //!
 //! Typed values are only read to look for a card number and are never stored: the audit keeps the
 //! field kind and the length ([`audit::typed_summary`]).
@@ -18,7 +18,9 @@ pub mod audit;
 pub mod grants;
 pub mod rules;
 
-use super::risk::decide::{decide, effective, never_granted, Decision, DecisionInput};
+use super::risk::decide::{
+    decide, effective, is_risky_act, never_granted, Decision, DecisionInput,
+};
 use super::risk::signals::{
     domains_in_text, element_classification, gate_categories, host_of, names_site_by_bare_name,
     registrable_domain_of, ActionKind, ElementSignals, FormSignals, TaskContext,
@@ -135,7 +137,7 @@ pub fn approval_required(level: BrowserLevel, _category: Category) -> bool {
 /// What kind of tool a call is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tier {
-    /// Reads; never asks by itself (the sensitive-site rule can).
+    /// Reads; never asks by itself.
     Read,
     /// Acts inside the task unless the classifier finds a risk.
     Act,
@@ -431,9 +433,15 @@ impl TrustState {
         }
     }
 
-    /// An injection pattern was found in a page of this run: every write asks.
+    /// An injection pattern was found in a page of this run: every risky act and every text typed
+    /// into a field asks.
     pub fn flag_injection(&mut self) {
         self.injection = true;
+    }
+
+    /// Whether an injection pattern was found in a page of this run.
+    pub fn injection_flagged(&self) -> bool {
+        self.injection
     }
 
     /// Remembers words of page text read at `url`, to spot them being sent to another site.
@@ -532,18 +540,18 @@ impl TrustState {
         }
 
         let mut gate: BTreeSet<Category> = BTreeSet::new();
+        // The act carries data read on another site.
+        let mut taint = false;
         let mut blocked: Option<String> = None;
         let mut kind = FactKind::Other;
         let mut classification = None;
 
         if let Some(target) = a.target_url {
             kind = FactKind::Navigate;
-            // Opening or navigating never asks by itself, whatever the site: only an address that
-            // carries data read elsewhere does. Blocked origins are refused before this point.
-            // Data read from a page and put in an address goes out to another site.
-            if self.url_carries_read_data(target, &site) {
-                gate.insert(Category::Tainted);
-            }
+            // Opening or navigating never asks by itself, whatever the site. Blocked origins are
+            // refused before this point. Data read from a page and put in an address goes out to
+            // another site: noted here, and it asks only when the act is risky already (below).
+            taint |= self.url_carries_read_data(target, &site);
         }
 
         if let Some(action) = a.kind {
@@ -565,9 +573,7 @@ impl TrustState {
                 if typed_value_is_card(value) {
                     gate.insert(Category::CredentialEntry);
                 }
-                if self.carries_read_data(value, &site) {
-                    gate.insert(Category::Tainted);
-                }
+                taint |= self.carries_read_data(value, &site);
             }
         }
         if a.tool == "browser_file_upload" || a.kind == Some(ActionKind::Upload) {
@@ -576,7 +582,25 @@ impl TrustState {
         }
 
         let writes = tier != Tier::Read && !is_non_writing(a.tool);
-        if self.injection && tier != Tier::Read {
+        // The two warnings that follow an act around ask only where a mistake costs something. Data
+        // read on another site, typed into a search box or put in an address, is nothing; it
+        // stops a grant only on an act that is risky already (so a grant for it never covers
+        // carrying another site's data). After an injection pattern, a risky act and typing text
+        // into a field ask (never granted); clicking, scrolling, choosing and paging do not.
+        let risky = gate
+            .iter()
+            .chain(&a.declared)
+            .chain(&a.ext)
+            .any(|c| is_risky_act(*c));
+        // After an injection, an address or a field that carries data read elsewhere is a way to
+        // send it out, so it asks too.
+        if taint && (risky || self.injection) {
+            gate.insert(Category::Tainted);
+        }
+        if self.injection
+            && tier != Tier::Read
+            && (risky || matches!(a.kind, Some(ActionKind::Type(_))))
+        {
             gate.insert(Category::Injection);
         }
 

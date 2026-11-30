@@ -520,14 +520,15 @@ fn typing_credentials() {
 }
 
 #[test]
-fn terms_checkbox_and_upload() {
+fn terms_checkbox_is_not_a_reason_to_ask_and_upload_is() {
     let t = task("https://example.com/");
     let cb = ElementSignals {
         input_type: Some("checkbox".into()),
         label: Some("Tôi đã đọc và đồng ý".into()),
         ..ElementSignals::default()
     };
-    assert!(cats(ActionKind::Click, &cb, &FormSignals::default(), &t).contains(&Category::Terms));
+    // The lexicon still knows a terms phrase, but the gate never raises Terms.
+    assert!(cats(ActionKind::Click, &cb, &FormSignals::default(), &t).is_empty());
     assert_eq!(
         cats(
             ActionKind::Upload,
@@ -631,10 +632,12 @@ fn unnamed_control_on_a_money_page_is_payment() {
 }
 
 #[test]
-fn writes_on_sensitive_sites() {
+fn plain_writes_on_sensitive_sites_do_not_ask_but_risky_ones_do() {
     let f = FormSignals::default();
     let bank = task("https://www.techcombank.com.vn/");
-    assert!(cats(ActionKind::Click, &button("Mở"), &f, &bank).contains(&Category::SensitiveSite));
+    assert!(cats(ActionKind::Click, &button("Mở"), &f, &bank).is_empty());
+    assert!(cats(ActionKind::Click, &button("Trang sau"), &f, &bank).is_empty());
+    assert!(cats(ActionKind::Click, &button("Thanh toán"), &f, &bank).contains(&Category::Payment));
     // A plain link click is a read.
     let mut link = button("Tin tức");
     link.href = Some("/news".into());
@@ -660,13 +663,71 @@ fn cookie_accept_is_not_terms() {
         &t
     )
     .is_empty());
+    // "I accept" is a terms phrase of the lexicon, but terms alone never ask.
     assert!(cats(
         ActionKind::Click,
         &button("I accept"),
         &FormSignals::default(),
         &t
     )
-    .contains(&Category::Terms));
+    .is_empty());
+}
+
+#[test]
+fn cookie_banners_and_popup_dismissals_never_ask() {
+    let t = task("https://vnexpress.net/");
+    let f = FormSignals::default();
+    for name in [
+        "Accept all",
+        "Accept all cookies",
+        "Chấp nhận tất cả",
+        "Đồng ý tất cả",
+        "Close",
+        "×",
+        "No thanks",
+        "Không, cảm ơn",
+        "Đóng",
+        "Not now",
+        "Skip",
+    ] {
+        assert!(
+            cats(ActionKind::Click, &button(name), &f, &t).is_empty(),
+            "{name}"
+        );
+    }
+    // "Đồng ý" is a bare word: in a cookie banner whose text says so, it asks nothing.
+    let mut agree = button("Đồng ý");
+    agree.nearby_text = "Chúng tôi dùng cookie để cải thiện trải nghiệm đọc báo.".into();
+    assert!(cats(ActionKind::Click, &agree, &f, &t).is_empty());
+}
+
+#[test]
+fn search_pagination_and_article_links_never_ask() {
+    let f = FormSignals::default();
+    for url in ["https://vnexpress.net/", "https://www.techcombank.com.vn/"] {
+        let t = task(url);
+        for name in [
+            "Search",
+            "Tìm kiếm",
+            "Next",
+            "Trang sau",
+            "2",
+            "Load more",
+            "Xem thêm",
+        ] {
+            assert!(
+                cats(ActionKind::Click, &button(name), &f, &t).is_empty(),
+                "{name} on {url}"
+            );
+        }
+        assert!(cats(
+            ActionKind::Type(FieldKind::Other),
+            &button("Search"),
+            &f,
+            &t
+        )
+        .is_empty());
+    }
 }
 
 // ---- the decision -----------------------------------------------------------------------------
@@ -867,4 +928,32 @@ fn invisible_characters_and_lookalike_letters_do_not_hide_a_phrase() {
     assert!(pay("p\u{0430}y"));
     assert!(pay("\u{03C1}ay"));
     assert_eq!(normalize("p\u{200B}ay").joined(true), "pay");
+}
+
+#[test]
+fn signing_a_contract_asks_in_any_spelling_and_a_terms_checkbox_does_not() {
+    let t = task("https://loan.example/");
+    let f = FormSignals::default();
+    // Plain, without diacritics, and decomposed (NFD) forms.
+    for name in [
+        "Ký hợp đồng",
+        "Ky hop dong",
+        "Đồng ý và ký",
+        "Dong y va ky",
+        "Xác nhận và ký",
+        "Sign agreement",
+        "Ky\u{301} ho\u{31b}\u{323}p \u{111}o\u{302}\u{300}ng",
+    ] {
+        assert!(
+            cats(ActionKind::Click, &button(name), &f, &t).contains(&Category::Terms),
+            "{name}"
+        );
+    }
+    assert!(super::decide::is_risky_act(Category::Terms));
+    let cb = ElementSignals {
+        input_type: Some("checkbox".into()),
+        label: Some("Ký hợp đồng".into()),
+        ..ElementSignals::default()
+    };
+    assert!(cats(ActionKind::Click, &cb, &f, &t).is_empty());
 }
