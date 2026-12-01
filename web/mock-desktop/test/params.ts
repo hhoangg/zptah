@@ -50,6 +50,8 @@ export const SAMPLE_PARAMS: Record<MethodName, Record<string, unknown>> = {
   "mono.create": {},
   "mono.update": { monoId: "mono-example", name: "Renamed Mono" },
   "mono.saveFile": { monoId: "mono-example", file: "memory", text: "example" },
+  "mono.browserApprovals": { monoId: "mono-example" },
+  "mono.answerBrowserApproval": { monoId: "mono-example", approvalId: "c1", decision: "deny" },
   "mono.emoji": { monoId: "mono-example", hash: MONO_EMOJI_FIXTURE_HASH },
   "mono.reset": { monoId: "mono-example", ticket: "ticket-1" },
   "mono.delete": { monoId: "mono-example" },

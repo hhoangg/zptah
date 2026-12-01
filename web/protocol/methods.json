@@ -177,6 +177,16 @@
       "transport": "app"
     },
     {
+      "name": "mono.answerBrowserApproval",
+      "class": "control",
+      "transport": "app"
+    },
+    {
+      "name": "mono.browserApprovals",
+      "class": "read",
+      "transport": "app"
+    },
+    {
       "name": "mono.create",
       "class": "control",
       "transport": "app"

@@ -478,6 +478,11 @@ pub const METHODS: &[Entry] = &[
     app("mono.file", Class::Read),
     app("mono.emoji", Class::Read),
     app("mono.saveFile", Class::Denied),
+    // A Mono's open browser approval cards (`mono::browser::trust::remote`). Listing is a read;
+    // answering is Control AND the desktop's remote approvals toggle, like `session.answerApproval`.
+    // A card about money is never answered from a device (the app refuses it).
+    app("mono.browserApprovals", Class::Read),
+    app("mono.answerBrowserApproval", Class::Control),
     // The Chief (a Mono that commands sessions). Reading its profile and proposals is a read. Edit and cancel are
     // Control. Send is Control AND the desktop's own "Allow Send from the web" setting of the Chief
     // (`chief_send_allowed`): the app checks that setting, so it can never be widened by the device.
@@ -846,7 +851,11 @@ pub fn authorize_full(
             }
         }
     }
-    if method == "session.answerApproval" && !approvals_effective(flags, approvals_gate) {
+    if matches!(
+        method,
+        "session.answerApproval" | "mono.answerBrowserApproval"
+    ) && !approvals_effective(flags, approvals_gate)
+    {
         return Err(Denial::new(Code::Disabled));
     }
     if names_the_chief(method, params) && !chief_visible(device) {
@@ -1423,6 +1432,7 @@ mod tests {
                 "project.gitAction" => json!({"action": "stage"}),
                 // Held back by design: see the checks below.
                 "session.answerApproval"
+                | "mono.answerBrowserApproval"
                 | "cloud.moveToCloud"
                 | "cloud.moveToLocal"
                 | "cloud.cancelMove" => continue,
@@ -1465,6 +1475,67 @@ mod tests {
         assert_eq!(
             code(authorize(&phone, "session.answerApproval", &json!({}))),
             Some(Code::Disabled)
+        );
+        // A browser card follows the same toggle; listing them is a read.
+        assert_eq!(
+            call(&phone, "mono.answerBrowserApproval", json!({}), &ON),
+            None
+        );
+        assert_eq!(
+            code(authorize_with(
+                &phone,
+                "mono.answerBrowserApproval",
+                &json!({}),
+                &ON,
+                false
+            )),
+            Some(Code::Disabled)
+        );
+        assert_eq!(
+            call(&phone, "mono.answerBrowserApproval", json!({}), &off),
+            Some(Code::Disabled)
+        );
+        assert_eq!(call(&phone, "mono.browserApprovals", json!({}), &off), None);
+    }
+
+    #[test]
+    fn browser_approvals_follow_the_devices_mono_selection() {
+        let mut device = ctx(DeviceKind::Web, Permission::Control);
+        device.monos = Some(vec!["mira".into()]);
+        for method in ["mono.browserApprovals", "mono.answerBrowserApproval"] {
+            assert_eq!(
+                code(authorize_with(
+                    &device,
+                    method,
+                    &json!({"monoId": "other"}),
+                    &ON,
+                    true
+                )),
+                Some(Code::NotSelected),
+                "{method}"
+            );
+            assert_eq!(
+                code(authorize_with(
+                    &device,
+                    method,
+                    &json!({"monoId": "mira"}),
+                    &ON,
+                    true
+                )),
+                None,
+                "{method}"
+            );
+        }
+        let reader = ctx(DeviceKind::Web, Permission::Read);
+        assert_eq!(
+            code(authorize_with(
+                &reader,
+                "mono.answerBrowserApproval",
+                &json!({"monoId": "mira"}),
+                &ON,
+                true
+            )),
+            Some(Code::ReadOnly)
         );
     }
 
@@ -1514,7 +1585,11 @@ mod tests {
                         Code::Disabled
                     }),
                 };
-                let expected = if entry.name == "session.answerApproval" && expected.is_none() {
+                let expected = if matches!(
+                    entry.name,
+                    "session.answerApproval" | "mono.answerBrowserApproval"
+                ) && expected.is_none()
+                {
                     Some(Code::Disabled)
                 } else {
                     expected

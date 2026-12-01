@@ -41,6 +41,7 @@ import { Notice } from "@/ui/Notice";
 import { useMonoAccentStyle } from "./monoAccent";
 import { MessageActions, type HeldMessage } from "./MessageActions";
 import { MonoAvatar } from "./MonoAvatar";
+import { BrowserApprovalCard } from "@/features/approvals/BrowserApprovalCard";
 
 const EXCERPT = 140;
 const excerpt = (text: string) => (text.length > EXCERPT ? `${text.slice(0, EXCERPT - 1)}...` : text);
@@ -290,6 +291,7 @@ export function MonoScreen({ desktopId, monoId, chief = false }: { desktopId: st
               </p>
             ) : null}
             {state?.question ? <SessionQuestionCard sessionId={conversationId} prompt={state.question} readOnly={readOnly} /> : null}
+            {chief ? null : <BrowserApprovalCard monoId={monoId} />}
           </>
         }
       >
