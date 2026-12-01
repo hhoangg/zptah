@@ -51,11 +51,29 @@ impl Protocol {
         } else {
             self.request.prompt.clone()
         };
-        write_json(
-            stdin,
-            json!({"type":"user","session_id":"","parent_tool_use_id":null,
-                "message":{"role":"user","content":self.request.claude_content(&prompt)?}}),
-        )?;
+        let content = self.request.claude_content(&prompt)?;
+        if let Some(start) = self.goal_start() {
+            // The goal first, then the prompt behind it. The goal's own acknowledging turn
+            // ends with a result of its own, which must not end the run: the prompt waits in
+            // the CLI like a steer until it is replayed.
+            write_json(
+                stdin,
+                json!({"type":"user","session_id":"","parent_tool_use_id":null,
+                    "message":{"role":"user","content":start.goal}}),
+            )?;
+            write_json(
+                stdin,
+                json!({"type":"user","uuid":start.prompt_id,"session_id":"","parent_tool_use_id":null,
+                    "message":{"role":"user","content":content}}),
+            )?;
+            self.claude_unstarted_steers.insert(start.prompt_id);
+        } else {
+            write_json(
+                stdin,
+                json!({"type":"user","session_id":"","parent_tool_use_id":null,
+                    "message":{"role":"user","content":content}}),
+            )?;
+        }
         self.claude_prompt_sent = true;
         self.follow_up_ready = true;
         Ok(())
@@ -84,6 +102,7 @@ impl Protocol {
                 && self.claude_resume_at.is_none_or(|at| Instant::now() >= at)
             {
                 self.done = true;
+                events.extend(self.goal_finish());
                 events.push(Event::Done);
             }
         }

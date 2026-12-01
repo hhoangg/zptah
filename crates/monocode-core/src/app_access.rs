@@ -287,6 +287,9 @@ pub fn launch_settings(
     settings.turns.clear();
     settings.internal_message = false;
     settings.usage_limit = None;
+    // Never inherited from the session this start copies; only the start's own goal counts, and
+    // it is checked against the harness the session really gets.
+    settings.goal = crate::goal::from_input(input, kind)?;
     settings.handoff = None;
     settings.pending_provider_switch = None;
     settings.remote_action = None;
