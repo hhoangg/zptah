@@ -34,6 +34,10 @@ pub(crate) struct ChiefCard {
     pub tone: Tone,
     /// Waiting for the owner's click: Send, Edit and Cancel show.
     pub open: bool,
+    /// Waiting in the offline queue: only Cancel shows (and the second button when `reconfirm`).
+    pub queued: bool,
+    /// The executor is back: the card asks for a second, fresh click ("Confirm and send now").
+    pub reconfirm: bool,
     /// The last click's refusal, shown on the card.
     pub error: Option<String>,
     /// The inline editor while the owner edits the text.
@@ -52,6 +56,8 @@ pub(crate) enum ChiefClick {
     Send,
     Edit,
     Cancel,
+    /// The second click of a queued command.
+    Reconfirm,
     Save,
     Discard,
 }
@@ -414,6 +420,17 @@ impl TranscriptView {
                     .when(card.open && card.editor.is_some(), |d| {
                         d.child(button("discard", "Discard", false, ChiefClick::Discard))
                             .child(button("save", "Save", true, ChiefClick::Save))
+                    })
+                    .when(card.queued && !card.open, |d| {
+                        d.child(button("cancel", "Cancel", false, ChiefClick::Cancel))
+                            .when(card.reconfirm, |d| {
+                                d.child(button(
+                                    "reconfirm",
+                                    "Confirm and send now",
+                                    true,
+                                    ChiefClick::Reconfirm,
+                                ))
+                            })
                     })
                     .when(card.open && card.editor.is_none(), |d| {
                         d.child(button("cancel", "Cancel", false, ChiefClick::Cancel))

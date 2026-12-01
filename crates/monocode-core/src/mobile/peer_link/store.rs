@@ -44,6 +44,9 @@ pub struct ExecutorLink {
     pub revoked: bool,
     /// The last `peer.roster` answer with its time.
     pub snapshot: Option<ExecutorSnapshot>,
+    /// The owner lets a Send while this executor is offline wait in the primary's queue
+    /// (`mono::peer_queue`). Off by default; a queued command still needs a second click.
+    pub queue_offline: bool,
 }
 
 impl ExecutorLink {

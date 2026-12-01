@@ -589,6 +589,9 @@ impl Monos {
             .as_ref()
             .ok_or("The Chief is turned off")?;
         let mut proposal = chief.proposal(id).cloned().ok_or("Unknown proposal")?;
+        if proposal.is_queued() {
+            return Err("This command is queued. It is sent only after you confirm it again when the desktop is back".into());
+        }
         if !proposal.is_open() {
             return Err("This command was already handled".into());
         }
@@ -1051,7 +1054,9 @@ impl Monos {
             .filter(|p| {
                 matches!(
                     p.state,
-                    ProposalState::QueuedAtMono | ProposalState::QueuedAtPeer
+                    ProposalState::QueuedAtMono
+                        | ProposalState::QueuedAtPeer
+                        | ProposalState::AwaitingReconfirm
                 ) || (p.state == ProposalState::QueuedInSession
                     && p.route.remote_desktop().is_some())
             })

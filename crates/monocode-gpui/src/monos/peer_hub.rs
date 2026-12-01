@@ -109,6 +109,9 @@ pub(crate) struct PeerHub {
     calls: HashMap<(String, CallId), Call>,
     states: HashMap<String, (LinkState, Option<String>)>,
     seen: HashMap<String, u64>,
+    /// Links whose roster was answered during the current connection (cleared when the link
+    /// leaves `Connected`). A roster kept from before, or from a stored snapshot, never counts.
+    roster_fresh: std::collections::HashSet<String>,
     /// Why a link could not be opened, by executor.
     open_errors: HashMap<String, String>,
     /// The last `peer.status` answer of each executor with the time it came.
@@ -125,6 +128,7 @@ impl PeerHub {
             calls: HashMap::new(),
             states: HashMap::new(),
             seen: HashMap::new(),
+            roster_fresh: std::collections::HashSet::new(),
             open_errors: HashMap::new(),
             last_status: HashMap::new(),
         }
@@ -176,6 +180,11 @@ impl PeerHub {
     /// The permission the executor gave this primary, while the link is up.
     pub(crate) fn permission_of(&self, desktop: &str) -> Option<Permission> {
         self.conns.get(desktop).and_then(|e| e.conn.permission())
+    }
+
+    /// Whether the roster of `desktop` was answered during the current connection.
+    pub(crate) fn roster_is_fresh(&self, desktop: &str) -> bool {
+        self.is_connected(desktop) && self.roster_fresh.contains(desktop)
     }
 
     /// When the executor was last connected (or answered), in the caller's clock.
@@ -270,6 +279,7 @@ impl PeerHub {
         }
         self.calls.retain(|(id, _), _| id != desktop);
         self.states.remove(desktop);
+        self.roster_fresh.remove(desktop);
     }
 
     /// Removes a link for good (Unlink): stops it and drops its stored entry.
@@ -308,6 +318,13 @@ impl PeerHub {
         while let Some(event) = queue.pop_front() {
             match event {
                 LinkEvent::State(state, reason) => {
+                    let was_connected = self
+                        .states
+                        .get(desktop)
+                        .is_some_and(|(before, _)| *before == LinkState::Connected);
+                    if state != LinkState::Connected || !was_connected {
+                        self.roster_fresh.remove(desktop);
+                    }
                     self.states
                         .insert(desktop.to_owned(), (state, reason.clone()));
                     if state == LinkState::Connected {
@@ -345,6 +362,7 @@ impl PeerHub {
                                 _ => None,
                             };
                             if let Some(roster) = roster {
+                                self.roster_fresh.insert(desktop.to_owned());
                                 self.links
                                     .set_snapshot(desktop, ExecutorSnapshot::new(now, roster));
                                 out.push(HubEvent::Changed);

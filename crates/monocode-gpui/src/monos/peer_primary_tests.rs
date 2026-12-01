@@ -28,12 +28,12 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 /// The clock of every test here.
-const T0: u64 = 1_700_000_000_000;
+pub(super) const T0: u64 = 1_700_000_000_000;
 
 // ---- A scripted link ----
 
 #[derive(Default)]
-struct Script {
+pub(super) struct Script {
     state: LinkState,
     permission: Option<Permission>,
     inbox: Vec<LinkEvent>,
@@ -44,7 +44,7 @@ struct Script {
     next: CallId,
 }
 
-type Shared = Rc<RefCell<Script>>;
+pub(super) type Shared = Rc<RefCell<Script>>;
 
 struct FakeConn(Shared);
 
@@ -100,7 +100,7 @@ impl ConnFactory for FakeFactory {
     }
 }
 
-fn up(script: &Shared, permission: Permission) {
+pub(super) fn up(script: &Shared, permission: Permission) {
     let mut s = script.borrow_mut();
     s.state = LinkState::Connected;
     s.permission = Some(permission);
@@ -108,7 +108,7 @@ fn up(script: &Shared, permission: Permission) {
     s.inbox.push(LinkEvent::Permission(permission));
 }
 
-fn down(script: &Shared) {
+pub(super) fn down(script: &Shared) {
     let mut s = script.borrow_mut();
     s.state = LinkState::Offline;
     s.inbox.push(LinkEvent::State(
@@ -118,7 +118,7 @@ fn down(script: &Shared) {
 }
 
 /// The executor answers the last call of `method`.
-fn answer(script: &Shared, method: &str, result: CallResult) {
+pub(super) fn answer(script: &Shared, method: &str, result: CallResult) {
     let mut s = script.borrow_mut();
     let at = s
         .calls
@@ -129,7 +129,7 @@ fn answer(script: &Shared, method: &str, result: CallResult) {
     s.inbox.push(LinkEvent::Answer { id, result });
 }
 
-fn sent(script: &Shared, method: &str) -> Vec<Value> {
+pub(super) fn sent(script: &Shared, method: &str) -> Vec<Value> {
     script
         .borrow()
         .log
@@ -141,9 +141,9 @@ fn sent(script: &Shared, method: &str) -> Vec<Value> {
 
 // ---- A world with two executors ----
 
-const MONO: &str = "m-build";
+pub(super) const MONO: &str = "m-build";
 
-fn roster_mono(can_command: bool, sessions: &[i64]) -> RosterMono {
+pub(super) fn roster_mono(can_command: bool, sessions: &[i64]) -> RosterMono {
     RosterMono {
         mono_id: MONO.into(),
         name: "Build".into(),
@@ -169,13 +169,13 @@ fn status_row(session: i64, title: &str) -> StatusRow {
     }
 }
 
-struct Fleet {
-    w: World,
+pub(super) struct Fleet {
+    pub(super) w: World,
     /// The scripts of exec-1, exec-2 and exec-3 (the third is linked only by a test that claims it).
-    exec: [Shared; 3],
+    pub(super) exec: [Shared; 3],
 }
 
-fn fleet(cx: &mut TestAppContext) -> Fleet {
+pub(super) fn fleet(cx: &mut TestAppContext) -> Fleet {
     fleet_named(cx, "")
 }
 
@@ -211,7 +211,7 @@ fn fleet_named(cx: &mut TestAppContext, tag: &str) -> Fleet {
     Fleet { w, exec }
 }
 
-fn poll(f: &Fleet, cx: &mut TestAppContext) {
+pub(super) fn poll(f: &Fleet, cx: &mut TestAppContext) {
     f.w.manager.update(cx, |m, cx| {
         let now = m.peer_now();
         m.peer_poll(now, cx);
@@ -219,12 +219,12 @@ fn poll(f: &Fleet, cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
-fn set_clock(f: &Fleet, now: u64, cx: &mut TestAppContext) {
+pub(super) fn set_clock(f: &Fleet, now: u64, cx: &mut TestAppContext) {
     f.w.manager.update(cx, |m, _| m.peer.clock = Some(now));
 }
 
 /// Brings executor `ix` up with `permission` and answers its roster call.
-fn bring_up(
+pub(super) fn bring_up(
     f: &Fleet,
     ix: usize,
     permission: Permission,
@@ -265,7 +265,7 @@ fn start_call(
     rx
 }
 
-fn chief_call(
+pub(super) fn chief_call(
     f: &Fleet,
     action: &str,
     input: Value,
@@ -274,7 +274,7 @@ fn chief_call(
     call_world(&f.w, f.w.chief_chat, action, input, cx)
 }
 
-fn propose_remote(
+pub(super) fn propose_remote(
     f: &Fleet,
     desktop: &str,
     session: i64,
@@ -288,19 +288,19 @@ fn propose_remote(
     )
 }
 
-fn proposed(f: &Fleet, session: i64, cx: &mut TestAppContext) -> String {
+pub(super) fn proposed(f: &Fleet, session: i64, cx: &mut TestAppContext) -> String {
     propose_remote(f, "exec-1", session, cx).unwrap()["proposalId"]
         .as_str()
         .unwrap()
         .to_owned()
 }
 
-fn state_of(f: &Fleet, id: &str, cx: &mut TestAppContext) -> ProposalState {
+pub(super) fn state_of(f: &Fleet, id: &str, cx: &mut TestAppContext) -> ProposalState {
     proposal(&f.w, id, cx).state
 }
 
 /// Executor 1 up with `control` and a Mono that owns sessions 12 and 13.
-fn ready(cx: &mut TestAppContext) -> Fleet {
+pub(super) fn ready(cx: &mut TestAppContext) -> Fleet {
     let f = fleet(cx);
     bring_up(
         &f,
@@ -645,7 +645,7 @@ fn propose_is_refused_for_a_mono_or_session_outside_the_snapshot(cx: &mut TestAp
 }
 
 /// The executor sends a new roster.
-fn bring_up_again(f: &Fleet, monos: Vec<RosterMono>, cx: &mut TestAppContext) {
+pub(super) fn bring_up_again(f: &Fleet, monos: Vec<RosterMono>, cx: &mut TestAppContext) {
     f.w.manager.update(cx, |m, cx| {
         let now = m.peer_now();
         let events = m.peer.hub.refresh_roster("exec-1", now);
@@ -749,7 +749,11 @@ fn several_owners_on_the_other_desktop_ask_which_mono(cx: &mut TestAppContext) {
 
 // ---- The card ----
 
-fn card_of(f: &Fleet, id: &str, cx: &mut TestAppContext) -> crate::transcript::ChiefCard {
+pub(super) fn card_of(
+    f: &Fleet,
+    id: &str,
+    cx: &mut TestAppContext,
+) -> crate::transcript::ChiefCard {
     f.w.manager.update(cx, |m, cx| m.chief_sync_cards_now(cx));
     cx.update(|cx| {
         let chat = f.w.manager.read(cx).chief_chat().unwrap().read(cx);

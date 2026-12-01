@@ -32,6 +32,8 @@ fn state_parts(state: &ProposalState) -> (&'static str, Option<String>) {
         ProposalState::Cancelled => ("Cancelled", None),
         ProposalState::QueuedAtPeer => ("Waiting for the other desktop", None),
         ProposalState::Unknown => ("Unknown", None),
+        ProposalState::QueuedOffline => ("Queued, not sent", None),
+        ProposalState::AwaitingReconfirm => ("Waiting for your second confirmation", None),
     }
 }
 
