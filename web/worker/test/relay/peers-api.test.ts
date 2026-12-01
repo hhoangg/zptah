@@ -140,8 +140,12 @@ describe("POST /api/desktops/:id/peers", () => {
     const s = await setup();
     const first = await confirmedLink(s);
     s.room.fail.revoke = true;
+    s.room.calls.notifies.length = 0;
     const failed = await link(s);
     expect(failed.status).toBe(502);
+    // The revoke is recorded and both desktops are told, even though the link failed.
+    expect((await auditOf(first.peerId)).filter((a) => a.action === "peer.revoke")).toEqual([{ action: "peer.revoke", actorKind: "user", meta: { peerId: first.peerId, executorDesktopId: s.executor.desktopId } }]);
+    expect([...s.room.calls.notifies].sort()).toEqual([s.executor.desktopId, s.primary.desktopId].sort());
     // The earlier row is not gone while a socket of it may be open: it is revoked, with its tokens.
     expect(await row(first.peerId)).toMatchObject({ state: "revoked" });
     expect((await tokensOf(first.peerId)).every((t) => t.revoked_at !== null)).toBe(true);
@@ -158,16 +162,39 @@ describe("POST /api/desktops/:id/peers", () => {
   it("never deletes the earlier link when a desktop was revoked after the ownership check", async () => {
     const s = await setup();
     const first = await confirmedLink(s);
-    const del = (primaryId: string, executorId: string) =>
-      env.DB.prepare(DELETE_PAIR_PEER_SQL).bind(primaryId, executorId, s.mine.user.id, primaryId, s.mine.user.id, executorId, s.mine.user.id).run();
+    await env.DB.prepare("UPDATE desktop_peers SET state = 'revoked' WHERE id = ?").bind(first.peerId).run();
+    const del = (id: string) => env.DB.prepare(DELETE_PAIR_PEER_SQL).bind(id, s.primary.desktopId, s.mine.user.id, s.executor.desktopId, s.mine.user.id).run();
     // The race: the primary is revoked between the handler's check and the batch.
     await env.DB.prepare("UPDATE desktops SET revoked_at = 1 WHERE id = ?").bind(s.primary.desktopId).run();
-    expect((await del(s.primary.desktopId, s.executor.desktopId)).meta.changes).toBe(0);
+    expect((await del(first.peerId)).meta.changes).toBe(0);
     expect(await row(first.peerId)).not.toBeNull();
     // Both desktops live: the delete still replaces the row.
     await env.DB.prepare("UPDATE desktops SET revoked_at = NULL WHERE id = ?").bind(s.primary.desktopId).run();
-    await del(s.primary.desktopId, s.executor.desktopId);
+    await del(first.peerId);
     expect(await row(first.peerId)).toBeNull();
+  });
+
+  it("deletes only the revoked earlier row by id, so a second link does not delete the first one's fresh row", async () => {
+    const s = await setup();
+    const first = await confirmedLink(s);
+    const second = await linked(s); // replaces `first`
+    const del = (id: string) => env.DB.prepare(DELETE_PAIR_PEER_SQL).bind(id, s.primary.desktopId, s.mine.user.id, s.executor.desktopId, s.mine.user.id).run();
+    // A racing request that saw `first` runs its delete after the other link finished: nothing matches.
+    expect((await del(first.peerId)).meta.changes).toBe(0);
+    expect(await row(second.peerId)).toMatchObject({ state: "pending" });
+    // The fresh row is not revoked, so even its own id is not deletable by this statement.
+    expect((await del(second.peerId)).meta.changes).toBe(0);
+    expect(await row(second.peerId)).not.toBeNull();
+  });
+
+  it("keeps exactly one row when two links of a fresh pair race, and answers the loser 409", async () => {
+    const s = await setup();
+    const results = await Promise.all([link(s), link(s)]);
+    const bodies = await Promise.all(results.map(async (r) => (r.status === 201 ? ((await r.json()) as { peer: { peerId: string } }).peer.peerId : null)));
+    for (const r of results) expect([201, 409]).toContain(r.status);
+    const rows = await env.DB.prepare("SELECT id FROM desktop_peers WHERE primary_desktop_id = ? AND executor_desktop_id = ?").bind(s.primary.desktopId, s.executor.desktopId).all<{ id: string }>();
+    expect(rows.results).toHaveLength(1);
+    expect(bodies).toContain(rows.results[0]?.id);
   });
 });
 

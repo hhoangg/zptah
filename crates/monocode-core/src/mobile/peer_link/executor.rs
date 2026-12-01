@@ -12,7 +12,8 @@ use crate::mobile::peer_access::PeerDenylist;
 use crate::mobile::peer_wire::{
     canonical_status, CommandSend, CommandStatus, CommandStatusRequest, Hello, HelloResult,
     ProjectRef, Refusal, RosterMono, RosterResult, SendReply, StatusRequest, StatusResult,
-    StatusRow, MAX_ROSTER_MONOS, MAX_SESSIONS_PER_MONO, STATUS_DEFAULT, STATUS_MAX,
+    StatusRow, MAX_PROJECTS_PER_MONO, MAX_ROSTER_MONOS, MAX_SESSIONS_PER_MONO, STATUS_DEFAULT,
+    STATUS_MAX,
 };
 use crate::mobile::policy::{self, Denial, PeerFlags};
 use crate::mono::browser::defense;
@@ -144,6 +145,7 @@ pub fn roster(data: &dyn ExecutorData, row: &Device, flags: &PeerFlags) -> Roste
                 .projects
                 .into_iter()
                 .filter(|p| listed(projects, &p.id))
+                .take(MAX_PROJECTS_PER_MONO)
                 .map(|p| ProjectRef {
                     id: p.id,
                     name: sanitize(&p.name, NAME_MAX),

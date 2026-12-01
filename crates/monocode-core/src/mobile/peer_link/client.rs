@@ -689,6 +689,9 @@ pub enum SendOutcome {
     Accepted,
     /// The executor, or the link, refused it. Terminal on the primary.
     Refused(String),
+    /// A replay of a command that ended there (`Failed` or `NotAttempted`), as
+    /// `peer.command.status` reports it. Terminal on the primary, never sent again.
+    Ended(crate::mono::chief::ProposalState),
     /// The answer was lost or unreadable: the proposal becomes `Unknown` and `peer.command.status`
     /// with the same id resolves it. The command is never sent again without an answer.
     Unknown,
@@ -705,6 +708,10 @@ pub fn send_outcome(result: &CallResult) -> SendOutcome {
         CallResult::Ok(value) => match SendReply::from_value(value) {
             Some(SendReply::QueuedAtMono) => SendOutcome::Accepted,
             Some(SendReply::Refused(reason)) => SendOutcome::Refused(reason),
+            Some(SendReply::Ended(status)) => match status.into_state() {
+                Some(state) if state.is_terminal() => SendOutcome::Ended(state),
+                _ => SendOutcome::Unknown,
+            },
             None => SendOutcome::Unknown,
         },
         // The executor's policy refused the call itself (revoked, read only, ...).

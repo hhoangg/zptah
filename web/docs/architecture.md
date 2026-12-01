@@ -313,7 +313,7 @@ Per-room quotas (constants in `web/protocol/limits.ts`):
 | Quota | Value | Violation |
 |---|---|---|
 | Desktop sockets | 1 (a new one replaces the old, which closes `4009`) | n/a |
-| Device sockets per room | 16; per device id 4; at most 4 sockets of devices whose grant is still `pending` (the Worker passes `x-grant-state`) | a third different peer closes `4010` |
+| Device sockets per room | 16; per device id 4; at most 4 sockets of devices whose grant is still `pending` (the Worker passes `x-grant-state`) | new socket closes `4010` |
 | Peer sockets (a primary desktop on an executor's room, header `x-peer: 1`, same `device:<peerId>` tag) | 2 per room (different peer ids) and 1 per peer id, counted apart from the 16 device sockets; a peer id that dials again replaces its stale socket (old one closes `4009`); no cookie session, so no `expiresAt`; they may only use channels `0x8000` and above (a frame below closes `4012`); a browser socket is never closed for its channel (only a `relay browser_in_peer_range` log line) | a third different peer closes `4010` |
 | Max WebSocket message | 65,555 bytes (20 header + 65,535 Noise) | close `1009` |
 | Device inbound rate | 40 msg/s sustained, burst 100, 1 MiB/s (in-memory token bucket, rebuilt after hibernation) | drop then close `4008` after 3 breaches in 10 s |

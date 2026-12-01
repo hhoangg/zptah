@@ -510,6 +510,9 @@ impl Monos {
                 PeerEvent::CommandRefused,
                 refusal_of(reason),
             ),
+            SendOutcome::Ended(_) => {
+                self.peer_audit_command(desktop, proposal, PeerEvent::CommandRefused, None)
+            }
             SendOutcome::Unknown => {}
         }
         let _ = self.chief_commit(
@@ -517,6 +520,7 @@ impl Monos {
             |p| match outcome {
                 SendOutcome::Accepted => p.apply_peer_state(ProposalState::QueuedAtMono),
                 SendOutcome::Refused(reason) => p.apply_peer_state(ProposalState::Refused(reason)),
+                SendOutcome::Ended(state) => p.apply_peer_state(state),
                 SendOutcome::Unknown => p.mark_unknown(),
             },
             cx,

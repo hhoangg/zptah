@@ -19,6 +19,8 @@ pub const COMMAND_STATUS: &str = "peer.command.status";
 
 /// The most sessions one Mono lists in a `peer.roster` answer.
 pub const MAX_SESSIONS_PER_MONO: usize = 500;
+/// The most projects one Mono lists in a `peer.roster` answer.
+pub const MAX_PROJECTS_PER_MONO: usize = 64;
 /// The most Monos a `peer.roster` answer lists.
 pub const MAX_ROSTER_MONOS: usize = 64;
 /// The most rows a `peer.status` answer holds (same cap as `chief.overview`).
@@ -145,7 +147,7 @@ impl ExecutorSnapshot {
     /// supplied and it reaches the Chief's context, so one that is not a plain id is dropped.
     ///
     /// The answer is capped to [`MAX_ROSTER_MONOS`] Monos of [`MAX_SESSIONS_PER_MONO`] sessions
-    /// each, and every status is mapped to the [`canonical_status`] whitelist: the executor is
+    /// and [`MAX_PROJECTS_PER_MONO`] projects each, and every status is mapped to the [`canonical_status`] whitelist: the executor is
     /// another machine, so its caps and its words are not trusted.
     pub fn new(taken_at: u64, roster: RosterResult) -> Self {
         Self {
@@ -157,6 +159,7 @@ impl ExecutorSnapshot {
                 .take(MAX_ROSTER_MONOS)
                 .map(|mut m| {
                     m.session_ids.truncate(MAX_SESSIONS_PER_MONO);
+                    m.projects.truncate(MAX_PROJECTS_PER_MONO);
                     m.status = canonical_status(&m.status).to_owned();
                     m
                 })
@@ -235,46 +238,67 @@ pub struct CommandSend {
     pub created_at: u64,
 }
 
-/// The answer of `peer.command.send`: `{"state":"queuedAtMono"}` or `{"refused":"<reason>"}`.
+/// The answer of `peer.command.send`: `{"state":"queuedAtMono"}`, `{"refused":"<reason>"}`, or for a
+/// replay of a command that ended (failed or never attempted) `{"refused":"<reason>","state":"failed"}`.
+/// The last carries `refused` too, so a primary that does not know `state` still reads a terminal refusal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SendReply {
     QueuedAtMono,
     Refused(String),
+    /// The command was taken and then ended: exactly the status `peer.command.status` reports
+    /// for it (`failed` or `notAttempted`).
+    Ended(CommandStatus),
 }
 
 impl SendReply {
     pub fn refused(reason: Refusal) -> Self {
         Self::Refused(reason.as_str().to_owned())
     }
-    /// The answer to a replayed send, from the state of the record the first send created. A
-    /// command that is still alive (or already delivered) was accepted, so it is `QueuedAtMono`;
-    /// one a revoke sweep or a failure ended was not delivered and says so, so the primary does
-    /// not keep believing it is queued.
+    /// The answer to a replayed send, from the state of the record the first send created. It is
+    /// derived from [`CommandStatus::from_state`], so a replay and `peer.command.status` always
+    /// say the same: a command that is still alive (or already delivered) was accepted, so it is
+    /// `QueuedAtMono`; one that was refused, failed or not attempted says so.
     pub fn from_state(state: &ProposalState) -> Self {
-        match state {
-            ProposalState::Refused(reason) | ProposalState::Failed(reason) => {
-                Self::Refused(reason.chars().take(64).collect())
+        let status = CommandStatus::from_state(state);
+        match status.state.as_str() {
+            "queuedAtMono" | "queuedInSession" | "sent" => Self::QueuedAtMono,
+            "refused" => {
+                Self::Refused(status.reason.unwrap_or_default().chars().take(64).collect())
             }
-            ProposalState::NotAttempted
-            | ProposalState::Cancelled
-            | ProposalState::Unknown
-            | ProposalState::AwaitingOwner
-            | ProposalState::QueuedAtPeer => Self::Refused("notDelivered".to_owned()),
-            ProposalState::QueuedAtMono | ProposalState::QueuedInSession | ProposalState::Sent => {
-                Self::QueuedAtMono
-            }
+            _ => Self::Ended(status),
         }
     }
     pub fn to_value(&self) -> Value {
         match self {
             Self::QueuedAtMono => serde_json::json!({"state": "queuedAtMono"}),
             Self::Refused(reason) => serde_json::json!({"refused": reason}),
+            Self::Ended(status) => {
+                let reason: String = status
+                    .reason
+                    .as_deref()
+                    .unwrap_or("notDelivered")
+                    .chars()
+                    .take(64)
+                    .collect();
+                serde_json::json!({"refused": reason, "state": status.state})
+            }
         }
     }
-    /// Reads an answer. Anything that is not exactly one of the two documents is `None`.
+    /// Reads an answer. Anything that is not exactly one of the documents is `None`.
     pub fn from_value(value: &Value) -> Option<Self> {
         if let Some(reason) = value.get("refused").and_then(Value::as_str) {
-            return Some(Self::Refused(reason.chars().take(64).collect()));
+            let reason: String = reason.chars().take(64).collect();
+            return Some(match value.get("state").and_then(Value::as_str) {
+                Some("failed") => Self::Ended(CommandStatus {
+                    state: "failed".into(),
+                    reason: Some(reason),
+                }),
+                Some("notAttempted") => Self::Ended(CommandStatus {
+                    state: "notAttempted".into(),
+                    reason: None,
+                }),
+                _ => Self::Refused(reason),
+            });
         }
         (value.get("state").and_then(Value::as_str) == Some("queuedAtMono"))
             .then_some(Self::QueuedAtMono)
@@ -419,5 +443,92 @@ mod snapshot_tests {
             .monos
             .iter()
             .all(|m| m.session_ids.len() == MAX_SESSIONS_PER_MONO));
+    }
+
+    #[test]
+    fn a_snapshot_caps_the_projects_of_a_mono() {
+        let mut m = mono("m-1");
+        m.projects = (0..MAX_PROJECTS_PER_MONO + 20)
+            .map(|i| ProjectRef {
+                id: format!("p{i}"),
+                name: "x".into(),
+            })
+            .collect();
+        let snapshot = ExecutorSnapshot::new(5, RosterResult { monos: vec![m] });
+        assert_eq!(snapshot.monos[0].projects.len(), MAX_PROJECTS_PER_MONO);
+        assert_eq!(snapshot.monos[0].projects[0].id, "p0");
+    }
+
+    fn every_state() -> Vec<ProposalState> {
+        vec![
+            ProposalState::AwaitingOwner,
+            ProposalState::Cancelled,
+            ProposalState::QueuedAtMono,
+            ProposalState::QueuedInSession,
+            ProposalState::Sent,
+            ProposalState::Refused("rate".into()),
+            ProposalState::NotAttempted,
+            ProposalState::Failed("revoked".into()),
+            ProposalState::QueuedAtPeer,
+            ProposalState::Unknown,
+        ]
+    }
+
+    #[test]
+    fn a_replayed_send_and_the_status_agree_for_every_state() {
+        for state in every_state() {
+            let status = CommandStatus::from_state(&state);
+            let reply = SendReply::from_state(&state);
+            // The reply survives the wire.
+            assert_eq!(
+                SendReply::from_value(&reply.to_value()),
+                Some(reply.clone()),
+                "{state:?}"
+            );
+            // What the primary stores from the reply is what it stores from the status.
+            let from_status = status.clone().into_state().unwrap();
+            let from_reply = match &reply {
+                SendReply::QueuedAtMono => from_status.clone(),
+                SendReply::Refused(reason) => ProposalState::Refused(reason.clone()),
+                SendReply::Ended(ended) => ended.clone().into_state().unwrap(),
+            };
+            match (&reply, &state) {
+                // Alive or delivered: accepted, the status says queued or sent.
+                (SendReply::QueuedAtMono, _) => assert!(
+                    matches!(
+                        status.state.as_str(),
+                        "queuedAtMono" | "queuedInSession" | "sent"
+                    ),
+                    "{state:?}"
+                ),
+                _ => assert_eq!(from_reply, from_status, "{state:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_replay_of_an_ended_command_keeps_its_end_and_old_primaries_read_a_refusal() {
+        let failed = SendReply::from_state(&ProposalState::Failed("revoked".into()));
+        assert_eq!(
+            failed.to_value(),
+            serde_json::json!({"refused": "revoked", "state": "failed"})
+        );
+        let none = SendReply::from_state(&ProposalState::NotAttempted);
+        assert_eq!(
+            none.to_value(),
+            serde_json::json!({"refused": "notDelivered", "state": "notAttempted"})
+        );
+        assert_eq!(
+            SendReply::from_value(&none.to_value()).unwrap(),
+            SendReply::Ended(CommandStatus {
+                state: "notAttempted".into(),
+                reason: None
+            })
+        );
+        // The documents of an older executor still read.
+        assert_eq!(
+            SendReply::from_value(&serde_json::json!({"refused": "rate"})),
+            Some(SendReply::Refused("rate".into()))
+        );
     }
 }

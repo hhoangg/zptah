@@ -1398,6 +1398,7 @@ fn link_a_desktop_takes_a_pasted_ticket_in_a_dialog(cx: &mut TestAppContext) {
     click(visual, "chief-desktop-link");
     assert!(visual.debug_bounds("chief-link-dialog").is_some());
     assert!(visual.debug_bounds("chief-link-ticket").is_some());
+    assert!(visual.debug_bounds("chief-link-notice").is_none());
     // An empty ticket is not sent anywhere: the owner is told what to paste.
     click(visual, "chief-link-confirm");
     assert!(visual.debug_bounds("chief-link-dialog").is_none());
@@ -1460,6 +1461,9 @@ fn a_ticket_is_kept_in_the_dialog_while_a_sync_is_running(cx: &mut TestAppContex
         let notice = f.w.manager.read(cx).peer.notice.clone().unwrap();
         assert!(notice.contains("A sync is running"), "{notice}");
     });
+    // The refusal is visible inside the dialog, not only on the card behind it.
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("chief-link-notice").is_some());
 }
 
 #[test]

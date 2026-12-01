@@ -62,6 +62,8 @@ impl ChiefSettings {
         });
         window.focus(&input.focus_handle(cx), cx);
         self.desktops.link = Some(input);
+        // A notice of an earlier attempt must not read as the answer to this one.
+        self.monos.update(cx, |monos, _| monos.peer.notice = None);
         cx.notify();
     }
 
@@ -217,6 +219,8 @@ impl ChiefSettings {
             let _ = weak.update(cx, |this, cx| this.close_desktop_dialogs(cx));
         };
         if let Some(input) = self.desktops.link.clone() {
+            // A refused Link ("A sync is running") is shown here: the dialog stays open and covers the card.
+            let notice = self.monos.read(cx).peer.notice.clone();
             let card = modal::card()
                 .id("chief-link-dialog")
                 .debug_selector(|| "chief-link-dialog".into())
@@ -239,6 +243,17 @@ impl ChiefSettings {
                                 .border_color(content(0.15))
                                 .child(input),
                         )
+                        .when_some(notice, |d, notice| {
+                            d.child(
+                                div()
+                                    .debug_selector(|| "chief-link-notice".into())
+                                    .mt(px(8.))
+                                    .text_size(px(12.))
+                                    .line_height(px(18.))
+                                    .text_color(content(0.6))
+                                    .child(notice),
+                            )
+                        })
                         .child(
                             modal::actions()
                                 .child(

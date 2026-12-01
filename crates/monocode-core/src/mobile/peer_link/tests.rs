@@ -105,6 +105,21 @@ fn row(permission: Permission, accept: bool) -> Device {
     }
 }
 
+#[test]
+fn the_roster_caps_the_projects_of_a_mono() {
+    let many: Vec<ProjectRef> = (0..MAX_PROJECTS_PER_MONO + 10)
+        .map(|i| proj(&format!("q{i}"), "n"))
+        .collect();
+    let mut open = row(Permission::Read, false);
+    open.projects = Some(many.iter().map(|p| p.id.clone()).collect());
+    let data = StaticData {
+        monos: vec![mono("m1", many, &[], true)],
+        sessions: Vec::new(),
+    };
+    let answer = roster(&data, &open, &ON);
+    assert_eq!(answer.monos[0].projects.len(), MAX_PROJECTS_PER_MONO);
+}
+
 fn roster_with_launches() -> Roster {
     let mut roster = Roster::default();
     roster.monos.push(Mono {
