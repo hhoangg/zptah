@@ -29,6 +29,7 @@ const ON: PeerFlags = PeerFlags {
     enabled: true,
     accept_peer_commands: true,
     accept_peer_starts: false,
+    accept_peer_direct: false,
 };
 
 fn relay_id() -> String {
@@ -107,6 +108,7 @@ fn row(permission: Permission, accept: bool) -> Device {
         accept_starts: false,
         accept_mono_create: false,
         created_monos: Vec::new(),
+        accept_direct: false,
     }
 }
 
@@ -176,6 +178,7 @@ fn the_roster_says_cannot_command_unless_control_and_both_toggles() {
                 enabled: true,
                 accept_peer_commands: false,
                 accept_peer_starts: false,
+                accept_peer_direct: false,
             },
             false,
         ),

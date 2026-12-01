@@ -76,6 +76,21 @@ impl Shell {
         let mark = self.cloud_marks.get(&id)?;
         Some(format!("{} {}", mark.kind.title(), mark.codespace))
     }
+    /// Marks a known session archived, as the sidebar does (a test of what a peer may reach).
+    #[cfg(test)]
+    pub(crate) fn test_mark_archived(&mut self, id: i64, cx: &mut Context<Self>) -> bool {
+        if let Some(summary) = self.session_summaries.get_mut(&id) {
+            summary.archived = true;
+        }
+        match self.sessions.get(&id).cloned() {
+            Some(view) => {
+                view.update(cx, |view, _| view.summary.archived = true);
+                true
+            }
+            None => self.session_summaries.contains_key(&id),
+        }
+    }
+
     pub(crate) fn mono_session_views(&self, cx: &App) -> Vec<MonoSession> {
         // A Mono's launches are usually hidden from the sidebar, so they are
         // known by summary only, outside the sidebar's order.

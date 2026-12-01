@@ -53,6 +53,11 @@ fn route_label(proposal: &Proposal, roster: &Roster) -> String {
         } => roster
             .get(mono_id)
             .map_or_else(|| "Unknown Mono".into(), Mono::label),
+        // A direct send to a session of another desktop has no Mono (phase 6).
+        Route::ViaMono {
+            desktop_id: Some(_),
+            ..
+        } if proposal.route.is_remote_direct() => "Directly (another desktop)".into(),
         // A Mono of another desktop is never one of this roster's.
         Route::ViaMono {
             desktop_id: Some(_),

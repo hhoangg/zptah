@@ -36,6 +36,7 @@ const STARTS: PeerFlags = PeerFlags {
     enabled: true,
     accept_peer_commands: false,
     accept_peer_starts: true,
+    accept_peer_direct: false,
 };
 
 fn project_id(w: &World) -> String {
@@ -61,6 +62,7 @@ fn row(w: &World, fingerprint: &str, starts: bool, create: bool) -> Device {
         accept_starts: starts,
         accept_mono_create: create,
         created_monos: Vec::new(),
+        accept_direct: false,
     }
 }
 
@@ -317,6 +319,7 @@ fn a_read_only_peer_and_a_row_without_starts_are_denied_before_the_handler(
     );
     let master_off = PeerFlags {
         accept_peer_starts: false,
+        accept_peer_direct: false,
         ..STARTS
     };
     install(
@@ -995,6 +998,7 @@ fn start_roster(can_start: bool, can_create: bool) -> RosterResult {
                 name: "ops".into(),
             },
         ],
+        ..Default::default()
     }
 }
 

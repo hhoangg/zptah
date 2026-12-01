@@ -1512,3 +1512,16 @@ fn create_mono_is_a_flag_for_a_remote_start_only() {
     assert!(prompt.contains("createMono") && prompt.contains("canCreateMono"));
     assert!(!prompt.contains("not supported yet"));
 }
+
+#[test]
+fn the_prompt_says_a_remote_direct_send_needs_the_owners_grant_and_the_click() {
+    let prompt = instructions(&Chief::default());
+    // A direct send to another desktop is possible only when that desktop shows canDirect and no
+    // Mono owns the session; the Chief must say the text is not reviewed by a Mono.
+    assert!(prompt.contains("canDirect"));
+    assert!(prompt.contains("no Mono owns the session"));
+    assert!(prompt.contains("no Mono reviewing the text"));
+    assert!(prompt.contains("The owner's click on this desktop is always required"));
+    // The old absolute claim is gone.
+    assert!(!prompt.contains("never straight to a session"));
+}

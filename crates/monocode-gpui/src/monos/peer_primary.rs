@@ -23,7 +23,7 @@ use monocode_core::mobile::{
         store::PeerLinks,
     },
     peer_wire::{
-        CommandSend, CreateMono, ExecutorSnapshot, MONO_NAME_MAX, Refusal, StartSend,
+        CommandSend, CreateMono, DirectSend, ExecutorSnapshot, MONO_NAME_MAX, Refusal, StartSend,
         StatusRequest, StatusResult,
     },
     policy::Permission,
@@ -41,6 +41,9 @@ use std::time::Duration;
 const SYNC_EVERY_MS: u64 = 5 * 60_000;
 /// A roster snapshot older than this is asked for again when the Chief reads or proposes.
 const ROSTER_MAX_AGE_MS: u64 = 30_000;
+/// The last `peer.status` rows of a desktop count for a direct send only this long: a session
+/// that was unowned long ago may have an owner now. The executor decides again either way.
+const STATUS_MAX_AGE_MS: u64 = 10 * 60_000;
 /// How often a command that waits at an executor is asked about.
 const ASK_EVERY_MS: u64 = 10_000;
 /// How often the links are polled while a call is out or a handshake runs.
@@ -132,6 +135,8 @@ fn refusal_of(text: &str) -> Option<Refusal> {
         Refusal::CreateOff,
         Refusal::MonoCap,
         Refusal::UnknownProject,
+        Refusal::DirectOff,
+        Refusal::Owned,
     ]
     .into_iter()
     .find(|r| r.as_str() == text)
@@ -416,6 +421,11 @@ impl Monos {
                     outcome,
                     mono_id,
                 } => self.peer_start_sent(&desktop, &proposal, outcome, mono_id, cx),
+                HubEvent::DirectSent {
+                    desktop,
+                    proposal,
+                    outcome,
+                } => self.peer_direct_sent(&desktop, &proposal, outcome, cx),
                 HubEvent::Resolved {
                     proposal, state, ..
                 } => {
@@ -477,8 +487,11 @@ impl Monos {
         let mono = self
             .find_proposal(proposal)
             .and_then(|p| match &p.route {
-                Route::ViaMono { mono_id, .. } => Some(mono_id.clone()),
-                Route::Direct => None,
+                // A direct send has no Mono: the reserved route id is not an id to log.
+                Route::ViaMono { mono_id, .. } if !chief::is_reserved_mono_id(mono_id) => {
+                    Some(mono_id.clone())
+                }
+                Route::ViaMono { .. } | Route::Direct => None,
             })
             .unwrap_or_default();
         audit::record_peer_event(&PeerRecord {
@@ -517,6 +530,40 @@ impl Monos {
             proposal,
             |p| match outcome {
                 SendOutcome::Accepted => p.apply_peer_state(ProposalState::QueuedAtMono),
+                SendOutcome::Refused(reason) => p.apply_peer_state(ProposalState::Refused(reason)),
+                SendOutcome::Unknown => p.mark_unknown(),
+            },
+            cx,
+        );
+    }
+
+    /// The executor answered `peer.direct.send` (phase 6), or no answer came. An accepted send is
+    /// in the session's queue (or already sent) there, so the card says `QueuedInSession` and
+    /// `peer.command.status` moves it to `Sent`; a refusal or a lost answer behaves as for a
+    /// command (the send is never repeated).
+    fn peer_direct_sent(
+        &mut self,
+        desktop: &str,
+        proposal: &str,
+        outcome: SendOutcome,
+        cx: &mut Context<Self>,
+    ) {
+        match &outcome {
+            SendOutcome::Accepted => {
+                self.peer_audit_command(desktop, proposal, PeerEvent::DirectAccepted, None)
+            }
+            SendOutcome::Refused(reason) => self.peer_audit_command(
+                desktop,
+                proposal,
+                PeerEvent::DirectRefused,
+                refusal_of(reason),
+            ),
+            SendOutcome::Unknown => {}
+        }
+        let _ = self.chief_commit(
+            proposal,
+            |p| match outcome {
+                SendOutcome::Accepted => p.apply_peer_state(ProposalState::QueuedInSession),
                 SendOutcome::Refused(reason) => p.apply_peer_state(ProposalState::Refused(reason)),
                 SendOutcome::Unknown => p.mark_unknown(),
             },
@@ -906,11 +953,47 @@ impl Monos {
                 Some(_) => Err("That Mono is not one of the owners of this session".into()),
                 None => Ok(Routing::NeedsMono(owners)),
             },
-            Owners::None => Err(
-                "No Mono of that desktop owns this session, or it is outside what that desktop shared. A command to another desktop only goes through one of its Monos"
-                    .into(),
-            ),
+            Owners::None => match wanted {
+                Some(_) => Err("No Mono of that desktop owns this session; leave mono out".into()),
+                None => self.peer_direct_route(desktop, snapshot, session),
+            },
         }
+    }
+
+    /// The remote direct route for `session` of `desktop` (phase 6), or the reason there is none.
+    /// Only when the link is `Connected` with `control`, the last roster says the desktop takes
+    /// direct sends (`canDirect`), and the last `peer.status` rows (not older than
+    /// [`STATUS_MAX_AGE_MS`]) list the session with no owners. Anything else keeps the refusal of
+    /// a command to a session no Mono owns. The executor decides again on receive.
+    fn peer_direct_route(
+        &self,
+        desktop: &str,
+        snapshot: &ExecutorSnapshot,
+        session: i64,
+    ) -> Result<Routing, String> {
+        let outside = "No Mono of that desktop owns this session, or it is outside what that desktop shared. A command to another desktop goes through one of its Monos";
+        self.peer_command_ready(desktop)?;
+        if !snapshot.can_direct {
+            return Err(format!(
+                "{outside}, and that desktop does not accept direct sends from this one"
+            ));
+        }
+        let fresh = self
+            .peer
+            .hub
+            .last_status
+            .get(desktop)
+            .filter(|(at, _)| self.peer_now().saturating_sub(*at) <= STATUS_MAX_AGE_MS)
+            .map(|(_, rows)| rows);
+        let unowned = fresh
+            .and_then(|rows| rows.rows.iter().find(|row| row.session_id == session))
+            .is_some_and(|row| row.owners.is_empty());
+        if !unowned {
+            return Err(format!(
+                "{outside}. For a direct send the session must appear with no owner in a recent chief.overview of that desktop; read its overview first"
+            ));
+        }
+        Ok(Routing::Route(Route::remote_direct(desktop)))
     }
 
     /// The link to `desktop` can take a command now: connected, confirmed with `control`.
@@ -994,7 +1077,9 @@ impl Monos {
             }
             Routing::Route(route) => route,
         };
-        if let Route::ViaMono { mono_id, .. } = &route {
+        if let Route::ViaMono { mono_id, .. } = &route
+            && !route.is_remote_direct()
+        {
             let takes = self
                 .peer
                 .hub
@@ -1068,6 +1153,9 @@ impl Monos {
                 "needs_desktop: send this command from the desktop that proposed it".into(),
             );
         }
+        if proposal.route.is_remote_direct() {
+            return self.chief_confirm_remote_direct(proposal, cx);
+        }
         let (Some(desktop), Route::ViaMono { mono_id, .. }) = (
             proposal.route.remote_desktop().map(str::to_owned),
             proposal.route.clone(),
@@ -1120,6 +1208,71 @@ impl Monos {
                 proposal.apply_peer_state(ProposalState::Refused(reason))?;
                 self.chief_store(proposal, cx);
                 self.peer_audit_command(&desktop, &id, PeerEvent::CommandRefused, refusal);
+            }
+        }
+        Ok(())
+    }
+
+    /// The owner's Send on a card routed straight to a session of another desktop (phase 6).
+    /// Only a click on this desktop sends it (the caller refused any other surface). The link,
+    /// `control`, the executor's `canDirect` and the session still being unowned in the last
+    /// snapshot and status rows are checked again; then `peer.direct.send` goes out and the card
+    /// waits for the executor's answer (`QueuedAtPeer`). An offline link refuses with `offline`
+    /// and nothing is queued anywhere. A lost answer becomes `Unknown` and is asked with
+    /// `peer.command.status`, never sent again.
+    fn chief_confirm_remote_direct(
+        &mut self,
+        mut proposal: Proposal,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let Some(desktop) = proposal.route.remote_desktop().map(str::to_owned) else {
+            return Err("This proposal has no desktop".into());
+        };
+        let session = proposal.session_id.ok_or("This proposal has no session")?;
+        let now = self.peer_now();
+        if !self.peer.hub.is_connected(&desktop) {
+            // Nothing is written or queued; the owner retries when the desktop is back.
+            proposal.confirm_via_peer(now)?;
+            proposal.apply_peer_state(ProposalState::Refused(Refusal::Offline.as_str().into()))?;
+            let id = proposal.id.clone();
+            self.chief_store(proposal, cx);
+            self.peer_audit_command(
+                &desktop,
+                &id,
+                PeerEvent::DirectRefused,
+                Some(Refusal::Offline),
+            );
+            return Ok(());
+        }
+        self.peer_command_ready(&desktop)?;
+        let changed = "What that desktop allows, or who owns this session there, changed. Cancel this card and ask the Chief again";
+        match self.chief_routing_remote(&desktop, session, None) {
+            Ok(Routing::Route(now_route)) if now_route == proposal.route => {}
+            _ => return Err(changed.into()),
+        }
+        proposal.surface = Surface::Desktop;
+        let send = DirectSend {
+            proposal_id: proposal.id.clone(),
+            session_id: session,
+            instruction: proposal.instruction.clone(),
+            created_at: now,
+        };
+        proposal.confirm_via_peer(now)?;
+        let id = proposal.id.clone();
+        match self.peer.hub.send_direct(&desktop, &send, now) {
+            Ok(events) => {
+                self.chief_store(proposal, cx);
+                self.peer_apply_events(events, cx);
+            }
+            Err(outcome) => {
+                let reason = match outcome {
+                    SendOutcome::Refused(reason) => reason,
+                    _ => Refusal::Offline.as_str().to_owned(),
+                };
+                let refusal = refusal_of(&reason);
+                proposal.apply_peer_state(ProposalState::Refused(reason))?;
+                self.chief_store(proposal, cx);
+                self.peer_audit_command(&desktop, &id, PeerEvent::DirectRefused, refusal);
             }
         }
         Ok(())

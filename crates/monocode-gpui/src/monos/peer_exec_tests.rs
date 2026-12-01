@@ -26,6 +26,7 @@ const ON: PeerFlags = PeerFlags {
     enabled: true,
     accept_peer_commands: true,
     accept_peer_starts: false,
+    accept_peer_direct: false,
 };
 
 fn project_id(w: &World) -> String {
@@ -57,6 +58,7 @@ fn row(
         accept_starts: false,
         accept_mono_create: false,
         created_monos: Vec::new(),
+        accept_direct: false,
     }
 }
 
@@ -387,6 +389,7 @@ fn every_admission_check_refuses_with_its_reason_and_writes_an_audit_line(cx: &m
         enabled: true,
         accept_peer_commands: false,
         accept_peer_starts: false,
+        accept_peer_direct: false,
     };
     assert_eq!(
         go("p_00000003", &control, toggle_off, &none, cx),

@@ -43,6 +43,11 @@ pub struct PeerCommand {
     pub remote_id: String,
     pub received_at: u64,
     pub proposal: Proposal,
+    /// Phase 6: the id of the project (as `peer.roster` lists it) a direct send was accepted for,
+    /// so a later narrowing of the peer's project selection can end it. Set only on direct sends;
+    /// a start keeps its project in the proposal's kind, a command is scoped by its Mono.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
 }
 
 impl PeerCommand {
@@ -53,6 +58,56 @@ impl PeerCommand {
     /// Whether this record is a start of new work (phase 5), not a command for a session.
     pub fn is_start(&self) -> bool {
         matches!(self.proposal.kind, chief::ProposalKind::Start { .. })
+    }
+    /// Whether this record is a direct send (phase 6): a text delivered straight to a session no
+    /// Mono owned, with no Mono in between. Its route is [`Route::Direct`], which only ever
+    /// appears on the executor's own record.
+    pub fn is_direct(&self) -> bool {
+        self.proposal.route == Route::Direct
+    }
+    /// Which permission this record needs.
+    pub fn kind(&self) -> RecordKind {
+        if self.is_direct() {
+            RecordKind::Direct
+        } else if self.is_start() {
+            RecordKind::Start
+        } else {
+            RecordKind::Command
+        }
+    }
+}
+
+/// The three kinds of record, each under its own permission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordKind {
+    /// A command for a session through an owning Mono (`acceptCommands`).
+    Command,
+    /// A start of new work through a Mono (`acceptStarts`).
+    Start,
+    /// A text delivered straight to an unowned session (`acceptDirect`, phase 6).
+    Direct,
+}
+
+/// Which kinds of record a sweep ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SweepKinds {
+    pub commands: bool,
+    pub starts: bool,
+    pub directs: bool,
+}
+
+impl SweepKinds {
+    pub const ALL: Self = Self {
+        commands: true,
+        starts: true,
+        directs: true,
+    };
+    fn covers(self, kind: RecordKind) -> bool {
+        match kind {
+            RecordKind::Command => self.commands,
+            RecordKind::Start => self.starts,
+            RecordKind::Direct => self.directs,
+        }
     }
 }
 
@@ -171,8 +226,25 @@ pub fn start_admission(
     })
 }
 
-/// The admission that applies to this record: a start needs [`start_admission`], a command
-/// [`peer_admission`]. Used by the sweeps, so losing one permission ends only the records that
+/// The admission of a direct send (phase 6): the peer is present ([`peer_present`]), has
+/// `control`, and both the executor's direct switch and the row's `acceptDirect` are on.
+/// Independent of [`peer_admission`] and [`start_admission`].
+pub fn direct_admission(
+    row: Option<&Device>,
+    flags: &PeerFlags,
+    deny: &PeerDenylist,
+) -> Result<(), Refusal> {
+    peer_present(row, flags, deny)?;
+    let row = row.ok_or(Refusal::Revoked)?;
+    policy::peer_direct_allowed(row, flags).map_err(|denial| match denial.code {
+        Code::ReadOnly => Refusal::ReadOnly,
+        Code::Disabled => Refusal::DirectOff,
+        _ => Refusal::Revoked,
+    })
+}
+
+/// The admission that applies to this record: a direct send needs [`direct_admission`], a start
+/// [`start_admission`], a command [`peer_admission`]. Used by the sweeps, so losing one permission ends only the records that
 /// need it.
 pub fn command_admitted(
     command: &PeerCommand,
@@ -180,10 +252,10 @@ pub fn command_admitted(
     flags: &PeerFlags,
     deny: &PeerDenylist,
 ) -> bool {
-    let admitted = if command.is_start() {
-        start_admission(row, flags, deny)
-    } else {
-        peer_admission(row, flags, deny)
+    let admitted = match command.kind() {
+        RecordKind::Direct => direct_admission(row, flags, deny),
+        RecordKind::Start => start_admission(row, flags, deny),
+        RecordKind::Command => peer_admission(row, flags, deny),
     };
     admitted.is_ok()
         && row.and_then(|r| r.server_device_id.as_deref()) == Some(command.peer_id.as_str())
@@ -370,30 +442,69 @@ pub fn follow_up_swept(
 /// already `Sent` is left as it is. Run on an executor revoke, on a server revoke seen through the
 /// grants refresh, and with [`revoke_all`] when the feature is turned off.
 pub fn peer_revoked(commands: &mut [PeerCommand], peer_id: &str) -> RevokeSweep {
-    peer_revoked_kinds(commands, peer_id, true, true)
+    peer_revoked_kinds(commands, peer_id, SweepKinds::ALL)
 }
 
 /// The sweep of one peer limited to the kinds of record whose permission was lost: `commands`
-/// sweeps the peer's commands for sessions, `starts` its starts of new work. A peer that lost
-/// only `acceptStarts` keeps its commands and the other way round.
+/// sweeps the peer's commands for sessions, `starts` its starts of new work, `directs` (phase 6)
+/// its direct sends. A peer that lost only `acceptStarts` keeps its commands and direct sends, and
+/// so on.
 pub fn peer_revoked_kinds(
     commands: &mut [PeerCommand],
     peer_id: &str,
-    sweep_commands: bool,
-    sweep_starts: bool,
+    kinds: SweepKinds,
+) -> RevokeSweep {
+    peer_revoked_where(commands, peer_id, |c| kinds.covers(c.kind()))
+}
+
+/// The sweep of the records of `peer_id` that `pick` chooses: the per-record form the selection
+/// narrowing uses (a record whose Mono or project left the row's selection).
+pub fn peer_revoked_where(
+    commands: &mut [PeerCommand],
+    peer_id: &str,
+    mut pick: impl FnMut(&PeerCommand) -> bool,
 ) -> RevokeSweep {
     let mut out = RevokeSweep::default();
-    for command in commands.iter_mut().filter(|c| {
-        c.peer_id == peer_id
-            && if c.is_start() {
-                sweep_starts
-            } else {
-                sweep_commands
-            }
-    }) {
+    for command in commands
+        .iter_mut()
+        .filter(|c| c.peer_id == peer_id && pick(c))
+    {
         sweep_one(command, &mut out);
     }
     out
+}
+
+/// Whether `command` (a live record of the peer behind `row`) is no longer inside the row's
+/// selection: a command's Mono, a start's Mono and project, a direct send's project. The selection
+/// can only narrow by the owner's Settings, and what was accepted under a wider one must not be
+/// delivered under a narrower one. `start_project_id` maps a start's stored folder to the project
+/// id the selection lists; an id it cannot map counts as outside (fail closed). A row without a
+/// selection holds nothing.
+pub fn outside_selection(
+    command: &PeerCommand,
+    row: &Device,
+    start_project_id: impl Fn(&str) -> Option<String>,
+) -> bool {
+    let listed = |list: &Option<Vec<String>>, id: &str| {
+        list.as_ref()
+            .is_some_and(|list| list.iter().any(|item| item == id))
+    };
+    let mono_in = |mono: Option<&str>| mono.is_some_and(|id| listed(&row.monos, id));
+    match command.kind() {
+        RecordKind::Command => !mono_in(command.proposal.route.local_mono()),
+        RecordKind::Start => {
+            let project = match &command.proposal.kind {
+                chief::ProposalKind::Start { project, .. } => start_project_id(project),
+                chief::ProposalKind::Command => None,
+            };
+            !mono_in(command.proposal.route.local_mono())
+                || !project.is_some_and(|id| listed(&row.projects, &id))
+        }
+        RecordKind::Direct => !command
+            .project_id
+            .as_deref()
+            .is_some_and(|id| listed(&row.projects, id)),
+    }
 }
 
 /// The sweep of every peer, for the feature switch.
@@ -504,6 +615,7 @@ pub fn accepted_start(
         remote_id: remote_id.to_owned(),
         received_at: now_ms,
         proposal,
+        project_id: None,
     })
 }
 
@@ -548,6 +660,71 @@ pub fn created_alive(row: &Device, alive: &[String]) -> usize {
         .count()
 }
 
+/// The fresh check right before a direct send is delivered to the session (phase 6): direct
+/// admission with the peer's current row, flags and deny list, the row is the very peer that sent
+/// it, and the session's project is still in the row's project selection. There is no Mono step in
+/// a direct send, so this is the gate the Mono's bound send is for the other kinds.
+pub fn check_peer_direct_delivery(
+    peer_id: &str,
+    row: Option<&Device>,
+    flags: &PeerFlags,
+    deny: &PeerDenylist,
+    project_id: &str,
+) -> Result<(), Refusal> {
+    direct_admission(row, flags, deny)?;
+    let row = row.ok_or(Refusal::Revoked)?;
+    if row.server_device_id.as_deref() != Some(peer_id) {
+        return Err(Refusal::Revoked);
+    }
+    let in_projects = row
+        .projects
+        .as_ref()
+        .is_some_and(|list| list.iter().any(|item| item == project_id));
+    if !in_projects {
+        return Err(Refusal::NotSelected);
+    }
+    Ok(())
+}
+
+/// Builds the record of an accepted direct send (phase 6): a command proposal of surface `Peer`
+/// with [`Route::Direct`] (the executor's own record: it delivers the text itself), under a fresh
+/// local id. It is returned still waiting; the caller confirms it with
+/// [`chief::Proposal::confirm_direct`] once the text is in the session (queued or sent), and only
+/// then stores it. `project_id` is the id of the session's project on this desktop, kept for the
+/// selection narrowing sweep.
+#[allow(clippy::too_many_arguments)]
+pub fn accepted_direct(
+    roster: &Roster,
+    peer_id: &str,
+    remote_id: &str,
+    now_ms: u64,
+    session_id: i64,
+    session_title: &str,
+    project: &str,
+    project_id: &str,
+    branch: Option<String>,
+    instruction: &str,
+) -> Result<PeerCommand, String> {
+    let mut proposal = Proposal::new(
+        now_ms,
+        session_id,
+        session_title,
+        project,
+        branch,
+        Route::Direct,
+        instruction,
+        chief::Surface::Peer,
+    )?;
+    proposal.id = fresh_local_id(roster);
+    Ok(PeerCommand {
+        peer_id: peer_id.to_owned(),
+        remote_id: remote_id.to_owned(),
+        received_at: now_ms,
+        proposal,
+        project_id: Some(project_id.to_owned()),
+    })
+}
+
 /// Builds the record of an accepted command: a proposal of surface `Peer` through the local Mono
 /// `mono_id`, already confirmed (`QueuedAtMono` with `outbox_id`), under a fresh local id.
 #[allow(clippy::too_many_arguments)]
@@ -581,6 +758,7 @@ pub fn accepted(
         remote_id: remote_id.to_owned(),
         received_at: now_ms,
         proposal,
+        project_id: None,
     })
 }
 

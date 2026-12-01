@@ -39,6 +39,8 @@ pub(in crate::settings) struct Draft {
     pub(in crate::settings) accept_starts: bool,
     /// "Allow creating Monos" (needs starts). Off at first.
     pub(in crate::settings) accept_mono_create: bool,
+    /// "Accept direct sends" (needs Control). Off at first, separate from commands and starts.
+    pub(in crate::settings) accept_direct: bool,
 }
 
 impl Draft {
@@ -51,6 +53,7 @@ impl Draft {
             accept_commands: false,
             accept_starts: false,
             accept_mono_create: false,
+            accept_direct: false,
         }
     }
 
@@ -63,6 +66,7 @@ impl Draft {
             accept_commands: row.accept_commands,
             accept_starts: row.accept_starts,
             accept_mono_create: row.accept_mono_create,
+            accept_direct: row.accept_direct,
         }
     }
 
@@ -419,6 +423,30 @@ impl SettingsView {
                 ),
                 vec![accept_starts],
             ));
+            let accept_direct = self.toggle(
+                "desktop-peers-accept-direct",
+                "Accept direct sends from peers",
+                peers.flags.accept_peer_direct,
+                false,
+                cx,
+                |this, on, cx| {
+                    if let Some(peers) = this.ctx.peers.as_mut() {
+                        peers.flags.accept_peer_direct = on;
+                    }
+                    cx.emit(SettingsEvent::PeerSetAcceptDirect(on));
+                    cx.notify();
+                },
+            );
+            rows.push(self.row(
+                Some("desktop-peers-accept-direct"),
+                false,
+                "Accept direct sends from peers",
+                Some(
+                    "Lets a peer deliver a text straight to a session that no Mono owns, in a project you shared, with no Mono reading it first. Separate from commands and starts: a peer needs Control, this switch and its own Accept direct sends switch. Off by default. Turning it off cancels the direct sends that have not been delivered yet"
+                        .into(),
+                ),
+                vec![accept_direct],
+            ));
         }
         page.push(
             div()
@@ -554,6 +582,11 @@ impl SettingsView {
                         ", accepts starts"
                     } else {
                         ", starts off"
+                    });
+                    detail.push_str(if row.accept_direct {
+                        ", accepts direct sends"
+                    } else {
+                        ", direct sends off"
                     });
                 }
                 row_base()
@@ -767,6 +800,7 @@ impl SettingsView {
         let accept = draft.accept_commands;
         let accept_starts = draft.accept_starts;
         let accept_create = draft.accept_mono_create;
+        let accept_direct = draft.accept_direct;
         let ready = draft.ready();
         let projects = self.ctx.web_projects.clone();
         let monos = self.ctx.web_monos.clone();
@@ -831,6 +865,7 @@ impl SettingsView {
                         draft.accept_commands = false;
                         draft.accept_starts = false;
                         draft.accept_mono_create = false;
+                        draft.accept_direct = false;
                         Permission::Read
                     };
                 }
@@ -953,6 +988,51 @@ impl SettingsView {
             }
             block
         });
+        // A direct send reaches a session without a Mono reading it first, so it is its own
+        // permission with a plain warning, independent of commands and starts.
+        let direct_row = (permission == Permission::Control).then(|| {
+            div()
+                .mt(px(10.))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap_2()
+                        .child(
+                            checkbox(
+                                "peer-confirm-accept-direct",
+                                "Accept direct sends from this desktop",
+                                accept_direct,
+                                false,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(draft) = this.peers_ui.draft.as_mut() {
+                                    draft.accept_direct = !draft.accept_direct;
+                                }
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .text_size(px(13.))
+                                .child("Accept direct sends to sessions no Mono owns"),
+                        ),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "peer-confirm-direct-warning".into())
+                        .text_size(px(12.))
+                        .line_height(px(18.))
+                        .text_color(content(0.6))
+                        .child(
+                            "A direct send goes to the session without a Mono reviewing it. It can only reach a session in the projects you picked that no Mono of yours owns. It still needs the owner's Send on the other desktop and the switch \"Accept direct sends from peers\" above.",
+                        ),
+                )
+        });
         let mut header = div().flex().flex_col().child(modal::title(if pending {
             "Confirm this desktop?"
         } else {
@@ -1048,6 +1128,7 @@ impl SettingsView {
             .child(div().mt(px(6.)).child(permission_control))
             .children(accept_row)
             .children(starts_row)
+            .children(direct_row)
             .child(
                 modal::actions()
                     .child(if pending {
@@ -1097,6 +1178,8 @@ impl SettingsView {
                             let accept_starts =
                                 draft.accept_starts && draft.permission == Permission::Control;
                             let accept_mono_create = accept_starts && draft.accept_mono_create;
+                            let accept_direct =
+                                draft.accept_direct && draft.permission == Permission::Control;
                             cx.emit(match draft.target {
                                 Target::Pending(fingerprint) => SettingsEvent::PeerConfirm {
                                     fingerprint,
@@ -1106,6 +1189,7 @@ impl SettingsView {
                                     accept_commands,
                                     accept_starts,
                                     accept_mono_create,
+                                    accept_direct,
                                 },
                                 Target::Row(device_id) => SettingsEvent::PeerSetAccess {
                                     device_id,
@@ -1115,6 +1199,7 @@ impl SettingsView {
                                     accept_commands,
                                     accept_starts,
                                     accept_mono_create,
+                                    accept_direct,
                                 },
                             });
                             cx.notify();

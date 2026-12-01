@@ -744,6 +744,7 @@ mod tests {
             accept_starts: false,
             accept_mono_create: false,
             created_monos: Vec::new(),
+            accept_direct: false,
         }
     }
 
@@ -1979,7 +1980,8 @@ mod tests {
                         &policy::PeerFlags {
                             enabled: true,
                             accept_peer_commands: true,
-                            accept_peer_starts: false
+                            accept_peer_starts: false,
+                            accept_peer_direct: false
                         }
                     )
                     .is_err(),
@@ -2196,6 +2198,7 @@ mod tests {
                 enabled: true,
                 accept_peer_commands: false,
                 accept_peer_starts: false,
+                accept_peer_direct: false,
             },
             deny: PeerDenylist::default(),
         }));

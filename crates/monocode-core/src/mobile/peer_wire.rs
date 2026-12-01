@@ -18,6 +18,9 @@ pub const COMMAND_SEND: &str = "peer.command.send";
 pub const COMMAND_STATUS: &str = "peer.command.status";
 /// Phase 5: start new work through a Mono of the executor, a separate permission from commands.
 pub const START: &str = "peer.start";
+/// Phase 6: deliver a confirmed text straight to a session no Mono of the executor owns. Its own
+/// permission, separate from commands and starts.
+pub const DIRECT_SEND: &str = "peer.direct.send";
 
 /// The most sessions one Mono lists in a `peer.roster` answer.
 pub const MAX_SESSIONS_PER_MONO: usize = 500;
@@ -68,6 +71,11 @@ pub enum Refusal {
     MonoCap,
     /// Phase 5: the project is not one the executor can resolve to a folder.
     UnknownProject,
+    /// Phase 6: the executor's "accept direct sends" switch or the row's `acceptDirect` is off.
+    DirectOff,
+    /// Phase 6: a Mono of the executor owns the session, so it is never reachable directly: the
+    /// owner Mono must be the voice.
+    Owned,
 }
 
 impl Refusal {
@@ -89,6 +97,8 @@ impl Refusal {
             Self::CreateOff => "createOff",
             Self::MonoCap => "monoCap",
             Self::UnknownProject => "unknownProject",
+            Self::DirectOff => "directOff",
+            Self::Owned => "owned",
         }
     }
 }
@@ -151,6 +161,11 @@ pub struct RosterResult {
     /// Phase 5: a start names one of these ids.
     #[serde(default)]
     pub projects: Vec<ProjectRef>,
+    /// Phase 6: the executor takes a `peer.direct.send` from this peer now (master switch and row
+    /// switch on, `control`). An older executor has no field, which reads as false. Read by the
+    /// primary to refuse at propose time; the executor decides again when the send arrives.
+    #[serde(default)]
+    pub can_direct: bool,
 }
 
 /// The last `peer.roster` answer of one executor with the time the primary took it. Stored in
@@ -167,6 +182,9 @@ pub struct ExecutorSnapshot {
     /// Phase 5: the projects the executor shares for a start.
     #[serde(default)]
     pub projects: Vec<ProjectRef>,
+    /// Phase 6: the executor takes a direct send from this primary (see [`RosterResult`]).
+    #[serde(default)]
+    pub can_direct: bool,
 }
 
 impl ExecutorSnapshot {
@@ -192,6 +210,7 @@ impl ExecutorSnapshot {
                 .into_iter()
                 .take(MAX_ROSTER_PROJECTS)
                 .collect(),
+            can_direct: roster.can_direct,
         }
     }
     /// Whether `project` (an id as `peer.roster` lists it) is one the executor shares.
@@ -359,6 +378,22 @@ impl StartReply {
             .map(str::to_owned);
         Some(Self { reply, mono_id })
     }
+}
+
+// ---- peer.direct.send ----
+
+/// `peer.direct.send` (phase 6): deliver `instruction` straight to `session_id`, a session of the
+/// executor that no Mono owns. There is no Mono and no project in the request: the executor reads
+/// the session's project from its own data. The answer is a [`SendReply`]. The executor re-checks
+/// everything; nothing here grants anything.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectSend {
+    pub proposal_id: String,
+    pub session_id: i64,
+    pub instruction: String,
+    /// Unix milliseconds on the primary's clock, checked against the executor's clock window.
+    pub created_at: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

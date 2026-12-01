@@ -17,8 +17,8 @@ use monocode_core::mobile::{
         store::{ExecutorLink, PeerLinks},
     },
     peer_wire::{
-        self, CommandSend, CommandStatusRequest, ExecutorSnapshot, RosterResult, StartSend,
-        StatusRequest,
+        self, CommandSend, CommandStatusRequest, DirectSend, ExecutorSnapshot, RosterResult,
+        StartSend, StatusRequest,
     },
     policy::Permission,
     web_link::attached_host,
@@ -67,6 +67,10 @@ enum Call {
     Start {
         proposal: String,
     },
+    /// A `peer.direct.send` (phase 6).
+    Direct {
+        proposal: String,
+    },
     Status {
         proposal: String,
     },
@@ -99,6 +103,12 @@ pub(crate) enum HubEvent {
         proposal: String,
         outcome: SendOutcome,
         mono_id: Option<String>,
+    },
+    /// The answer to a `peer.direct.send` of this proposal (phase 6).
+    DirectSent {
+        desktop: String,
+        proposal: String,
+        outcome: SendOutcome,
     },
     /// The answer to a `peer.command.status` of this proposal; `None` is an unusable answer.
     Resolved {
@@ -383,6 +393,11 @@ impl PeerHub {
                                 mono_id,
                             });
                         }
+                        Call::Direct { proposal } => out.push(HubEvent::DirectSent {
+                            desktop: desktop.to_owned(),
+                            proposal,
+                            outcome: send_outcome(&result),
+                        }),
                         Call::Status { proposal } => out.push(HubEvent::Resolved {
                             desktop: desktop.to_owned(),
                             proposal,
@@ -480,6 +495,33 @@ impl PeerHub {
             peer_wire::START,
             params,
             Call::Start {
+                proposal: send.proposal_id.clone(),
+            },
+            now,
+        )
+        .map_err(|error| match error {
+            CallError::Offline(_) => offline_outcome(),
+            CallError::TooLarge => SendOutcome::Refused("invalid".to_owned()),
+        })
+    }
+
+    /// Sends the owner's confirmed direct send (phase 6). Same semantics as
+    /// [`PeerHub::send_command`]: `Err` means nothing was written (the link is not `Connected`, or
+    /// the request does not fit); a lost answer is resolved later with `peer.command.status`,
+    /// never by sending again.
+    pub(crate) fn send_direct(
+        &mut self,
+        desktop: &str,
+        send: &DirectSend,
+        now: u64,
+    ) -> Result<Vec<HubEvent>, SendOutcome> {
+        let params =
+            serde_json::to_value(send).map_err(|_| SendOutcome::Refused("invalid".to_owned()))?;
+        self.requested(
+            desktop,
+            peer_wire::DIRECT_SEND,
+            params,
+            Call::Direct {
                 proposal: send.proposal_id.clone(),
             },
             now,

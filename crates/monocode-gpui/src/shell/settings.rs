@@ -330,6 +330,7 @@ impl Shell {
                 SettingsEvent::PeerSetEnabled(_)
                 | SettingsEvent::PeerSetAcceptCommands(_)
                 | SettingsEvent::PeerSetAcceptStarts(_)
+                | SettingsEvent::PeerSetAcceptDirect(_)
                 | SettingsEvent::PeerConfirm { .. }
                 | SettingsEvent::PeerSetAccess { .. }
                 | SettingsEvent::PeerDeny(_)

@@ -89,6 +89,12 @@ pub enum PeerEvent {
     StartAccepted,
     /// The executor created a Mono for a peer's start (`mono_id` is the new Mono).
     MonoCreated,
+    /// `peer.direct.send` arrived (written before any check).
+    DirectReceived,
+    /// A direct send was refused; the reason is a [`Refusal`](super::peer_wire::Refusal).
+    DirectRefused,
+    /// A direct send was stored and handed to the session's follow-up queue (or sent at once).
+    DirectAccepted,
 }
 
 impl PeerEvent {
@@ -102,6 +108,9 @@ impl PeerEvent {
             PeerEvent::StartRefused => "peer_start_refused",
             PeerEvent::StartAccepted => "peer_start_accepted",
             PeerEvent::MonoCreated => "peer_mono_created",
+            PeerEvent::DirectReceived => "peer_direct_received",
+            PeerEvent::DirectRefused => "peer_direct_refused",
+            PeerEvent::DirectAccepted => "peer_direct_accepted",
         }
     }
 }
@@ -705,11 +714,12 @@ impl Log {
             "method": match event {
                 PeerEvent::CommandReceived | PeerEvent::CommandRefused | PeerEvent::CommandAccepted => json!("peer.command.send"),
                 PeerEvent::StartReceived | PeerEvent::StartRefused | PeerEvent::StartAccepted | PeerEvent::MonoCreated => json!("peer.start"),
+                PeerEvent::DirectReceived | PeerEvent::DirectRefused | PeerEvent::DirectAccepted => json!("peer.direct.send"),
                 PeerEvent::RevokeSweep => Value::Null,
             },
             "projectId": null,
             "outcome": match event {
-                PeerEvent::CommandRefused | PeerEvent::StartRefused => format!("denied:{}", reason.map_or("unknown", |r| r.as_str())),
+                PeerEvent::CommandRefused | PeerEvent::StartRefused | PeerEvent::DirectRefused => format!("denied:{}", reason.map_or("unknown", |r| r.as_str())),
                 _ => "ok".to_owned(),
             },
             "commandId": id(remote_id),

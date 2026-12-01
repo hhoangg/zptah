@@ -18,6 +18,7 @@ fn on() -> PeerFlags {
         enabled: true,
         accept_peer_commands: false,
         accept_peer_starts: false,
+        accept_peer_direct: false,
     }
 }
 
@@ -47,6 +48,7 @@ fn linked(id: &str) -> Device {
         accept_starts: false,
         accept_mono_create: false,
         created_monos: Vec::new(),
+        accept_direct: false,
     }
 }
 
@@ -545,6 +547,142 @@ fn change_shows_the_rows_start_switches_and_a_row_lists_them(cx: &mut TestAppCon
     );
     click(visual, "peer-change-row-1");
     click(visual, "peer-confirm-accept-starts");
+    click(visual, "peer-confirm-ok");
+    assert_eq!(
+        events(&window, visual).last().unwrap(),
+        "peer-access:row-1:Control:[\"p1\"]:[\"m1\"]:true"
+    );
+}
+
+// ---- Phase 6: direct sends ----
+
+#[gpui::test]
+fn the_direct_switch_is_off_by_default_separate_from_commands_and_starts(cx: &mut TestAppContext) {
+    let window = preview(cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    show(
+        &window,
+        visual,
+        PeerStatus {
+            flags: on(),
+            ..Default::default()
+        },
+    );
+    assert!(drawn(visual, "settings-toggle-desktop-peers-accept-direct"));
+    click(visual, "settings-toggle-desktop-peers-accept-direct");
+    assert_eq!(events(&window, visual), ["peers-accept-direct:true"]);
+    // The commands and starts switches did not move with it.
+    click(visual, "settings-toggle-desktop-peers-accept-starts");
+    click(visual, "settings-toggle-desktop-peers-accept");
+    assert_eq!(
+        events(&window, visual),
+        [
+            "peers-accept-direct:true",
+            "peers-accept-starts:true",
+            "peers-accept:true"
+        ]
+    );
+    // With the feature off the direct switch is not drawn at all.
+    show(&window, visual, PeerStatus::default());
+    assert!(!drawn(
+        visual,
+        "settings-toggle-desktop-peers-accept-direct"
+    ));
+}
+
+#[gpui::test]
+fn direct_sends_need_control_carry_a_warning_and_are_independent_of_starts(
+    cx: &mut TestAppContext,
+) {
+    let window = preview(cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    show(
+        &window,
+        visual,
+        PeerStatus {
+            flags: on(),
+            pending: vec![waiting()],
+            ..Default::default()
+        },
+    );
+    click(visual, "peer-confirm-fedcba9876543210");
+    // Read-only offers no direct switch; Control offers it with its warning.
+    assert!(!drawn(visual, "peer-confirm-accept-direct"));
+    click(visual, "settings-peer-confirm-permission-control");
+    assert!(drawn(visual, "peer-confirm-accept-direct"));
+    assert!(drawn(visual, "peer-confirm-direct-warning"));
+    // Ticking it does not tick starts, and the other way round.
+    click(visual, "peer-confirm-accept-direct");
+    click(visual, "peer-confirm-project-p1");
+    click(visual, "peer-confirm-mono-m1");
+    // Back to read-only drops it, and it stays dropped on returning to control.
+    click(visual, "settings-peer-confirm-permission-read");
+    click(visual, "settings-peer-confirm-permission-control");
+    click(visual, "peer-confirm-ok");
+    assert_eq!(
+        events(&window, visual),
+        [format!(
+            "peer-confirm:{PEER_FP}:Control:[\"p1\"]:[\"m1\"]:false"
+        )]
+    );
+    // Once more, keeping it (and no start).
+    show(
+        &window,
+        visual,
+        PeerStatus {
+            flags: on(),
+            pending: vec![waiting()],
+            ..Default::default()
+        },
+    );
+    click(visual, "peer-confirm-fedcba9876543210");
+    click(visual, "settings-peer-confirm-permission-control");
+    click(visual, "peer-confirm-accept-direct");
+    click(visual, "peer-confirm-project-p1");
+    click(visual, "peer-confirm-mono-m1");
+    click(visual, "peer-confirm-ok");
+    assert_eq!(
+        events(&window, visual).last().unwrap(),
+        &format!("peer-confirm:{PEER_FP}:Control:[\"p1\"]:[\"m1\"]:false:direct")
+    );
+}
+
+#[gpui::test]
+fn change_shows_the_rows_direct_switch_and_turning_it_off_is_saved(cx: &mut TestAppContext) {
+    let window = preview(cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    let mut row = linked("row-1");
+    row.accept_direct = true;
+    show(
+        &window,
+        visual,
+        PeerStatus {
+            flags: on(),
+            rows: vec![row],
+            ..Default::default()
+        },
+    );
+    click(visual, "peer-change-row-1");
+    assert!(drawn(visual, "peer-confirm-accept-direct"));
+    click(visual, "peer-confirm-ok");
+    assert_eq!(
+        events(&window, visual),
+        ["peer-access:row-1:Control:[\"p1\"]:[\"m1\"]:true:direct"]
+    );
+    // Turning it off in Change is saved as off, which the host answers with a sweep.
+    let mut row = linked("row-1");
+    row.accept_direct = true;
+    show(
+        &window,
+        visual,
+        PeerStatus {
+            flags: on(),
+            rows: vec![row],
+            ..Default::default()
+        },
+    );
+    click(visual, "peer-change-row-1");
+    click(visual, "peer-confirm-accept-direct");
     click(visual, "peer-confirm-ok");
     assert_eq!(
         events(&window, visual).last().unwrap(),

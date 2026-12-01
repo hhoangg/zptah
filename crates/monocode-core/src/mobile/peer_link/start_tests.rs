@@ -21,6 +21,7 @@ const FLAGS: PeerFlags = PeerFlags {
     enabled: true,
     accept_peer_commands: false,
     accept_peer_starts: true,
+    accept_peer_direct: false,
 };
 
 fn proj(id: &str, name: &str) -> ProjectRef {
@@ -96,6 +97,7 @@ fn row() -> Device {
         accept_starts: true,
         accept_mono_create: false,
         created_monos: Vec::new(),
+        accept_direct: false,
     }
 }
 
@@ -378,6 +380,7 @@ fn a_start_needs_the_row_the_executor_switch_control_and_the_feature() {
     assert_eq!(run(Some(&on), &FLAGS, &denied), Refusal::Revoked);
     let master_off = PeerFlags {
         accept_peer_starts: false,
+        accept_peer_direct: false,
         ..FLAGS
     };
     assert_eq!(run(Some(&on), &master_off, &deny), Refusal::StartsOff);
@@ -402,6 +405,7 @@ fn a_start_works_with_commands_off_and_a_command_with_starts_off() {
         enabled: true,
         accept_peer_commands: true,
         accept_peer_starts: false,
+        accept_peer_direct: false,
     };
     let mut row_commands = row();
     row_commands.accept_commands = true;
@@ -703,6 +707,7 @@ fn creating_a_mono_needs_the_rows_create_flag_and_the_start_permission() {
     assert_eq!(refused(go(&only_create, &roster, &req)), Refusal::StartsOff);
     let master_off = PeerFlags {
         accept_peer_starts: false,
+        accept_peer_direct: false,
         ..FLAGS
     };
     assert_eq!(
@@ -899,6 +904,7 @@ fn the_roster_tells_the_primary_what_it_may_start_and_create() {
     assert!(answer.projects.is_empty() && !answer.can_create_mono);
     let master_off = PeerFlags {
         accept_peer_starts: false,
+        accept_peer_direct: false,
         ..FLAGS
     };
     assert!(roster(&data(), &row(), &master_off)

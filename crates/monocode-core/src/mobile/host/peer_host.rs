@@ -75,6 +75,9 @@ pub struct PeerStatus {
 pub struct PeerStartGrant {
     pub accept_starts: bool,
     pub accept_mono_create: bool,
+    /// Phase 6: the row may deliver a text straight to a session no Mono owns. Needs `control`
+    /// and is independent of starts: [`PeerStartGrant::effective`] drops it on a Read row.
+    pub accept_direct: bool,
 }
 
 impl PeerStartGrant {
@@ -83,6 +86,7 @@ impl PeerStartGrant {
         Self {
             accept_starts: starts,
             accept_mono_create: starts && self.accept_mono_create,
+            accept_direct: self.accept_direct && permission == Permission::Control,
         }
     }
 }
@@ -223,6 +227,7 @@ impl MobileHost {
                 accept_starts: starts.accept_starts,
                 accept_mono_create: starts.accept_mono_create,
                 created_monos: Vec::new(),
+                accept_direct: starts.accept_direct,
             };
             let mut config = inner.config.clone();
             config.devices.push(device.clone());
@@ -295,10 +300,12 @@ impl MobileHost {
                 .unwrap_or(PeerStartGrant {
                     accept_starts: device.accept_starts,
                     accept_mono_create: device.accept_mono_create,
+                    accept_direct: device.accept_direct,
                 })
                 .effective(permission);
             device.accept_starts = starts.accept_starts;
             device.accept_mono_create = starts.accept_mono_create;
+            device.accept_direct = starts.accept_direct;
             let device = device.clone();
             self.save(&config)?;
             inner.config = config;

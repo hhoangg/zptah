@@ -64,6 +64,8 @@ mod notifications;
 mod overview;
 mod panel_stack;
 mod panels;
+#[cfg(test)]
+mod peer_direct_tests;
 pub(crate) mod peer_exec;
 #[cfg(test)]
 mod peer_exec_tests;

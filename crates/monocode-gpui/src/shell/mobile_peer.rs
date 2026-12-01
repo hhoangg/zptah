@@ -20,7 +20,8 @@ use monocode_core::mobile::{
     peer_access::PeerDenylist,
     peer_link::executor::{self, ExecutorData, SourceProject, SourceSession, StaticData},
     peer_wire::{
-        self, CommandSend, CommandStatusRequest, Hello, Refusal, StartSend, StatusRequest,
+        self, CommandSend, CommandStatusRequest, DirectSend, Hello, Refusal, StartSend,
+        StatusRequest,
     },
     policy::{Code, Denial, PeerFlags},
     web_link::attached_host,
@@ -106,7 +107,7 @@ pub(crate) fn serve(
         peer_wire::STATUS => {
             let status: StatusRequest =
                 serde_json::from_value(params.clone()).map_err(|_| invalid())?;
-            to_value(executor::status(data, row, &status).map_err(denial_of)?)
+            to_value(executor::status_with(data, row, flags, &status).map_err(denial_of)?)
         }
         peer_wire::COMMAND_SEND => {
             let send: CommandSend =
@@ -157,6 +158,13 @@ pub(crate) fn serve(
             {
                 peer_exec::apply_test_grant(cx, next);
             }
+            Ok(reply.to_value())
+        }
+        peer_wire::DIRECT_SEND => {
+            let send: DirectSend = serde_json::from_value(params.clone()).map_err(|_| invalid())?;
+            let reply = monos.update(cx, |monos, cx| {
+                monos.peer_direct_send(&send, row, flags, deny, data, now_ms, cx)
+            });
             Ok(reply.to_value())
         }
         peer_wire::COMMAND_STATUS => {
@@ -407,6 +415,16 @@ impl Shell {
                     |this, (), cx| this.peer_housekeeping(cx),
                 );
             }
+            SettingsEvent::PeerSetAcceptDirect(on) => {
+                let on = *on;
+                // Turning it off ends the direct sends that waited for it, at once.
+                self.peer_action(
+                    "Accept direct sends",
+                    cx,
+                    move |host| host.set_accept_peer_direct(on),
+                    |this, (), cx| this.peer_housekeeping(cx),
+                );
+            }
             SettingsEvent::PeerConfirm {
                 fingerprint,
                 permission,
@@ -415,12 +433,14 @@ impl Shell {
                 accept_commands,
                 accept_starts,
                 accept_mono_create,
+                accept_direct,
             } => {
                 let (fingerprint, permission) = (fingerprint.clone(), *permission);
                 let (projects, monos, accept) = (projects.clone(), monos.clone(), *accept_commands);
                 let starts = PeerStartGrant {
                     accept_starts: *accept_starts,
                     accept_mono_create: *accept_mono_create,
+                    accept_direct: *accept_direct,
                 };
                 self.peer_action(
                     "Confirm",
@@ -447,12 +467,14 @@ impl Shell {
                 accept_commands,
                 accept_starts,
                 accept_mono_create,
+                accept_direct,
             } => {
                 let (device_id, permission) = (device_id.clone(), *permission);
                 let (projects, monos, accept) = (projects.clone(), monos.clone(), *accept_commands);
                 let starts = PeerStartGrant {
                     accept_starts: *accept_starts,
                     accept_mono_create: *accept_mono_create,
+                    accept_direct: *accept_direct,
                 };
                 self.peer_action(
                     "Change",

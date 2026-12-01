@@ -262,6 +262,12 @@ pub struct Device {
     /// Needs `accept_starts`; off by default.
     #[serde(default, skip_serializing_if = "is_false")]
     pub accept_mono_create: bool,
+    /// A peer desktop with `control` may deliver a text straight to a session no Mono owns only
+    /// while this is on (the executor's "Accept direct sends" switch for that row, phase 6). Off
+    /// by default, independent of `accept_commands` and `accept_starts`; cleared on a downgrade to
+    /// `read`; meaningless for other kinds.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub accept_direct: bool,
     /// Ids of the Monos this executor created for the peer (at most `peer_commands::MONO_CREATE_CAP`
     /// count while they exist). Written only by the executor, never by a peer request.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1164,6 +1170,7 @@ impl MobileHost {
             accept_starts: false,
             accept_mono_create: false,
             created_monos: Vec::new(),
+            accept_direct: false,
         });
         self.save(&config)?;
         audit::record_lifecycle(
@@ -2534,6 +2541,7 @@ impl MobileHost {
                 accept_starts: false,
                 accept_mono_create: false,
                 created_monos: Vec::new(),
+                accept_direct: false,
             };
             let mut config = inner.config.clone();
             config.devices.push(device.clone());
@@ -3001,6 +3009,14 @@ impl MobileHost {
         self.update_config(|config| config.peers.accept_peer_starts = enabled)
     }
 
+    /// The executor's own switch for `peer.direct.send` (a text delivered straight to a session no
+    /// Mono owns, phase 6). Off by default and independent of the commands and starts switches.
+    /// Turning it off must be followed by the sweep (the caller's housekeeping), so unsent direct
+    /// sends stop at once.
+    pub fn set_accept_peer_direct(&self, enabled: bool) -> Result<(), String> {
+        self.update_config(|config| config.peers.accept_peer_direct = enabled)
+    }
+
     /// The local deny list of revoked peer fingerprints.
     pub fn peer_denylist(&self) -> PeerDenylist {
         self.inner
@@ -3415,6 +3431,7 @@ mod tests {
             accept_starts: false,
             accept_mono_create: false,
             created_monos: Vec::new(),
+            accept_direct: false,
         }
     }
 
@@ -3506,6 +3523,7 @@ mod tests {
             accept_starts: false,
             accept_mono_create: false,
             created_monos: Vec::new(),
+            accept_direct: false,
         };
         let mut config = host.inner.lock().unwrap().config.clone();
         config.devices.push(web.clone());
@@ -5071,6 +5089,7 @@ mod tests {
             accept_starts: false,
             accept_mono_create: false,
             created_monos: Vec::new(),
+            accept_direct: false,
             ..phone_row()
         }
     }
@@ -5096,7 +5115,8 @@ mod tests {
             PeerFlags {
                 enabled: true,
                 accept_peer_commands: true,
-                accept_peer_starts: false
+                accept_peer_starts: false,
+                accept_peer_direct: false
             }
         );
         assert!(again.peer_denylist().contains("ab12") && again.peer_denylist().contains("cd34"));
@@ -5545,10 +5565,12 @@ mod tests {
         let mut row = peer_row("ab12");
         row.accept_starts = true;
         row.accept_mono_create = true;
+        row.accept_direct = true;
         host.add_device_for_test(row);
         host.set_desktop_peers(true).unwrap();
         host.set_accept_peer_commands(true).unwrap();
         host.set_accept_peer_starts(true).unwrap();
+        host.set_accept_peer_direct(true).unwrap();
         let session = host.peer_status().rows[0].clone();
         let before = (
             host.peer_status().rows,
@@ -5569,6 +5591,9 @@ mod tests {
             "acceptStarts": true,
             "acceptMonoCreate": true,
             "acceptCommands": true,
+            "acceptDirect": true,
+            "acceptPeerDirect": true,
+            "sessionId": 7,
             "createdMonos": ["m9"],
             "createMono": {"name": "x"},
             "createdAt": 1,
@@ -5613,6 +5638,7 @@ mod tests {
         let both = PeerStartGrant {
             accept_starts: true,
             accept_mono_create: true,
+            accept_direct: false,
         };
         let set = |permission: Permission, commands: bool, starts: Option<PeerStartGrant>| {
             host.peer_set_access_with(
@@ -5634,6 +5660,7 @@ mod tests {
             Some(PeerStartGrant {
                 accept_starts: false,
                 accept_mono_create: true,
+                accept_direct: false,
             }),
         );
         assert!(!row.accept_starts && !row.accept_mono_create);
@@ -5657,6 +5684,51 @@ mod tests {
         assert!(!host.peer_flags().accept_peer_starts);
         host.set_accept_peer_starts(true).unwrap();
         assert!(host.peer_flags().accept_peer_starts && !host.peer_flags().accept_peer_commands);
+    }
+
+    #[test]
+    fn the_direct_flag_is_kept_only_with_control_and_is_independent_of_starts() {
+        let (_dir, host) = host_with_store();
+        host.set_desktop_peers(true).unwrap();
+        host.add_device_for_test(peer_row("ab12"));
+        let id = host.peer_status().rows[0].id.clone();
+        let (projects, monos) = (vec!["p1".to_owned()], vec!["m1".to_owned()]);
+        let direct = PeerStartGrant {
+            accept_starts: false,
+            accept_mono_create: false,
+            accept_direct: true,
+        };
+        let set = |permission: Permission, starts: Option<PeerStartGrant>| {
+            host.peer_set_access_with(
+                &id,
+                permission,
+                projects.clone(),
+                monos.clone(),
+                false,
+                starts,
+            )
+            .unwrap()
+        };
+        // Direct without starts is kept (they are independent); the row starts off.
+        assert!(!host.peer_status().rows[0].accept_direct);
+        let row = set(Permission::Control, Some(direct));
+        assert!(row.accept_direct && !row.accept_starts);
+        // The old call (None) keeps what a Control row had; a downgrade clears it.
+        let row = set(Permission::Control, None);
+        assert!(row.accept_direct);
+        let row = set(Permission::Read, None);
+        assert!(!row.accept_direct);
+        // It stays off after going back to Control without asking for it.
+        assert!(!set(Permission::Control, None).accept_direct);
+        // Turning it back on with Read is dropped.
+        assert!(!set(Permission::Read, Some(direct)).accept_direct);
+        // The master switch is off by default and independent of the other two.
+        assert!(!host.peer_flags().accept_peer_direct);
+        host.set_accept_peer_direct(true).unwrap();
+        let flags = host.peer_flags();
+        assert!(
+            flags.accept_peer_direct && !flags.accept_peer_commands && !flags.accept_peer_starts
+        );
     }
 
     #[test]

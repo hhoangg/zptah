@@ -671,6 +671,7 @@ mod tests {
             accept_starts: false,
             accept_mono_create: false,
             created_monos: Vec::new(),
+            accept_direct: false,
         });
         policy::set_terminal_allowed("row-detach", true);
         let hub = host.terminals().clone();

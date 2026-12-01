@@ -138,6 +138,7 @@ mod tests {
         enabled: true,
         accept_peer_commands: false,
         accept_peer_starts: false,
+        accept_peer_direct: false,
     };
 
     fn row(fp: &str, kind: DeviceKind, id: &str) -> Device {
@@ -157,6 +158,7 @@ mod tests {
             accept_starts: false,
             accept_mono_create: false,
             created_monos: Vec::new(),
+            accept_direct: false,
         }
     }
 

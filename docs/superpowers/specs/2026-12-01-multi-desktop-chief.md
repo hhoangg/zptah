@@ -52,8 +52,10 @@ Two jobs, both on demand, as for the single-desktop Chief:
 
 - A Chief on an executor acting on other machines. Only the primary has an outbound Peer link.
   An executor never connects to another executor.
-- Direct sends to unowned remote sessions. Remote commands go only through an owning Mono
-  (`Route::Direct` stays local).
+- Direct sends to unowned remote sessions in the MVP. Remote commands went only through an owning
+  Mono (`Route::Direct` stayed local). Phase 6 adds a remote direct send under its own permission
+  (see "Phase 6: remote direct send"); it is no longer a non-goal, but it stays off by default and
+  is never reachable through a session a Mono owns.
 - Send from the web app for remote commands. Send happens only on the primary desktop.
 - Status push, an offline queue, changing the primary, a web UI for peers (later phases).
 - Syncing the roster, memory or souls between machines. Each machine keeps its own roster.
@@ -298,9 +300,22 @@ pub enum Route {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         desktop_id: Option<String>,
     },
-    Direct, // always local in phase 1; no remote direct send
+    Direct, // always local: the app sends it itself. A remote direct send is NOT this variant (phase 6)
 }
 ```
+
+**Decision (phase 6): "Direct stays local" still holds for the enum.** A remote direct send uses the
+reserved id `*direct` on `ViaMono`: `Route::remote_direct(desktop)` is
+`ViaMono {mono_id: "*direct", desktop_id: Some(desktop)}` (`chief::DIRECT_ID`,
+`Route::is_remote_direct`), the same mechanism as `*new` in phase 5. *Why not a new variant:* an
+unknown enum variant makes an older build fail to load the whole `mono-roster`, which would also
+lose every proposal and setting stored next to it. With the reserved id an older build deserializes
+the route, looks for a local Mono named `*direct`, finds none (`*` is not a valid Mono id) and
+refuses. No local match ever accepts it: local lookups require `desktop_id.is_none()`, the
+snapshot, the shape checks and the reply parser drop `*`-prefixed ids, and `check_bound_send`
+refuses any route with a `desktop_id`. The local `Route::Direct` is also what the executor writes
+on its own record of a direct send it delivered itself (see phase 6); on the primary the two never
+mix because `Route::Direct` never has a desktop.
 
 - Adding a field changes every struct pattern on the variant. The patterns written as
   `Route::ViaMono { mono_id }` stop compiling and must be written `Route::ViaMono { mono_id, .. }`:
@@ -389,12 +404,13 @@ device may call **only** these; every other method, including every `chief.*`, a
 | Method | Class | Request | Result |
 |---|---|---|---|
 | `peer.hello` | read | `{proto, name}` (in the HS1 payload, as `session.rs:406`) | `{proto, desktopId, name, version}` |
-| `peer.roster` | read | `{}` | `{monos:[{monoId, name, status, projects:[{id,name}], canCommand, canStart}], canCreateMono, projects:[{id,name}]}` limited to the selection (`canStart`, `canCreateMono` and `projects` are phase 5 and read as false or empty from an older executor) |
-| `peer.status` | read | `{monoId?, project?, limit?}` | `{rows:[{sessionId, title, project, branch, busy, updatedAt, owners:[monoId]}], cut}` |
+| `peer.roster` | read | `{}` | `{monos:[{monoId, name, status, projects:[{id,name}], canCommand, canStart}], canCreateMono, projects:[{id,name}], canDirect}` limited to the selection (`canStart`, `canCreateMono` and `projects` are phase 5, `canDirect` is phase 6; all read as false or empty from an older executor) |
+| `peer.status` | read | `{monoId?, project?, limit?}` | `{rows:[{sessionId, title, project, branch, busy, updatedAt, owners:[monoId]}], cut}` (phase 6: with the direct grant, sessions of selected projects that no Mono at all owns are listed with `owners: []`; without it the answer is exactly what it was) |
 | `peer.readSession` (phase 2, not in the MVP) | read | `{sessionId}` (only if the grant has `readSessions`) | last 3 exchanges, 4000 chars each |
 | `peer.command.send` | control | `{proposalId, monoId, sessionId, instruction, createdAt}` | `{state:"queuedAtMono"}` or `{refused:reason}` |
 | `peer.command.status` | read | `{proposalId}` | `{state, reason?}` |
 | `peer.start` (phase 5) | control (own permission) | `{proposalId, project, instruction, title?, monoId?, createMono?:{name}, createdAt}`: exactly one of `monoId` and `createMono` | `{state:"queuedAtMono", monoId}` or `{refused:reason}` |
+| `peer.direct.send` (phase 6) | control (own permission) | `{proposalId, sessionId, instruction, createdAt}`: no Mono, no project | `{state:"queuedAtMono"}` (read as "accepted") or `{refused:reason}` |
 | `peer.status.push` (phase 2) | executor to primary | `{sessionId, state}` | none |
 
 Limits: `instruction` at most `INSTRUCTION_MAX` (8000 chars, `chief.rs:39`); `proposalId` must pass
@@ -408,6 +424,9 @@ grant come in phase 2.
 (the peer id), `acceptCommands: bool` (default false, only meaningful for `control`).
 `acceptStarts: bool` and `acceptMonoCreate: bool` (default false, both need `control`, creating
 needs starting) and `createdMonos: [monoId]` (written only by the executor) are phase 5.
+`acceptDirect: bool` (default false, skipped when false, needs `control`, cleared on a downgrade to
+`read`, independent of commands and starts) is phase 6. The executor's master switch is
+`PeerFlags.accept_peer_direct`.
 `readSessions: bool` (default false) is added in phase 2. Next to the device rows the file keeps
 `peerDenylist: [{fingerprint, revokedAt}]` (see Mitigation 8).
 
@@ -779,6 +798,159 @@ click, and that the desktop may refuse; `REMOTE_START_UNSUPPORTED` is gone.
 - The sweep is kind aware (`peer_revoked_kinds`) rather than all-or-nothing, so losing one
   permission does not end the other kind of record.
 
+## Phase 6: remote direct send (implemented)
+
+Goal: after the owner's Send click on the primary, the executor delivers a confirmed text straight
+to a session **that no Mono of the executor owns**, as the local `Route::Direct` does (idle: sent
+now; busy or with a draft: the session's follow-up queue). Until now a remote command went only
+through an owning Mono. This is the riskiest peer permission after starts, and the reason is the
+missing reviewer: through a Mono, the Mono's chat reads the text, may refuse it, and only a
+proposal-bound `sessions.send` that the app checks reaches the session. A direct send has **no Mono
+step**, so the text goes into the session as if the owner had typed it there, and every gate that a
+Mono's bound send provides has to be applied by the executor's own code instead. Every default is
+deny, on the executor, and independent of commands and starts.
+
+### Permissions (all default off, all on the executor)
+
+| Switch | Where | Meaning |
+|---|---|---|
+| "Accept direct sends from peers" (`PeerFlags.accept_peer_direct`) | executor, master | No `peer.direct.send` is served while it is off. Independent of "Accept commands" and "Accept session starts". |
+| "Accept direct sends to sessions no Mono owns" (`Device.accept_direct`) | per peer row | Needs `control`. A downgrade to `read` clears it. |
+
+`policy::peer_direct_allowed(device, flags)`: kind `Peer`, `Permission::Control` (else `ReadOnly`),
+master AND row flag (else `Disabled`). `PEER_METHODS` gets `peer.direct.send` (class Control) and
+`authorize_peer` applies `peer_direct_allowed` for it and nothing else (not `accept_commands`, not
+`accept_starts`). **No peer method can change any row, flag or selection**: the host test
+`no_peer_method_changes_a_row_a_flag_or_a_selection` now calls `peer.direct.send` with hostile
+parameters as well (`acceptDirect`, `acceptPeerDirect`, `monos`, ...), and the app test does it
+through `serve` with a real delivery.
+
+### Scope: per project, never per Mono, never a Mono's session
+
+The row's selection is `projects` and `monos`. For a direct send only the projects matter: the
+session's project (read from the executor's own data, never from the request) must be in the
+selection. The Mono selection is irrelevant, **but the session must be unowned by every Mono of the
+executor** (`owned_sessions` of all Monos, selected or not): a session some Mono owns is never
+reachable directly, its owner Mono must be the voice. A session outside the selection and one that
+does not exist both answer `unknownSession`, so the peer cannot probe for sessions it was not shown.
+An owned session is refused `owned` only when a selected Mono owns it (the peer was shown it); one
+owned only by Monos outside the selection answers `unknownSession` as well.
+The executor checks all of it when the request arrives and again immediately before delivery.
+
+### Wire
+
+`peer.direct.send` takes `DirectSend {proposalId, sessionId, instruction, createdAt}` (no Mono, no
+project, no title: nothing the executor could be told to trust). The answer reuses `SendReply`:
+`{"state":"queuedAtMono"}`, read by the primary as "accepted" (the wire word is kept so the shape
+stays the same; the primary stores `QueuedInSession`), or `{"refused":"<reason>"}`. New refusal
+reasons: `directOff`, `owned`. `peer.command.status` is reused (same `PeerCommand` store and states).
+`peer.roster` gains a top-level `canDirect` (`serde(default)`, false from an older executor, true only
+for a peer that may send directly). `peer.status` lists unowned sessions (`owners: []`) of selected
+projects **only when the row has direct permission**; without the grant the answer is byte for byte
+what it was (tested: the plain call, a row with the flag off, the master off and a read-only peer all
+give the same JSON).
+
+### The executor (`executor::receive_direct`, app side `Monos::peer_direct_send`)
+
+In order: the shape (proposal id, positive session id, instruction through `clean_instruction`);
+direct admission (`peer_commands::direct_admission`: feature on, row present and off the deny list,
+`peer_direct_allowed`); the clock window; idempotency by `(peer, proposalId)` **shared with commands
+and starts** (a replay returns the first answer; an id that belongs to another kind is `invalid`); the
+**rate cap shared over every kind** (20 records per peer per 10 minutes); the session exists on this
+desktop and its project is in the selection; no Mono owns it. The app then adds what only it knows,
+exactly the local Chief's `chief_target` rule (`Monos::chief_session_commandable`): the session is not
+archived and is not the Chief's chat, a Mono's chat, a habit run, a workflow question or a worker
+(all answer `unknownSession`). **Then, immediately before the text goes in and in the same call, it
+reads the peer's admission fresh from the host** (row, both switches, deny list, selection of the
+session's project: `check_peer_direct_delivery`) and the ownership from the roster as it is now, so a
+revoke, a switch or a new owner that came after the request was read wins. Only then the text is put
+into the session through the same path as the local `chief_direct` (a stopped cloud workspace is
+woken as any send wakes it). The record is a `PeerCommand` (fresh local id, `Surface::Peer`,
+`Route::Direct` on the executor's own record, `project_id` kept for the sweep) stored **after** the
+delivery, `QueuedInSession` with the follow-up id, or `Sent` when the session took it at once. The
+existing follow-up sync (`chief_sync_follow_ups`, `chief_resolve_queued`) already follows every
+proposal in `Roster.peer_commands`, so the queued state becomes `Sent` when the queue delivers it.
+
+The text the session receives is `From <primary name>, confirmed by the owner there`, a blank line,
+and the confirmed instruction unchanged (`chief::direct_text_from`). The name goes through the same
+neutralization as the header of commands and starts (`source_regex`, `neutralize_chief_header`); the
+test now covers a forged header, a forged source line and a newline in the name. There is no `Proposal:`
+line or tool instruction because no Mono reads it. Audit lines on the executor (ids and enums only,
+never the instruction): `peer_direct_received`, `peer_direct_refused` (with the reason),
+`peer_direct_accepted`.
+
+### Revoke, switches and the narrowed selection
+
+The sweep is kind aware (`SweepKinds {commands, starts, directs}`, `peer_revoked_kinds`): a revoke, the
+feature switch, the deny list, a lost `control`, turning off `accept_peer_direct` or the row's
+`acceptDirect` end the unsent direct sends of that peer at once: the follow-up entry is removed from the
+session's queue (unless the provider is taking it, then the record is `Sent`) and the record fails
+`Failed("revoked")`. Losing one permission ends only that kind. A direct send delivered at once is
+history (the same gap G12 as for commands).
+
+**Selection narrowing (a finding of the phase 5 review, fixed for all kinds).** Narrowing a peer's
+selection used to leave work already queued for the removed Mono or project. `peer_sweep_unadmitted`
+now also ends, per record, every live record of an admitted peer that is outside the row's current
+selection (`peer_commands::outside_selection`): a command whose Mono left the Mono selection, a start
+whose Mono or project left it (the project id is computed from the stored folder), a direct send whose
+project left the project selection. Records are chosen one by one (`peer_revoked_where`,
+`SweepScope::Records`), their outbox or follow-up entries are removed and they fail
+`Failed("revoked")`. A record whose project cannot be mapped counts as outside (fail closed). It runs
+after every Settings change and on the host's timer, like the other sweeps.
+
+### The primary
+
+`chief.propose {desktop, sessionId, instruction}` is unchanged for the model. For another desktop, when
+no Mono of the last roster snapshot owns the session (`Owners::None`), the route is
+`Route::remote_direct(desktop)` **only when all of these hold**: the link is `Connected`, the
+permission is `control`, the snapshot says `canDirect`, and the session appears with `owners: []` in the
+last `peer.status` rows of that desktop (from the Chief's `chief.overview`, not older than 10
+minutes). Otherwise the old refusal stays, now with the reason. With an owner Mono it still routes
+through the Mono; passing `mono` for an unowned session is refused. The card (`chief_ui.rs`) shows the
+label "Directly, no Mono (<machine>)", then the session, project and branch from that desktop's own rows
+(cleaned), the full text and Send / Edit / Cancel. The web view shows route `direct` with the desktop
+id and cannot send it (`needs_desktop`, as for every remote route); the history says "Directly (another
+desktop)"; `chief.desktops` carries `canDirect`.
+
+Send (`chief_confirm_remote_direct`): an offline link is `Refused("offline")` and nothing is queued;
+the link, `control`, `canDirect` and the session still being unowned in the snapshot are checked
+again, a changed world keeps the card with a reason; then `peer.direct.send` goes out through
+`PeerHub::send_direct`, the card waits (`QueuedAtPeer`), an accepted answer is `QueuedInSession`, and
+`peer.command.status` resolves it to `Sent`; a lost answer is `Unknown` and is asked with
+`peer.command.status`, never sent again. Open remote proposals count against `MAX_OPEN`. The Chief
+prompt now says a remote command goes through a Mono, or directly only when the owner enabled direct
+sends on that desktop and no Mono owns the session, that the card is marked direct, and that the owner's
+click is always required.
+
+### Settings
+
+"Accept direct sends from peers" (master, default off) sits next to the commands and starts switches;
+the Confirm and Change dialogs show "Accept direct sends to sessions no Mono owns" (needs Control,
+cleared when going back to Read-only) with a warning that a direct send goes to the session without a
+Mono reviewing it. Turning either off, and Change, run the sweep.
+
+### Why direct is riskier than through a Mono, and the extra gates
+
+Through a Mono the text is reviewed by a model that knows the session, the app checks the bound send,
+and the Mono's own permission set limits what it does. A direct send has none of that, so: its own
+permission pair (off by default, `control` only); the project scope of the selection plus "no Mono at all
+owns it"; the app's own session rule (no chats, habit runs, workflows, workers, archived sessions);
+no field the primary could use to name a target other than the session id; the shared rate cap and
+idempotency; a fresh admission, selection and ownership check right before the text enters the
+session; the source line so the session knows where the text came from; and a sweep for every way the
+permission can end.
+
+### Deviations from the first design sketch
+
+- The wire answer keeps the word `queuedAtMono` for an accepted direct send (the reply type is shared);
+  the primary stores `QueuedInSession`.
+- `receive_direct` does not know which sessions are Chief or Mono chats (that is app data), so the app
+  applies `chief_session_commandable` after it and answers `unknownSession`.
+- The primary needs the session in a recent `chief.overview` of that desktop (not older than 10
+  minutes), because the roster snapshot lists only sessions Monos own.
+- `peer.status` takes the grant through a new `status_with(data, row, flags, request)`; the old
+  `status` is kept and never shows unowned sessions.
+
 ## Security model
 
 Assets: control of coding sessions on every machine (file edits, shell via sessions), source code
@@ -845,6 +1017,11 @@ app (not the model) enforces authority, text from sessions is untrusted.
 | P-13 | **Reserved or forged route ids.** A peer names `*new`, or a Mono id with text. | A route resolved to a local Mono, or injected text. | `*new` is not a valid Mono id and is rejected by the snapshot, the shape check, the reply parser and the grant; an old build finds no local Mono and refuses. | None. |
 | P-14 | **Start text injection.** The primary's name or the instruction carries a fake header or source line. | A Mono acts on text that only looks like the owner's. | The source line is one clean line with the header defanged (`source_regex`); the instruction is the confirmed text and the Mono may only start it through the bound `sessions.start` that the app checks. | None beyond P-3. |
 | P-15 | **A revoke or a switch races an accepted start.** | A start runs after the owner turned it off. | The bound start re-checks admission, selection and project; the sweeps fail the record `Failed("revoked")` and remove its outbox entry. | A start already past the check finishes. |
+| P-16 | **A compromised primary sends text straight into a session.** It calls `peer.direct.send`. | The text lands in a session that can edit files and run commands, with no Mono reviewing it. | Its own permission pair, off by default (executor switch, row `acceptDirect`, `control`); the session must be in a selected project and owned by no Mono at all; the app's session rule (no Chief or Mono chat, habit run, workflow, worker, archived session); shared rate cap and idempotency; the owner's click on the primary; audit lines on the executor; the source line in the delivered text. | **Accepted** with P-1 for a primary that is fully compromised and was granted direct sends. Grant it only for projects whose unowned sessions the owner is willing to hand over. |
+| P-17 | **A direct send reaches a session a Mono owns.** The primary names an owned session, or an owner appears between the read and the delivery. | The owner Mono is bypassed. | `receive_direct` refuses a session owned by any Mono (selected or not): `owned` when a selected Mono owns it, else `unknownSession` (P-19); the app checks ownership against the roster again right before delivery; `peer.status` lists only sessions no Mono owns, and only to a row with the grant. | None. |
+| P-18 | **A race between a revoke or switch and a direct send.** There is no Mono step to re-check. | A direct send is delivered after the owner turned it off. | The executor reads the host's row, flags, deny list and selection fresh immediately before the text is put in (same call); the sweep removes undelivered follow-up entries and fails the record. | A send already delivered finishes (G12). |
+| P-19 | **Probing for sessions.** A peer tries session ids to learn what exists. | Disclosure of sessions outside the selection. | A session outside the selection and one that does not exist answer the same `unknownSession`; the status rows list only selected projects. | None beyond P-4. |
+| P-20 | **Narrowed selection leaves queued work.** The owner removes a Mono or project but an accepted record stays. | Work delivered under a wider grant than the owner now allows. | `outside_selection` sweeps every live record outside the row's selection, per record, for commands, starts and direct sends. | A start or send already past its check finishes (G12). |
 
 ## Failure modes
 
@@ -976,6 +1153,38 @@ Phase 5 tests:
   Send of a start is `needs_desktop`, the cap of 5 open remote proposals; Settings switches and
   dialogs.
 
+Phase 6 tests:
+- Core: `peer_direct_allowed` truth table (kind, permission, master, row), `PEER_METHODS` includes
+  `peer.direct.send` (class Control) and Phone and Web still get `unsupported`, a Read peer is refused,
+  direct works with commands and starts off and commands and starts work with direct off;
+  `receive_direct`: shape, clock either way, replay (and an id of another kind is `invalid`), the rate
+  cap shared over commands, starts and direct sends (the 21st is `rate`), selection (outside project
+  and missing session answer alike), a session owned by a selected Mono is `owned` and one owned only by an unselected
+  Mono is `unknownSession`, an empty or other Mono selection still works; `peer.roster` `canDirect` only with the grant;
+  `peer.status` is byte identical without the grant and lists unowned sessions with it (not those
+  owned by an unselected Mono, not those outside the projects); the delivered text and the
+  neutralization of a forged header, source line and newline in the primary's name; the kind-aware sweep
+  and the follow-up removal; `outside_selection` for commands, starts and direct sends and the per
+  record sweep; the reserved `*direct` route (serde, not a Mono, dropped from snapshots and replies,
+  refused by a bound send); the host flag is kept only with `control` and survives `None`; the hostile
+  call test covers `peer.direct.send`.
+- GPUI: the executor end to end through the handler (idle: `Sent` and the session got the source line
+  and text; busy: `QueuedInSession`, then `Sent` through the follow-up sync and `peer.command.status`),
+  refusals for every switch, read only, deny and the feature, refused for an owned session, the Chief's
+  chat, a Mono's chat, an archived session, another project and a missing session, the shared rate cap
+  with the roster, the race (a revoke, a switch, a deny, a removed project and a new owner between the
+  read and the delivery each refuse and deliver nothing); the sweeps (revoke, deny, feature, both
+  switches, downgrade, removed project end the queued direct send and its follow-up entry; unrelated
+  changes do not; narrowing the Mono selection ends commands and starts per record; narrowing the
+  projects ends a start); `serve` for status, roster and the hostile call; the primary: propose is
+  refused offline, read only, `canDirect` false, owned, absent from the rows and with stale rows, the
+  direct card names the machine and "Directly, no Mono", Send writes one `peer.direct.send` with the
+  injected clock, every answer maps to a state, an offline Send is `Refused("offline")` with nothing
+  queued, a lost answer resolves by status and is never sent again, Send re-checks the link, the grant
+  and the owner, the web Send is `needs_desktop`, a remote direct route touches no local Mono or
+  session, the web and history labels; Settings: the master switch and the dialog switch with their
+  warning, off by default, independent of starts, dropped on Read-only.
+
 Manual (not CI): two real desktops through a real relay (pair, compare fingerprints, read, command,
 revoke mid-flight, executor offline).
 
@@ -998,7 +1207,9 @@ revoke mid-flight, executor offline).
 4. **Phase 4.** Change of primary (move the link and re-confirm), web UI for machines (read only).
 5. **Phase 5 (implemented).** Start sessions and create Monos on an executor, under a separate
    permission (`peer.start`, mirroring `chief.proposeStart`), own review. See "Phase 5: remote start".
-6. **Phase 6, only if wanted.** Remote direct send to unowned sessions.
+6. **Phase 6 (implemented).** Remote direct send to unowned sessions, under a separate permission
+   (`peer.direct.send`), plus the selection-narrowing sweep for every kind of record. See "Phase 6:
+   remote direct send".
 
 ## Risks
 

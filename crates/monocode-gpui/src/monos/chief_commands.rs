@@ -252,6 +252,18 @@ impl Monos {
         })
     }
 
+    /// Whether `session` is one the Chief may command at all: the checks of [`Self::chief_target`]
+    /// (it exists, is not archived, and is not a Mono's chat, the Chief's chat, a habit run, a
+    /// workflow question or a worker). The executor uses it for a direct send from another
+    /// desktop (phase 6), so a peer can reach no session the local Chief could not.
+    pub(super) fn chief_session_commandable(
+        &self,
+        session: i64,
+        cx: &gpui::App,
+    ) -> Result<(), String> {
+        self.chief_target(session, cx).map(|_| ())
+    }
+
     /// Where a command for `session` goes, from the Monos that own it. `wanted` is the Mono the
     /// owner picked when several own it.
     pub(super) fn chief_routing(

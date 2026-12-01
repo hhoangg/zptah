@@ -24,6 +24,7 @@ fn row(permission: Permission, accept: bool) -> Device {
         accept_starts: false,
         accept_mono_create: false,
         created_monos: Vec::new(),
+        accept_direct: false,
     }
 }
 
@@ -31,6 +32,7 @@ const ON: PeerFlags = PeerFlags {
     enabled: true,
     accept_peer_commands: true,
     accept_peer_starts: false,
+    accept_peer_direct: false,
 };
 
 fn roster() -> Roster {
@@ -528,6 +530,7 @@ fn admission_needs_the_feature_a_listed_control_row_and_both_toggles() {
         enabled: true,
         accept_peer_commands: false,
         accept_peer_starts: false,
+        accept_peer_direct: false,
     };
     assert_eq!(
         peer_admission(Some(&control), &off_toggle, &deny),
@@ -681,6 +684,7 @@ const STARTS_ON: PeerFlags = PeerFlags {
     enabled: true,
     accept_peer_commands: false,
     accept_peer_starts: true,
+    accept_peer_direct: false,
 };
 
 /// A control row with starts as asked (and commands as asked), selection `p1` / `m1`.
@@ -752,6 +756,7 @@ fn start_admission_needs_the_feature_a_listed_control_row_and_both_start_switche
     // The executor's start switch off, or the row's.
     let master_off = PeerFlags {
         accept_peer_starts: false,
+        accept_peer_direct: false,
         ..STARTS_ON
     };
     assert_eq!(
@@ -824,6 +829,7 @@ fn a_bound_start_passes_with_the_chief_off_and_is_refused_once_the_peer_loses_a_
     );
     let master_off = PeerFlags {
         accept_peer_starts: false,
+        accept_peer_direct: false,
         ..STARTS_ON
     };
     assert_eq!(
@@ -972,14 +978,30 @@ fn losing_only_the_start_permission_sweeps_only_the_starts_and_the_other_way_rou
         start_cmd(PEER, "p_s1", MIN, &roster),
         command(PEER, "p_c1", MIN, &roster),
     ];
-    let sweep = peer_revoked_kinds(&mut list, PEER, false, true);
+    let sweep = peer_revoked_kinds(
+        &mut list,
+        PEER,
+        SweepKinds {
+            commands: false,
+            starts: true,
+            directs: false,
+        },
+    );
     assert_eq!(sweep.failed.len(), 1);
     assert_eq!(
         list[0].proposal.state,
         ProposalState::Failed("revoked".into())
     );
     assert_eq!(list[1].proposal.state, ProposalState::QueuedAtMono);
-    let sweep = peer_revoked_kinds(&mut list, PEER, true, false);
+    let sweep = peer_revoked_kinds(
+        &mut list,
+        PEER,
+        SweepKinds {
+            commands: true,
+            starts: false,
+            directs: false,
+        },
+    );
     assert_eq!(sweep.failed.len(), 1);
     assert_eq!(
         list[1].proposal.state,
@@ -996,6 +1018,7 @@ fn a_record_is_admitted_by_the_permission_of_its_own_kind() {
     let both = PeerFlags {
         accept_peer_commands: true,
         accept_peer_starts: true,
+        accept_peer_direct: false,
         ..ON
     };
     let commands_only = start_row(true, false, false);
@@ -1078,6 +1101,7 @@ fn a_created_mono_is_granted_only_with_every_start_and_create_flag_and_never_a_r
             start_row(false, true, true),
             PeerFlags {
                 accept_peer_starts: false,
+                accept_peer_direct: false,
                 ..STARTS_ON
             },
         ),
