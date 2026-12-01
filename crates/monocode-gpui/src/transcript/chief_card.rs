@@ -416,21 +416,28 @@ impl TranscriptView {
                             .text_color(ink)
                             .child(card.state.clone()),
                     )
+                    // Left of the spacer, away from where Send was, so a double click on the
+                    // first Send can reach neither of them. The second button is not primary.
+                    .when(card.queued && !card.open, |d| {
+                        d.when(card.reconfirm, |d| {
+                            d.child(button(
+                                "reconfirm",
+                                "Confirm and send now",
+                                false,
+                                ChiefClick::Reconfirm,
+                            ))
+                        })
+                        .child(button(
+                            "cancel",
+                            "Cancel",
+                            false,
+                            ChiefClick::Cancel,
+                        ))
+                    })
                     .child(div().flex_1())
                     .when(card.open && card.editor.is_some(), |d| {
                         d.child(button("discard", "Discard", false, ChiefClick::Discard))
                             .child(button("save", "Save", true, ChiefClick::Save))
-                    })
-                    .when(card.queued && !card.open, |d| {
-                        d.child(button("cancel", "Cancel", false, ChiefClick::Cancel))
-                            .when(card.reconfirm, |d| {
-                                d.child(button(
-                                    "reconfirm",
-                                    "Confirm and send now",
-                                    true,
-                                    ChiefClick::Reconfirm,
-                                ))
-                            })
                     })
                     .when(card.open && card.editor.is_none(), |d| {
                         d.child(button("cancel", "Cancel", false, ChiefClick::Cancel))

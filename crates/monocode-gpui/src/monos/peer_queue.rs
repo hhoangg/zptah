@@ -61,6 +61,9 @@ impl Monos {
         let Some(desktop) = proposal.route.remote_desktop().map(str::to_owned) else {
             return Ok(false);
         };
+        if !self.chief_enabled() {
+            return Ok(false);
+        }
         let Some(link) = self.peer.hub.links.get(&desktop) else {
             return Ok(false);
         };
@@ -120,6 +123,20 @@ impl Monos {
         if self.peer.queue_busy {
             return;
         }
+        if !self.chief_enabled() {
+            // The Chief is off: nothing is offered, and an offer made before is withdrawn.
+            let offered: Vec<String> = self
+                .chief_proposals()
+                .iter()
+                .filter(|p| p.state == ProposalState::AwaitingReconfirm)
+                .map(|p| p.id.clone())
+                .collect();
+            for id in offered {
+                self.peer.queue_shown.remove(&id);
+                let _ = self.chief_commit(&id, |p| p.withdraw_reconfirm(), cx);
+            }
+            return;
+        }
         let queued: Vec<String> = self
             .chief_proposals()
             .iter()
@@ -134,7 +151,12 @@ impl Monos {
         // everything queued is dropped, fail closed.
         let rolled_back =
             now.saturating_add(peer_queue::QUEUE_SKEW_TOLERANCE_MS) < self.peer.queue_high;
-        self.peer.queue_high = self.peer.queue_high.max(now);
+        // After a rollback the new time is the reference, so later commands are not dropped too.
+        self.peer.queue_high = if rolled_back {
+            now
+        } else {
+            self.peer.queue_high.max(now)
+        };
         self.peer.queue_busy = true;
         for id in queued {
             if rolled_back {
@@ -155,11 +177,13 @@ impl Monos {
                 Check::Drop(why) => self.peer_queue_drop(&id, why, cx),
                 Check::Wait => {
                     if proposal.state == ProposalState::AwaitingReconfirm {
+                        self.peer.queue_shown.remove(&id);
                         let _ = self.chief_commit(&id, |p| p.withdraw_reconfirm(), cx);
                     }
                 }
                 Check::Ready => {
                     if proposal.state == ProposalState::QueuedOffline {
+                        self.peer.queue_shown.remove(&id);
                         let _ = self.chief_commit(&id, |p| p.offer_reconfirm(), cx);
                     }
                 }
@@ -267,6 +291,9 @@ impl Monos {
         id: &str,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        if !self.chief_enabled() {
+            return Err("The Chief is turned off".into());
+        }
         let now = self.peer_now();
         let proposal = self
             .chief_proposals()
@@ -296,6 +323,7 @@ impl Monos {
                 ));
             }
             Check::Wait => {
+                self.peer.queue_shown.remove(id);
                 let _ = self.chief_commit(id, |p| p.withdraw_reconfirm(), cx);
                 return Err(
                     "The desktop is not ready. It stays queued and you are asked again".into(),
@@ -371,8 +399,21 @@ impl Monos {
 
     /// The notes of a queued card and whether the second button shows. Remembers the digest and
     /// the time the card first showed it, which the click is checked against.
-    pub(super) fn peer_queue_card(&mut self, proposal: &Proposal, now: u64) -> (Vec<String>, bool) {
-        if !proposal.is_queued() {
+    pub(super) fn peer_queue_card(
+        &mut self,
+        proposal: &Proposal,
+        now: u64,
+        visible: bool,
+    ) -> (Vec<String>, bool) {
+        if !proposal.is_queued() || !visible {
+            // Not drawn anywhere: nothing counts as shown.
+            if proposal.is_queued() {
+                self.peer.queue_shown.remove(&proposal.id);
+                return (
+                    Vec::new(),
+                    proposal.state == ProposalState::AwaitingReconfirm,
+                );
+            }
             self.peer.queue_shown.remove(&proposal.id);
             return (Vec::new(), false);
         }

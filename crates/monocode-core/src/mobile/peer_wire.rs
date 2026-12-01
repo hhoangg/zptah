@@ -69,6 +69,8 @@ pub enum Refusal {
     /// Primary side: the Mono, its ownership of the session or the project changed while the
     /// command was queued.
     Changed,
+    /// Primary side: the owner cancelled a queued command.
+    Cancelled,
     /// Primary side: the pairing or the executor's key changed while the command was queued.
     Relinked,
 }
@@ -91,6 +93,7 @@ impl Refusal {
             Self::Expired => "expired",
             Self::Changed => "changed",
             Self::Relinked => "relinked",
+            Self::Cancelled => "cancelled",
         }
     }
 }

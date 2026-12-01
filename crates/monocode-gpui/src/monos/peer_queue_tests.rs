@@ -463,3 +463,60 @@ fn no_wire_or_mobile_method_can_queue_or_reconfirm() {
         );
     }
 }
+
+#[gpui::test]
+fn a_revoked_link_or_a_missing_roster_does_not_queue(cx: &mut TestAppContext) {
+    let f = ready(cx);
+    queue_on(&f, cx);
+    let id = proposed(&f, 12, cx);
+    down(&f.exec[0]);
+    poll(&f, cx);
+    f.w.manager.update(cx, |m, _| {
+        m.peer.hub.links.get_mut("exec-1").unwrap().snapshot = None;
+    });
+    confirm(&f.w, &id, cx).unwrap();
+    assert_eq!(state(&f, &id, cx), ProposalState::Refused("offline".into()));
+    assert!(proposal(&f.w, &id, cx).queue.is_none());
+}
+
+#[gpui::test]
+fn a_withdrawn_offer_forgets_when_the_card_was_shown(cx: &mut TestAppContext) {
+    let f = ready(cx);
+    queue_on(&f, cx);
+    let id = queued(&f, 12, cx);
+    back(&f, Permission::Control, mono(&[12]), cx);
+    assert!(
+        f.w.manager
+            .update(cx, |m, _| m.peer.queue_shown.contains_key(&id))
+    );
+    down(&f.exec[0]);
+    poll(&f, cx);
+    assert!(
+        !f.w.manager
+            .update(cx, |m, _| m.peer.queue_shown.contains_key(&id))
+    );
+}
+
+#[gpui::test]
+fn a_clock_rollback_does_not_drop_commands_queued_afterwards(cx: &mut TestAppContext) {
+    let f = ready(cx);
+    queue_on(&f, cx);
+    let first = queued(&f, 12, cx);
+    set_clock(&f, T0 + 50 * 60_000, cx);
+    poll(&f, cx);
+    set_clock(&f, T0 + 5 * 60_000, cx);
+    poll(&f, cx);
+    assert_eq!(
+        state(&f, &first, cx),
+        ProposalState::Refused("clock".into())
+    );
+    // Commands queued after the rollback are kept, also across a small further step back.
+    back(&f, Permission::Control, mono(&[12, 13]), cx);
+    let second = proposed(&f, 13, cx);
+    down(&f.exec[0]);
+    poll(&f, cx);
+    confirm(&f.w, &second, cx).unwrap();
+    set_clock(&f, T0 + 5 * 60_000 - 30_000, cx);
+    poll(&f, cx);
+    assert_eq!(state(&f, &second, cx), ProposalState::QueuedOffline);
+}

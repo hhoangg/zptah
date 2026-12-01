@@ -75,7 +75,9 @@ fn chip(proposal: &Proposal, roster: &Roster, hub: &PeerHub) -> (String, ChiefTo
             ("Offline, not sent".into(), ChiefTone::Bad)
         }
         ProposalState::Refused(reason)
-            if proposal.queue.is_some() && proposal.route.remote_desktop().is_some() =>
+            if proposal.queue.is_some()
+                && proposal.confirmed_at.is_none()
+                && proposal.route.remote_desktop().is_some() =>
         {
             (
                 format!("Queued command dropped, not sent: {reason}"),
@@ -312,7 +314,8 @@ impl Monos {
         let mut relays = full.clone();
         if enabled {
             for proposal in self.chief_proposals().to_vec() {
-                let (queue_notes, reconfirm) = self.peer_queue_card(&proposal, self.peer_now());
+                let (queue_notes, reconfirm) =
+                    self.peer_queue_card(&proposal, self.peer_now(), self.chief_chat.is_some());
                 let notes = if proposal.is_open() {
                     self.chief_card_notes(&proposal, cx)
                         .into_iter()
@@ -378,7 +381,10 @@ impl Monos {
     /// The panel on the Chief, from the tray and the "Ask Chief" shortcut. Nothing opens while
     /// the Chief is off.
     pub(crate) fn open_chief_panel(&mut self, cx: &mut Context<Self>) {
+        // A card shown while the panel was closed was not seen: its clock starts again.
+        self.peer.queue_shown.clear();
         self.open_floating(CHIEF_ID.into(), cx);
+        self.chief_sync_cards(cx);
     }
 
     // ---- The rail ----
