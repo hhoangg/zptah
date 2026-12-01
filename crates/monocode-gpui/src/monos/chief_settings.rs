@@ -2,14 +2,20 @@
 //! may do, and its soul and memory. Every control writes through `Monos::update_chief`, so the
 //! open chat follows the change the way a Mono's settings do.
 use super::chief::home_dir;
+use super::emoji_ui::{
+    CHIEF_NEW_PACKS, CHIEF_SUBTITLE, EmojiAction, LibraryView, SELECT_PRIORITY, emoji_sections,
+    open_frequency_select,
+};
 use super::panels::{
     LookChanged, LookEditor, button, card, heading, setting, switch_setting, switch_track,
 };
 use super::*;
+use crate::popover::{ChoiceEvent, Choices};
 use crate::{
     pickers::{ModelList, ModelPicked},
     popover::{MenuAction, MenuItem},
 };
+use monocode_core::mono::emoji::Frequency;
 use monocode_core::mono::{chief as core_chief, files, memory};
 
 /// What the Chief's chat runs at when no effort is chosen (`Monos::ensure_chief_chat`).
@@ -36,6 +42,9 @@ pub(crate) struct ChiefSettings {
     model_anchor: AnchorSlot,
     effort_anchor: AnchorSlot,
     account_anchor: AnchorSlot,
+    /// The emoji "How often" list and where it opens from.
+    emoji_select: Option<Choices<Frequency>>,
+    emoji_anchor: AnchorSlot,
     /// The catalog whose lookup was started, so it is asked for once.
     discovered: Option<(Kind, monocode_core::accounts::Profile)>,
     error: Option<String>,
@@ -94,6 +103,8 @@ impl ChiefSettings {
             model_anchor: AnchorSlot::default(),
             effort_anchor: AnchorSlot::default(),
             account_anchor: AnchorSlot::default(),
+            emoji_select: None,
+            emoji_anchor: AnchorSlot::default(),
             discovered: None,
             error: None,
             expanded: HashSet::new(),
@@ -407,6 +418,72 @@ impl ChiefSettings {
         self.show(menu, self.account_anchor.clone(), 228., vec![picked], cx);
     }
 
+    // ---- Emoji ----
+
+    /// A control of the Emoji section, the same cards a Mono's Emoji page draws.
+    fn emoji_act(&mut self, action: EmojiAction, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            EmojiAction::Switch => self.update(|c| c.emoji.enabled = !c.emoji.enabled, cx),
+            EmojiAction::Frequency => self.emoji_open_select(window, cx),
+            EmojiAction::Pack(pack) => self.update(
+                move |c| {
+                    let now = c.emoji.uses(&pack);
+                    c.emoji.set_pack(&pack, !now);
+                },
+                cx,
+            ),
+            EmojiAction::Manage => self.monos.update(cx, |_, cx| cx.emit(ShowEmojiLibrary)),
+        }
+    }
+
+    fn emoji_open_select(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(open) = self.emoji_select.take() {
+            open.close(window, cx);
+            cx.notify();
+            return;
+        }
+        self.emoji_select = Some(open_frequency_select(
+            self.chief(cx).emoji.frequency,
+            &self.emoji_anchor,
+            window,
+            cx,
+            |this, event, window, cx| {
+                if let Some(open) = this.emoji_select.take() {
+                    open.close(window, cx);
+                }
+                if let ChoiceEvent::Picked(frequency) = event {
+                    this.update(|c| c.emoji.frequency = frequency, cx);
+                }
+                cx.notify();
+            },
+        ));
+        cx.notify();
+    }
+
+    /// The Emoji section: the switch and frequency, then the packs of the shared library.
+    fn emoji_section(
+        &mut self,
+        chief: &core_chief::Chief,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let view = LibraryView::read(self.monos.read(cx).emoji_store.read(cx));
+        let mut section = vec![heading("Emoji", Some(CHIEF_SUBTITLE)).into_any_element()];
+        section.extend(
+            emoji_sections(
+                &chief.emoji,
+                &view,
+                None,
+                &self.emoji_anchor,
+                ("the Chief", CHIEF_NEW_PACKS),
+                Self::emoji_act,
+                cx,
+            )
+            .into_iter()
+            .map(|part| div().pb_3().child(part).into_any_element()),
+        );
+        section
+    }
+
     // ---- Drawing ----
 
     fn picker_button(
@@ -482,14 +559,7 @@ impl gpui::Render for ChiefSettings {
             })
             .unwrap_or_else(|| "App default".into());
         let facts: Vec<String> = self.memory.clone().unwrap_or_default();
-        // Opened from the main view's History button: the history comes first.
-        let mut history = Some(self.history_section(cx));
-        let history_top = self
-            .monos
-            .read(cx)
-            .chief_history_first()
-            .then(|| history.take())
-            .flatten();
+        let history = self.history_section(cx);
         let body = div()
             .id("chief-settings")
             .debug_selector(|| "chief-settings".into())
@@ -511,7 +581,6 @@ impl gpui::Render for ChiefSettings {
                         self.switch("chief-enabled", "Turn the Chief on", chief.enabled, |c, on| c.enabled = on, cx),
                     )),
             )
-            .when_some(history_top, |d, history| d.child(history))
             .when_some(status, |d, status| {
                 d.child(
                     div()
@@ -639,7 +708,8 @@ impl gpui::Render for ChiefSettings {
                         .border_color(content(0.04)),
                     ),
             )
-            .when_some(history, |d, history| d.child(history))
+            .children(self.emoji_section(&chief, cx))
+            .child(history)
             .child(heading("Soul", Some("Standing instructions the Chief keeps in every conversation.")))
             .child(
                 card().child(
@@ -714,6 +784,11 @@ impl gpui::Render for ChiefSettings {
         div()
             .size_full()
             .child(body)
+            .children(
+                self.emoji_select
+                    .as_ref()
+                    .map(|select| select.popover(&self.emoji_anchor, SELECT_PRIORITY, cx)),
+            )
             .children(self.open.as_ref().map(|open| {
                 menu_popover(&open.menu, Anchor::Slot(open.anchor.clone()), cx)
                     .align(crate::popover::Align::Start)

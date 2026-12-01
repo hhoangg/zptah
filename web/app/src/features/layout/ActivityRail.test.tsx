@@ -237,8 +237,8 @@ describe("activity rail", () => {
     h.workflows = true;
     mountSlot(<Rail />);
     const actions = await screen.findByTestId("rail-actions");
-    expect([...actions.querySelectorAll("a, button")].map((el) => el.getAttribute("aria-label"))).toEqual(["Cloud", "Workflows", "Desktop settings", "Account"]);
-    expect(within(actions).getByRole("link", { name: "Workflows" })).toHaveAttribute("href", "/d/d1/workflows");
+    expect([...actions.querySelectorAll("a, button")].map((el) => el.getAttribute("aria-label"))).toEqual(["Cloud", "Workflows, Beta", "Desktop settings", "Account"]);
+    expect(within(actions).getByRole("link", { name: "Workflows, Beta" })).toHaveAttribute("href", "/d/d1/workflows");
   });
 
   it("opens the account menu with Settings, Desktops and Install app, and has no monitor or download icon on the rail", async () => {

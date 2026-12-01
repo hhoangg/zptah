@@ -88,6 +88,13 @@ describe("the list", () => {
     expect(review.getByText("Waiting for you")).toBeInTheDocument();
   });
 
+  it("marks the page title as Beta without changing the heading's name", async () => {
+    mount();
+    const title = await screen.findByRole("heading", { level: 1, name: "Workflows" });
+    expect(title.nextElementSibling).toBe(screen.getByTestId("beta-badge"));
+    expect(screen.getByTestId("beta-badge")).toHaveTextContent("Beta");
+  });
+
   it("shows the empty state", async () => {
     FIXTURE_HANDLERS["workflows.list"] = (() => ({ workflows: [] })) as never;
     mount();

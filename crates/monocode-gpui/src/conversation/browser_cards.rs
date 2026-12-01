@@ -251,8 +251,9 @@ impl Conversation {
         let mut ink = shell_fill();
         ink.a = 1.;
         let mut actions = div()
-            .flex_shrink_0()
             .flex()
+            .flex_wrap()
+            .justify_end()
             .items_center()
             .gap(px(6.))
             .child(
@@ -374,15 +375,23 @@ impl Conversation {
                 }
             }))
             .flex()
-            .items_start()
-            .gap(px(10.))
+            .flex_col()
+            .gap(px(4.))
             .child(
-                icon("square-lock", 14.)
-                    .text_color(gpui::rgb(0xfbbf24))
-                    .mt(px(9.)),
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(10.))
+                    .child(
+                        icon("square-lock", 14.)
+                            .text_color(gpui::rgb(0xfbbf24))
+                            .mt(px(9.)),
+                    )
+                    .child(div().min_w_0().flex_1().child(body)),
             )
-            .child(div().min_w_0().flex_1().child(body))
-            .child(div().pt(px(6.)).child(actions))
+            // Under the text, not beside it: a narrow chat (the floating panel is 440px) would
+            // squeeze the text to nothing and push the buttons out of the window.
+            .child(div().flex().justify_end().pb(px(6.)).child(actions))
             .into_any_element()
     }
 

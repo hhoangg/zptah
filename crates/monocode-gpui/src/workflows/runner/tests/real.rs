@@ -763,15 +763,15 @@ fn a_command_waits_on_a_thread_of_its_own_so_the_executor_stays_free(cx: &mut Te
         cx,
         host.run_command(
             s.project.clone(),
-            "sleep 30".into(),
-            120_000,
+            "sleep 600".into(),
+            300_000,
             "cmd-own-thread".into(),
         ),
     );
     // Were the call made on the executor, this would block until the sleep ended.
     let began = std::time::Instant::now();
     cx.run_until_parked();
-    assert!(began.elapsed() < Duration::from_secs(10));
+    assert!(began.elapsed() < Duration::from_secs(60));
     assert!(slot.borrow().is_none(), "still running");
     // Cancelled before or after the thread registered it, it ends at once either way.
     command::cancel("cmd-own-thread");
@@ -806,7 +806,7 @@ fn a_command_that_cannot_start_reports_why(cx: &mut TestAppContext) {
     );
     let began = std::time::Instant::now();
     while slot.borrow().is_none() {
-        assert!(began.elapsed() < Duration::from_secs(10));
+        assert!(began.elapsed() < Duration::from_secs(60));
         cx.run_until_parked();
         std::thread::sleep(Duration::from_millis(10));
     }

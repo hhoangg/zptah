@@ -300,13 +300,38 @@ impl Shell {
                 .child(self.project_rail_compact_actions(cx))
                 .child(div().min_h(px(8.)).flex_1())
                 .child(
-                    div().w_full().py(px(6.)).flex().justify_center().child(
-                        icon_button("rail-settings", "Settings", "settings")
-                            .size(px(32.))
-                            .on_click(cx.listener(|this, _, w, cx| {
-                                this.open_settings(crate::settings::Section::General, w, cx)
-                            })),
-                    ),
+                    div()
+                        .w_full()
+                        .py(px(6.))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(6.))
+                        // The same options menu the Focused sidebar opens from its header.
+                        .when(self.workspace.classic_layout, |d| {
+                            d.child(
+                                icon_button(
+                                    "rail-sidebar-options",
+                                    "Sidebar options",
+                                    "more-horizontal",
+                                )
+                                .debug_selector(|| "rail-sidebar-options".into())
+                                .aria_expanded(self.menu_open(&MenuTarget::SidebarOptions))
+                                .size(px(32.))
+                                .relative()
+                                .child(self.sidebar_options_anchor.probe())
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| this.toggle_sidebar_options(window, cx),
+                                )),
+                            )
+                        })
+                        .child(
+                            icon_button("rail-settings", "Settings", "settings")
+                                .size(px(32.))
+                                .on_click(cx.listener(|this, _, w, cx| {
+                                    this.open_settings(crate::settings::Section::General, w, cx)
+                                })),
+                        ),
                 )
                 .into_any();
         }
@@ -538,38 +563,65 @@ impl Shell {
             })
             .child(
                 div()
-                    .id("rail-settings")
-                    .debug_selector(|| "rail-settings".into())
-                    .role(Role::Button)
-                    .aria_label("Settings")
-                    .cursor_pointer()
-                    .h(px(32.))
-                    .px_2()
-                    .rounded_md()
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .text_size(px(14.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(content(0.5))
-                    .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
-                    .child(icon("settings", 16.).text_color(content(0.35)))
-                    .when(!compact, |d| {
-                        d.child(div().flex_1().child("Settings")).child(
-                            div()
-                                .font_weight(FontWeight::NORMAL)
-                                .text_size(px(11.))
-                                .text_color(content(0.4))
-                                .child(if cfg!(target_os = "macos") {
-                                    "⌘,"
-                                } else {
-                                    "Ctrl ,"
-                                }),
+                    .gap_px()
+                    .when(compact, |d| d.flex_col())
+                    .child(
+                        div()
+                            .id("rail-settings")
+                            .debug_selector(|| "rail-settings".into())
+                            .role(Role::Button)
+                            .aria_label("Settings")
+                            .cursor_pointer()
+                            .h(px(32.))
+                            .px_2()
+                            .rounded_md()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(content(0.5))
+                            .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
+                            .child(icon("settings", 16.).text_color(content(0.35)))
+                            .when(!compact, |d| {
+                                d.child(div().flex_1().child("Settings")).child(
+                                    div()
+                                        .font_weight(FontWeight::NORMAL)
+                                        .text_size(px(11.))
+                                        .text_color(content(0.4))
+                                        .child(if cfg!(target_os = "macos") {
+                                            "⌘,"
+                                        } else {
+                                            "Ctrl ,"
+                                        }),
+                                )
+                            })
+                            .when(!compact, |d| d.flex_1().min_w_0())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_settings(crate::settings::Section::General, window, cx)
+                            })),
+                    )
+                    // The classic rails have no sessions column, so the same options menu the
+                    // Focused sidebar opens from its header is reached from here.
+                    .when(self.workspace.classic_layout, |d| {
+                        d.child(
+                            icon_button(
+                                "rail-sidebar-options",
+                                "Sidebar options",
+                                "more-horizontal",
+                            )
+                            .debug_selector(|| "rail-sidebar-options".into())
+                            .aria_expanded(self.menu_open(&MenuTarget::SidebarOptions))
+                            .size(px(32.))
+                            .relative()
+                            .child(self.sidebar_options_anchor.probe())
+                            .on_click(cx.listener(
+                                |this, _, window, cx| this.toggle_sidebar_options(window, cx),
+                            )),
                         )
-                    })
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_settings(crate::settings::Section::General, window, cx)
-                    })),
+                    }),
             )
             .into_any()
     }
@@ -665,6 +717,8 @@ impl Shell {
                         .role(Role::Button)
                         .aria_label(if unread {
                             "Inbox, new items".to_string()
+                        } else if label == "Workflows" {
+                            "Workflows, Beta".to_string()
                         } else if open_count > 0 {
                             format!("{label}, {open_count} open")
                         } else {
@@ -688,7 +742,18 @@ impl Shell {
                         } else {
                             0.35
                         })))
-                        .child(div().flex_1().child(label))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(label)
+                                .when(label == "Workflows", |d| {
+                                    d.child(crate::beta_badge::beta_badge("workflows-rail"))
+                                }),
+                        )
                         .when(open_count > 0, |row| {
                             row.child(
                                 div()
@@ -917,6 +982,10 @@ impl Shell {
                         .size(px(32.))
                         .relative()
                         .when(selected, |d| d.bg(content(0.1)))
+                        // The icon-only rail has no room for the pill; the label carries it.
+                        .when(view == workspace::AppView::Workflows, |d| {
+                            d.aria_label("Workflows, Beta")
+                        })
                         .when(view == workspace::AppView::Inbox && inbox_unread, |d| {
                             d.child(
                                 div()

@@ -63,6 +63,15 @@ pub fn origin_of(url: &str) -> Option<String> {
     Some(parsed.origin().ascii_serialization())
 }
 
+/// Whether `url` is Chromium's own error page (`chrome-error://chromewebdata/`): the page the tab
+/// shows when the address did not load. It is never read, but it is a failed load, not a page
+/// this Mono may not use: the one place that tells the two apart.
+pub fn load_failed(url: &str) -> bool {
+    let url = url.trim();
+    url.len() > "chrome-error:".len()
+        && url.as_bytes()[.."chrome-error:".len()].eq_ignore_ascii_case(b"chrome-error:")
+}
+
 /// The browser extension stores (Chrome Web Store, Edge Add-ons) are never read.
 fn is_web_store(url: &str) -> bool {
     let Ok(parsed) = url::Url::parse(url) else {

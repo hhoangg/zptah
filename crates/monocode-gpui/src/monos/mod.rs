@@ -30,6 +30,9 @@ mod chief_start_tests;
 mod chief_tests;
 mod chief_ui;
 pub(crate) use chief_ui::CHIEF_ID;
+pub(crate) use floating::placeholder_surface;
+#[cfg(test)]
+pub(crate) use floating::tests as floating_tests;
 #[cfg(test)]
 mod chief_ui_tests;
 mod chief_web;
@@ -199,8 +202,6 @@ pub(crate) struct Monos {
     chief_sync_pending: bool,
     /// Whether the open Monos' chats were last configured with the Chief's rules.
     chief_rules_applied: bool,
-    /// Settings > Chief shows its History section first (the main view's History button).
-    chief_history_first: bool,
     /// What the last click on a card was refused with, by proposal id.
     chief_card_errors: HashMap<String, String>,
     /// The inline editors of cards being edited, by proposal id.
@@ -672,7 +673,6 @@ impl Monos {
             chief_notice: None,
             chief_sync_pending: false,
             chief_rules_applied: false,
-            chief_history_first: false,
             chief_card_errors: HashMap::new(),
             chief_editors: HashMap::new(),
             chief_notified: HashSet::new(),

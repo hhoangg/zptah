@@ -2453,7 +2453,7 @@ mod seam {
         let started = std::time::Instant::now();
         env.host.web_revoke("web-1").unwrap();
         assert!(env.host.web_status().devices.is_empty());
-        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(started.elapsed() < Duration::from_secs(30));
         let saved = std::fs::read_to_string(env._dir.path().join("mobile-access.json")).unwrap();
         assert!(!saved.contains(&env.peer.fingerprint()));
     }

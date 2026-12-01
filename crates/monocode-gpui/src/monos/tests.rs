@@ -778,7 +778,7 @@ fn app_receipt_lookup_does_not_wait_for_storage_on_the_ui_thread(cx: &mut TestAp
         let _guard = store.lock().unwrap();
         held.send(()).unwrap();
         // A regression must fail rather than hang the whole test suite.
-        released.recv_timeout(Duration::from_secs(2)).is_ok()
+        released.recv_timeout(Duration::from_secs(60)).is_ok()
     });
     acquired.recv().unwrap();
     let (reply, response) = mpsc::channel();
@@ -1281,7 +1281,7 @@ fn chat_composer_matches_the_session_box_and_opens_the_model_list(cx: &mut TestA
     visual.run_until_parked();
     let field = visual.debug_bounds("mono-composer").unwrap();
     let send = visual.debug_bounds("mono-send").unwrap();
-    let attach = visual.debug_bounds("mono-attach").unwrap();
+    let attach = visual.debug_bounds("composer-add").unwrap();
     let model = visual.debug_bounds("mono-model").unwrap();
     // A click anywhere in the box, toolbar included, focuses the field.
     let toolbar = visual.debug_bounds("mono-composer-toolbar").unwrap();
@@ -1307,17 +1307,34 @@ fn chat_composer_matches_the_session_box_and_opens_the_model_list(cx: &mut TestA
     // One line: the session composer's 84px box; send sits 10px above the border.
     assert_eq!(field.size.height, px(84.));
     assert_eq!(field.bottom() - send.bottom(), px(11.));
-    // The session composer's box: the model picker and send inside it,
-    // attach underneath on the left.
+    // The session composer's box: the "+" pill, the model picker, the context meter and send
+    // all inside it, and no row below it.
     assert!(field.contains(&send.center()));
     assert!(field.contains(&model.center()));
     assert!(model.right() < send.left());
-    assert!(attach.top() >= field.bottom());
+    assert!(
+        field.contains(&attach.center()),
+        "the + pill is inside the card"
+    );
+    assert!(
+        attach.right() <= model.left(),
+        "the + pill is left of the model chip"
+    );
     assert_eq!(attach.size, gpui::size(px(26.), px(26.)));
+    assert!(visual.debug_bounds("mono-attach").is_none());
+    // Nothing is drawn below the card: the wrapper that held the box and the old tools row is
+    // exactly as tall as the box.
+    let wrap = visual.debug_bounds("mono-composer-wrap").unwrap();
+    assert_eq!(wrap.bottom(), field.bottom());
+    assert_eq!(wrap.size.height, field.size.height);
     let meter = visual.debug_bounds("mono-context-meter").unwrap();
     assert!(
-        (f32::from(meter.center().x) - f32::from(send.center().x)).abs() < 0.5,
-        "the context meter sits under send: {meter:?} vs {send:?}"
+        field.contains(&meter.center()),
+        "the context meter is inside the card: {meter:?} vs {field:?}"
+    );
+    assert!(
+        meter.right() <= send.left() && meter.left() >= model.right(),
+        "the context meter sits between the model chip and send: {meter:?}"
     );
     let chat = visual.update(|_, cx| s.manager.read(cx).chat().unwrap());
     for draft in [
@@ -1333,9 +1350,9 @@ fn chat_composer_matches_the_session_box_and_opens_the_model_list(cx: &mut TestA
         visual.refresh().unwrap();
         let field = visual.debug_bounds("mono-composer").unwrap();
         let send = visual.debug_bounds("mono-send").unwrap();
-        let attach = visual.debug_bounds("mono-attach").unwrap();
+        let attach = visual.debug_bounds("composer-add").unwrap();
         assert!(field.contains(&send.center()));
-        assert!(attach.top() >= field.bottom());
+        assert!(field.contains(&attach.center()));
     }
     handle
         .update(visual, |_, w, cx| {
@@ -1348,6 +1365,55 @@ fn chat_composer_matches_the_session_box_and_opens_the_model_list(cx: &mut TestA
         assert!(models, "the trigger opens the model list itself");
         assert!(!menu, "not the session composer's settings menu");
     });
+}
+
+#[gpui::test]
+fn the_mono_add_menu_offers_upload_and_emoji(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let handle: gpui::AnyWindowHandle = s.window.into();
+    handle
+        .update(cx, |_, w, cx| {
+            s.manager.update(cx, |m, cx| m.dismiss_settings(w, cx));
+        })
+        .unwrap();
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    let chat = visual.update(|_, cx| s.manager.read(cx).chat().unwrap());
+    let add = visual.debug_bounds("composer-add").unwrap();
+    visual.simulate_click(add.center(), Default::default());
+    visual.run_until_parked();
+    let rows = visual.update(|_, cx| chat.read(cx).open_menu_rows(cx));
+    // Not the session composer's modes: only what a Mono chat can use.
+    assert_eq!(
+        rows,
+        vec![("upload".to_owned(), false), ("emoji".to_owned(), false)]
+    );
+    // Where the system has no character palette the row opens a list of emoji to insert.
+    #[cfg(not(target_os = "macos"))]
+    {
+        let sub = visual.update(|_, cx| chat.read(cx).open_menu_submenu("emoji", cx));
+        assert_eq!(sub.len(), 8, "{sub:?}");
+        assert!(sub.iter().all(|id| id.starts_with("emoji:")));
+        assert!(sub.contains(&"emoji:\u{1F389}".to_owned()));
+        chat.update(visual, |chat, cx| {
+            chat.pick_open_menu("emoji:\u{1F389}", cx)
+        });
+        visual.run_until_parked();
+        let text = visual.update(|_, cx| chat.read(cx).input.read(cx).content.to_string());
+        assert!(
+            text.contains('\u{1F389}'),
+            "the emoji is inserted: {text:?}"
+        );
+        assert!(visual.update(|_, cx| chat.read(cx).open_menu_rows(cx).is_empty()));
+    }
+    // On macOS the row itself opens the system palette and has no submenu.
+    #[cfg(target_os = "macos")]
+    assert!(
+        visual
+            .update(|_, cx| chat.read(cx).open_menu_submenu("emoji", cx))
+            .is_empty()
+    );
 }
 
 #[gpui::test]

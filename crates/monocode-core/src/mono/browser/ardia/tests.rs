@@ -50,6 +50,9 @@ pub(super) type CloseHook = Box<dyn FnOnce(&mut State) + Send>;
 /// Runs once when the fake gets the next command of this name.
 pub(super) type CmdHook = (String, CloseHook);
 
+/// Looks at every command that reaches the fake.
+pub type RunHook = Box<dyn FnMut(&[String]) + Send>;
+
 #[derive(Default)]
 pub(super) struct State {
     pub up: bool,
@@ -66,6 +69,10 @@ pub(super) struct State {
     /// Tabs Ardia has open (ids of `tabs open`).
     pub tabs: Vec<String>,
     pub calls: Vec<Vec<String>>,
+    /// The timeout each of `calls` was given (the same order).
+    pub timeouts: Vec<Duration>,
+    /// Runs on every command that reaches the fake, before it is answered.
+    pub on_run: Option<RunHook>,
     /// The page text of a snapshot.
     pub snapshot: Option<String>,
     /// Lines the event stream gives.
@@ -74,6 +81,8 @@ pub(super) struct State {
     pub gone_on_next_browse: bool,
     /// `tabs open` makes the tab but the answer never comes (the process timed out).
     pub open_times_out: bool,
+    /// Runs once, inside the next `tabs open` (Ardia shows a window for it).
+    pub on_open: Option<Box<dyn FnOnce() + Send>>,
     /// The profile of each open tab.
     pub tab_profile: HashMap<String, String>,
     /// The event stream ends at once instead of staying open.
@@ -142,6 +151,9 @@ pub(super) struct State {
     pub act_error: Option<String>,
     /// The POSTs `press Enter` reports (URLs), when it navigates.
     pub posts: Vec<String>,
+    /// What `cdp Page.getNavigationHistory` answers: the current index and the entries (address
+    /// and `transitionType`). `None`: the command is refused (an Ardia that has no `cdp`).
+    pub nav_history: Option<(usize, Vec<(String, String)>)>,
     /// The profile the window shows (`""`: `default`). A click on an element with `opens_popup`
     /// (or a link with a `target`) switches it to the Mono's profile, as Ardia 0.7.0 did.
     pub window_profile: String,
@@ -199,6 +211,15 @@ pub(super) struct State {
     pub flow_changes_each_show: bool,
     /// A `flow save` is refused with this message.
     pub flow_save_refused: Option<String>,
+    // ---- a page that has not committed yet (see `load_failed_tests`) ----
+    /// What the bind reply reports as `url` (`Value::Null`: no address yet).
+    pub bind_url: Option<Value>,
+    /// What the `open` reply reports as `url`.
+    pub open_url: Option<Value>,
+    /// What `back`, `forward` and `reload` report as `url`.
+    pub history_url: Option<Value>,
+    /// What the next `get url` calls answer, in order; then the tab's own address.
+    pub get_urls: std::collections::VecDeque<Value>,
 }
 
 /// The `targetId` the bind reply gives the bound tab (the recorded one).
@@ -243,9 +264,14 @@ impl Runner for FakeRunner {
     fn executable(&self) -> Option<PathBuf> {
         self.has_cli.then(|| PathBuf::from("/fake/ardia"))
     }
-    fn run(&self, args: &[String], _timeout: Duration) -> Result<Output, RunFailure> {
+    fn run(&self, args: &[String], timeout: Duration) -> Result<Output, RunFailure> {
         let mut st = self.lock();
         st.calls.push(args.to_vec());
+        st.timeouts.push(timeout);
+        if let Some(mut hook) = st.on_run.take() {
+            hook(args);
+            st.on_run = Some(hook);
+        }
         let arg = |i: usize| args.get(i).map(String::as_str).unwrap_or("");
         if !st.up {
             return Ok(Output {
@@ -370,6 +396,9 @@ impl Runner for FakeRunner {
                 let id = format!("tab-fake-{}", st.next_tab);
                 st.tabs.push(id.clone());
                 st.tab_profile.insert(id.clone(), arg(4).to_owned());
+                if let Some(hook) = st.on_open.take() {
+                    hook();
+                }
                 if st.open_times_out {
                     return Err(RunFailure::TimedOut);
                 }
@@ -480,6 +509,9 @@ impl Runner for FakeRunner {
                         let mut reply = json_of(BIND);
                         reply["data"]["appTabId"] = json!(id);
                         reply["data"]["url"] = json!(st.url);
+                        if let Some(url) = st.bind_url.clone() {
+                            reply["data"]["url"] = url;
+                        }
                         if st.bind_no_target {
                             if let Some(data) = reply["data"].as_object_mut() {
                                 data.remove("targetId");
@@ -489,7 +521,18 @@ impl Runner for FakeRunner {
                     }
                     ["get", "url"] => {
                         let mut reply = json_of(GET_URL);
-                        reply["data"]["url"] = json!(st.url);
+                        reply["data"]["url"] = match st.get_urls.pop_front() {
+                            // `{"fail": "<code>"}` makes this `get url` fail with that code.
+                            Some(url) if url["fail"].is_string() => {
+                                return Ok(Output {
+                                    code: 1,
+                                    stdout: json!({"success": false, "data": null, "error": "failed", "code": url["fail"]}).to_string(),
+                                    stderr: String::new(),
+                                });
+                            }
+                            Some(url) => url,
+                            None => json!(st.url),
+                        };
                         ok(reply.to_string())
                     }
                     ["open"] => {
@@ -497,7 +540,7 @@ impl Runner for FakeRunner {
                         let landed = st.redirects.get(url).cloned().unwrap_or(url.to_owned());
                         st.url = landed.clone();
                         let mut reply = json_of(OPEN);
-                        reply["data"]["url"] = json!(landed);
+                        reply["data"]["url"] = st.open_url.clone().unwrap_or(json!(landed));
                         ok(reply.to_string())
                     }
                     ["snapshot", ..] => {
@@ -527,7 +570,7 @@ impl Runner for FakeRunner {
                     }
                     ["back"] | ["forward"] | ["reload"] => {
                         let mut reply = json_of(BACK);
-                        reply["data"]["url"] = json!(st.url);
+                        reply["data"]["url"] = st.history_url.clone().unwrap_or(json!(st.url));
                         ok(reply.to_string())
                     }
                     ["close"] => browse_ok(json!({"closed": true, "tabs": 0, "keptOpen": []})),
@@ -629,6 +672,8 @@ pub(super) struct FakePlatform {
     pub can_launch: bool,
     /// Launching brings Ardia up.
     pub launch_works: bool,
+    /// Launching shows Ardia and brings it to the front (it opened a window).
+    pub launch_shows: bool,
     pub hidden: Mutex<Option<bool>>,
     pub launches: AtomicUsize,
     pub quits: AtomicUsize,
@@ -641,7 +686,16 @@ pub(super) struct FakePlatform {
     /// When set, a quit announces that it started and then blocks until the test releases it
     /// (instead of sleeping for `quit_delay`), so a test needs no wall-clock timing.
     pub quit_gate: Option<QuitGate>,
+    /// The application in front (the user's own at first).
+    pub front: Mutex<Option<super::platform::AppId>>,
+    /// Ardia is the active application.
+    pub active: Mutex<bool>,
+    pub hides: AtomicUsize,
+    /// The applications the focus was handed back to.
+    pub activations: Mutex<Vec<super::platform::AppId>>,
 }
+/// The user's own application in the fake: the one in front when a test starts.
+pub(super) const USER_APP: super::platform::AppId = 100;
 /// The two ends a held quit uses: it sends on `started`, then waits on `release`.
 pub(super) struct QuitGate {
     pub started: Mutex<std::sync::mpsc::Sender<()>>,
@@ -654,6 +708,7 @@ impl FakePlatform {
             installed: true,
             can_launch: true,
             launch_works: true,
+            launch_shows: false,
             hidden: Mutex::new(Some(true)),
             launches: AtomicUsize::new(0),
             quits: AtomicUsize::new(0),
@@ -661,6 +716,10 @@ impl FakePlatform {
             quit_delay: Duration::ZERO,
             stays_up: false,
             quit_gate: None,
+            front: Mutex::new(Some(USER_APP)),
+            active: Mutex::new(false),
+            hides: AtomicUsize::new(0),
+            activations: Mutex::new(Vec::new()),
         })
     }
 }
@@ -675,6 +734,9 @@ impl Platform for FakePlatform {
         self.launches.fetch_add(1, Ordering::SeqCst);
         if self.launch_works {
             self.runner.lock().up = true;
+        }
+        if self.launch_shows {
+            self.ardia_comes_forward();
         }
         Ok(())
     }
@@ -701,7 +763,38 @@ impl Platform for FakePlatform {
         }
         *self.hidden.lock().unwrap()
     }
+    fn frontmost_app(&self) -> Option<super::platform::AppId> {
+        *self.front.lock().unwrap()
+    }
+    fn is_active(&self) -> Option<bool> {
+        Some(*self.active.lock().unwrap())
+    }
+    fn hide(&self) -> Result<(), String> {
+        self.hides.fetch_add(1, Ordering::SeqCst);
+        *self.hidden.lock().unwrap() = Some(true);
+        // Like macOS: the application that was behind comes back to the front.
+        if std::mem::take(&mut *self.active.lock().unwrap()) {
+            *self.front.lock().unwrap() = Some(USER_APP);
+        }
+        Ok(())
+    }
+    fn activate(&self, app: &super::platform::AppId) -> Result<(), String> {
+        self.activations.lock().unwrap().push(*app);
+        *self.front.lock().unwrap() = Some(*app);
+        *self.active.lock().unwrap() = false;
+        Ok(())
+    }
 }
+impl FakePlatform {
+    /// Ardia shows a window and takes the focus, as a window made for a new tab does.
+    pub fn ardia_comes_forward(&self) {
+        *self.hidden.lock().unwrap() = Some(false);
+        *self.active.lock().unwrap() = true;
+        *self.front.lock().unwrap() = Some(ARDIA_APP);
+    }
+}
+/// Ardia's own process in the fake.
+pub(super) const ARDIA_APP: super::platform::AppId = 200;
 
 pub(super) struct Rig {
     pub runner: Arc<FakeRunner>,
@@ -965,6 +1058,24 @@ fn a_closed_ardia_is_launched_on_demand_and_becomes_zptahs() {
     assert_eq!(r.controller.owner(), Owner::Zptah);
     let report = r.controller.report(PROFILE);
     assert!(report.quittable());
+}
+
+#[test]
+fn a_live_check_with_the_call_time_spent_starts_nothing_and_learns_nothing() {
+    use super::budget;
+    for running in [true, false] {
+        let r = rig(running);
+        let (owner, epoch) = (r.controller.owner(), r.controller.epoch());
+        let before = r.runner.lock().calls.len();
+        let _spent = budget::enter(Duration::ZERO);
+        assert_eq!(
+            r.controller.ensure_live(PROFILE).unwrap_err(),
+            Readiness::TimedOut
+        );
+        assert_eq!(r.runner.lock().calls.len(), before, "no command ran");
+        assert_eq!(r.platform.launches.load(Ordering::SeqCst), 0);
+        assert_eq!((r.controller.owner(), r.controller.epoch()), (owner, epoch));
+    }
 }
 
 #[test]

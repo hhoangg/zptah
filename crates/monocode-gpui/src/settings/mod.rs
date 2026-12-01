@@ -1367,6 +1367,7 @@ impl Render for SettingsView {
                                 .child(widgets::page_header(
                                     self.section.label(),
                                     self.section.description(),
+                                    self.section.is_beta(),
                                 ))
                                 .children(page),
                         )

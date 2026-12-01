@@ -775,8 +775,15 @@ fn killing_never_waits_for_the_shell() {
         std::thread::spawn(move || out.push(b"x"))
     };
     std::thread::sleep(Duration::from_millis(100));
-    let started = Instant::now();
     f.hub.kill(&opened.id);
-    assert!(started.elapsed() < Duration::from_secs(1));
-    assert!(!blocked.join().unwrap());
+    // The producer returns only once the kill has freed it. The limit is a hang
+    // guard so a kill that never frees it fails instead of blocking the suite.
+    let (freed, outcome) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = freed.send(blocked.join().unwrap());
+    });
+    let pushed = outcome
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the kill did not free the blocked producer");
+    assert!(!pushed);
 }

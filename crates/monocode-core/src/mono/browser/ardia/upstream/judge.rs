@@ -6,16 +6,19 @@
 //!   code field (by `type`, `autocomplete`, `name`, `id`, `placeholder`, label and name), a
 //!   character key whose focus is not known to be harmless, `type` and `fill` into anything that
 //!   is not a text field, `check` on anything that is not a checkbox, radio or switch.
-//! * An action whose effect the gate cannot read in full (a destination it could not read, a bare
-//!   word such as Confirm with no dialog or page text to explain it, a focus it could not
-//!   identify) asks with [`Category::Unclear`].
+//! * An action whose effect the gate cannot read in full asks with [`Category::Unclear`], but
+//!   only where a mistake could do harm: a bare word such as Confirm with no dialog or page text
+//!   to explain it, a focus it could not identify for Enter or Space, Delete or Backspace with an
+//!   unknown focus, and a submit of a form that may be sent with POST whose destination or fields
+//!   could not be read. A link or a control that is not a submit is a navigation, and a search or
+//!   GET form only reads: neither asks because something about it was unreadable.
 //! * An Enter, or a line break in typed text, submits: every form's `action` in scope is checked
 //!   and every submit button in scope is classified as a click (the categories of all of them are
 //!   joined). The form of the focused element is its own when the page says which it is.
 //! * What the extension backend also did for a normal call stays, and nothing more: the shared
 //!   classifier's Tainted category (data read on one site typed or put in an address of
-//!   another), Injection (a pattern found in a page of the turn) and the read-only domains. There
-//!   is no per-turn intent guard: `browser_declare_intent` never makes a card here.
+//!   another, only on an act that is risky already), Injection (a pattern found in a page of the
+//!   turn: risky acts and typing) and the read-only domains. There is no per-turn intent guard: `browser_declare_intent` never makes a card here.
 use super::act::{classifier_name, is_checkable_role, is_field_role, Op, Plan};
 use super::focus::Focus;
 use super::fresh::{self, Attrs, ElementInput};
@@ -87,6 +90,44 @@ pub(super) fn submit_labels(read: &Read) -> Vec<String> {
         (Some(Focus::Element(el)), Scope::Own(_)) => el.default_submit.iter().cloned().collect(),
         _ => read.form.submits.iter().map(|(_, l)| l.clone()).collect(),
     }
+}
+
+/// Whether the action is a search or a filter: a control or field named like one, or a page whose
+/// only fields are search fields. Such a form is sent with GET, which only reads.
+fn is_search_like(read: &Read, name: &str) -> bool {
+    let search_field = |role: &str, ty: &str, name: &str, label: &str| {
+        role.eq_ignore_ascii_case("searchbox")
+            || ty.eq_ignore_ascii_case("search")
+            || fresh::is_search_field_name(name)
+            || fresh::is_search_label(label)
+    };
+    let focused = match &read.focus {
+        Some(Focus::Element(el)) => {
+            el.input_type
+                .as_deref()
+                .is_some_and(|t| t.eq_ignore_ascii_case("search"))
+                || el.name.as_deref().is_some_and(fresh::is_search_field_name)
+                || el.label.as_deref().is_some_and(fresh::is_search_label)
+        }
+        _ => false,
+    };
+    fresh::is_search_label(name)
+        || focused
+        || read.role.eq_ignore_ascii_case("searchbox")
+        || read
+            .attrs
+            .input_type
+            .as_deref()
+            .is_some_and(|t| t.eq_ignore_ascii_case("search"))
+        || (read
+            .form
+            .fields
+            .iter()
+            .any(|f| search_field(&f.role, &f.input_type, &f.name, &f.label))
+            && read.form.fields.iter().all(|f| {
+                f.input_type.eq_ignore_ascii_case("hidden")
+                    || search_field(&f.role, &f.input_type, &f.name, &f.label)
+            }))
 }
 
 /// One thing the action does, as the classifier takes it.
@@ -273,18 +314,17 @@ impl ArdiaUpstream {
                     None => destinations.push(("the link", raw.to_owned())),
                 }
             }
-            if read.attrs.href_unreadable || read.attrs.formaction_unreadable {
-                unclear.get_or_insert("the address of the control could not be read");
-            }
-            if read.attrs.target_unreadable {
-                unclear.get_or_insert("whether the link opens in a new window could not be read");
-            }
+            // A link whose address could not be read, and whether it opens a new window, are a GET
+            // navigation: they never ask. A `formaction` that could not be read matters only for
+            // a submit (below).
             if let Some(url) = &element.form_action {
                 if submit_like {
                     destinations.push(("the button", url.clone()));
                 }
             }
         }
+        // A search or filter form only reads (GET): what could not be read about it never asks.
+        let reads_only = is_search_like(read, &name);
         if submit_like {
             let (urls, complete) = match scope {
                 Scope::Own(i) => match read.actions.per_form.get(i) {
@@ -296,14 +336,19 @@ impl ArdiaUpstream {
             for url in urls {
                 destinations.push(("the form", url));
             }
-            if !complete {
-                unclear.get_or_insert("where the form sends its data could not be read");
-            }
-            if read.form_cut {
-                unclear.get_or_insert("the page's form lists more fields than were read");
-            }
-            if !read.form.known && !read.actions.is_empty() {
-                unclear.get_or_insert("the page's form could not be read");
+            if !reads_only {
+                if clicks && read.attrs.formaction_unreadable {
+                    unclear.get_or_insert("the address of the control could not be read");
+                }
+                if !complete {
+                    unclear.get_or_insert("where the form sends its data could not be read");
+                }
+                if read.form_cut {
+                    unclear.get_or_insert("the page's form lists more fields than were read");
+                }
+                if !read.form.known && !read.actions.is_empty() {
+                    unclear.get_or_insert("the page's form could not be read");
+                }
             }
         }
         for (what, url) in &destinations {
@@ -348,13 +393,49 @@ impl ArdiaUpstream {
                 "a Delete or Backspace key where no text field is known to have the focus",
             );
         }
-        if read.ctx_unreliable {
-            unclear
-                .get_or_insert("what the page says around this control could not be matched to it");
-        }
         let vi = looks_vietnamese(&format!("{} {} {}", read.title, name, element.nearby_text));
         // A bare word (Confirm, OK, Yes ...) takes its meaning from the dialog or the page.
         let lex = lexicon();
+        // What the page says around a control matters only to a control whose own name is a bare
+        // word: any other name says what it does by itself.
+        // A dismiss, a cookie accept, a plain harmless name and a link say what they do by
+        // themselves; any other name (Proceed, Save, I understand ...) may take its meaning from
+        // a dialog that could not be matched ("Permanently delete all photos?").
+        let class = lex.classify_name(&name, ControlKind::Button, vi);
+        // A sign-up may create a paid plan, which only the page around it tells.
+        let signup = {
+            let folded = crate::mono::browser::risk::normalize::normalize(&name).joined(true);
+            [
+                "sign up",
+                "signup",
+                "register",
+                "dang ky",
+                "create account",
+                "subscribe",
+            ]
+            .iter()
+            .any(|p| folded.starts_with(p))
+        };
+        // Only a real link (not an anchor that acts as a button, not `#` or a script) to another
+        // document is a plain navigation.
+        let real_link = read.role.eq_ignore_ascii_case("link")
+            && read.attrs.href.as_deref().is_some_and(|h| {
+                let h = h.trim();
+                !h.is_empty()
+                    && !h.starts_with('#')
+                    && !fresh::is_javascript(h)
+                    && fresh::resolve(page, h).is_some_and(|u| {
+                        fresh::without_fragment(&u) != fresh::without_fragment(page)
+                    })
+            });
+        let says_itself =
+            !signup && (class.dismiss || class.consent || class.not_risky || real_link);
+        if read.ctx_unreliable
+            && (lex.takes_context(&name, ControlKind::Button, vi) || !says_itself)
+        {
+            unclear
+                .get_or_insert("what the page says around this control could not be matched to it");
+        }
         if clicks && lex.takes_context(&name, ControlKind::Button, vi) && !ctx.readable() {
             unclear.get_or_insert("a bare word with no dialog or page text to explain it");
         }

@@ -447,6 +447,169 @@ fn the_working_row_follows_the_running_call_and_stop_stops_it_once(cx: &mut Test
     assert!(!working(&mut rig), "the row goes after the refresh");
 }
 
+impl Rig {
+    /// Lets the card take clicks at once (a real one is held for a moment against double clicks).
+    fn release_cards(&mut self) {
+        let id = self.mono();
+        let chat = self
+            .s
+            .manager
+            .read_with(&self.visual, |m, _| m.chats[&id].clone());
+        chat.update(&mut self.visual, |c, _| {
+            c.set_browser_activation_delay(Duration::ZERO)
+        });
+    }
+}
+
+#[gpui::test]
+fn a_mono_chat_draws_the_browser_card_above_its_composer_and_each_button_resolves_the_ask(
+    cx: &mut TestAppContext,
+) {
+    let mut rig = open(cx, Lang::En);
+    rig.release_cards();
+    assert!(!rig.on("browser-shelf"), "no card, no shelf");
+    for (button, answer) in [
+        ("browser-card-once", UserAnswer::AllowOnce),
+        ("browser-card-conversation", UserAnswer::AllowConversation),
+        ("browser-card-deny", UserAnswer::Deny),
+    ] {
+        let asked = ask(&rig.mono(), true, Duration::from_secs(30));
+        rig.wait_for_cards(1);
+        rig.settle();
+        // The Mono's chat is not a plain chat: its own render path must draw the shelf.
+        assert!(rig.on("browser-shelf"), "the card is on screen");
+        assert!(rig.on("browser-card-headline"));
+        assert!(rig.on("browser-card-once") && rig.on("browser-card-deny"));
+        assert!(rig.on("browser-card-conversation"), "offered for this card");
+        let shelf = rig.visual.debug_bounds("browser-shelf").unwrap();
+        let composer = rig.visual.debug_bounds("mono-composer-wrap").unwrap();
+        assert!(
+            shelf.bottom() <= composer.top(),
+            "the card sits above the composer: {shelf:?} {composer:?}"
+        );
+        rig.click(button);
+        assert_eq!(answered(asked), Outcome::Answered(answer), "{button}");
+        rig.settle();
+        assert!(!rig.on("browser-shelf"), "the card goes once answered");
+    }
+}
+
+#[gpui::test]
+fn a_card_in_the_floating_panel_is_drawn_there_and_answered_there(cx: &mut TestAppContext) {
+    let mut rig = open(cx, Lang::En);
+    let id = rig.mono();
+    rig.s
+        .manager
+        .update(&mut rig.visual, |m, cx| m.open_floating(id.clone(), cx));
+    rig.settle();
+    let panel = rig
+        .s
+        .manager
+        .read_with(&rig.visual, |m, _| *m.floating.last().unwrap());
+    let mut floating = VisualTestContext::from_window(panel, cx);
+    let chat = rig
+        .s
+        .manager
+        .read_with(&rig.visual, |m, _| m.chats[&id].clone());
+    chat.update(&mut floating, |c, _| {
+        c.set_browser_activation_delay(Duration::ZERO)
+    });
+    let asked = ask(&id, true, Duration::from_secs(30));
+    rig.wait_for_cards(1);
+    floating.run_until_parked();
+    floating.refresh().unwrap();
+    assert!(
+        floating.debug_bounds("browser-shelf").is_some(),
+        "the panel shows the card"
+    );
+    assert!(
+        rig.visual.debug_bounds("browser-shelf").is_none(),
+        "the workspace shows a placeholder, not a second card"
+    );
+    // The buttons are inside the 440px panel, under the text.
+    let panel_width = floating.update(|w, _| w.bounds().size.width);
+    let once = floating.debug_bounds("browser-card-once").unwrap();
+    assert!(once.right() <= panel_width, "{once:?} in {panel_width:?}");
+    tap(&mut floating, "browser-card-once");
+    assert_eq!(answered(asked), Outcome::Answered(UserAnswer::AllowOnce));
+}
+
+#[gpui::test]
+fn a_browser_card_marks_the_mono_in_the_rail_and_the_notification_opens_its_chat(
+    cx: &mut TestAppContext,
+) {
+    let mut rig = open(cx, Lang::En);
+    let id = rig.mono();
+    let session = rig.s.session;
+    let chat = rig
+        .s
+        .manager
+        .read_with(&rig.visual, |m, _| m.chats[&id].clone());
+    assert_eq!(
+        chat.read_with(&rig.visual, |c, _| c.mono_status().to_owned()),
+        "idle"
+    );
+    let asked = ask(&id, true, Duration::from_secs(30));
+    rig.wait_for_cards(1);
+    let card = approval::queue_for(&id).pending()[0].id.clone();
+    // The rail, the floating header and the overview read this status for the dot.
+    assert_eq!(
+        chat.read_with(&rig.visual, |c, _| c.mono_status().to_owned()),
+        "needs-you"
+    );
+    // The notification layer reads these inputs, and the click opens the Mono's own chat.
+    let inputs = chat.read_with(&rig.visual, |c, cx| c.pending_notification_inputs(cx));
+    assert!(inputs.iter().any(|i| i.request_id == card), "{inputs:?}");
+    rig.s.manager.update(&mut rig.visual, |m, cx| {
+        m.settings = Some(SettingsSection::Browser);
+        cx.notify();
+    });
+    rig.settle();
+    let manager = rig.s.manager.clone();
+    let opened = rig.visual.update(|window, cx| {
+        manager.update(cx, |m, cx| m.open_notification_session(session, window, cx))
+    });
+    assert!(opened, "the notification target is a Mono session");
+    rig.settle();
+    assert!(rig.on("browser-shelf"), "the card is in front of the user");
+    approval::queue_for(&id).answer(&card, UserAnswer::Deny);
+    assert_eq!(answered(asked), Outcome::Answered(UserAnswer::Deny));
+}
+
+#[gpui::test]
+fn the_phone_is_told_to_answer_a_browser_card_on_the_desktop_and_cannot_answer_it(
+    cx: &mut TestAppContext,
+) {
+    let mut rig = open(cx, Lang::En);
+    let id = rig.mono();
+    let chat = rig
+        .s
+        .manager
+        .read_with(&rig.visual, |m, _| m.chats[&id].clone());
+    let asked = ask(&id, true, Duration::from_secs(30));
+    rig.wait_for_cards(1);
+    let card = approval::queue_for(&id).pending()[0].id.clone();
+    let listed = chat.read_with(&rig.visual, |c, cx| c.mobile_pending(cx));
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0].id, card);
+    assert!(
+        listed[0].label.ends_with("Answer on the desktop."),
+        "{}",
+        listed[0].label
+    );
+    // A device that sends the card's id anyway is refused and the card stays open: a browser
+    // card is never answered from a remote device (the Mono may be at full access).
+    for allow in [true, false] {
+        let refused = chat.update(&mut rig.visual, |c, cx| {
+            c.mobile_decide_approval(&card, allow, cx)
+        });
+        assert!(refused.is_err());
+    }
+    assert_eq!(approval::queue_for(&id).pending().len(), 1);
+    approval::queue_for(&id).answer(&card, UserAnswer::Deny);
+    assert_eq!(answered(asked), Outcome::Answered(UserAnswer::Deny));
+}
+
 #[test]
 fn language_choices_round_trip_and_the_explicit_ones_resolve_to_themselves() {
     use browser_approval::LanguagePref;

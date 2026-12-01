@@ -375,3 +375,45 @@ fn the_password_stop_the_banner_and_the_rule_review_have_both_languages() {
     assert!(review.line.contains("airbnb.com") && review.confirm == "Confirm the new rules");
     assert_eq!(rule_review(Lang::Vi, "Mira", &[]).keep, "Giữ quy tắc cũ");
 }
+
+#[test]
+fn a_history_move_into_a_form_answer_names_the_site_in_both_languages() {
+    for (action, en_head, en_line, vi_line) in [
+        (
+            ActionDesc::Reload,
+            "reload the page",
+            "This page on shop.example was the answer to a form that was sent. Reloading it may send the form again.",
+            "Tải lại trang có thể gửi lại biểu mẫu.",
+        ),
+        (
+            ActionDesc::GoBack,
+            "go back to the previous page",
+            "The page before on shop.example was the answer to a form that was sent. Going back to it may send the form again.",
+            "Quay lại trang đó có thể gửi lại biểu mẫu.",
+        ),
+        (
+            ActionDesc::GoForward,
+            "go forward to the next page",
+            "The next page on shop.example was the answer to a form that was sent. Going forward to it may send the form again.",
+            "Đi tới trang đó có thể gửi lại biểu mẫu.",
+        ),
+    ] {
+        let f = facts(action, &[Category::Unclear]);
+        let en = card(Lang::En, &f);
+        assert!(en.headline.contains(en_head), "{}", en.headline);
+        assert!(en.lines.iter().any(|l| l == en_line), "{:?}", en.lines);
+        assert!(
+            !en.lines.iter().any(|l| l.contains("could not read enough")),
+            "{:?}",
+            en.lines
+        );
+        let vi = card(Lang::Vi, &f);
+        assert!(
+            vi.lines
+                .iter()
+                .any(|l| l.contains("shop.example") && l.contains(vi_line)),
+            "{:?}",
+            vi.lines
+        );
+    }
+}

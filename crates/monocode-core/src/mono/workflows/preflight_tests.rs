@@ -474,7 +474,7 @@ fn no_requirements_is_trivially_met() {
 fn timeout_marks_everything_missing_and_returns_promptly() {
     let probe = Arc::new(Fake {
         clis: ["gh"].into(),
-        sleep: Some(Duration::from_secs(3)),
+        sleep: Some(Duration::from_secs(60)),
         ..Default::default()
     });
     let w = workflow(
@@ -487,7 +487,8 @@ fn timeout_marks_everything_missing_and_returns_promptly() {
     );
     let start = Instant::now();
     let p = super::preflight::evaluate_bounded(&w, probe, Duration::from_millis(150));
-    assert!(start.elapsed() < Duration::from_secs(1));
+    // Hang guard only: the probes sleep 60 s.
+    assert!(start.elapsed() < Duration::from_secs(30));
     assert_eq!(p.statuses.len(), 2);
     for (i, s) in p.statuses.iter().enumerate() {
         assert!(!s.met);
@@ -593,7 +594,7 @@ const COMMAND_ONLY_TEXT: &str = "Set for command steps only; session steps do no
 fn deadline_keeps_statuses_already_decided() {
     let probe = Arc::new(Fake {
         clis: ["gh"].into(),
-        servers_sleep: Some(Duration::from_secs(3)),
+        servers_sleep: Some(Duration::from_secs(60)),
         ..Default::default()
     });
     let w = workflow(
@@ -607,7 +608,8 @@ fn deadline_keeps_statuses_already_decided() {
     );
     let start = Instant::now();
     let p = super::preflight::evaluate_bounded(&w, probe, Duration::from_millis(200));
-    assert!(start.elapsed() < Duration::from_secs(1));
+    // Hang guard only: the probes sleep 60 s.
+    assert!(start.elapsed() < Duration::from_secs(30));
     assert!(p.statuses[1].met && p.statuses[1].detail.is_none());
     assert_eq!(detail(&p, 2), Some("Not found on PATH"));
     assert!(!p.statuses[0].met);

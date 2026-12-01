@@ -535,20 +535,20 @@ mod tests {
             let started = Instant::now();
             let result = run_command(shell("exec sleep 20"), Vec::new(), &limits(300, 1 << 20));
             refused(result);
-            assert!(started.elapsed() < Duration::from_secs(5));
+            assert!(started.elapsed() < Duration::from_secs(15));
         }
 
         #[test]
         fn a_child_that_writes_past_the_cap_is_refused() {
             let started = Instant::now();
             let result = run_command(
-                shell("head -c 100000 /dev/zero; exec sleep 20"),
+                shell("head -c 100000 /dev/zero; exec sleep 60"),
                 Vec::new(),
-                &limits(10_000, 1000),
+                &limits(50_000, 1000),
             );
             refused(result);
-            // Killed at the cap, not at the timeout.
-            assert!(started.elapsed() < Duration::from_secs(5));
+            // Killed at the cap, not at the 50 s timeout.
+            assert!(started.elapsed() < Duration::from_secs(25));
         }
 
         #[test]

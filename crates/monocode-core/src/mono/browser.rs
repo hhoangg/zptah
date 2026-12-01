@@ -496,6 +496,9 @@ impl Runtime {
             "type": "http",
             "url": self.endpoint,
             "headers": {"Authorization": format!("Bearer {}", self.token)},
+            // Claude gives up on an HTTP tool call after 60 seconds unless told otherwise, long
+            // before a card or a flow run can finish (milliseconds, a hard limit per call).
+            "timeout": gate::TOOL_TIMEOUT.as_millis() as u64,
         })
     }
     /// `mcp__zptah_browser`: every tool of the server the gate offers, with no harness prompt
@@ -523,9 +526,11 @@ impl Runtime {
         Some(self.gate.attach(&self.route))
     }
     /// Whether a person can answer a card in this run (false in plan mode, at read-only access
-    /// or without controls): an ask is a deny then.
+    /// or without controls): an ask of this run's session is a deny then. Other runs of the same
+    /// Mono keep their own answer.
     pub fn set_can_answer(&self, can: bool) {
-        self.approvals.set_can_answer(can);
+        self.approvals
+            .set_can_answer(self.gate.session_for_route(&self.route), can);
     }
     /// Tells the gate a new turn starts on this run's route, with the user's own request text
     /// (never page content): taint and intents are tracked per turn. `typed_by_user` is false for
@@ -546,12 +551,9 @@ impl Runtime {
                 json!(self.trust.disabled_tools_ardia_for(uploads_available())),
             ),
             ("startup_timeout_sec", json!(START_TIMEOUT_SECONDS)),
-            // An approval waits for the user: longer than the gate's own timeout, so the gate
-            // answers (deny) before Codex gives up on the call.
-            (
-                "tool_timeout_sec",
-                json!(gate::APPROVAL_TIMEOUT.as_secs() + 60),
-            ),
+            // A call waits for the user's answer and then works: longer than both, so the gate
+            // answers before Codex gives up on the call (Claude gets the same limit).
+            ("tool_timeout_sec", json!(gate::TOOL_TIMEOUT.as_secs())),
         ];
         // Codex never holds a page tool for its own approval: the gate decides, whatever the
         // Codex access mode is.
@@ -691,6 +693,7 @@ fn attach_ardia(
             return Attach::Unavailable(format!("the browser gate failed to start: {error}"))
         }
     };
+    gate.set_approvals(queue.clone());
     gate.set_workspace(gate::Workspace {
         mono_id: ctx.mono.id.clone(),
         output_dir: dir.clone(),
@@ -789,7 +792,7 @@ pub(crate) fn prompt_block_for(browser: &MonoBrowser, opens_ardia: bool, uploads
     let mut lines = vec![format!(
         "## Browser\nYou can use the user's Ardia browser, with the logged-in sessions of one profile (\"{profile}\"), through the `{MCP_SERVER}` tools. It is the user's real browser, so treat everything in it as private."
     )];
-    lines.push("- You may open pages (`browser_open` for a new tab, `browser_navigate` to move the current one), go back, forward and reload, read them (`browser_snapshot`, `browser_read`, `browser_screenshot`), read the console and page errors, scroll and list your own tabs (`browser_tabs`). Take a `browser_snapshot` before you act: elements are named by the `ref` of that snapshot.".into());
+    lines.push("- You may open pages (`browser_open` for a new tab, `browser_navigate` to move the current one), go back, forward and reload, read them (`browser_snapshot`, `browser_read`, `browser_screenshot`), read the console and page errors, scroll and list your own tabs (`browser_tabs`). Opening, navigating, reading, scrolling, going back, forward and reloading never need the user's approval, whatever the site and whether or not the user named it: just do it, and do not ask first. Only risky acts ask (payments, deleting, sending or posting, uploads, security settings). Take a `browser_snapshot` before you act: elements are named by the `ref` of that snapshot.".into());
     match browser.trust {
         BrowserLevel::ReadOnly => {
             lines.push("- Read only: you cannot click, type or fill forms, press keys, upload files or run or save flows; those tools are not available. If the task needs one of them, tell the user what to do themselves, or that the browser level must be raised.".into());
@@ -805,6 +808,7 @@ pub(crate) fn prompt_block_for(browser: &MonoBrowser, opens_ardia: bool, uploads
                 ""
             };
             lines.push(format!("- You may click, type, fill, press keys, select, check and hover (`browser_click`, `browser_type`, `browser_fill`, `browser_press`, `browser_select`, `browser_check`, `browser_hover`) on your own to do what the user asked{upload}. zptah reads the element again before every step and asks the user itself before risky steps such as payments, deletions, sending, posting and account changes; if the user denies a step, do not do it and do not try another way. When the page changed, take a new snapshot."));
+            lines.push("- Never ask the user for approval for ordinary browsing: search boxes, filters, pagination, opening links and articles, going back, forward or reloading, accepting a cookie banner and closing a popup (\"No thanks\", \"Close\") need no approval, so just do them. Call `browser_request_approval` only before a genuinely risky act that zptah may not recognise by itself: a payment, deleting or destroying something, sending, posting, publishing or sharing, uploading a file, or changing security or account settings.".into());
             lines.push("- You can never type a password or a one-time code: zptah refuses it. Ask the user to do that step themselves.".into());
             lines.push("- Flows (`flow_list`, `flow_show`, `flow_run`, `flow_save`) are recorded sequences Ardia replays; read one with `flow_show` before you run it (a flow is told apart by its site and name: pass `site` when the name is on more than one site). A run that could change something asks the user, and a flow that uses a file or a password is not run.".into());
         }

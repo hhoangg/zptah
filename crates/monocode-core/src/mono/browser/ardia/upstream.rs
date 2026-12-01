@@ -17,8 +17,9 @@
 //!   (`strip_invisible`, `redact_secrets`) and fenced, scanned and tainted by the gate's
 //!   `defend`, as for every upstream.
 use super::super::defense;
-use super::super::gate::origins::refusal_text as tabs_origin_refusal;
+use super::super::gate::origins::{load_failed, refusal_text as tabs_origin_refusal};
 use super::super::gate::{audit_url, Origins, Policy, RunContext, Upstream};
+use super::budget;
 use super::controller::{controller, Controller, Readiness};
 use super::runner::{plain_value, web_url, CancelToken, Failure, BROWSE_TIMEOUT};
 use crate::mono::browser::gate::{ActConfig, APPROVAL_TOOL};
@@ -46,6 +47,8 @@ pub(super) mod uploads;
 mod user_tab;
 
 #[cfg(test)]
+pub(crate) use flow::FLOW_TIMEOUT;
+#[cfg(test)]
 pub(super) use focus::FOCUS_SCRIPT;
 pub use fresh::CHANGED;
 pub use uploads::private_staging_dir;
@@ -53,6 +56,9 @@ pub use uploads::private_staging_dir;
 /// Tabs one conversation keeps open at most.
 pub const MAX_TABS: usize = 8;
 const BIND_TRIES: usize = 5;
+/// How many times `get url` is asked while a new address has not committed (500 ms apart in
+/// production: about 12 seconds).
+const LOAD_TRIES: usize = 24;
 const SESSION_ID: &str = "zptah-ardia";
 /// The most text of one page result handed to the Mono.
 const MAX_TEXT: usize = 60_000;
@@ -191,10 +197,26 @@ struct Conv {
     active: bool,
     /// Single keys pressed per tab, for the card-number check only (in memory, never written).
     key_text: HashMap<String, String>,
-    /// Tabs whose last act sent a POST (or another write): a reload may send it again.
-    posted: HashSet<String>,
+    /// Per tab: the addresses of the history entries this conversation's acts and flows made by
+    /// a form sent with POST (a main document loaded with a write). Background POSTs (analytics,
+    /// XHR, beacons) are never recorded. Kept when the tab moves on (back and forward can come
+    /// back to one), dropped when the tab is closed or let go.
+    post_entries: HashMap<String, HashSet<String>>,
+    /// Tabs whose current document came from a POST: a reload may send the form again.
+    on_post: HashSet<String>,
     /// A card was shown in the call that is running (a repeat would ask again).
     carded: bool,
+    /// The address `browser_open` or `browser_navigate` was asked for, while its reply is checked
+    /// (the load-failed message names it).
+    wanted: String,
+}
+
+impl Conv {
+    /// The tab is closed or let go: nothing is remembered about what it posted.
+    fn forget_posts(&mut self, tab: &str) {
+        self.post_entries.remove(tab);
+        self.on_post.remove(tab);
+    }
 }
 
 pub struct ArdiaUpstream {
@@ -708,7 +730,11 @@ impl ArdiaUpstream {
                 Ok(data) => {
                     self.conv(id, |c| {
                         c.bound = Some(tab.to_owned());
-                        c.page = data["url"].as_str().unwrap_or("").to_owned();
+                        // Chromium's error page is not a page the tab was on: the last real one stays.
+                        let url = data["url"].as_str().unwrap_or("");
+                        if !load_failed(url) {
+                            c.page = url.to_owned();
+                        }
                         match data["targetId"].as_str().filter(|t| !t.is_empty()) {
                             Some(target) => c.targets.insert(tab.to_owned(), target.to_owned()),
                             None => c.targets.remove(tab),
@@ -732,7 +758,11 @@ impl ArdiaUpstream {
             return Err(format!("This conversation already has {MAX_TABS} tabs open. Use browser_navigate in one of them, or close one with browser_tabs."));
         }
         let profile = self.config().profile;
-        let tab = match self.controller.cli().tabs_open(url, &profile) {
+        // A profile no window shows gets a new one: it must not come to the front.
+        let opened = self
+            .controller
+            .keep_focus(|| self.controller.cli().tabs_open(url, &profile));
+        let tab = match opened {
             Ok(tab) => tab,
             Err(failure) => {
                 // The open may have made a tab that was never reported back. It is not closed
@@ -754,6 +784,7 @@ impl ArdiaUpstream {
         match self.bind(id, &tab) {
             Ok(data) => Ok((tab, data)),
             Err(error) => {
+                let _cleanup = budget::cleanup();
                 let _ = self.controller.close_tab(&session, &tab);
                 Err(error)
             }
@@ -825,6 +856,24 @@ impl ArdiaUpstream {
     /// After the call: the tab must not be on a blocked page. On a hit the tab is stopped for the
     /// turn, closed when it is zptah's own, audited, and the caller drops what it read.
     fn after(&self, id: i64, tab: &str, url: &str, action: &str) -> Result<(), String> {
+        self.after_to(id, tab, url, action, None)
+    }
+
+    /// [`Self::after`] where the address the action was heading for may be known (`target`: only
+    /// used to name the site in a load-failure message).
+    fn after_to(
+        &self,
+        id: i64,
+        tab: &str,
+        url: &str,
+        action: &str,
+        target: Option<&str>,
+    ) -> Result<(), String> {
+        // Chromium's error page: the address did not load. The tab is not stopped (nothing was
+        // reached that this Mono may not use) and nothing of the page is read.
+        if load_failed(url) {
+            return Err(self.not_loaded(id, action, None, target));
+        }
         match self.config().origins.check(url) {
             Ok(()) => {
                 self.conv(id, |c| c.page = url.to_owned());
@@ -832,6 +881,134 @@ impl ArdiaUpstream {
             }
             Err(refusal) => Err(self.halt(id, tab, url, action, tabs_origin_refusal(refusal))),
         }
+    }
+
+    /// The page did not load (Chromium's error page, or no address after a wait): audited as
+    /// `load_failed`, no halt. `reason` replaces the error-page sentence.
+    fn not_loaded(
+        &self,
+        id: i64,
+        action: &str,
+        reason: Option<&str>,
+        target: Option<&str>,
+    ) -> String {
+        self.not_loaded_with(id, action, reason, target, true)
+    }
+
+    /// [`Self::not_loaded`]; `audit` false only words the message (no row is written).
+    fn not_loaded_with(
+        &self,
+        id: i64,
+        action: &str,
+        reason: Option<&str>,
+        target: Option<&str>,
+        audit: bool,
+    ) -> String {
+        let (wanted, page) = self.conv(id, |c| (c.wanted.clone(), c.page.clone()));
+        // The site that failed: the address asked for, or the target the action named. The page
+        // the tab was on before is the one that failed only for a reload.
+        let target = target.filter(|t| !t.is_empty() && !load_failed(t));
+        let requested = if !wanted.is_empty() {
+            wanted
+        } else if let Some(target) = target {
+            target.to_owned()
+        } else if action == "browser_reload" {
+            page.clone()
+        } else {
+            String::new()
+        };
+        let summary = format!(
+            "after {action}: {}",
+            reason.unwrap_or("Ardia showed its error page")
+        );
+        if audit && requested.is_empty() {
+            // The failed address is not known: the row names the page the tab was on before.
+            self.audit(
+                id,
+                "load_failed",
+                &page,
+                &format!(
+                    "{summary} (the url is the page before; the address that failed is unknown)"
+                ),
+            );
+        } else if audit {
+            self.audit(id, "load_failed", &requested, &summary);
+        }
+        match reason {
+            Some(_) => "The page did not load in Ardia in time. Try again.".to_owned(),
+            None => format!(
+                "The page did not load: Ardia shows its network error page for {}. Ardia could not reach the site (no connection, or a proxy or VPN set in macOS that is not running). Check that the site opens in Ardia, then try again.",
+                if requested.is_empty() {
+                    "the page it led to".to_owned()
+                } else {
+                    audit_url(&requested)
+                }
+            ),
+        }
+    }
+
+    /// Waits for a new address to commit in `tab` (the tab the action ran in): `reported` is what
+    /// the call answered. While it is empty (or `about:blank` when `wait_blank`) `get url` is asked
+    /// up to `LOAD_TRIES` times. `None`: it never committed. A tab that falls asleep meanwhile
+    /// counts as still loading. Before every poll the session must still be bound to `tab`; if it
+    /// is not, that exact tab is bound again, and when that is not possible the wait is an `Err`
+    /// (another tab's address is never taken for this one's).
+    fn settle(
+        &self,
+        id: i64,
+        tab: &str,
+        reported: &str,
+        wait_blank: bool,
+    ) -> Result<Option<String>, String> {
+        let loading = |u: &str| u.is_empty() || (wait_blank && u == "about:blank");
+        if !loading(reported) {
+            return Ok(Some(reported.to_owned()));
+        }
+        let mut rebound = false;
+        for _ in 0..LOAD_TRIES {
+            std::thread::sleep(self.bind_delay);
+            self.hold(id)?;
+            if self.conv(id, |c| c.bound.clone()).as_deref() != Some(tab) {
+                if !self.usable(id, tab) {
+                    return Err("The tab was lost while the page loaded.".into());
+                }
+                // `bind` checks the reply names this tab. It also stores the address as the
+                // tab's last page: the page from before the action stays.
+                let before = self.conv(id, |c| c.page.clone());
+                let bound = self.bind(id, tab);
+                self.conv(id, |c| c.page = before);
+                bound?;
+            }
+            match self.browse(id, &["get", "url"], &[]) {
+                // The browse session lost its tab: bind this tab again, once (as `in_tab` does).
+                Err(failure) if failure.code() == Some("no_session_tab") && !rebound => {
+                    rebound = true;
+                    self.conv(id, |c| c.bound = None);
+                }
+                Ok(data) => {
+                    let url = data["url"].as_str().unwrap_or("");
+                    if !loading(url) {
+                        return Ok(Some(url.to_owned()));
+                    }
+                }
+                Err(failure) if failure.code() == Some("tab_asleep") => {}
+                Err(failure) => return Err(self.fail(id, failure)),
+            }
+        }
+        Ok(None)
+    }
+
+    /// Closes a tab this conversation just opened and forgets it (the page did not load).
+    fn drop_new_tab(&self, id: i64, tab: &str) {
+        let session = self.session(id);
+        let _cleanup = budget::cleanup();
+        let _ = self.controller.close_tab(&session, tab);
+        self.conv(id, |c| {
+            if c.bound.as_deref() == Some(tab) {
+                c.bound = None;
+            }
+            c.forget_posts(tab);
+        });
     }
 
     /// The page the tab is on after an action could not be read: where it is is not known, so it
@@ -925,8 +1102,8 @@ impl ArdiaUpstream {
 
     fn open(&self, id: i64, url: &str) -> Result<String, String> {
         self.precheck(url)?;
-        // As the extension's new tab: an address outside the task, a sensitive site and an
-        // address that carries what was read all ask, at every level.
+        // As the extension's new tab: going to a site never asks; an address that carries what
+        // was read does, at every level.
         self.judge_navigation(
             id,
             "browser_tabs",
@@ -935,15 +1112,46 @@ impl ArdiaUpstream {
             false,
         )?;
         let (tab, data) = self.open_tab(id, url)?;
-        let shown = data["url"]
-            .as_str()
-            .filter(|u| !u.is_empty())
-            .unwrap_or(url);
-        let title = data["title"].as_str().unwrap_or("");
+        // The address the tab reports is the one that is checked, never the one asked for: wait
+        // for it to commit first.
+        let reported = data["url"].as_str().unwrap_or("");
+        // What the reply says about the page belongs to the address it reported: when that had to
+        // be waited for, the title is dropped.
+        let polled = reported.is_empty() || reported == "about:blank";
+        let shown = match self.settle(id, &tab, reported, true) {
+            Ok(Some(shown)) => shown,
+            Ok(None) => {
+                self.conv(id, |c| c.wanted = url.to_owned());
+                let error = self.not_loaded(
+                    id,
+                    "browser_open",
+                    Some("the address never committed"),
+                    None,
+                );
+                self.conv(id, |c| c.wanted.clear());
+                self.drop_new_tab(id, &tab);
+                return Err(error);
+            }
+            Err(error) => {
+                self.drop_new_tab(id, &tab);
+                return Err(error);
+            }
+        };
+        let title = if polled {
+            ""
+        } else {
+            data["title"].as_str().unwrap_or("")
+        };
         let body =
             format!("### Result\nOpened a new tab {tab} and made it this conversation's tab.\n");
-        let reply = self.page_reply(id, &tab, "browser_open", shown, title, body)?;
-        self.with_trust(id, |state, _| state.note_navigated(url, shown));
+        self.conv(id, |c| c.wanted = url.to_owned());
+        let reply = self.page_reply(id, &tab, "browser_open", &shown, title, body);
+        self.conv(id, |c| c.wanted.clear());
+        if reply.is_err() && load_failed(&shown) {
+            self.drop_new_tab(id, &tab);
+        }
+        let reply = reply?;
+        self.with_trust(id, |state, _| state.note_navigated(url, &shown));
         Ok(reply)
     }
 
@@ -959,37 +1167,75 @@ impl ArdiaUpstream {
             }
         }
         let (data, tab) = self.in_tab(id, &["open"], &[url])?;
-        self.conv(id, |c| c.posted.remove(&tab));
-        let shown = data["url"].as_str().unwrap_or(url);
-        let title = data["title"].as_str().unwrap_or("");
-        let lines: Vec<&str> = data["changes"]["text"]["lines"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect();
+        self.conv(id, |c| c.on_post.remove(&tab));
+        let reported = data["url"].as_str().unwrap_or("");
+        let polled = reported.is_empty() || reported == "about:blank";
+        let shown = match self.settle(id, &tab, reported, true)? {
+            Some(shown) => shown,
+            None => {
+                self.conv(id, |c| c.wanted = url.to_owned());
+                let error = self.not_loaded(
+                    id,
+                    "browser_navigate",
+                    Some("the address never committed"),
+                    None,
+                );
+                self.conv(id, |c| c.wanted.clear());
+                return Err(error);
+            }
+        };
+        // Only what belongs to the address that was checked is shown: after a wait, neither the
+        // title nor the text of the reply is.
+        let title = if polled {
+            ""
+        } else {
+            data["title"].as_str().unwrap_or("")
+        };
+        let lines: Vec<&str> = if polled {
+            Vec::new()
+        } else {
+            data["changes"]["text"]["lines"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect()
+        };
         let body = if lines.is_empty() {
             String::new()
         } else {
             format!("### Text\n{}\n", cap(&lines.join("\n")))
         };
-        let reply = self.page_reply(id, &tab, "browser_navigate", shown, title, body)?;
-        self.with_trust(id, |state, _| state.note_navigated(url, shown));
+        self.conv(id, |c| c.wanted = url.to_owned());
+        let reply = self.page_reply(id, &tab, "browser_navigate", &shown, title, body);
+        self.conv(id, |c| c.wanted.clear());
+        let reply = reply?;
+        self.with_trust(id, |state, _| state.note_navigated(url, &shown));
         Ok(reply)
     }
 
     fn history(&self, id: i64, command: &str) -> Result<String, String> {
-        if matches!(command, "reload" | "back") {
-            self.ask_before_reload(id, command)?;
-        }
+        // Only a move onto a page that was the answer to a form sent with POST can send it again.
+        let to_post = self.ask_before_history(id, command)?;
         let (data, tab) = self.in_tab(id, &[command], &[])?;
-        // The page is another document now: nothing is waiting to be sent again from it.
-        self.conv(id, |c| c.posted.remove(&tab));
+        // The page is another document now: it came from a POST only when the move went back to
+        // (or reloaded) one the user just approved.
+        self.conv(id, |c| {
+            if to_post {
+                c.on_post.insert(tab.clone());
+            } else {
+                c.on_post.remove(&tab);
+            }
+        });
         let url = data["url"].as_str().unwrap_or("").to_owned();
-        let url = if url.is_empty() {
-            self.current_url(id)?
-        } else {
-            url
+        // An empty address is a navigation that has not committed yet: wait for it.
+        let Some(url) = self.settle(id, &tab, &url, false)? else {
+            return Err(self.not_loaded(
+                id,
+                &format!("browser_{command}"),
+                Some("the address never committed"),
+                None,
+            ));
         };
         let tool = format!("browser_{command}");
         self.page_reply(id, &tab, &tool, &url, "", String::new())
@@ -1141,6 +1387,10 @@ impl ArdiaUpstream {
                     };
                     any = true;
                     let page = entry["url"].as_str().unwrap_or("");
+                    if load_failed(page) {
+                        out.push_str(&format!("- {app_id} [the page did not load]\n"));
+                        continue;
+                    }
                     if self.config().origins.check(page).is_err() {
                         // A page this Mono may not use is not described to it.
                         out.push_str(&format!("- {app_id} [a page this Mono may not use]\n"));
@@ -1196,6 +1446,7 @@ impl ArdiaUpstream {
                             c.bound = None;
                         }
                         c.seen.remove(&tab);
+                        c.forget_posts(&tab);
                     });
                     self.audit(
                         id,
@@ -1215,6 +1466,7 @@ impl ArdiaUpstream {
                         c.bound = None;
                     }
                     c.seen.remove(&tab);
+                    c.forget_posts(&tab);
                 });
                 self.audit(id, "browser_tabs", "", "close tab");
                 Ok(format!("Closed tab {tab}.\n"))

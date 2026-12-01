@@ -2964,3 +2964,137 @@ fn a_bounded_history_installed_into_a_visible_view_paints_by_itself(cx: &mut Tes
         assert!(shown > 0, "{} turns: nothing was laid out", rows.len() / 2);
     }
 }
+
+pub(crate) fn bullet_answer(topic: &str) -> String {
+    let mut text = format!("Summary of **{topic}**:\n\n");
+    for ix in 0..6 {
+        text.push_str(&format!(
+            "- **Point {ix}**: the tool copies `crates/monocode-gpui/target` and `node_modules/` \
+             into the worktree so each agent can run `cp -c -R` without rebuilding anything.\n"
+        ));
+    }
+    text.push_str("\n```sh\ncp -c -R target target-copy\n```\n\nWant me to go ahead?");
+    text
+}
+
+pub(crate) fn long_conversation() -> Vec<Row> {
+    saved_history(4, bullet_answer)
+}
+
+/// `turns` question and answer turns, then a message with a `.mov` attachment.
+pub(crate) fn saved_history(turns: usize, answer: impl Fn(&str) -> String) -> Vec<Row> {
+    let mut rows = Vec::new();
+    for ix in 0..turns {
+        rows.push(row("user", &format!("Question number {ix}")));
+        rows.push(row("assistant", &answer(&format!("topic {ix}"))));
+    }
+    rows.push(row("user", "Please look at this recording"));
+    rows.push(Row {
+        role: monocode_core::transcript::attachments::ROLE.into(),
+        text: monocode_core::transcript::attachments::from_paths(&[std::path::PathBuf::from(
+            "/tmp/Screen Recording 2026-11-30 at 10.00.00.mov",
+        )])
+        .to_string(),
+        first: true,
+        sent_at: None,
+    });
+    rows
+}
+
+/// A chat open in the workspace and in a floating panel is drawn by two windows of
+/// different widths, one after the other. Each must stay pinned to its bottom and
+/// settle, instead of gliding between the two layouts forever.
+#[gpui::test]
+fn a_transcript_drawn_by_two_windows_stays_pinned_and_settles(cx: &mut TestAppContext) {
+    struct Host(gpui::Entity<TranscriptView>);
+    impl gpui::Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            gpui::div().size_full().child(self.0.clone())
+        }
+    }
+    let view = cx.new(|_| {
+        let mut view = TranscriptView::new();
+        view.mono_mode("cat", 0xe86b5f, "MonoCat");
+        view
+    });
+    let open = |cx: &mut TestAppContext, width: f32| {
+        let view = view.clone();
+        cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(width), px(460.)),
+                    ))),
+                    ..Default::default()
+                },
+                move |_, cx| cx.new(|_| Host(view)),
+            )
+            .unwrap()
+        })
+    };
+    let narrow = open(cx, 330.);
+    let wide = open(cx, 900.);
+    view.update(cx, |view, cx| {
+        view.follow.frame_elapsed = Some(16.);
+        view.patch(0, long_conversation(), cx)
+    });
+    let mut seen: Vec<Option<(gpui::Point<Pixels>, gpui::Point<Pixels>)>> = vec![None, None];
+    let mut clock = Instant::now();
+    for frame in 0..12 {
+        for (slot, window) in [wide, narrow].into_iter().enumerate() {
+            // One window draws at a time, 16 ms apart on a clock the test owns.
+            clock += std::time::Duration::from_millis(16);
+            view.read_with(cx, |view, _| view.reflow.set_clock(clock));
+            window.update(cx, |_, w, _| w.refresh()).unwrap();
+            cx.run_until_parked();
+            let drawn = window.window_id();
+            view.read_with(cx, |view, _| {
+                assert_eq!(view.host(), Some(drawn), "frame {frame}: who drew");
+                assert!(view.list.is_following_tail(), "frame {frame}: lost the end");
+                assert_eq!(view.follow.offset, 0., "frame {frame}: follow offset");
+                let max = view.list.max_offset_for_scrollbar();
+                let offset = view.list.scroll_px_offset_for_scrollbar();
+                assert_eq!(
+                    offset.y, -max.y,
+                    "frame {frame}: window {slot} is not scrolled to the bottom"
+                );
+                for glide in view.reflow.offsets() {
+                    assert_eq!(glide, 0., "frame {frame}: a row glides between windows");
+                }
+                if frame > 1 {
+                    assert_eq!(
+                        seen[slot],
+                        Some((max, offset)),
+                        "frame {frame}: window {slot}"
+                    );
+                }
+                seen[slot] = Some((max, offset));
+            });
+        }
+    }
+}
+
+#[test]
+fn a_round_trip_between_windows_is_not_alternation_and_a_ping_pong_is() {
+    use gpui::WindowId;
+    let (page, panel) = (WindowId::from(1), WindowId::from(2));
+    let mut view = TranscriptView::new();
+    let start = Instant::now();
+    let at = |ms: u64| start + std::time::Duration::from_millis(ms);
+    // The page draws it, a panel takes it, and later the page gets it back.
+    assert!(!view.note_host(page, at(0)));
+    assert!(!view.note_host(panel, at(2_000)));
+    assert!(!view.note_host(page, at(4_000)));
+    assert!(!view.host_warned, "a round trip is no warning");
+    // Both windows drawing it in turn.
+    assert!(!view.note_host(panel, at(8_000)));
+    assert!(view.note_host(page, at(8_016)));
+    assert!(view.host_warned);
+    assert!(view.note_host(panel, at(8_032)));
+    // Quiet again, then a new ping-pong warns again.
+    assert!(!view.note_host(page, at(20_000)));
+    assert!(!view.host_warned);
+    assert!(view.note_host(panel, at(20_016)));
+    assert!(view.host_warned);
+}

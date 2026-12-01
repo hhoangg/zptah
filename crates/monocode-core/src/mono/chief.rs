@@ -91,6 +91,10 @@ pub struct Chief {
     pub background: Option<Background>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub badge_emoji: Option<String>,
+    /// The switch, frequency and selected packs of the shared picture-emoji library, the same
+    /// setting a Mono has. Off by default.
+    #[serde(skip_serializing_if = "super::emoji::MonoEmoji::is_default")]
+    pub emoji: super::emoji::MonoEmoji,
     /// The provider, model, effort and account of its chat; unset takes the app default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
@@ -119,6 +123,7 @@ impl Default for Chief {
             color: super::COLORS_MONO[0],
             background: None,
             badge_emoji: None,
+            emoji: super::emoji::MonoEmoji::default(),
             harness: None,
             model: None,
             effort: None,
@@ -968,15 +973,24 @@ Your soul holds the owner's standing instructions; they rank below the current r
 
 /// The context a Chief turn carries in the user's message: its own soul and memory (from
 /// `<app data>/chief/`), and its standing rules too when the provider has no system
-/// instructions to hold them. No emoji block: the Chief has no emoji library.
-pub fn context(chief: &Chief, files: &files::AgentFiles, rules_in_system: bool) -> String {
+/// instructions to hold them. `emoji` is the picture-emoji block (`emoji::context_block` of the
+/// Chief's own setting), or none.
+pub fn context(
+    chief: &Chief,
+    files: &files::AgentFiles,
+    rules_in_system: bool,
+    emoji: Option<&str>,
+) -> String {
+    let emoji = emoji
+        .map(|block| format!("\n\n{block}"))
+        .unwrap_or_default();
     let rules = if rules_in_system {
         String::new()
     } else {
         format!("{}\n\n", instructions(chief))
     };
     format!(
-        "<monocode_context>\nzptah adds this context, not the user. Act on it without quoting or describing it.\n\n{rules}<soul>\n{}\n</soul>\n\n<memory>\n{}\nTopic notes: {}\n</memory>\n</monocode_context>",
+        "<monocode_context>\nzptah adds this context, not the user. Act on it without quoting or describing it.\n\n{rules}<soul>\n{}\n</soul>\n\n<memory>\n{}\nTopic notes: {}\n</memory>{emoji}\n</monocode_context>",
         files.soul.as_deref().unwrap_or_default(),
         super::memory::within_budget(&files.memory),
         files.topics.join(", "),

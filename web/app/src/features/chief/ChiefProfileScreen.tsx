@@ -18,6 +18,7 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/ui/button";
 import { Checkbox } from "@/ui/Checkbox";
 import { DelayedSpinner } from "@/ui/DelayedSpinner";
+import { BetaBadge } from "@/ui/BetaBadge";
 import { Icon } from "@/ui/Icon";
 import { Input } from "@/ui/input";
 import { Notice } from "@/ui/Notice";
@@ -182,6 +183,7 @@ export function ChiefProfileScreen({ desktopId }: { desktopId: string }) {
     <MonoPage
       testId="chief-profile"
       title="Chief"
+      badge={<BetaBadge />}
       back={
         <Link to="/d/$desktopId/monos/chief" params={{ desktopId }} aria-label="Back" className={BACK_LINK_CLASS}>
           <BackIcon />

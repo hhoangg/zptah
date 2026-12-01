@@ -1,5 +1,5 @@
 //! The Chief in the main window: its chat in the Mono view, like a Mono's, with a header that
-//! links to the Chief's settings and history, and the details panel on the right. The Chief has
+//! links to the Chief's settings, and the details panel on the right. The Chief has
 //! no habits, workflows, projects, browser or files, so none of their panels exist for it: the
 //! view is the chat, its status and the link to Settings > Chief. The floating panel keeps
 //! working beside it (the same chat is shown in one place at a time, see `floating_shows`).
@@ -7,11 +7,9 @@ use super::chief_ui::CHIEF_ID;
 use super::panels::button;
 use super::*;
 
-/// The main window asks for Settings > Chief (the shell opens it). `history`: the History
-/// section comes first on the page, so the owner lands on it.
-pub(crate) struct ShowChiefSettings {
-    pub history: bool,
-}
+/// The main window asks for Settings > Chief (the shell opens it). The Chief's history is a
+/// section of that page.
+pub(crate) struct ShowChiefSettings;
 impl EventEmitter<ShowChiefSettings> for Monos {}
 
 fn status_label(state: &str) -> &'static str {
@@ -98,8 +96,8 @@ impl Monos {
             .items_center()
             .gap_2()
             .pl_4()
-            // Clear of the window's corner controls the Mono topbar also keeps free.
-            .pr(px(48.))
+            // The settings icon sits where the Mono topbar's does.
+            .pr(px(10.))
             .border_b_1()
             .border_color(content(0.07))
             .when(!original, |d| {
@@ -117,7 +115,7 @@ impl Monos {
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .child(chief.label()),
                 )
-                .child(super::chief_ui::chief_tag())
+                .child(super::chief_ui::chief_tags("chief-main-header"))
             })
             .child(
                 div()
@@ -140,18 +138,9 @@ impl Monos {
                     }),
             )
             .child(
-                button("chief-main-history", "History")
-                    .debug_selector(|| "chief-main-history".into())
-                    .on_click(
-                        cx.listener(|_, _, _, cx| cx.emit(ShowChiefSettings { history: true })),
-                    ),
-            )
-            .child(
-                button("chief-main-settings", "Chief settings")
+                icon_button("chief-main-settings", "Chief settings", "settings")
                     .debug_selector(|| "chief-main-settings".into())
-                    .on_click(
-                        cx.listener(|_, _, _, cx| cx.emit(ShowChiefSettings { history: false })),
-                    ),
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ShowChiefSettings))),
             )
             .into_any_element()
     }
@@ -192,7 +181,7 @@ impl Monos {
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(chief.label()),
                     )
-                    .child(super::chief_ui::chief_tag()),
+                    .child(super::chief_ui::chief_tags("chief-main-details")),
             )
             .child(
                 div()
@@ -206,9 +195,7 @@ impl Monos {
             .child(
                 button("chief-details-settings", "Chief settings")
                     .debug_selector(|| "chief-details-settings".into())
-                    .on_click(
-                        cx.listener(|_, _, _, cx| cx.emit(ShowChiefSettings { history: false })),
-                    ),
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ShowChiefSettings))),
             )
             .into_any_element()
     }

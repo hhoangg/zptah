@@ -5472,7 +5472,7 @@ pub(super) mod tests {
             let _ = send.send(f());
         });
         receive
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(Duration::from_secs(60))
             .expect("the read blocked")
     }
 

@@ -2288,7 +2288,8 @@ mod tests {
             })
         });
         assert_eq!(result.unwrap_err(), crate::inbox::clickup::RATE_LIMITED);
-        assert!(started.elapsed() < Duration::from_secs(5));
+        // Hang guard only: one pause is 30 s.
+        assert!(started.elapsed() < Duration::from_secs(25));
         // One try, the wait cut short by the cancel, and a last look.
         assert!(calls.load(Ordering::SeqCst) <= 2);
     }

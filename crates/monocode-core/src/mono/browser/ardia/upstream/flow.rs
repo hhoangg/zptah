@@ -40,7 +40,7 @@ use crate::mono::browser::trust::{Answer, BrowserLevel, Evaluation, Tier};
 use std::collections::BTreeMap;
 
 /// The longest a flow may run.
-const FLOW_TIMEOUT: Duration = Duration::from_secs(300);
+pub(crate) const FLOW_TIMEOUT: Duration = Duration::from_secs(300);
 /// How often a changed flow is checked and asked again before the call fails.
 const MAX_ROUNDS: usize = 3;
 const MAX_LISTED: usize = 100;
@@ -887,16 +887,21 @@ impl ArdiaUpstream {
                         code.as_deref().unwrap_or("failed")
                     ),
                 );
-                let after = self.after_flow(id, &tab, &before)?;
-                self.after_state(id, &tab, &before, &after);
+                let (after, _) = self.after_flow(id, &tab, &before)?;
+                self.after_state(id, &tab, &after);
                 return Err(note);
             }
             Err(other) => {
                 // Unreachable after the command was sent, a timeout, an unreadable reply or a
                 // Stop: nobody knows whether it ran. Never repeated (see `call_tool`).
                 let stopped = matches!(other, Failure::Cancelled);
-                if Self::flow_posted(cls, &Value::Null) {
-                    self.conv(id, |c| c.posted.insert(tab.clone()));
+                // The call's time was spent before the command: nothing was sent.
+                let not_started = matches!(other, Failure::BudgetSpent);
+                // A flow that writes may have sent a form before it was lost: the page the tab
+                // shows may be the answer of a POST. Only a flow with write evidence counts.
+                if !not_started && Self::flow_may_have_posted(cls) {
+                    // Only the flag: no address is recorded, so a later GET visit never matches.
+                    self.conv(id, |c| c.on_post.insert(tab.clone()));
                 }
                 let cleanup = self.watch_after(id, &tab, watch).lines();
                 let unreachable = matches!(other, Failure::Unreachable(_));
@@ -905,12 +910,22 @@ impl ArdiaUpstream {
                     // `fail` marked the call for a repeat; a flow run is never repeated.
                     self.conv(id, |c| c.lost = false);
                 }
-                row(
-                    &before,
-                    &format!("{summary}; outcome unknown"),
-                    "the outcome is unknown",
-                );
-                return Err(if stopped {
+                if not_started {
+                    row(
+                        &before,
+                        &format!("{summary}; not started"),
+                        "not started: the call's time ran out",
+                    );
+                } else {
+                    row(
+                        &before,
+                        &format!("{summary}; outcome unknown"),
+                        "the outcome is unknown",
+                    );
+                }
+                return Err(if not_started {
+                    format!("This flow was NOT started: the time for this call ran out first, so nothing ran. Try it again. If it keeps happening, quit and reopen Ardia.\n{cleanup}")
+                } else if stopped {
                     format!("{STOPPED} The flow may or may not have run, and it may have run partly: the steps before the stop were done and the steps after it did not run. Look at the page before trying anything again.\n{cleanup}")
                 } else {
                     format!("The result of this flow is unknown: Ardia stopped answering after the command was sent, so it may or may not have run, and it may have run partly (some steps may have been done). It was NOT repeated. Look at the page (browser_snapshot) before trying again.\n{cleanup}")
@@ -918,7 +933,7 @@ impl ArdiaUpstream {
             }
         };
         let effects = self.watch_after(id, &tab, watch);
-        let after = match self.after_flow(id, &tab, &before) {
+        let (after, polled) = match self.after_flow(id, &tab, &before) {
             Ok(after) => after,
             Err(stop) => {
                 row(
@@ -950,11 +965,10 @@ impl ArdiaUpstream {
                 short(&detail, 120)
             ));
         }
-        self.after_state(id, &tab, &before, &after);
-        // A reload (or a step back) of a page a flow posted to may send the form again.
-        if Self::flow_posted(cls, &data) {
-            self.conv(id, |c| c.posted.insert(tab.clone()));
-        }
+        self.after_state(id, &tab, &after);
+        // A reload (or a step back or forward) of a page a flow loaded with a POST may send the
+        // form again.
+        self.note_flow_posts(id, &tab, &data, &after);
         let steps: Vec<&Value> = data["steps"].as_array().into_iter().flatten().collect();
         let failed = data["ok"] == false || steps.iter().any(|s| s["ok"] == false);
         let mut summary = format!(
@@ -1019,7 +1033,13 @@ impl ArdiaUpstream {
                 output.insert(key.to_owned(), data[key].clone());
             }
         }
-        if !output.is_empty() {
+        if polled && !output.is_empty() {
+            // The page had not committed when the flow ended: its data is not tied to the address
+            // that was checked.
+            body.push_str(
+                "- The page had not loaded when the flow ended, so its data is not shown.\n",
+            );
+        } else if !output.is_empty() {
             body.push_str(&format!(
                 "### Data\n{}\n",
                 cap(&Value::Object(output).to_string())
@@ -1134,46 +1154,79 @@ impl ArdiaUpstream {
         None
     }
 
-    /// Whether a flow that ran sent a POST (or another write): it says so itself (`writes`), a
-    /// step recorded one, or the reply names one.
-    fn flow_posted(cls: &Classified, data: &Value) -> bool {
-        let write = |m: &str| !matches!(m.to_uppercase().as_str(), "GET" | "HEAD" | "OPTIONS");
+    /// Whether a flow whose outcome is unknown says it writes and has a step that can submit
+    /// (a click or a key press).
+    fn flow_may_have_posted(cls: &Classified) -> bool {
         cls.flow.writes == Some(true)
-            || cls
+            && cls
                 .flow
                 .steps
                 .iter()
-                .any(|s| s.methods.iter().any(|m| write(m)))
-            || [&data["requests"], &data["network"]]
-                .into_iter()
-                .chain(
-                    data["steps"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .map(|s| &s["requests"]),
-                )
-                .filter_map(Value::as_array)
-                .flatten()
-                .any(|r| r["method"].as_str().is_some_and(write))
+                .any(|s| matches!(s.kind, model::StepKind::Click | model::StepKind::Press(_)))
+    }
+
+    /// Records the pages a flow loaded with a write (a form sent with POST): main documents in
+    /// the reply's requests, or in the requests of its steps that ended where the step did. A
+    /// request that is not a main document (a beacon, an XHR) and one with no `type` never
+    /// count; neither do the flow's own `writes` flag or the methods of its steps, which say
+    /// nothing about which page came from a POST. `after` is where the tab ended.
+    fn note_flow_posts(&self, id: i64, tab: &str, data: &Value, after: &str) {
+        let mut posts: Vec<String> = Vec::new();
+        for requests in [&data["requests"], &data["network"]] {
+            posts.extend(fresh::committed_posts(requests, None));
+        }
+        for step in data["steps"].as_array().into_iter().flatten() {
+            let at = step["url"].as_str().filter(|u| !u.is_empty());
+            posts.extend(fresh::committed_posts(&step["requests"], at));
+        }
+        self.conv(id, |c| {
+            let landed = posts
+                .iter()
+                .any(|u| fresh::without_fragment(u) == fresh::without_fragment(after));
+            if landed {
+                c.on_post.insert(tab.to_owned());
+            } else {
+                c.on_post.remove(tab);
+            }
+            if !posts.is_empty() {
+                c.post_entries
+                    .entry(tab.to_owned())
+                    .or_default()
+                    .extend(posts.iter().map(|u| fresh::without_fragment(u).to_owned()));
+            }
+        });
     }
 
     /// The tab's address after a flow: read, and checked against the origin lists. A page that
     /// can not be read counts as a hit.
-    fn after_flow(&self, id: i64, tab: &str, before: &str) -> Result<String, String> {
+    fn after_flow(&self, id: i64, tab: &str, before: &str) -> Result<(String, bool), String> {
+        let mut polled = false;
         let after = match self.url_now(id) {
             Ok(url) if !url.is_empty() => url,
-            _ => return Err(self.halt_unknown(id, tab, before, "flow_run")),
+            // An empty address is a navigation that has not committed yet: wait for it.
+            Ok(_) => match self.settle(id, tab, "", false) {
+                Ok(Some(url)) => {
+                    polled = true;
+                    url
+                }
+                Ok(None) => {
+                    return Err(self.not_loaded(
+                        id,
+                        "flow_run",
+                        Some("the address never committed"),
+                        None,
+                    ))
+                }
+                Err(_) => return Err(self.halt_unknown(id, tab, before, "flow_run")),
+            },
+            Err(_) => return Err(self.halt_unknown(id, tab, before, "flow_run")),
         };
         self.after(id, tab, &after, "flow_run")?;
-        Ok(after)
+        Ok((after, polled))
     }
 
     /// What the page being somewhere else means for the next call.
-    fn after_state(&self, id: i64, tab: &str, before: &str, after: &str) {
-        if registrable_domain_of(after) != registrable_domain_of(before) {
-            self.with_trust(id, |state, _| state.note_link_followed(after));
-        }
+    fn after_state(&self, id: i64, tab: &str, after: &str) {
         // The refs the Mono holds belong to the page before the flow.
         self.conv(id, |c| {
             c.seen.insert(
@@ -1388,10 +1441,19 @@ impl ArdiaUpstream {
             }
             Err(other) => {
                 let stopped = matches!(other, Failure::Cancelled);
+                let not_started = matches!(other, Failure::BudgetSpent);
                 let unreachable = matches!(other, Failure::Unreachable(_));
                 let _ = self.fail(id, other);
                 if unreachable {
                     self.conv(id, |c| c.lost = false);
+                }
+                if not_started {
+                    row(
+                        &format!("{summary}; not started"),
+                        AuditDecision::AskedAllowedOnce,
+                        "not started: the call's time ran out",
+                    );
+                    return Err("The flow was NOT saved: the time for this call ran out before the save started. Try it again. If it keeps happening, quit and reopen Ardia.".into());
                 }
                 row(
                     &format!("{summary}; outcome unknown"),

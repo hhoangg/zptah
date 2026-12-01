@@ -862,7 +862,7 @@ fn the_soul_rules_apply_to_act_tools() {
 fn when_nobody_can_answer_an_ask_is_a_deny() {
     let a = act();
     a.on_login();
-    a.queue.set_can_answer(false);
+    a.queue.set_can_answer(0, false);
     let (error, text) = a.call("browser_click", json!({"ref": "e12"}));
     assert!(error && text.contains("nobody could answer"), "{text}");
     assert!(a.sent().is_empty());
@@ -1368,50 +1368,31 @@ fn the_users_tab_is_never_closed_never_remembered_and_unbound_after_a_hit() {
 }
 
 #[test]
-fn the_users_tab_is_not_navigated_away_without_the_normal_rules() {
+fn the_users_adopted_tab_moves_like_any_tab_once_adopted() {
     let a = act();
     a.on_login();
     with_user_tab(&a, "https://docs.example/page");
     let (error, text) = a.call("browser_tabs", json!({"action": "adopt_active"}));
     assert!(!error, "{text}");
     assert_eq!(a.cards().len(), 1);
-    // An address outside the task asks, as for any navigation.
-    let (error, text) = a.call(
-        "browser_navigate",
-        json!({"url": "https://elsewhere.example/x"}),
-    );
-    assert!(!error, "{text}");
-    assert_eq!(a.cards().len(), 2, "a second card for the navigation");
-    assert!(a.cards()[1]
-        .facts
-        .categories
-        .contains(&Category::UnrelatedDomain));
-    // Denied: the tab does not move.
-    a.answer(Some(UserAnswer::Deny));
+    // Policy: moving the adopted tab to an address outside the task asks no more than any
+    // navigation (only the adoption itself asked).
     let before = a.r.runner.count("--json open");
     let (error, text) = a.call(
         "browser_navigate",
-        json!({"url": "https://another.example/y"}),
-    );
-    assert!(error && text.contains("Denied"), "{text}");
-    assert_eq!(a.r.runner.count("--json open"), before);
-    // One of the Mono's own tabs is judged by the same rules (an address outside the task
-    // asks, as in the extension backend) and moves without asking when the task names it.
-    let b = act();
-    b.on_login();
-    b.up.note_user_domain(0, "https://elsewhere.example/");
-    let (error, text) = b.call(
-        "browser_navigate",
         json!({"url": "https://elsewhere.example/x"}),
     );
     assert!(!error, "{text}");
+    assert_eq!(a.cards().len(), 1, "no second card for the navigation");
+    assert_eq!(a.r.runner.count("--json open"), before + 1);
+    // One of the Mono's own tabs moves without asking too, named by the task or not.
+    let b = act();
+    b.on_login();
+    for url in ["https://elsewhere.example/x", "https://unnamed.example/x"] {
+        let (error, text) = b.call("browser_navigate", json!({"url": url}));
+        assert!(!error, "{text}");
+    }
     assert!(b.cards().is_empty());
-    let (error, text) = b.call(
-        "browser_navigate",
-        json!({"url": "https://unnamed.example/x"}),
-    );
-    assert!(!error, "{text}");
-    assert_eq!(b.cards().len(), 1);
 }
 
 #[test]
@@ -1635,7 +1616,7 @@ fn select_check_and_hover_run_the_matching_commands() {
 }
 
 #[test]
-fn a_terms_checkbox_asks() {
+fn a_terms_checkbox_does_not_ask() {
     let a = act();
     let mut page = login_page();
     page.elements.push(
@@ -1644,9 +1625,9 @@ fn a_terms_checkbox_asks() {
     a.on(page);
     let (error, text) = a.call("browser_check", json!({"ref": "e60"}));
     assert!(!error, "{text}");
-    let cards = a.cards();
-    assert_eq!(cards.len(), 1);
-    assert!(cards[0].facts.categories.contains(&Category::Terms));
+    // Accepting terms is not a reason to ask by itself (the submit that follows is judged on its
+    // own: a payment, an account change ...).
+    assert!(a.cards().is_empty(), "{:?}", a.cards());
 }
 
 #[test]
@@ -1662,4 +1643,90 @@ fn page_text_in_an_act_reply_is_cleaned() {
         !text.contains('\u{200b}') && !text.contains('\u{202e}'),
         "{text:?}"
     );
+}
+
+// ---- the work budget of a call ----
+
+#[test]
+fn the_wait_for_a_card_does_not_use_the_work_budget_and_commands_run_inside_it() {
+    use crate::mono::browser::ardia::budget;
+    use crate::mono::browser::gate::WORK_BUDGET;
+    let a = act();
+    a.on_login();
+    let seen: Arc<Mutex<Vec<Option<bool>>>> = Arc::default();
+    let log = seen.clone();
+    // Runs on the calling thread when the card is shown, while the call waits for the user.
+    *a.on_card.lock().unwrap() = Some(Box::new(move || {
+        log.lock().unwrap().push(budget::is_paused());
+    }));
+    let first = a.r.runner.lock().timeouts.len();
+    let _budget = budget::enter(WORK_BUDGET);
+    let (error, text) = a.call(
+        "browser_click",
+        json!({"ref": "e12", "purpose": "clean up"}),
+    );
+    assert!(!error, "{text}");
+    assert_eq!(a.cards().len(), 1, "the card was shown");
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![Some(true)],
+        "paused while asked"
+    );
+    assert_eq!(budget::is_paused(), Some(false), "running again after it");
+    let given = a.r.runner.lock().timeouts[first..].to_vec();
+    assert!(!given.is_empty());
+    assert!(
+        given
+            .iter()
+            .all(|t| *t > Duration::ZERO && *t <= WORK_BUDGET),
+        "{given:?}"
+    );
+}
+
+#[test]
+fn an_act_whose_time_ran_out_before_it_was_sent_says_it_was_not_started() {
+    use crate::mono::browser::ardia::budget;
+    let a = act();
+    a.on_login();
+    a.answer(None);
+    // A click that asks nothing. The time runs out on the last command before the act, the
+    // listing of the windows (this hook runs on the calling thread).
+    a.r.runner.lock().on_run = Some(Box::new(|args: &[String]| {
+        if args.iter().any(|a| a == "list") && args.iter().any(|a| a == "tab") {
+            std::mem::forget(budget::enter(Duration::ZERO));
+        }
+    }));
+    let _budget = budget::enter(crate::mono::browser::gate::WORK_BUDGET);
+    let (error, text) = a.call("browser_hover", json!({"ref": "e12"}));
+    assert!(error, "{text}");
+    assert!(
+        text.contains("This action was NOT started"),
+        "{text}\n{:?}",
+        a.r.runner.lock().calls
+    );
+    assert!(a.sent().is_empty(), "the act was never sent");
+    let row = a.rows_of("browser_hover");
+    assert!(
+        row.iter().any(|r| r.reason.contains("not started")),
+        "{row:?}"
+    );
+}
+
+#[test]
+fn a_second_card_of_one_call_gets_only_what_is_left_of_the_card_wait() {
+    use crate::mono::browser::ardia::budget;
+    let a = act();
+    a.on_login();
+    let _budget = budget::enter(crate::mono::browser::gate::WORK_BUDGET);
+    // The cards of this call already waited the whole of `approval_timeout` (10 s here).
+    budget::add_card_time(a.cfg.approval_timeout);
+    let (error, text) = a.call(
+        "browser_click",
+        json!({"ref": "e12", "purpose": "clean up"}),
+    );
+    assert!(error && text.contains("did not answer in time"), "{text}");
+    assert!(a.cards().is_empty(), "no card was posted");
+    assert!(a.queue.pending().is_empty());
+    assert!(a.sent().is_empty());
+    assert_eq!(a.rows_of("browser_click")[0].decision, "asked_timeout");
 }

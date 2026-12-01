@@ -125,6 +125,18 @@ fn sync(w: &World, cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
+/// The Beta badge sits right after the "Chief" tag, on the same line, close to it.
+fn beta_beside_the_chief_tag(visual: &mut VisualTestContext, selector: &'static str) {
+    let tag = visual.debug_bounds("chief-tag").expect("the Chief tag");
+    let beta = visual.debug_bounds(selector).expect(selector);
+    assert!(beta.left() >= tag.right(), "Beta follows the tag");
+    assert!(beta.left() - tag.right() <= gpui::px(6.), "and stays tight");
+    assert!(
+        (beta.center().y - tag.center().y).abs() < gpui::px(1.),
+        "on one line"
+    );
+}
+
 /// Opens the floating panel on `id` and returns a context drawing it.
 fn panel(w: &World, id: &str, cx: &mut TestAppContext) -> VisualTestContext {
     w.manager
@@ -316,6 +328,24 @@ fn the_chief_is_pinned_first_with_a_tag_and_a_badge_while_commands_wait(cx: &mut
         .expect("the Mono is in the rail");
     assert!(chief.top() < mono.top(), "the Chief is first");
     assert!(visual.debug_bounds("chief-tag").is_some());
+    // In the 56px rail the Chief tag and the badge are stacked and both stay inside it.
+    let rail = visual.debug_bounds("floating-mono-rail").expect("the rail");
+    let tags = visual
+        .debug_bounds("chief-tags-stacked-chief-floating-rail")
+        .expect("the stacked tags");
+    let beta = visual
+        .debug_bounds("beta-badge-chief-floating-rail")
+        .expect("the badge");
+    for part in [tags, beta] {
+        assert!(
+            part.left() >= rail.left()
+                && part.right() <= rail.right()
+                && part.top() >= rail.top()
+                && part.bottom() <= rail.bottom(),
+            "{part:?} is inside {rail:?}"
+        );
+    }
+    assert!(beta.top() >= tags.top() && beta.bottom() <= tags.bottom());
     assert!(visual.debug_bounds("floating-chief-badge").is_none());
     // Selecting it opens the Chief's chat in the panel.
     let selected = cx.update(|cx| {
@@ -394,6 +424,7 @@ fn the_sidebar_rail_pins_the_chief_above_the_monos(cx: &mut TestAppContext) {
         let mono = bounds(&mut visual, format!("mono-rail-{}", w.mono)).unwrap();
         assert!(chief.top() < mono.top(), "classic: {classic}");
         assert!(visual.debug_bounds("chief-tag").is_some());
+        beta_beside_the_chief_tag(&mut visual, "beta-badge-chief-rail");
     }
 }
 
@@ -464,19 +495,54 @@ fn picking_the_chief_in_the_main_window_shows_its_chat_without_mono_panels(
     visual.run_until_parked();
     visual.refresh().unwrap();
     assert!(visual.debug_bounds("chief-main").is_some());
+    assert!(
+        visual
+            .debug_bounds("beta-badge-chief-main-header")
+            .is_some()
+    );
     assert!(visual.debug_bounds("chief-main-settings").is_some());
-    assert!(visual.debug_bounds("chief-main-history").is_some());
+    // The composer is the Mono one: the "+" pill sits inside the card, left of the model chip,
+    // there is no emoji button or row below the card, and the Add menu lists upload and emoji.
+    let card = visual.debug_bounds("mono-composer").unwrap();
+    let add = visual.debug_bounds("composer-add").unwrap();
+    let model = visual.debug_bounds("mono-model").unwrap();
+    assert!(card.contains(&add.center()));
+    assert!(add.right() <= model.left());
+    assert!(visual.debug_bounds("mono-attach").is_none());
+    let wrap = visual.debug_bounds("mono-composer-wrap").unwrap();
+    assert_eq!(wrap.bottom(), card.bottom(), "no row below the card");
+    assert_eq!(wrap.size.height, card.size.height);
+    assert!(card.contains(&visual.debug_bounds("mono-context-meter").unwrap().center()));
+    click(visual, "composer-add");
+    let rows = visual.update(|_, cx| chat.read(cx).open_menu_rows(cx));
+    assert_eq!(
+        rows,
+        vec![("upload".to_owned(), false), ("emoji".to_owned(), false)]
+    );
+    click(visual, "composer-add");
+    // The header has no History button; the history lives on Settings > Chief.
+    assert!(visual.debug_bounds("chief-main-history").is_none());
     assert!(visual.debug_bounds("mono-settings").is_none());
-    // History asks for Settings > Chief with the history section first.
-    let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    // The settings icon sits at the far right of the header, like the Mono topbar's.
+    let header = visual.debug_bounds("chief-main").unwrap();
+    let gear = visual.debug_bounds("chief-main-settings").unwrap();
+    assert!(header.contains(&gear.center()));
+    assert!(
+        f32::from(header.right() - gear.right()) < 20.,
+        "the settings icon is at the far right: {gear:?} in {header:?}"
+    );
+    assert_eq!(gear.size, gpui::size(px(24.), px(24.)));
+    assert!(gear.bottom() <= header.top() + px(44.), "in the header row");
+    // Settings asks for Settings > Chief; the history section is on that page.
+    let asked = std::rc::Rc::new(std::cell::Cell::new(0));
     let seen = asked.clone();
     let _watch = cx.update(|cx| {
-        cx.subscribe(&w.manager, move |_, event: &super::ShowChiefSettings, _| {
-            seen.borrow_mut().push(event.history)
+        cx.subscribe(&w.manager, move |_, _: &super::ShowChiefSettings, _| {
+            seen.set(seen.get() + 1)
         })
     });
-    click(visual, "chief-main-history");
-    assert_eq!(*asked.borrow(), vec![true]);
+    click(visual, "chief-main-settings");
+    assert_eq!(asked.get(), 1);
     // Turning the Chief off leaves the view.
     w.manager
         .update(visual, |m, cx| m.update_chief(|c| c.enabled = false, cx));
@@ -742,6 +808,56 @@ fn the_settings_toggles_persist_into_the_roster(cx: &mut TestAppContext) {
     assert!(visual.debug_bounds("chief-soul-editor").is_some());
     assert!(visual.debug_bounds("chief-memory").is_some());
     assert!(visual.debug_bounds("chief-name-field").is_some());
+}
+
+#[gpui::test]
+fn the_chief_page_has_the_mono_emoji_settings_and_saves_them(cx: &mut TestAppContext) {
+    let w = world(cx, "claude");
+    let manager = w.manager.clone();
+    let window = cx.update(|cx| {
+        cx.open_window(Default::default(), |_, cx| {
+            cx.new(|cx| chief_settings::ChiefSettings::new(manager, cx))
+        })
+        .unwrap()
+    });
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    let emoji = |cx: &mut TestAppContext| {
+        cx.update(|cx| w.manager.read(cx).roster.chief.clone().unwrap().emoji)
+    };
+    // The same controls and ids as a Mono's Emoji page, and the same default as a new Mono.
+    assert!(visual.debug_bounds("mono-emoji-enabled").is_some());
+    assert!(visual.debug_bounds("mono-emoji-frequency").is_some());
+    assert_eq!(emoji(cx), monocode_core::mono::emoji::MonoEmoji::default());
+    click(visual, "mono-emoji-enabled");
+    assert!(emoji(cx).enabled);
+    let saved = Roster::load(&locked(&w.store).unwrap()).unwrap();
+    assert!(saved.chief.unwrap().emoji.enabled, "the roster was written");
+    click(visual, "mono-emoji-frequency");
+    click(visual, "menu-action-2");
+    assert_eq!(
+        emoji(cx).frequency,
+        monocode_core::mono::emoji::Frequency::Often
+    );
+    let saved = Roster::load(&locked(&w.store).unwrap())
+        .unwrap()
+        .chief
+        .unwrap();
+    assert_eq!(
+        saved.emoji.frequency,
+        monocode_core::mono::emoji::Frequency::Often
+    );
+    click(visual, "mono-emoji-enabled");
+    assert!(!emoji(cx).enabled);
+    // The chat's run context follows the setting.
+    cx.update(|cx| {
+        let chat = w.manager.read(cx).chief_chat().unwrap().read(cx);
+        assert!(matches!(
+            &chat.settings.mono.as_ref().unwrap().role,
+            monocode_core::agent::Role::Chief(chief) if !chief.emoji.enabled
+        ));
+    });
 }
 
 /// A catalog entry for a Claude model with the effort levels of the real one.

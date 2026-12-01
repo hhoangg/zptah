@@ -1,7 +1,7 @@
 //! What is shared by every Mono's Ardia upstream: one Ardia runs per machine, so the readiness
 //! checks, the on-demand launch, the idle quit, the "who started this Ardia" record and the list
 //! of tabs zptah opened are process-wide state (design spec sections 2, 2a, 4).
-use super::platform::{Platform, RealPlatform};
+use super::platform::{AppId, Platform, RealPlatform};
 use super::runner::{session_params, Cli, Failure, LineStream, ProcessRunner, Runner};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -17,10 +17,19 @@ pub const DEFAULT_IDLE_MINUTES: u32 = 10;
 pub const IDLE_SETTING_KEY: &str = "ardia-idle-quit-minutes";
 /// How long a launched Ardia gets to answer `hello`.
 pub const LAUNCH_WAIT: Duration = Duration::from_secs(20);
+/// How long a call waits for a quit that runs (it ends within [`LAUNCH_WAIT`] plus the platform's
+/// own quit), before it goes on and waits for the launch lock instead.
+pub const QUIT_WAIT: Duration = Duration::from_secs(60);
 /// How long tabs stay held without a renewal (renewed on every call).
 pub const HOLD_SECONDS: u64 = 120;
 /// After a launch, `window.opened` events are ignored this long (Ardia restores its windows).
 const RESTORE_GRACE_MS: u64 = 5_000;
+/// Events (`app.activated`, `window.opened`) are ignored this long after a call that may show a
+/// window of Ardia: they are zptah's own doing, not the user's.
+const QUIET_AFTER_MS: u64 = 1_000;
+/// How many times the visibility of Ardia is looked at after such a call (a window may show a
+/// moment after the command answered).
+const SETTLE_LOOKS: u32 = 3;
 /// How many times the event stream is started before it counts as lost.
 const WATCH_RETRIES: u32 = 3;
 /// How many times ending a session looks again for tabs opened while it was closing them.
@@ -47,6 +56,8 @@ pub enum Readiness {
     ProtocolTooOld(u64),
     /// Live: the Mono's profile is not in `profiles.list`.
     ProfileMissing,
+    /// Live: a command did not finish in time (Ardia is slow or stuck), or the call's time ran out.
+    TimedOut,
     /// Live: something else went wrong (a reply that could not be read, a refusal).
     Unexpected(String),
 }
@@ -58,6 +69,7 @@ impl Readiness {
             Self::NotInstalled => "Ardia installed",
             Self::NoProfile | Self::ProfileMissing => "Ardia profile",
             Self::NotRunning | Self::DidntStart => "Ardia reachable",
+            Self::TimedOut => "Ardia answering",
             Self::ControlOff => "Control on",
             Self::ProtocolTooOld(_) => "Protocol",
             Self::Unexpected(_) => "Ardia reply",
@@ -71,6 +83,7 @@ impl Readiness {
             Self::NoProfile | Self::ProfileMissing => "Pick an Ardia profile.",
             Self::NotRunning => "Open Ardia.",
             Self::DidntStart => "Open Ardia yourself, then try again.",
+            Self::TimedOut => "Try again. If it keeps happening, quit and reopen Ardia.",
             Self::ControlOff => {
                 "In Ardia open Settings > Advanced and turn on \"Let the ardia command control Ardia\"."
             }
@@ -86,6 +99,7 @@ impl Readiness {
             Self::NoProfile => "No Ardia profile is chosen for this Mono.".into(),
             Self::NotRunning => "Ardia is not running.".into(),
             Self::DidntStart => "Ardia didn't start.".into(),
+            Self::TimedOut => "Ardia took too long to answer.".into(),
             Self::ControlOff => "Ardia's Control is off.".into(),
             Self::ProtocolTooOld(found) => format!(
                 "This Ardia speaks control protocol {found}; zptah needs {MIN_PROTOCOL} or newer."
@@ -189,6 +203,16 @@ struct Inner {
     quitting: bool,
     /// The last `hello` was answered (cheap to read; the Browser tab and the conversation row use it).
     up: bool,
+    /// How many calls that may show an Ardia window are running ([`Controller::keep_focus`]).
+    focus_guards: usize,
+    /// Events before this time are the doing of such a call.
+    quiet_until_ms: u64,
+    /// The application to hand the focus back to when Ardia takes it (what was in front before
+    /// zptah started or used Ardia).
+    restore_to: Option<AppId>,
+    /// Ardia was the frontmost application when the last launch or call started: it is never
+    /// pulled away from then.
+    was_active_at_start: bool,
 }
 
 /// See the module docs. One per process in the app ([`controller`]); tests build their own.
@@ -253,6 +277,10 @@ impl Controller {
                 windows_from_ms: 0,
                 quitting: false,
                 up: false,
+                focus_guards: 0,
+                quiet_until_ms: 0,
+                restore_to: None,
+                was_active_at_start: false,
             }),
             quit_done: Condvar::new(),
             launch_lock: Mutex::new(()),
@@ -334,7 +362,10 @@ impl Controller {
     fn hello(&self) -> Result<LiveInfo, Failure> {
         let params = json!({"protocol": MIN_PROTOCOL, "caller": {"name": "zptah", "app": "zptah"}});
         let reply = self.cli.call("hello", &params);
-        self.lock().up = !matches!(reply, Err(Failure::Unreachable(_) | Failure::NotInstalled));
+        // No process ran when the call's time was spent: nothing was learned about Ardia.
+        if !matches!(reply, Err(Failure::BudgetSpent)) {
+            self.lock().up = !matches!(reply, Err(Failure::Unreachable(_) | Failure::NotInstalled));
+        }
         let reply = reply?;
         Ok(LiveInfo {
             version: reply["version"].as_str().unwrap_or("").to_owned(),
@@ -347,6 +378,7 @@ impl Controller {
             Failure::NotInstalled => Readiness::CliMissing,
             Failure::Unreachable(_) => Readiness::NotRunning,
             Failure::ControlOff => Readiness::ControlOff,
+            Failure::TimedOut | Failure::BudgetSpent => Readiness::TimedOut,
             other => Readiness::Unexpected(other.text()),
         }
     }
@@ -370,6 +402,7 @@ impl Controller {
                 }
                 self.launch_and_wait()?
             }
+            Err(Failure::BudgetSpent) => return Err(Readiness::TimedOut),
             Err(other) => {
                 // Control off or a refusal: Ardia is up (and stays whoever's it was).
                 self.mark_running();
@@ -435,6 +468,14 @@ impl Controller {
         if !self.platform.installed() {
             return Err(Readiness::NotInstalled);
         }
+        // `open -g -j` starts Ardia hidden and behind, but it restores its windows (or opens a
+        // first one) while it comes up, which can show it. It stays hidden and behind: once it
+        // answers, the restore grace turns every event of that window into a hide and a hand-back
+        // of the focus (see [`Controller::note_event`]). No guard is held while waiting: a user
+        // who switches to Ardia during the wait is the user.
+        let front = self.platform.frontmost_app();
+        let was_active = self.platform.is_active();
+        self.remember_front(&front, was_active);
         self.platform.launch().map_err(|_| Readiness::DidntStart)?;
         self.set_launched();
         let started = std::time::Instant::now();
@@ -443,15 +484,21 @@ impl Controller {
                 Ok(info) => {
                     self.session_restored();
                     self.ensure_watcher();
+                    self.settle(true, &front, was_active);
                     return Ok(info);
                 }
                 // Up, but refusing: the caller reports it.
                 Err(Failure::ControlOff) => {
                     self.session_restored();
                     self.ensure_watcher();
+                    self.settle(true, &front, was_active);
                     return Err(Readiness::ControlOff);
                 }
                 Err(_) => {}
+            }
+            // The call's time is spent: that is a timeout, not an Ardia that did not start.
+            if super::budget::available().is_some_and(|left| left.is_zero()) {
+                return Err(Readiness::TimedOut);
             }
             if started.elapsed() >= self.launch_wait {
                 return Err(Readiness::DidntStart);
@@ -460,7 +507,85 @@ impl Controller {
         }
     }
 
-    /// Ardia answered after the launch: events count from now, windows after a short grace.
+    fn remember_front(&self, front: &Option<AppId>, was_active: Option<bool>) {
+        let mut inner = self.lock();
+        inner.was_active_at_start = was_active == Some(true);
+        // Never keep an older target: with Ardia in front there is nobody to hand the focus to.
+        inner.restore_to = if was_active == Some(true) {
+            None
+        } else {
+            *front
+        };
+    }
+
+    /// Runs `work`, a call that may create or show a window of Ardia (`tabs open` in a profile no
+    /// window shows opens one), and makes sure zptah never brings Ardia to the front by it:
+    ///
+    /// * an Ardia zptah started hidden is hidden again when the call left it visible;
+    /// * when Ardia took the focus from the application the user was in, that application gets it
+    ///   back (also for an Ardia the user runs, which is never hidden here);
+    /// * the `app.activated` and `window.opened` events of the call do not make Ardia the user's
+    ///   (and, as they arrive, do the same hide and hand-back: a window can show after the call).
+    ///
+    /// An Ardia the user had in front before the call is left alone.
+    pub fn keep_focus<T>(&self, work: impl FnOnce() -> T) -> T {
+        let ours = {
+            let inner = self.lock();
+            inner.owner == Owner::Zptah && !inner.takeover
+        };
+        let hidden_and_ours = ours && self.platform.is_hidden() == Some(true);
+        let front = self.platform.frontmost_app();
+        let was_active = self.platform.is_active();
+        self.remember_front(&front, was_active);
+        let guard = FocusGuard::new(self);
+        let out = work();
+        self.settle(hidden_and_ours, &front, was_active);
+        drop(guard);
+        out
+    }
+
+    /// Looks at Ardia after a call and puts things right. No sleep when nothing needed doing (or
+    /// when the platform can not tell), a few short looks while it did.
+    fn settle(&self, hidden_and_ours: bool, front: &Option<AppId>, was_active: Option<bool>) {
+        for look in 0..SETTLE_LOOKS {
+            if !self.reconcile(hidden_and_ours, front, was_active) {
+                break;
+            }
+            if look + 1 < SETTLE_LOOKS {
+                std::thread::sleep(self.poll_every.min(Duration::from_millis(150)));
+            }
+        }
+    }
+
+    /// Hides Ardia when `may_hide` and it is zptah's and visible; gives the focus back to `front`
+    /// when Ardia took it (and was not in front before). `true` when it had to act.
+    fn reconcile(&self, may_hide: bool, front: &Option<AppId>, was_active: Option<bool>) -> bool {
+        let (still_ours, taken) = {
+            let inner = self.lock();
+            (
+                inner.owner == Owner::Zptah && !inner.takeover,
+                inner.takeover,
+            )
+        };
+        let mut acted = false;
+        if may_hide && still_ours && self.platform.is_hidden() == Some(false) {
+            if let Err(e) = self.platform.hide() {
+                eprintln!("zptah: could not hide Ardia: {e}");
+            }
+            acted = true;
+        }
+        if !taken && was_active != Some(true) && self.platform.is_active() == Some(true) {
+            if let Some(app) = front {
+                if let Err(e) = self.platform.activate(app) {
+                    eprintln!("zptah: could not give the focus back: {e}");
+                }
+                acted = true;
+            }
+        }
+        acted
+    }
+
+    /// Ardia answered after the launch: activations count from now, windows after a short grace.
     fn session_restored(&self) {
         let now = self.now();
         let mut inner = self.lock();
@@ -655,20 +780,38 @@ impl Controller {
         }
     }
 
-    /// One line of the event stream.
+    /// One line of the event stream. An event of zptah's own doing (a call in flight, the quiet
+    /// moment after one, the restore grace after a launch) is not the user: when Ardia is zptah's
+    /// the window is hidden again and the focus goes back, because it can show after the call
+    /// that caused it returned.
     pub(super) fn note_event(&self, line: &str) {
         let Some(kind) = takeover_kind(line) else {
             return;
         };
         let now = self.now();
-        let counts = {
+        let (ours_doing, restore_to, was_active, taken) = {
             let inner = self.lock();
-            match kind {
-                "app.activated" => now >= inner.events_from_ms,
-                _ => now >= inner.windows_from_ms,
-            }
+            let grace = match kind {
+                "app.activated" => now < inner.events_from_ms,
+                _ => now < inner.windows_from_ms,
+            };
+            (
+                grace || inner.focus_guards > 0 || now < inner.quiet_until_ms,
+                inner.restore_to,
+                inner.was_active_at_start,
+                inner.takeover,
+            )
         };
-        if counts {
+        if ours_doing && taken {
+            // The user already took Ardia: nothing of ours to put right.
+        } else if ours_doing {
+            // The window and the activation of one doing come as two events: once it was put
+            // right, the second one is covered too.
+            if self.reconcile(true, &restore_to, Some(was_active)) {
+                let mut inner = self.lock();
+                inner.quiet_until_ms = inner.quiet_until_ms.max(now + QUIET_AFTER_MS);
+            }
+        } else {
             self.note_user_event();
         }
     }
@@ -685,15 +828,25 @@ impl Controller {
     // ---- activity and idle quit ----
 
     /// A tool call starts: Ardia is in use until the guard drops. Waits while an idle quit or a
-    /// Quit is running (the call then finds Ardia closed and starts it again). The wait is longer
-    /// than the worst quit (closing tabs takes up to 15 s per command), so no call starts during one.
+    /// Quit is running (the call then finds Ardia closed and starts it again). The wait is [`QUIT_WAIT`]:
+    /// longer than a quit takes (the platform's quit, then at most `launch_wait` for Ardia to go),
+    /// and inside the work budget of a call. A call that stops waiting still can not launch
+    /// during the quit: the launch takes the lock the quit holds.
     pub fn begin_call(self: &Arc<Self>, turn: &str) -> CallGuard {
         let mut inner = self.lock();
         let mut waited = 0;
-        while inner.quitting && waited < 360 {
+        let polls = (QUIT_WAIT.as_millis() / 500) as u32;
+        while inner.quitting && waited < polls {
+            // A call has a work budget: it does not wait for a quit longer than that. It then
+            // goes on without the wait; a launch still waits for the quit (the launch lock).
+            let slice = match super::budget::available() {
+                Some(left) if left.is_zero() => break,
+                Some(left) => left.min(Duration::from_millis(500)),
+                None => Duration::from_millis(500),
+            };
             inner = self
                 .quit_done
-                .wait_timeout(inner, Duration::from_millis(500))
+                .wait_timeout(inner, slice)
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
             waited += 1;
@@ -1172,4 +1325,35 @@ pub fn shutdown(limit: Duration) {
         let _ = done.send(());
     });
     let _ = wait.recv_timeout(limit);
+}
+
+/// Marks a call that may show a window of Ardia as running; panic-safe. The quiet moment after it
+/// starts when it drops.
+struct FocusGuard<'a> {
+    controller: &'a Controller,
+}
+
+impl<'a> FocusGuard<'a> {
+    fn new(controller: &'a Controller) -> Self {
+        controller.lock().focus_guards += 1;
+        Self { controller }
+    }
+}
+
+impl Drop for FocusGuard<'_> {
+    fn drop(&mut self) {
+        let mut inner = self.controller.lock();
+        inner.focus_guards = inner.focus_guards.saturating_sub(1);
+        inner.quiet_until_ms = inner
+            .quiet_until_ms
+            .max(self.controller.now() + QUIET_AFTER_MS);
+    }
+}
+
+impl Controller {
+    /// How many calls that may show a window are running (tests).
+    #[cfg(test)]
+    pub(super) fn focus_guards(&self) -> usize {
+        self.lock().focus_guards
+    }
 }

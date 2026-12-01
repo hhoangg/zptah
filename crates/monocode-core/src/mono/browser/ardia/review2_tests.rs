@@ -84,9 +84,9 @@ fn enter_in_the_sign_in_form_after_a_read_does_not_ask() {
 }
 
 #[test]
-fn what_was_read_on_one_site_still_asks_when_typed_on_another() {
-    // The extension backend's Tainted category stays: data read on one site and carried to
-    // another asks.
+fn what_was_read_on_one_site_typed_in_a_plain_field_on_another_does_not_ask() {
+    // Data read on one site and typed on another is the Tainted category, which stops a grant
+    // only on an act that is risky already; a plain field is not one.
     let a = act();
     let mut page = plain_page();
     page.elements
@@ -104,9 +104,7 @@ fn what_was_read_on_one_site_still_asks_when_typed_on_another() {
         json!({"ref": "e1", "text": "orderreference1234567890"}),
     );
     assert!(!error, "{text}");
-    let cards = a.cards();
-    assert_eq!(cards.len(), 1, "carrying read data to another site asks");
-    assert!(categories(&cards[0]).contains(&Category::Tainted));
+    assert!(a.cards().is_empty(), "{:?}", a.cards());
 }
 
 #[test]
@@ -218,24 +216,33 @@ fn unclear_card(a: &Act) -> bool {
 }
 
 #[test]
-fn a_modal_page_whose_dialog_cannot_be_found_asks_as_unclear() {
-    let a = act();
+fn a_modal_page_whose_dialog_cannot_be_found_asks_unless_the_name_says_what_it_does() {
     // `modal` says a dialog is open, but the full snapshot shows the button outside any dialog.
-    a.on_at(
-        dialog_page(
-            "- main\n  - button \"Save\" [ref=e1]\n",
-            json!({"role": "dialog", "name": "", "ref": null}),
-            "Save",
-        ),
-        "https://shop.example/page",
-    );
-    let (error, text) = a.call("browser_click", json!({"ref": "e1"}));
-    assert!(!error, "{text}");
-    assert!(unclear_card(&a), "{:?}", a.cards());
+    for (name, asks) in [
+        ("Save", true),
+        ("Proceed", true),
+        ("Confirm", true),
+        ("Close", false),
+        ("No thanks", false),
+    ] {
+        let a = act();
+        a.on_at(
+            dialog_page(
+                &format!("- main\n  - button \"{name}\" [ref=e1]\n"),
+                json!({"role": "dialog", "name": "", "ref": null}),
+                name,
+            ),
+            "https://shop.example/page",
+        );
+        let (error, text) = a.call("browser_click", json!({"ref": "e1"}));
+        assert!(!error, "{text}");
+        // A dismiss says what it does; any other name may mean what the dialog says.
+        assert_eq!(unclear_card(&a), asks, "{name}: {:?}", a.cards());
+    }
 }
 
 #[test]
-fn a_ref_that_is_not_one_unique_matching_line_asks_as_unclear() {
+fn a_ref_that_is_not_one_unique_matching_line_asks_unless_the_name_says_what_it_does() {
     for full in [
         // The ref twice.
         "- dialog \"Payment\"\n  - button \"Save\" [ref=e1]\n  - button \"Cancel\" [ref=e1]\n",
@@ -244,18 +251,26 @@ fn a_ref_that_is_not_one_unique_matching_line_asks_as_unclear() {
         // And another role.
         "- dialog \"Payment\"\n  - link \"Save\" [ref=e1]\n",
     ] {
-        let a = act();
-        a.on_at(
-            dialog_page(
-                full,
-                json!({"role": "dialog", "name": "Payment", "ref": null}),
-                "Save",
-            ),
-            "https://shop.example/page",
-        );
-        let (error, text) = a.call("browser_click", json!({"ref": "e1"}));
-        assert!(!error, "{text}");
-        assert!(unclear_card(&a), "{full}: {:?}", a.cards());
+        for (name, asks) in [
+            ("Save", true),
+            ("Proceed", true),
+            ("Confirm", true),
+            ("Close", false),
+            ("No thanks", false),
+        ] {
+            let a = act();
+            a.on_at(
+                dialog_page(
+                    &full.replace("Save", name),
+                    json!({"role": "dialog", "name": "Payment", "ref": null}),
+                    name,
+                ),
+                "https://shop.example/page",
+            );
+            let (error, text) = a.call("browser_click", json!({"ref": "e1"}));
+            assert!(!error, "{text}");
+            assert_eq!(unclear_card(&a), asks, "{name} {full}: {:?}", a.cards());
+        }
     }
 }
 

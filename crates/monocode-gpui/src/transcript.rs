@@ -12,7 +12,7 @@ pub(crate) mod emoji;
 #[cfg(test)]
 mod file_chip_tests;
 #[cfg(test)]
-mod follow_tests;
+pub(crate) mod follow_tests;
 pub(crate) mod git_turns;
 mod history;
 pub(crate) use history::{HistoryPager, PreparedHistory};
@@ -82,6 +82,16 @@ pub(crate) struct LaunchView {
     pub cwd: String,
     /// Its codespace or Docker sandbox, when it runs in one.
     pub cloud: Option<crate::cloud_mark::CloudBadge>,
+}
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Pinned {
+    pub following: bool,
+    pub follow_offset: f32,
+    pub max: gpui::Point<Pixels>,
+    pub offset: gpui::Point<Pixels>,
+    pub glide: f32,
+    pub top: (usize, f32),
 }
 /// A message the Mono has not taken yet, shown where it will land.
 #[derive(Clone, PartialEq)]
@@ -237,6 +247,8 @@ impl UiRow {
         self.phase_group().is_some()
     }
 }
+/// Windows that take the same chat over again sooner than this are drawing it in turn.
+const HOST_PING_PONG: std::time::Duration = std::time::Duration::from_millis(500);
 const TOP_INSET: f32 = 20.;
 // Saved drafts are presentation rows, outside the provider transcript.
 const SAVED_DRAFT_START: usize = usize::MAX - 1;
@@ -863,6 +875,13 @@ pub(crate) struct TranscriptView {
     last_motion_frame: Option<Instant>,
     visible: bool,
     viewport: Bounds<Pixels>,
+    /// The window that drew this view last, when the draw last changed windows, and
+    /// whether that was logged. A window taking over (the chat moving from a tab to a
+    /// floating panel and back) is a resize like any other; windows taking turns
+    /// within moments of each other are not.
+    host: Option<gpui::WindowId>,
+    host_changes: Vec<Instant>,
+    host_warned: bool,
     anchor_turn: Option<usize>,
     prompt_rise: Option<(usize, Instant)>,
     /// The mode or /visualize burst inside a just-sent prompt.
@@ -929,6 +948,47 @@ impl TranscriptView {
     }
     pub(crate) fn link_roots(&self) -> &[String] {
         &self.link_roots
+    }
+    #[cfg(test)]
+    pub(crate) fn host(&self) -> Option<gpui::WindowId> {
+        self.host
+    }
+    #[cfg(test)]
+    pub(crate) fn history_start_for_test(&self) -> usize {
+        self.history_start
+    }
+    #[cfg(test)]
+    pub(crate) fn source_len_for_test(&self) -> usize {
+        self.source.len()
+    }
+    #[cfg(test)]
+    pub(crate) fn set_reflow_clock(&self, now: Instant) {
+        self.reflow.set_clock(now);
+    }
+    /// Where the list stands, for tests that step frames.
+    #[cfg(test)]
+    pub(crate) fn pinned(&self) -> Pinned {
+        let top = self.list.logical_scroll_top();
+        Pinned {
+            following: self.list.is_following_tail(),
+            follow_offset: self.follow.offset,
+            max: self.list.max_offset_for_scrollbar(),
+            offset: self.list.scroll_px_offset_for_scrollbar(),
+            glide: self
+                .reflow
+                .offsets()
+                .into_iter()
+                .fold(0., |a, b: f32| a.max(b.abs())),
+            top: (top.item_ix, f32::from(top.offset_in_item)),
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn read_from(&mut self, item_ix: usize) {
+        self.list.pause_following_tail();
+        self.list.scroll_to(ListOffset {
+            item_ix,
+            offset_in_item: px(0.),
+        });
     }
     pub(crate) fn mono_mode(&mut self, mascot: &str, color: u32, name: &str) {
         self.mono_look = Some((mascot.into(), color, name.to_owned().into()));
@@ -2827,6 +2887,9 @@ impl TranscriptView {
             last_motion_frame: None,
             visible: true,
             viewport: Bounds::default(),
+            host: None,
+            host_changes: Vec::new(),
+            host_warned: false,
             anchor_turn: None,
             prompt_rise: None,
             prompt_rise_pending: false,
@@ -4776,6 +4839,27 @@ impl TranscriptView {
         }
         merged
     }
+    /// Records which window draws this view. True when the draw changes windows again
+    /// within `HOST_PING_PONG` of the last change: two windows taking turns, each draw
+    /// resizing the chat. A round trip over seconds is two ordinary takeovers.
+    fn note_host(&mut self, host: gpui::WindowId, now: Instant) -> bool {
+        let last = self.host.replace(host);
+        if last.is_none_or(|last| last == host) {
+            return false;
+        }
+        self.host_changes
+            .retain(|at| now.saturating_duration_since(*at) < HOST_PING_PONG);
+        if self.host_changes.is_empty() {
+            // Quiet for a while: a later ping-pong is worth another line in the log.
+            self.host_warned = false;
+        }
+        self.host_changes.push(now);
+        let alternating = self.host_changes.len() >= 2;
+        if alternating && !std::mem::replace(&mut self.host_warned, true) {
+            log::warn!("the same transcript is drawn by two windows in turn; each draw resizes it");
+        }
+        alternating
+    }
     fn schedule_frame(&mut self, resized: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.visible || cx.reduce_motion() || self.frame_scheduled {
             return;
@@ -6490,9 +6574,13 @@ impl Render for TranscriptView {
                                     .remeasure_items(this.footer_ix()..this.footer_ix() + 1);
                             }
                             let resized = this.update_follow_viewport(bounds, window);
+                            let alternating = this
+                                .note_host(window.window_handle().window_id(), this.reflow.now());
                             // Refresh the row-height baseline after a real resize even
-                            // when the chat is idle, ready for the next send.
-                            this.schedule_frame(resized, window, cx);
+                            // when the chat is idle, ready for the next send. Two
+                            // windows taking turns drawing one chat would otherwise
+                            // resize it, and ask for the next frame, on every draw.
+                            this.schedule_frame(resized && !alternating, window, cx);
                         });
                     },
                     |bounds, _, window, _| paint_edge_fade(bounds, true, window),

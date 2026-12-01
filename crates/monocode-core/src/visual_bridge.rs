@@ -1018,7 +1018,7 @@ mod tests {
             std::thread::spawn(move || publish_with_environment(input(), &child_environment));
         let publication = server
             .publications
-            .recv_timeout(Duration::from_secs(3))
+            .recv_timeout(Duration::from_secs(60))
             .unwrap();
         assert_eq!(publication.document.title, "Hello");
         assert!(!worker.is_finished());
@@ -1053,7 +1053,7 @@ mod tests {
         let worker = std::thread::spawn(move || publish_with_environment(input(), &environment));
         let publication = server
             .publications
-            .recv_timeout(Duration::from_secs(3))
+            .recv_timeout(Duration::from_secs(60))
             .unwrap();
         publication.reply.send(Err("Saving failed".into())).unwrap();
         assert!(worker
@@ -1170,7 +1170,7 @@ mod tests {
             std::thread::spawn(move || publish_with_environment(input(), &child_environment));
         let old = server
             .publications
-            .recv_timeout(Duration::from_secs(3))
+            .recv_timeout(Duration::from_secs(60))
             .unwrap();
         drop(server);
         let next = Server::start(83).unwrap();

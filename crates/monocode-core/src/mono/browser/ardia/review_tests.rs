@@ -420,7 +420,7 @@ fn the_card_of_an_uncheck_says_uncheck() {
     let a = act();
     let mut page = login_page();
     page.elements
-        .push(El::new("e60", "checkbox", "I agree to the terms").attr("type", "checkbox"));
+        .push(El::new("e60", "switch", "Who can see this profile").attr("type", "checkbox"));
     a.on(page);
     let (error, text) = a.call("browser_check", json!({"ref": "e60", "checked": false}));
     assert!(!error, "{text}");
@@ -599,15 +599,14 @@ fn a_refused_type_or_autocomplete_read_refuses_type_and_fill() {
 }
 
 #[test]
-fn a_refused_href_or_formaction_read_asks() {
+fn a_refused_formaction_read_on_a_submit_asks_but_a_refused_href_read_does_not() {
     let a = act();
     a.on_login();
     a.r.runner.lock().attr_fail = vec!["href".into()];
     let (error, text) = a.call("browser_click", json!({"ref": "e8"}));
     assert!(!error, "{text}");
-    let cards = a.cards();
-    assert_eq!(cards.len(), 1, "a link whose address is unknown asks");
-    assert!(categories(&cards[0]).contains(&Category::Unclear));
+    // A link is a navigation (a GET): not knowing its address is no reason to ask.
+    assert!(a.cards().is_empty(), "{:?}", a.cards());
     let b = act();
     b.on_login();
     b.r.runner.lock().attr_fail = vec!["formaction".into()];
@@ -1133,9 +1132,13 @@ fn an_injection_in_an_error_text_is_found_like_one_in_a_page() {
     let failed = gate_tool(&gate, &route, "browser_click", json!({"ref": "e9"}));
     assert_eq!(failed["isError"], true, "{failed}");
     assert!(a.cards().is_empty());
-    // The error counted as a page that tried to give orders: every change now asks.
+    // The error counted as a page that tried to give orders: a plain click still asks nothing,
+    // a risky one asks with the injection warning.
     let next = gate_tool(&gate, &route, "browser_click", json!({"ref": "e9"}));
     assert!(next["isError"] != true, "{next}");
+    assert!(a.cards().is_empty(), "{:?}", a.cards());
+    let risky = gate_tool(&gate, &route, "browser_click", json!({"ref": "e12"}));
+    assert!(risky["isError"] != true, "{risky}");
     let cards = a.cards();
     assert_eq!(cards.len(), 1);
     assert!(categories(&cards[0]).contains(&Category::Injection));

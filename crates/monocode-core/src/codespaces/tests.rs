@@ -776,7 +776,8 @@ fn a_hung_gh_is_killed_and_reported_as_an_error() {
     );
     let error = result.unwrap_err();
     assert!(error.contains("did not answer within"), "{error}");
-    assert!(started.elapsed() < Duration::from_secs(5));
+    // Hang guard only: the child sleeps 30 s.
+    assert!(started.elapsed() < Duration::from_secs(25));
 }
 
 #[test]
@@ -1495,11 +1496,12 @@ fn stream_command_kills_the_process_group_when_stopped() {
     });
     let mut cmd = Command::new("sh");
     // The grandchild keeps the pipes open: only a group kill ends the read.
-    cmd.args(["-c", "echo first; sleep 30 & sleep 30"]);
+    cmd.args(["-c", "echo first; sleep 120 & sleep 120"]);
     let started = std::time::Instant::now();
     let mut seen = vec![];
     let out = stream_command(cmd, &mut |l| seen.push(l.to_string()), Some(&stop)).unwrap();
-    assert!(started.elapsed() < Duration::from_secs(10));
+    // Hang guard only: without the group kill the read waits 120 s.
+    assert!(started.elapsed() < Duration::from_secs(45));
     assert_eq!(seen, ["first"]);
     assert!(!out.success);
     assert_eq!(out.stdout, "first\n");

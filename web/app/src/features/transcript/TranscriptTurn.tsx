@@ -2,7 +2,7 @@
 // laid out as AgentTranscript does: the prompt in a bubble on the right, the work folded behind one
 // status line, the answer as full-width Markdown, and when it landed underneath. A Mono's turn signs
 // with its name in a pill and keeps its work in that line.
-import { memo, use, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { Fragment, memo, use, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { Turn } from "@monoptah/protocol";
 import { cn } from "@/lib/utils";
 import { HarnessIcon } from "@/ui/HarnessIcon";
@@ -17,6 +17,7 @@ import { TranscriptOpened, useTranscriptActions, type TranscriptAgent } from "./
 import { useModelName } from "./modelNames";
 import { dayStamp, formatClockTime, formatWorkingDuration, hasTurnMetrics } from "./format";
 import { DocumentCard, LaunchedSessions, MonoChoices, MonoHeader } from "./MonoCards";
+import { MonoReplyDivider } from "./MonoReplyDivider";
 import { sessionErrorContent } from "./sessionError";
 import { Shimmer } from "./Shimmer";
 import { CopyFallbackDialog, TurnMetricsDialog } from "./TurnDialogs";
@@ -54,13 +55,16 @@ export const TranscriptTurn = memo(function TranscriptTurn({ turn, agent }: Tran
             );
           case "text":
             return (
-              <div key={item.id} className={cn("px-5 pb-1", previous && previous.type !== "user" && previous.type !== "text" ? "pt-1" : "pt-3")}>
-                {agent ? (
-                  <MonoReply text={item.text} streaming={!!item.streaming} {...(agent.id ? { monoId: agent.id } : {})} {...(item.emoji ? { emoji: item.emoji } : {})} />
-                ) : (
-                  <Reply text={item.text} streaming={!!item.streaming} />
-                )}
-              </div>
+              <Fragment key={item.id}>
+                {agent && previous?.type === "text" ? <MonoReplyDivider /> : null}
+                <div className={cn("px-5 pb-1", previous && previous.type !== "user" && previous.type !== "text" ? "pt-1" : "pt-3")}>
+                  {agent ? (
+                    <MonoReply text={item.text} streaming={!!item.streaming} {...(agent.id ? { monoId: agent.id } : {})} {...(item.emoji ? { emoji: item.emoji } : {})} />
+                  ) : (
+                    <Reply text={item.text} streaming={!!item.streaming} />
+                  )}
+                </div>
+              </Fragment>
             );
           case "sessions":
             return <LaunchedSessions key={item.id} sessions={item.sessions} />;

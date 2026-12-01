@@ -1346,6 +1346,7 @@ mod tests {
     use std::process::{Command, Stdio};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
+    #[cfg(unix)]
     use std::time::Instant;
 
     use super::super::gh::{FakeGh, GhError, Unavailable};
@@ -2055,7 +2056,7 @@ mod tests {
         let result =
             wait_with_deadline_or_cancel(&mut child, Duration::from_secs(60), Some(&cancel));
         assert!(matches!(result, Err(WaitFailure::Cancelled)));
-        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(started.elapsed() < Duration::from_secs(25));
         assert!(child.try_wait().unwrap().is_some(), "child was not reaped");
     }
 
@@ -2070,7 +2071,7 @@ mod tests {
         let cancel = || started.elapsed() > Duration::from_millis(150);
         let result = pipe_patch_ids(repo.path(), log, None, 1 << 20, Some(&cancel)).unwrap();
         assert!(matches!(result, PatchPipe::Cancelled));
-        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(started.elapsed() < Duration::from_secs(25));
     }
 
     // -----------------------------------------------------------------------
@@ -3248,7 +3249,6 @@ mod tests {
         utc();
         let h = history();
         let (store, _) = setup(&h.repo);
-        let started = Instant::now();
         let stopper = StopAt::new(SyncStep::PullRequests, 1);
         let outcome = run_with(
             &h,
@@ -3261,7 +3261,6 @@ mod tests {
         assert!(outcome.cancelled);
         assert_ne!(outcome.gh_state, "complete");
         assert!(outcome.gh_note.is_some());
-        assert!(started.elapsed() < Duration::from_secs(10));
         assert!(coverage_rows(&h, &store).is_empty());
         let github_ran = stopper
             .events

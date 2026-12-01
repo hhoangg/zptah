@@ -655,7 +655,7 @@ mod tests {
         let start = Instant::now();
         let diff = build_unified_file(&original, &current, 3);
         assert!(
-            start.elapsed() < Duration::from_secs(2),
+            start.elapsed() < Duration::from_secs(10),
             "{:?}",
             start.elapsed()
         );

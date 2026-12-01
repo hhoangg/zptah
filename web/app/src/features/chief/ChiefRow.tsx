@@ -4,6 +4,7 @@ import { Link } from "@tanstack/react-router";
 import type { ChiefCatalog } from "@monoptah/protocol";
 import { MonoAvatar } from "@/features/monos/MonoAvatar";
 import { cn } from "@/lib/utils";
+import { BetaBadge } from "@/ui/BetaBadge";
 import { CHIEF_ID, chiefName, waitingLabel } from "./chief";
 
 function ChiefTag() {
@@ -32,6 +33,7 @@ export function ChiefHomeRow({ desktopId, chief }: { desktopId: string; chief: C
         <span className="flex items-center gap-2">
           <span className="min-w-0 truncate text-row font-semibold">{name}</span>
           <ChiefTag />
+          <BetaBadge />
         </span>
         <span className={cn("block truncate text-small text-muted-text", chief.openCount > 0 && "text-caution")}>{detailOf(chief)}</span>
       </span>
@@ -56,6 +58,7 @@ export function ChiefNavRow({ desktopId, chief, active, onNavigate }: { desktopI
         <span className="flex items-center gap-2">
           <span className="min-w-0 truncate text-row font-semibold" title={name}>{name}</span>
           <ChiefTag />
+          <BetaBadge />
         </span>
         <span className="flex items-center gap-2">
           <span className={cn("min-w-0 flex-1 truncate text-label text-muted-text", chief.openCount > 0 && "text-caution")}>{detailOf(chief)}</span>

@@ -256,6 +256,26 @@ impl Page {
 }
 
 #[gpui::test]
+fn the_browser_tab_and_page_title_carry_the_beta_badge(cx: &mut TestAppContext) {
+    let mut page = open(cx);
+    let tab = page.visual.debug_bounds("mono-settings-Browser").unwrap();
+    let badge = page.visual.debug_bounds("beta-badge-browser-tab").unwrap();
+    assert!(tab.contains(&badge.center()), "the badge is on the tab row");
+    let page_bounds = page.visual.debug_bounds("mono-browser-page").unwrap();
+    let title = page.visual.debug_bounds("beta-badge-page-title").unwrap();
+    assert!(
+        page_bounds.contains(&title.center()) && title.top() < page_bounds.top() + gpui::px(40.),
+        "the badge is in the page header"
+    );
+    // The other settings tabs have none.
+    assert!(
+        page.visual
+            .debug_bounds("mono-settings-Memory")
+            .is_some_and(|row| !row.contains(&badge.center()))
+    );
+}
+
+#[gpui::test]
 fn the_browser_tab_starts_off_and_shows_only_the_switch(cx: &mut TestAppContext) {
     let mut page = open(cx);
     assert!(page.on("mono-browser-page"));

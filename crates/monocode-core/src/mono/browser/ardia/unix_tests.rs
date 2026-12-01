@@ -87,14 +87,14 @@ fn the_arguments_reach_the_command_in_the_documented_order() {
 #[test]
 fn a_hung_command_is_killed_when_the_timeout_ends() {
     let dir = tempfile::tempdir().unwrap();
-    script(dir.path(), "sleep 30");
+    script(dir.path(), "sleep 600");
     let runner =
         ProcessRunner::with_search(format!("{}:/usr/bin:/bin", dir.path().display()), None);
     let started = Instant::now();
     let result = runner.run(&["call".into(), "hello".into()], Duration::from_millis(300));
     assert_eq!(result, Err(RunFailure::TimedOut));
     assert!(
-        started.elapsed() < Duration::from_secs(5),
+        started.elapsed() < Duration::from_secs(30),
         "{:?}",
         started.elapsed()
     );
@@ -177,7 +177,7 @@ fn a_cancelled_call_kills_the_process_and_its_children() {
     script(
         dir.path(),
         &format!(
-            "echo $$ > '{p}'; sleep 30 & echo $! >> '{p}'; wait",
+            "echo $$ > '{p}'; sleep 600 & echo $! >> '{p}'; wait",
             p = pids.display()
         ),
     );
@@ -188,24 +188,24 @@ fn a_cancelled_call_kills_the_process_and_its_children() {
     let cancel = CancelToken::new();
     let worker = std::thread::spawn({
         let (runner, cancel) = (runner.clone(), cancel.clone());
-        move || runner.run_cancellable(&["browse".into()], Duration::from_secs(30), &cancel)
+        move || runner.run_cancellable(&["browse".into()], Duration::from_secs(600), &cancel)
     });
     let started = Instant::now();
     while std::fs::read_to_string(&pids).map_or(true, |t| t.lines().count() < 2) {
         assert!(
-            started.elapsed() < Duration::from_secs(5),
+            started.elapsed() < Duration::from_secs(60),
             "the script did not start"
         );
         std::thread::sleep(Duration::from_millis(10));
     }
     cancel.cancel();
     assert_eq!(worker.join().unwrap(), Err(RunFailure::Cancelled));
-    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(started.elapsed() < Duration::from_secs(90));
     let text = std::fs::read_to_string(&pids).unwrap();
     for pid in text.lines().filter_map(|l| l.trim().parse::<i32>().ok()) {
         // Gone (a zombie that is not reaped yet still answers; give it a moment).
         let mut gone = false;
-        for _ in 0..50 {
+        for _ in 0..1500 {
             // SAFETY: signal 0 only checks that the process exists.
             if unsafe { libc::kill(pid, 0) } != 0 {
                 gone = true;

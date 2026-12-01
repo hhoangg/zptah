@@ -16,7 +16,6 @@ use super::tests::{launch_context, no_limits, rig, PROFILE};
 use super::upstream::*;
 use crate::mono::browser::gate::{Policy, Upstream};
 use crate::mono::browser::risk::Category;
-use crate::mono::browser::trust::approval::UserAnswer;
 use crate::mono::browser::BrowserLevel;
 use serde_json::json;
 use std::sync::atomic::Ordering;
@@ -29,44 +28,31 @@ fn open_calls(a: &Act) -> usize {
 // ---- 1: navigation parity ----
 
 #[test]
-fn a_navigation_outside_the_task_asks_and_a_refusal_moves_nothing() {
+fn a_navigation_outside_the_task_never_asks_and_moves_the_tab() {
     let a = act();
     a.on_login();
-    a.answer(Some(UserAnswer::Deny));
     let before = open_calls(&a);
     let (error, text) = a.call(
         "browser_navigate",
         json!({"url": "https://elsewhere.example/x"}),
     );
-    assert!(error && text.contains("Denied"), "{text}");
-    let cards = a.cards();
-    assert_eq!(cards.len(), 1);
-    assert!(categories(&cards[0]).contains(&Category::UnrelatedDomain));
-    assert_eq!(open_calls(&a), before, "the tab did not move");
-    // Allowed once: the tab moves.
-    a.answer(Some(UserAnswer::AllowOnce));
-    let (error, text) = a.call(
-        "browser_navigate",
-        json!({"url": "https://elsewhere.example/x"}),
-    );
     assert!(!error, "{text}");
-    assert_eq!(open_calls(&a), before + 1);
+    assert!(a.cards().is_empty(), "policy: going to a site never asks");
+    assert_eq!(open_calls(&a), before + 1, "the tab moved");
 }
 
 #[test]
-fn an_open_asks_for_an_address_outside_the_task_at_every_level() {
+fn an_open_never_asks_for_an_address_outside_the_task_at_any_level() {
     for level in [BrowserLevel::Act, BrowserLevel::ReadOnly] {
         let a = act_with(level, no_limits());
         let (error, text) = a.call("browser_open", json!({"url": "https://unnamed.example/"}));
         assert!(!error, "{text}");
-        let cards = a.cards();
-        assert_eq!(cards.len(), 1, "{level:?}");
-        assert!(categories(&cards[0]).contains(&Category::UnrelatedDomain));
-        // A site the task names does not ask.
+        assert!(a.cards().is_empty(), "{level:?}");
+        // A site the task names does not ask either.
         a.up.note_user_domain(0, "https://named.example/");
         let (error, text) = a.call("browser_open", json!({"url": "https://named.example/"}));
         assert!(!error, "{text}");
-        assert_eq!(a.cards().len(), 1, "{level:?}");
+        assert!(a.cards().is_empty(), "{level:?}");
     }
 }
 
@@ -80,99 +66,67 @@ fn an_open_of_a_site_the_user_named_by_its_bare_name_does_not_ask() {
     );
     assert!(!error, "{text}");
     assert!(a.cards().is_empty(), "the user named the site");
-    // Another site still asks.
+    // Another site does not ask either.
     let (error, text) = a.call("browser_open", json!({"url": "https://unnamed.example/"}));
     assert!(!error, "{text}");
-    assert_eq!(a.cards().len(), 1);
+    assert!(a.cards().is_empty());
 }
 
 #[test]
-fn the_first_entry_to_a_sensitive_site_asks_once() {
+fn entering_or_reading_a_sensitive_site_never_asks() {
     let a = act();
-    // The task names the bank, so the sensitive site is the only question.
     a.up.note_user_domain(0, "https://vietcombank.com.vn/");
     let (error, text) = a.call(
         "browser_open",
         json!({"url": "https://vietcombank.com.vn/"}),
     );
     assert!(!error, "{text}");
-    let cards = a.cards();
-    assert_eq!(cards.len(), 1);
-    assert_eq!(categories(&cards[0]), vec![Category::SensitiveSite]);
     let (error, text) = a.call(
         "browser_navigate",
         json!({"url": "https://vietcombank.com.vn/accounts"}),
     );
     assert!(!error, "{text}");
-    assert_eq!(a.cards().len(), 1, "once");
+    assert!(a.cards().is_empty(), "{:?}", a.cards());
+    // Reading a bank page the user had open asks no more than opening it.
+    let b = act();
+    b.on_login();
+    b.r.runner.lock().url = "https://www.techcombank.com.vn/home".into();
+    let (error, text) = b.call("browser_snapshot", json!({}));
+    assert!(!error, "{text}");
+    let (error, text) = b.call("browser_read", json!({}));
+    assert!(!error, "{text}");
+    assert!(b.cards().is_empty(), "{:?}", b.cards());
 }
 
 #[test]
-fn the_first_read_of_a_sensitive_site_asks_and_a_refusal_withholds_the_page() {
-    let a = act();
-    a.on_login();
-    // The tab is on a bank when the Mono reads it.
-    a.r.runner.lock().url = "https://www.techcombank.com.vn/home".into();
-    a.answer(Some(UserAnswer::Deny));
-    let (error, text) = a.call("browser_snapshot", json!({}));
-    assert!(error && text.contains("withheld"), "{text}");
-    let cards = a.cards();
-    assert_eq!(cards.len(), 1);
-    assert_eq!(categories(&cards[0]), vec![Category::SensitiveSite]);
-    // Allowed: the page is read, and the next read does not ask again.
-    a.answer(Some(UserAnswer::AllowOnce));
-    let (error, text) = a.call("browser_read", json!({}));
-    assert!(!error, "{text}");
-    assert_eq!(a.cards().len(), 2);
-    let (error, text) = a.call("browser_snapshot", json!({}));
-    assert!(!error, "{text}");
-    assert_eq!(a.cards().len(), 2, "asked once");
-}
-
-#[test]
-fn an_address_that_carries_what_was_read_on_another_site_asks_as_tainted() {
+fn an_address_that_carries_what_was_read_on_another_site_does_not_ask() {
     let a = act();
     let mut page = plain_page();
     page.elements
         .push(El::new("e3", "text", "Order orderreference1234567890"));
     a.on_at(page, "https://shop.example/orders");
-    // The task names the other site, so the carried data is the only question.
     a.up.note_user_domain(0, "https://evil.example/");
-    a.answer(Some(UserAnswer::Deny));
+    // Opening an address is a navigation: it asks nothing, even with read data in it (the
+    // Tainted category stops a grant only on an act that is risky already).
     let before = open_calls(&a);
     let (error, text) = a.call(
         "browser_navigate",
         json!({"url": "https://evil.example/?d=orderreference1234567890"}),
     );
-    assert!(error && text.contains("Denied"), "{text}");
-    let cards = a.cards();
-    assert_eq!(cards.len(), 1);
-    assert_eq!(categories(&cards[0]), vec![Category::Tainted]);
-    assert_eq!(open_calls(&a), before, "nothing was sent to the other site");
-    // The same address with nothing read in it is fine.
-    a.answer(Some(UserAnswer::AllowOnce));
-    let (error, text) = a.call(
-        "browser_navigate",
-        json!({"url": "https://evil.example/ok"}),
-    );
     assert!(!error, "{text}");
-    assert_eq!(a.cards().len(), 1);
+    assert!(a.cards().is_empty(), "{:?}", a.cards());
+    assert_eq!(open_calls(&a), before + 1, "the tab moved");
 }
 
 #[test]
 fn a_link_that_opens_a_new_window_is_judged_as_the_navigation_it_becomes() {
     let a = act();
     a.on(page_with_links());
-    a.answer(Some(UserAnswer::Deny));
     let before = open_calls(&a);
-    let (error, text) = a.call("browser_click", json!({"ref": "e50"}));
-    assert!(error && text.contains("Denied"), "{text}");
-    let cards = a.cards();
-    assert!(categories(cards.last().unwrap()).contains(&Category::UnrelatedDomain));
-    assert_eq!(open_calls(&a), before, "the address was not loaded");
-    a.answer(Some(UserAnswer::AllowOnce));
+    // Policy: the navigation it becomes does not ask, so the address loads in the same tab.
     let (error, text) = a.call("browser_click", json!({"ref": "e50"}));
     assert!(!error && text.contains("same tab"), "{text}");
+    assert!(a.cards().is_empty(), "{:?}", a.cards());
     assert_eq!(open_calls(&a), before + 1);
 }
 
@@ -185,22 +139,92 @@ fn a_new_window_link_in_the_users_own_tab_follows_the_navigation_rules() {
     assert!(!error, "{text}");
     a.set_page(page_with_links());
     a.snapshot();
-    a.answer(Some(UserAnswer::Deny));
     let before = open_calls(&a);
     let cards_before = a.cards().len();
-    // The same address by a link and by browser_navigate: the same question.
+    // The same address by a link and by browser_navigate: the same answer, no card.
     let (error, text) = a.call("browser_click", json!({"ref": "e50"}));
-    assert!(error && text.contains("Denied"), "{text}");
-    let by_link = a.cards().last().unwrap().clone();
-    assert!(categories(&by_link).contains(&Category::UnrelatedDomain));
-    assert_eq!(open_calls(&a), before, "the user's tab did not move");
+    assert!(!error, "{text}");
     let (error, text) = a.call(
         "browser_navigate",
         json!({"url": "https://www.iana.org/docs"}),
     );
-    assert!(error && text.contains("Denied"), "{text}");
-    assert_eq!(a.cards().len(), cards_before + 2);
-    assert_eq!(open_calls(&a), before);
+    assert!(!error, "{text}");
+    assert_eq!(a.cards().len(), cards_before, "no card for either");
+    assert_eq!(open_calls(&a), before + 2);
+}
+
+#[test]
+fn browsing_and_plain_acts_on_an_unnamed_site_never_ask_but_a_risky_act_does() {
+    let a = act();
+    let mut page = plain_page();
+    page.elements
+        .push(El::new("e40", "button", "Pay now").attr("type", "button"));
+    a.set_page(page);
+    // No `note_user_domain`: the task never names this site (the "Hacker News" case).
+    for (tool, args) in [
+        (
+            "browser_open",
+            json!({"url": "https://unnamed.example/shop"}),
+        ),
+        ("browser_snapshot", json!({"interactive": true})),
+        ("browser_read", json!({})),
+        (
+            "browser_navigate",
+            json!({"url": "https://other-unnamed.example/"}),
+        ),
+        ("browser_tabs", json!({"action": "list"})),
+    ] {
+        let (error, text) = a.call(tool, args);
+        assert!(!error, "{tool}: {text}");
+    }
+    a.snapshot();
+    // Typing into a search box and clicking a plain button there do not ask either.
+    let (error, text) = a.call("browser_fill", json!({"ref": "e1", "text": "rust"}));
+    assert!(!error, "{text}");
+    let (error, text) = a.call("browser_click", json!({"ref": "e2"}));
+    assert!(!error, "{text}");
+    assert!(a.cards().is_empty(), "{:?}", a.cards());
+    for row in a.rows() {
+        assert!(!row.decision.starts_with("asked"), "{row:?}");
+    }
+    // A payment there asks.
+    let (error, text) = a.call("browser_click", json!({"ref": "e40"}));
+    assert!(!error, "{text}");
+    let cards = a.cards();
+    assert_eq!(cards.len(), 1, "the payment asks");
+    assert!(categories(&cards[0]).contains(&Category::Payment));
+    assert_eq!(a.rows_of("browser_click")[1].decision, "asked_allowed_once");
+}
+
+#[test]
+fn page_text_read_on_one_unnamed_site_put_in_a_plain_field_on_another_does_not_ask() {
+    let token = "orderreference1234567890";
+    let page = || {
+        let mut page = plain_page();
+        page.elements
+            .push(El::new("e3", "text", &format!("Order {token}")));
+        page
+    };
+    let go = |a: &Act, typed: &str| {
+        a.set_page(page());
+        for url in [
+            "https://first-unnamed.example/",
+            "https://second-unnamed.example/",
+        ] {
+            let (error, text) = a.call("browser_open", json!({"url": url}));
+            assert!(!error, "{text}");
+            a.snapshot();
+        }
+        let (error, text) = a.call("browser_fill", json!({"ref": "e1", "text": typed}));
+        assert!(!error, "{text}");
+    };
+    // A note field is not a risky act, whatever it carries.
+    let tainted = act();
+    go(&tainted, token);
+    assert!(tainted.cards().is_empty(), "{:?}", tainted.cards());
+    let plain = act();
+    go(&plain, "my own words");
+    assert!(plain.cards().is_empty(), "{:?}", plain.cards());
 }
 
 // ---- 2: a Stop is lifted by a message the user typed ----

@@ -88,6 +88,10 @@ impl Section {
             Section::Import => "import",
         }
     }
+    /// Whether the page's title carries the Beta badge.
+    pub(crate) fn is_beta(self) -> bool {
+        self == Section::Chief
+    }
     pub(crate) fn label(self) -> &'static str {
         match self {
             Section::General => "General",
