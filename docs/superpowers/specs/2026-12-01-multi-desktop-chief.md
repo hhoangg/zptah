@@ -635,7 +635,7 @@ trust root.
   (`web/protocol/src/chief.ts:13-16`) is a `looseObject`, so a `desktopId` on a route does not break
   an older web client; the web client shows remote proposals read only, with "Confirm on the primary
   desktop".
-- Phase 4 adds a read-only machines page (roster and status via the primary).
+- Phase 4 adds a read-only machines page (roster and status via the primary, method `chief.machines`) and a Move action on the Linked desktops card (see the phased plan).
 
 ## Security model
 
@@ -827,6 +827,30 @@ revoke mid-flight, executor offline).
 3. **Phase 3.** Offline queue on the primary, with expiry and one extra confirmation when the
    executor returns (needs its own design: a queued command is a time-delayed click).
 4. **Phase 4.** Change of primary (move the link and re-confirm), web UI for machines (read only).
+   Design, as built:
+   - **Move** is one atomic server route, `POST /api/desktops/:executorId/peers/:peerId/move
+     {primaryDesktopId}` (fresh passkey, `web/worker/src/modules/peers/move.ts`). In one D1 batch it
+     revokes the old link and its peer tokens, replaces any earlier row of the new pair and creates a
+     new `pending` link with a new peer id and a claim ticket. If the insert does not happen, the old
+     link is untouched. Nothing is inherited: `permission` and `requested_permission` are null, the
+     executor shows the new primary's fingerprint and the owner picks the permission and the
+     selection again (the selection is required, so Confirm stays disabled until then). The server
+     writes one audit event, `peer.move` (ids only), instead of `peer.link` plus `peer.revoke`.
+     No D1 migration. The old primary sees the row `revoked` (pin and sealed token dropped, open
+     unsent remote proposals become `Refused("revoked")`); the new primary pastes the new ticket.
+   - **Deviation from Mitigation 8 for a move:** a server side revoke (which is what a move looks like
+     on the executor) does not put the old fingerprint on the local deny list, because that would
+     auto-revoke any primary that is unpaired and paired again. Moving the link back (A, B, A) gives
+     a fresh `pending` row that needs a full confirmation. Only a revoke or deny made on the executor
+     itself needs "Allow again". The web dialog says so.
+   - **Machines page (read only):** new read method `chief.machines {}` (Class::Read, same
+     `chief_visible` gate as `chief.profile`, never reachable by a Peer). It answers from the primary's
+     cache only (roster snapshots, last status rows, link state), with the age of each, capped (8
+     machines, 64 Monos, 150 rows and the byte cap per machine), cleaned again, not fenced (it is for
+     the owner's eyes, not a model). Web: `/d/:desktopId/monos/chief/machines`, linked from the Chief
+     profile; a desktop without the method shows "This desktop does not list other machines yet".
+     No control on the page changes anything. Data flow note for P-4: status rows the executor
+     granted to the primary now also reach the owner's browsers that may see the Chief.
 5. **Phase 5.** Start sessions and create Monos on an executor, under a separate permission
    (`peer.start`, mirroring `chief.proposeStart`), own review.
 6. **Phase 6, only if wanted.** Remote direct send to unowned sessions.

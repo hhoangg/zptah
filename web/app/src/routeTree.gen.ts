@@ -49,6 +49,7 @@ import { Route as DDesktopIdWorkflowsIndexRouteImport } from './routes/d/$deskto
 import { Route as DDesktopIdWorkflowsWorkflowIdRouteImport } from './routes/d/$desktopId/workflows/$workflowId'
 import { Route as DDesktopIdMonosMonoIdIndexRouteImport } from './routes/d/$desktopId/monos/$monoId/index'
 import { Route as DDesktopIdMonosChiefIndexRouteImport } from './routes/d/$desktopId/monos/chief/index'
+import { Route as DDesktopIdMonosChiefMachinesRouteImport } from './routes/d/$desktopId/monos/chief/machines'
 import { Route as DDesktopIdMonosChiefProfileRouteImport } from './routes/d/$desktopId/monos/chief/profile'
 import { Route as DDesktopIdPProjectIdIndexRouteImport } from './routes/d/$desktopId/p/$projectId/index'
 import { Route as DDesktopIdPProjectIdGitRouteImport } from './routes/d/$desktopId/p/$projectId/git'
@@ -265,6 +266,12 @@ const DDesktopIdMonosChiefIndexRoute =
     path: '/monos/chief/',
     getParentRoute: () => DDesktopIdRouteRoute,
   } as any)
+const DDesktopIdMonosChiefMachinesRoute =
+  DDesktopIdMonosChiefMachinesRouteImport.update({
+    id: '/monos/chief/machines',
+    path: '/monos/chief/machines',
+    getParentRoute: () => DDesktopIdRouteRoute,
+  } as any)
 const DDesktopIdMonosChiefProfileRoute =
   DDesktopIdMonosChiefProfileRouteImport.update({
     id: '/monos/chief/profile',
@@ -369,6 +376,7 @@ export interface FileRoutesByFullPath {
   '/d/$desktopId/settings/': typeof DDesktopIdSettingsIndexRoute
   '/d/$desktopId/terminal/': typeof DDesktopIdTerminalIndexRoute
   '/d/$desktopId/workflows/': typeof DDesktopIdWorkflowsIndexRoute
+  '/d/$desktopId/monos/chief/machines': typeof DDesktopIdMonosChiefMachinesRoute
   '/d/$desktopId/monos/chief/profile': typeof DDesktopIdMonosChiefProfileRoute
   '/d/$desktopId/p/$projectId/git': typeof DDesktopIdPProjectIdGitRoute
   '/d/$desktopId/p/$projectId/new': typeof DDesktopIdPProjectIdNewRoute
@@ -420,6 +428,7 @@ export interface FileRoutesByTo {
   '/d/$desktopId/settings': typeof DDesktopIdSettingsIndexRoute
   '/d/$desktopId/terminal': typeof DDesktopIdTerminalIndexRoute
   '/d/$desktopId/workflows': typeof DDesktopIdWorkflowsIndexRoute
+  '/d/$desktopId/monos/chief/machines': typeof DDesktopIdMonosChiefMachinesRoute
   '/d/$desktopId/monos/chief/profile': typeof DDesktopIdMonosChiefProfileRoute
   '/d/$desktopId/p/$projectId/git': typeof DDesktopIdPProjectIdGitRoute
   '/d/$desktopId/p/$projectId/new': typeof DDesktopIdPProjectIdNewRoute
@@ -474,6 +483,7 @@ export interface FileRoutesById {
   '/d/$desktopId/settings/': typeof DDesktopIdSettingsIndexRoute
   '/d/$desktopId/terminal/': typeof DDesktopIdTerminalIndexRoute
   '/d/$desktopId/workflows/': typeof DDesktopIdWorkflowsIndexRoute
+  '/d/$desktopId/monos/chief/machines': typeof DDesktopIdMonosChiefMachinesRoute
   '/d/$desktopId/monos/chief/profile': typeof DDesktopIdMonosChiefProfileRoute
   '/d/$desktopId/p/$projectId/git': typeof DDesktopIdPProjectIdGitRoute
   '/d/$desktopId/p/$projectId/new': typeof DDesktopIdPProjectIdNewRoute
@@ -529,6 +539,7 @@ export interface FileRouteTypes {
     | '/d/$desktopId/settings/'
     | '/d/$desktopId/terminal/'
     | '/d/$desktopId/workflows/'
+    | '/d/$desktopId/monos/chief/machines'
     | '/d/$desktopId/monos/chief/profile'
     | '/d/$desktopId/p/$projectId/git'
     | '/d/$desktopId/p/$projectId/new'
@@ -580,6 +591,7 @@ export interface FileRouteTypes {
     | '/d/$desktopId/settings'
     | '/d/$desktopId/terminal'
     | '/d/$desktopId/workflows'
+    | '/d/$desktopId/monos/chief/machines'
     | '/d/$desktopId/monos/chief/profile'
     | '/d/$desktopId/p/$projectId/git'
     | '/d/$desktopId/p/$projectId/new'
@@ -633,6 +645,7 @@ export interface FileRouteTypes {
     | '/d/$desktopId/settings/'
     | '/d/$desktopId/terminal/'
     | '/d/$desktopId/workflows/'
+    | '/d/$desktopId/monos/chief/machines'
     | '/d/$desktopId/monos/chief/profile'
     | '/d/$desktopId/p/$projectId/git'
     | '/d/$desktopId/p/$projectId/new'
@@ -950,6 +963,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DDesktopIdMonosChiefIndexRouteImport
       parentRoute: typeof DDesktopIdRouteRoute
     }
+    '/d/$desktopId/monos/chief/machines': {
+      id: '/d/$desktopId/monos/chief/machines'
+      path: '/monos/chief/machines'
+      fullPath: '/d/$desktopId/monos/chief/machines'
+      preLoaderRoute: typeof DDesktopIdMonosChiefMachinesRouteImport
+      parentRoute: typeof DDesktopIdRouteRoute
+    }
     '/d/$desktopId/monos/chief/profile': {
       id: '/d/$desktopId/monos/chief/profile'
       path: '/monos/chief/profile'
@@ -1074,6 +1094,7 @@ interface DDesktopIdRouteRouteChildren {
   DDesktopIdSettingsIndexRoute: typeof DDesktopIdSettingsIndexRoute
   DDesktopIdTerminalIndexRoute: typeof DDesktopIdTerminalIndexRoute
   DDesktopIdWorkflowsIndexRoute: typeof DDesktopIdWorkflowsIndexRoute
+  DDesktopIdMonosChiefMachinesRoute: typeof DDesktopIdMonosChiefMachinesRoute
   DDesktopIdMonosChiefProfileRoute: typeof DDesktopIdMonosChiefProfileRoute
   DDesktopIdPProjectIdGitRoute: typeof DDesktopIdPProjectIdGitRoute
   DDesktopIdPProjectIdNewRoute: typeof DDesktopIdPProjectIdNewRoute
@@ -1099,6 +1120,7 @@ const DDesktopIdRouteRouteChildren: DDesktopIdRouteRouteChildren = {
   DDesktopIdSettingsIndexRoute: DDesktopIdSettingsIndexRoute,
   DDesktopIdTerminalIndexRoute: DDesktopIdTerminalIndexRoute,
   DDesktopIdWorkflowsIndexRoute: DDesktopIdWorkflowsIndexRoute,
+  DDesktopIdMonosChiefMachinesRoute: DDesktopIdMonosChiefMachinesRoute,
   DDesktopIdMonosChiefProfileRoute: DDesktopIdMonosChiefProfileRoute,
   DDesktopIdPProjectIdGitRoute: DDesktopIdPProjectIdGitRoute,
   DDesktopIdPProjectIdNewRoute: DDesktopIdPProjectIdNewRoute,

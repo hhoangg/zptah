@@ -220,6 +220,15 @@ impl Monos {
         if let Some(prep) = sync.prep.take() {
             self.peer.hub.set_prep(Some(prep));
         }
+        // Taken before the sync: a revoke drops the pinned key the audit line names.
+        let ids_before: HashMap<String, (String, String)> = self
+            .peer
+            .hub
+            .links
+            .executors
+            .iter()
+            .map(|link| (link.desktop_id.clone(), self.peer_ids(&link.desktop_id)))
+            .collect();
         let changes = apply_primary_sync(&mut self.peer.hub.links, &sync);
         let linked = changes.iter().find_map(|change| match change {
             SyncChange::Linked(desktop) => Some(desktop.clone()),
@@ -248,7 +257,20 @@ impl Monos {
                 SyncChange::Removed(d) => (d, "no longer listed by the server"),
                 SyncChange::KeyChanged(d) => (d, "the other desktop's key changed"),
             };
-            self.peer_audit_lifecycle(desktop, Lifecycle::Revoke, detail, change);
+            // A new pairing names its own peer id; an ended one names the ids it had before.
+            let ids = match change {
+                SyncChange::Linked(_) => self.peer_ids(desktop),
+                _ => ids_before
+                    .get(desktop)
+                    .cloned()
+                    .unwrap_or_else(|| self.peer_ids(desktop)),
+            };
+            // What the old pairing last said about the machine is never shown again.
+            self.peer.hub.last_status.remove(desktop);
+            self.peer_audit_lifecycle(ids, Lifecycle::Revoke, detail, change);
+            if !matches!(change, SyncChange::Linked(_)) {
+                self.peer_refuse_open(desktop, cx);
+            }
         }
         let now = self.peer_now();
         let events = self.peer.hub.reconcile(now);
@@ -259,7 +281,7 @@ impl Monos {
 
     fn peer_audit_lifecycle(
         &self,
-        desktop: &str,
+        ids: (String, String),
         kind: Lifecycle,
         detail: &str,
         change: &SyncChange,
@@ -270,8 +292,39 @@ impl Monos {
         } else {
             kind
         };
-        let (peer_id, fingerprint) = self.peer_ids(desktop);
+        let (peer_id, fingerprint) = ids;
         audit::record_lifecycle(kind, &peer_id, &fingerprint, Transport::Peer, Some(detail));
+    }
+
+    /// The link to `desktop` ended for good (revoked, moved to another primary, dropped by the
+    /// server or blocked by a changed key): the commands that still wait for the owner's Send can
+    /// never go out, so they end as `Refused("revoked")` and the card says so. A command already
+    /// handed to the executor is not touched: the executor's revoke sweep and its own status
+    /// settle it.
+    fn peer_refuse_open(&mut self, desktop: &str, cx: &mut Context<Self>) {
+        let open: Vec<String> = self
+            .chief_proposals()
+            .iter()
+            .filter(|p| p.is_open() && p.route.remote_desktop() == Some(desktop))
+            .map(|p| p.id.clone())
+            .collect();
+        let now = self.peer_now();
+        for id in open {
+            let _ = self.chief_commit(
+                &id,
+                |p| {
+                    p.confirm_via_peer(now)?;
+                    p.apply_peer_state(ProposalState::Refused(Refusal::Revoked.as_str().into()))
+                },
+                cx,
+            );
+            self.peer_audit_command(
+                desktop,
+                &id,
+                PeerEvent::CommandRefused,
+                Some(Refusal::Revoked),
+            );
+        }
     }
 
     /// The peer id of the link to `desktop` and the fingerprint of its pinned key, for audit.
@@ -405,6 +458,9 @@ impl Monos {
                 } => {
                     self.peer_audit_state(&desktop, state, reason.as_deref());
                     shown = true;
+                    if state == LinkState::Revoked {
+                        self.peer_refuse_open(&desktop, cx);
+                    }
                     if state == LinkState::Connected {
                         let now = self.peer_now();
                         self.peer_resolve(&desktop, now, true, cx);
@@ -572,6 +628,7 @@ impl Monos {
         );
         let now = self.peer_now();
         let events = self.peer.hub.unlink(desktop, now);
+        self.peer_refuse_open(desktop, cx);
         self.peer_save();
         self.peer_apply_events(events, cx);
         self.peer.notice = None;
@@ -1029,17 +1086,19 @@ impl Monos {
         let session = proposal.session_id.ok_or("This proposal has no session")?;
         let now = self.peer_now();
         if !self.peer.hub.is_connected(&desktop) {
-            // Nothing is written or queued; the owner retries when the desktop is back.
+            // Nothing is written or queued. A link that ended for good (revoked, moved)
+            // never comes back by itself, so it says `revoked`; an offline one is retried.
+            let ended = self.peer.hub.state_of(&desktop).0 == LinkState::Revoked;
+            let refusal = if ended {
+                Refusal::Revoked
+            } else {
+                Refusal::Offline
+            };
             proposal.confirm_via_peer(now)?;
-            proposal.apply_peer_state(ProposalState::Refused(Refusal::Offline.as_str().into()))?;
+            proposal.apply_peer_state(ProposalState::Refused(refusal.as_str().into()))?;
             let id = proposal.id.clone();
             self.chief_store(proposal, cx);
-            self.peer_audit_command(
-                &desktop,
-                &id,
-                PeerEvent::CommandRefused,
-                Some(Refusal::Offline),
-            );
+            self.peer_audit_command(&desktop, &id, PeerEvent::CommandRefused, Some(refusal));
             return Ok(());
         }
         self.peer_command_ready(&desktop)?;

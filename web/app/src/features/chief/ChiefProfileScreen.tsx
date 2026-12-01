@@ -23,6 +23,7 @@ import { Icon } from "@/ui/Icon";
 import { Input } from "@/ui/input";
 import { Notice } from "@/ui/Notice";
 import { CHIEF_ID, useChiefCatalog } from "./chief";
+import { useChiefMachines } from "./machines";
 
 const STATUS_TEXT: Record<string, string> = { idle: "Idle", working: "Working", "needs-you": "Needs you" };
 
@@ -168,10 +169,16 @@ function EditForm({ desktopId, profile, onSaved }: { desktopId: string; profile:
   );
 }
 
+/** True when the answer of `chief.machines` says the Chief is on (an unsupported or failed answer has no data). */
+const visibleMachines = (data: { enabled: boolean } | undefined): boolean => data?.enabled === true;
+
 export function ChiefProfileScreen({ desktopId }: { desktopId: string }) {
   const query = useLinkQuery("chief.profile", {});
   const profile = query.data;
   const readOnly = useReadOnly();
+  // The link to the machines page shows only when the Chief is on and this desktop answers `chief.machines` (an older one does not).
+  const machines = useChiefMachines();
+  const machinesLink = visibleMachines(machines.data);
   // A device narrowed to some projects or Monos has no Chief in its catalog: it never gets the controls.
   const visible = useChiefCatalog() !== undefined;
   const editable = !readOnly && visible && profile?.enabled === true;
@@ -211,6 +218,14 @@ export function ChiefProfileScreen({ desktopId }: { desktopId: string }) {
               {text("soul") ? <Line label="Soul" value={text("soul") ?? ""} testId="chief-soul" /> : null}
             </dl>
           </Group>
+          {visible && machinesLink ? (
+            <Group title="Machines">
+              <Link to="/d/$desktopId/monos/chief/machines" params={{ desktopId }} data-testid="chief-machines-link" className="flex min-h-11 items-center justify-between gap-3 py-1.5 text-body">
+                <span>Other machines</span>
+                <Icon name="chevronRight" size={18} className="text-muted-text" />
+              </Link>
+            </Group>
+          ) : null}
           {editable ? <EditForm key={formKey(profile)} desktopId={desktopId} profile={profile} onSaved={() => void query.refetch()} /> : null}
           <p className="px-1 text-small text-muted-text" data-testid="chief-settings-note">
             {editable ? "Whether the Chief is on, what runs it, its account, Send from the web and its soul change in the desktop app." : "Change the Chief's settings in the desktop app."}

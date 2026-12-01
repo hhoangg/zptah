@@ -12,6 +12,11 @@
       "transport": "app"
     },
     {
+      "name": "chief.machines",
+      "class": "read",
+      "transport": "app"
+    },
+    {
       "name": "chief.profile",
       "class": "read",
       "transport": "app"

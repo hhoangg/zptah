@@ -96,6 +96,7 @@ pub(super) const APP_METHODS: &[&str] = &[
     "mono.saveFile",
     "chief.profile",
     "chief.proposals",
+    "chief.machines",
     "chief.proposal.send",
     "chief.proposal.edit",
     "chief.proposal.cancel",
@@ -5496,5 +5497,102 @@ mod tests {
             );
             assert_eq!(stale.await.unwrap_err().code, Code::Unsupported);
         });
+    }
+
+    /// The executor's side of "move the link to another primary": the web revokes the old link
+    /// and creates a new pending one (new peer id, other key). Nothing carries over.
+    #[test]
+    fn a_link_moved_to_another_primary_drops_the_old_row_and_offers_a_bare_pending_one() {
+        use super::super::web_link::{noise::fingerprint, session::Lookup};
+        let (_dir, host) = host_with_store();
+        host.save_web_identity(&web_identity()).unwrap();
+        host.web_refresh_identity().unwrap();
+        host.set_desktop_peers(true).unwrap();
+        let generation = host.web_link().generation();
+        let (key_a, key_b) = ([5u8; 32], [6u8; 32]);
+        let (print_a, print_b) = (fingerprint(&key_a), fingerprint(&key_b));
+        let mut old = peer_row(&print_a);
+        old.server_device_id = Some("peer-a".into());
+        host.add_device_for_test(old);
+        // Moved from A to B: the old row is revoked, the new one is pending.
+        let reports = host.apply_server_peers(
+            &[
+                server_peer("peer-a", "revoked", key_a, "desktop-9"),
+                server_peer("peer-b", "pending", key_b, "desktop-9"),
+            ],
+            &[],
+            generation,
+        );
+        assert!(reports.is_empty());
+        let status = host.peer_status();
+        assert!(status.rows.is_empty(), "the old link has no row left");
+        assert!(host.peer_row("peer-a").is_none());
+        assert_eq!(status.pending.len(), 1);
+        assert_eq!(status.pending[0].fingerprint, print_b);
+        assert_eq!(status.pending[0].server_device_id, "peer-b");
+        // The old key is not served on the old peer id any more.
+        assert!(
+            !matches!(
+                host.web_lookup_for(&print_a, "peer-a"),
+                Lookup::Confirmed { .. }
+            ),
+            "the revoked row must not be confirmed"
+        );
+        // Nothing is inherited: Confirm needs a selection, whatever the old row held.
+        assert!(host
+            .peer_confirm(&print_b, Permission::Control, Vec::new(), Vec::new(), true)
+            .is_err());
+        assert!(host.peer_status().rows.is_empty());
+        // Moved back to A: a server revoke alone is not an executor revoke, so A waits as a
+        // fresh pending peer with its new peer id and needs its own confirmation.
+        host.apply_server_peers(
+            &[
+                server_peer("peer-b", "revoked", key_b, "desktop-9"),
+                server_peer("peer-a2", "pending", key_a, "desktop-9"),
+            ],
+            &[],
+            generation,
+        );
+        let status = host.peer_status();
+        assert!(status.rows.is_empty());
+        assert_eq!(status.pending.len(), 1);
+        assert_eq!(status.pending[0].fingerprint, print_a);
+        assert_eq!(status.pending[0].server_device_id, "peer-a2");
+    }
+
+    /// A -> B -> A where A was revoked here by the executor: the deny list keeps A out until
+    /// "Allow again", even though the server lists a new pending row for the same key.
+    #[test]
+    fn moving_the_link_back_to_a_desktop_revoked_here_stays_blocked_until_allow_again() {
+        use super::super::web_link::{noise::fingerprint, session::Lookup};
+        let (_dir, host) = host_with_store();
+        host.save_web_identity(&web_identity()).unwrap();
+        host.web_refresh_identity().unwrap();
+        host.set_desktop_peers(true).unwrap();
+        let generation = host.web_link().generation();
+        let key_a = [5u8; 32];
+        let print_a = fingerprint(&key_a);
+        // The executor revoked A (its fingerprint is denied), then the link moved to B and back.
+        host.deny_peer(&print_a, 1).unwrap();
+        let back = server_peer("peer-a2", "pending", key_a, "desktop-9");
+        let reports = host.apply_server_peers(std::slice::from_ref(&back), &[], generation);
+        assert_eq!(reports, vec![("peer-a2".to_owned(), "revoked", None)]);
+        assert!(host.peer_status().pending.is_empty());
+        assert_eq!(host.web_lookup_for(&print_a, "peer-a2"), Lookup::Unknown);
+        assert!(host
+            .peer_confirm(
+                &print_a,
+                Permission::Read,
+                vec!["p".into()],
+                vec!["m".into()],
+                false
+            )
+            .is_err());
+        // Only the explicit action brings it back, and then it waits for confirmation.
+        assert_eq!(host.allow_peer_again(&print_a), Ok(true));
+        let reports = host.apply_server_peers(&[back], &[], generation);
+        assert!(reports.is_empty());
+        assert_eq!(host.peer_status().pending.len(), 1);
+        assert_eq!(host.peer_status().pending[0].fingerprint, print_a);
     }
 }

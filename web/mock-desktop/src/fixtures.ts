@@ -12,6 +12,7 @@ import {
   STARTUP_STEP_IDS,
   MOVE_STEP_IDS,
   type Approval,
+  type ChiefMachine,
   type ChiefProposal,
   type CloudField,
   type DesktopErrorCode,
@@ -144,6 +145,8 @@ export interface ChiefState {
   model?: string;
   effort?: string;
   proposals: ChiefProposal[];
+  /** The machines `chief.machines` lists (cache of the primary); none by default. */
+  machines?: ChiefMachine[];
 }
 
 export const CHIEF_CONVERSATION = "chief";
@@ -1373,6 +1376,12 @@ export const FIXTURE_HANDLERS: { [M in MethodName]: HandlerOf<M> } = {
   "chief.proposals": (_p, ctx) => {
     chiefGuard(ctx, "read");
     return { enabled: ctx.world.chief.enabled, ...ctx.world.chiefExtra() };
+  },
+  "chief.machines": (_p, ctx) => {
+    if (!ctx.world.chief.supported) throw new FixtureError("This desktop does not know this method", "unsupported");
+    if (!chiefVisible(ctx)) throw new FixtureError("The Chief is not on this device's selection", "not_selected");
+    if (!ctx.world.chief.enabled) return { enabled: false };
+    return { enabled: true, machines: structuredClone(ctx.world.chief.machines ?? []) };
   },
   "chief.proposal.send": (p, ctx) => {
     chiefGuard(ctx, "control");

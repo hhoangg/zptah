@@ -1474,3 +1474,182 @@ fn ages_and_states_read_as_short_phrases() {
     assert_eq!(age_text(7_200_000), "2 h ago");
     assert_eq!(age_text(172_800_000), "2 d ago");
 }
+
+// ---- A link revoked because the owner moved the executor to another primary ----
+
+/// What this primary's grant sync sees after a move: the old row is `revoked`, and the executor's
+/// new row (another peer id) belongs to the new primary, so it is not listed here at all.
+fn moved_away_sync() -> PrimarySync {
+    PrimarySync {
+        fetched: true,
+        rows: vec![
+            PrimaryRow {
+                peer_id: "peer-1".into(),
+                desktop_id: "exec-1".into(),
+                name: "workstation".into(),
+                state: "revoked".into(),
+                permission: None,
+                executor_key: Some([1u8; 32]),
+            },
+            PrimaryRow {
+                peer_id: "peer-2".into(),
+                desktop_id: "exec-2".into(),
+                name: "linux box".into(),
+                state: "confirmed".into(),
+                permission: Some(Permission::Control),
+                executor_key: Some([2u8; 32]),
+            },
+        ],
+        ..Default::default()
+    }
+}
+
+#[gpui::test]
+fn a_link_moved_away_goes_revoked_drops_its_pin_and_never_reconnects(cx: &mut TestAppContext) {
+    let f = ready(cx);
+    cx.update(|cx| {
+        let link = f.w.manager.read(cx).peer.hub.links.get("exec-1").cloned();
+        let link = link.unwrap();
+        assert!(link.pinned_key().is_some() && link.snapshot.is_some());
+    });
+    f.w.manager
+        .update(cx, |m, cx| m.peer_apply_sync(moved_away_sync(), cx));
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let m = f.w.manager.read(cx);
+        let (state, reason) = m.peer.hub.state_of("exec-1");
+        assert_eq!(state, LinkState::Revoked);
+        assert!(reason.unwrap().contains("revoked"));
+        let link = m.peer.hub.links.get("exec-1").unwrap();
+        assert!(link.revoked && link.pinned_key().is_none() && link.snapshot.is_none());
+        // The other executor is untouched.
+        assert!(!m.peer.hub.links.get("exec-2").unwrap().revoked);
+    });
+    assert_eq!(f.exec[0].borrow().state, LinkState::Off, "its link stopped");
+    // The ticks that follow never dial it again, and nothing can be sent to it.
+    for step in 1..=3u64 {
+        set_clock(&f, T0 + step * 60_000, cx);
+        f.w.manager.update(cx, |m, cx| {
+            let now = m.peer_now();
+            m.peer_tick(now, cx);
+        });
+        cx.run_until_parked();
+    }
+    assert_eq!(f.exec[0].borrow().state, LinkState::Off, "no reconnect");
+    assert!(sent(&f.exec[0], "peer.command.send").is_empty());
+    // The revoked state survives a restart: it is saved with the links.
+    let saved = PeerLinks::load(&locked(&f.w.store).unwrap()).unwrap();
+    let link = saved.get("exec-1").unwrap();
+    assert!(link.revoked && link.executor_key.is_none() && link.snapshot.is_none());
+}
+
+#[gpui::test]
+fn the_open_proposals_of_a_link_moved_away_can_no_longer_be_sent(cx: &mut TestAppContext) {
+    let f = ready(cx);
+    let open = proposed(&f, 12, cx);
+    let other = proposed(&f, 13, cx);
+    assert_eq!(card_of(&f, &open, cx).state, "Waiting for your Send");
+    f.w.manager
+        .update(cx, |m, cx| m.peer_apply_sync(moved_away_sync(), cx));
+    cx.run_until_parked();
+    for id in [&open, &other] {
+        assert_eq!(
+            state_of(&f, id, cx),
+            ProposalState::Refused("revoked".into())
+        );
+        let card = card_of(&f, id, cx);
+        assert_eq!(card.state, "Desktop link revoked, not sent");
+        assert!(!card.open, "no Send button is left");
+        // A late click is refused as well, and nothing is written.
+        assert!(confirm(&f.w, id, cx).is_err());
+    }
+    assert!(sent(&f.exec[0], "peer.command.send").is_empty());
+    // A new proposal for it is refused up front.
+    let error = propose_remote(&f, "exec-1", 12, cx).unwrap_err();
+    assert!(error.contains("revoked"), "{error}");
+}
+
+#[gpui::test]
+fn a_send_on_a_link_that_ended_before_any_sync_says_revoked(cx: &mut TestAppContext) {
+    let f = ready(cx);
+    let id = proposed(&f, 12, cx);
+    // The link ended between the proposal and the click, before any sync cleaned the card up.
+    f.w.manager.update(cx, |m, _| {
+        m.peer.hub.links.get_mut("exec-1").unwrap().revoked = true
+    });
+    confirm(&f.w, &id, cx).unwrap();
+    assert_eq!(
+        state_of(&f, &id, cx),
+        ProposalState::Refused("revoked".into())
+    );
+    assert!(sent(&f.exec[0], "peer.command.send").is_empty());
+}
+
+#[gpui::test]
+fn a_moved_away_row_says_revoked_with_unlink_and_a_new_claim_links_again(cx: &mut TestAppContext) {
+    let f = ready(cx);
+    f.w.manager.update(cx, |m, _| {
+        m.peer.hub.last_status.insert(
+            "exec-1".into(),
+            (1, monocode_core::mobile::peer_wire::StatusResult::default()),
+        );
+    });
+    f.w.manager
+        .update(cx, |m, cx| m.peer_apply_sync(moved_away_sync(), cx));
+    cx.run_until_parked();
+    // What the old pairing last said about the machine is gone with it.
+    cx.update(|cx| {
+        assert!(
+            !f.w.manager
+                .read(cx)
+                .peer
+                .hub
+                .last_status
+                .contains_key("exec-1")
+        )
+    });
+    let window = settings_window(&f, cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    cx.update(|cx| {
+        let rows = f.w.manager.read(cx).peer_desktop_rows();
+        assert_eq!(rows[0].state, LinkState::Revoked);
+        assert!(super::chief_desktops_ui::state_text(&rows[0]).starts_with("Revoked"));
+    });
+    assert!(visual.debug_bounds("chief-desktop-state-0").is_some());
+    assert!(visual.debug_bounds("chief-desktop-unlink-0").is_some());
+    // The owner pasted the ticket the web showed for the new pairing on this primary: it links
+    // as it did the first time, with a new peer id and a freshly pinned key.
+    f.w.manager.update(cx, |m, cx| {
+        m.peer_apply_sync(claimed_sync("peer-9", "exec-1", "workstation"), cx)
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let m = f.w.manager.read(cx);
+        let link = m.peer.hub.links.get("exec-1").unwrap();
+        assert!(!link.revoked && link.enabled);
+        assert_eq!(link.peer_id.as_deref(), Some("peer-9"));
+        assert_eq!(link.pinned_key(), Some([7u8; 32]));
+        assert_ne!(m.peer.hub.state_of("exec-1").0, LinkState::Revoked);
+    });
+    assert_eq!(f.exec[0].borrow().state, LinkState::Connecting);
+}
+
+#[gpui::test]
+fn unlinking_a_desktop_ends_the_proposals_that_still_wait_for_a_send(cx: &mut TestAppContext) {
+    let f = ready(cx);
+    let id = proposed(&f, 12, cx);
+    let window = settings_window(&f, cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    click(visual, "chief-desktop-unlink-0");
+    click(visual, "chief-unlink-confirm");
+    cx.update(|cx| assert!(f.w.manager.read(cx).peer.hub.links.get("exec-1").is_none()));
+    assert_eq!(
+        state_of(&f, &id, cx),
+        ProposalState::Refused("revoked".into())
+    );
+    assert!(sent(&f.exec[0], "peer.command.send").is_empty());
+}

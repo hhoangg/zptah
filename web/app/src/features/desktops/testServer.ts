@@ -166,6 +166,25 @@ export function createFakeServer(options: FakeServerOptions = {}): FakeServer {
           server.claims.push(ticket);
           return json(201, { peer: created, claim: { ticket, expiresAt: 1_900_000_000 } });
         }
+        // Like the real route: fresh, revokes the live link and creates the pending one for another desktop, nothing inherited.
+        if (parts.length === 6 && parts[5] === "move" && method === "POST") {
+          const blocked = gate();
+          if (blocked) return blocked;
+          const old = list.find((item) => item.peerId === parts[4]);
+          if (!old) return error(404, "not_found");
+          if (old.state === "revoked") return error(409, "conflict");
+          const primaryDesktopId = (body as { primaryDesktopId: string }).primaryDesktopId;
+          const primary = server.desktops.find((item) => item.id === primaryDesktopId);
+          if (primaryDesktopId === id || primaryDesktopId === old.primaryDesktopId) return error(400, "invalid");
+          if (!primary) return error(404, "not_found");
+          const created = peer({ peerId: `peer-${server.claims.length + 1}`, primaryDesktopId, primaryName: primary.name, executorName: target.name, state: "pending", permission: null, requestedPermission: null, confirmedAt: null, claimable: true });
+          old.state = "revoked";
+          old.claimable = false;
+          server.peers[id] = [...list.filter((item) => item.primaryDesktopId !== primaryDesktopId), created];
+          const ticket = `claim-${server.claims.length + 1}`;
+          server.claims.push(ticket);
+          return json(201, { peer: created, claim: { ticket, expiresAt: 1_900_000_000 } });
+        }
         if (parts.length === 5 && method === "PUT") {
           const current = list.find((item) => item.peerId === parts[4]);
           if (!current) return error(404, "not_found");
