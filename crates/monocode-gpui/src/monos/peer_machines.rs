@@ -199,6 +199,8 @@ impl Monos {
                     reason: reason.as_deref(),
                     permission: hub.permission_of(&link.desktop_id),
                     snapshot: link.snapshot.as_ref(),
+                    can_read_sessions: hub.can_read_sessions(&link.desktop_id),
+                    busy: &[],
                 },
                 last_seen: hub.last_seen(&link.desktop_id),
                 rows: hub

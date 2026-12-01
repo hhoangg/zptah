@@ -69,6 +69,8 @@ fn input<'a>(
             reason: None,
             permission: None,
             snapshot: snap,
+            can_read_sessions: false,
+            busy: &[],
         },
         last_seen: Some(T0 - 60_000),
         rows,
