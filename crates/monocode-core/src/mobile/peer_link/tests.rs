@@ -28,6 +28,7 @@ const CHANNEL: u16 = PEER_CHANNEL_MIN + 3;
 const ON: PeerFlags = PeerFlags {
     enabled: true,
     accept_peer_commands: true,
+    accept_peer_starts: false,
 };
 
 fn relay_id() -> String {
@@ -85,6 +86,7 @@ fn data() -> StaticData {
             session(10, "p1", "Docs", 100),
             session(11, "p3", "Deploy", 1100),
         ],
+        ..Default::default()
     }
 }
 
@@ -102,6 +104,9 @@ fn row(permission: Permission, accept: bool) -> Device {
         created_at: None,
         last_seen: None,
         accept_commands: accept,
+        accept_starts: false,
+        accept_mono_create: false,
+        created_monos: Vec::new(),
     }
 }
 
@@ -170,6 +175,7 @@ fn the_roster_says_cannot_command_unless_control_and_both_toggles() {
             PeerFlags {
                 enabled: true,
                 accept_peer_commands: false,
+                accept_peer_starts: false,
             },
             false,
         ),

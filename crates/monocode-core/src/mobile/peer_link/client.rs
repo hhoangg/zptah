@@ -12,7 +12,7 @@
 //!
 //! Nothing here logs frame bytes, plaintext or key material.
 use super::LinkState;
-use crate::mobile::peer_wire::{CommandStatus, Refusal, SendReply};
+use crate::mobile::peer_wire::{CommandStatus, Refusal, SendReply, StartReply};
 use crate::mobile::policy::Permission;
 use crate::mobile::web_link::frame::{
     split_message, Frame, FrameType, Plaintext, Pushed, Reassembler, MAX_REQUEST_BYTES,
@@ -709,6 +709,26 @@ pub fn send_outcome(result: &CallResult) -> SendOutcome {
                 .unwrap_or_else(|| error.chars().take(64).collect()),
         ),
         CallResult::Timeout | CallResult::Lost => SendOutcome::Unknown,
+    }
+}
+
+/// The meaning of the answer to `peer.start` (phase 5): the same outcomes as a command, and for an
+/// accepted start the id of the Mono it went through (the new one when the executor created a
+/// Mono). Offline, lost and refused answers have the same semantics as [`send_outcome`].
+pub fn start_outcome(result: &CallResult) -> (SendOutcome, Option<String>) {
+    match result {
+        CallResult::Ok(value) => match StartReply::from_value(value) {
+            Some(StartReply {
+                reply: SendReply::QueuedAtMono,
+                mono_id,
+            }) => (SendOutcome::Accepted, mono_id),
+            Some(StartReply {
+                reply: SendReply::Refused(reason),
+                ..
+            }) => (SendOutcome::Refused(reason), None),
+            None => (SendOutcome::Unknown, None),
+        },
+        other => (send_outcome(other), None),
     }
 }
 

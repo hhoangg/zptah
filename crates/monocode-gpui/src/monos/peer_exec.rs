@@ -14,14 +14,16 @@ use monocode_core::mobile::{
     audit::{self, PeerEvent, PeerRecord},
     host::Device,
     peer_access::PeerDenylist,
-    peer_link::executor::{self, ExecutorData, SendContext, SendDecision, SourceMono},
-    peer_wire::{CommandSend, ProjectRef, Refusal, SendReply},
+    peer_link::executor::{
+        self, ExecutorData, SendContext, SendDecision, SourceMono, StartDecision, StartTarget,
+    },
+    peer_wire::{CommandSend, ProjectRef, Refusal, SendReply, StartReply, StartSend},
     policy::PeerFlags,
     web_link::attached_host,
 };
 use monocode_core::mono::{
     self,
-    peer_commands::{self, RevokeSweep},
+    peer_commands::{self, PeerCommand, RevokeSweep},
 };
 
 /// What the peer admission reads: the toggles, the confirmed peer rows and the deny list. The
@@ -46,15 +48,12 @@ impl PeerAccess {
             .cloned()
     }
 
-    /// The server peer ids whose commands may still go out: the feature on, the row confirmed
-    /// and off the deny list, with `control`, `acceptCommands` and the executor's own toggle
-    /// (the admission a bound send is checked against).
-    fn admitted_ids(&self) -> Vec<String> {
-        self.rows
-            .iter()
-            .filter(|row| peer_commands::peer_admission(Some(row), &self.flags, &self.deny).is_ok())
-            .filter_map(|row| row.server_device_id.clone())
-            .collect()
+    /// Whether `command` may still go out: the admission of its own kind (a command needs
+    /// `control`, `acceptCommands` and the executor's commands switch; a start needs `control`,
+    /// `acceptStarts` and the executor's starts switch), and the row is still the peer that sent it.
+    fn admits(&self, command: &PeerCommand) -> bool {
+        let row = self.row(&command.peer_id);
+        peer_commands::command_admitted(command, row.as_ref(), &self.flags, &self.deny)
     }
 }
 
@@ -77,6 +76,21 @@ pub(crate) fn current(cx: &App) -> Option<PeerAccess> {
     })
 }
 
+/// The app's tests have no mobile host: the row a start's grant changed replaces the one in
+/// the override, as the host would have saved it. Does nothing without an override.
+pub(crate) fn apply_test_grant(cx: &mut App, next: Device) {
+    if cx.has_global::<PeerAccessOverride>() {
+        let access = cx.global_mut::<PeerAccessOverride>();
+        if let Some(row) = access.0.rows.iter_mut().find(|row| row.id == next.id) {
+            *row = next;
+        }
+    }
+}
+
+/// The executor-side action that adds a Mono it just created to a peer's selection: the peer id,
+/// the new Mono id and the ids of every Mono that exists. The app passes the host's own grant.
+pub(crate) type MonoGrant<'a> = dyn FnMut(&str, &str, &[String]) -> Result<Device, String> + 'a;
+
 /// Which commands a revoke sweep ends.
 pub(crate) enum SweepScope<'a> {
     /// One peer: the server peer id and its key fingerprint, for the audit line.
@@ -86,6 +100,14 @@ pub(crate) enum SweepScope<'a> {
     },
     /// Every peer, for the feature switch.
     All,
+    /// One peer that lost a permission but is still paired: only the kinds of record that need
+    /// the lost permission end (`commands`: commands for sessions, `starts`: starts of new work).
+    Lost {
+        peer_id: &'a str,
+        fingerprint: &'a str,
+        commands: bool,
+        starts: bool,
+    },
 }
 
 impl Monos {
@@ -209,6 +231,118 @@ impl Monos {
         SendReply::QueuedAtMono
     }
 
+    /// A `peer.start` from the primary behind `row`, answered as the wire does (phase 5). The
+    /// core validates (`executor::receive_start`: well formed, start admission, clock window,
+    /// idempotency, the rate cap shared with commands, selection, project, Mono, creation cap).
+    /// This writes the audit lines, creates the Mono when asked, stores the start under a fresh
+    /// local id and queues its message to the Mono's outbox. `grant` is the executor-side action
+    /// that adds a created Mono to the peer's selection (the host's `peer_grant_created_mono`),
+    /// called with the peer id, the new Mono id and the ids of every Mono that exists: the only way
+    /// a Mono id reaches a peer's selection, and never from a request. If it refuses, the Mono is
+    /// removed again and the start is refused.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn peer_start_send(
+        &mut self,
+        request: &StartSend,
+        row: &Device,
+        flags: &PeerFlags,
+        deny: &PeerDenylist,
+        data: &dyn ExecutorData,
+        now_ms: u64,
+        grant: &mut MonoGrant,
+        cx: &mut Context<Self>,
+    ) -> StartReply {
+        let peer_id = row.server_device_id.clone().unwrap_or_default();
+        let record = |event: PeerEvent,
+                      proposal: Option<&str>,
+                      mono: Option<&str>,
+                      reason: Option<Refusal>| {
+            audit::record_peer_event(&PeerRecord {
+                event,
+                peer_id: &peer_id,
+                fingerprint: &row.fingerprint,
+                proposal_id: proposal,
+                remote_id: Some(&request.proposal_id),
+                mono_id: mono,
+                reason,
+                count: None,
+            });
+        };
+        record(
+            PeerEvent::StartReceived,
+            None,
+            request.mono_id.as_deref(),
+            None,
+        );
+        let outbox_id = mono::new_id();
+        let ctx = SendContext {
+            now_ms,
+            row: Some(row),
+            flags,
+            deny,
+            outbox_id: &outbox_id,
+        };
+        let plan = match executor::receive_start(&ctx, &self.roster, data, request) {
+            StartDecision::Replay(reply) => return reply,
+            StartDecision::Refused(reason) => {
+                record(PeerEvent::StartRefused, None, None, Some(reason));
+                return StartReply::refused(reason);
+            }
+            StartDecision::Accept(plan) => *plan,
+        };
+        let refuse = |reason: Refusal| {
+            record(PeerEvent::StartRefused, None, None, Some(reason));
+            StartReply::refused(reason)
+        };
+        let (mono_id, created) = match &plan.target {
+            StartTarget::Existing { mono_id } => (mono_id.clone(), false),
+            StartTarget::Create { name } => {
+                let new = self
+                    .roster
+                    .create(vec![plan.project_path.clone()])
+                    .id
+                    .clone();
+                if let Some(mono) = self.roster.get_mut(&new) {
+                    mono.name = name.clone();
+                    mono.normalize();
+                }
+                let alive: Vec<String> = self.roster.monos.iter().map(|m| m.id.clone()).collect();
+                if grant(&plan.peer_id, &new, &alive).is_err() {
+                    self.roster.monos.retain(|m| m.id != new);
+                    return refuse(Refusal::CreateOff);
+                }
+                record(PeerEvent::MonoCreated, None, Some(&new), None);
+                (new, true)
+            }
+        };
+        let Ok(command) = plan.command(&self.roster, &mono_id, &outbox_id) else {
+            return refuse(Refusal::Invalid);
+        };
+        let local_id = command.proposal.id.clone();
+        let text = executor::start_message_text(&command.proposal, &row.name);
+        // Stored before the message is queued, so the Mono's turn finds its start.
+        peer_commands::trim_peer_commands(&mut self.roster.peer_commands, now_ms);
+        self.roster.peer_commands.push(command);
+        let queued = self.enqueue_with(&mono_id, outbox_id, text, Vec::new(), true, cx);
+        if queued.is_none() {
+            self.roster
+                .peer_commands
+                .retain(|c| c.proposal.id != local_id);
+            return refuse(Refusal::UnknownMono);
+        }
+        record(
+            PeerEvent::StartAccepted,
+            Some(&local_id),
+            Some(&mono_id),
+            None,
+        );
+        self.peer_command_recorded(&local_id, cx);
+        if created {
+            self.changed(cx);
+        }
+        StartReply::queued(&mono_id)
+    }
+
     /// The revoke sweep of one peer or of every peer: every command not finished moves to
     /// `Failed("revoked")`, its outbox entry leaves the Mono (so it is never delivered), and its
     /// follow-up entry leaves the session queue unless it was delivered. A command already `Sent`
@@ -220,6 +354,17 @@ impl Monos {
                 peer_commands::peer_revoked(&mut self.roster.peer_commands, peer_id)
             }
             SweepScope::All => peer_commands::revoke_all(&mut self.roster.peer_commands),
+            SweepScope::Lost {
+                peer_id,
+                commands,
+                starts,
+                ..
+            } => peer_commands::peer_revoked_kinds(
+                &mut self.roster.peer_commands,
+                peer_id,
+                *commands,
+                *starts,
+            ),
         };
         for (mono_id, outbox_id) in &sweep.outbox {
             if let Some(mono) = self.roster.get_mut(mono_id) {
@@ -261,6 +406,11 @@ impl Monos {
             SweepScope::Peer {
                 peer_id,
                 fingerprint,
+            }
+            | SweepScope::Lost {
+                peer_id,
+                fingerprint,
+                ..
             } => (peer_id, fingerprint),
             SweepScope::All => ("all", ""),
         };
@@ -309,32 +459,46 @@ impl Monos {
         store.save_follow_ups(session, &state).is_ok()
     }
 
-    /// Sweeps every peer command whose peer is no longer served: the row is gone or denied, or
-    /// the feature is off. Run on a timer by the shell, so a revoke seen anywhere (the grants
-    /// refresh, another window of Settings) ends what it should. A no-op without a mobile host.
+    /// Sweeps every peer command whose peer is no longer served: the row is gone or denied, the
+    /// feature is off, or the permission the record needs is lost (a start needs `acceptStarts`
+    /// and the executor's starts switch, a command `acceptCommands` and the commands switch).
+    /// Losing only one permission ends only the records of that kind. Run on a timer by the shell
+    /// and after every Settings change, so a revoke or a switch seen anywhere ends what it
+    /// should. A no-op without a mobile host.
     pub(crate) fn peer_sweep_unadmitted(&mut self, cx: &mut Context<Self>) -> usize {
         let Some(access) = current(cx) else {
             return 0;
         };
-        let admitted = access.admitted_ids();
-        let mut ended = 0;
-        let mut seen: Vec<String> = Vec::new();
-        let peers: Vec<String> = self
-            .roster
-            .peer_commands
-            .iter()
-            .filter(|c| c.is_live())
-            .map(|c| c.peer_id.clone())
-            .collect();
-        for peer in peers {
-            if seen.contains(&peer) || admitted.iter().any(|id| id.eq_ignore_ascii_case(&peer)) {
+        // For each peer with a record in flight: which kinds are no longer admitted.
+        let mut lost: Vec<(String, bool, bool)> = Vec::new();
+        for command in self.roster.peer_commands.iter().filter(|c| c.is_live()) {
+            if access.admits(command) {
                 continue;
             }
-            seen.push(peer.clone());
+            let entry = match lost
+                .iter()
+                .position(|(peer, ..)| peer.eq_ignore_ascii_case(&command.peer_id))
+            {
+                Some(at) => &mut lost[at],
+                None => {
+                    lost.push((command.peer_id.clone(), false, false));
+                    lost.last_mut().expect("just pushed")
+                }
+            };
+            if command.is_start() {
+                entry.2 = true;
+            } else {
+                entry.1 = true;
+            }
+        }
+        let mut ended = 0;
+        for (peer, commands, starts) in lost {
             ended += self.peer_revoke_sweep(
-                SweepScope::Peer {
+                SweepScope::Lost {
                     peer_id: &peer,
                     fingerprint: "",
+                    commands,
+                    starts,
                 },
                 cx,
             );

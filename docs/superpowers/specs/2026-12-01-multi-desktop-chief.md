@@ -6,6 +6,9 @@ not touched. Source: planning session 2026-12-01. Line references are to `main` 
 Builds on [`2026-11-27-chief-mono.md`](2026-11-27-chief-mono.md) (the single-desktop Chief, now on
 `main`).
 
+Status of the phases: phase 1 (the MVP) is implemented; **phase 5 (remote start) is implemented**
+and described in "Phase 5: remote start" below. Phases 2, 3, 4 and 6 are not part of this text yet.
+
 ## Decisions from the owner (2026-12-01)
 
 1. One desktop is the **primary**. Its Chief manages Monos on the owner's other desktops, the
@@ -51,7 +54,6 @@ Two jobs, both on demand, as for the single-desktop Chief:
   An executor never connects to another executor.
 - Direct sends to unowned remote sessions. Remote commands go only through an owning Mono
   (`Route::Direct` stays local).
-- Starting sessions or creating Monos on an executor (phase 5, separate permission).
 - Send from the web app for remote commands. Send happens only on the primary desktop.
 - Status push, an offline queue, changing the primary, a web UI for peers (later phases).
 - Syncing the roster, memory or souls between machines. Each machine keeps its own roster.
@@ -387,11 +389,12 @@ device may call **only** these; every other method, including every `chief.*`, a
 | Method | Class | Request | Result |
 |---|---|---|---|
 | `peer.hello` | read | `{proto, name}` (in the HS1 payload, as `session.rs:406`) | `{proto, desktopId, name, version}` |
-| `peer.roster` | read | `{}` | `{monos:[{monoId, name, status, projects:[{id,name}], canCommand}]}` limited to the selection |
+| `peer.roster` | read | `{}` | `{monos:[{monoId, name, status, projects:[{id,name}], canCommand, canStart}], canCreateMono, projects:[{id,name}]}` limited to the selection (`canStart`, `canCreateMono` and `projects` are phase 5 and read as false or empty from an older executor) |
 | `peer.status` | read | `{monoId?, project?, limit?}` | `{rows:[{sessionId, title, project, branch, busy, updatedAt, owners:[monoId]}], cut}` |
 | `peer.readSession` (phase 2, not in the MVP) | read | `{sessionId}` (only if the grant has `readSessions`) | last 3 exchanges, 4000 chars each |
 | `peer.command.send` | control | `{proposalId, monoId, sessionId, instruction, createdAt}` | `{state:"queuedAtMono"}` or `{refused:reason}` |
 | `peer.command.status` | read | `{proposalId}` | `{state, reason?}` |
+| `peer.start` (phase 5) | control (own permission) | `{proposalId, project, instruction, title?, monoId?, createMono?:{name}, createdAt}`: exactly one of `monoId` and `createMono` | `{state:"queuedAtMono", monoId}` or `{refused:reason}` |
 | `peer.status.push` (phase 2) | executor to primary | `{sessionId, state}` | none |
 
 Limits: `instruction` at most `INSTRUCTION_MAX` (8000 chars, `chief.rs:39`); `proposalId` must pass
@@ -403,6 +406,8 @@ grant come in phase 2.
 
 `kind: "peer"`, `permission`, `monos: [..]` and `projects: [..]` (non-empty), `server_device_id`
 (the peer id), `acceptCommands: bool` (default false, only meaningful for `control`).
+`acceptStarts: bool` and `acceptMonoCreate: bool` (default false, both need `control`, creating
+needs starting) and `createdMonos: [monoId]` (written only by the executor) are phase 5.
 `readSessions: bool` (default false) is added in phase 2. Next to the device rows the file keeps
 `peerDenylist: [{fingerprint, revokedAt}]` (see Mitigation 8).
 
@@ -613,7 +618,9 @@ fingerprint beyond what `grant.change` already allows, `actions.ts:119`).
 - **Executor**, Settings > Connections > Desktop peers (new section next to `web_app.rs`):
   master switch "Allow another desktop of mine to read status" (off); list of peers with name,
   fingerprint, state, permission (Read, Control), selection (Monos and projects pickers),
-  "Accept commands" (only for Control); "Allow session reads" is added in phase 2; Confirm, Change, Revoke, and the
+  "Accept commands" (only for Control); "Accept session starts" and "Allow creating Monos" (phase 5,
+  only for Control, creating only with starts), and a master switch "Accept session starts from
+  peers" beside "Accept commands from peers"; "Allow session reads" is added in phase 2; Confirm, Change, Revoke, and the
   fingerprint comparison dialog (modelled on `settings/pages/web_app/confirm.rs`). The activity
   log view gets the `peer` transport.
 - **Primary**, Settings > Chief: a "Desktops" list with state, last seen and Unlink; the pairing
@@ -632,6 +639,145 @@ trust root.
   an older web client; the web client shows remote proposals read only, with "Confirm on the primary
   desktop".
 - Phase 4 adds a read-only machines page (roster and status via the primary).
+
+## Phase 5: remote start (implemented)
+
+Goal: after the owner's Send click on the primary, the Chief starts **new work** (a new session)
+through a Mono on an executor, and, if the executor allows it, through a Mono the executor creates
+for that start. It mirrors the local `chief.proposeStart` (`chief_propose_start_now`,
+`chief_confirm_start`, `chief_check_bound_start`, `chief_start_accepted`) and is a **separate
+permission** from commands. This is the most powerful thing a peer can ask for (a new session can
+edit files and run commands), so every default is deny and the executor decides each time.
+
+### Permissions (all default off, all on the executor)
+
+| Switch | Where | Meaning |
+|---|---|---|
+| "Accept session starts from peers" (`PeerFlags.accept_peer_starts`) | executor, master | No `peer.start` is served while it is off. Independent of "Accept commands from peers". |
+| "Accept session starts" (`Device.accept_starts`) | per peer row | Needs `control`. A downgrade to `read` clears it. |
+| "Allow creating Monos" (`Device.accept_mono_create`) | per peer row | Needs `accept_starts`. Cleared with it and on a downgrade. |
+
+`policy::peer_start_allowed(device, flags)` is: kind `Peer`, `Permission::Control` (else `ReadOnly`),
+`flags.accept_peer_starts` and `device.accept_starts` (else `Disabled`). `peer_mono_create_allowed`
+adds `accept_mono_create`. They do not look at `accept_commands`: a peer may be allowed to command
+and not to start, and the other way round. `PEER_METHODS` gets `peer.start` (class Control) and
+`authorize_peer` applies `peer_start_allowed` for it (and `peer_command_allowed` stays for
+`peer.command.send`). The owner's Settings (Confirm and Change dialogs) show the two row switches
+with a plain warning, and the master switch sits next to "Accept commands from peers"; turning any
+start switch off runs the start sweep (below).
+
+**No peer method may change any row, flag or selection.** A peer request is handled with a shared
+reference to its row and the app only reads it. The only code that widens a row is
+`peer_commands::grant_created_mono`, run by the executor's own code after it created a Mono (see
+"Creating a Mono"), never from a field of a request: the host test
+`no_peer_method_changes_a_row_a_flag_or_a_selection` calls every `PEER_METHODS` entry with hostile
+parameters (`monos`, `acceptStarts`, `createdMonos`, ...) and compares the rows, flags, deny list
+and the file byte for byte.
+
+### Wire
+
+`peer.start` takes `StartSend {proposalId, project, instruction, title?, monoId?, createMono?: {name},
+createdAt}`: `project` is a project id as `peer.roster` lists it (never a path), and exactly one of
+`monoId` (an existing Mono inside the selection that covers the project) and `createMono` (only when
+the row has `acceptMonoCreate`) is present; both or neither is `invalid`. The answer reuses the
+`SendReply` shape plus the Mono the start went through: `{"state":"queuedAtMono","monoId":"..."}` or
+`{"refused":"<reason>"}`. New refusal reasons: `startsOff`, `createOff`, `monoCap`, `unknownProject`.
+`peer.command.status` is reused for starts (same `PeerCommand` store, same states). `peer.roster`
+gains `canStart` per Mono, a top level `canCreateMono` (starts on, create on, below the cap) and a top
+level `projects` list (the projects the peer may start work in), all `serde(default)`, and all empty
+or false for a peer that may not start, so the primary refuses at propose time and learns nothing it
+could not use.
+
+### The executor (`executor::receive_start`, app side `Monos::peer_start_send`)
+
+In order: the shape (ids, one way to name the Mono, instruction through `clean_instruction`); start
+admission (`peer_commands::start_admission`: feature on, row present and off the deny list,
+`peer_start_allowed`); the clock window on `createdAt`; idempotency by `(peer, proposalId)` **shared
+with commands** (a replay returns the stored answer including `monoId`; an id that belongs to a
+command is `invalid`); the **rate cap shared with commands** (20 records of any kind per peer per 10
+minutes, counted on `Roster.peer_commands`); the project must be in the row's selection and resolve
+to a folder through `ExecutorData::project_path(id)`; an existing Mono must be in the selection, list
+the project among its own and have an available chat. The record is a `PeerCommand` whose proposal is
+`Proposal::new_start` with `Surface::Peer`, `Route::local(mono)`, confirmed through the Mono's
+outbox, under a **fresh local id**; the folder and its name are this desktop's own, never text the
+primary sent. The Mono's message is `chief::start_text_from(proposal, Some(source_line))`, the
+analogue of `command_text_from`: the source line "From <primary name>, confirmed by the owner there"
+is one clean line, and the neutralization test of the source line now covers starts. Audit lines on
+the executor (ids and enums only, never the instruction): `peer_start_received`, `peer_start_refused`
+(with the reason), `peer_mono_created`, `peer_start_accepted`.
+
+### Creating a Mono
+
+Only with `accept_mono_create` and a start that is allowed. The new Mono covers **exactly the one
+requested project** (which must be in the selection projects), is named after the executor's own
+name of that project (`sanitize`, at most 40 characters; the `createMono.name` the primary sends is
+ignored, because a Mono's name enters its instructions on every turn and the Mono outlives a revoke)
+and has the default Mono settings (no sub-session defaults, no browser, no
+documents: no extra tools or permissions). At most 3 Monos are created per peer
+(`MONO_CREATE_CAP`): the executor records the ids on the row (`created_monos`) and counts only ids
+that still exist in the roster, so the owner deleting one frees a slot; the fourth is `monoCap`.
+After creating it the executor adds the new id to **that row's Mono selection** through the host
+(`MobileHost::peer_grant_created_mono`, which re-checks the row, the executor's switches and the cap
+under the lock). *Why the Mono joins the selection:* the primary can only ever use a Mono that is in
+the selection (every method checks it), and the Mono the executor made for it must be reachable for
+the follow-up status and commands the owner would expect. *Why that does not widen the peer's
+permission:* the id is minted by the executor, the Mono covers one project the owner already put in
+the selection, the row was already allowed to create Monos (owner switch) and to start work, the
+count is capped, the call is not reachable from any request, and a revoke removes the row and its
+selection (the created Monos stay: they are the owner's). If the grant is refused (for example a
+revoke raced the creation) the Mono is removed again and the start is `createOff`.
+
+### The Mono's bound start and the sweeps
+
+`chief_check_bound_start` (and `chief_start_accepted`, `chief_start_failed`, `chief_start_ended`,
+which already work on either store) find a `PeerCommand` of kind Start through
+`peer_commands::lookup_bound`, so they work with the Chief off. Before `check_bound_start` the
+executor **re-checks** `check_peer_bound_start`: start admission with a fresh row, flags and deny list,
+the row is the very peer that sent it, the Mono and the project id (computed from the stored path)
+are still in the selection, and `check_bound_start` requires the project path to equal the stored
+one. A failed re-check fails the command `Failed("revoked")` and refuses the start. The revoke sweep
+(`peer_revoked`, `revoke_all`) is kind agnostic and already covers starts; the new
+`peer_revoked_kinds` and the kind-aware `peer_sweep_unadmitted` (run after every Settings change and
+on the host's timer) end only the records whose own permission was lost: turning off the executor's
+start switch or the row's `acceptStarts` stops pending starts at once and leaves pending commands,
+and the other way round. A start already past the check (its session is being created) is not
+interrupted; this is the same gap G12 as for commands.
+
+### The primary
+
+`chief.proposeStart {desktop, project, instruction, mono?, title?, createMono?}`. For another desktop
+the primary requires a `Connected` link, `control`, a roster snapshot that lists the project, and a
+Mono of that snapshot that covers it with `canStart` (or `snapshot.canCreateMono` when `createMono`
+is true and no usable Mono covers the project; `createMono` with `mono` is refused). Several covering
+Monos answer `needsMono`. The route is `Route::remote(mono, desktop)`, and for a Mono to be created
+`Route::remote_new_mono(desktop)`: `ViaMono {mono_id: "*new", desktop_id: Some}`. The reserved id
+`*new` (`chief::NEW_MONO_ID`, `is_reserved_mono_id`) is not a valid Mono id (`*` is not allowed), so
+an older build finds no local Mono under it and refuses; `ExecutorSnapshot::new`, the executor's
+`peer.start` shape check, `StartReply::from_value` and `grant_created_mono` all reject it, and the
+route of an accepted start is rewritten to the real Mono id the executor returned. The created
+Mono's name is the project's name (cleaned), so the model cannot choose it. The card
+(`chief_ui.rs`) shows the machine name first, then the Mono or "new Mono", the project and the full
+text; the web view (`chief_web.rs`) is read only. Send exists only on the primary desktop click
+(`chief_confirm_remote_start`): the web Send refuses with `needs_desktop` for a start as for a
+command. Send calls `PeerHub::send_start` with the same semantics as `send_command`: an offline link
+is `Refused("offline")` and nothing is queued, a lost answer is `Unknown` and resolved with
+`peer.command.status` (never sent again). Open remote proposals count against `MAX_OPEN`. The
+primary's audit carries the peer id and the kind (`peer_start_accepted`, `peer_start_refused`), and
+the Chief's `commands.jsonl` record carries the machine id in the route and the kind. The Chief
+prompt (the "Other desktops" and "Starting new work" paragraphs and the tool description) now says
+that a remote start goes only through a Mono of that desktop or `createMono`, needs the owner's
+click, and that the desktop may refuse; `REMOTE_START_UNSUPPORTED` is gone.
+
+### Deviations from the first design sketch
+
+- `peer.roster` also lists `projects` (the shared projects) at the top level. A start through a new
+  Mono has no covering Mono to read the project from, so the primary needs the list.
+- `createMono` on the Chief tool is a boolean; the Mono's name is the project's name, not a
+  Chief-chosen string, so no model text becomes a Mono name.
+- `createMono` is allowed when no Mono that **takes starts** covers the project (not when no Mono
+  covers it at all), so one whose chat is unavailable does not dead-end the owner.
+- The sweep is kind aware (`peer_revoked_kinds`) rather than all-or-nothing, so losing one
+  permission does not end the other kind of record.
 
 ## Security model
 
@@ -694,6 +840,11 @@ app (not the model) enforces authority, text from sessions is untrusted.
 | P-8 | **Room starvation or abuse.** A peer floods the executor's room. | Browsers cannot connect. | Separate peer quota, device rate limits, 4008 close on repeated breach (`DesktopRoom.ts:79`, `limits.ts:75-88`). | Cloudflare account limits. |
 | P-9 | **Executor spoofing.** A different desktop of the same account pretends to be the executor. | Fake status feeds the Chief. | The executor's public key is pinned and Noise IK authenticates its static key; the Chief treats status as untrusted either way (P-3). | None beyond P-3. |
 | P-10 | **Downgrade or leftover state.** An older build loses `peer-links`, `peer_commands` or the route field. | A proposal with a remote route is misread. | New setting key, not part of `mono-roster`; route ids random so a mismatch refuses (see downgrade note). | A lost link needs re-pairing. |
+| P-11 | **A compromised primary starts sessions.** It asks `peer.start` for new work. | A new session that can edit files and run commands in a shared project. | Its own permission, off by default: the executor's master switch, the row's `acceptStarts` and `control`; the project must be in the selection and resolve on the executor; the Mono must be selected and cover it; rate cap shared with commands; the Mono's bound start re-checks everything; the owner sees `peer_start_*` audit lines; revoke or switching off ends pending starts at once. | **Accepted** with P-1 for a primary that is fully compromised and was granted starts. Grant starts only for specific Monos and projects. |
+| P-12 | **Creating Monos widens the peer.** A start through `createMono` adds a Mono to the row's selection. | The peer reaches a Mono the owner did not pick. | Needs `acceptMonoCreate` (owner switch, needs starts); only the executor mints and grants the id; it covers exactly one project already in the selection, default settings, named after the executor's own project name (never the primary's text); at most 3 live per peer; refused again at the host under the lock; not reachable from a request (tested over every method); revoke removes the row and its selection. | The created Monos stay after a revoke (the owner's). |
+| P-13 | **Reserved or forged route ids.** A peer names `*new`, or a Mono id with text. | A route resolved to a local Mono, or injected text. | `*new` is not a valid Mono id and is rejected by the snapshot, the shape check, the reply parser and the grant; an old build finds no local Mono and refuses. | None. |
+| P-14 | **Start text injection.** The primary's name or the instruction carries a fake header or source line. | A Mono acts on text that only looks like the owner's. | The source line is one clean line with the header defanged (`source_regex`); the instruction is the confirmed text and the Mono may only start it through the bound `sessions.start` that the app checks. | None beyond P-3. |
+| P-15 | **A revoke or a switch races an accepted start.** | A start runs after the owner turned it off. | The bound start re-checks admission, selection and project; the sweeps fail the record `Failed("revoked")` and remove its outbox entry. | A start already past the check finishes. |
 
 ## Failure modes
 
@@ -803,6 +954,28 @@ Web (`web/app`): linked desktops card states (empty, pending, confirmed, revoked
 prompt, loose route parsing of a `desktopId`, and `TAB_CHANNEL` is always at most `0x7FFF`
 (`connection.ts:94-98`).
 
+Phase 5 tests:
+- Core: `peer_start_allowed` and `peer_mono_create_allowed` truth tables (kind, permission, master,
+  row, create), `PEER_METHODS` includes `peer.start` and Phone and Web still get `unsupported` for
+  every entry, a Read peer is refused `peer.start`, starts work with commands off and commands with
+  starts off; `receive_start`: shape, clock, replay (with `monoId`), the rate cap shared with
+  commands in both directions, selection (Mono, project, project not covered, unknown project),
+  unavailable chat, create needs the flag, project within the selection, cap of 3 counting only
+  living Monos, the name is the executor's own project name (the primary's text is ignored); the created Mono joins the selection only through
+  `grant_created_mono`/`peer_grant_created_mono`; no peer method changes a row, a flag or the file
+  (`no_peer_method_changes_a_row_a_flag_or_a_selection`); reserved ids rejected from snapshots,
+  replies and shapes; `Route` serde with `*new`; the source line of a start is neutralized.
+- GPUI: the executor end to end with the handler (accepted, Mono outbox, bound start accepted, Sent,
+  with the Chief off); a bound start refused after revoke, deny list, feature off, read only, either
+  start switch off, commands-only, project or Mono leaving the selection, and with no way to read the
+  peer; the sweep (revoke, feature off, only starts when a start switch goes off, only commands when
+  the commands switch goes off); creating a Mono; the primary: propose refused offline, read only,
+  `canStart` false, project outside, `createMono` without the grant, the card names the machine and
+  "new Mono", Send writes `peer.start` with the injected clock, every answer maps to a state, an
+  offline Send is `Refused("offline")` with nothing queued, a lost answer resolves by status, the web
+  Send of a start is `needs_desktop`, the cap of 5 open remote proposals; Settings switches and
+  dialogs.
+
 Manual (not CI): two real desktops through a real relay (pair, compare fingerprints, read, command,
 revoke mid-flight, executor offline).
 
@@ -823,8 +996,8 @@ revoke mid-flight, executor offline).
 3. **Phase 3.** Offline queue on the primary, with expiry and one extra confirmation when the
    executor returns (needs its own design: a queued command is a time-delayed click).
 4. **Phase 4.** Change of primary (move the link and re-confirm), web UI for machines (read only).
-5. **Phase 5.** Start sessions and create Monos on an executor, under a separate permission
-   (`peer.start`, mirroring `chief.proposeStart`), own review.
+5. **Phase 5 (implemented).** Start sessions and create Monos on an executor, under a separate
+   permission (`peer.start`, mirroring `chief.proposeStart`), own review. See "Phase 5: remote start".
 6. **Phase 6, only if wanted.** Remote direct send to unowned sessions.
 
 ## Risks

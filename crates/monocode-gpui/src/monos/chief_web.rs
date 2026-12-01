@@ -47,7 +47,8 @@ impl Monos {
             } => json!({
                 "type": "viaMono",
                 "monoId": mono_id,
-                "monoName": "Unknown Mono",
+                // A start through a Mono the other desktop creates has no name yet.
+                "monoName": if proposal.route.is_remote_new_mono() { "New Mono" } else { "Unknown Mono" },
                 "desktopId": desktop_id,
             }),
             Route::Direct => json!({"type": "direct"}),

@@ -34,6 +34,10 @@ fn remote_names(proposal: &Proposal, hub: &PeerHub) -> Option<(String, String)> 
     };
     let link = hub.links.get(desktop);
     let machine = machine_label(link.map_or("", |l| l.name.as_str()));
+    // A start through a Mono the desktop will create: the card says so.
+    if proposal.route.is_remote_new_mono() {
+        return Some((machine, "new Mono".into()));
+    }
     let mono = link
         .and_then(|l| l.snapshot.as_ref())
         .and_then(|s| s.mono(mono_id))

@@ -39,6 +39,9 @@ fn row(kind: DeviceKind, permission: Permission, fingerprint: &str) -> Device {
         created_at: None,
         last_seen: None,
         accept_commands: false,
+        accept_starts: false,
+        accept_mono_create: false,
+        created_monos: Vec::new(),
     }
 }
 

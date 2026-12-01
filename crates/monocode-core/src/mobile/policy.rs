@@ -630,6 +630,9 @@ pub const PEER_METHODS: &[Entry] = &[
     app("peer.status", Class::Read),
     app("peer.command.send", Class::Control),
     app("peer.command.status", Class::Read),
+    // Phase 5: start new work through a Mono of this desktop. A separate permission from
+    // `peer.command.send` (see `peer_start_allowed`).
+    app("peer.start", Class::Control),
 ];
 
 /// The row of `method` in [`PEER_METHODS`].
@@ -645,6 +648,9 @@ pub struct PeerFlags {
     pub enabled: bool,
     /// "Accept commands from peers": the executor's own opt-in for `peer.command.send`.
     pub accept_peer_commands: bool,
+    /// "Accept session starts from peers": the executor's own opt-in for `peer.start`. Separate
+    /// from `accept_peer_commands`: neither implies the other.
+    pub accept_peer_starts: bool,
 }
 
 /// Whether a peer may be served at all: it must be a peer with explicit selections of projects
@@ -664,6 +670,33 @@ pub fn peer_command_allowed(device: &Device, flags: &PeerFlags) -> Result<(), De
         return Err(Denial::new(Code::ReadOnly));
     }
     if !flags.accept_peer_commands || !device.accept_commands {
+        return Err(Denial::new(Code::Disabled));
+    }
+    Ok(())
+}
+
+/// The rule of `peer.start`: the peer has `control`, the executor's own toggle ("accept session
+/// starts from peers") is on, and the row's `acceptStarts` is on. Independent of
+/// [`peer_command_allowed`]: a peer may command without starting and the other way round. A
+/// read-only peer is refused whatever the toggles say.
+pub fn peer_start_allowed(device: &Device, flags: &PeerFlags) -> Result<(), Denial> {
+    if device.kind != DeviceKind::Peer {
+        return Err(Denial::new(Code::Forbidden));
+    }
+    if device.permission != Permission::Control {
+        return Err(Denial::new(Code::ReadOnly));
+    }
+    if !flags.accept_peer_starts || !device.accept_starts {
+        return Err(Denial::new(Code::Disabled));
+    }
+    Ok(())
+}
+
+/// The rule for creating a Mono for a start: [`peer_start_allowed`] AND the row's
+/// `acceptMonoCreate`. Creating needs starting; it is never granted on its own.
+pub fn peer_mono_create_allowed(device: &Device, flags: &PeerFlags) -> Result<(), Denial> {
+    peer_start_allowed(device, flags)?;
+    if !device.accept_mono_create {
         return Err(Denial::new(Code::Disabled));
     }
     Ok(())
@@ -699,7 +732,12 @@ pub fn authorize_peer(
         return Err(Denial::new(Code::Disabled));
     }
     if entry.class == Class::Control {
-        peer_command_allowed(device, flags)?;
+        // Each control method has its own permission: a start is not a command.
+        if method == "peer.start" {
+            peer_start_allowed(device, flags)?;
+        } else {
+            peer_command_allowed(device, flags)?;
+        }
     }
     for (key, list) in [
         ("monoId", &context.monos),
@@ -1412,6 +1450,9 @@ mod tests {
             created_at: None,
             last_seen: None,
             accept_commands: false,
+            accept_starts: false,
+            accept_mono_create: false,
+            created_monos: Vec::new(),
         };
         let phone = DeviceContext::phone(&device);
         assert_eq!(phone.kind, DeviceKind::Phone);
@@ -2437,6 +2478,9 @@ mod tests {
             created_at: None,
             last_seen: None,
             accept_commands: false,
+            accept_starts: false,
+            accept_mono_create: false,
+            created_monos: Vec::new(),
         };
         let flags = PolicyFlags::default();
         let has = |device: &Device, name: &str| {
@@ -2471,6 +2515,9 @@ mod tests {
             created_at: None,
             last_seen: None,
             accept_commands: false,
+            accept_starts: false,
+            accept_mono_create: false,
+            created_monos: Vec::new(),
         };
         let flags = PolicyFlags::default();
         let has = |device: &Device| {
@@ -2510,12 +2557,16 @@ mod tests {
             created_at: None,
             last_seen: None,
             accept_commands: accept,
+            accept_starts: accept,
+            accept_mono_create: false,
+            created_monos: Vec::new(),
         }
     }
 
     const PEER_ON: PeerFlags = PeerFlags {
         enabled: true,
         accept_peer_commands: true,
+        accept_peer_starts: true,
     };
 
     #[test]
@@ -2560,7 +2611,8 @@ mod tests {
                 "peer.roster",
                 "peer.status",
                 "peer.command.send",
-                "peer.command.status"
+                "peer.command.status",
+                "peer.start"
             ]
         );
         for entry in PEER_METHODS {
@@ -2575,6 +2627,7 @@ mod tests {
             peer_entry("peer.command.send").unwrap().class,
             Class::Control
         );
+        assert_eq!(peer_entry("peer.start").unwrap().class, Class::Control);
         for read in [
             "peer.hello",
             "peer.roster",
@@ -2649,6 +2702,7 @@ mod tests {
             let off = PeerFlags {
                 enabled: false,
                 accept_peer_commands: true,
+                accept_peer_starts: false,
             };
             assert_eq!(
                 authorize_peer(&row, entry.name, &json!({}), &off)
@@ -2735,6 +2789,12 @@ mod tests {
                 .code,
             Code::ReadOnly
         );
+        assert_eq!(
+            authorize_peer(&read, "peer.start", &json!({}), &PEER_ON)
+                .unwrap_err()
+                .code,
+            Code::ReadOnly
+        );
         for method in [
             "peer.hello",
             "peer.roster",
@@ -2756,6 +2816,7 @@ mod tests {
                     let flags = PeerFlags {
                         enabled: true,
                         accept_peer_commands: toggle,
+                        accept_peer_starts: false,
                     };
                     let result = peer_command_allowed(&peer_row(permission, row_flag), &flags);
                     let expected = match (permission, toggle && row_flag) {
@@ -2783,9 +2844,144 @@ mod tests {
             PeerFlags::default(),
             PeerFlags {
                 enabled: false,
-                accept_peer_commands: false
+                accept_peer_commands: false,
+                accept_peer_starts: false
             }
         );
+    }
+
+    fn start_row(permission: Permission, starts: bool, create: bool) -> Device {
+        let mut row = peer_row(permission, false);
+        row.accept_starts = starts;
+        row.accept_mono_create = create;
+        row
+    }
+
+    #[test]
+    fn the_peer_start_rule_is_control_and_the_executor_switch_and_the_row_flag() {
+        for kind in [DeviceKind::Phone, DeviceKind::Web, DeviceKind::Peer] {
+            for permission in [Permission::Read, Permission::Control] {
+                for master in [false, true] {
+                    for starts in [false, true] {
+                        for create in [false, true] {
+                            let mut row = start_row(permission, starts, create);
+                            row.kind = kind;
+                            let flags = PeerFlags {
+                                enabled: true,
+                                accept_peer_commands: false,
+                                accept_peer_starts: master,
+                            };
+                            let label = format!(
+                                "{kind:?} {permission:?} master={master} starts={starts} create={create}"
+                            );
+                            let start = code(peer_start_allowed(&row, &flags));
+                            let make = code(peer_mono_create_allowed(&row, &flags));
+                            let (start_want, make_want) = match (kind, permission) {
+                                (DeviceKind::Peer, Permission::Control) => {
+                                    let start_ok = master && starts;
+                                    (
+                                        (!start_ok).then_some(Code::Disabled),
+                                        (!(start_ok && create)).then_some(Code::Disabled),
+                                    )
+                                }
+                                (DeviceKind::Peer, Permission::Read) => {
+                                    (Some(Code::ReadOnly), Some(Code::ReadOnly))
+                                }
+                                _ => (Some(Code::Forbidden), Some(Code::Forbidden)),
+                            };
+                            assert_eq!(start, start_want, "{label}");
+                            assert_eq!(make, make_want, "{label}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_start_works_with_commands_off_and_a_command_works_with_starts_off() {
+        let starts_only = PeerFlags {
+            enabled: true,
+            accept_peer_commands: false,
+            accept_peer_starts: true,
+        };
+        let mut row = start_row(Permission::Control, true, false);
+        row.accept_commands = false;
+        assert!(authorize_peer(&row, "peer.start", &json!({}), &starts_only).is_ok());
+        assert_eq!(
+            authorize_peer(&row, "peer.command.send", &json!({}), &starts_only)
+                .unwrap_err()
+                .code,
+            Code::Disabled
+        );
+        let commands_only = PeerFlags {
+            enabled: true,
+            accept_peer_commands: true,
+            accept_peer_starts: false,
+        };
+        let mut row = start_row(Permission::Control, false, false);
+        row.accept_commands = true;
+        assert!(authorize_peer(&row, "peer.command.send", &json!({}), &commands_only).is_ok());
+        assert_eq!(
+            authorize_peer(&row, "peer.start", &json!({}), &commands_only)
+                .unwrap_err()
+                .code,
+            Code::Disabled
+        );
+        // The row flag alone is not enough either, and neither is the master switch alone.
+        let both = PeerFlags {
+            enabled: true,
+            accept_peer_commands: true,
+            accept_peer_starts: true,
+        };
+        assert_eq!(
+            authorize_peer(&row, "peer.start", &json!({}), &both)
+                .unwrap_err()
+                .code,
+            Code::Disabled
+        );
+    }
+
+    #[test]
+    fn a_start_names_its_project_and_mono_inside_the_selection() {
+        let row = start_row(Permission::Control, true, true);
+        assert!(authorize_peer(
+            &row,
+            "peer.start",
+            &json!({"project": "p1", "monoId": "m1"}),
+            &PEER_ON
+        )
+        .is_ok());
+        for params in [json!({"project": "other"}), json!({"monoId": "other"})] {
+            assert_eq!(
+                authorize_peer(&row, "peer.start", &params, &PEER_ON)
+                    .unwrap_err()
+                    .code,
+                Code::NotSelected,
+                "{params}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_device_row_keeps_the_start_flags_and_created_monos_off_the_file_until_set() {
+        let row = peer_row(Permission::Control, false);
+        let text = serde_json::to_value(&row).unwrap();
+        for key in ["acceptStarts", "acceptMonoCreate", "createdMonos"] {
+            assert!(text.get(key).is_none(), "{key}");
+        }
+        let mut on = start_row(Permission::Control, true, true);
+        on.created_monos = vec!["m9".into()];
+        let value = serde_json::to_value(&on).unwrap();
+        assert_eq!(value["acceptStarts"], true);
+        assert_eq!(value["acceptMonoCreate"], true);
+        assert_eq!(value["createdMonos"], json!(["m9"]));
+        let back: Device = serde_json::from_value(value).unwrap();
+        assert_eq!(back, on);
+        // A row an older build wrote reads as off.
+        let old: Device = serde_json::from_value(text).unwrap();
+        assert!(!old.accept_starts && !old.accept_mono_create && old.created_monos.is_empty());
+        assert!(!PeerFlags::default().accept_peer_starts);
     }
 
     #[test]

@@ -227,6 +227,9 @@ pub(crate) enum SettingsEvent {
     PeerSetEnabled(bool),
     /// The switch that lets any peer send commands (each peer also needs its own).
     PeerSetAcceptCommands(bool),
+    /// The switch that lets any peer start new work through a Mono (each peer also needs its own,
+    /// and it is separate from commands). Off by default.
+    PeerSetAcceptStarts(bool),
     /// Confirm a waiting desktop by key fingerprint. The selection is required.
     PeerConfirm {
         fingerprint: String,
@@ -234,14 +237,20 @@ pub(crate) enum SettingsEvent {
         projects: Vec<String>,
         monos: Vec<String>,
         accept_commands: bool,
+        /// "Accept session starts" for this desktop (needs `control`).
+        accept_starts: bool,
+        /// "Allow creating Monos" for this desktop (needs starts).
+        accept_mono_create: bool,
     },
-    /// Change a confirmed desktop's permission, selection and Accept commands.
+    /// Change a confirmed desktop's permission, selection, Accept commands and start switches.
     PeerSetAccess {
         device_id: String,
         permission: monocode_core::mobile::Permission,
         projects: Vec<String>,
         monos: Vec<String>,
         accept_commands: bool,
+        accept_starts: bool,
+        accept_mono_create: bool,
     },
     /// Refuse a waiting desktop, by key fingerprint.
     PeerDeny(String),

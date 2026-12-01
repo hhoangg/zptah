@@ -25,6 +25,8 @@ pub const CLOCK_WINDOW_MS: u64 = 10 * 60 * 1000;
 pub const RATE_LIMIT: usize = 20;
 /// The window of [`RATE_LIMIT`], in milliseconds (10 minutes).
 pub const RATE_WINDOW_MS: u64 = 10 * 60 * 1000;
+/// The most Monos the executor creates for one peer (counting only those that still exist).
+pub const MONO_CREATE_CAP: usize = 3;
 /// A record is kept until more than this many newer records of its peer exist (and at least
 /// [`CLOCK_WINDOW_MS`] after it was received). Above [`RATE_LIMIT`], so a key inside the window
 /// is never evicted by the cap.
@@ -47,6 +49,10 @@ impl PeerCommand {
     /// Whether this record is still in flight: it may yet be delivered, so it is never dropped.
     pub fn is_live(&self) -> bool {
         !self.proposal.state.is_terminal()
+    }
+    /// Whether this record is a start of new work (phase 5), not a command for a session.
+    pub fn is_start(&self) -> bool {
+        matches!(self.proposal.kind, chief::ProposalKind::Start { .. })
     }
 }
 
@@ -146,6 +152,41 @@ pub fn peer_admission(
         Code::Disabled => Refusal::NotAccepting,
         _ => Refusal::Revoked,
     })
+}
+
+/// The admission of a start (phase 5): the peer is present ([`peer_present`]), has `control`, and
+/// both the executor's start switch and the row's `acceptStarts` are on. Independent of
+/// [`peer_admission`]: commands being off does not stop a start and the other way round.
+pub fn start_admission(
+    row: Option<&Device>,
+    flags: &PeerFlags,
+    deny: &PeerDenylist,
+) -> Result<(), Refusal> {
+    peer_present(row, flags, deny)?;
+    let row = row.ok_or(Refusal::Revoked)?;
+    policy::peer_start_allowed(row, flags).map_err(|denial| match denial.code {
+        Code::ReadOnly => Refusal::ReadOnly,
+        Code::Disabled => Refusal::StartsOff,
+        _ => Refusal::Revoked,
+    })
+}
+
+/// The admission that applies to this record: a start needs [`start_admission`], a command
+/// [`peer_admission`]. Used by the sweeps, so losing one permission ends only the records that
+/// need it.
+pub fn command_admitted(
+    command: &PeerCommand,
+    row: Option<&Device>,
+    flags: &PeerFlags,
+    deny: &PeerDenylist,
+) -> bool {
+    let admitted = if command.is_start() {
+        start_admission(row, flags, deny)
+    } else {
+        peer_admission(row, flags, deny)
+    };
+    admitted.is_ok()
+        && row.and_then(|r| r.server_device_id.as_deref()) == Some(command.peer_id.as_str())
 }
 
 /// Refuses a `createdAt` further than [`CLOCK_WINDOW_MS`] from `now_ms` (either way).
@@ -329,8 +370,27 @@ pub fn follow_up_swept(
 /// already `Sent` is left as it is. Run on an executor revoke, on a server revoke seen through the
 /// grants refresh, and with [`revoke_all`] when the feature is turned off.
 pub fn peer_revoked(commands: &mut [PeerCommand], peer_id: &str) -> RevokeSweep {
+    peer_revoked_kinds(commands, peer_id, true, true)
+}
+
+/// The sweep of one peer limited to the kinds of record whose permission was lost: `commands`
+/// sweeps the peer's commands for sessions, `starts` its starts of new work. A peer that lost
+/// only `acceptStarts` keeps its commands and the other way round.
+pub fn peer_revoked_kinds(
+    commands: &mut [PeerCommand],
+    peer_id: &str,
+    sweep_commands: bool,
+    sweep_starts: bool,
+) -> RevokeSweep {
     let mut out = RevokeSweep::default();
-    for command in commands.iter_mut().filter(|c| c.peer_id == peer_id) {
+    for command in commands.iter_mut().filter(|c| {
+        c.peer_id == peer_id
+            && if c.is_start() {
+                sweep_starts
+            } else {
+                sweep_commands
+            }
+    }) {
         sweep_one(command, &mut out);
     }
     out
@@ -376,6 +436,116 @@ pub fn check_peer_bound_send(
     }
     chief::check_bound_send(&command.proposal, mono_id, session_id, prompt)
         .map_err(BoundDenied::Check)
+}
+
+/// The check on a `sessions.start` that carries the local id of a peer start (phase 5): the
+/// start admission first (`row` is the peer's current row, looked up by `command.peer_id`: the
+/// feature on, off the deny list, still `control`, the executor's start switch and the row's
+/// `acceptStarts` on), the Mono and the project must still be in the row's selection
+/// (`project_id` is the id of the stored project path, computed by the caller), then
+/// [`chief::check_bound_start`], which also requires `project` to be the stored path.
+#[allow(clippy::too_many_arguments)]
+pub fn check_peer_bound_start(
+    command: &PeerCommand,
+    row: Option<&Device>,
+    flags: &PeerFlags,
+    deny: &PeerDenylist,
+    mono_id: &str,
+    project: &str,
+    project_id: &str,
+    prompt: &str,
+) -> Result<(), BoundDenied> {
+    start_admission(row, flags, deny).map_err(BoundDenied::Admission)?;
+    let row = row.ok_or(BoundDenied::Admission(Refusal::Revoked))?;
+    if row.server_device_id.as_deref() != Some(command.peer_id.as_str()) {
+        return Err(BoundDenied::Admission(Refusal::Revoked));
+    }
+    let listed = |list: &Option<Vec<String>>, id: &str| {
+        list.as_ref()
+            .is_some_and(|list| list.iter().any(|item| item == id))
+    };
+    if !listed(&row.monos, mono_id) || !listed(&row.projects, project_id) {
+        return Err(BoundDenied::Admission(Refusal::NotSelected));
+    }
+    chief::check_bound_start(&command.proposal, mono_id, project, prompt)
+        .map_err(BoundDenied::Check)
+}
+
+/// Builds the record of an accepted start (phase 5): a [`chief::ProposalKind::Start`] of surface
+/// `Peer` through the local Mono `mono_id`, already confirmed (`QueuedAtMono` with `outbox_id`),
+/// under a fresh local id. `project` is the executor's own path and `project_name` its name, never
+/// text the primary sent.
+#[allow(clippy::too_many_arguments)]
+pub fn accepted_start(
+    roster: &Roster,
+    peer_id: &str,
+    remote_id: &str,
+    now_ms: u64,
+    mono_id: &str,
+    project: &str,
+    project_name: &str,
+    title: Option<String>,
+    instruction: &str,
+    outbox_id: &str,
+) -> Result<PeerCommand, String> {
+    let mut proposal = Proposal::new_start(
+        now_ms,
+        project,
+        project_name,
+        title,
+        Route::local(mono_id),
+        instruction,
+        chief::Surface::Peer,
+    )?;
+    proposal.id = fresh_local_id(roster);
+    proposal.confirm_via_mono(now_ms, outbox_id.to_owned())?;
+    Ok(PeerCommand {
+        peer_id: peer_id.to_owned(),
+        remote_id: remote_id.to_owned(),
+        received_at: now_ms,
+        proposal,
+    })
+}
+
+/// Adds a Mono the executor just created for `row` to the row's Mono selection and to its
+/// `created_monos` (phase 5). The one place that widens a peer row, run only by the executor's own
+/// code after it created the Mono: no peer request reaches it. It checks again that the peer is
+/// present, has `control`, and that the executor's start switch, the row's `acceptStarts` and
+/// `acceptMonoCreate` are all on, and that fewer than `max` of the Monos created for it still exist
+/// (`alive` are the ids of the Monos in the roster). Nothing changes when it refuses.
+pub fn grant_created_mono(
+    row: &mut Device,
+    flags: &PeerFlags,
+    deny: &PeerDenylist,
+    mono_id: &str,
+    alive: &[String],
+    max: usize,
+) -> Result<(), String> {
+    let refused = "That desktop may not have a Mono created";
+    peer_present(Some(row), flags, deny).map_err(|_| refused.to_owned())?;
+    policy::peer_mono_create_allowed(row, flags).map_err(|_| refused.to_owned())?;
+    if mono_id.is_empty() || chief::is_reserved_mono_id(mono_id) {
+        return Err(refused.into());
+    }
+    if created_alive(row, alive) >= max {
+        return Err("That desktop already has the most Monos it may create".into());
+    }
+    if !row.created_monos.iter().any(|id| id == mono_id) {
+        row.created_monos.push(mono_id.to_owned());
+    }
+    let monos = row.monos.get_or_insert_with(Vec::new);
+    if !monos.iter().any(|id| id == mono_id) {
+        monos.push(mono_id.to_owned());
+    }
+    Ok(())
+}
+
+/// How many of the Monos created for `row` still exist (`alive` are the ids in the roster).
+pub fn created_alive(row: &Device, alive: &[String]) -> usize {
+    row.created_monos
+        .iter()
+        .filter(|id| alive.contains(id))
+        .count()
 }
 
 /// Builds the record of an accepted command: a proposal of surface `Peer` through the local Mono

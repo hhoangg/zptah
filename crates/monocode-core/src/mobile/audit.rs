@@ -81,6 +81,14 @@ pub enum PeerEvent {
     CommandAccepted,
     /// A revoke or the feature switch ended the unsent commands of a peer; the count is how many.
     RevokeSweep,
+    /// `peer.start` arrived (written before any check).
+    StartReceived,
+    /// A start was refused; the reason is a [`Refusal`](super::peer_wire::Refusal).
+    StartRefused,
+    /// A start was stored and handed to the Mono's outbox.
+    StartAccepted,
+    /// The executor created a Mono for a peer's start (`mono_id` is the new Mono).
+    MonoCreated,
 }
 
 impl PeerEvent {
@@ -90,6 +98,10 @@ impl PeerEvent {
             PeerEvent::CommandRefused => "peer_command_refused",
             PeerEvent::CommandAccepted => "peer_command_accepted",
             PeerEvent::RevokeSweep => "peer_revoke_sweep",
+            PeerEvent::StartReceived => "peer_start_received",
+            PeerEvent::StartRefused => "peer_start_refused",
+            PeerEvent::StartAccepted => "peer_start_accepted",
+            PeerEvent::MonoCreated => "peer_mono_created",
         }
     }
 }
@@ -692,11 +704,12 @@ impl Log {
             "event": event.as_str(),
             "method": match event {
                 PeerEvent::CommandReceived | PeerEvent::CommandRefused | PeerEvent::CommandAccepted => json!("peer.command.send"),
+                PeerEvent::StartReceived | PeerEvent::StartRefused | PeerEvent::StartAccepted | PeerEvent::MonoCreated => json!("peer.start"),
                 PeerEvent::RevokeSweep => Value::Null,
             },
             "projectId": null,
             "outcome": match event {
-                PeerEvent::CommandRefused => format!("denied:{}", reason.map_or("unknown", |r| r.as_str())),
+                PeerEvent::CommandRefused | PeerEvent::StartRefused => format!("denied:{}", reason.map_or("unknown", |r| r.as_str())),
                 _ => "ok".to_owned(),
             },
             "commandId": id(remote_id),

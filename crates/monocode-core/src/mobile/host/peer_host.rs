@@ -68,6 +68,25 @@ pub struct PeerStatus {
     pub denied: Vec<peer_access::PeerDenyEntry>,
 }
 
+/// The start permissions of one peer row (phase 5), both off by default. Both need `control`, and
+/// creating a Mono needs starting: [`PeerStartGrant::effective`] drops what the permission does not
+/// allow, so a Read row or a row without starts never keeps either flag.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PeerStartGrant {
+    pub accept_starts: bool,
+    pub accept_mono_create: bool,
+}
+
+impl PeerStartGrant {
+    pub fn effective(self, permission: Permission) -> Self {
+        let starts = self.accept_starts && permission == Permission::Control;
+        Self {
+            accept_starts: starts,
+            accept_mono_create: starts && self.accept_mono_create,
+        }
+    }
+}
+
 /// How long the app has to answer a peer's call.
 const PEER_REPLY_WAIT: Duration = Duration::from_secs(25);
 
@@ -140,6 +159,27 @@ impl MobileHost {
         monos: Vec<String>,
         accept_commands: bool,
     ) -> Result<Device, String> {
+        self.peer_confirm_with(
+            fingerprint,
+            permission,
+            projects,
+            monos,
+            accept_commands,
+            PeerStartGrant::default(),
+        )
+    }
+
+    /// [`MobileHost::peer_confirm`] with the start permissions of the row.
+    pub fn peer_confirm_with(
+        &self,
+        fingerprint: &str,
+        permission: Permission,
+        projects: Vec<String>,
+        monos: Vec<String>,
+        accept_commands: bool,
+        starts: PeerStartGrant,
+    ) -> Result<Device, String> {
+        let starts = starts.effective(permission);
         if projects.is_empty() || monos.is_empty() {
             return Err("Pick at least one Mono and one project for this desktop".into());
         }
@@ -180,6 +220,9 @@ impl MobileHost {
                 created_at: Some(now()),
                 last_seen: None,
                 accept_commands: accept_commands && permission == Permission::Control,
+                accept_starts: starts.accept_starts,
+                accept_mono_create: starts.accept_mono_create,
+                created_monos: Vec::new(),
             };
             let mut config = inner.config.clone();
             config.devices.push(device.clone());
@@ -211,6 +254,28 @@ impl MobileHost {
         monos: Vec<String>,
         accept_commands: bool,
     ) -> Result<Device, String> {
+        self.peer_set_access_with(
+            device_id,
+            permission,
+            projects,
+            monos,
+            accept_commands,
+            None,
+        )
+    }
+
+    /// [`MobileHost::peer_set_access`] that also sets the start permissions of the row. `None`
+    /// keeps the row's current start flags (and still clears them when the permission is no longer
+    /// `control`). Only the owner's Settings calls this; no peer method reaches it.
+    pub fn peer_set_access_with(
+        &self,
+        device_id: &str,
+        permission: Permission,
+        projects: Vec<String>,
+        monos: Vec<String>,
+        accept_commands: bool,
+        starts: Option<PeerStartGrant>,
+    ) -> Result<Device, String> {
         if projects.is_empty() || monos.is_empty() {
             return Err("Pick at least one Mono and one project for this desktop".into());
         }
@@ -226,6 +291,14 @@ impl MobileHost {
             device.projects = Some(projects);
             device.monos = Some(monos);
             device.accept_commands = accept_commands && permission == Permission::Control;
+            let starts = starts
+                .unwrap_or(PeerStartGrant {
+                    accept_starts: device.accept_starts,
+                    accept_mono_create: device.accept_mono_create,
+                })
+                .effective(permission);
+            device.accept_starts = starts.accept_starts;
+            device.accept_mono_create = starts.accept_mono_create;
             let device = device.clone();
             self.save(&config)?;
             inner.config = config;
@@ -245,6 +318,49 @@ impl MobileHost {
             "confirmed",
             Some(permission),
         );
+        Ok(device)
+    }
+
+    /// Adds a Mono this executor just created for the peer `peer_id` to that row's Mono
+    /// selection and remembers it in `created_monos`. This is an executor-side action: the app
+    /// calls it after it created the Mono, and no peer request can name an id for it. It checks the
+    /// row again under the lock (confirmed, `control`, the executor's start switch, the row's start
+    /// and create flags) and the cap of `max` created Monos that still exist (`alive`), so a
+    /// revoke or a toggle that raced the creation wins. Returns the row.
+    pub fn peer_grant_created_mono(
+        &self,
+        peer_id: &str,
+        mono_id: &str,
+        alive: &[String],
+        max: usize,
+    ) -> Result<Device, String> {
+        let mut inner = self.inner.lock().map_err(unavailable)?;
+        let mut config = inner.config.clone();
+        let flags = config.peers;
+        let denied = config.peer_denylist.clone();
+        let device = config
+            .devices
+            .iter_mut()
+            .find(|device| {
+                device.kind == DeviceKind::Peer
+                    && device
+                        .server_device_id
+                        .as_deref()
+                        .is_some_and(|id| id.eq_ignore_ascii_case(peer_id))
+            })
+            .ok_or("That desktop is no longer paired")?;
+        crate::mono::peer_commands::grant_created_mono(
+            device, &flags, &denied, mono_id, alive, max,
+        )?;
+        let device = device.clone();
+        self.save(&config)?;
+        inner.config = config;
+        // The live sessions of this peer get a fresh state, as for any change of its selection.
+        close_device_watches(&mut inner, &device.fingerprint);
+        drop(inner);
+        self.web.command(LinkCommand::Resend {
+            fingerprint: device.fingerprint.clone(),
+        });
         Ok(device)
     }
 

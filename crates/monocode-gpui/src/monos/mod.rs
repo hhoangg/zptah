@@ -73,6 +73,8 @@ pub(crate) mod peer_primary;
 #[cfg(test)]
 mod peer_primary_tests;
 #[cfg(test)]
+mod peer_start_tests;
+#[cfg(test)]
 mod peer_tests;
 mod reset;
 mod scheduler;

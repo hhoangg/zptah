@@ -95,6 +95,9 @@ fn world(permission: Permission) -> World {
         created_at: None,
         last_seen: None,
         accept_commands: false,
+        accept_starts: false,
+        accept_mono_create: false,
+        created_monos: Vec::new(),
     });
     host.inner.lock().unwrap().catalog =
         json!({"projects":[{"id": project, "name": "Proj"}],"monos":[],"sessions":[]});
@@ -454,6 +457,9 @@ fn only_the_same_device_reattaches_inside_the_grace_window_and_a_new_open_needs_
             created_at: None,
             last_seen: None,
             accept_commands: false,
+            accept_starts: false,
+            accept_mono_create: false,
+            created_monos: Vec::new(),
         });
         w.host.web_set_terminal_allowed(&other, true).unwrap();
         let stolen = w

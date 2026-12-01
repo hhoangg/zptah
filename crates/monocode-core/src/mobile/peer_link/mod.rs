@@ -79,4 +79,6 @@ impl std::fmt::Debug for PrimaryIdentity {
 }
 
 #[cfg(test)]
+mod start_tests;
+#[cfg(test)]
 mod tests;

@@ -121,6 +121,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "backup",
             "force",
             "confirm",
+            "createMono",
         ]
         .contains(&key.as_str())
             && !value.is_boolean()
@@ -158,6 +159,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "backup",
             "force",
             "confirm",
+            "createMono",
             "before",
             "limit",
             "offset",

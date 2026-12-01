@@ -822,6 +822,9 @@ mod confirmed_state_tests {
             created_at: None,
             last_seen: None,
             accept_commands: true,
+            accept_starts: false,
+            accept_mono_create: false,
+            created_monos: Vec::new(),
         }
     }
 

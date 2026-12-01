@@ -28,14 +28,14 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 /// The clock of every test here.
-const T0: u64 = 1_700_000_000_000;
+pub(super) const T0: u64 = 1_700_000_000_000;
 
 // ---- A scripted link ----
 
 #[derive(Default)]
-struct Script {
-    state: LinkState,
-    permission: Option<Permission>,
+pub(super) struct Script {
+    pub(super) state: LinkState,
+    pub(super) permission: Option<Permission>,
     inbox: Vec<LinkEvent>,
     /// Calls waiting for an answer.
     calls: Vec<(CallId, String, Value)>,
@@ -44,7 +44,7 @@ struct Script {
     next: CallId,
 }
 
-type Shared = Rc<RefCell<Script>>;
+pub(super) type Shared = Rc<RefCell<Script>>;
 
 struct FakeConn(Shared);
 
@@ -100,7 +100,7 @@ impl ConnFactory for FakeFactory {
     }
 }
 
-fn up(script: &Shared, permission: Permission) {
+pub(super) fn up(script: &Shared, permission: Permission) {
     let mut s = script.borrow_mut();
     s.state = LinkState::Connected;
     s.permission = Some(permission);
@@ -108,7 +108,7 @@ fn up(script: &Shared, permission: Permission) {
     s.inbox.push(LinkEvent::Permission(permission));
 }
 
-fn down(script: &Shared) {
+pub(super) fn down(script: &Shared) {
     let mut s = script.borrow_mut();
     s.state = LinkState::Offline;
     s.inbox.push(LinkEvent::State(
@@ -118,7 +118,7 @@ fn down(script: &Shared) {
 }
 
 /// The executor answers the last call of `method`.
-fn answer(script: &Shared, method: &str, result: CallResult) {
+pub(super) fn answer(script: &Shared, method: &str, result: CallResult) {
     let mut s = script.borrow_mut();
     let at = s
         .calls
@@ -129,7 +129,7 @@ fn answer(script: &Shared, method: &str, result: CallResult) {
     s.inbox.push(LinkEvent::Answer { id, result });
 }
 
-fn sent(script: &Shared, method: &str) -> Vec<Value> {
+pub(super) fn sent(script: &Shared, method: &str) -> Vec<Value> {
     script
         .borrow()
         .log
@@ -154,6 +154,7 @@ fn roster_mono(can_command: bool, sessions: &[i64]) -> RosterMono {
         }],
         can_command,
         session_ids: sessions.to_vec(),
+        ..Default::default()
     }
 }
 
@@ -169,19 +170,19 @@ fn status_row(session: i64, title: &str) -> StatusRow {
     }
 }
 
-struct Fleet {
-    w: World,
+pub(super) struct Fleet {
+    pub(super) w: World,
     /// The scripts of exec-1, exec-2 and exec-3 (the third is linked only by a test that claims it).
-    exec: [Shared; 3],
+    pub(super) exec: [Shared; 3],
 }
 
-fn fleet(cx: &mut TestAppContext) -> Fleet {
+pub(super) fn fleet(cx: &mut TestAppContext) -> Fleet {
     fleet_named(cx, "")
 }
 
 /// `tag` prefixes the peer ids, so a test that reads the process-wide audit log can tell its own
 /// lines from those of tests running beside it.
-fn fleet_named(cx: &mut TestAppContext, tag: &str) -> Fleet {
+pub(super) fn fleet_named(cx: &mut TestAppContext, tag: &str) -> Fleet {
     let w = world(cx, "claude");
     let exec = [Shared::default(), Shared::default(), Shared::default()];
     let mut links = PeerLinks::default();
@@ -211,7 +212,7 @@ fn fleet_named(cx: &mut TestAppContext, tag: &str) -> Fleet {
     Fleet { w, exec }
 }
 
-fn poll(f: &Fleet, cx: &mut TestAppContext) {
+pub(super) fn poll(f: &Fleet, cx: &mut TestAppContext) {
     f.w.manager.update(cx, |m, cx| {
         let now = m.peer_now();
         m.peer_poll(now, cx);
@@ -219,7 +220,7 @@ fn poll(f: &Fleet, cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
-fn set_clock(f: &Fleet, now: u64, cx: &mut TestAppContext) {
+pub(super) fn set_clock(f: &Fleet, now: u64, cx: &mut TestAppContext) {
     f.w.manager.update(cx, |m, _| m.peer.clock = Some(now));
 }
 
@@ -236,7 +237,13 @@ fn bring_up(
     answer(
         &f.exec[ix],
         "peer.roster",
-        CallResult::Ok(serde_json::to_value(RosterResult { monos }).unwrap()),
+        CallResult::Ok(
+            serde_json::to_value(RosterResult {
+                monos,
+                ..Default::default()
+            })
+            .unwrap(),
+        ),
     );
     poll(f, cx);
 }
@@ -265,7 +272,7 @@ fn start_call(
     rx
 }
 
-fn chief_call(
+pub(super) fn chief_call(
     f: &Fleet,
     action: &str,
     input: Value,
@@ -295,7 +302,7 @@ fn proposed(f: &Fleet, session: i64, cx: &mut TestAppContext) -> String {
         .to_owned()
 }
 
-fn state_of(f: &Fleet, id: &str, cx: &mut TestAppContext) -> ProposalState {
+pub(super) fn state_of(f: &Fleet, id: &str, cx: &mut TestAppContext) -> ProposalState {
     proposal(&f.w, id, cx).state
 }
 
@@ -495,6 +502,7 @@ fn remote_text_is_cleaned_fenced_and_bounded_by_rows_and_bytes() {
     let snapshot = ExecutorSnapshot {
         taken_at: T0,
         monos: vec![roster_mono(true, &[1])],
+        ..Default::default()
     };
     let fact = DesktopFact {
         id: "exec-1",
@@ -538,6 +546,7 @@ fn desktops_value_never_lets_a_read_only_or_offline_desktop_be_commanded() {
     let snapshot = ExecutorSnapshot {
         taken_at: T0,
         monos: vec![roster_mono(true, &[1])],
+        ..Default::default()
     };
     let fact = |state, permission| DesktopFact {
         id: "e",
@@ -618,7 +627,13 @@ fn bring_up_again(f: &Fleet, monos: Vec<RosterMono>, cx: &mut TestAppContext) {
     answer(
         &f.exec[0],
         "peer.roster",
-        CallResult::Ok(serde_json::to_value(RosterResult { monos }).unwrap()),
+        CallResult::Ok(
+            serde_json::to_value(RosterResult {
+                monos,
+                ..Default::default()
+            })
+            .unwrap(),
+        ),
     );
     poll(f, cx);
 }
@@ -662,7 +677,9 @@ fn at_most_five_remote_proposals_are_open_per_primary(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_remote_propose_start_is_refused_in_phase_one(cx: &mut TestAppContext) {
+fn a_remote_propose_start_needs_a_mono_that_takes_starts_on_that_desktop(cx: &mut TestAppContext) {
+    // Phase 5: the old "not supported yet" refusal is gone. The Mono of `ready` takes commands
+    // but not starts, so the start is refused for the reason that matters, and nothing is stored.
     let f = ready(cx);
     let error = chief_call(
         &f,
@@ -671,7 +688,9 @@ fn a_remote_propose_start_is_refused_in_phase_one(cx: &mut TestAppContext) {
         cx,
     )
     .unwrap_err();
-    assert!(error.contains("not supported yet"), "{error}");
+    assert!(!error.contains("not supported yet"), "{error}");
+    assert!(error.contains("takes starts"), "{error}");
+    cx.update(|cx| assert_eq!(f.w.manager.read(cx).chief_open_count(), 0));
 }
 
 #[gpui::test]
@@ -892,6 +911,7 @@ fn an_offline_send_is_refused_offline_and_nothing_is_queued(cx: &mut TestAppCont
         CallResult::Ok(
             serde_json::to_value(RosterResult {
                 monos: vec![roster_mono(true, &[12, 13])],
+                ..Default::default()
             })
             .unwrap(),
         ),

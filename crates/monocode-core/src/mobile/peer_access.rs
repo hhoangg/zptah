@@ -137,6 +137,7 @@ mod tests {
     const ON: PeerFlags = PeerFlags {
         enabled: true,
         accept_peer_commands: false,
+        accept_peer_starts: false,
     };
 
     fn row(fp: &str, kind: DeviceKind, id: &str) -> Device {
@@ -153,6 +154,9 @@ mod tests {
             created_at: None,
             last_seen: None,
             accept_commands: false,
+            accept_starts: false,
+            accept_mono_create: false,
+            created_monos: Vec::new(),
         }
     }
 
