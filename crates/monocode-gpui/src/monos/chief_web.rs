@@ -24,6 +24,8 @@ fn state_of(state: &ProposalState) -> (&'static str, Option<&str>) {
         ProposalState::Failed(reason) => ("failed", Some(reason)),
         ProposalState::QueuedAtPeer => ("queuedAtPeer", None),
         ProposalState::Unknown => ("unknown", None),
+        ProposalState::QueuedOffline => ("queuedOffline", None),
+        ProposalState::AwaitingReconfirm => ("awaitingReconfirm", None),
     }
 }
 
