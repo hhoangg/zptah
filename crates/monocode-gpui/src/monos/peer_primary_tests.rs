@@ -563,6 +563,8 @@ fn a_remote_mono_status_outside_the_whitelist_reaches_the_chief_as_unknown() {
         reason: None,
         permission: Some(Permission::Control),
         snapshot: Some(&snapshot),
+        can_read_sessions: false,
+        busy: &[],
     };
     let filters = Filters {
         status: None,

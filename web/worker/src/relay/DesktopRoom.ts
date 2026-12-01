@@ -169,7 +169,7 @@ export class DesktopRoom extends DurableObject<Env> {
       // Replay the peers already in the room: the new desktop socket has missed their `joined` events.
       for (const device of this.#devices()) {
         const att = this.#att(device);
-        if (att?.peer) this.#sendCtrl(server, { t: "peer", id: att.deviceId, event: "joined" }, ZERO_UUID);
+        if (att?.peer && att.deviceId) this.#sendCtrl(server, { t: "peer", id: att.deviceId, event: "joined" }, ZERO_UUID);
       }
     } else {
       const id = deviceId as string;
