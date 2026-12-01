@@ -25,6 +25,42 @@ fn account_button(
 }
 
 impl Accounts {
+    /// The primary button of the Settings inline editor. While a sign-in runs the wait text
+    /// comes from `waiting_label`, so every surface agrees.
+    pub(super) fn editor_submit_label(
+        &self,
+        adding: bool,
+        options: bool,
+        auth: super::AuthMethod,
+    ) -> &'static str {
+        if self.working && (adding || options) {
+            if options
+                && !matches!(
+                    auth,
+                    super::AuthMethod::Browser
+                        | super::AuthMethod::BrowserCode
+                        | super::AuthMethod::DeviceCode
+                )
+            {
+                "Saving…"
+            } else if self.signin.is_some() && auth != super::AuthMethod::Browser {
+                self.waiting_label()
+            } else if auth == super::AuthMethod::BrowserCode {
+                "Waiting for code…"
+            } else if auth == super::AuthMethod::DeviceCode {
+                "Getting a device code…"
+            } else {
+                "Waiting for browser…"
+            }
+        } else if options {
+            auth.button_label(adding)
+        } else if adding {
+            "Sign in and add"
+        } else {
+            "Save"
+        }
+    }
+
     fn editor_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(editor) = &self.editor else {
             return div().into_any_element();
@@ -189,30 +225,7 @@ impl Accounts {
         let ready = self.editor_ready(cx);
         let auth = editor.auth;
         let disabled = self.working || !ready;
-        let label = if self.working && (adding || options) {
-            if options
-                && !matches!(
-                    auth,
-                    super::AuthMethod::Browser
-                        | super::AuthMethod::BrowserCode
-                        | super::AuthMethod::DeviceCode
-                )
-            {
-                "Saving…"
-            } else if auth == super::AuthMethod::BrowserCode {
-                "Waiting for code…"
-            } else if auth == super::AuthMethod::DeviceCode {
-                "Getting a device code…"
-            } else {
-                "Waiting for browser…"
-            }
-        } else if options {
-            auth.button_label(adding)
-        } else if adding {
-            "Sign in and add"
-        } else {
-            "Save"
-        };
+        let label = self.editor_submit_label(adding, options, auth);
         let spinner = self.working;
         let submit = primary_button("save-account-edit", label, disabled)
             .ml_1()

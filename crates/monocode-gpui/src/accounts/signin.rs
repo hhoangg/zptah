@@ -1461,6 +1461,12 @@ mod tests {
 
                 accounts.signin = Some(device_signin(&attempt, accounts::SignInMode::Device));
                 assert_eq!(accounts.waiting_label(), "Getting a device code…");
+                // The Settings inline editor's primary button agrees with it.
+                accounts.working = true;
+                assert_eq!(
+                    accounts.editor_submit_label(true, true, AuthMethod::DeviceCode),
+                    "Getting a device code…"
+                );
                 // Unsafe values are dropped, nothing is shown.
                 for (url, code) in [
                     ("http://auth.example.test/d", "FAKE-1234"),
@@ -1486,6 +1492,14 @@ mod tests {
                 assert_eq!(prompt.code, "FAKE-1234");
                 assert!(prompt.copied.is_none());
                 assert_eq!(accounts.waiting_label(), "Waiting for sign-in…");
+                assert_eq!(
+                    accounts.editor_submit_label(true, true, AuthMethod::DeviceCode),
+                    "Waiting for sign-in…"
+                );
+                assert_eq!(
+                    accounts.editor_submit_label(false, true, AuthMethod::DeviceCode),
+                    "Waiting for sign-in…"
+                );
                 assert!(accounts.device_entry("test", true, cx).is_some());
                 // Nothing was copied until the user asks.
                 accounts.copy_device(DeviceCopy::Code, cx);

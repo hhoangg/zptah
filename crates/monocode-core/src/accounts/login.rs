@@ -1102,6 +1102,67 @@ done"#;
                 "{error}"
             );
         }
+        /// The device prompt in two writes with a pause, then the CLI proves its stdin is
+        /// closed. `Invalid code` on stderr must not count as a rejected pasted code.
+        const DEVICE_FAKE: &str = r#"printf 'Follow these steps to sign in:\n\n1. Open this link\n   https://auth.example.test/codex/device\n\n'
+sleep 0.2
+printf '2. Enter this one-time code (expires in 15 minutes)\n   FAKE-1234\n\n'
+read -r x || echo closed >&2
+echo 'Invalid code' >&2
+"#;
+        fn start_device(
+            script: &str,
+            timeout: Duration,
+            cancel: Arc<AtomicBool>,
+        ) -> (
+            thread::JoinHandle<Result<(), String>>,
+            mpsc::Receiver<AuthProgress>,
+        ) {
+            let (progress, events) = events();
+            // Nothing is ever pasted in a device sign-in; the sender only keeps the channel open.
+            let (codes_tx, codes) = mpsc::channel::<String>();
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", script]);
+            let handle = thread::spawn(move || {
+                let _keep_open = codes_tx;
+                run_with(
+                    command,
+                    Kind::Codex,
+                    &Profile::default(),
+                    timeout,
+                    cancel,
+                    Some(AuthIo { codes, progress }),
+                    true,
+                )
+            });
+            (handle, events)
+        }
+        fn device_event() -> AuthProgress {
+            AuthProgress::DeviceCode {
+                url: "https://auth.example.test/codex/device".into(),
+                code: "FAKE-1234".into(),
+            }
+        }
+        #[test]
+        fn a_device_sign_in_reports_the_code_once_with_stdin_closed() {
+            // A piped stdin would leave `read` waiting and time this out instead.
+            let (handle, events) =
+                start_device(DEVICE_FAKE, Duration::from_secs(30), Arc::default());
+            assert_eq!(next(&events), device_event());
+            assert_eq!(handle.join().unwrap(), Ok(()));
+            // Exactly one event: no second code, no rejected-code notice from stderr.
+            assert_eq!(events.try_iter().collect::<Vec<_>>(), []);
+        }
+        #[test]
+        fn a_device_sign_in_can_be_cancelled_while_it_waits() {
+            let cancel = Arc::new(AtomicBool::new(false));
+            let script = format!("{}sleep 30\n", DEVICE_FAKE);
+            let (handle, events) = start_device(&script, Duration::from_secs(60), cancel.clone());
+            assert_eq!(next(&events), device_event());
+            cancel.store(true, Ordering::Relaxed);
+            assert_eq!(handle.join().unwrap(), Err("Sign-in cancelled".into()));
+            assert_eq!(events.try_iter().collect::<Vec<_>>(), []);
+        }
         #[test]
         fn a_malformed_code_is_refused_before_the_cli_and_the_prompt_stays() {
             let (handle, codes, events) = start(FAKE, Duration::from_secs(30), Arc::default());
