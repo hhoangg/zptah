@@ -44,7 +44,10 @@ export const DESKTOP_PEERS_SQL = `SELECT p.id, p.primary_desktop_id, p.executor_
 export const EXECUTOR_PEER_SQL = `SELECT p.primary_desktop_id, ${EFFECTIVE_STATE} AS state, p.permission, p.requested_permission FROM desktop_peers p JOIN desktops pd ON pd.id = p.primary_desktop_id JOIN desktops ed ON ed.id = p.executor_desktop_id WHERE p.executor_desktop_id = ? AND p.id = ?`;
 /** An earlier row of the same pair, replaced by a link (its id is dead: the room remembers it as revoked). */
 export const PAIR_PEER_SQL = "SELECT id FROM desktop_peers WHERE primary_desktop_id = ? AND executor_desktop_id = ? AND user_id = ?";
-export const DELETE_PAIR_PEER_SQL = "DELETE FROM desktop_peers WHERE primary_desktop_id = ? AND executor_desktop_id = ? AND user_id = ?";
+/** Deletes the earlier row only when the new link can be created: the same live-desktop guard as {@link INSERT_PEER_SQL}. */
+export const DELETE_PAIR_PEER_SQL = `DELETE FROM desktop_peers WHERE primary_desktop_id = ? AND executor_desktop_id = ? AND user_id = ?
+  AND EXISTS (SELECT 1 FROM desktops WHERE id = ? AND user_id = ? AND revoked_at IS NULL)
+  AND EXISTS (SELECT 1 FROM desktops WHERE id = ? AND user_id = ? AND revoked_at IS NULL)`;
 /** Creates the pending link with its claim ticket when both desktops are the caller's and live. */
 export const INSERT_PEER_SQL = `INSERT INTO desktop_peers (id, user_id, primary_desktop_id, executor_desktop_id, state, created_at, updated_at, claim_hash, claim_expires_at)
   SELECT ?, ?, ?, ?, 'pending', ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM desktops WHERE id = ? AND user_id = ? AND revoked_at IS NULL)
@@ -138,12 +141,13 @@ export const linkPeer: Handler<AppEnv> = async (c) => {
   const now = nowSeconds();
   const expiresAt = now + PEER_CLAIM_TTL_SECONDS;
   const results = await c.env.DB.batch([
-    c.env.DB.prepare(DELETE_PAIR_PEER_SQL).bind(primaryId, executorId, user.id),
+    c.env.DB.prepare(DELETE_PAIR_PEER_SQL).bind(primaryId, executorId, user.id, primaryId, user.id, executorId, user.id),
     c.env.DB.prepare(INSERT_PEER_SQL).bind(peerId, user.id, primaryId, executorId, now, now, await sha256Hex(ticket), expiresAt, primaryId, user.id, executorId, user.id),
     auditStatement(c.env, { action: "peer.link", actorUserId: user.id, targetType: "peer", targetId: peerId, meta: { peerId, primaryDesktopId: primaryId, executorDesktopId: executorId } }, PREVIOUS_CHANGED),
   ]);
-  if (earlier) await revokeInRooms(c.env, [executorId], { deviceId: earlier.id }, PEER_REVOKED_CODE);
+  // A failed insert means the delete was guarded out too: the earlier link stays and its sockets stay open.
   if (results[1]?.meta.changes !== 1) return notFound(c);
+  if (earlier) await revokeInRooms(c.env, [executorId], { deviceId: earlier.id }, PEER_REVOKED_CODE);
   await notifyBoth(c, primaryId, executorId);
   const row = await c.env.DB.prepare(GET_PEER_SQL).bind(now, user.id, executorId, peerId).first<WebRow>();
   if (!row) return notFound(c, "Peer");

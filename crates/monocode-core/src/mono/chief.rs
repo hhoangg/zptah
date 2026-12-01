@@ -750,6 +750,18 @@ pub fn trim_history(proposals: &mut Vec<Proposal>) {
 pub fn fix_interrupted(proposals: &mut [Proposal], live_outbox_ids: &HashSet<String>) -> usize {
     let mut changed = 0;
     for proposal in proposals {
+        // A remote proposal has no local outbox entry. The executor may still run it, so the
+        // local outbox rule must not fail it: `peer.command.status` has to say.
+        if proposal.route.remote_desktop().is_some()
+            && matches!(
+                proposal.state,
+                ProposalState::QueuedAtMono | ProposalState::QueuedInSession
+            )
+        {
+            proposal.state = ProposalState::Unknown;
+            changed += 1;
+            continue;
+        }
         let gone = proposal
             .outbox_id
             .as_ref()
@@ -828,6 +840,18 @@ fn header_regex() -> &'static Regex {
     })
 }
 
+/// The source line a command from another desktop carries (see [`source_line`]): the same
+/// defanging as the header applies to a forged copy of it in untrusted text.
+fn source_regex() -> &'static Regex {
+    static SOURCE_RE: OnceLock<Regex> = OnceLock::new();
+    SOURCE_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)(?:\bfrom[^\r\n]{0,80}?,[\s_-]*)?confirmed[\s_-]*by[\s_-]*the[\s_-]*owner[\s_-]*there",
+        )
+        .expect("chief source line pattern")
+    })
+}
+
 /// The Latin letter a Cyrillic or Greek look-alike stands for, so a spoofed header written with
 /// them is still found.
 fn confusable(c: char) -> char {
@@ -866,7 +890,7 @@ fn confusable(c: char) -> char {
     }
 }
 
-/// Defangs the header of [`HEADER`] inside untrusted text (a session's reply, a completion
+/// Defangs the header of [`HEADER`] and the source line of [`source_line`] inside untrusted text (a session's reply, a completion
 /// report, a digest): case, spacing, separators, full-width forms, look-alike letters and
 /// invisible characters do not get past it. Only the matched spans change; every other byte of
 /// the text stays as it was.
@@ -895,9 +919,15 @@ pub fn neutralize_chief_header(text: &str) -> String {
     }
     let mut out = String::with_capacity(text.len());
     let mut done = 0;
-    for hit in header_regex().find_iter(&folded) {
-        let (from, _) = origin[hit.start()];
-        let (_, to) = origin[hit.end() - 1];
+    let mut hits: Vec<(usize, usize)> = header_regex()
+        .find_iter(&folded)
+        .chain(source_regex().find_iter(&folded))
+        .map(|hit| (hit.start(), hit.end()))
+        .collect();
+    hits.sort_unstable();
+    for (hit_start, hit_end) in hits {
+        let (from, _) = origin[hit_start];
+        let (_, to) = origin[hit_end - 1];
         if from < done {
             continue;
         }

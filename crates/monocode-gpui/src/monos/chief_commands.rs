@@ -1052,7 +1052,8 @@ impl Monos {
                 matches!(
                     p.state,
                     ProposalState::QueuedAtMono | ProposalState::QueuedAtPeer
-                )
+                ) || (p.state == ProposalState::QueuedInSession
+                    && p.route.remote_desktop().is_some())
             })
             .map(|p| p.id.clone())
             .collect();
@@ -1069,7 +1070,9 @@ impl Monos {
             .filter(|p| {
                 !matches!(
                     p.state,
-                    ProposalState::QueuedAtMono | ProposalState::QueuedAtPeer
+                    ProposalState::QueuedAtMono
+                        | ProposalState::QueuedAtPeer
+                        | ProposalState::QueuedInSession
                 )
             })
             .cloned()

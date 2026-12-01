@@ -430,10 +430,16 @@ fn a_revoke_sweep_removes_unsent_entries_and_fails_the_records_as_revoked() {
         vec![("m1".to_owned(), "out-p_out".to_owned())]
     );
     assert_eq!(sweep.follow_ups, vec!["fu-1".to_owned()]);
-    assert_eq!(sweep.failed.len(), 2);
+    // The queued command waits for the removal result; only the outbox one failed.
+    assert_eq!(sweep.failed.len(), 1);
     assert_eq!(
         list[0].proposal.state,
         ProposalState::Failed("revoked".into())
+    );
+    assert_eq!(list[1].proposal.state, ProposalState::QueuedInSession);
+    assert_eq!(
+        follow_up_swept(&mut list, "fu-1", true),
+        Some((list[1].proposal.id.clone(), true))
     );
     assert_eq!(
         list[1].proposal.state,
@@ -444,6 +450,23 @@ fn a_revoke_sweep_removes_unsent_entries_and_fails_the_records_as_revoked() {
     assert_eq!(list[3].proposal.state, ProposalState::QueuedAtMono);
     // A second sweep finds nothing more.
     assert_eq!(peer_revoked(&mut list, PEER), RevokeSweep::default());
+}
+
+#[test]
+fn a_refused_follow_up_removal_resolves_the_command_as_sent_not_revoked() {
+    let roster = roster();
+    let mut list = vec![in_session(command(PEER, "p_fu", MIN, &roster), "fu-1")];
+    let sweep = peer_revoked(&mut list, PEER);
+    assert_eq!(sweep.follow_ups, vec!["fu-1".to_owned()]);
+    assert!(sweep.failed.is_empty());
+    // The provider was taking it: the removal was refused.
+    assert_eq!(
+        follow_up_swept(&mut list, "fu-1", false),
+        Some((list[0].proposal.id.clone(), false))
+    );
+    assert_eq!(list[0].proposal.state, ProposalState::Sent);
+    // Nothing is queued under that id any more.
+    assert_eq!(follow_up_swept(&mut list, "fu-1", true), None);
 }
 
 #[test]

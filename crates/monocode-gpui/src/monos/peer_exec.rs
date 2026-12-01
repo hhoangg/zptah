@@ -237,13 +237,24 @@ impl Monos {
                 })
             })
             .collect();
+        let mut failed = sweep.failed.clone();
+        let mut resolved: Vec<String> = Vec::new();
         for (session, follow_up) in follow_ups {
-            self.peer_dequeue_follow_up(session, &follow_up, cx);
+            let removed = self.peer_dequeue_follow_up(session, &follow_up, cx);
+            if let Some((id, did_fail)) =
+                peer_commands::follow_up_swept(&mut self.roster.peer_commands, &follow_up, removed)
+            {
+                if did_fail {
+                    failed.push(id);
+                } else {
+                    resolved.push(id);
+                }
+            }
         }
-        for id in &sweep.failed {
+        for id in failed.iter().chain(resolved.iter()) {
             self.peer_command_recorded(id, cx);
         }
-        if !sweep.failed.is_empty() {
+        if !failed.is_empty() || !resolved.is_empty() {
             self.save(cx);
         }
         let (peer_id, fingerprint) = match scope {
@@ -261,34 +272,41 @@ impl Monos {
             remote_id: None,
             mono_id: None,
             reason: None,
-            count: Some(sweep.failed.len()),
+            count: Some(failed.len()),
         });
-        sweep.failed.len()
+        failed.len()
     }
 
-    /// Takes a queued command out of its session's follow-up queue: the loaded session first,
-    /// else the saved queue.
-    fn peer_dequeue_follow_up(&mut self, session: i64, follow_up: &str, cx: &mut Context<Self>) {
+    /// Takes a queued command out of its session's follow-up queue: the loaded session when
+    /// there is one, else the saved queue. True only when the entry was really removed. A loaded
+    /// session that refuses (the provider is taking the message) is never bypassed by editing the
+    /// saved queue under its live view.
+    fn peer_dequeue_follow_up(
+        &mut self,
+        session: i64,
+        follow_up: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let view = self
             .owner
             .upgrade()
             .and_then(|owner| owner.read(cx).mono_session_entity(session));
-        if let Some(view) = view
-            && view.update(cx, |view, cx| view.chief_dequeue(follow_up, cx))
-        {
-            return;
+        if let Some(view) = view {
+            return view.update(cx, |view, cx| view.chief_dequeue(follow_up, cx));
         }
         let Ok(store) = locked(&self.store) else {
-            return;
+            return false;
         };
-        if let Ok(mut state) = store.follow_ups(session) {
-            let before = state.messages.len();
-            state.messages.retain(|m| m.id != follow_up);
-            if state.messages.len() != before {
-                state.revision += 1;
-                let _ = store.save_follow_ups(session, &state);
-            }
+        let Ok(mut state) = store.follow_ups(session) else {
+            return false;
+        };
+        let before = state.messages.len();
+        state.messages.retain(|m| m.id != follow_up);
+        if state.messages.len() == before {
+            return false;
         }
+        state.revision += 1;
+        store.save_follow_ups(session, &state).is_ok()
     }
 
     /// Sweeps every peer command whose peer is no longer served: the row is gone or denied, or

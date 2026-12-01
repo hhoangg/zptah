@@ -260,6 +260,23 @@ describe("a browser socket and the peer channel range", () => {
     await closeAll(desktop, browser);
   });
 
+  it("logs once per socket and channel even after the browser used 32 channels", async () => {
+    const lines = spyLog();
+    const f = await seedPeerRoom();
+    const desktop = await connectDesktop(f);
+    const browser = await connectDevice(f, f.deviceId);
+    await browser.until(() => browser.ctrl().length === 1);
+    // 32 channels below the range fill the per-socket channel record.
+    for (let channel = 1; channel <= 32; channel++) browser.send(hs1(f.deviceId, channel));
+    await desktop.until(() => desktop.ofType(FrameType.HS1).length === 32);
+    expect(lines.filter((line) => line === IN_RANGE)).toHaveLength(0);
+    for (const channel of [PEER_CHANNEL, PEER_CHANNEL, 0xffff, 0xffff, PEER_CHANNEL]) browser.send(hs1(f.deviceId, channel));
+    await desktop.until(() => desktop.ofType(FrameType.HS1).length === 37);
+    expect(browser.closeCode).toBeNull();
+    expect(lines.filter((line) => line === IN_RANGE)).toHaveLength(2);
+    await closeAll(desktop, browser);
+  });
+
   it("does not count a browser below the range, nor a peer", async () => {
     const lines = spyLog();
     const f = await seedPeerRoom();

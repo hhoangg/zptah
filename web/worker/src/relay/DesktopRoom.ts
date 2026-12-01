@@ -35,6 +35,10 @@ interface Attachment {
   joinedAt: number;
   /** Channels this device socket used (capped), so revoke can send BYE for each. */
   channels: number[];
+  /** Peer-range channels a browser socket used that were already logged (capped), so the metric fires once per socket and channel. */
+  rangeLogged?: number[];
+  /** Set when a channel beyond the `rangeLogged` cap was logged: past the cap the metric fires once per socket. */
+  rangeOverflowLogged?: true;
   /** Grant state of a device socket (`pending` sockets are capped per room); a missing header means `pending`. */
   grantState?: "pending" | "confirmed";
   /**
@@ -251,11 +255,27 @@ export class DesktopRoom extends DurableObject<Env> {
     const deviceId = att.deviceId as string;
     // A browser socket is NEVER closed for its channel (a legacy tab would reconnect on the same channel and loop): count it,
     // once per socket and channel so a busy tab does not flood the log. Metadata only, no frame bytes.
-    if (!att.peer && frame.channel >= PEER_CHANNEL_MIN && !att.channels.includes(frame.channel)) console.log(BROWSER_IN_PEER_RANGE_LOG);
+    let changed = false;
+    if (!att.peer && frame.channel >= PEER_CHANNEL_MIN) {
+      // Deduped by its own record, not by `att.channels`, which stops growing at MAX_CHANNELS.
+      const logged = att.rangeLogged ?? [];
+      if (!logged.includes(frame.channel)) {
+        if (logged.length < MAX_CHANNELS) {
+          att.rangeLogged = [...logged, frame.channel];
+          console.log(BROWSER_IN_PEER_RANGE_LOG);
+          changed = true;
+        } else if (!att.rangeOverflowLogged) {
+          att.rangeOverflowLogged = true;
+          console.log(BROWSER_IN_PEER_RANGE_LOG);
+          changed = true;
+        }
+      }
+    }
     if (!att.channels.includes(frame.channel) && att.channels.length < MAX_CHANNELS) {
       att.channels.push(frame.channel);
-      ws.serializeAttachment(att);
+      changed = true;
     }
+    if (changed) ws.serializeAttachment(att);
     const desktop = this.#desktop();
     if (!desktop) {
       this.#send(ws, encodeFrame({ type: FrameType.ERROR, channel: frame.channel, deviceId, body: encodeErrorBody({ code: "desktop_offline" }) }));

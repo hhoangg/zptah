@@ -681,12 +681,19 @@ fn reply(
 
 /// The `state` message of a confirmed session, as `SessionTable` sends it.
 fn confirmed_state(device: &crate::mobile::host::Device, name: &str) -> Value {
+    // A peer desktop speaks `PEER_METHODS`, not the browser's methods: it is offered none of
+    // the browser capabilities (as `Sessions::state_message_with` does).
+    let capabilities = if device.kind == DeviceKind::Peer {
+        Vec::new()
+    } else {
+        policy::device_capabilities(&policy::flags(), device)
+    };
     json!({
         "type": "state",
         "state": "confirmed",
         "permission": desktop_api::permission_name(device.permission),
         "proto": PROTO,
-        "capabilities": policy::device_capabilities(&policy::flags(), device),
+        "capabilities": capabilities,
         "desktop": { "name": name, "version": env!("CARGO_PKG_VERSION") },
     })
 }
@@ -792,5 +799,45 @@ fn run_command(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod confirmed_state_tests {
+    use super::*;
+    use crate::mobile::host::Device;
+    use crate::mobile::policy::Permission;
+
+    fn device(kind: DeviceKind) -> Device {
+        Device {
+            id: "d-1".into(),
+            name: "Device".into(),
+            fingerprint: "fp".into(),
+            push: None,
+            kind,
+            permission: Permission::Control,
+            projects: None,
+            monos: None,
+            server_device_id: None,
+            created_at: None,
+            last_seen: None,
+            accept_commands: true,
+        }
+    }
+
+    #[test]
+    fn a_confirmed_peer_state_lists_no_browser_capabilities() {
+        let peer = confirmed_state(&device(DeviceKind::Peer), "Studio");
+        assert_eq!(peer["capabilities"], json!([]));
+        assert_eq!(peer["state"], "confirmed");
+        // A browser device keeps its capabilities.
+        let web = confirmed_state(&device(DeviceKind::Web), "Studio");
+        assert_eq!(
+            web["capabilities"],
+            json!(policy::device_capabilities(
+                &policy::flags(),
+                &device(DeviceKind::Web)
+            ))
+        );
     }
 }

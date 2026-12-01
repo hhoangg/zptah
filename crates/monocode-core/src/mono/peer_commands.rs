@@ -267,9 +267,10 @@ pub struct RevokeSweep {
     /// are never delivered. `(mono id, outbox id)`.
     pub outbox: Vec<(String, String)>,
     /// Follow-up ids of `QueuedInSession` commands: remove them from the session's follow-up
-    /// queue when they were not delivered yet.
+    /// queue when they were not delivered yet, then report each with [`follow_up_swept`].
     pub follow_ups: Vec<String>,
-    /// The local proposal ids moved to `Failed("revoked")`.
+    /// The local proposal ids moved to `Failed("revoked")` by the sweep itself (queued follow-ups
+    /// are added through [`follow_up_swept`]).
     pub failed: Vec<String>,
 }
 
@@ -285,8 +286,12 @@ fn sweep_one(command: &mut PeerCommand, out: &mut RevokeSweep) {
             }
         }
         ProposalState::QueuedInSession => {
+            // Whether it is revoked depends on the removal succeeding: the app layer reports
+            // it with [`follow_up_swept`]. A command the sweep cannot name an entry for has
+            // nothing to remove and fails now.
             if let Some(follow_up) = &p.follow_up_id {
                 out.follow_ups.push(follow_up.clone());
+                return;
             }
         }
         // A command already sent is history, and a finished one has nothing to remove.
@@ -295,6 +300,28 @@ fn sweep_one(command: &mut PeerCommand, out: &mut RevokeSweep) {
     if p.fail(REVOKED_REASON).is_ok() {
         out.failed.push(p.id.clone());
     }
+}
+
+/// The result of removing a swept follow-up entry. `removed`: the entry left the session's queue,
+/// so the command never runs and fails as revoked. Otherwise the provider already took it (or it
+/// was delivered), so the command is `Sent`, as the delivery follow-up would record it. Returns
+/// the local proposal id and whether it failed, or `None` when no queued command carries
+/// `follow_up`.
+pub fn follow_up_swept(
+    commands: &mut [PeerCommand],
+    follow_up: &str,
+    removed: bool,
+) -> Option<(String, bool)> {
+    let p = commands.iter_mut().map(|c| &mut c.proposal).find(|p| {
+        p.state == ProposalState::QueuedInSession && p.follow_up_id.as_deref() == Some(follow_up)
+    })?;
+    let failed = if removed {
+        p.fail(REVOKED_REASON).is_ok()
+    } else {
+        let _ = p.delivered();
+        false
+    };
+    Some((p.id.clone(), failed))
 }
 
 /// Revoke sweep of one peer: every command of `peer_id` that is not finished moves to

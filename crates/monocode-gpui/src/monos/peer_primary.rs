@@ -308,7 +308,7 @@ impl Monos {
             .map(|l| l.desktop_id.clone())
             .collect();
         for desktop in connected {
-            self.peer_resolve(&desktop, now, cx);
+            self.peer_resolve(&desktop, now, false, cx);
         }
         if self.peer.hub.live() && now.saturating_sub(self.peer.last_sync) >= SYNC_EVERY_MS {
             self.peer_sync(None, cx);
@@ -343,11 +343,11 @@ impl Monos {
         .detach();
     }
 
-    /// Asks `desktop` about the commands that wait there: a lost answer (`Unknown`) at once, one
-    /// that is queued at its Mono or its session every [`ASK_EVERY_MS`]. A command is never sent
-    /// again.
-    fn peer_resolve(&mut self, desktop: &str, now: u64, cx: &mut Context<Self>) {
-        let waiting: Vec<(String, bool)> = self
+    /// Asks `desktop` about the commands that wait there, each at most every [`ASK_EVERY_MS`]
+    /// (a lost answer, `Unknown`, included). `fresh_link` is a link that just came up: every
+    /// waiting command is asked at once. A command is never sent again.
+    fn peer_resolve(&mut self, desktop: &str, now: u64, fresh_link: bool, cx: &mut Context<Self>) {
+        let waiting: Vec<String> = self
             .chief_proposals()
             .iter()
             .filter(|p| p.route.remote_desktop() == Some(desktop))
@@ -359,15 +359,15 @@ impl Monos {
                         | ProposalState::QueuedInSession
                 )
             })
-            .map(|p| (p.id.clone(), p.state == ProposalState::Unknown))
+            .map(|p| p.id.clone())
             .collect();
-        for (id, unknown) in waiting {
+        for id in waiting {
             let recent = self
                 .peer
                 .asked
                 .get(&id)
                 .is_some_and(|at| now.saturating_sub(*at) < ASK_EVERY_MS);
-            if self.peer.hub.status_pending(desktop, &id) || (recent && !unknown) {
+            if self.peer.hub.status_pending(desktop, &id) || (recent && !fresh_link) {
                 continue;
             }
             self.peer.asked.insert(id.clone(), now);
@@ -395,7 +395,7 @@ impl Monos {
                     shown = true;
                     if state == LinkState::Connected {
                         let now = self.peer_now();
-                        self.peer_resolve(&desktop, now, cx);
+                        self.peer_resolve(&desktop, now, true, cx);
                     }
                 }
                 HubEvent::Sent {

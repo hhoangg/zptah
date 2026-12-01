@@ -227,6 +227,11 @@ impl Conversation {
             .map(|m| m.id.clone())
             .collect()
     }
+    /// Marks a queued message as the one the provider is taking right now.
+    #[cfg(test)]
+    pub(crate) fn test_mark_sending(&mut self, id: &str) {
+        self.follow_ups.sending = Some(id.to_owned());
+    }
     /// The provider accepted a queued message.
     #[cfg(test)]
     pub(crate) fn test_follow_up_delivered(&mut self, id: &str, cx: &mut Context<Self>) {

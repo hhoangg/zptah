@@ -1,7 +1,7 @@
 // Peer routes (multi-desktop Chief): link, claim, list, state and revoke, the tokens, and what ending a desktop does to them.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { sha256Hex } from "../../src/lib/crypto.ts";
-import { PEER_CLAIM_TTL_SECONDS } from "../../src/modules/peers/handlers.ts";
+import { DELETE_PAIR_PEER_SQL, PEER_CLAIM_TTL_SECONDS } from "../../src/modules/peers/handlers.ts";
 import { TOKEN_SCOPES } from "../../src/modules/desktops/token.ts";
 import { authedCall, loginAs } from "../support/accounts.ts";
 import { env, fakeRoom, json, newAccount, pairDesktop, tokenCall, withEnv, type Account, type PairedDesktop } from "./support/api-support.ts";
@@ -134,6 +134,21 @@ describe("POST /api/desktops/:id/peers", () => {
     expect(await row(second.peerId)).toMatchObject({ state: "pending", permission: null });
     // The old ticket and the old token mean nothing now.
     expect((await claim(s, s.primary.token, first.peerId, first.ticket)).status).toBe(404);
+  });
+
+  it("never deletes the earlier link when a desktop was revoked after the ownership check", async () => {
+    const s = await setup();
+    const first = await confirmedLink(s);
+    const del = (primaryId: string, executorId: string) =>
+      env.DB.prepare(DELETE_PAIR_PEER_SQL).bind(primaryId, executorId, s.mine.user.id, primaryId, s.mine.user.id, executorId, s.mine.user.id).run();
+    // The race: the primary is revoked between the handler's check and the batch.
+    await env.DB.prepare("UPDATE desktops SET revoked_at = 1 WHERE id = ?").bind(s.primary.desktopId).run();
+    expect((await del(s.primary.desktopId, s.executor.desktopId)).meta.changes).toBe(0);
+    expect(await row(first.peerId)).not.toBeNull();
+    // Both desktops live: the delete still replaces the row.
+    await env.DB.prepare("UPDATE desktops SET revoked_at = NULL WHERE id = ?").bind(s.primary.desktopId).run();
+    await del(s.primary.desktopId, s.executor.desktopId);
+    expect(await row(first.peerId)).toBeNull();
   });
 });
 

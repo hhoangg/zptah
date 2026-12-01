@@ -697,6 +697,32 @@ fn a_revoke_removes_a_command_waiting_in_the_session_queue(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn a_revoke_does_not_fail_a_command_the_provider_is_already_taking(cx: &mut TestAppContext) {
+    let fp = fingerprint();
+    let w = world(cx, "claude");
+    let view = session_view(&w, w.owned, cx);
+    view.update(cx, |v, cx| v.load(cx));
+    cx.run_until_parked();
+    super::chief_command_tests::set_busy(&w, w.owned, true, cx);
+    let id = accepted(&w, &fp, cx);
+    bound_send(&w, w.mono_chat, w.owned, TEXT, &id, cx).unwrap();
+    let queued = commands(&w, cx)[0].proposal.follow_up_id.clone().unwrap();
+    view.update(cx, |v, _| v.test_mark_sending(&queued));
+    let ended = w
+        .manager
+        .update(cx, |m, cx| m.peer_revoke_sweep(peer_scope(&fp), cx));
+    // Not claimed as revoked: it is on its way to the provider and resolves as sent.
+    assert_eq!(ended, 0);
+    assert_eq!(state_of(&w, &id, cx), ProposalState::Sent);
+    // The live view's queue was not edited.
+    cx.update(|cx| assert_eq!(view.read(cx).test_queued_follow_ups(), vec![queued.clone()]));
+    // The resolution is saved.
+    cx.run_until_parked();
+    let saved = Roster::load(&locked(&w.store).unwrap()).unwrap();
+    assert_eq!(saved.peer_commands[0].proposal.state, ProposalState::Sent);
+}
+
+#[gpui::test]
 fn a_revoke_leaves_a_sent_command_as_history(cx: &mut TestAppContext) {
     let fp = fingerprint();
     let w = world(cx, "claude");

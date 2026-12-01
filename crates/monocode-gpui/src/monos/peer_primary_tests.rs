@@ -941,6 +941,28 @@ fn a_lost_answer_is_unknown_then_resolved_by_status_and_never_sent_again(cx: &mu
 }
 
 #[gpui::test]
+fn an_unknown_command_is_asked_at_most_once_per_interval_on_the_tick(cx: &mut TestAppContext) {
+    let f = ready(cx);
+    let id = proposed(&f, 12, cx);
+    confirm(&f.w, &id, cx).unwrap();
+    answer(&f.exec[0], "peer.command.send", CallResult::Lost);
+    poll(&f, cx);
+    assert_eq!(state_of(&f, &id, cx), ProposalState::Unknown);
+    f.w.manager.update(cx, |m, cx| m.peer_tick(T0 + 10_000, cx));
+    assert_eq!(sent(&f.exec[0], "peer.command.status").len(), 1);
+    // The answer comes back still unknown-looking (the call is lost): the next ticks inside the
+    // interval do not ask again.
+    answer(&f.exec[0], "peer.command.status", CallResult::Lost);
+    poll(&f, cx);
+    f.w.manager.update(cx, |m, cx| m.peer_tick(T0 + 12_000, cx));
+    f.w.manager.update(cx, |m, cx| m.peer_tick(T0 + 15_000, cx));
+    assert_eq!(sent(&f.exec[0], "peer.command.status").len(), 1);
+    // After the interval it is asked again.
+    f.w.manager.update(cx, |m, cx| m.peer_tick(T0 + 21_000, cx));
+    assert_eq!(sent(&f.exec[0], "peer.command.status").len(), 2);
+}
+
+#[gpui::test]
 fn every_status_the_executor_reports_maps_to_a_state(cx: &mut TestAppContext) {
     let f = ready(cx);
     let cases: Vec<(Value, ProposalState)> = vec![
