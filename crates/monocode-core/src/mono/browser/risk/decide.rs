@@ -60,8 +60,10 @@ pub fn never_granted(c: Category) -> bool {
 }
 
 /// Categories that still ask at the Full auto level: money (a payment, a card number typed into a
-/// field, which the classifier files as credential entry, and an act on a banking or payment site)
-/// and a rule the user wrote to be asked.
+/// field, which the classifier files as credential entry, and an act on a banking or payment
+/// site), a rule the user wrote to be asked, and a step the page itself is steering: a prompt
+/// injection was found, or the step would carry data read on another site (taint). Those two are
+/// the signs that page text, not the user, asked for the act, so the level never answers them.
 pub fn full_auto_asks(c: Category) -> bool {
     matches!(
         c,
@@ -69,6 +71,8 @@ pub fn full_auto_asks(c: Category) -> bool {
             | Category::CredentialEntry
             | Category::SensitiveSite
             | Category::SoulRule
+            | Category::Injection
+            | Category::Tainted
     )
 }
 

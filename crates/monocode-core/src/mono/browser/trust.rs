@@ -45,8 +45,10 @@ pub enum BrowserLevel {
     /// Acts for the user inside the task; asks only for the risky categories.
     #[default]
     Act,
-    /// Acts for the user and approves every risky step itself, except a payment or entering a
-    /// card number, which still ask every time. Off unless the user picks it.
+    /// Acts for the user and approves every risky step itself, except a payment, entering a card
+    /// number, an act on a banking or payment site, a rule the user wrote as `ask`, and a step a
+    /// page is steering (a prompt injection or data carried from another site), which still ask
+    /// every time. Off unless the user picks it.
     FullAuto,
 }
 
@@ -107,16 +109,16 @@ impl BrowserLevel {
         match self {
             Self::ReadOnly => "Looks only: opens pages, reads them, takes screenshots, reads the console and scrolls. It cannot click, type or submit.",
             Self::Act => "Reads, clicks, types, fills forms and uploads files on its own, and asks you first only before risky steps such as payments, deletions, sending, posting and account changes. It never types passwords or one-time codes, and an upload always asks.",
-            Self::FullAuto => "Does everything Act for me does, and approves risky steps itself: sending, posting, uploading, downloading, deleting and account changes run without asking you. A payment or a card number still asks you, every time, and it still never types passwords or one-time codes. Every step it approves is written to the activity log.",
+            Self::FullAuto => "Does everything Act for me does, and approves risky steps itself: sending, posting, uploading, downloading, deleting and account changes run without asking you. A payment, a card number, a banking or payment site, a browser rule you wrote to be asked, and any step a web page seems to be steering (a suspected prompt injection, or data taken from another site) still ask you, every time, and it still never types passwords or one-time codes. Every step it approves is written to the activity log.",
         }
     }
 
     /// The warning shown with [`Self::FullAuto`] and before choosing it.
-    pub const FULL_AUTO_WARNING: &'static str = "Text on a web page can trick a Mono into acting (prompt injection). At Full auto nothing stops it to ask you first, so it could send, post, delete or change your accounts because a page told it to. Use it only with a browser profile kept for this Mono, without your personal or work accounts.";
+    pub const FULL_AUTO_WARNING: &'static str = "Text on a web page can trick a Mono into acting (prompt injection). At Full auto it does not ask you first before ordinary sending, posting, deleting or account changes. Steps that look page-steered (a suspected prompt injection, or data taken from another site) and payments still ask, but a trick zptah does not recognise could still make it send, post, delete or change your accounts because a page told it to. Use it only with a browser profile kept for this Mono, without your personal or work accounts.";
 
     /// Whether a card about these categories is answered by the level itself, with no one asked:
-    /// at [`Self::FullAuto`] every card except one about money or a card number
-    /// ([`super::risk::decide::full_auto_asks`]).
+    /// at [`Self::FullAuto`] every card except one about money, a banking or payment site, a rule
+    /// of the user or a step the page is steering ([`super::risk::decide::full_auto_asks`]).
     pub fn answers_itself(self, categories: &BTreeSet<Category>) -> bool {
         self == Self::FullAuto
             && !categories
@@ -154,7 +156,8 @@ impl BrowserLevel {
 /// Whether a risk category needs the user's answer at `level`. At `read-only` nothing that acts is
 /// allowed at all (the decision denies it first), so there is nothing to approve; at `act` every
 /// category of the classifier asks, unless a live grant covers it (see [`decide`]); at
-/// `full-auto` only a payment or a card number asks.
+/// `full-auto` only the categories of [`super::risk::decide::full_auto_asks`] ask (money, a
+/// banking or payment site, a user rule, an injection or taint).
 pub fn approval_required(level: BrowserLevel, category: Category) -> bool {
     match level {
         BrowserLevel::ReadOnly => false,

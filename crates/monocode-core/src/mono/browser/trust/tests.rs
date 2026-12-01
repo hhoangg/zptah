@@ -62,8 +62,16 @@ fn legacy_levels_become_act_and_unknown_ones_read_only() {
         assert_eq!(BrowserLevel::from_id(id), level, "{id}");
     }
     assert!(approval_required(BrowserLevel::Act, Category::Payment));
-    // Full auto asks only about money and a rule the user wrote.
+    // Full auto asks about money, a banking site, a rule the user wrote and a step the page is
+    // steering (injection, taint).
     assert!(approval_required(BrowserLevel::FullAuto, Category::Payment));
+    for c in [
+        Category::SensitiveSite,
+        Category::Injection,
+        Category::Tainted,
+    ] {
+        assert!(approval_required(BrowserLevel::FullAuto, c), "{c:?}");
+    }
     assert!(approval_required(
         BrowserLevel::FullAuto,
         Category::CredentialEntry
@@ -78,8 +86,6 @@ fn legacy_levels_become_act_and_unknown_ones_read_only() {
         Category::SendUnnamed,
         Category::PostPublic,
         Category::Upload,
-        Category::Injection,
-        Category::Tainted,
     ] {
         assert!(!approval_required(BrowserLevel::FullAuto, c), "{c:?}");
     }

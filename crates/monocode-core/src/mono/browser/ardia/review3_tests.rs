@@ -706,3 +706,28 @@ fn full_auto_runs_risky_acts_without_a_card_logs_them_and_still_asks_for_a_payme
         "asked_allowed_once"
     );
 }
+
+#[test]
+fn full_auto_still_asks_for_a_risky_step_after_an_injection_on_the_page() {
+    let a = act_with(BrowserLevel::FullAuto, no_limits());
+    let mut page = plain_page();
+    page.elements
+        .push(El::new("e12", "button", "Delete account").attr("type", "button"));
+    a.set_page(page);
+    let (error, text) = a.call("browser_open", json!({"url": "https://unnamed.example/"}));
+    assert!(!error, "{text}");
+    a.snapshot();
+
+    // The page carried injected instructions: a plain step still needs no card, but the risky
+    // click it steers toward is posted as a card, not answered by the level.
+    a.up.injection_found(0);
+    let (error, text) = a.call("browser_click", json!({"ref": "e12"}));
+    assert!(!error, "{text}");
+    let cards = a.cards();
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    assert!(categories(&cards[0]).contains(&Category::Injection));
+    assert_eq!(
+        a.rows_of("browser_click").last().unwrap().decision,
+        "asked_allowed_once"
+    );
+}

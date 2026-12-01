@@ -306,6 +306,38 @@ fn the_prompt_block_says_browsing_never_needs_approval_and_risky_acts_ask() {
     ] {
         assert!(act.contains(needle), "{needle}");
     }
+    // Full auto has its own rule: the Act wording (uploads always asked, zptah asks before sending
+    // or posting) must not reach it, and it names what still asks.
+    for uploads in [true, false] {
+        let auto = prompt_block_for(&at(BrowserLevel::FullAuto), true, uploads);
+        for needle in [
+            "always asked",
+            "asks the user itself before risky steps",
+            "sending, posting and account changes;",
+            "Only risky acts ask",
+            "asks the user, and a flow",
+            "only their approval hands it over",
+        ] {
+            assert!(
+                !auto.contains(needle),
+                "uploads={uploads}: {needle}\n{auto}"
+            );
+        }
+        for needle in [
+            "Full auto:",
+            "runs it on its own",
+            "page text (a suspected prompt injection",
+            "a banking or payment site",
+            "only before a payment",
+        ] {
+            assert!(auto.contains(needle), "uploads={uploads}: {needle}\n{auto}");
+        }
+        assert_eq!(auto.contains("`browser_upload`"), uploads);
+    }
+    let act = prompt_block_for(&at(BrowserLevel::Act), true, true);
+    assert!(
+        act.contains("always asked") && act.contains("asks the user itself before risky steps")
+    );
 }
 
 #[test]
@@ -604,10 +636,16 @@ fn the_levels_have_clear_names_ids_and_distinct_explanations() {
     assert_eq!(serde_json::to_string(&two).unwrap(), "\"act\"");
     assert_eq!(serde_json::to_string(&three).unwrap(), "\"fullAuto\"");
     assert_eq!(three.label(), "Full auto");
-    assert!(three
-        .explanation()
-        .contains("payment or a card number still asks"));
+    for needle in [
+        "A payment, a card number, a banking or payment site",
+        "a browser rule you wrote to be asked",
+        "a suspected prompt injection, or data taken from another site",
+        "still ask you, every time",
+    ] {
+        assert!(three.explanation().contains(needle), "{needle}");
+    }
     assert!(BrowserLevel::FULL_AUTO_WARNING.contains("prompt injection"));
+    assert!(BrowserLevel::FULL_AUTO_WARNING.contains("still ask"));
     assert!(BrowserLevel::FULL_AUTO_WARNING.contains("browser profile kept for this Mono"));
     // Off by default, and a roster without it keeps Act for me.
     assert_ne!(BrowserLevel::default(), BrowserLevel::FullAuto);
