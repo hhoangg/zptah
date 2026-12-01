@@ -18,13 +18,14 @@ impl AuthMethod {
         match self {
             Self::SetupToken => Some(ClaudeCredential::SetupToken),
             Self::ApiKey => Some(ClaudeCredential::ApiKey),
-            Self::Keep | Self::Browser | Self::BrowserCode => None,
+            Self::Keep | Self::Browser | Self::BrowserCode | Self::DeviceCode => None,
         }
     }
     /// How a browser sign-in under this selection reaches the user.
     pub(super) fn mode(self) -> accounts::SignInMode {
         match self {
             Self::BrowserCode => accounts::SignInMode::Code,
+            Self::DeviceCode => accounts::SignInMode::Device,
             _ => accounts::SignInMode::Browser,
         }
     }
@@ -47,9 +48,11 @@ impl AuthMethod {
             (true, Self::SetupToken) => "Add with token",
             (true, Self::ApiKey) => "Add with API key",
             (true, Self::BrowserCode) => "Sign in with code and add",
+            (true, Self::DeviceCode) => "Add with device code",
             (true, _) => "Sign in and add",
             (false, Self::Browser) => "Save and sign in",
             (false, Self::BrowserCode) => "Save and sign in with code",
+            (false, Self::DeviceCode) => "Save and sign in with device code",
             (false, Self::SetupToken) => "Save token",
             (false, Self::ApiKey) => "Save API key",
             (false, Self::Keep) => "Save",
@@ -58,7 +61,13 @@ impl AuthMethod {
 }
 
 /// The sign-in options dropdown: browser, browser with a pasted code, token, key.
-fn auth_menu_items(existing: bool) -> Vec<(AuthMethod, &'static str)> {
+fn auth_menu_items(kind: Kind, existing: bool) -> Vec<(AuthMethod, &'static str)> {
+    if kind == Kind::Codex {
+        return vec![
+            (AuthMethod::Browser, "Sign in with browser"),
+            (AuthMethod::DeviceCode, "Sign in with device code"),
+        ];
+    }
     let mut items = Vec::new();
     if existing {
         items.push((AuthMethod::Keep, "Keep current sign-in"));
@@ -83,12 +92,14 @@ pub(super) fn offers_code_sign_in(kind: Kind) -> bool {
 }
 
 impl Accounts {
-    /// True for the editor of a named Claude account, which offers the
+    /// True for the editor of a named Claude account, and for adding an
+    /// account of a provider with a device-code sign-in (Codex): both offer the
     /// sign-in options menu. The default account and other providers do not.
     pub(super) fn has_auth_options(&self) -> bool {
-        self.editor
-            .as_ref()
-            .is_some_and(|e| e.kind == Kind::Claude && e.id.as_deref() != Some(accounts::DEFAULT))
+        self.editor.as_ref().is_some_and(|e| match e.kind {
+            Kind::Claude => e.id.as_deref() != Some(accounts::DEFAULT),
+            kind => e.id.is_none() && accounts::offers_device_code(kind),
+        })
     }
     /// Whether the primary button can be pressed, beyond the working state.
     pub(super) fn editor_ready(&self, cx: &App) -> bool {
@@ -133,14 +144,26 @@ impl Accounts {
     /// The footer add-account buttons: "Sign in and add account" and, for
     /// Claude, "Sign in with code". The pick decides how the sign-in runs.
     pub(super) fn submit_footer_editor(&mut self, code: bool, cx: &mut Context<Self>) {
-        if let Some(editor) = &mut self.editor
-            && editor.kind == Kind::Claude
-        {
-            editor.auth = if code {
+        self.submit_footer_editor_with(
+            if code {
                 AuthMethod::BrowserCode
             } else {
                 AuthMethod::Browser
-            };
+            },
+            cx,
+        );
+    }
+    /// The footer "Sign in with device code" button (Codex).
+    pub(super) fn submit_footer_device(&mut self, cx: &mut Context<Self>) {
+        self.submit_footer_editor_with(AuthMethod::DeviceCode, cx);
+    }
+    fn submit_footer_editor_with(&mut self, auth: AuthMethod, cx: &mut Context<Self>) {
+        if let Some(editor) = &mut self.editor
+            && (editor.kind == Kind::Claude || accounts::offers_device_code(editor.kind))
+            && (auth != AuthMethod::DeviceCode || accounts::offers_device_code(editor.kind))
+            && (auth != AuthMethod::BrowserCode || editor.kind == Kind::Claude)
+        {
+            editor.auth = auth;
         }
         self.submit_editor(cx);
     }
@@ -155,7 +178,7 @@ impl Accounts {
             cx.notify();
             return;
         }
-        let items = auth_menu_items(editor.id.is_some());
+        let items = auth_menu_items(editor.kind, editor.id.is_some());
         let current = editor.auth;
         let actions = items
             .iter()
@@ -505,7 +528,7 @@ mod tests {
     fn the_code_choice_is_offered_for_claude_only_and_selects_code_mode() {
         use AuthMethod::*;
         let labels = |existing| -> Vec<_> {
-            auth_menu_items(existing)
+            auth_menu_items(Kind::Claude, existing)
                 .into_iter()
                 .map(|(_, l)| l)
                 .collect()
@@ -527,6 +550,22 @@ mod tests {
         }
         assert_eq!(BrowserCode.mode(), accounts::SignInMode::Code);
         assert!(BrowserCode.credential().is_none());
+    }
+
+    #[test]
+    fn codex_offers_browser_and_device_code_and_device_code_selects_device_mode() {
+        let labels: Vec<_> = auth_menu_items(Kind::Codex, false)
+            .into_iter()
+            .map(|(_, l)| l)
+            .collect();
+        assert_eq!(labels, ["Sign in with browser", "Sign in with device code"]);
+        assert_eq!(AuthMethod::DeviceCode.mode(), accounts::SignInMode::Device);
+        assert!(AuthMethod::DeviceCode.credential().is_none());
+        assert_eq!(
+            AuthMethod::DeviceCode.button_label(true),
+            "Add with device code"
+        );
+        assert_eq!(AuthMethod::Browser.mode(), accounts::SignInMode::Browser);
     }
 
     #[test]
@@ -642,6 +681,7 @@ mod tests {
                     adding: Some(Book::default().add(Kind::Claude, "Adding").unwrap()),
                     started: Instant::now(),
                     code: None,
+                    device: None,
                 });
                 accounts.working = true;
                 accounts.cancel_editor(window, cx);
@@ -684,6 +724,7 @@ mod tests {
                     adding: None,
                     started: Instant::now(),
                     code: None,
+                    device: None,
                 });
                 accounts.start_edit(
                     Kind::Claude,
