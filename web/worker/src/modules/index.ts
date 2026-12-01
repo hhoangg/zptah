@@ -14,6 +14,7 @@ import * as invitesCleanup from "./invites/cleanup.ts";
 import * as meCleanup from "./me/cleanup.ts";
 import * as pairingCleanup from "./pairing/cleanup.ts";
 import * as passkeysCleanup from "./passkeys/cleanup.ts";
+import * as peersCleanup from "./peers/cleanup.ts";
 import * as pushCleanup from "./push/cleanup.ts";
 import * as ratelimitCleanup from "./ratelimit/cleanup.ts";
 import * as recoveryCleanup from "./recovery/cleanup.ts";
@@ -30,6 +31,7 @@ import { routes as invites } from "./invites/index.ts";
 import { routes as me } from "./me/index.ts";
 import { routes as pairing } from "./pairing/index.ts";
 import { routes as passkeys } from "./passkeys/index.ts";
+import { routes as peers } from "./peers/index.ts";
 import { routes as push } from "./push/index.ts";
 import { routes as recovery } from "./recovery/index.ts";
 import { routes as relay } from "./relay/index.ts";
@@ -56,6 +58,7 @@ export const MODULES = {
   desktops: { routes: desktops, cleanup: desktopsCleanup.cleanup },
   devices: { routes: devices, cleanup: devicesCleanup.cleanup },
   grants: { routes: grants, cleanup: grantsCleanup.cleanup },
+  peers: { routes: peers, cleanup: peersCleanup.cleanup },
   push: { routes: push, cleanup: pushCleanup.cleanup },
   relay: { routes: relay, cleanup: relayCleanup.cleanup },
 } as const satisfies Record<string, ModuleEntry>;

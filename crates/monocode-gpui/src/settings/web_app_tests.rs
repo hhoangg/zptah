@@ -13,14 +13,14 @@ use monocode_core::mobile::{
 };
 use std::{cell::RefCell, rc::Rc};
 
-const FP: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+pub(super) const FP: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const LINK: &str = "https://zptah.app/pair/ABCD-EFGH#fp=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 /// The same placement as Shell: the page is a child and the dialogs belong
 /// to the window.
-struct Preview {
-    settings: Entity<SettingsView>,
-    events: Rc<RefCell<Vec<String>>>,
+pub(super) struct Preview {
+    pub(super) settings: Entity<SettingsView>,
+    pub(super) events: Rc<RefCell<Vec<String>>>,
     _changes: Subscription,
     _events: Subscription,
 }
@@ -70,11 +70,34 @@ fn tag(event: &SettingsEvent) -> Option<String> {
             projects,
             monos,
         } => format!("web-selection:{device_id}:{projects:?}:{monos:?}"),
+        SettingsEvent::PeerSetEnabled(on) => format!("peers-enabled:{on}"),
+        SettingsEvent::PeerSetAcceptCommands(on) => format!("peers-accept:{on}"),
+        SettingsEvent::PeerConfirm {
+            fingerprint,
+            permission,
+            projects,
+            monos,
+            accept_commands,
+        } => format!(
+            "peer-confirm:{fingerprint}:{permission:?}:{projects:?}:{monos:?}:{accept_commands}"
+        ),
+        SettingsEvent::PeerSetAccess {
+            device_id,
+            permission,
+            projects,
+            monos,
+            accept_commands,
+        } => format!(
+            "peer-access:{device_id}:{permission:?}:{projects:?}:{monos:?}:{accept_commands}"
+        ),
+        SettingsEvent::PeerDeny(fp) => format!("peer-deny:{fp}"),
+        SettingsEvent::PeerRevoke(id) => format!("peer-revoke:{id}"),
+        SettingsEvent::PeerAllowAgain(fp) => format!("peer-allow-again:{fp}"),
         _ => return None,
     })
 }
 
-fn preview(cx: &mut TestAppContext) -> WindowHandle<Preview> {
+pub(super) fn preview(cx: &mut TestAppContext) -> WindowHandle<Preview> {
     let window = cx.update(|cx| {
         cx.open_window(
             WindowOptions {
@@ -125,7 +148,7 @@ fn preview(cx: &mut TestAppContext) -> WindowHandle<Preview> {
     window
 }
 
-fn set_web(
+pub(super) fn set_web(
     window: &WindowHandle<Preview>,
     visual: &mut VisualTestContext,
     f: impl FnOnce(&mut SettingsContext),
@@ -144,7 +167,7 @@ fn set_web(
     visual.run_until_parked();
 }
 
-fn click(visual: &mut VisualTestContext, selector: &'static str) {
+pub(super) fn click(visual: &mut VisualTestContext, selector: &'static str) {
     let bounds = visual
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("{selector} is not drawn"));
@@ -166,7 +189,10 @@ fn press(visual: &mut VisualTestContext, key: &str) {
     visual.run_until_parked();
 }
 
-fn events(window: &WindowHandle<Preview>, visual: &mut VisualTestContext) -> Vec<String> {
+pub(super) fn events(
+    window: &WindowHandle<Preview>,
+    visual: &mut VisualTestContext,
+) -> Vec<String> {
     window
         .update(visual, |preview, _, _| preview.events.borrow().clone())
         .unwrap()
@@ -183,7 +209,7 @@ fn ticket() -> PairTicket {
     }
 }
 
-fn paired() -> WebStatus {
+pub(super) fn paired() -> WebStatus {
     WebStatus {
         enabled: true,
         state: WebState::Connected,
@@ -209,6 +235,7 @@ fn device(id: &str, permission: Permission) -> Device {
         server_device_id: Some("srv-1".into()),
         created_at: Some(1),
         last_seen: Some(2),
+        accept_commands: false,
     }
 }
 

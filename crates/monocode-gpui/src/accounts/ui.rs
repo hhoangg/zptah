@@ -25,6 +25,42 @@ fn account_button(
 }
 
 impl Accounts {
+    /// The primary button of the Settings inline editor. While a sign-in runs the wait text
+    /// comes from `waiting_label`, so every surface agrees.
+    pub(super) fn editor_submit_label(
+        &self,
+        adding: bool,
+        options: bool,
+        auth: super::AuthMethod,
+    ) -> &'static str {
+        if self.working && (adding || options) {
+            if options
+                && !matches!(
+                    auth,
+                    super::AuthMethod::Browser
+                        | super::AuthMethod::BrowserCode
+                        | super::AuthMethod::DeviceCode
+                )
+            {
+                "Saving…"
+            } else if self.signin.is_some() && auth != super::AuthMethod::Browser {
+                self.waiting_label()
+            } else if auth == super::AuthMethod::BrowserCode {
+                "Waiting for code…"
+            } else if auth == super::AuthMethod::DeviceCode {
+                "Getting a device code…"
+            } else {
+                "Waiting for browser…"
+            }
+        } else if options {
+            auth.button_label(adding)
+        } else if adding {
+            "Sign in and add"
+        } else {
+            "Save"
+        }
+    }
+
     fn editor_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(editor) = &self.editor else {
             return div().into_any_element();
@@ -108,11 +144,7 @@ impl Accounts {
                         ))
                     })
                     .child(if self.working {
-                        if self.code_mode_running() {
-                            "Waiting for code…"
-                        } else {
-                            "Waiting for browser…"
-                        }
+                        self.waiting_label()
                     } else {
                         "Sign in and add account"
                     })
@@ -147,6 +179,35 @@ impl Accounts {
                             .child("Opens a page that shows a code to paste back here."),
                     )
                 })
+                .when(accounts::offers_device_code(editor.kind), |d| {
+                    d.child(
+                        secondary_button(
+                            "save-account-edit-with-device-code",
+                            "Sign in with device code",
+                            false,
+                            self.working || editor.input.read(cx).content.trim().is_empty(),
+                        )
+                        .mt_2()
+                        .h_8()
+                        .w_full()
+                        .rounded_lg()
+                        .justify_center()
+                        .text_size(px(11.))
+                        .child("Sign in with device code")
+                        .on_click(cx.listener(|this, _, _, cx| this.submit_footer_device(cx))),
+                    )
+                    .child(
+                        div()
+                            .mt_1()
+                            .px_1()
+                            .text_size(px(10.))
+                            .line_height(px(16.))
+                            .text_color(content(0.4))
+                            .child(
+                                "Shows a code to enter on any device. Opens no browser by itself.",
+                            ),
+                    )
+                })
                 .children(self.inline_code_entry(cx))
                 .children(self.error.as_ref().map(|error| {
                     div()
@@ -164,26 +225,7 @@ impl Accounts {
         let ready = self.editor_ready(cx);
         let auth = editor.auth;
         let disabled = self.working || !ready;
-        let label = if self.working && (adding || options) {
-            if options
-                && !matches!(
-                    auth,
-                    super::AuthMethod::Browser | super::AuthMethod::BrowserCode
-                )
-            {
-                "Saving…"
-            } else if auth == super::AuthMethod::BrowserCode {
-                "Waiting for code…"
-            } else {
-                "Waiting for browser…"
-            }
-        } else if options {
-            auth.button_label(adding)
-        } else if adding {
-            "Sign in and add"
-        } else {
-            "Save"
-        };
+        let label = self.editor_submit_label(adding, options, auth);
         let spinner = self.working;
         let submit = primary_button("save-account-edit", label, disabled)
             .ml_1()
@@ -1055,10 +1097,8 @@ impl Render for Accounts {
             )
         } else if failed {
             "Authentication required".into()
-        } else if signin_mode == accounts::SignInMode::Code {
-            "Waiting for code…".into()
         } else {
-            "Waiting for browser…".into()
+            self.waiting_label().into()
         };
         let error = signin.error.clone();
         let retry_id = signin.profile.id.clone();
@@ -1146,6 +1186,8 @@ impl Render for Accounts {
                             } else {
                                 if signin_mode == accounts::SignInMode::Code {
                                     "Sign in in your browser, then paste the code shown there."
+                                } else if signin_mode == accounts::SignInMode::Device {
+                                    "Enter the one-time code on the page below. No browser opens by itself."
                                 } else {
                                     "The provider CLI opens its browser to complete sign-in."
                                 }
@@ -1160,6 +1202,8 @@ impl Render for Accounts {
                                 "Retry sign-in"
                             } else if signin_mode == accounts::SignInMode::Code {
                                 "Waiting for code"
+                            } else if signin_mode == accounts::SignInMode::Device {
+                                "Waiting for sign-in"
                             } else {
                                 "Waiting for browser"
                             },
@@ -1171,10 +1215,8 @@ impl Render for Accounts {
                             "Continue"
                         } else if failed {
                             "Retry sign-in"
-                        } else if signin_mode == accounts::SignInMode::Code {
-                            "Waiting for code…"
                         } else {
-                            "Waiting for browser…"
+                            self.waiting_label()
                         })
                         .on_click(cx.listener(
                             move |this, _, window, cx| {
@@ -1194,6 +1236,7 @@ impl Render for Accounts {
                         )),
                     )
                     .children(self.code_entry("provider-signin", true, cx))
+                    .children(self.device_entry("provider-signin", true, cx))
                     .children(error.map(|error| {
                         div()
                             .id("provider-signin-error")

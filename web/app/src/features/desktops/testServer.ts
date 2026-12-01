@@ -6,12 +6,14 @@ import { createMockServer } from "@/features/accounts/mock/transport";
 import type { ApiTransport } from "@/features/accounts/api";
 import { base64UrlDecode } from "@/link/base64url";
 import { fingerprint } from "@/link/fingerprint";
-import type { DesktopSummary, DeviceSummary, Grant } from "./api";
+import type { DesktopSummary, DeviceSummary, Grant, Peer } from "./api";
 
 export interface FakeServerOptions {
   desktops?: DesktopSummary[];
   devices?: DeviceSummary[];
   grants?: Record<string, Grant[]>;
+  /** Peer links by desktop id (as primary or as executor). */
+  peers?: Record<string, Peer[]>;
   /** Directory public keys (base64url, 32 bytes) per desktop id, for the verify page. Others get a fixed short key. */
   publicKeys?: Record<string, string>;
   /** What the directory CLAIMS as `fingerprint` per desktop id (default: the real SHA-256 of the key). For tests of a lying directory. */
@@ -25,12 +27,15 @@ export interface FakeServer {
   desktops: DesktopSummary[];
   devices: DeviceSummary[];
   grants: Record<string, Grant[]>;
+  peers: Record<string, Peer[]>;
   calls: Array<{ method: string; path: string; body: unknown }>;
   /** Paths answered with 409 `conflict`. */
   conflicts: Set<string>;
   reauths: number;
   /** Tickets handed out by the selection-ticket route, in order. */
   tickets: string[];
+  /** Claim tickets handed out by the peer link route, in order. */
+  claims: string[];
 }
 
 export const FP_A = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
@@ -42,6 +47,26 @@ export function desktop(over: Partial<DesktopSummary> = {}): DesktopSummary {
 
 export function grant(over: Partial<Grant> = {}): Grant {
   return { deviceId: "dev1", deviceName: "Chrome on macOS", fingerprint: FP_A, state: "confirmed", permission: "read", requestedPermission: null, confirmedAt: 1_700_000_000, updatedAt: 1_700_000_000, ...over };
+}
+
+export function peer(over: Partial<Peer> = {}): Peer {
+  return {
+    peerId: "peer1",
+    role: "executor",
+    primaryDesktopId: "d2",
+    primaryName: "Linux box",
+    primaryFingerprint: FP_B,
+    executorDesktopId: "d1",
+    executorName: "Studio Mac",
+    state: "confirmed",
+    permission: "read",
+    requestedPermission: null,
+    claimable: false,
+    confirmedAt: 1_700_000_000,
+    createdAt: 1_700_000_000,
+    updatedAt: 1_700_000_000,
+    ...over,
+  };
 }
 
 export function device(over: Partial<DeviceSummary> = {}): DeviceSummary {
@@ -65,10 +90,12 @@ export function createFakeServer(options: FakeServerOptions = {}): FakeServer {
     desktops: options.desktops ?? [],
     devices: options.devices ?? [],
     grants: options.grants ?? {},
+    peers: options.peers ?? {},
     calls: [],
     conflicts: new Set(),
     reauths: 0,
     tickets: [],
+    claims: [],
     transport: async (url, init) => {
       const method = init.method ?? "GET";
       const path = url.split("?")[0] ?? url;
@@ -121,6 +148,35 @@ export function createFakeServer(options: FakeServerOptions = {}): FakeServer {
           if (blocked) return blocked;
           server.desktops = server.desktops.filter((item) => item.id !== id);
           return json(200, { ok: true });
+        }
+      }
+      if (parts[3] === "peers") {
+        const list = (server.peers[id] ??= []);
+        if (parts.length === 4 && method === "GET") return json(200, { peers: list });
+        // Like the real route: a link is fresh, needs another desktop of the account, and replaces the pair's earlier row.
+        if (parts.length === 4 && method === "POST") {
+          const blocked = gate();
+          if (blocked) return blocked;
+          const primaryDesktopId = (body as { primaryDesktopId: string }).primaryDesktopId;
+          const primary = server.desktops.find((item) => item.id === primaryDesktopId);
+          if (!primary || primaryDesktopId === id) return error(404, "not_found");
+          const created = peer({ peerId: `peer-${server.claims.length + 1}`, primaryDesktopId, primaryName: primary.name, executorName: target.name, state: "pending", permission: null, confirmedAt: null, claimable: true });
+          server.peers[id] = [...list.filter((item) => item.primaryDesktopId !== primaryDesktopId), created];
+          const ticket = `claim-${server.claims.length + 1}`;
+          server.claims.push(ticket);
+          return json(201, { peer: created, claim: { ticket, expiresAt: 1_900_000_000 } });
+        }
+        if (parts.length === 5 && method === "PUT") {
+          const current = list.find((item) => item.peerId === parts[4]);
+          if (!current) return error(404, "not_found");
+          const put = body as { requestedPermission?: "read" | "control"; state?: "revoked" };
+          if (put.state === "revoked") {
+            const blocked = gate();
+            if (blocked) return blocked;
+            current.state = "revoked";
+            current.claimable = false;
+          }
+          return json(200, { peer: current });
         }
       }
       if (parts[3] === "grants") {

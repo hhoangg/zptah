@@ -329,5 +329,60 @@ pub(crate) fn wipe_web(database: &Path, account: &str) -> Result<(), String> {
     }
 }
 
+// ---- Peer tokens (the desktop peers feature) ----
+
+const PEER_TOKEN_UNREADABLE: &str =
+    "Cannot read the desktop peer token: the saved token is damaged or its key file is unreadable.";
+const PEER_TOKEN_SAVE_FAILED: &str = "Could not save the desktop peer token.";
+
+/// The row key of the peer token of the pair `peer_id` for this config file. It differs from the
+/// mobile and web rows, so the three never share a key.
+pub(crate) fn peer_account_for(config_path: &Path, peer_id: &str) -> String {
+    format!("peer:{peer_id}:{}", config_path.display())
+}
+
+/// A different binding from the other rows', so a row of one kind can never be opened as another.
+fn peer_associated_data(account: &str) -> Vec<u8> {
+    format!("monoptah-peer-token-v1\0{account}").into_bytes()
+}
+
+/// Seals the peer token of one (primary, executor) pair, next to the web identity and never in
+/// `peer-links` or `mobile-access.json`. Replaces an earlier token of the same pair.
+pub(crate) fn save_peer_token(database: &Path, account: &str, token: &str) -> Result<(), String> {
+    let conn = open_existing(database)?;
+    conn.execute_batch(MOBILE_IDENTITY_TABLE)
+        .map_err(|_| PEER_TOKEN_SAVE_FAILED.to_owned())?;
+    let (nonce, ciphertext) =
+        sealed::seal(database, &peer_associated_data(account), token.as_bytes())
+            .map_err(|_| PEER_TOKEN_SAVE_FAILED.to_owned())?;
+    conn.execute(
+        "INSERT OR REPLACE INTO mobile_identity(account, nonce, ciphertext) VALUES(?1, ?2, ?3)",
+        params![account, nonce.as_slice(), ciphertext],
+    )
+    .map_err(|_| PEER_TOKEN_SAVE_FAILED.to_owned())?;
+    Ok(())
+}
+
+/// The sealed peer token. `Ok(None)` means none was saved.
+pub(crate) fn load_peer_token(
+    database: &Path,
+    account: &str,
+) -> Result<Option<Zeroizing<String>>, String> {
+    let conn = open_existing(database)?;
+    let Some(row) = read_row(&conn, account)? else {
+        return Ok(None);
+    };
+    let plain = sealed::open(database, &peer_associated_data(account), &row.0, &row.1)
+        .map_err(|_| PEER_TOKEN_UNREADABLE.to_owned())?;
+    String::from_utf8(plain.to_vec())
+        .map(|text| Some(Zeroizing::new(text)))
+        .map_err(|_| PEER_TOKEN_UNREADABLE.to_owned())
+}
+
+/// Removes one peer token row. Removing a row that is not there succeeds.
+pub(crate) fn wipe_peer_token(database: &Path, account: &str) -> Result<(), String> {
+    wipe_web(database, account)
+}
+
 #[cfg(test)]
 pub(crate) mod tests;

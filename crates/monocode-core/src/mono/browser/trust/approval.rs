@@ -385,8 +385,11 @@ impl ApprovalQueue {
             screenshot: request.screenshot,
             offer_conversation: request.offer_conversation,
         };
+        let card = pending.clone();
         self.lock().open.push(Open { pending, reply });
         self.notify();
+        // A paired web device can answer it while the user is away (`remote`).
+        super::remote::notify(&card);
         let started = Instant::now();
         let outcome = loop {
             let left = timeout.saturating_sub(started.elapsed());
@@ -427,6 +430,16 @@ pub fn queue_for(mono_id: &str) -> Arc<ApprovalQueue> {
         .entry(mono_id.to_owned())
         .or_insert_with(|| ApprovalQueue::new(mono_id))
         .clone()
+}
+
+/// The queue of a Mono if it has one, never creating it (a device naming any id must not grow the
+/// registry).
+pub fn existing_queue(mono_id: &str) -> Option<Arc<ApprovalQueue>> {
+    registry()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(mono_id)
+        .cloned()
 }
 
 /// Every open card of every Mono, oldest first (for the attention badge and the notification).

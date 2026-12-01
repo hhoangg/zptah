@@ -22,6 +22,8 @@ fn state_of(state: &ProposalState) -> (&'static str, Option<&str>) {
         ProposalState::Refused(reason) => ("refused", Some(reason)),
         ProposalState::NotAttempted => ("notAttempted", None),
         ProposalState::Failed(reason) => ("failed", Some(reason)),
+        ProposalState::QueuedAtPeer => ("queuedAtPeer", None),
+        ProposalState::Unknown => ("unknown", None),
     }
 }
 
@@ -30,10 +32,23 @@ impl Monos {
     pub(crate) fn chief_web_proposal(&self, proposal: &Proposal, notes: &[&str]) -> Value {
         let (state, reason) = state_of(&proposal.state);
         let route = match &proposal.route {
-            Route::ViaMono { mono_id } => json!({
+            Route::ViaMono {
+                mono_id,
+                desktop_id: None,
+            } => json!({
                 "type": "viaMono",
                 "monoId": mono_id,
                 "monoName": self.roster.get(mono_id).map_or_else(|| "Unknown Mono".to_owned(), Mono::label),
+            }),
+            // A Mono of another desktop: never looked up in this roster.
+            Route::ViaMono {
+                mono_id,
+                desktop_id: Some(desktop_id),
+            } => json!({
+                "type": "viaMono",
+                "monoId": mono_id,
+                "monoName": "Unknown Mono",
+                "desktopId": desktop_id,
             }),
             Route::Direct => json!({"type": "direct"}),
         };

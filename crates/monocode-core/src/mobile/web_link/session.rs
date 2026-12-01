@@ -16,6 +16,7 @@ use zeroize::Zeroizing;
 
 use super::frame::{
     split_message, Frame, FrameType, Plaintext, Pushed, Reassembler, MAX_REQUEST_BYTES,
+    PEER_CHANNEL_MIN,
 };
 use super::noise::{fingerprint, is_low_order, Responder, Transport};
 use crate::mobile::host::Device;
@@ -57,8 +58,17 @@ pub struct SessionKey {
 #[derive(Clone, Debug, PartialEq)]
 #[allow(clippy::large_enum_variant)] // short-lived value, boxing only hurts callers
 pub enum Lookup {
-    Confirmed { device: Device },
-    Pending,
+    Confirmed {
+        device: Device,
+    },
+    /// A device the server lists as waiting for the owner. `kind` is the kind of the pending
+    /// row (`Web` or `Peer`) and `relay_id` the relay id of that row, taken from the table of
+    /// that kind (`devices` for a browser, `desktop_peers` for a peer). The table checks both
+    /// against the handshake, so a peer id never opens a browser row and the other way round.
+    Pending {
+        kind: DeviceKind,
+        relay_id: String,
+    },
     Unknown,
 }
 
@@ -118,7 +128,17 @@ impl std::error::Error for SendError {}
 
 enum Mode {
     Ready(Box<Device>),
-    Pending { since: u64 },
+    Pending { since: u64, kind: DeviceKind },
+}
+
+/// Whether a row of `kind` may be answered on `channel`: a browser on any channel, a peer
+/// desktop only in the peer range (which the relay enforces for peer sockets).
+fn kind_may_use_channel(kind: DeviceKind, channel: u16) -> bool {
+    match kind {
+        DeviceKind::Web => true,
+        DeviceKind::Peer => channel >= PEER_CHANNEL_MIN,
+        DeviceKind::Phone => false,
+    }
 }
 
 struct Session {
@@ -145,7 +165,7 @@ fn audit_link(session: &Session, connected: bool) {
         },
         &device.id,
         &device.fingerprint,
-        crate::mobile::audit::Transport::Web,
+        device.kind.into(),
         None,
     );
 }
@@ -408,20 +428,32 @@ impl SessionTable {
         let relay_id = relay_device_id(&key.device_id);
         let mode = match (self.directory)(&fp, &relay_id) {
             Lookup::Confirmed { device } => {
-                // A web row must name the relay device id it was confirmed
-                // under; a row without one is not reachable at all.
+                // The row must name the relay id it was confirmed under (a row without one is
+                // not reachable at all), and its kind decides where it may be answered.
                 let id_matches = device.server_device_id.as_deref() == Some(relay_id.as_str());
-                if device.kind != DeviceKind::Web || !id_matches {
+                if !id_matches || !kind_may_use_channel(device.kind, key.channel) {
                     return None;
                 }
                 Mode::Ready(Box::new(device))
             }
-            Lookup::Pending => {
+            Lookup::Pending {
+                kind,
+                relay_id: row_id,
+            } => {
+                // A pending row of a kind that may not use this channel gets no pending state,
+                // and neither does one under another relay id than the row names.
+                if !kind_may_use_channel(kind, key.channel)
+                    || !row_id.eq_ignore_ascii_case(&relay_id)
+                {
+                    return None;
+                }
                 // Other keys' sessions only: this key's own old session is
                 // replaced, and the eviction victim removed, if the handshake
-                // succeeds.
+                // succeeds. Caps count per kind.
                 let pending = |(k, s): &(&SessionKey, &Session)| {
-                    **k != key && Some(**k) != victim && matches!(s.mode, Mode::Pending { .. })
+                    **k != key
+                        && Some(**k) != victim
+                        && matches!(s.mode, Mode::Pending { kind: other, .. } if other == kind)
                 };
                 let total = self.sessions.iter().filter(pending).count();
                 let own = self
@@ -432,7 +464,7 @@ impl SessionTable {
                 if total >= MAX_PENDING_TOTAL || own >= MAX_PENDING_PER_FINGERPRINT {
                     return None;
                 }
-                Mode::Pending { since: now }
+                Mode::Pending { since: now, kind }
             }
             Lookup::Unknown => return None,
         };
@@ -480,7 +512,14 @@ impl SessionTable {
 
     /// `state_message` for the given toggles: the capabilities follow them.
     fn state_message_with(&self, mode: &Mode, flags: &PolicyFlags) -> Value {
+        // A peer desktop speaks `PEER_METHODS`, not the browser's methods: it is offered none of
+        // the browser capabilities.
         let capabilities = match mode {
+            Mode::Ready(device) if device.kind == DeviceKind::Peer => Vec::new(),
+            Mode::Pending {
+                kind: DeviceKind::Peer,
+                ..
+            } => Vec::new(),
             Mode::Ready(device) => policy::device_capabilities(flags, device),
             Mode::Pending { .. } => policy::capabilities(flags),
         };
@@ -589,7 +628,7 @@ impl SessionTable {
                 let idle = now_ms.saturating_sub(s.last_activity) >= IDLE_LIMIT_MS;
                 let pending = matches!(
                     s.mode,
-                    Mode::Pending { since } if now_ms.saturating_sub(since) >= PENDING_TIMEOUT_MS
+                    Mode::Pending { since, .. } if now_ms.saturating_sub(since) >= PENDING_TIMEOUT_MS
                 );
                 idle || pending || s.reassembler.check_timeouts(now_ms).is_err()
             })
@@ -661,7 +700,10 @@ impl SessionTable {
         let Some(session) = self.sessions.get_mut(&key) else {
             return Vec::new();
         };
-        if !matches!(session.mode, Mode::Pending { .. }) {
+        // Only a pending session of the device's own kind becomes ready.
+        if !matches!(session.mode, Mode::Pending { kind, .. } if kind == device.kind)
+            || !kind_may_use_channel(device.kind, key.channel)
+        {
             return Vec::new();
         }
         session.mode = Mode::Ready(Box::new(device));
@@ -698,6 +740,7 @@ mod tests {
             server_device_id: server.map(str::to_string),
             created_at: None,
             last_seen: None,
+            accept_commands: false,
         }
     }
 
@@ -742,18 +785,46 @@ mod tests {
             DESKTOP,
             "Test Desktop",
             "1.2.3",
-            Box::new(move |fp, _relay| {
-                d.lock()
-                    .unwrap()
-                    .get(fp)
-                    .cloned()
-                    .unwrap_or(Lookup::Unknown)
+            Box::new(move |fp, relay| {
+                match d.lock().unwrap().get(fp).cloned() {
+                    // A pending row that names relay id "*" stands for "whatever id the
+                    // key comes in under" (tests that reuse one key under several ids).
+                    Some(Lookup::Pending { kind, relay_id }) if relay_id == "*" => {
+                        Lookup::Pending {
+                            kind,
+                            relay_id: relay.to_owned(),
+                        }
+                    }
+                    Some(found) => found,
+                    None => Lookup::Unknown,
+                }
             }),
         );
         H {
             table,
             dir,
             desktop_pub,
+        }
+    }
+
+    fn pending_web(dev: &Dev) -> Lookup {
+        Lookup::Pending {
+            kind: DeviceKind::Web,
+            relay_id: relay_device_id(&dev.id),
+        }
+    }
+
+    fn pending_any_id(kind: DeviceKind) -> Lookup {
+        Lookup::Pending {
+            kind,
+            relay_id: "*".into(),
+        }
+    }
+
+    fn pending_peer(dev: &Dev) -> Lookup {
+        Lookup::Pending {
+            kind: DeviceKind::Peer,
+            relay_id: relay_device_id(&dev.id),
         }
     }
 
@@ -927,7 +998,10 @@ mod tests {
         h.confirmed(&dev);
         let _ = h.connect(&dev, 7, 1_000);
         assert_eq!(h.table.ready_sessions(), vec![(dev.key(7), dev.fp())]);
-        let mode = Mode::Pending { since: 0 };
+        let mode = Mode::Pending {
+            since: 0,
+            kind: DeviceKind::Web,
+        };
         policy::set_flags(PolicyFlags::default());
         assert_eq!(
             h.table.state_message(&mode)["capabilities"],
@@ -1004,7 +1078,10 @@ mod tests {
             remote_git_push: true,
             ..PolicyFlags::default()
         };
-        let pending = Mode::Pending { since: 0 };
+        let pending = Mode::Pending {
+            since: 0,
+            kind: DeviceKind::Web,
+        };
         assert_eq!(
             h.table.state_message_with(&pending, &flags)["capabilities"],
             json!([
@@ -1168,7 +1245,7 @@ mod tests {
     fn pending_gets_state_ignores_requests_and_times_out() {
         let mut h = h();
         let dev = Dev::new(1);
-        h.allow(&dev, Lookup::Pending);
+        h.allow(&dev, pending_web(&dev));
         let key = dev.key(2);
         let long_name = "n".repeat(200);
         let mut init = Initiator::new(&dev.private, &h.desktop_pub, &DESKTOP, &dev.id, 2).unwrap();
@@ -1234,7 +1311,7 @@ mod tests {
     fn confirm_moves_pending_to_ready() {
         let mut h = h();
         let dev = Dev::new(1);
-        h.allow(&dev, Lookup::Pending);
+        h.allow(&dev, pending_web(&dev));
         let key = dev.key(2);
         let mut init = Initiator::new(&dev.private, &h.desktop_pub, &DESKTOP, &dev.id, 2).unwrap();
         let hs1 = init.write_hs1(br#"{"name":"x"}"#).unwrap();
@@ -1307,7 +1384,7 @@ mod tests {
             h.table.send(dev.key(1), &json!({}), 0),
             Err(SendError::UnknownSession)
         );
-        h.allow(&dev, Lookup::Pending);
+        h.allow(&dev, pending_web(&dev));
         let mut init = Initiator::new(&dev.private, &h.desktop_pub, &DESKTOP, &dev.id, 1).unwrap();
         let hs1 = init.write_hs1(br#"{"name":"x"}"#).unwrap();
         h.table.on_frame(frame(FrameType::Hs1, dev.key(1), hs1), 0);
@@ -1534,7 +1611,7 @@ mod tests {
     fn a_pending_device_at_the_channel_cap_evicts_its_least_recently_active_session() {
         let mut h = h();
         let dev = Dev::new(1);
-        h.allow(&dev, Lookup::Pending);
+        h.allow(&dev, pending_web(&dev));
         for ch in 0..MAX_CHANNELS_PER_DEVICE as u16 {
             let a = h
                 .table
@@ -1670,7 +1747,7 @@ mod tests {
     fn a_pending_session_buffers_nothing_and_still_follows_rekeys() {
         let mut h = h();
         let dev = Dev::new(1);
-        h.allow(&dev, Lookup::Pending);
+        h.allow(&dev, pending_web(&dev));
         let key = dev.key(2);
         let mut init = Initiator::new(&dev.private, &h.desktop_pub, &DESKTOP, &dev.id, 2).unwrap();
         let hs1 = init.write_hs1(br#"{"name":"x"}"#).unwrap();
@@ -1714,7 +1791,7 @@ mod tests {
     fn pending_sessions_are_capped_per_key_and_in_total() {
         let mut h = h();
         let first = Dev::new(1);
-        h.allow(&first, Lookup::Pending);
+        h.allow(&first, pending_any_id(DeviceKind::Web));
         for id in 1..=MAX_PENDING_PER_FINGERPRINT as u8 {
             let dev = same_key_other_id(&first, id);
             let a = h
@@ -1733,14 +1810,14 @@ mod tests {
         while h.table.len() < MAX_PENDING_TOTAL {
             let dev = Dev::new(next);
             next += 1;
-            h.allow(&dev, Lookup::Pending);
+            h.allow(&dev, pending_web(&dev));
             let a = h
                 .table
                 .on_frame(hs1_for(&dev, &h, 0, br#"{"name":"x"}"#), 0);
             assert_eq!(sent(&a)[0].kind, FrameType::Hs2, "{a:?}");
         }
         let over = Dev::new(250);
-        h.allow(&over, Lookup::Pending);
+        h.allow(&over, pending_web(&over));
         let a = h
             .table
             .on_frame(hs1_for(&over, &h, 0, br#"{"name":"x"}"#), 0);
@@ -1806,7 +1883,7 @@ mod tests {
         // And the cleaned name is the one the prompt gets.
         let mut h = h();
         let dev = Dev::new(1);
-        h.allow(&dev, Lookup::Pending);
+        h.allow(&dev, pending_web(&dev));
         let hs1 = hs1_for(
             &dev,
             &h,
@@ -1818,5 +1895,367 @@ mod tests {
             panic!("{actions:?}");
         };
         assert_eq!(name, "AB");
+    }
+
+    // ---- Peer desktops: the role comes from the row, the channel range decides where ----
+
+    const PEER_CH: u16 = PEER_CHANNEL_MIN;
+
+    impl H {
+        fn confirmed_peer(&self, dev: &Dev) {
+            let server = relay_device_id(&dev.id);
+            let mut row = device_row(&dev.fp(), DeviceKind::Peer, Some(&server));
+            row.projects = Some(vec!["p1".into()]);
+            row.monos = Some(vec!["m1".into()]);
+            self.allow(dev, Lookup::Confirmed { device: row });
+        }
+    }
+
+    #[test]
+    fn a_confirmed_peer_gets_hs2_on_the_peer_range_and_its_requests_carry_the_peer_row() {
+        let mut h = h();
+        let dev = Dev::new(1);
+        h.confirmed_peer(&dev);
+        let key = dev.key(PEER_CH);
+        let (mut it, msgs, _) = h.connect(&dev, PEER_CH, 1_000);
+        // No browser capability is offered to a peer.
+        assert_eq!(msgs[0]["capabilities"], json!([]));
+        assert_eq!(msgs[0]["state"], "confirmed");
+        let req = json!({"version": 1, "rid": 1, "id": "a", "method": "peer.roster", "params": {}});
+        let actions = h.table.on_frame(msg_frame(&mut it, key, &req), 2_000);
+        let [Action::Deliver {
+            device, envelope, ..
+        }] = actions.as_slice()
+        else {
+            panic!("{actions:?}");
+        };
+        assert_eq!(device.kind, DeviceKind::Peer);
+        assert_eq!(envelope, &req);
+        // The top of the range is still the peer range.
+        let top = Dev::new(2);
+        h.confirmed_peer(&top);
+        let _ = h.connect(&top, u16::MAX, 1_000);
+    }
+
+    #[test]
+    fn a_confirmed_peer_below_the_peer_range_gets_no_hs2() {
+        let mut h = h();
+        let dev = Dev::new(1);
+        h.confirmed_peer(&dev);
+        for channel in [0, 1, PEER_CH - 1] {
+            let a = h
+                .table
+                .on_frame(hs1_for(&dev, &h, channel, br#"{"name":"x"}"#), 0);
+            assert!(is_single_bye(&a, dev.key(channel)), "{channel}: {a:?}");
+        }
+        assert!(h.table.is_empty());
+    }
+
+    #[test]
+    fn a_confirmed_browser_gets_hs2_on_either_side_of_the_peer_range_and_never_peer_methods() {
+        let mut h = h();
+        let dev = Dev::new(1);
+        h.confirmed(&dev);
+        for channel in [0u16, PEER_CH - 1, PEER_CH, 0xFFFF] {
+            let key = dev.key(channel);
+            let (mut it, _, _) = h.connect(&dev, channel, 1_000);
+            let req = json!({"version": 1, "rid": 1, "id": "a", "method": "peer.roster"});
+            let actions = h.table.on_frame(msg_frame(&mut it, key, &req), 2_000);
+            let [Action::Deliver { device, .. }] = actions.as_slice() else {
+                panic!("{channel}: {actions:?}");
+            };
+            // The row is a browser: the table that serves it is the browser's, so a peer
+            // method is not open to it (and the peer table refuses a browser row).
+            assert_eq!(device.kind, DeviceKind::Web);
+            for entry in policy::PEER_METHODS {
+                assert!(
+                    policy::authorize_peer(
+                        device,
+                        entry.name,
+                        &json!({}),
+                        &policy::PeerFlags {
+                            enabled: true,
+                            accept_peer_commands: true
+                        }
+                    )
+                    .is_err(),
+                    "{}",
+                    entry.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_peer_id_presented_as_a_browser_row_and_a_browser_id_as_a_peer_row_do_not_match() {
+        let mut h = h();
+        let dev = Dev::new(1);
+        // The directory hands back a browser row confirmed under some other id.
+        let other = Dev::new(9);
+        let browser_row = device_row(
+            &dev.fp(),
+            DeviceKind::Web,
+            Some(&relay_device_id(&other.id)),
+        );
+        h.allow(
+            &dev,
+            Lookup::Confirmed {
+                device: browser_row,
+            },
+        );
+        let a = h
+            .table
+            .on_frame(hs1_for(&dev, &h, PEER_CH, br#"{"name":"x"}"#), 0);
+        assert!(is_single_bye(&a, dev.key(PEER_CH)), "{a:?}");
+        // The same for a peer row naming another id.
+        let peer_row = device_row(
+            &dev.fp(),
+            DeviceKind::Peer,
+            Some(&relay_device_id(&other.id)),
+        );
+        h.allow(&dev, Lookup::Confirmed { device: peer_row });
+        let a = h
+            .table
+            .on_frame(hs1_for(&dev, &h, PEER_CH, br#"{"name":"x"}"#), 0);
+        assert!(is_single_bye(&a, dev.key(PEER_CH)), "{a:?}");
+        // Pending rows are matched the same way, per kind.
+        for kind in [DeviceKind::Web, DeviceKind::Peer] {
+            h.allow(
+                &dev,
+                Lookup::Pending {
+                    kind,
+                    relay_id: relay_device_id(&other.id),
+                },
+            );
+            let a = h
+                .table
+                .on_frame(hs1_for(&dev, &h, PEER_CH, br#"{"name":"x"}"#), 0);
+            assert!(is_single_bye(&a, dev.key(PEER_CH)), "{kind:?}: {a:?}");
+        }
+        assert!(h.table.is_empty());
+    }
+
+    #[test]
+    fn a_pending_peer_gets_state_only_inside_the_peer_range_and_expires_with_tick() {
+        let mut h = h();
+        let dev = Dev::new(1);
+        h.allow(&dev, pending_peer(&dev));
+        // Below the range: no pending state at all.
+        let a = h
+            .table
+            .on_frame(hs1_for(&dev, &h, PEER_CH - 1, br#"{"name":"x"}"#), 0);
+        assert!(is_single_bye(&a, dev.key(PEER_CH - 1)), "{a:?}");
+        assert!(h.table.is_empty());
+        // In the range: HS2, the pending state and the prompt action.
+        let key = dev.key(PEER_CH);
+        let mut init =
+            Initiator::new(&dev.private, &h.desktop_pub, &DESKTOP, &dev.id, PEER_CH).unwrap();
+        let hs1 = init.write_hs1(br#"{"name":"Studio"}"#).unwrap();
+        let actions = h.table.on_frame(frame(FrameType::Hs1, key, hs1), 10);
+        assert!(
+            matches!(actions.last(), Some(Action::Pending { name, .. }) if name == "Studio"),
+            "{actions:?}"
+        );
+        let (_, mut it) = init.read_hs2(&sent(&actions)[0].body).unwrap();
+        let state: Value = {
+            let plain = it.decrypt(&sent(&actions)[1].body).unwrap();
+            let Plaintext::Msg(m) = Plaintext::decode(&plain).unwrap() else {
+                panic!("expected MSG");
+            };
+            serde_json::from_slice(&m).unwrap()
+        };
+        assert_eq!(state["state"], "pending");
+        assert_eq!(state["capabilities"], json!([]));
+        // A request from a pending peer reaches nobody.
+        let req = json!({"version": 1, "rid": 1, "method": "peer.roster", "params": {}});
+        assert!(h
+            .table
+            .on_frame(msg_frame(&mut it, key, &req), 20)
+            .is_empty());
+        assert!(h.table.tick(10 + PENDING_TIMEOUT_MS - 1).is_empty());
+        assert!(!h.table.tick(10 + PENDING_TIMEOUT_MS).is_empty());
+        assert!(h.table.is_empty());
+    }
+
+    #[test]
+    fn a_pending_row_of_one_kind_is_never_confirmed_by_a_device_of_the_other() {
+        let mut h = h();
+        let dev = Dev::new(1);
+        h.allow(&dev, pending_peer(&dev));
+        let key = dev.key(PEER_CH);
+        let _ = {
+            let mut init =
+                Initiator::new(&dev.private, &h.desktop_pub, &DESKTOP, &dev.id, PEER_CH).unwrap();
+            let hs1 = init.write_hs1(br#"{"name":"x"}"#).unwrap();
+            h.table.on_frame(frame(FrameType::Hs1, key, hs1), 0)
+        };
+        let browser_row = device_row(&dev.fp(), DeviceKind::Web, Some(&relay_device_id(&dev.id)));
+        assert!(h.table.confirm(key, browser_row, 1).is_empty());
+        let mut peer_row = device_row(&dev.fp(), DeviceKind::Peer, Some(&relay_device_id(&dev.id)));
+        peer_row.projects = Some(vec![]);
+        peer_row.monos = Some(vec![]);
+        assert!(!h.table.confirm(key, peer_row, 1).is_empty());
+        assert_eq!(h.table.ready_sessions(), vec![(key, dev.fp())]);
+    }
+
+    #[test]
+    fn pending_caps_are_counted_per_kind() {
+        let mut h = h();
+        // Fill the browser total.
+        for n in 0..MAX_PENDING_TOTAL as u8 {
+            let dev = Dev::new(10 + n);
+            h.allow(&dev, pending_web(&dev));
+            let a = h
+                .table
+                .on_frame(hs1_for(&dev, &h, 0, br#"{"name":"x"}"#), 0);
+            assert_eq!(sent(&a)[0].kind, FrameType::Hs2, "{a:?}");
+        }
+        let browser_over = Dev::new(100);
+        h.allow(&browser_over, pending_web(&browser_over));
+        let a = h
+            .table
+            .on_frame(hs1_for(&browser_over, &h, 0, br#"{"name":"x"}"#), 0);
+        assert!(is_single_bye(&a, browser_over.key(0)), "{a:?}");
+        // A peer still gets in: the cap of its own kind is not used up.
+        let peer = Dev::new(101);
+        h.allow(&peer, pending_peer(&peer));
+        let a = h
+            .table
+            .on_frame(hs1_for(&peer, &h, PEER_CH, br#"{"name":"x"}"#), 0);
+        assert_eq!(sent(&a)[0].kind, FrameType::Hs2, "{a:?}");
+        // And the peers fill their own total without room for one more.
+        for n in 1..MAX_PENDING_TOTAL as u8 {
+            let dev = Dev::new(110 + n);
+            h.allow(&dev, pending_peer(&dev));
+            let a = h
+                .table
+                .on_frame(hs1_for(&dev, &h, PEER_CH, br#"{"name":"x"}"#), 0);
+            assert_eq!(sent(&a)[0].kind, FrameType::Hs2, "{a:?}");
+        }
+        let peer_over = Dev::new(200);
+        h.allow(&peer_over, pending_peer(&peer_over));
+        let a = h
+            .table
+            .on_frame(hs1_for(&peer_over, &h, PEER_CH, br#"{"name":"x"}"#), 0);
+        assert!(is_single_bye(&a, peer_over.key(PEER_CH)), "{a:?}");
+    }
+
+    #[test]
+    fn a_changed_key_is_pending_again_and_a_revoke_closes_every_live_channel() {
+        let mut h = h();
+        let dev = Dev::new(1);
+        h.confirmed_peer(&dev);
+        let _ = h.connect(&dev, PEER_CH, 0);
+        let _ = h.connect(&dev, PEER_CH + 1, 0);
+        // The peer id comes back with another key: the directory knows it only as pending.
+        let (private, public) = generate_static().unwrap();
+        let fresh = Dev {
+            private,
+            public,
+            id: dev.id,
+        };
+        h.allow(&fresh, pending_peer(&fresh));
+        let a = h
+            .table
+            .on_frame(hs1_for(&fresh, &h, PEER_CH + 2, br#"{"name":"x"}"#), 5);
+        assert!(matches!(a.last(), Some(Action::Pending { .. })), "{a:?}");
+        // Revoke: every channel of the device ends with a BYE.
+        let closed = h.table.close_device(&dev.id);
+        let byes = sent(&closed);
+        assert!(byes.iter().all(|f| f.kind == FrameType::Bye));
+        assert!(h.table.live_channels(&dev.fp()).is_empty());
+    }
+
+    /// The real directory rule (`peer_access::lookup`) in front of the table: a revoke on this
+    /// desktop outlives whatever the server says until "Allow again".
+    #[test]
+    fn the_deny_list_decides_before_the_server_row_and_only_allow_again_reopens_the_door() {
+        use crate::mobile::peer_access::{lookup, PeerDenylist, PendingRow};
+        use crate::mobile::policy::PeerFlags;
+        struct World {
+            rows: Vec<Device>,
+            pending: Vec<PendingRow>,
+            flags: PeerFlags,
+            deny: PeerDenylist,
+        }
+        let dev = Dev::new(1);
+        let id = relay_device_id(&dev.id);
+        let world = Arc::new(Mutex::new(World {
+            rows: vec![{
+                let mut row = device_row(&dev.fp(), DeviceKind::Peer, Some(&id));
+                row.projects = Some(vec![]);
+                row.monos = Some(vec![]);
+                row
+            }],
+            pending: Vec::new(),
+            flags: PeerFlags {
+                enabled: true,
+                accept_peer_commands: false,
+            },
+            deny: PeerDenylist::default(),
+        }));
+        let (private, desktop_pub) = generate_static().unwrap();
+        let w = world.clone();
+        let mut table = SessionTable::new(
+            private,
+            DESKTOP,
+            "Test Desktop",
+            "1.2.3",
+            Box::new(move |fp, relay| {
+                let w = w.lock().unwrap();
+                lookup(fp, Some(relay), &w.rows, &w.pending, &w.flags, &w.deny)
+            }),
+        );
+        let hs1 = |channel: u16| {
+            let mut init =
+                Initiator::new(&dev.private, &desktop_pub, &DESKTOP, &dev.id, channel).unwrap();
+            frame(
+                FrameType::Hs1,
+                dev.key(channel),
+                init.write_hs1(br#"{"name":"x"}"#).unwrap(),
+            )
+        };
+        let a = table.on_frame(hs1(PEER_CH), 0);
+        assert_eq!(sent(&a)[0].kind, FrameType::Hs2);
+        // Revoked here while the server still lists the row as confirmed.
+        {
+            let mut w = world.lock().unwrap();
+            w.deny.add(&dev.fp(), 100);
+        }
+        let _ = table.close_device(&dev.id);
+        let a = table.on_frame(hs1(PEER_CH), 1);
+        assert!(is_single_bye(&a, dev.key(PEER_CH)), "{a:?}");
+        // A primary re-pair resets the server row to pending: still nothing.
+        {
+            let mut w = world.lock().unwrap();
+            w.rows.clear();
+            w.pending.push(PendingRow {
+                fingerprint: dev.fp(),
+                kind: DeviceKind::Peer,
+                server_device_id: id.clone(),
+            });
+        }
+        let a = table.on_frame(hs1(PEER_CH), 2);
+        assert!(is_single_bye(&a, dev.key(PEER_CH)), "{a:?}");
+        // Only the explicit action makes the fingerprint pending again.
+        world.lock().unwrap().deny.remove(&dev.fp());
+        let a = table.on_frame(hs1(PEER_CH), 3);
+        assert!(matches!(a.last(), Some(Action::Pending { .. })), "{a:?}");
+        // The feature switched off hides it again.
+        let _ = table.close_device(&dev.id);
+        world.lock().unwrap().flags.enabled = false;
+        let a = table.on_frame(hs1(PEER_CH), 4);
+        assert!(is_single_bye(&a, dev.key(PEER_CH)), "{a:?}");
+    }
+
+    #[test]
+    fn an_unknown_peer_fingerprint_gets_one_bye_and_no_state() {
+        let mut h = h();
+        let dev = Dev::new(1);
+        let a = h
+            .table
+            .on_frame(hs1_for(&dev, &h, PEER_CH, br#"{"name":"x"}"#), 0);
+        assert!(is_single_bye(&a, dev.key(PEER_CH)), "{a:?}");
+        assert!(h.table.is_empty());
     }
 }

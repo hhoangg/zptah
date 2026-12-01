@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CLOSE_CODES, CloseCodes, FrameType, PROTOCOL_VERSION, encodeFrame } from "@monoptah/protocol";
+import { BROWSER_CHANNEL_MAX, CLOSE_CODES, CloseCodes, FrameType, PEER_CHANNEL_MIN, PROTOCOL_VERSION, encodeFrame } from "@monoptah/protocol";
 import { InMemoryRelay, MockDesktop, fingerprint, generateKeyPair, type KeyPair } from "@monoptah/mock-desktop";
 import { base64UrlEncode } from "./base64url.ts";
 import {
@@ -8,6 +8,8 @@ import {
   RESUME_PROBE_TIMEOUT_MS,
   LinkConnection,
   MAX_WATCH_ENDED_REOPENS,
+  TAB_CHANNEL,
+  pickTabChannel,
   backoffDelay,
   planForClose,
   type LinkConnectionDeps,
@@ -1326,5 +1328,20 @@ describe("time to connected with realistic latencies (fake time)", () => {
     expect(elapsed, `time to connected after resume: ${elapsed} ms (fake time), critical path ${critical} ms, serial would be ${serial} ms`).toBeGreaterThanOrEqual(critical);
     expect(elapsed, `time to connected after resume: ${elapsed} ms (fake time), critical path ${critical} ms, serial would be ${serial} ms`).toBeLessThanOrEqual(critical + 2);
     expect(elapsed).toBeLessThan(serial);
+  });
+});
+
+describe("TAB_CHANNEL", () => {
+  it("is at most 0x7FFF, below the peer channel range", () => {
+    expect(BROWSER_CHANNEL_MAX).toBe(0x7fff);
+    expect(TAB_CHANNEL).toBeLessThanOrEqual(0x7fff);
+    expect(TAB_CHANNEL).toBeLessThan(PEER_CHANNEL_MIN);
+  });
+
+  it("masks every random value: the top bit never survives", () => {
+    expect(pickTabChannel(new Uint8Array([0xff, 0xff]))).toBe(0x7fff);
+    expect(pickTabChannel(new Uint8Array([0x80, 0x00]))).toBe(0);
+    expect(pickTabChannel(new Uint8Array([0x12, 0x34]))).toBe(0x1234);
+    for (let high = 0; high < 256; high++) expect(pickTabChannel(new Uint8Array([high, 0xff]))).toBeLessThanOrEqual(0x7fff);
   });
 });

@@ -16,6 +16,7 @@
 pub mod approval;
 pub mod audit;
 pub mod grants;
+pub mod remote;
 pub mod rules;
 
 use super::risk::decide::{

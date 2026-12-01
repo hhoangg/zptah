@@ -345,6 +345,64 @@ export const DesktopMonoResetTicketBody = z.object({ ticket: z.string().min(1).m
 /** The desktop reports what it applied. `revoked` calls `room.revoke` for the device. */
 export const DesktopGrantStateBody = z.object({ state: GrantState, permission: Permission.optional() });
 
+// --- Desktop peers (a primary desktop reading an executor desktop of the same account) ---
+
+/** Which end of a peer link the listed desktop is. */
+const PeerRole = z.enum(["primary", "executor"]);
+/** One peer link as the web app sees it. The names are untrusted text; the fingerprint is the primary desktop's. */
+export const PeerSchema = z.object({
+  peerId: Id,
+  /** The role of the desktop the list was asked for. */
+  role: PeerRole,
+  primaryDesktopId: Id,
+  primaryName: z.string(),
+  primaryFingerprint: z.string(),
+  executorDesktopId: Id,
+  executorName: z.string(),
+  state: GrantState,
+  /** Applied by the executor desktop. */
+  permission: Permission.nullable(),
+  requestedPermission: Permission.nullable(),
+  /** True while an unused, unexpired claim ticket exists (the primary has not claimed its peer token yet). */
+  claimable: z.boolean(),
+  confirmedAt: z.number().nullable(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+});
+/** `POST /api/desktops/:id/peers` (`:id` is the executor): the desktop that will dial it. */
+export const LinkPeerBody = z.object({ primaryDesktopId: Id });
+/** The claim ticket is shown once: only its SHA-256 is stored, it works once and lives 10 minutes. */
+export const LinkPeerResponse = z.object({ peer: PeerSchema, claim: z.object({ ticket: z.string().min(1).max(256), expiresAt: z.number() }) });
+export const PeersResponse = z.object({ peers: z.array(PeerSchema) });
+export const PeerResponse = z.object({ peer: PeerSchema });
+/** `requestedPermission` asks for a change; `state: "revoked"` revokes (fresh re-auth). The web side can do nothing else. */
+export const PutPeerBody = z.object({ requestedPermission: Permission.optional(), state: z.literal("revoked").optional() });
+/** What an executor or a primary desktop reads about its own peer links, with the public keys the fingerprints derive from. */
+export const DesktopPeerSchema = z.object({
+  peerId: Id,
+  role: PeerRole,
+  primaryDesktopId: Id,
+  primaryName: z.string(),
+  /** Primary X25519 public key, base64url. The executor recomputes the fingerprint locally. */
+  primaryPublicKey: Base64Url,
+  primaryFingerprint: z.string(),
+  executorDesktopId: Id,
+  executorName: z.string(),
+  executorPublicKey: Base64Url,
+  executorFingerprint: z.string(),
+  state: GrantState,
+  requestedPermission: Permission.nullable(),
+  permission: Permission.nullable(),
+  claimable: z.boolean(),
+});
+export const DesktopPeersResponse = z.object({ peers: z.array(DesktopPeerSchema) });
+/** `POST /api/desktop/peers/:peerId/claim`: the single-use claim ticket the owner created on the web. */
+export const ClaimPeerBody = z.object({ ticket: z.string().min(1).max(256) });
+/** The peer token (256 random bits) is shown once. It opens `/relay/peer/:executorId` for this one pair and nothing else. */
+export const ClaimPeerResponse = z.object({ peerToken: z.string().min(1), executorDesktopId: Id });
+/** The executor reports what it applied. `revoked` closes the peer's sockets. */
+export const DesktopPeerStateBody = z.object({ state: GrantState, permission: Permission.optional() });
+
 // --- Push ---
 
 export const PUSH_CATEGORIES = ["agentFinished", "agentInput", "monoMessages"] as const;
@@ -447,10 +505,11 @@ export type ApiMethod = (typeof API_METHODS)[number];
  * - `public`, `session`: as in architecture.md 4.2.
  * - `fresh`: session plus a passkey re-auth within 5 minutes.
  * - `token:<scope>`: desktop bearer token with that scope.
+ * - `token:peer`: a peer token (its own table, no scope), only for `/relay/peer/:executorId`.
  * - `admin`: session, role admin, fresh.
  * - `session+grant`: session plus a device grant (relay device upgrade).
  */
-export const API_AUTH = ["public", "session", "fresh", "token:relay", "token:push", "token:grants", "admin", "session+grant"] as const;
+export const API_AUTH = ["public", "session", "fresh", "token:relay", "token:push", "token:grants", "token:peer", "admin", "session+grant"] as const;
 export type ApiAuth = (typeof API_AUTH)[number];
 
 /** One Hono sub-app per module. `ratelimit` has no routes of its own (middleware and `rate_limits` table). */
@@ -468,6 +527,7 @@ export const API_MODULES = [
   "desktops",
   "devices",
   "grants",
+  "peers",
   "push",
   "relay",
 ] as const;
@@ -513,6 +573,8 @@ const idParam = z.object({ id: Id });
 const userCodeParam = z.object({ userCode: z.string().min(1) });
 const desktopDeviceParams = z.object({ id: Id, deviceId: Id });
 const deviceIdParam = z.object({ deviceId: Id });
+const desktopPeerParams = z.object({ id: Id, peerId: Id });
+const peerIdParam = z.object({ peerId: Id });
 
 function r(route: ApiRoute): ApiRoute {
   return route;
@@ -575,6 +637,10 @@ export const API_ROUTES: readonly ApiRoute[] = [
   r({ method: "GET", path: "/api/desktops/:id/grants", auth: "session", module: "grants", owner: true, request: { params: idParam }, response: GrantsResponse }),
   r({ method: "PUT", path: "/api/desktops/:id/grants/:deviceId", auth: "session", module: "grants", owner: true, freshWhen: 'body.state === "revoked"', request: { params: desktopDeviceParams, body: PutGrantBody }, response: GrantResponse }),
 
+  r({ method: "POST", path: "/api/desktops/:id/peers", auth: "fresh", module: "peers", owner: true, request: { params: idParam, body: LinkPeerBody }, response: LinkPeerResponse }),
+  r({ method: "GET", path: "/api/desktops/:id/peers", auth: "session", module: "peers", owner: true, request: { params: idParam }, response: PeersResponse }),
+  r({ method: "PUT", path: "/api/desktops/:id/peers/:peerId", auth: "session", module: "peers", owner: true, freshWhen: 'body.state === "revoked"', request: { params: desktopPeerParams, body: PutPeerBody }, response: PeerResponse }),
+
   r({ method: "GET", path: "/api/desktop/me", auth: "token:relay", module: "desktops", request: {}, response: DesktopMeResponse }),
   r({ method: "DELETE", path: "/api/desktop/me", auth: "token:relay", module: "desktops", request: {}, response: Ok }),
   r({ method: "GET", path: "/api/desktop/grants", auth: "token:grants", module: "grants", request: {}, response: DesktopGrantsResponse }),
@@ -585,6 +651,9 @@ export const API_ROUTES: readonly ApiRoute[] = [
   r({ method: "POST", path: "/api/desktops/:id/grants/:deviceId/mono-reset-ticket", auth: "fresh", module: "grants", owner: true, request: { params: desktopDeviceParams, body: MonoResetTicketBody }, response: MonoResetTicketResponse }),
   r({ method: "POST", path: "/api/desktop/grants/:deviceId/mono-reset-ticket", auth: "token:grants", module: "grants", request: { params: deviceIdParam, body: DesktopMonoResetTicketBody }, response: Ok }),
   r({ method: "POST", path: "/api/desktop/grants/:deviceId/state", auth: "token:grants", module: "grants", request: { params: deviceIdParam, body: DesktopGrantStateBody }, response: Ok }),
+  r({ method: "GET", path: "/api/desktop/peers", auth: "token:grants", module: "peers", request: {}, response: DesktopPeersResponse }),
+  r({ method: "POST", path: "/api/desktop/peers/:peerId/claim", auth: "token:grants", module: "peers", request: { params: peerIdParam, body: ClaimPeerBody }, response: ClaimPeerResponse }),
+  r({ method: "POST", path: "/api/desktop/peers/:peerId/state", auth: "token:grants", module: "peers", request: { params: peerIdParam, body: DesktopPeerStateBody }, response: Ok }),
 
   r({ method: "GET", path: "/api/push/vapid-key", auth: "public", module: "push", request: {}, response: VapidKeyResponse }),
   r({ method: "POST", path: "/api/push/subscriptions", auth: "session", module: "push", request: { body: PushSubscriptionBody }, response: PushSubscriptionResponse }),
@@ -604,6 +673,7 @@ export const API_ROUTES: readonly ApiRoute[] = [
 
   r({ method: "GET", path: "/relay/desktop/:desktopId", auth: "token:relay", module: "relay", upgrade: true, request: { params: z.object({ desktopId: Id }) }, response: z.null() }),
   r({ method: "GET", path: "/relay/device/:desktopId", auth: "session+grant", module: "relay", upgrade: true, request: { params: z.object({ desktopId: Id }), query: z.object({ device: Id }) }, response: z.null() }),
+  r({ method: "GET", path: "/relay/peer/:executorId", auth: "token:peer", module: "peers", upgrade: true, request: { params: z.object({ executorId: Id }) }, response: z.null() }),
 ];
 
 export function findRoute(method: string, path: string): ApiRoute | undefined {

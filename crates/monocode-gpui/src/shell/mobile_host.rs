@@ -626,7 +626,10 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             loop {
                 if this
-                    .update(cx, |this, cx| this.publish_mobile_catalog(cx))
+                    .update(cx, |this, cx| {
+                        this.publish_mobile_catalog(cx);
+                        this.peer_housekeeping(cx);
+                    })
                     .is_err()
                 {
                     break;
@@ -663,6 +666,7 @@ impl Shell {
         match event {
             Event::Request(request) => self.handle_mobile_request(request, window, cx),
             Event::Watch(start) => self.start_mobile_watch(start, cx),
+            Event::Peer(call) => self.handle_peer_call(call, cx),
             Event::WatchStop(id) => {
                 self.mobile.watches.remove(&id);
             }
@@ -1353,7 +1357,6 @@ impl Shell {
     /// The commands the Chief relayed to the Mono of `target`, by stored proposal id, as the
     /// Mono's turns draw them ("From you, via <name>"). Empty for any other conversation.
     fn mobile_chief_relays(&self, target: &Target, cx: &App) -> HashMap<String, Value> {
-        use monocode_core::mono::chief::Route;
         let (Target::Mono(mono), Some(monos)) = (target, self.monos.as_ref()) else {
             return HashMap::new();
         };
@@ -1362,10 +1365,7 @@ impl Shell {
             return HashMap::new();
         }
         let name = monos.chief_label();
-        monos
-            .chief_proposals()
-            .iter()
-            .filter(|p| matches!(&p.route, Route::ViaMono { mono_id } if mono_id == mono))
+        relay_proposals(monos.chief_proposals(), mono)
             .map(|p| {
                 (
                     p.id.clone(),
@@ -1429,6 +1429,14 @@ impl Shell {
             "chief.profile" | "chief.proposals" => self.mobile_chief_read(request, cx),
             "chief.update" => self.mobile_chief_update(request, cx),
             "mono.emoji" => self.mobile_mono_emoji(request, cx),
+            "mono.browserApprovals" | "mono.answerBrowserApproval" => {
+                let answer = crate::mobile::browser_approvals::dispatch(
+                    &request.device,
+                    &method,
+                    &request.params,
+                );
+                request.reply(answer);
+            }
             "project.fileHighlight" => {
                 let job = string(&request.params, "job").unwrap_or_default();
                 let from = request.params["from"].as_u64().unwrap_or(0) as usize;
@@ -4156,6 +4164,18 @@ impl Shell {
 }
 
 /// Adds `fields` to a read result, leaving every field it already has.
+/// The proposals routed through the Mono `mono` of this machine. A route through a Mono of
+/// another desktop never matches, whatever its Mono id: a remote proposal is not in a local
+/// Mono's pending map.
+fn relay_proposals<'a>(
+    proposals: &'a [monocode_core::mono::chief::Proposal],
+    mono: &'a str,
+) -> impl Iterator<Item = &'a monocode_core::mono::chief::Proposal> {
+    proposals
+        .iter()
+        .filter(move |p| p.route.local_mono() == Some(mono))
+}
+
 fn merge_fields(mut value: Value, fields: Map<String, Value>) -> Value {
     if let Value::Object(object) = &mut value {
         for (key, field) in fields {
@@ -5250,6 +5270,7 @@ mod tests {
                     "mono.file",
                     "mono.emoji",
                     "mono.saveFile",
+                    "mono.browserApprovals",
                 ];
                 // Neither the project nor the Mono is selected, or nothing is.
                 for device in [
@@ -6870,6 +6891,34 @@ mod tests {
             start(&prefs, Some(Kind::Claude), Some("claude:sonnet-5-5")).as_deref(),
             Some("claude-sonnet-5-5")
         );
+    }
+
+    #[test]
+    fn a_remote_proposal_is_never_in_a_local_monos_pending_map() {
+        use monocode_core::mono::chief::{Proposal, Route, Surface};
+        let make = |route: Route| {
+            Proposal::new(
+                1,
+                7,
+                "title",
+                "web",
+                None,
+                route,
+                "Run the tests",
+                Surface::Desktop,
+            )
+            .unwrap()
+        };
+        let local = make(Route::local("mono-one"));
+        // The very same Mono id, but on another desktop.
+        let remote = make(Route::remote("mono-one", "desktop-two"));
+        let direct = make(Route::Direct);
+        let all = [local.clone(), remote, direct];
+        let found: Vec<&str> = relay_proposals(&all, "mono-one")
+            .map(|p| p.id.as_str())
+            .collect();
+        assert_eq!(found, [local.id.as_str()]);
+        assert_eq!(relay_proposals(&all, "mono-two").count(), 0);
     }
 
     #[test]

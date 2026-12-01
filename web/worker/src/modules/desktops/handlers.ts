@@ -12,6 +12,7 @@ import { nowSeconds } from "../../lib/time.ts";
 import { requireAuth } from "../../middleware/auth.ts";
 import { presenceOf, revokeInRooms } from "../../relay/rooms.ts";
 import { auditStatement, PREVIOUS_CHANGED } from "../audit/audit.ts";
+import { closePeerSockets, primaryPeersOf, REVOKE_DESKTOP_PEER_TOKENS_SQL, REVOKE_DESKTOP_PEERS_SQL, RESET_PRIMARY_PEERS_SQL, CLEAR_EXECUTOR_CLAIMS_SQL } from "../peers/revoke.ts";
 import { AVATAR_CACHE_CONTROL, avatarOf, checkImage, decodeBase64, sniffImage } from "./avatar.ts";
 import { requireDesktopToken } from "./token.ts";
 
@@ -170,21 +171,27 @@ export const deleteDesktop: Handler<AppEnv> = async (c) => {
   const { user } = requireAuth(c);
   const id = c.req.param("id") ?? "";
   const now = nowSeconds();
+  // The peer sockets of this desktop as a primary live in the executors' rooms: read them before the batch.
+  const peers = await primaryPeersOf(c.env, id);
   const results = await c.env.DB.batch([
     c.env.DB.prepare(REVOKE_DESKTOP_TOKENS_SQL).bind(now, id, id, user.id),
     c.env.DB.prepare(REVOKE_DESKTOP_GRANTS_SQL).bind(now, id, id, user.id),
+    // Peer tokens are revoked in the same batch (a foreign key cascade only deletes), and every link of the desktop is revoked.
+    c.env.DB.prepare(`${REVOKE_DESKTOP_PEER_TOKENS_SQL} AND ${LIVE_OWN}`).bind(now, id, id, id, user.id),
+    c.env.DB.prepare(`${REVOKE_DESKTOP_PEERS_SQL} AND ${LIVE_OWN}`).bind(now, now, id, id, id, user.id),
     c.env.DB.prepare(REVOKE_DESKTOP_SQL).bind(now, id, user.id),
     auditStatement(c.env, { action: "desktop.revoke", actorUserId: user.id, targetType: "desktop", targetId: id, meta: { desktopId: id } }, PREVIOUS_CHANGED),
     // After the audit row, which reads `changes()` of the revoke above.
     c.env.DB.prepare(DELETE_DENY_APPROVED_SQL).bind(id, id, user.id, now),
   ]);
-  if (results[2]?.meta.changes !== 1) {
+  if (results[4]?.meta.changes !== 1) {
     // Already revoked by this user: close the room again, the first call may have failed (idempotent, R13B-1).
     const revoked = await c.env.DB.prepare(REVOKED_OWN_SQL).bind(id, user.id).first();
     if (revoked) await revokeInRooms(c.env, [id], { all: true }, REVOKED);
     return notFound(c);
   }
   await revokeInRooms(c.env, [id], { all: true }, REVOKED);
+  await closePeerSockets(c.env, peers);
   return c.json({ ok: true as const });
 };
 
@@ -205,11 +212,19 @@ export const unpairDesktop: Handler<AppEnv> = async (c) => {
   const auth = await requireDesktopToken(c, "relay");
   if (auth instanceof Response) return auth;
   const id = auth.desktopId;
+  const now = nowSeconds();
+  const peers = await primaryPeersOf(c.env, id);
   await c.env.DB.batch([
-    c.env.DB.prepare(UNPAIR_TOKENS_SQL).bind(nowSeconds(), id),
+    // Every peer token of this desktop is revoked and its rows as a primary go back to `pending`, in the same batch.
+    c.env.DB.prepare(REVOKE_DESKTOP_PEER_TOKENS_SQL).bind(now, id, id),
+    c.env.DB.prepare(RESET_PRIMARY_PEERS_SQL).bind(now, id),
+    // As an executor it is gone too: the claim tickets of the links it serves are void.
+    c.env.DB.prepare(CLEAR_EXECUTOR_CLAIMS_SQL).bind(id),
+    c.env.DB.prepare(UNPAIR_TOKENS_SQL).bind(now, id),
     auditStatement(c.env, { action: "desktop.revoke", actorKind: "desktop", actorUserId: auth.userId, targetType: "desktop", targetId: id, meta: { desktopId: id } }, PREVIOUS_CHANGED),
     c.env.DB.prepare(UNPAIR_DENY_APPROVED_SQL).bind(id),
   ]);
   await revokeInRooms(c.env, [id], { all: true }, REVOKED);
+  await closePeerSockets(c.env, peers);
   return c.json({ ok: true as const });
 };

@@ -53,6 +53,7 @@ pub(crate) use cloud_app_archive::ArchiveFailure;
 pub(crate) use live_agents::live_elapsed;
 mod mobile_chief;
 mod mobile_host;
+pub(crate) mod mobile_peer;
 mod mono_panes;
 pub(crate) mod monos;
 pub(crate) mod new_chat_choice;

@@ -15,6 +15,7 @@ pub(crate) mod chief;
 #[cfg(test)]
 mod chief_command_tests;
 mod chief_commands;
+mod chief_desktops_ui;
 mod chief_history;
 mod chief_main;
 pub(crate) use chief_commands::ChiefProposalsChanged;
@@ -63,6 +64,14 @@ mod notifications;
 mod overview;
 mod panel_stack;
 mod panels;
+pub(crate) mod peer_exec;
+#[cfg(test)]
+mod peer_exec_tests;
+mod peer_hub;
+mod peer_overview;
+pub(crate) mod peer_primary;
+#[cfg(test)]
+mod peer_primary_tests;
 #[cfg(test)]
 mod peer_tests;
 mod reset;
@@ -308,6 +317,8 @@ pub(crate) struct Monos {
     #[cfg(test)]
     dispatch_limit: Option<usize>,
     inflight: HashMap<String, Message>,
+    /// This desktop as a primary: its links to the owner's other desktops.
+    pub(crate) peer: peer_primary::PeerPrimary,
     /// When each Mono last sent `monos.send` messages, for the rate limit.
     peer_sends: HashMap<String, std::collections::VecDeque<u64>>,
     card_refresh: HashMap<String, u64>,
@@ -640,6 +651,7 @@ impl Monos {
                     .join(mono::workflows::global::WORKFLOWS_DIR),
             ),
         };
+        let store_for_peers = store.clone();
         let mut this = Self {
             #[cfg(all(target_os = "macos", not(test)))]
             status: None,
@@ -753,6 +765,7 @@ impl Monos {
             #[cfg(test)]
             dispatch_limit: None,
             inflight: HashMap::new(),
+            peer: peer_primary::PeerPrimary::load(&store_for_peers),
             peer_sends: HashMap::new(),
             card_refresh: HashMap::new(),
             session_filters,
@@ -806,6 +819,7 @@ impl Monos {
         }
         this.chief_fix_interrupted(cx);
         this.chief_changed(cx);
+        this.peer_start(cx);
         this
     }
     pub(crate) fn is_mono_session(&self, id: i64) -> bool {
@@ -1451,8 +1465,20 @@ impl Monos {
         internal: bool,
         cx: &mut Context<Self>,
     ) -> Option<String> {
+        self.enqueue_with(id, mono::new_id(), text, attachments, internal, cx)
+    }
+    /// [`Self::enqueue`] under a message id the caller chose (a command from a primary desktop
+    /// is stored with its outbox id before the message is queued).
+    fn enqueue_with(
+        &mut self,
+        id: &str,
+        message_id: String,
+        text: String,
+        attachments: Vec<String>,
+        internal: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
         if let Some(mono) = self.roster.get_mut(id) {
-            let message_id = mono::new_id();
             mono.outbox.push(Message {
                 id: message_id.clone(),
                 text,

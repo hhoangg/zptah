@@ -172,6 +172,21 @@ mod tests {
     }
 
     #[test]
+    fn a_peer_command_line_shows_the_peer_transport_and_its_refusal() {
+        let line = |event: &str, outcome: &str| {
+            row(&json!({"ts": 0, "deviceId": "peer-1", "transport": "peer",
+                "event": event, "outcome": outcome}))
+        };
+        let accepted = line("peer_command_accepted", "ok");
+        assert_eq!(accepted.transport, "peer");
+        assert_eq!(accepted.what, "peer_command_accepted");
+        assert!(!row_failed(&accepted));
+        let refused = line("peer_command_refused", "denied:rate");
+        assert_eq!(refused.transport, "peer");
+        assert!(row_failed(&refused));
+    }
+
+    #[test]
     fn a_web_push_line_shows_category_target_and_devices() {
         let line = json!({"ts": 0, "transport": "web", "event": "webPush",
             "outcome": "result=sent(1)", "category": "monoMessages",

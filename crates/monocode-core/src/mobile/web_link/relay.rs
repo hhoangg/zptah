@@ -12,7 +12,7 @@ use super::session::{Action, Directory, Lookup, SendError, SessionTable, PROTO};
 use super::{LinkCommand, WebLink, WebState};
 use crate::mobile::host::MobileHost;
 use crate::mobile::identity_store::WebIdentity;
-use crate::mobile::policy;
+use crate::mobile::policy::{self, DeviceKind};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -339,10 +339,10 @@ pub(crate) async fn run(host: MobileHost, link: WebLink, identity: WebIdentity, 
     }
 }
 
-type Socket =
+pub(crate) type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-async fn connect(url: &str, token: &str) -> Result<Socket, End> {
+pub(crate) async fn connect(url: &str, token: &str) -> Result<Socket, End> {
     let mut request = url.into_client_request().map_err(|_| End::Lost)?;
     // The header text is wiped once the value is built. The `HeaderValue`'s
     // own bytes (and the request that carries them) are not wipeable.
@@ -404,6 +404,7 @@ impl GrantSync {
     }
 
     fn once(&self) {
+        self.once_peers();
         let Ok((grants, unreadable)) = desktop_api::desktop_grants(&self.base, &self.token) else {
             return;
         };
@@ -421,6 +422,31 @@ impl GrantSync {
             );
             // The server says the grant is gone or revoked: go round once
             // more, which drops the row it still has here.
+            if answer == Ok(desktop_api::Reported::Gone) {
+                self.link.sync_gate().enter();
+            }
+        }
+    }
+}
+
+impl GrantSync {
+    /// The desktop peers of this desktop (as an executor): the server's rows become the pending
+    /// peers, and a row the server revoked loses its local row. Best effort, like the grants.
+    fn once_peers(&self) {
+        let Ok((peers, unreadable)) = desktop_api::desktop_peers(&self.base, &self.token) else {
+            return;
+        };
+        for (peer_id, state, permission) in
+            self.host
+                .apply_server_peers(&peers, &unreadable, self.generation)
+        {
+            let answer = desktop_api::report_peer_state(
+                &self.base,
+                &self.token,
+                &peer_id,
+                state,
+                permission,
+            );
             if answer == Ok(desktop_api::Reported::Gone) {
                 self.link.sync_gate().enter();
             }
@@ -532,6 +558,15 @@ fn collect(actions: Vec<Action>, requests: &mut Requests, link: &WebLink, frames
     for action in actions {
         match action {
             Action::Send(frame) => frames.push(frame),
+            Action::Deliver {
+                key,
+                device,
+                envelope,
+                ..
+            } if device.kind == DeviceKind::Peer => {
+                // A peer desktop speaks only the `peer.*` methods, answered by the app.
+                requests.deliver_peer(key, device, envelope);
+            }
             Action::Deliver {
                 key,
                 peer,
@@ -646,12 +681,19 @@ fn reply(
 
 /// The `state` message of a confirmed session, as `SessionTable` sends it.
 fn confirmed_state(device: &crate::mobile::host::Device, name: &str) -> Value {
+    // A peer desktop speaks `PEER_METHODS`, not the browser's methods: it is offered none of
+    // the browser capabilities (as `Sessions::state_message_with` does).
+    let capabilities = if device.kind == DeviceKind::Peer {
+        Vec::new()
+    } else {
+        policy::device_capabilities(&policy::flags(), device)
+    };
     json!({
         "type": "state",
         "state": "confirmed",
         "permission": desktop_api::permission_name(device.permission),
         "proto": PROTO,
-        "capabilities": policy::device_capabilities(&policy::flags(), device),
+        "capabilities": capabilities,
         "desktop": { "name": name, "version": env!("CARGO_PKG_VERSION") },
     })
 }
@@ -757,5 +799,45 @@ fn run_command(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod confirmed_state_tests {
+    use super::*;
+    use crate::mobile::host::Device;
+    use crate::mobile::policy::Permission;
+
+    fn device(kind: DeviceKind) -> Device {
+        Device {
+            id: "d-1".into(),
+            name: "Device".into(),
+            fingerprint: "fp".into(),
+            push: None,
+            kind,
+            permission: Permission::Control,
+            projects: None,
+            monos: None,
+            server_device_id: None,
+            created_at: None,
+            last_seen: None,
+            accept_commands: true,
+        }
+    }
+
+    #[test]
+    fn a_confirmed_peer_state_lists_no_browser_capabilities() {
+        let peer = confirmed_state(&device(DeviceKind::Peer), "Studio");
+        assert_eq!(peer["capabilities"], json!([]));
+        assert_eq!(peer["state"], "confirmed");
+        // A browser device keeps its capabilities.
+        let web = confirmed_state(&device(DeviceKind::Web), "Studio");
+        assert_eq!(
+            web["capabilities"],
+            json!(policy::device_capabilities(
+                &policy::flags(),
+                &device(DeviceKind::Web)
+            ))
+        );
     }
 }

@@ -165,6 +165,15 @@ fn run_command(
             let allow = monos.read(cx).chief_allow_web_send();
             policy::chief_send_allowed(device, allow)?;
             let shown = expected.ok_or_else(invalid)?;
+            // A command for a Mono of another desktop is sent only by a click on the primary
+            // desktop: the web cannot confirm it.
+            if monos
+                .read(cx)
+                .find_proposal(&id)
+                .is_some_and(|p| p.route.remote_desktop().is_some())
+            {
+                return Err(policy::Code::NeedsDesktop.failure());
+            }
             let stored = monos
                 .read(cx)
                 .chief_proposals()

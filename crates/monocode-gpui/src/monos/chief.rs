@@ -62,8 +62,9 @@ pub(crate) fn set_claude_installed(installed: bool) {
 }
 
 /// The only actions the Chief's chat may call.
-pub(crate) const ALLOWED: [&str; 13] = [
+pub(crate) const ALLOWED: [&str; 14] = [
     "chief.overview",
+    "chief.desktops",
     "chief.readSession",
     "chief.commands",
     "chief.propose",
@@ -1065,7 +1066,7 @@ impl Monos {
         }
         if !ALLOWED.contains(&call.action.as_str()) {
             return Err(format!(
-                "The Chief cannot use {}. It can use chief.overview, chief.readSession, chief.commands, chief.digest, chief.propose, chief.proposeStart, chief.cancel, memory.* and soul.read",
+                "The Chief cannot use {}. It can use chief.overview, chief.readSession, chief.commands, chief.digest, chief.desktops, chief.propose, chief.proposeStart, chief.cancel, memory.* and soul.read",
                 call.action
             ));
         }
@@ -1085,7 +1086,11 @@ impl Monos {
         }
         let nonce = defense::new_nonce();
         match call.action.as_str() {
+            "chief.overview" if call.input.get("desktop").is_some() => {
+                self.chief_overview_remote(call, cx)
+            }
             "chief.overview" => self.chief_overview(call, nonce, cx),
+            "chief.desktops" => self.chief_desktops(call, cx),
             "chief.readSession" => self.chief_read_session(call, nonce, cx),
             "chief.commands" => {
                 let value = commands(&call.input, self.roster.chief.as_ref(), &nonce);

@@ -13,6 +13,7 @@ use monocode_core::mono::{
     browser::defense,
     chief::{self, Owners, Proposal, ProposalKind, ProposalState, Route, Surface},
     cloud_api,
+    peer_commands::{self, BoundDenied, BoundRef, PeerCommand},
 };
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -24,6 +25,10 @@ impl EventEmitter<ChiefProposalsChanged> for Monos {}
 
 /// What the owner's Mono reply and a failure reason keep, before the proposal clips them.
 const REPLY_KEPT: usize = 2000;
+
+/// Starting new work on another desktop is a later phase (a separate permission): a remote
+/// `proposeStart` is refused at propose time, and a stored one is never sent.
+const REMOTE_START_UNSUPPORTED: &str = "Starting new work on another desktop is not supported yet; command an existing session through one of its Monos";
 
 /// The facts about a target session a proposal and its confirmation both check.
 struct Target {
@@ -37,7 +42,7 @@ struct Target {
 }
 
 /// What the owning Monos say about the route.
-enum Routing {
+pub(super) enum Routing {
     Route(Route),
     NeedsMono(Vec<String>),
 }
@@ -114,6 +119,10 @@ impl Monos {
         proposal: &Proposal,
         cx: &gpui::App,
     ) -> Vec<&'static str> {
+        // The notes read live state of local sessions; a remote command has none here.
+        if proposal.route.remote_desktop().is_some() {
+            return Vec::new();
+        }
         if matches!(proposal.kind, ProposalKind::Start { .. }) {
             return self.chief_notes_for(proposal, None, cx);
         }
@@ -130,26 +139,55 @@ impl Monos {
 
     /// Applies `change` to a copy of the proposal and keeps it only when it succeeds; then the
     /// record goes to the audit log, the roster is saved and the UI is told.
-    fn chief_commit(
+    pub(super) fn chief_commit(
         &mut self,
         id: &str,
         change: impl FnOnce(&mut Proposal) -> Result<(), String>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let proposal = self
-            .roster
-            .chief
-            .as_mut()
-            .and_then(|c| c.proposal_mut(id))
-            .ok_or("Unknown proposal")?;
+        let proposal = self.proposal_mut(id).ok_or("Unknown proposal")?;
         let mut next = proposal.clone();
         change(&mut next)?;
         *proposal = next.clone();
         self.chief_recorded(&next, cx);
         Ok(())
     }
-    fn chief_recorded(&mut self, proposal: &Proposal, cx: &mut Context<Self>) {
-        if let Err(error) = chief::append_audit(&chief::dir(&self.chief_root()), proposal) {
+
+    // ---- The two stores ----
+
+    /// Every proposal this desktop tracks: the Chief's own, then the commands accepted from a
+    /// primary desktop (`Roster.peer_commands`, which exists with the Chief off).
+    pub(crate) fn all_proposals(&self) -> impl Iterator<Item = &Proposal> {
+        self.chief_proposals()
+            .iter()
+            .chain(self.roster.peer_commands.iter().map(|c| &c.proposal))
+    }
+
+    /// The proposal with this (local) id, in either store.
+    pub(crate) fn find_proposal(&self, id: &str) -> Option<&Proposal> {
+        peer_commands::lookup_bound(&self.roster, id).map(|bound| bound.proposal())
+    }
+
+    pub(super) fn proposal_mut(&mut self, id: &str) -> Option<&mut Proposal> {
+        let in_chief = self
+            .roster
+            .chief
+            .as_ref()
+            .is_some_and(|c| c.proposal(id).is_some());
+        if in_chief {
+            self.roster.chief.as_mut().and_then(|c| c.proposal_mut(id))
+        } else {
+            peer_commands::find_by_local_mut(&mut self.roster.peer_commands, id)
+                .map(|command| &mut command.proposal)
+        }
+    }
+
+    pub(super) fn chief_recorded(&mut self, proposal: &Proposal, cx: &mut Context<Self>) {
+        // A command from a primary desktop is audited in `mobile-audit.jsonl` and kept in
+        // `Roster.peer_commands`; the Chief's own command log stays the Chief's.
+        if proposal.surface != Surface::Peer
+            && let Err(error) = chief::append_audit(&chief::dir(&self.chief_root()), proposal)
+        {
             self.error = Some(format!("Could not write the Chief's command log: {error}"));
         }
         self.save(cx);
@@ -162,7 +200,11 @@ impl Monos {
     /// a command is delivered" on, post one notice, once per proposal. The shell posts it, in a
     /// deferred task, since this can run inside a shell update.
     fn chief_delivered(&mut self, proposal: &Proposal, cx: &mut Context<Self>) {
-        if proposal.state != ProposalState::Sent {
+        // A remote command's session number is the other desktop's, not a session of this one.
+        if proposal.state != ProposalState::Sent
+            || proposal.surface == Surface::Peer
+            || proposal.route.remote_desktop().is_some()
+        {
             return;
         }
         let Some(chief) = self.roster.chief.as_ref().filter(|c| c.notify_on_delivery) else {
@@ -216,16 +258,23 @@ impl Monos {
 
     /// Where a command for `session` goes, from the Monos that own it. `wanted` is the Mono the
     /// owner picked when several own it.
-    fn chief_routing(&self, session: i64, wanted: Option<&str>) -> Result<Routing, String> {
+    pub(super) fn chief_routing(
+        &self,
+        desktop: Option<&str>,
+        session: i64,
+        wanted: Option<&str>,
+    ) -> Result<Routing, String> {
+        // Another desktop's owners come from its last roster snapshot, never `owners_of`.
+        if let Some(desktop) = desktop {
+            return self.chief_routing_remote(desktop, session, wanted);
+        }
         match chief::owners_of(&self.roster, session) {
             Owners::One(owner) => match wanted {
                 Some(w) if w != owner => Err("That Mono does not own this session".into()),
-                _ => Ok(Routing::Route(Route::ViaMono { mono_id: owner })),
+                _ => Ok(Routing::Route(Route::local(owner))),
             },
             Owners::Many(owners) => match wanted {
-                Some(w) if owners.iter().any(|o| o == w) => {
-                    Ok(Routing::Route(Route::ViaMono { mono_id: w.into() }))
-                }
+                Some(w) if owners.iter().any(|o| o == w) => Ok(Routing::Route(Route::local(w))),
                 Some(_) => Err("That Mono is not one of the owners of this session".into()),
                 None => Ok(Routing::NeedsMono(owners)),
             },
@@ -284,9 +333,12 @@ impl Monos {
             .and_then(Value::as_str)
             .ok_or("Provide instruction")?;
         let wanted = input.get("mono").and_then(Value::as_str);
+        if let Some(desktop) = input.get("desktop").and_then(Value::as_str) {
+            return self.chief_propose_remote(desktop.trim(), session, instruction, wanted, cx);
+        }
         chief::can_open(self.chief_proposals())?;
         let target = self.chief_target(session, cx)?;
-        let route = match self.chief_routing(session, wanted)? {
+        let route = match self.chief_routing(None, session, wanted)? {
             Routing::NeedsMono(owners) => {
                 let nonce = defense::new_nonce();
                 let candidates: Vec<Value> = owners
@@ -298,7 +350,7 @@ impl Monos {
             }
             Routing::Route(route) => route,
         };
-        if let Route::ViaMono { mono_id } = &route {
+        if let Some(mono_id) = route.local_mono() {
             self.chief_check_mono(mono_id, session, &target.cwd)?;
         }
         let proposal = Proposal::new(
@@ -357,12 +409,10 @@ impl Monos {
             (0, Some(_)) => Err("No Mono covers this project; leave mono out".into()),
             (0, None) => Ok(Routing::Route(Route::Direct)),
             (_, Some(w)) if covering.iter().any(|id| id == w) => {
-                Ok(Routing::Route(Route::ViaMono { mono_id: w.into() }))
+                Ok(Routing::Route(Route::local(w)))
             }
             (_, Some(_)) => Err("That Mono does not cover this project".into()),
-            (1, None) => Ok(Routing::Route(Route::ViaMono {
-                mono_id: covering[0].clone(),
-            })),
+            (1, None) => Ok(Routing::Route(Route::local(covering[0].clone()))),
             (_, None) => Ok(Routing::NeedsMono(covering)),
         }
     }
@@ -407,6 +457,9 @@ impl Monos {
             .get("instruction")
             .and_then(Value::as_str)
             .ok_or("Provide instruction")?;
+        if input.get("desktop").is_some() {
+            return Err(REMOTE_START_UNSUPPORTED.into());
+        }
         let wanted = input.get("mono").and_then(Value::as_str);
         let title = input
             .get("title")
@@ -426,7 +479,7 @@ impl Monos {
             }
             Routing::Route(route) => route,
         };
-        if let Route::ViaMono { mono_id } = &route {
+        if let Some(mono_id) = route.local_mono() {
             self.chief_check_start_mono(mono_id, &path)?;
         }
         let proposal = Proposal::new_start(
@@ -459,7 +512,7 @@ impl Monos {
         if target.is_some_and(|t| t.busy) {
             notes.push("sessionBusy");
         }
-        if let Route::ViaMono { mono_id } = &proposal.route
+        if let Some(mono_id) = proposal.route.local_mono()
             && self.chats.get(mono_id).is_some_and(|c| c.read(cx).busy)
         {
             notes.push("monoBusy");
@@ -549,26 +602,25 @@ impl Monos {
             return self.chief_confirm_start(proposal, &project, title, surface, cx);
         }
         let session = proposal.session_id.ok_or("This proposal has no session")?;
+        // A command through a Mono of another desktop goes to that desktop's link, and only
+        // from a click on this desktop.
+        if proposal.route.remote_desktop().is_some() {
+            return self.chief_confirm_remote(proposal, surface, cx);
+        }
         let target = self.chief_target(session, cx)?;
-        let routing = self.chief_routing(
-            session,
-            match &proposal.route {
-                Route::ViaMono { mono_id } => Some(mono_id.as_str()),
-                Route::Direct => None,
-            },
-        );
+        let routing = self.chief_routing(None, session, proposal.route.local_mono());
         // Same owner as when it was proposed, or the proposal no longer describes the world.
         let changed = "Who owns this session changed. Cancel this card and ask the Chief again";
         match (&proposal.route, routing) {
             (Route::Direct, Ok(Routing::Route(Route::Direct))) => {}
-            (Route::ViaMono { mono_id }, Ok(Routing::Route(Route::ViaMono { mono_id: now })))
-                if *mono_id == now => {}
+            (route, Ok(Routing::Route(now)))
+                if route.local_mono().is_some() && route.local_mono() == now.local_mono() => {}
             _ => return Err(changed.into()),
         }
         proposal.surface = surface;
         let now = monocode_core::time::now_ms();
         match proposal.route.clone() {
-            Route::ViaMono { mono_id } => {
+            Route::ViaMono { mono_id, .. } => {
                 self.chief_check_mono(&mono_id, session, &target.cwd)?;
                 let outbox = self
                     .enqueue(
@@ -607,14 +659,9 @@ impl Monos {
     }
 
     /// Keeps a proposal the owner's click changed, records it and tells the UI.
-    fn chief_store(&mut self, proposal: Proposal, cx: &mut Context<Self>) {
+    pub(super) fn chief_store(&mut self, proposal: Proposal, cx: &mut Context<Self>) {
         let kept = proposal.clone();
-        if let Some(slot) = self
-            .roster
-            .chief
-            .as_mut()
-            .and_then(|c| c.proposal_mut(&proposal.id))
-        {
+        if let Some(slot) = self.proposal_mut(&proposal.id) {
             *slot = proposal;
         }
         self.chief_recorded(&kept, cx);
@@ -633,26 +680,23 @@ impl Monos {
         surface: Surface,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        if proposal.route.remote_desktop().is_some() {
+            return Err(REMOTE_START_UNSUPPORTED.into());
+        }
         let (path, _) = self.chief_resolve_project(project, cx)?;
-        let routing = self.chief_start_routing(
-            &path,
-            match &proposal.route {
-                Route::ViaMono { mono_id } => Some(mono_id.as_str()),
-                Route::Direct => None,
-            },
-        );
+        let routing = self.chief_start_routing(&path, proposal.route.local_mono());
         let changed =
             "Which Mono covers this project changed. Cancel this card and ask the Chief again";
         match (&proposal.route, routing) {
             (Route::Direct, Ok(Routing::Route(Route::Direct))) => {}
-            (Route::ViaMono { mono_id }, Ok(Routing::Route(Route::ViaMono { mono_id: now })))
-                if *mono_id == now => {}
+            (route, Ok(Routing::Route(now)))
+                if route.local_mono().is_some() && route.local_mono() == now.local_mono() => {}
             _ => return Err(changed.into()),
         }
         proposal.surface = surface;
         let now = monocode_core::time::now_ms();
         match proposal.route.clone() {
-            Route::ViaMono { mono_id } => {
+            Route::ViaMono { mono_id, .. } => {
                 self.chief_check_start_mono(&mono_id, &path)?;
                 let outbox = self
                     .enqueue(&mono_id, chief::start_text(&proposal), Vec::new(), true, cx)
@@ -686,15 +730,9 @@ impl Monos {
         reason: &str,
         cx: &mut Context<Self>,
     ) {
-        let own = self
-            .roster
-            .chief
-            .as_ref()
-            .and_then(|c| c.proposal(proposal_id))
-            .is_some_and(|p| {
-                p.state == ProposalState::QueuedAtMono
-                    && matches!(&p.route, Route::ViaMono { mono_id: routed } if routed == mono_id)
-            });
+        let own = self.find_proposal(proposal_id).is_some_and(|p| {
+            p.state == ProposalState::QueuedAtMono && p.route.local_mono() == Some(mono_id)
+        });
         if own {
             let _ = self.chief_commit(proposal_id, |p| p.refuse(reason), cx);
         }
@@ -711,6 +749,17 @@ impl Monos {
         prompt: &str,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        // The Chief's own proposals first, then the commands accepted from a primary desktop:
+        // the lookup works with the Chief off.
+        let command: Option<PeerCommand> =
+            match peer_commands::lookup_bound(&self.roster, proposal_id) {
+                None => return Err("Unknown proposal".into()),
+                Some(BoundRef::Chief(_)) => None,
+                Some(BoundRef::Peer(command)) => Some(command.clone()),
+            };
+        if let Some(command) = command {
+            return self.chief_check_peer_bound(&command, mono_id, session, prompt, cx);
+        }
         let proposal = self
             .roster
             .chief
@@ -723,6 +772,47 @@ impl Monos {
         };
         self.chief_refuse_bound(proposal_id, mono_id, &reason, cx);
         Err(reason)
+    }
+
+    /// The bound send of a command that came from a primary desktop. Before the usual check the
+    /// peer is admitted again against its current row: confirmed, off the deny list, the feature
+    /// on, and still `control` with `acceptCommands`. A failed admission fails the command with
+    /// `Failed("revoked")` and refuses the send, so nothing a revoke missed can go out. With no
+    /// way to read the rows the send is refused too.
+    fn chief_check_peer_bound(
+        &mut self,
+        command: &PeerCommand,
+        mono_id: &str,
+        session: i64,
+        prompt: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let id = command.proposal.id.clone();
+        let Some(access) = super::peer_exec::current(cx) else {
+            let _ = self.chief_commit(&id, |p| p.fail(peer_commands::REVOKED_REASON), cx);
+            return Err("This command is no longer allowed".into());
+        };
+        let row = access.row(&command.peer_id);
+        match peer_commands::check_peer_bound_send(
+            command,
+            row.as_ref(),
+            &access.flags,
+            &access.deny,
+            mono_id,
+            session,
+            prompt,
+        ) {
+            Ok(()) => Ok(()),
+            Err(BoundDenied::Admission(_)) => {
+                // Terminal already (swept, sent or failed): the failure below is then a no-op.
+                let _ = self.chief_commit(&id, |p| p.fail(peer_commands::REVOKED_REASON), cx);
+                Err("This command is no longer allowed: the desktop that sent it was revoked or lost its permission".into())
+            }
+            Err(BoundDenied::Check(reason)) => {
+                self.chief_refuse_bound(&id, mono_id, &reason, cx);
+                Err(reason)
+            }
+        }
     }
 
     /// The check on a `sessions.start` that carries `proposal_id`, for `project` (the path the
@@ -784,13 +874,14 @@ impl Monos {
         self.chief_starting.remove(proposal_id);
         self.chief_commit(
             proposal_id,
-            |p| match &p.route {
-                Route::ViaMono { mono_id: routed } if routed == mono_id => {
+            |p| {
+                if p.route.local_mono() == Some(mono_id) {
                     p.accept_start(session, title)?;
                     p.record_sent_prompt(prompt);
                     Ok(())
+                } else {
+                    Err("Not routed through this Mono".into())
                 }
-                _ => Err("Not routed through this Mono".into()),
             },
             cx,
         )
@@ -841,14 +932,10 @@ impl Monos {
     /// turn is the owner's command, not the owner's own, so it sends no notification.
     pub(super) fn chief_relay_of(&self, mono_id: &str) -> Option<String> {
         let message = self.inflight.get(mono_id)?;
-        self.roster
-            .chief
-            .as_ref()?
-            .proposals
-            .iter()
+        self.all_proposals()
             .find(|p| {
                 p.outbox_id.as_deref() == Some(message.id.as_str())
-                    && matches!(&p.route, Route::ViaMono { mono_id: m } if m == mono_id)
+                    && p.route.local_mono() == Some(mono_id)
             })
             .map(|p| p.id.clone())
     }
@@ -895,6 +982,20 @@ impl Monos {
         });
         if let Some(id) = found {
             let _ = self.chief_commit(&id, |p| p.fail(reason), cx);
+            return;
+        }
+        // Not the Chief's: a command accepted from a primary desktop.
+        if let Some(id) =
+            peer_commands::peer_outbox_lost(&mut self.roster.peer_commands, outbox_id, reason)
+        {
+            self.peer_command_recorded(&id, cx);
+        }
+    }
+
+    /// Records a peer command whose state the core adapters changed in place.
+    pub(crate) fn peer_command_recorded(&mut self, local_id: &str, cx: &mut Context<Self>) {
+        if let Some(proposal) = self.find_proposal(local_id).cloned() {
+            self.chief_recorded(&proposal, cx);
         }
     }
 
@@ -917,13 +1018,22 @@ impl Monos {
             .iter()
             .filter(|p| {
                 p.state == ProposalState::QueuedAtMono
-                    && matches!(&p.route, Route::ViaMono { mono_id: m } if m == mono_id)
+                    && p.route.local_mono() == Some(mono_id)
                     && !(only_gone && p.outbox_id.as_ref().is_some_and(|id| queued.contains(id)))
             })
             .map(|p| p.id.clone())
             .collect();
         for id in lost {
             let _ = self.chief_commit(&id, |p| p.fail(reason), cx);
+        }
+        for id in peer_commands::peer_mono_lost(
+            &mut self.roster.peer_commands,
+            mono_id,
+            &queued,
+            only_gone,
+            reason,
+        ) {
+            self.peer_command_recorded(&id, cx);
         }
     }
 
@@ -937,9 +1047,14 @@ impl Monos {
             .flat_map(|m| m.outbox.iter().map(|q| q.id.clone()))
             .collect();
         let waiting: Vec<String> = self
-            .chief_proposals()
-            .iter()
-            .filter(|p| p.state == ProposalState::QueuedAtMono)
+            .all_proposals()
+            .filter(|p| {
+                matches!(
+                    p.state,
+                    ProposalState::QueuedAtMono | ProposalState::QueuedAtPeer
+                ) || (p.state == ProposalState::QueuedInSession
+                    && p.route.remote_desktop().is_some())
+            })
             .map(|p| p.id.clone())
             .collect();
         if waiting.is_empty() {
@@ -948,10 +1063,18 @@ impl Monos {
         if let Some(chief) = self.roster.chief.as_mut() {
             chief.fix_interrupted(&live);
         }
+        peer_commands::fix_interrupted_peer(&mut self.roster.peer_commands, &live);
         let failed: Vec<Proposal> = waiting
             .iter()
-            .filter_map(|id| self.roster.chief.as_ref()?.proposal(id))
-            .filter(|p| p.state != ProposalState::QueuedAtMono)
+            .filter_map(|id| self.find_proposal(id))
+            .filter(|p| {
+                !matches!(
+                    p.state,
+                    ProposalState::QueuedAtMono
+                        | ProposalState::QueuedAtPeer
+                        | ProposalState::QueuedInSession
+                )
+            })
             .cloned()
             .collect();
         for proposal in failed {
@@ -965,7 +1088,7 @@ impl Monos {
     /// stay `QueuedInSession` forever for a session nobody opens.
     fn chief_resolve_queued(&mut self, cx: &mut Context<Self>) {
         let mut moves: Vec<(String, FollowUpStatus)> = Vec::new();
-        for p in self.chief_proposals() {
+        for p in self.all_proposals() {
             let (ProposalState::QueuedInSession, Some(message), Some(session)) =
                 (&p.state, p.follow_up_id.as_deref(), p.session_id)
             else {
@@ -1014,7 +1137,7 @@ impl Monos {
             return;
         };
         let mut moves: Vec<(String, FollowUpStatus)> = Vec::new();
-        for p in self.chief_proposals() {
+        for p in self.all_proposals() {
             let (ProposalState::QueuedInSession, Some(message), Some(session)) =
                 (&p.state, p.follow_up_id.as_deref(), p.session_id)
             else {

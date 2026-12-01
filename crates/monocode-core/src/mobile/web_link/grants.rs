@@ -329,6 +329,7 @@ mod tests {
             server_device_id: Some(id.into()),
             created_at: None,
             last_seen: None,
+            accept_commands: false,
         }
     }
 

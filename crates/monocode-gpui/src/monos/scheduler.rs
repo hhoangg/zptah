@@ -1459,6 +1459,7 @@ impl Monos {
     }
     pub(super) fn tick_at(&mut self, now: u64, cx: &mut Context<Self>) {
         let changed = self.check_habits(cx);
+        self.peer_tick(now, cx);
         // The notes of an open card read live session state (busy, paused, asleep).
         if self.chief_open_count() > 0 {
             self.chief_sync_cards(cx);

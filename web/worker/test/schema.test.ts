@@ -16,6 +16,8 @@ const SPEC_COLUMNS: Record<string, string[]> = {
   desktop_tokens: ["id", "desktop_id", "token_hash", "scope", "created_at", "last_used_at", "revoked_at"],
   devices: ["id", "user_id", "name", "public_key", "fingerprint", "created_at", "last_seen_at", "revoked_at"],
   device_grants: ["device_id", "desktop_id", "state", "permission", "requested_permission", "confirmed_at", "updated_at"],
+  desktop_peers: ["id", "user_id", "primary_desktop_id", "executor_desktop_id", "state", "permission", "requested_permission", "confirmed_at", "created_at", "updated_at", "revoked_at", "claim_hash", "claim_expires_at", "claim_used_at"],
+  peer_tokens: ["id", "peer_id", "token_hash", "created_at", "last_used_at", "revoked_at"],
   selection_tickets: ["token_hash", "user_id", "desktop_id", "device_id", "created_at", "expires_at", "used_at"],
   mono_reset_tickets: ["token_hash", "user_id", "desktop_id", "device_id", "mono_id", "created_at", "expires_at", "used_at"],
   terminal_tickets: ["token_hash", "user_id", "desktop_id", "device_id", "project_id", "created_at", "expires_at", "used_at"],
@@ -88,6 +90,15 @@ const MIGRATION_0009_INDEXES: [string, string[]][] = [
   ["mono_reset_tickets", ["expires_at"]],
 ];
 
+// Desktop peers (migration 0010): the spec's three indexes of `desktop_peers` and the two of `peer_tokens`.
+const MIGRATION_0010_INDEXES: [string, string[]][] = [
+  ["desktop_peers", ["primary_desktop_id", "executor_desktop_id"]],
+  ["desktop_peers", ["executor_desktop_id"]],
+  ["desktop_peers", ["user_id"]],
+  ["peer_tokens", ["token_hash"]],
+  ["peer_tokens", ["peer_id"]],
+];
+
 interface TableInfoRow {
   name: string;
   type: string;
@@ -115,7 +126,7 @@ async function indexes(table: string): Promise<{ name: string; unique: boolean; 
 }
 
 describe("D1 schema = architecture.md 4.3", () => {
-  it("has exactly the 18 tables of the spec (plus the migrations bookkeeping table)", async () => {
+  it("has exactly the 20 tables of the spec (plus the migrations bookkeeping table)", async () => {
     const { results } = await env.DB.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' AND name <> 'd1_migrations' ORDER BY name`).all<{ name: string }>();
     expect(results.map((r) => r.name)).toEqual(Object.keys(SPEC_COLUMNS).sort());
   });
@@ -175,7 +186,7 @@ describe("D1 schema = architecture.md 4.3", () => {
   });
 
   it("has every index of the spec and the cleanup indexes", async () => {
-    for (const [table, columns] of [...SPEC_INDEXES, ...CLEANUP_INDEXES, ...MIGRATION_0003_INDEXES, ...MIGRATION_0004_INDEXES, ...MIGRATION_0006_INDEXES, ...MIGRATION_0007_INDEXES, ...MIGRATION_0009_INDEXES]) {
+    for (const [table, columns] of [...SPEC_INDEXES, ...CLEANUP_INDEXES, ...MIGRATION_0003_INDEXES, ...MIGRATION_0004_INDEXES, ...MIGRATION_0006_INDEXES, ...MIGRATION_0007_INDEXES, ...MIGRATION_0009_INDEXES, ...MIGRATION_0010_INDEXES]) {
       const found = await indexes(table);
       expect(found.some((i) => i.columns.join() === columns.join()), `${table}(${columns.join()})`).toBe(true);
     }
@@ -248,5 +259,56 @@ describe("CHECK constraints and foreign keys are enforced", () => {
     await env.DB.prepare(`INSERT INTO invites (id, code_hash, created_by, kind, expires_at, created_at) VALUES ('i-boot', 'hash-boot', NULL, 'bootstrap', 2, 1)`).run();
     await expect(env.DB.prepare(`INSERT INTO invites (id, code_hash, created_by, kind, expires_at, created_at) VALUES ('i-user', 'hash-user', NULL, 'user', 2, 1)`).run()).rejects.toThrow();
     await env.DB.prepare("DELETE FROM invites WHERE id = 'i-boot'").run();
+  });
+});
+
+describe("migration 0010 (desktop peers)", () => {
+  const now = 1_800_000_000;
+  const seed = async (suffix: string) => {
+    await env.DB.prepare("INSERT INTO users (id, handle, display_name, created_at) VALUES (?, ?, 'Name', ?)").bind(`m-u-${suffix}`, `m-user-${suffix}`, now).run();
+    for (const n of ["a", "b"]) {
+      await env.DB.prepare("INSERT INTO desktops (id, user_id, name, public_key, fingerprint, created_at) VALUES (?, ?, 'D', 'k', 'f', ?)").bind(`m-d-${suffix}-${n}`, `m-u-${suffix}`, now).run();
+    }
+    return { user: `m-u-${suffix}`, a: `m-d-${suffix}-a`, b: `m-d-${suffix}-b` };
+  };
+  const insertPeer = (id: string, f: { user: string; a: string; b: string }, extra: { state?: string; permission?: string | null; primary?: string; executor?: string } = {}) =>
+    env.DB.prepare("INSERT INTO desktop_peers (id, user_id, primary_desktop_id, executor_desktop_id, state, permission, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .bind(id, f.user, extra.primary ?? f.a, extra.executor ?? f.b, extra.state ?? "pending", extra.permission ?? null, now, now)
+      .run();
+
+  it("applies on an upgraded database: the new tables are created next to existing rows, which stay", async () => {
+    const f = await seed("up");
+    await env.DB.exec("DROP TABLE peer_tokens");
+    await env.DB.exec("DROP TABLE desktop_peers");
+    const migrations = (env as unknown as { TEST_MIGRATIONS: { name: string; queries: string[] }[] }).TEST_MIGRATIONS;
+    const migration = migrations.find((m) => m.name.startsWith("0010_"));
+    expect(migration?.name).toBe("0010_desktop_peers.sql");
+    for (const query of migration?.queries ?? []) await env.DB.prepare(query).run();
+    expect((await tableInfo("desktop_peers")).length).toBe(14);
+    expect((await tableInfo("peer_tokens")).length).toBe(6);
+    expect((await env.DB.prepare("SELECT count(*) AS n FROM desktops WHERE user_id = ?").bind(f.user).first<{ n: number }>())?.n).toBe(2);
+    await insertPeer("m-p-up", f);
+  });
+
+  it("holds the state and permission checks, the distinct pair check and the unique pair index", async () => {
+    const f = await seed("chk");
+    await expect(insertPeer("m-p1", f, { state: "linked" })).rejects.toThrow();
+    await expect(insertPeer("m-p2", f, { permission: "admin" })).rejects.toThrow();
+    await expect(insertPeer("m-p3", f, { executor: f.a })).rejects.toThrow();
+    await insertPeer("m-p4", f, { state: "confirmed", permission: "read" });
+    await expect(insertPeer("m-p5", f)).rejects.toThrow();
+    // The reverse pair is another link.
+    await insertPeer("m-p6", f, { primary: f.b, executor: f.a });
+  });
+
+  it("keeps a token hash unique and deletes tokens with their peer (cascade)", async () => {
+    const f = await seed("tok");
+    await insertPeer("m-p7", f);
+    const addToken = (id: string, hash: string) => env.DB.prepare("INSERT INTO peer_tokens (id, peer_id, token_hash, created_at) VALUES (?, 'm-p7', ?, ?)").bind(id, hash, now).run();
+    await addToken("m-t1", "hash-1");
+    await expect(addToken("m-t2", "hash-1")).rejects.toThrow();
+    await expect(env.DB.prepare("INSERT INTO peer_tokens (id, peer_id, token_hash, created_at) VALUES ('m-t3', 'no-such-peer', 'hash-3', ?)").bind(now).run()).rejects.toThrow();
+    await env.DB.prepare("DELETE FROM desktops WHERE id = ?").bind(f.a).run();
+    expect((await env.DB.prepare("SELECT count(*) AS n FROM peer_tokens WHERE peer_id = 'm-p7'").first<{ n: number }>())?.n).toBe(0);
   });
 });

@@ -136,6 +136,8 @@ impl SettingsView {
 
     /// Reads the settled context: a code, a notice or a pairing ends the wait.
     pub(in crate::settings) fn web_context_changed(&mut self, _cx: &mut Context<Self>) {
+        // The Desktop peers dialogs read the same settled context.
+        self.peers_context_changed();
         let paired = self.ctx.web.as_ref().is_some_and(|web| web.paired);
         if self.ctx.web_pairing.is_some() || self.ctx.web_notice.is_some() || paired {
             self.web_app.pairing_since = None;

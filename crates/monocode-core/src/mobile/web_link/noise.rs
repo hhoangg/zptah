@@ -227,15 +227,19 @@ impl Responder {
     }
 }
 
-/// The browser side of the handshake. Used by tests to play the device.
-#[cfg(test)]
-pub(crate) struct Initiator {
+/// The device side of the handshake: a browser plays it in TypeScript, and a primary desktop
+/// plays it natively when it dials an executor (the peer link). The prologue is the same as the
+/// browser's: `"monoptah-web/1" || desktopId || deviceId || channel`, where for a peer
+/// `deviceId` is the peer id and `channel` is in the peer range. Pinned against
+/// `testdata/noise_ik_vectors.json` like the responder.
+pub struct Initiator {
     state: HandshakeState,
 }
 
-#[cfg(test)]
 impl Initiator {
-    pub(crate) fn new(
+    /// An initiator with a fresh ephemeral key. `remote_static_public` is the executor's pinned
+    /// key; a handshake against any other key fails to authenticate.
+    pub fn new(
         static_private: &[u8; 32],
         remote_static_public: &[u8; 32],
         desktop_id: &[u8; 16],
@@ -252,6 +256,7 @@ impl Initiator {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn with_ephemeral(
         static_private: &[u8; 32],
         remote_static_public: &[u8; 32],
@@ -294,7 +299,7 @@ impl Initiator {
         })
     }
 
-    pub(crate) fn write_hs1(&mut self, payload: &[u8]) -> Result<Vec<u8>, NoiseError> {
+    pub fn write_hs1(&mut self, payload: &[u8]) -> Result<Vec<u8>, NoiseError> {
         let mut out = vec![0u8; MAX_NOISE_MESSAGE];
         let n = self
             .state
@@ -304,7 +309,7 @@ impl Initiator {
         Ok(out)
     }
 
-    pub(crate) fn read_hs2(mut self, msg: &[u8]) -> Result<(Vec<u8>, Transport), NoiseError> {
+    pub fn read_hs2(mut self, msg: &[u8]) -> Result<(Vec<u8>, Transport), NoiseError> {
         if msg.len() > MAX_NOISE_MESSAGE {
             return Err(NoiseError::TooLarge);
         }
@@ -581,6 +586,43 @@ mod tests {
         let mut bad = ct.clone();
         bad[0] ^= 1;
         assert_eq!(rt.decrypt(&bad), Err(NoiseError::Decrypt));
+    }
+
+    /// The peer link dials with the production initiator on a channel of the peer range, with the
+    /// peer id as the device id. The channel is in the prologue, so an executor that sees the
+    /// frame under another channel (or another peer id) cannot complete the handshake.
+    #[test]
+    fn the_production_initiator_binds_the_peer_channel_and_id_in_the_prologue() {
+        use crate::mobile::web_link::frame::PEER_CHANNEL_MIN;
+        let (executor_private, executor_public) = generate_static().unwrap();
+        let (primary_private, primary_public) = generate_static().unwrap();
+        let (desktop, peer) = ([4u8; 16], [5u8; 16]);
+        let channel = PEER_CHANNEL_MIN + 7;
+        let hello = br#"{"proto":1,"name":"Primary"}"#;
+        let mut initiator =
+            Initiator::new(&primary_private, &executor_public, &desktop, &peer, channel).unwrap();
+        let hs1 = initiator.write_hs1(hello).unwrap();
+        let mut responder = Responder::new(&executor_private, &desktop, &peer, channel).unwrap();
+        let (payload, remote) = responder.read_hs1(&hs1).unwrap();
+        assert_eq!(payload, hello);
+        assert_eq!(fingerprint(&remote), fingerprint(&primary_public));
+        let (hs2, mut executor) = responder.write_hs2(b"{}").unwrap();
+        let (_, mut primary) = initiator.read_hs2(&hs2).unwrap();
+        let ct = primary.encrypt(b"x").unwrap();
+        assert_eq!(executor.decrypt(&ct).unwrap(), b"x");
+        // The same HS1 under another channel or another peer id does not authenticate.
+        for (other_peer, other_channel) in [(peer, channel + 1), ([6u8; 16], channel)] {
+            let mut late =
+                Responder::new(&executor_private, &desktop, &other_peer, other_channel).unwrap();
+            assert!(late.read_hs1(&hs1).is_err());
+        }
+        // An initiator that pins a different executor key does not get an answer it can read.
+        let (_, other_public) = generate_static().unwrap();
+        let mut wrong =
+            Initiator::new(&primary_private, &other_public, &desktop, &peer, channel).unwrap();
+        let bad_hs1 = wrong.write_hs1(hello).unwrap();
+        let mut responder = Responder::new(&executor_private, &desktop, &peer, channel).unwrap();
+        assert!(responder.read_hs1(&bad_hs1).is_err());
     }
 
     #[test]
