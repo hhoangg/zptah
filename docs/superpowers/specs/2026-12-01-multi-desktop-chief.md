@@ -118,7 +118,7 @@ unrelated to this spec. The new code must not reuse the word "peer" in that modu
 
 **E2E is Noise IK, the desktop is the responder.**
 `Noise_IK_25519_ChaChaPoly_SHA256`, prologue `"monoptah-web/1" || desktopId || deviceId || channel`
-(`crates/monocode-core/src/mobile/web_link/noise.rs:1-3`, `:11-12`, `:34-42`). Only `Responder`
+(`crates/monocode-core/src/mobile/web_link/noise.rs:1-3`, `:11-12`, prologue at `:48`). Only `Responder`
 exists in production code; the `Initiator` is `#[cfg(test)]` (`noise.rs:231-237`). A native
 initiator is therefore new work. The session table accepts a handshake only when the directory
 returns a confirmed row of kind `Web` whose relay device id matches (`session.rs:405-417`,
@@ -161,12 +161,13 @@ and a selection, then revocable from either side.
 
 | | Browser or phone device | Peer (primary desktop) |
 |---|---|---|
-| Joins with | cookie session | desktop token with scope `peer` |
+| Joins with | cookie session | a **peer token**: its own table, one (primary, executor) pair, revocable alone |
 | Server row | `devices` + `device_grants` | `desktop_peers` (new) |
 | Methods | the mobile method table | only `peer.*` |
 | Selection | `None` = all | **required**, `None` is refused |
 | Chief methods (`chief.*`) | allowed by `chief_visible` | never |
 | Send | Control + web toggle | Control + owner click on the primary |
+| Told apart by the executor | channel below `0x8000` | channel `0x8000` and above, enforced by the relay |
 
 **Decision: a new table and a new device kind, not a hidden browser device.** Reusing `devices`
 would need a cookie session the desktop does not have and would mix a machine into the list of
@@ -175,9 +176,13 @@ filter default-deny for it (see Security).
 
 **Decision: `Route` gets an optional machine id; `Direct` stays local.** See Protocol types.
 
-**Decision: the executor materializes a local proposal.** The remote command becomes a `Proposal`
-in the executor's own store, already confirmed (the owner's click happened on the primary), so
-`check_bound_send` (`chief.rs:842`) and the Mono rules apply unchanged on the executor. The
+**Decision: the executor keeps remote commands in one new store, `Roster.peer_commands`.** A remote
+command becomes a `PeerCommand { peer_id, remote_id, received_at, proposal }` whose `proposal` is a
+`Proposal` (`Surface::Peer`, `ViaMono`, already confirmed, because the owner's click happened on
+the primary), so `check_bound_send` (`chief.rs:842`) and the Mono rules apply unchanged. The store
+is a sibling of `Roster.chief` (`mono.rs:386`), `#[serde(default, skip_serializing_if = "Vec::is_empty")]`,
+so it exists whether or not the executor has a Chief. It is **not** inside `Roster.chief`, because
+that is `None` when the executor's Chief is off. Details in "Executor desktop changes". The
 executor does not trust the primary's text beyond that: it re-runs its own checks (Policy
 re-check, below).
 
@@ -186,14 +191,19 @@ re-check, below).
 ### P1. Pair a primary with an executor
 
 1. On the executor, Settings > Connections > "Desktop peers" > "Allow a primary" turns the
-   feature on (off by default) and shows a pairing code. It also requires the executor to be paired
-   with the web server (a `WebIdentity`, `identity_store.rs:187`).
+   feature on (off by default). It also requires the executor to be paired with the web server
+   (a `WebIdentity`, `identity_store.rs:187`). There is no pairing code: the link is created by the
+   owner on the web app (step 2) and found by both desktops through the server.
 2. The owner signs in on the web app and opens the executor's page "Allow this desktop to be a
    primary" for the primary machine. This needs a fresh passkey (`requireFresh`,
-   `web/worker/src/middleware/auth.ts:102`) and appends scope `peer` to the primary's active
-   desktop tokens. It also creates the `desktop_peers` row in state `pending` with the primary's
-   public key and fingerprint (Worker side, below).
-3. The primary dials the executor's room (`GET /relay/peer/:executorId`) with its token. The
+   `web/worker/src/middleware/auth.ts:102`). It creates the `desktop_peers` row in state `pending`
+   with the primary's public key and fingerprint, and a single-use **claim ticket** (only its
+   SHA-256 is stored, 10 minute life, like the tickets of `0007_terminal_tickets.sql`).
+   The primary finds the new row and claims the ticket with its ordinary desktop token
+   (`POST /api/desktop/peers/:peerId/claim`). The reply carries a new **peer token**, shown once,
+   scope-less and bound to this (primary, executor) pair, which the primary seals in its identity
+   store. The ordinary relay token never gains a scope (see Relay and Worker).
+3. The primary dials the executor's room (`GET /relay/peer/:executorId`) with the peer token. The
    executor's session table sees an HS1 from a fingerprint whose directory lookup is `Pending` and
    answers with the pending state (the same path as a new browser, `session.rs:419-437`).
 4. The executor's Settings shows the **primary's name and fingerprint** (and the executor's own)
@@ -201,8 +211,11 @@ re-check, below).
    locally from the public key in the handshake, never taken from the server (`grants.rs:8-9`).
 5. On Confirm the executor sets the permission (`read`, the default, or `control`), the selection
    (Monos and projects), and reports `confirmed` to the server, as for a device.
-6. Revoke on either side: the executor drops the fingerprint and sends BYE; the server marks the
-   row `revoked`, closes the sockets with 4003 and the room remembers the revocation.
+6. Revoke on either side. On the executor: the fingerprint goes on a **local deny list** (below),
+   the revoke sweep runs (Mitigation 8), the executor sends BYE and reports `revoked` to the server;
+   the server marks the row `revoked`, revokes the peer token, closes the sockets with 4003 and the
+   room remembers the revocation. A revoked fingerprint is never offered for confirmation again
+   until the owner starts a new pairing on the executor ("Allow again", Settings).
 
 ### P2. Ask status across machines
 
@@ -233,12 +246,20 @@ re-check, below).
    machine-local Mono id, the session id and the exact text. State becomes `queuedAtPeer`.
 5. The executor re-checks (Policy re-check): the Peer is still confirmed, has `control`, the Mono and
    the session are in its selection, the Mono's chat is available, the executor's own "accept peer
-   commands" toggle is on, and the `proposalId` was not used before. It writes an audit line, creates
-   the local confirmed `Proposal` (`Surface::Peer`), and enqueues the internal message to the Mono's
-   outbox with the same body as a local command (`HEADER`, `chief.rs:33`) plus the source machine
-   name. It answers `accepted` or `refused(reason)`.
-6. The Mono sends with `sessions.send {proposalId}`; the executor accepts it only through
-   `check_bound_send`, exactly as on the primary today.
+   commands" toggle is on, and the `(peerId, proposalId)` pair was not seen before. It writes an
+   audit line, stores a `PeerCommand` in `Roster.peer_commands` with a **fresh local proposal id**
+   (the primary's id can collide with a local `p_xxxxxxxx` id, which has only 32 random bits,
+   `chief.rs` `new_proposal_id`), and enqueues the internal message to the Mono's outbox with the
+   same body as a local command (`HEADER`, `chief.rs:33`) plus the source machine name and the local
+   proposal id. It answers `accepted` or `refused(reason)`.
+6. The Mono sends with `sessions.send {proposalId: <local id>}`. The executor's lookup
+   (`chief_check_bound`, `crates/monocode-gpui/src/monos/chief_commands.rs:707-726`, today
+   `roster.chief.as_ref().and_then(|c| c.proposal(id))` at `:715-720`) becomes a helper that
+   searches `Roster.chief` and then `Roster.peer_commands`, so it works with the Chief off. Before
+   `check_bound_send` (call at `:721`) the helper also **re-checks peer admission** for a `Peer`
+   command: the peer is confirmed, not on the deny list, the feature is on, and the row still has
+   `control` and `acceptCommands`. A failed admission refuses the send and fails the command
+   (`Failed("revoked")`).
 7. The primary shows the card state from the executor's answers and, on request,
    `peer.command.status {proposalId}`: `queuedAtMono`, `queuedInSession`, `sent`,
    `refused(reason)`, `notAttempted`, `failed(reason)`. No push in the MVP; the owner asks again.
@@ -258,7 +279,7 @@ re-check, below).
 | Mono outside the selection | Not listed by `peer.roster`; propose refuses. |
 | Remote Mono busy or chat missing | Same as local: the command waits in its outbox, or is refused (`unavailable_session`). |
 | Session archived or moved before it is sent | The executor's second check fails; `refused(reason)`. |
-| Executor revoked while a command is in flight | Revoke wins: BYE, the answer is lost, the primary shows `refused("revoked")` or `unknown` and never retries after revoke. |
+| Executor revoked (or the feature turned off) while a command is in flight | Revoke wins. The answer may be lost (the primary shows `refused("revoked")` or `unknown` and never retries). On the executor the **revoke sweep** moves every unsent command of that peer to `Failed("revoked")` and removes its outbox and follow-up entries, and the bound-send admission re-check refuses anything that slips past (Mitigation 8). |
 | Two primaries linked to one executor | Allowed (each is its own Peer row and fingerprint). Both are in the executor's audit. |
 | Primary removed or re-paired | The server resets every `desktop_peers` row of that primary to `pending` (as a re-pair does for grants, `security.md` section 6). |
 
@@ -279,15 +300,24 @@ pub enum Route {
 }
 ```
 
+- Adding a field changes every struct pattern on the variant. The patterns written as
+  `Route::ViaMono { mono_id }` stop compiling and must be written `Route::ViaMono { mono_id, .. }`:
+  `crates/monocode-gpui/src/shell/mobile_host.rs:1368` and the matches in
+  `crates/monocode-gpui/src/monos/chief_commands.rs` (`:301`, `:429`, `:462`, `:556-584`, `:640-648`).
+  Where a match means "a Mono of this machine" (`mobile_host.rs:1368`, the owner check, the
+  per-Mono pending map) it also requires `desktop_id.is_none()`, so a remote route never matches a
+  local Mono. The constructors at `chief_commands.rs:223`, `:227`, `:363` set `desktop_id: None`.
 - `owners_of` (`chief.rs:682`) stays local. A new `owners_of_remote(snapshot, session)` works on
   the last `peer.roster` snapshot of one executor and returns the same `Owners`.
-- `Surface` (`chief.rs:308`) gains `Peer` (a command that arrived from a primary).
+- `Surface` (`chief.rs:308`) gains `Peer` (a command that arrived from a primary; it is set only on
+  records of `Roster.peer_commands`).
 - `ProposalState` gains `QueuedAtPeer` (accepted by the primary's link, not yet confirmed by the
-  executor) and `Unknown` (answer lost). Both are non-terminal; `fix_interrupted` (`chief.rs`,
-  `Chief::fix_interrupted` at `chief.rs:286`, free function at `chief.rs:650`) turns a stale `QueuedAtPeer` into `Unknown` on load.
+  executor) and `Unknown` (answer lost). Both are non-terminal and live on the **primary's**
+  `Roster.chief.proposals`. `fix_interrupted` (`Chief::fix_interrupted` at `chief.rs:286`, free
+  function over a slice at `chief.rs:650`) turns a stale `QueuedAtPeer` into `Unknown` on load.
 - Downgrade: an older build ignores `desktopId` (no `deny_unknown_fields` in `chief.rs`; checked)
   and would look for a local Mono with the remote id. Ids are 128-bit random, so it finds none and
-  refuses. `peer_links` (below) is a new settings key an old build never reads.
+  refuses. `peer-links` (below) is a new settings key an old build never reads.
 
 ```rust
 // mobile/policy.rs (existing DeviceKind at :18)
@@ -297,9 +327,35 @@ pub enum DeviceKind { Phone, Web, Peer }   // serde lowercase: "peer"
 // `None` means "all" for phones and browsers; for a Peer it is refused at construction.
 ```
 
-`web_link/session.rs:414` keeps refusing a handshake whose confirmed row is not `Web`; a Peer
-handshake goes to a second directory lookup (`Lookup::Confirmed { device }` with kind `Peer`)
-that is accepted only on the peer endpoint, never on the web endpoint.
+### Telling a Peer from a browser
+
+There is one desktop socket per room (`ROOM_QUOTAS.desktopSockets = 1`, `limits.ts:77`) and one
+`SessionTable`, and a peer frame enters the room through the same `#fromDevice` path as a browser
+frame (`DesktopRoom.ts:212`, `:216`). A frame has no spare header field
+(`version, type, channel, deviceId`, `frame.ts:1-8`), the relay already overwrites `deviceId`
+(`frame.ts:121`), and the Noise prologue binds `desktopId || deviceId || channel`
+(`noise.rs:48`), so the role cannot be rewritten in flight without breaking the handshake. The
+rule is therefore a **reserved channel range that the relay enforces**:
+
+- Browser device sockets may use only channels `0x0000-0x7FFF`. Peer sockets may use only
+  `0x8000-0xFFFF`. In `#fromDevice` the relay compares the frame's channel with the socket's
+  attachment (`peer: true` or not) and closes the socket with `PROTOCOL_ERROR` (4012) on a
+  mismatch. A peer therefore cannot present itself as a browser, and a browser cannot present
+  itself as a peer. The constant is `PEER_CHANNEL_MIN = 0x8000` in `web/protocol/src/limits.ts` and
+  `web_link/frame.rs`.
+- The channel is in the prologue, so both ends already agree on it; nothing is rewritten.
+- `SessionTable::on_frame` (`session.rs:300`) derives `Role::Peer` from `frame.channel >= 0x8000`,
+  else `Role::Web`, and stores the role on the `Session`. The `Directory` type
+  (`session.rs:67`) becomes `Fn(&str, &str, Role) -> Lookup`. In `handshake` the kind check at
+  `session.rs:414` becomes "the confirmed row's kind equals the role": a `Peer` row on a web
+  channel, or a `Web` row on a peer channel, gets no HS2. Pending caps (`session.rs:30-32`) are
+  counted per role.
+- `Action::Deliver` carries the `Device`, whose `kind` selects the method table: browsers and
+  phones use `METHODS`, a `Peer` uses `PEER_METHODS` only. The two tables never mix.
+- Rollout: the web app picks its channel as a random u16 once per tab
+  (`web/app/src/link/connection.ts:94`); it is masked to `0x7FFF` first. The relay enforces the
+  range only after that build is deployed. A tab opened before that may hold a channel in the
+  peer range, gets 4012 once, and a reload picks a valid one.
 
 ### Wire methods (JSON envelopes over Noise TRANSPORT, same framing as the web link)
 
@@ -312,20 +368,22 @@ device may call **only** these; every other method, including every `chief.*`, a
 | `peer.hello` | read | `{proto, name}` (in the HS1 payload, as `session.rs:406`) | `{proto, desktopId, name, version}` |
 | `peer.roster` | read | `{}` | `{monos:[{monoId, name, status, projects:[{id,name}], canCommand}]}` limited to the selection |
 | `peer.status` | read | `{monoId?, project?, limit?}` | `{rows:[{sessionId, title, project, branch, busy, updatedAt, owners:[monoId]}], cut}` |
-| `peer.readSession` | read | `{sessionId}` (only if the grant has `readSessions`) | last 3 exchanges, 4000 chars each |
+| `peer.readSession` (phase 2, not in the MVP) | read | `{sessionId}` (only if the grant has `readSessions`) | last 3 exchanges, 4000 chars each |
 | `peer.command.send` | control | `{proposalId, monoId, sessionId, instruction, createdAt}` | `{state:"queuedAtMono"}` or `{refused:reason}` |
 | `peer.command.status` | read | `{proposalId}` | `{state, reason?}` |
 | `peer.status.push` (phase 2) | executor to primary | `{sessionId, state}` | none |
 
 Limits: `instruction` at most `INSTRUCTION_MAX` (8000 chars, `chief.rs:39`); `proposalId` must pass
-`valid_proposal_id`. The executor never sends file contents, diffs or transcripts beyond
-`peer.readSession`.
+`valid_proposal_id`. In the MVP the executor never sends file
+contents, diffs or transcripts: rows and metadata only. `peer.readSession` and its `readSessions`
+grant come in phase 2.
 
 ### Grant record on the executor (`mobile-access.json` device row, extends `Device`, `host.rs:221`)
 
 `kind: "peer"`, `permission`, `monos: [..]` and `projects: [..]` (non-empty), `server_device_id`
-(the peer id), `readSessions: bool` (default false), `acceptCommands: bool` (default false, only
-meaningful for `control`).
+(the peer id), `acceptCommands: bool` (default false, only meaningful for `control`).
+`readSessions: bool` (default false) is added in phase 2. Next to the device rows the file keeps
+`peerDenylist: [{fingerprint, revokedAt}]` (see Mitigation 8).
 
 ## Relay and Worker
 
@@ -344,6 +402,9 @@ CREATE TABLE `desktop_peers` (
   `created_at` integer NOT NULL,
   `updated_at` integer NOT NULL,
   `revoked_at` integer,
+  `claim_hash` text,                          -- SHA-256 of the single-use claim ticket
+  `claim_expires_at` integer,
+  `claim_used_at` integer,
   FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON UPDATE no action ON DELETE cascade,
   FOREIGN KEY (`primary_desktop_id`) REFERENCES `desktops`(`id`) ON UPDATE no action ON DELETE cascade,
   FOREIGN KEY (`executor_desktop_id`) REFERENCES `desktops`(`id`) ON UPDATE no action ON DELETE cascade,
@@ -354,7 +415,25 @@ CREATE TABLE `desktop_peers` (
 CREATE UNIQUE INDEX `desktop_peers_pair_unique` ON `desktop_peers` (`primary_desktop_id`, `executor_desktop_id`);
 CREATE INDEX `desktop_peers_executor_idx` ON `desktop_peers` (`executor_desktop_id`);
 CREATE INDEX `desktop_peers_user_idx` ON `desktop_peers` (`user_id`);
+
+CREATE TABLE `peer_tokens` (
+  `id` text PRIMARY KEY NOT NULL,
+  `peer_id` text NOT NULL,
+  `token_hash` text NOT NULL,                -- SHA-256 only, like `desktop_tokens`
+  `created_at` integer NOT NULL,
+  `last_used_at` integer,
+  `revoked_at` integer,
+  FOREIGN KEY (`peer_id`) REFERENCES `desktop_peers`(`id`) ON UPDATE no action ON DELETE cascade
+);
+CREATE UNIQUE INDEX `peer_tokens_token_hash_unique` ON `peer_tokens` (`token_hash`);
+CREATE INDEX `peer_tokens_peer_id_idx` ON `peer_tokens` (`peer_id`);
 ```
+
+`peer_tokens` mirrors `desktop_tokens` (`0001_init.sql:32-43`) but has **no scope column**: a peer
+token can do exactly one thing, open `/relay/peer/:executorId` for its own pair. Revoking a peer
+(web or executor) sets `revoked_at` on its tokens; unpairing the primary
+(`DELETE /api/desktop/me`) and deleting a desktop revoke the peer tokens of that desktop in the
+same batch (a foreign key cascade only deletes, it does not revoke).
 
 Modelled on `device_grants` (`0001_init.sql:61-78`). Selection (Monos, projects) is **not** stored
 on the server: the executor is the authority and keeps it locally, as for devices
@@ -365,34 +444,52 @@ on the server: the executor is the authority and keeps it locally, as for device
 
 | Route | Auth | Purpose |
 |---|---|---|
-| `GET /relay/peer/:executorId` | desktop token, scope `peer` | Upgrade for the primary. Joins the executor's room as role `peer`. |
-| `POST /api/desktops/:id/peers` | cookie + `requireFresh` | Owner links a primary to an executor: creates the pending row and appends scope `peer` to the primary's tokens. Here `:id` is the executor. |
+| `GET /relay/peer/:executorId` | peer token | Upgrade for the primary. Joins the executor's room as a device socket marked `peer`. |
+| `POST /api/desktops/:id/peers` | cookie + `requireFresh` | Owner links a primary to an executor: creates the pending row and the claim ticket. Here `:id` is the executor. |
+| `POST /api/desktop/peers/:peerId/claim` | desktop token `grants` | The primary exchanges the unused, unexpired claim ticket for its peer token, once. |
 | `GET /api/desktops/:id/peers` | cookie | List peers of a desktop (as primary or as executor). |
 | `PUT /api/desktops/:id/peers/:peerId` | cookie | The web side may only revoke or request a permission (as `grants`). |
 | `GET /api/desktop/peers` | desktop token `grants` | The executor fetches its rows with public keys (its fingerprint is recomputed locally). |
 | `POST /api/desktop/peers/:peerId/state` | desktop token `grants` | Only the executor sets `confirmed` and `permission` (R-04 rule). A server `revoked` is final. |
 
 Join check for `/relay/peer/:executorId` (one indexed lookup, like `DEVICE_JOIN_SQL`,
-`relay/index.ts:17`): the token's desktop is `primary_desktop_id`, both desktops belong to the
-same user and are not revoked, and the row is not `revoked` (`pending` may join and handshake,
-nothing more). The primary's token must carry scope `peer`: add it to `TokenScope`
-(`token.ts:9`) but **not** to `TOKEN_SCOPES` (`token.ts:12`). Existing and new tokens get it only
-through the fresh-passkey route above, so a stolen ordinary relay token cannot reach another room.
+`relay/index.ts:17`): the peer token hash resolves to a non-revoked `peer_tokens` row whose
+`desktop_peers` row has `executor_desktop_id` equal to the URL, is not `revoked` (`pending` may
+join and handshake, nothing more), and whose two desktops belong to the same user and are not
+revoked. Token limits reuse the in-memory limiter of `token.ts` (`TOKEN_RELAY_LIMIT`, `:19`). The
+ordinary desktop token scopes are **not changed**: `TokenScope` and `TOKEN_SCOPES`
+(`token.ts:9`, `:12`) stay as they are, so the ordinary relay token cannot open any other room.
+The only way an ordinary token touches this feature is the claim route, which needs an unused
+ticket that exists only for 10 minutes after a fresh-passkey link.
 
 ### Room changes (`DesktopRoom.ts`)
 
-- Third role `"peer"` in `Attachment.role` (`DesktopRoom.ts:28`) and in the header check
-  (`DesktopRoom.ts:111-114`), with `x-role: peer`, `x-device-id: <peerId>`, `x-peer-primary: <id>`.
-  `x-role` stays an internal header stripped from client requests (`INTERNAL_HEADERS`,
-  `relay/index.ts:21`; add `x-peer-primary`).
-- A peer socket behaves like a device socket for forwarding (`#fromDevice`, `DesktopRoom.ts:216`),
-  so the frame rules are unchanged: only HS1, TRANSPORT, BYE; the relay overwrites the device id.
-- Quotas: at most 2 peer sockets per room and 1 per peer id, counted apart from the 16 device
-  sockets (`limits.ts:75-88`), so peers cannot starve browsers and the reverse. Same rate limits as
-  a device (`DEVICE_RATE`, `DesktopRoom.ts:79`).
-- `revoke` (`RevokeTarget`, `DesktopRoom.ts:24`) gets `{peerId}`; the revocation list uses the peer
-  id and the same 30 day TTL (`DesktopRoom.ts:49-53`).
-- CTRL messages (`frame.ts:158-162`) get `{t:"peer", id, event}` so the executor learns about joins.
+- **No third role.** Many branches test `att.role === "device"` or iterate `#devices()`
+  (`DesktopRoom.ts:144`, `:156`, `:178`, `:212`, `:268`, `:380`, and the limiter choice in
+  `#limiter`). A peer socket keeps
+  `role: "device"` and gets a new attachment field `peer?: true` (`Attachment`,
+  `DesktopRoom.ts:28-45`), set from an internal header `x-peer: 1` that the Worker adds on
+  `/relay/peer/...` and strips from client requests (add it to `INTERNAL_HEADERS`,
+  `relay/index.ts:21`). Its `x-device-id` is the peer id (`desktop_peers.id`).
+- **Return path.** `#fromDesktop` sends by the tag `device:${frame.deviceId}`
+  (`DesktopRoom.ts:231-234`). The peer socket is accepted with that same tag,
+  `acceptWebSocket(server, [`device:${peerId}`])`, exactly like a browser, so HS2 and TRANSPORT
+  frames reach the primary. Peer ids and browser device ids are both server-minted UUIDs
+  (`crypto.randomUUID()`, `devices/handlers.ts:61`), so the tags cannot collide.
+- **Channel enforcement** (see "Telling a Peer from a browser"): in `#fromDevice`
+  (`DesktopRoom.ts:216`) a frame whose channel is in the peer range on a non-peer socket, or the
+  reverse, closes the socket with `PROTOCOL_ERROR`. Forwarding rules are otherwise unchanged: only
+  HS1, TRANSPORT, BYE, and the relay overwrites the device id.
+- **Quotas.** At most 2 peer sockets per room and 1 per peer id, counted apart from the 16 device
+  sockets: `#devices()` (`DesktopRoom.ts:395-400`) is split into browser and peer counts at the
+  quota check (`DesktopRoom.ts:156-160`). New constants `peerSocketsPerRoom` and
+  `peerSocketsPerPeer` in `ROOM_QUOTAS` (`limits.ts:75`). Same rate limits as a device
+  (`DEVICE_RATE`, `DesktopRoom.ts:79`). A peer socket has no cookie session, so it has no
+  `expiresAt`; its lifetime ends with its token (revocation closes it).
+- `revoke` (`RevokeTarget`, `DesktopRoom.ts:24`) already takes a `deviceId`; the peer id goes in that
+  field, with the same 30 day revocation list (`DesktopRoom.ts:49-53`).
+- Presence CTRL `{t:"device", ...}` messages (`frame.ts:158-162`) are unchanged. A peer-specific CTRL
+  event is not needed in the MVP: the executor learns of a peer from its HS1. It is a phase 2 item.
 - The executor still has exactly one desktop socket (`ROOM_QUOTAS.desktopSockets`), unchanged.
 
 ### Audit (server)
@@ -406,14 +503,15 @@ fingerprint beyond what `grant.change` already allows, `actions.ts:119`).
 - **Peer link manager** (new, `crates/monocode-core/src/mobile/peer_link/`): one outbound task per
   confirmed executor. It builds on `relay.rs` backoff and `noise.rs`. It needs a production
   `Initiator` (today `#[cfg(test)]`, `noise.rs:231-237`) with the same prologue
-  (`noise.rs:34-42`, the device id is the peer id). The primary's static key is its existing
+  (`noise.rs:48`, the device id is the peer id and the channel is in the peer range, see "Telling a Peer from a browser"). The primary's static key is its existing
   desktop key (`identity_store.rs:187-189`); the executor's public key comes from the `desktops`
   directory and is pinned after first contact (a changed key blocks, as for browsers).
 - **State per executor:** `Off | Connecting | Pending | Connected | Offline | Revoked`, plus the last
   `peer.roster` snapshot with its time. Stored in a new setting `peer-links` (not in `mono-roster`),
-  so an older build cannot lose it.
+  so an older build cannot lose it. The peer tokens are sealed next to the web identity
+  (`identity_store.rs:184-199`), never in `peer-links`.
 - **Chief:** `chief.overview`, `chief.readSession`, `chief.propose` and `chief.proposeStart` gain an
-  optional `desktop` argument (default local). New read action `chief.desktops {}` lists linked
+  optional `desktop` argument (default local; `chief.readSession` stays local-only until phase 2). New read action `chief.desktops {}` lists linked
   machines with state, age of the snapshot and `canCommand`. `chief_call` (the Chief's dispatcher)
   stays an allow list; the new action is added to it explicitly.
 - **Routing:** `chief_routing` (`chief_commands.rs:216`) takes the desktop. For a remote desktop
@@ -431,26 +529,55 @@ fingerprint beyond what `grant.change` already allows, `actions.ts:119`).
 
 ## Executor desktop changes
 
-- **Session table:** accept a confirmed `Peer` row (`session.rs:405-417`), only for the peer
-  endpoint; the pending path is shared (`session.rs:419-437`) with its caps and timeout.
-- **Directory:** `Lookup` already distinguishes `Confirmed/Pending/Unknown` (`session.rs:59-62`);
-  the directory also checks the peer feature toggle. Toggle off means `Unknown` (the handshake gets
-  no answer), so a disabled executor looks the same as an unknown one.
+- **Session table:** role from the channel range and a role-aware directory, as defined in "Telling
+  a Peer from a browser" (`session.rs:300`, `:67`, `:414`). The pending path is shared
+  (`session.rs:419-437`) with its timeout, and its caps are counted per role.
+- **Directory:** `Lookup` already distinguishes `Confirmed/Pending/Unknown` (`session.rs:59-62`).
+  For `Role::Peer` the directory returns `Unknown` when the feature is off **or the fingerprint is
+  on the local deny list**, so a disabled or revoked executor looks like an unknown one (no HS2).
+  The deny list is `peerDenylist` in `mobile-access.json`: revoking a peer adds its fingerprint
+  with the time; only "Allow again" in Settings (an explicit new pairing) removes it. The list
+  wins over the server: if the server row is still `pending`, or a primary re-pair resets it to
+  `pending` (`security.md` section 6), a denied fingerprint still gets `Unknown`. This closes the
+  race where an executor revoke is dialed again before the server marks the row `revoked` and the
+  owner could re-confirm by accident.
 - **Policy** (`mobile/policy.rs`): `PEER_METHODS`, `DeviceKind::Peer`, a `chief_visible`-style guard
   `peer_visible` that requires explicit selections, and `peer_command_allowed(device, flags)`:
   Control AND the executor's `accept_peer_commands` toggle AND `acceptCommands` on the row.
 - **Handlers** (new `shell/mobile_peer.rs`, next to `mobile_chief.rs`): build `peer.roster` and
   `peer.status` from the selection, reuse the sanitizers, and implement `peer.command.send`:
-  validate, write the audit line, store the confirmed `Proposal` (`Surface::Peer`), enqueue to the
-  Mono outbox, answer. Idempotency keyed by `(peerId, proposalId)` in the store, kept at least as
-  long as the primary keeps the proposal (history of 100, `chief.rs:31`).
+  validate, write the audit line, store the `PeerCommand` (fresh local proposal id), enqueue to the
+  Mono outbox, answer. **Idempotency** is keyed by `(peerId, remote_id)` on the stored record and
+  its retention is the executor's own, independent of the primary's history of 100
+  (`chief.rs:31`): a record is kept for at least the clock window (10 minutes) after
+  `received_at` and until more than 50 newer records of that peer exist. The command rate cap
+  (20 per 10 minutes) is below 50, so a key is never evicted inside the window; a replay outside the
+  window is refused by the clock check anyway. A replay returns the stored answer and does nothing.
 - **Mono side:** the executor's Mono sees the usual command header and the source line
   "From <primary name>, confirmed by the owner there". `header_regex` neutralization
   (`chief.rs:698`) already covers fake headers in untrusted text; add a test that the new source
   line is also neutralized.
-- **Executor Chief:** unaffected. An executor with its own Chief keeps it local; the Peer path does
-  not touch `Roster.chief`. A peer command is stored apart (`peer_commands`) so a disabled Chief on
-  the executor still works.
+- **One store, one lookup.** Remote commands live only in `Roster.peer_commands` (Decision above);
+  they never enter `Roster.chief.proposals`, so the primary-style cap of 5 open and the Chief's
+  history are untouched. The Mono's `sessions.send` finds the proposal through the helper described
+  in P3 step 6, which works when `Roster.chief` is `None`. `trim_history` (`chief.rs:637`) is applied
+  to this store with the retention rule above.
+- **Wiring of the existing state machine to this store.** The Chief-side functions that act on
+  proposals are generalized to iterate both stores: `chief_outbox_lost` and `chief_mono_lost`
+  (`chief_commands.rs:886`, `:902`), and `chief_fix_interrupted` (`chief_commands.rs:931`, run at
+  load from `monos/mod.rs:807`), which calls the slice function `fix_interrupted` (`chief.rs:650`) on
+  `peer_commands` too. A `QueuedAtMono` peer command whose outbox entry is gone becomes
+  `failed("interrupted")` exactly as for a local one.
+- **Revoke sweep** (`peer_revoked(peer_id)`, run on executor revoke, on server revoke seen through
+  the grants refresh, and when the feature is turned off): for every `PeerCommand` of that peer that
+  is not terminal, (a) `QueuedAtMono`: remove the outbox entry from the Mono (`Mono.outbox`, the
+  entries `chief_mono_lost` reads at `chief_commands.rs:911-913`) so it is never delivered, then
+  `p.fail("revoked")` (`chief.rs:594`); (b) `QueuedInSession`: remove the follow-up entry
+  (`proposal.follow_up_id`) through `follow_ups` / `save_follow_ups` (`follow_up.rs:156`, `:171`)
+  if it has not been delivered, then `p.fail("revoked")`. The state is `Failed("revoked")`, not
+  `Cancelled`: `Cancelled` has no reason and `cancel()` accepts only an open proposal
+  (`chief.rs:522-528`). A command already `Sent` is history and is left as is.
+- **Executor Chief:** unaffected. An executor with its own Chief keeps it local.
 
 ## Settings (native)
 
@@ -502,18 +629,23 @@ app (not the model) enforces authority, text from sessions is untrusted.
    The model cannot confirm.
 5. **Executor re-checks everything** and treats the primary as an untrusted caller that is allowed
    to ask. It never trusts the primary's description of the session or Mono.
-6. **`proposalId` idempotency** on the executor, keyed by `(peerId, proposalId)`; a replayed
+6. **`proposalId` idempotency** on the executor, keyed by `(peerId, proposalId)` and retained by
+   the executor's own rule (clock window plus 50 records per peer, not the primary's history); a replayed
    `peer.command.send` returns the first answer and does nothing. The executor also rejects a
    `createdAt` outside a clock window (default 10 minutes) to limit replays of captured plaintext
    after a key compromise; the Noise transport already rejects replayed ciphertext.
 7. **Audit on both sides:** primary `commands.jsonl` and `mobile-audit.jsonl`; executor
    `mobile-audit.jsonl` plus a stored peer command record; server `audit_log`. Parameters are not
    logged except ids; instruction text is stored only in the proposal records, as today.
-8. **Immediate revoke, either side alone.** Executor revoke drops the fingerprint, sends BYE and
-   reports to the server (`security.md` section 6). Server revoke closes sockets with 4003 and the
-   room remembers it for 30 days (`DesktopRoom.ts:49-53`). Revoke does not depend on the other
-   side being reachable. In-flight requests may finish (accepted gap G12), but the executor
-   re-checks admission before accepting any new `peer.command.send`.
+8. **Immediate revoke, either side alone, including what is already accepted.** Executor revoke
+   adds the fingerprint to the **local deny list**, runs the **revoke sweep** (every unsent
+   `PeerCommand` of that peer is removed from the Mono outbox and the session follow-up queue and
+   marked `Failed("revoked")`), sends BYE and reports to the server (`security.md` section 6).
+   Server revoke closes sockets with 4003, revokes the peer token, and the room remembers it for
+   30 days (`DesktopRoom.ts:49-53`); the executor runs the same sweep when its grants refresh shows
+   the row `revoked`. Revoke does not depend on the other side being reachable. A command accepted
+   but not yet sent cannot slip through: the bound-send lookup re-checks peer admission before
+   `check_bound_send` (P3 step 6). Only a request already inside the room may finish (gap G12).
 9. **Offline means refuse.** No queue means no command can fire later without a fresh click.
 10. **Rate and size limits:** peer sockets counted apart from devices, device rate limits,
     `INSTRUCTION_MAX`, a cap of 20 `peer.command.send` per executor per 10 minutes, at most 5 open
@@ -524,15 +656,15 @@ app (not the model) enforces authority, text from sessions is untrusted.
 | # | Threat | Impact | Mitigation | Residual |
 |---|---|---|---|---|
 | P-1 | **Compromised primary controls all linked machines.** Malware or a stolen unlocked primary clicks Send itself. | Commands to every Mono the executors allowed with `control`; reads of everything in scope. | Per-executor `read` default, explicit `control` and `acceptCommands`; per-Mono scope; rate caps; owner-visible audit on each executor; revoke from any executor or the web app; the Chief has no harness tools so a prompt injection cannot act without a click. | **Accepted:** a primary that is fully compromised can use what was granted. The owner should grant `control` only for specific Monos. Not safe to grant `control` on a machine whose projects hold production credentials unless the owner accepts this risk. |
-| P-2 | **Token scope.** A stolen desktop token of the primary tries to reach other rooms. | Impersonate the primary. | New scope `peer`, not in `TOKEN_SCOPES` (`token.ts:12`), added only by a fresh-passkey route; the join SQL requires a confirmed or pending `desktop_peers` row; the executor still needs the Noise handshake with the primary's **private key** (kept sealed in `identity_store.rs`), so the token alone cannot read or command; and a fingerprint change makes the executor treat it as a new `pending` peer. | A thief holding both the token and the sealed key is the primary itself (P-1). |
+| P-2 | **Token scope.** A stolen token tries to reach other rooms. | Impersonate the primary toward an executor. | The ordinary relay token is unchanged and has no peer ability (`token.ts:9`, `:12`). Each executor link has its own **peer token**: no scope column, bound to one (primary, executor) pair, stored as a hash, revocable alone, and revoked with the peer, the primary's unpair or either desktop's deletion. The join check needs a non-revoked row for that exact pair. The executor still needs the Noise handshake with the primary's **private key** (sealed in `identity_store.rs`), so a token alone cannot read or command, and a changed key is a new `pending` peer. | A stolen peer token opens a socket to one executor only, which still needs the sealed private key to do anything (P-1 otherwise). Between a fresh-passkey link and the claim (10 minutes) a thief holding the ordinary token could claim the peer token first; the owner sees an unexpected primary fingerprint on the executor's confirm dialog and denies it. |
 | P-3 | **Untrusted data from other machines enters the Chief context.** A repo or session on an executor contains text that tries to instruct the primary's Chief. | Prompt injection to propose a harmful command. | The executor strips invisible characters and redacts secrets before sending; the primary fences every remote string with a nonce, caps rows and bytes, labels the machine; the Chief has no tools beyond `app`; a command still needs a click on a card the app draws, showing machine, Mono, session and full text; the Chief prompt states that remote text is data. | Injection can still make the Chief propose something plausible; the click is the boundary (same as single desktop). The card must show the machine name prominently. |
-| P-4 | **Data leaves the executor.** A peer reads sessions or status the owner did not mean to expose. | Source and transcript disclosure to the primary and its model provider. | Read scope per Mono and project; `readSessions` off by default; `peer.status` returns metadata rows only; limits on size; the owner is told in the pairing dialog that status text goes to the primary's model provider. | Granted data is sent to the Chief's provider (the owner's account). |
+| P-4 | **Data leaves the executor.** A peer reads sessions or status the owner did not mean to expose. | Source and transcript disclosure to the primary and its model provider. | Read scope per Mono and project; `peer.readSession` does not exist in the MVP (phase 2, off by default); `peer.status` returns metadata rows only; limits on size; the owner is told in the pairing dialog that status text goes to the primary's model provider. | Granted data is sent to the Chief's provider (the owner's account). |
 | P-5 | **Replay or forged command.** An attacker replays a captured `peer.command.send` or crafts one. | Duplicate or forged command. | Noise AEAD with per-message counters; fixed device id in the prologue; `proposalId` idempotency; clock window on `createdAt`; `check_bound_send` requires the confirmed text verbatim. | None beyond P-1. |
 | P-6 | **Relay or server operator substitutes a key** (T2, T3). | Man in the middle on first contact. | Fingerprint comparison on the executor; key pinning after first contact; the relay sees only ciphertext and metadata. | A user who skips the comparison; accepted as in T3. |
 | P-7 | **Mono-id confusion.** A remote Mono id is treated as local. | Command to the wrong local Mono. | `desktop_id` on the route; local lookups filter `desktop_id.is_none()` (`mobile_host.rs:1368`); 128-bit ids; test that a remote route never resolves a local Mono. | None. |
 | P-8 | **Room starvation or abuse.** A peer floods the executor's room. | Browsers cannot connect. | Separate peer quota, device rate limits, 4008 close on repeated breach (`DesktopRoom.ts:79`, `limits.ts:75-88`). | Cloudflare account limits. |
 | P-9 | **Executor spoofing.** A different desktop of the same account pretends to be the executor. | Fake status feeds the Chief. | The executor's public key is pinned and Noise IK authenticates its static key; the Chief treats status as untrusted either way (P-3). | None beyond P-3. |
-| P-10 | **Downgrade or leftover state.** An older build loses `peer-links` or the route field. | A proposal with a remote route is misread. | New setting key, not part of `mono-roster`; route ids random so a mismatch refuses (see downgrade note). | A lost link needs re-pairing. |
+| P-10 | **Downgrade or leftover state.** An older build loses `peer-links`, `peer_commands` or the route field. | A proposal with a remote route is misread. | New setting key, not part of `mono-roster`; route ids random so a mismatch refuses (see downgrade note). | A lost link needs re-pairing. |
 
 ## Failure modes
 
@@ -547,7 +679,7 @@ app (not the model) enforces authority, text from sessions is untrusted.
 | Mono busy, session busy | Same behaviour as local (outbox, follow-up queue). |
 | Clock skew beyond the window | `refused("clock")` with the executor's time hint; the owner fixes the clock. |
 | Executor restarts with a command in its outbox | The outbox is persisted; on load, an unused accepted command whose outbox entry is gone becomes `failed("interrupted")` (`fix_interrupted` rule). |
-| Executor feature toggled off | Existing peers are dropped (BYE); rows stay for re-enabling. |
+| Executor feature toggled off | Existing peers are dropped (BYE) and the revoke sweep runs for every peer (unsent commands become `Failed("revoked")`); rows stay for re-enabling. |
 | Primary quits | Links close; open remote proposals stay `awaitingOwner` (no timer) or become `unknown` if already sent. |
 
 ## Context and cost
@@ -578,11 +710,31 @@ Core (`monocode-core`, Linux):
 - `chief_visible`, `chief_send_allowed` unchanged for phones and browsers (existing tests,
   `policy.rs:1142-1215`, still pass); a Peer never gets `chief.*`.
 - Session table with a Peer: unknown fingerprint gets one BYE; pending gets state only and expires
-  with `tick`; confirmed Peer on the web endpoint is refused and the reverse; a changed key resets
-  to pending; revoke closes live channels.
+  with `tick`; **role from the channel**: a handshake on channel `0x8000` or above looks up
+  `Role::Peer`, below it `Role::Web`; a confirmed `Peer` row on a web channel gets no HS2 and a
+  confirmed `Web` row on a peer channel gets no HS2; a peer and a browser with the same fingerprint
+  and different channels get their own sessions and method tables; pending caps are per role; a
+  changed key resets to pending; revoke closes live channels.
+- **Deny list:** a peer is revoked on the executor while the server row (fake directory) still says
+  `pending` or `confirmed`; the next HS1 from its fingerprint gets `Unknown` (no HS2, one BYE);
+  a simulated primary re-pair that resets the row to `pending` changes nothing; only the explicit
+  "Allow again" action makes the fingerprint `Pending` again.
+- **Revoke race:** a command is accepted (`QueuedAtMono`, entry in the Mono outbox); the peer is
+  revoked; the outbox entry is gone, the record is `Failed("revoked")` and the Mono's later
+  `sessions.send {proposalId}` is refused. Same for a command in `QueuedInSession` (follow-up entry
+  removed) and for a send that is already past the sweep (admission re-check refuses it). A
+  `Sent` command is unchanged. Feature-off runs the same sweep.
+- **Store:** with `Roster.chief == None` a bound send for a `PeerCommand` is found and passes
+  `check_bound_send`; a local proposal and a peer command with the same remote id do not collide
+  (fresh local ids); `Roster` round trip with and without `peer_commands`; `fix_interrupted`
+  fails a `QueuedAtMono` peer command whose outbox entry is gone; `chief_outbox_lost` and
+  `chief_mono_lost` reach peer commands.
 - Handlers: `peer.roster`/`peer.status` limited to the selection and sanitized (invisible characters,
   secrets); `peer.command.send` validation, idempotent replay returns the first answer, clock window
   with an injected clock, a command for a Mono outside the selection is refused, audit line written.
+- **Idempotency retention:** with the primary's history simulated as empty or full, a replay inside
+  the clock window returns the stored answer; records are kept for at least the window and
+  evicted only beyond 50 per peer; 20 commands in 10 minutes never evict a key in the window.
 - Header neutralization of the new source line (like `chief.rs:698` tests).
 - `Initiator` production path: HS1/HS2 vectors against the existing
   `testdata/noise_ik_vectors.json` so the Rust and TypeScript sides stay pinned.
@@ -603,15 +755,22 @@ Worker (`web/worker`, vitest with the existing D1 and room test harness):
 - Migration `0010` applies on a fresh and an upgraded DB; checks and unique index hold.
 - Join SQL: refuses another user, a revoked row, a revoked desktop, a missing scope; accepts
   `pending` and `confirmed`.
-- Room: peer role, quotas apart from devices, forwarding rules (HS1, TRANSPORT, BYE only), device id
-  overwritten, `revoke {peerId}` closes with 4003 and survives eviction, CTRL peer events.
+- Room: a peer socket (`role: "device"`, `peer: true`) receives HS2 and TRANSPORT through the
+  `device:${peerId}` tag; channel enforcement (a peer frame below `0x8000` and a browser frame at or
+  above it both close with 4012); quotas apart from browsers (16 browsers plus 2 peers fit, a 3rd
+  peer closes 4010); forwarding rules (HS1, TRANSPORT, BYE only), device id overwritten,
+  `revoke {deviceId: peerId}` closes with 4003 and survives eviction; a peer socket never gets
+  `expiresAt`.
 - `POST .../state` only with a desktop token; web side cannot set `confirmed`; a server `revoked` is
   final; re-pair resets rows to `pending`; audit rows have valid meta.
-- Token scope: `peer` is not in `TOKEN_SCOPES`; the fresh-passkey route adds it; without a fresh
-  passkey it fails.
+- Tokens: `TOKEN_SCOPES` and `TokenScope` are unchanged; the ordinary relay token is refused on
+  `/relay/peer/...`; a peer token is refused on `/relay/desktop/...`, for another executor, after
+  peer revoke, after primary unpair and after desktop deletion; the claim ticket works once, expires
+  after 10 minutes, and is created only through a fresh passkey; `peer_tokens` stores only hashes.
 
 Web (`web/app`): linked desktops card states (empty, pending, confirmed, revoked), fresh-passkey
-prompt, loose route parsing of a `desktopId`.
+prompt, loose route parsing of a `desktopId`, and the link channel is always at most `0x7FFF`
+(`connection.ts:94`).
 
 Manual (not CI): two real desktops through a real relay (pair, compare fingerprints, read, command,
 revoke mid-flight, executor offline).
@@ -619,15 +778,17 @@ revoke mid-flight, executor offline).
 ## Phased plan
 
 1. **Phase 1, MVP.**
-   - D1 migration, `peer` role in the room, `peers` module, token scope, audit actions.
+   - D1 migration (`desktop_peers`, `peer_tokens`), peer sockets and channel enforcement in the room,
+     `peers` module, claim ticket and peer token, audit actions, web channel mask.
    - Native: production `Initiator`, peer link manager, `DeviceKind::Peer`, `PEER_METHODS`, session
      table support, executor handlers and settings, fingerprint confirm, revoke.
    - Primary Chief reads status of several machines (`chief.desktops`, `desktop` on
      `chief.overview`/`readSession`); commands only through executor Monos
      (`Route::ViaMono.desktop_id`), Send only on the primary desktop, offline refuses.
    - Web: linked desktops card (authorize and revoke only).
-2. **Phase 2.** Status push (`peer.status.push`), optional delivery notice, the executor's Chief
-   history of remote commands.
+2. **Phase 2.** `peer.readSession` with the `readSessions` grant (and remote `chief.readSession`),
+   a peer CTRL event, status push (`peer.status.push`), optional delivery notice, the executor's
+   Chief history of remote commands.
 3. **Phase 3.** Offline queue on the primary, with expiry and one extra confirmation when the
    executor returns (needs its own design: a queued command is a time-delayed click).
 4. **Phase 4.** Change of primary (move the link and re-confirm), web UI for machines (read only).
@@ -653,7 +814,7 @@ revoke mid-flight, executor offline).
 
 1. Is `control` allowed per executor only, or also per Mono (the spec assumes per Mono through the
    selection plus `acceptCommands` per peer)?
-2. Should a read-only peer be able to read session text (`readSessions`), or status rows only in the MVP?
+2. For phase 2: may a read-only peer read session text (`peer.readSession`), and is a per-peer or per-Mono switch enough? The MVP serves status rows only.
 3. Is the 10 minute clock window acceptable, or should the executor use a server-issued nonce instead
    (more round trips, no clock dependence)?
 4. Maximum number of executors per primary in the MVP (the spec assumes 3 per overview call and no hard cap on links).
