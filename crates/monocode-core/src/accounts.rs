@@ -15,8 +15,9 @@ pub(crate) mod transfer;
 pub use identity::Identity;
 pub use login::arguments as login_arguments;
 pub use login::{
-    accepts_pasted_code, authenticate, authenticate_with, manual_sign_in_url, validate_code,
-    AuthAction, AuthIo, AuthProgress, SignInMode,
+    accepts_pasted_code, authenticate, authenticate_with, device_arguments, device_sign_in_url,
+    device_user_code, manual_sign_in_url, offers_device_code, validate_code, AuthAction, AuthIo,
+    AuthProgress, SignInMode,
 };
 mod processes;
 #[cfg(test)]

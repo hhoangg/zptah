@@ -94,6 +94,8 @@ pub(super) const APP_METHODS: &[&str] = &[
     "mono.file",
     "mono.emoji",
     "mono.saveFile",
+    "mono.browserApprovals",
+    "mono.answerBrowserApproval",
     "chief.profile",
     "chief.proposals",
     "chief.proposal.send",

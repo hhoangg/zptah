@@ -392,6 +392,12 @@ pub enum ProposalState {
     QueuedAtPeer,
     /// Primary only: the answer of the executor was lost; `peer.command.status` resolves it.
     Unknown,
+    /// Primary only: the owner clicked Send while the executor was offline and the link allows a
+    /// queue. Nothing was written anywhere; see `peer_queue`.
+    QueuedOffline,
+    /// Primary only: the executor is back and the card waits for the owner's second click. Never
+    /// kept across a restart (it loads as `QueuedOffline`).
+    AwaitingReconfirm,
 }
 
 impl ProposalState {
@@ -433,6 +439,9 @@ pub struct Proposal {
     pub sent_prompt: Option<String>,
     pub surface: Surface,
     pub kind: ProposalKind,
+    /// Primary only: the offline queue record of a command to another desktop (`peer_queue`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<super::peer_queue::QueueInfo>,
 }
 
 /// The id of a new proposal: `p_` and eight hex digits.
@@ -501,6 +510,7 @@ impl Proposal {
             sent_prompt: None,
             surface,
             kind: ProposalKind::Command,
+            queue: None,
         })
     }
     /// A new proposal to start work in `project` (its path) waiting for the owner. `project_name`
@@ -535,6 +545,7 @@ impl Proposal {
                 project: project.to_owned(),
                 title,
             },
+            queue: None,
         })
     }
     /// Records the session a [`ProposalKind::Start`] created.
@@ -571,7 +582,7 @@ impl Proposal {
         Ok(())
     }
     pub fn cancel(&mut self) -> Result<(), String> {
-        if !self.is_open() {
+        if !self.is_open() && !self.is_queued() {
             return Err(bad(&self.state, "Cancelled"));
         }
         self.state = ProposalState::Cancelled;
@@ -768,6 +779,11 @@ pub fn fix_interrupted(proposals: &mut [Proposal], live_outbox_ids: &HashSet<Str
             .is_none_or(|id| !live_outbox_ids.contains(id));
         if proposal.state == ProposalState::QueuedAtMono && gone {
             proposal.state = ProposalState::Failed("interrupted".into());
+            changed += 1;
+        } else if proposal.state == ProposalState::AwaitingReconfirm {
+            // A card kept from before the quit is never offered again: it is drawn anew after a
+            // fresh roster.
+            proposal.state = ProposalState::QueuedOffline;
             changed += 1;
         } else if proposal.state == ProposalState::QueuedAtPeer {
             // A quit between the click and the executor's answer: whether the executor took the

@@ -81,6 +81,16 @@ pub enum Refusal {
     Invalid,
     /// The Mono's chat is not available.
     Unavailable,
+    /// Primary side (offline queue), never sent by an executor: the queued command ran out of
+    /// time.
+    Expired,
+    /// Primary side: the Mono, its ownership of the session or the project changed while the
+    /// command was queued.
+    Changed,
+    /// Primary side: the owner cancelled a queued command.
+    Cancelled,
+    /// Primary side: the pairing or the executor's key changed while the command was queued.
+    Relinked,
 }
 
 impl Refusal {
@@ -98,6 +108,10 @@ impl Refusal {
             Self::UnknownSession => "unknownSession",
             Self::Invalid => "invalid",
             Self::Unavailable => "unavailable",
+            Self::Expired => "expired",
+            Self::Changed => "changed",
+            Self::Relinked => "relinked",
+            Self::Cancelled => "cancelled",
         }
     }
 }
@@ -359,6 +373,8 @@ impl CommandStatus {
             ProposalState::AwaitingOwner
             | ProposalState::Cancelled
             | ProposalState::QueuedAtPeer
+            | ProposalState::QueuedOffline
+            | ProposalState::AwaitingReconfirm
             | ProposalState::Unknown => ("failed", Some("unexpected".to_owned())),
         };
         Self {

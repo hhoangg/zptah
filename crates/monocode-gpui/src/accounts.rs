@@ -210,6 +210,9 @@ enum AuthMethod {
     Browser,
     /// Browser sign-in finished by pasting the code the hosted page shows.
     BrowserCode,
+    /// Device-code sign-in (Codex): the app shows a verification URL and a
+    /// one-time code, opens nothing itself, and waits.
+    DeviceCode,
     SetupToken,
     ApiKey,
 }
@@ -242,6 +245,25 @@ struct SignIn {
     started: Instant,
     /// Set once the CLI asks for a pasted verification code.
     code: Option<CodePrompt>,
+    /// Set once a device-code sign-in printed its URL and one-time code.
+    device: Option<DevicePrompt>,
+}
+/// Which line of a [`DevicePrompt`] was copied last, for the button label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DeviceCopy {
+    Url,
+    Code,
+}
+/// Where to enter the one-time code of a device-code sign-in. Both values only
+/// live here, in memory, and are only copied when the user presses Copy. The
+/// app never opens the URL by itself: the user may want a private window or
+/// another device.
+struct DevicePrompt {
+    /// Only ever a URL that passed `device_sign_in_url`.
+    url: String,
+    /// Only ever a code that passed `device_user_code`.
+    code: String,
+    copied: Option<DeviceCopy>,
 }
 /// The "paste the code from your browser" step of a running sign-in. The URL
 /// and the pasted text live only here, in memory: never logged, copied or saved.
@@ -851,6 +873,7 @@ impl Accounts {
             return;
         }
         let kind = editor.kind;
+        let mode = editor.auth.mode();
         let id = editor.id.clone();
         let mut book = self.book.clone();
         if let Some(id) = id {
@@ -867,7 +890,7 @@ impl Accounts {
                     kind,
                     &account.id.clone(),
                     AuthAction::SignIn,
-                    accounts::SignInMode::Browser,
+                    mode,
                     Some(account),
                     cx,
                 ),
@@ -975,6 +998,7 @@ impl Accounts {
             adding,
             started: Instant::now(),
             code: None,
+            device: None,
         });
         if self.has_modal_auth() {
             cx.emit(AccountEvent::AuthStarted);
@@ -986,13 +1010,13 @@ impl Accounts {
         }
         let (progress_tx, progress_rx) = async_channel::unbounded();
         let (code_tx, codes) = std::sync::mpsc::channel();
-        let io = (action == AuthAction::SignIn && accounts::accepts_pasted_code(kind)).then(|| {
-            accounts::AuthIo {
-                codes,
-                progress: Arc::new(move |event| {
-                    let _ = progress_tx.try_send(event);
-                }),
-            }
+        // Core keeps the channel only where the CLI can use it (a pasted code in
+        // the browser flows, the printed code in the device flow).
+        let io = (action == AuthAction::SignIn).then(|| accounts::AuthIo {
+            codes,
+            progress: Arc::new(move |event| {
+                let _ = progress_tx.try_send(event);
+            }),
         });
         let work = cx.background_executor().spawn(async move {
             if action == AuthAction::SignOut {
@@ -1033,6 +1057,7 @@ impl Accounts {
                     this.working = false;
                 }
                 signin.code = None;
+                signin.device = None;
                 if let Some(editor) = &this.editor {
                     editor
                         .input
@@ -1163,6 +1188,9 @@ impl Accounts {
         if signin.complete
             || signin.error.is_some()
             || signin.action != AuthAction::SignIn
+            // A device-code sign-in is finished on another page or device, so
+            // coming back to the app says nothing about it. Cancel ends it.
+            || signin.mode == accounts::SignInMode::Device
             || signin.started.elapsed() < Duration::from_secs(2)
         {
             return;

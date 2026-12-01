@@ -89,6 +89,12 @@ pub enum PeerEvent {
     PushStatus,
     /// A `peer.command.notice` was sent to the peer.
     PushNotice,
+    /// Primary: Send while the executor was offline kept the command in the offline queue.
+    CommandQueued,
+    /// Primary: the owner's second click on a queued command; `peer.command.send` follows.
+    CommandReconfirmed,
+    /// Primary: a queued command ended without being sent; the reason says why.
+    QueueDropped,
 }
 
 impl PeerEvent {
@@ -102,6 +108,9 @@ impl PeerEvent {
             PeerEvent::ReadSessionRefused => "peer_read_session_refused",
             PeerEvent::PushStatus => "peer_push_status",
             PeerEvent::PushNotice => "peer_push_notice",
+            PeerEvent::CommandQueued => "peer_command_queued",
+            PeerEvent::CommandReconfirmed => "peer_command_reconfirmed",
+            PeerEvent::QueueDropped => "peer_queue_dropped",
         }
     }
 }
@@ -720,15 +729,18 @@ impl Log {
             "transport": Transport::Peer.as_str(),
             "event": event.as_str(),
             "method": match event {
-                PeerEvent::CommandReceived | PeerEvent::CommandRefused | PeerEvent::CommandAccepted => json!("peer.command.send"),
-                PeerEvent::RevokeSweep => Value::Null,
+                PeerEvent::CommandReceived
+                | PeerEvent::CommandRefused
+                | PeerEvent::CommandAccepted
+                | PeerEvent::CommandReconfirmed => json!("peer.command.send"),
+                PeerEvent::RevokeSweep | PeerEvent::CommandQueued | PeerEvent::QueueDropped => Value::Null,
                 PeerEvent::ReadSession | PeerEvent::ReadSessionRefused => json!("peer.readSession"),
                 PeerEvent::PushStatus => json!("peer.status.push"),
                 PeerEvent::PushNotice => json!("peer.command.notice"),
             },
             "projectId": null,
             "outcome": match event {
-                PeerEvent::CommandRefused => format!("denied:{}", reason.map_or("unknown", |r| r.as_str())),
+                PeerEvent::CommandRefused | PeerEvent::QueueDropped => format!("denied:{}", reason.map_or("unknown", |r| r.as_str())),
                 _ => "ok".to_owned(),
             },
             "commandId": id(remote_id),

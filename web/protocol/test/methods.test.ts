@@ -155,6 +155,21 @@ const fixtures: Record<MethodName, { params: unknown; result: unknown }> = {
   "mono.update": { params: { monoId: "m1", name: "Ada", color: "#aabbcc", subsessions: { harness: "claude", model: "claude:opus" } }, result: null },
   "mono.saveFile": { params: { monoId: "m1", file: "memory", text: "x", expectedHash: "abc" }, result: { hash: "def" } },
   "mono.emoji": { params: { monoId: "m1", hash: "a".repeat(64) }, result: { hash: "a".repeat(64), mime: "image/png", encoding: "base64", data: "AAAA" } },
+  "mono.browserApprovals": {
+    params: { monoId: "m1" },
+    result: {
+      remoteApprovals: true,
+      cards: [
+        {
+          id: "c1", monoId: "m1", tool: "browser_click", site: "example.com", createdMs: 1, expiresMs: 2,
+          headline: "Mira wants to post", lines: ["Button: Post"], purpose: null, categories: ["post_public"],
+          allowOnce: "Allow once", allowConversation: "Allow in this conversation", deny: "Don't allow",
+          answerable: true, readOnlyReason: null,
+        },
+      ],
+    },
+  },
+  "mono.answerBrowserApproval": { params: { monoId: "m1", approvalId: "c1", decision: "allowOnce" }, result: { ok: true } },
   "mono.reset": { params: { monoId: "m1", ticket: "t1", deleteFiles: false }, result: null },
   "mono.delete": { params: { monoId: "m1" }, result: null },
   "chief.profile": {
