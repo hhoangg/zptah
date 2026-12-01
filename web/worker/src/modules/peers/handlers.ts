@@ -77,7 +77,7 @@ export const INSERT_PEER_TOKEN_SQL = "INSERT INTO peer_tokens (id, peer_id, toke
 /** A claim replaces the peer's earlier tokens. Binds: now, peer id, new token id, new token id. */
 export const REVOKE_OLD_PEER_TOKENS_SQL = "UPDATE peer_tokens SET revoked_at = ? WHERE peer_id = ? AND id != ? AND revoked_at IS NULL AND EXISTS (SELECT 1 FROM peer_tokens WHERE id = ?)";
 
-interface WebRow {
+export interface WebRow {
   id: string;
   primary_desktop_id: string;
   executor_desktop_id: string;
@@ -93,7 +93,7 @@ interface WebRow {
   claimable: number;
 }
 
-function toPeer(row: WebRow, desktopId: string) {
+export function toPeer(row: WebRow, desktopId: string) {
   return {
     peerId: row.id,
     role: row.executor_desktop_id === desktopId ? ("executor" as const) : ("primary" as const),
@@ -112,9 +112,9 @@ function toPeer(row: WebRow, desktopId: string) {
   };
 }
 
-const notFound = (c: AppContext, what = "Desktop"): Response => apiError(c, 404, "not_found", `${what} not found`);
+export const notFound = (c: AppContext, what = "Desktop"): Response => apiError(c, 404, "not_found", `${what} not found`);
 
-async function ownsDesktop(c: AppContext, desktopId: string, userId: string): Promise<boolean> {
+export async function ownsDesktop(c: AppContext, desktopId: string, userId: string): Promise<boolean> {
   return (await c.env.DB.prepare(OWN_DESKTOP_SQL).bind(desktopId, userId).first()) !== null;
 }
 

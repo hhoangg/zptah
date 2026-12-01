@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 const INVALID: &str = "Invalid mobile parameters";
 
 impl Shell {
-    /// `chief.profile` and `chief.proposals`.
+    /// `chief.profile`, `chief.proposals` and `chief.machines`.
     pub(super) fn mobile_chief_read(&mut self, request: Request, cx: &mut Context<Self>) {
         if !policy::chief_visible(&request.device) {
             return request.reply(Err(policy::Code::NotSelected.failure()));
@@ -24,10 +24,11 @@ impl Shell {
         };
         cx.defer(move |cx| {
             let monos = monos.read(cx);
-            let value = if request.method == "chief.profile" {
-                monos.chief_web_profile(cx)
-            } else {
-                monos.chief_web_value(cx)
+            let value = match request.method.as_str() {
+                "chief.profile" => monos.chief_web_profile(cx),
+                // The cache only: no link traffic and no model call.
+                "chief.machines" => monos.chief_web_machines(),
+                _ => monos.chief_web_value(cx),
             };
             request.reply(Ok(value));
         });

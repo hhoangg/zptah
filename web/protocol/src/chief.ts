@@ -75,4 +75,51 @@ export const ChiefProfileResultSchema = z.looseObject({
 });
 export type ChiefProfileResult = z.infer<typeof ChiefProfileResultSchema>;
 
+/** `chief.machines`: the machines linked to the primary desktop, read from its cache (never live). All text is from another
+ * machine and is plain text for a human; render it escaped. Ages are milliseconds before the answer was built. */
+export const CHIEF_MACHINE_STATES = ["off", "connecting", "pending", "connected", "offline", "revoked"] as const;
+
+export const ChiefMachineMonoSchema = z.looseObject({
+  monoId: z.string().max(256),
+  name: z.string().max(512),
+  status: z.string().max(64),
+  projects: z.array(z.looseObject({ id: z.string().max(256), name: z.string().max(512) })).max(64),
+  canCommand: z.boolean(),
+});
+export type ChiefMachineMono = z.infer<typeof ChiefMachineMonoSchema>;
+
+export const ChiefMachineRowSchema = z.looseObject({
+  sessionId: z.number(),
+  title: z.string().max(1024),
+  project: z.string().max(512),
+  branch: z.string().max(512).optional(),
+  busy: z.boolean(),
+  updatedAt: z.number(),
+  owners: z.array(z.string().max(256)).max(64),
+});
+export type ChiefMachineRow = z.infer<typeof ChiefMachineRowSchema>;
+
+export const ChiefMachineSchema = z.looseObject({
+  id: z.string().max(256),
+  name: z.string().max(512),
+  /** A state this client does not know is shown as offline, never as connected. */
+  state: z.string().max(64),
+  reason: z.string().max(1024).optional(),
+  permission: z.enum(["read", "control"]).nullable().optional(),
+  canCommand: z.boolean(),
+  lastSeenAgeMs: z.number().optional(),
+  snapshotAgeMs: z.number().optional(),
+  monos: z.array(ChiefMachineMonoSchema).max(128),
+  rows: z.array(ChiefMachineRowSchema).max(512),
+  rowsAgeMs: z.number().optional(),
+  rowsCut: z.boolean(),
+});
+export type ChiefMachine = z.infer<typeof ChiefMachineSchema>;
+
+export const ChiefMachinesResultSchema = z.looseObject({
+  enabled: z.boolean(),
+  machines: z.array(ChiefMachineSchema).max(16).optional(),
+});
+export type ChiefMachinesResult = z.infer<typeof ChiefMachinesResultSchema>;
+
 export const ChiefProposalResultSchema = z.looseObject({ proposal: ChiefProposalSchema });

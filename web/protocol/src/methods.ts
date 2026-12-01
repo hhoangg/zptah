@@ -9,7 +9,7 @@
 import "./zod-config.ts";
 import { z } from "zod";
 import { MAX_MESSAGE_CHARS } from "./limits.ts";
-import { ChiefCatalogSchema, ChiefExtraSchema, ChiefProfileResultSchema, ChiefProposalResultSchema, ChiefProposalsResultSchema } from "./chief.ts";
+import { ChiefCatalogSchema, ChiefExtraSchema, ChiefMachinesResultSchema, ChiefProfileResultSchema, ChiefProposalResultSchema, ChiefProposalsResultSchema } from "./chief.ts";
 import {
   AttachmentsSchema,
   HarnessSchema,
@@ -927,6 +927,8 @@ export const METHODS = {
   // The Chief (a special Mono that proposes commands). Send needs Control AND the desktop toggle "Allow Send from the web".
   "chief.profile": method({ class: "read", transport: "app", params: Empty, result: ChiefProfileResultSchema }),
   "chief.proposals": method({ class: "read", transport: "app", params: Empty, result: ChiefProposalsResultSchema }),
+  // Read only list of the machines linked to this desktop, from its cache. An older desktop answers "unsupported".
+  "chief.machines": method({ class: "read", transport: "app", params: Empty, result: ChiefMachinesResultSchema }),
   // A Control device may change only the Chief's look and its own model and notify setting. Everything else (enabled,
   // harness, account, allowWebSend, soul) is refused by the schema, so a remote device cannot widen its own power.
   "chief.update": method({

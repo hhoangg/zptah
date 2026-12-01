@@ -40,6 +40,7 @@ export const SAMPLE_PARAMS: Record<MethodName, Record<string, unknown>> = {
   "visual.dispatch": { conversationId: "sess-visual-controls", itemId: "sess-visual-controls-v1", documentId: "interactive-deploys", handler: "1:0", value: 1 },
   "chief.profile": {},
   "chief.proposals": {},
+  "chief.machines": {},
   "chief.update": { notifyOnDelivery: true },
   "chief.proposal.send": { proposalId: "p_0000abcd", expectedInstruction: "Run the parser tests and report" },
   "chief.proposal.edit": { proposalId: "p_0000abcd", instruction: "Run the tests" },

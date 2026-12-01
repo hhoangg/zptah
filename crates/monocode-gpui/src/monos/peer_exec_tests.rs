@@ -1532,3 +1532,49 @@ fn with_the_chief_off_the_remote_commands_stay_in_the_roster_and_nothing_lists_t
     );
     assert_eq!(value["proposals"], json!([]));
 }
+
+// ---- A link moved to another primary ----
+
+#[gpui::test]
+fn a_moved_link_ends_the_unsent_commands_of_the_old_primary_and_inherits_nothing(
+    cx: &mut TestAppContext,
+) {
+    let fp = fingerprint();
+    let w = world(cx, "claude");
+    let id = accepted(&w, &fp, cx);
+    let outbox_id = commands(&w, cx)[0].proposal.outbox_id.clone().unwrap();
+    assert!(outbox(&w, "mono-one", cx).iter().any(|m| m.id == outbox_id));
+    // The server moved the link: the old row is revoked and gone, and the new primary's row
+    // (another peer id) is only pending, so the executor has no confirmed row at all.
+    install(Vec::new(), ON, cx);
+    assert_eq!(w.manager.update(cx, |m, cx| m.peer_sweep_unadmitted(cx)), 1);
+    assert_eq!(
+        state_of(&w, &id, cx),
+        ProposalState::Failed("revoked".into())
+    );
+    assert!(!outbox(&w, "mono-one", cx).iter().any(|m| m.id == outbox_id));
+    // The old command can no longer go out through the Mono's bound send.
+    assert!(bound_send(&w, w.mono_chat, w.owned, TEXT, &id, cx).is_err());
+    // The new primary owns no command and no selection here until the owner confirms it.
+    assert!(
+        commands(&w, cx)
+            .iter()
+            .all(|c| !c.peer_id.eq_ignore_ascii_case(OTHER_PEER))
+    );
+    // Once confirmed with its own row, the new peer gets its own fresh admission and the old
+    // command stays failed.
+    let new_row = Device {
+        server_device_id: Some(OTHER_PEER.into()),
+        ..control_row(&w, &format!("{fp}new"))
+    };
+    install(vec![new_row.clone()], ON, cx);
+    assert_eq!(w.manager.update(cx, |m, cx| m.peer_sweep_unadmitted(cx)), 0);
+    assert_eq!(
+        send(&w, "p_cccccccc", &new_row, cx),
+        SendReply::QueuedAtMono
+    );
+    assert_eq!(
+        state_of(&w, &id, cx),
+        ProposalState::Failed("revoked".into())
+    );
+}

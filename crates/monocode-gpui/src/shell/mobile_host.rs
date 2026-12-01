@@ -1427,7 +1427,9 @@ impl Shell {
                 self.mobile_mono(request, cx)
             }
             "mono.file" | "mono.saveFile" => self.mobile_mono_file(request, cx),
-            "chief.profile" | "chief.proposals" => self.mobile_chief_read(request, cx),
+            "chief.profile" | "chief.proposals" | "chief.machines" => {
+                self.mobile_chief_read(request, cx)
+            }
             "chief.update" => self.mobile_chief_update(request, cx),
             "mono.emoji" => self.mobile_mono_emoji(request, cx),
             "mono.browserApprovals" | "mono.answerBrowserApproval" => {

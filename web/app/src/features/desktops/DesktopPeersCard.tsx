@@ -13,7 +13,7 @@ import { Button } from "@/ui/button";
 import { ConfirmDialog } from "@/ui/ConfirmDialog";
 import { Notice } from "@/ui/Notice";
 import { SETTINGS_ANCHOR, SETTINGS_DIVIDER_PLAIN, SettingsCard, SettingsRow } from "@/ui/SettingsCard";
-import { linkPeer, revokePeer, useDesktopPeers, useDesktops, type LinkedPeer, type Peer } from "./api";
+import { linkPeer, movePeer, revokePeer, useDesktopPeers, useDesktops, type LinkedPeer, type Peer } from "./api";
 import { grantStateLabel, permissionLabel, safeName } from "./format";
 import { desktopErrorMessage, Fingerprint } from "./parts";
 
@@ -44,6 +44,8 @@ function PeerList({ desktopId, name, peers }: { desktopId: string; name: string;
   const queryClient = useQueryClient();
   const revoke = useAction(desktopErrorMessage);
   const [target, setTarget] = useState<Peer | null>(null);
+  const [moving, setMoving] = useState<Peer | null>(null);
+  const [moved, setMoved] = useState<(LinkedPeer & { name: string }) | null>(null);
   const ordered = [...peers].sort((a, b) => Number(a.state === "revoked") - Number(b.state === "revoked") || b.updatedAt - a.updatedAt);
 
   async function confirmRevoke() {
@@ -64,9 +66,24 @@ function PeerList({ desktopId, name, peers }: { desktopId: string; name: string;
               revoke.reset();
               setTarget(peer);
             }}
+            onMove={() => setMoving(peer)}
           />
         ))}
       </ul>
+      {moved ? <ClaimTicketNotice linked={moved} onHide={() => setMoved(null)} /> : null}
+      {moving ? (
+        <MovePeerDialog
+          desktopId={desktopId}
+          name={name}
+          peer={moving}
+          peers={peers}
+          onClose={() => setMoving(null)}
+          onMoved={(linked) => {
+            setMoved(linked);
+            setMoving(null);
+          }}
+        />
+      ) : null}
       <ConfirmDialog
         open={target !== null}
         onOpenChange={(open) => {
@@ -90,7 +107,7 @@ function otherName(peer: Peer): string {
   return safeName(peer.role === "executor" ? peer.primaryName : peer.executorName, "Unnamed desktop");
 }
 
-function PeerRow({ peer, onRevoke }: { peer: Peer; onRevoke: () => void }) {
+function PeerRow({ peer, onRevoke, onMove }: { peer: Peer; onRevoke: () => void; onMove: () => void }) {
   const name = otherName(peer);
   const revoked = peer.state === "revoked";
   // This desktop is the executor when it is read; otherwise it is the primary that reads another one.
@@ -117,6 +134,11 @@ function PeerRow({ peer, onRevoke }: { peer: Peer; onRevoke: () => void }) {
           </span>
         )}
       </div>
+      {revoked || !reads ? null : (
+        <Button type="button" variant="outline" size="sm" aria-label={`Move the link with ${name} to another desktop`} onClick={onMove}>
+          Move
+        </Button>
+      )}
       {revoked ? null : (
         <Button type="button" variant="outline" size="sm" className="text-deletions" aria-label={`Revoke the link with ${name}`} onClick={onRevoke}>
           Revoke
@@ -165,17 +187,7 @@ function AllowAnotherDesktop({ desktopId, name }: { desktopId: string; name: str
         }}
         disabled={candidates.length === 0}
       />
-      {linked ? (
-        <Notice variant="info" title={`Link created for ${linked.name}`} className="mx-1.5 my-2">
-          <span className="block">Claim ticket, shown once. It works once and expires in 10 minutes.</span>
-          <code data-testid="peer-claim-ticket" className="mt-1 block font-mono text-meta break-all select-all">
-            {linked.claim.ticket}
-          </code>
-          <Button type="button" variant="ghost" size="sm" className="mt-1" onClick={() => setLinked(null)}>
-            Hide the ticket
-          </Button>
-        </Notice>
-      ) : null}
+      {linked ? <ClaimTicketNotice linked={linked} onHide={() => setLinked(null)} /> : null}
       <ConfirmDialog
         open={open}
         onOpenChange={setOpen}
@@ -212,5 +224,98 @@ function AllowAnotherDesktop({ desktopId, name }: { desktopId: string; name: str
         onConfirm={() => void confirm()}
       />
     </>
+  );
+}
+
+/** The one-time claim ticket of a new link (or a move). It works once and expires in 10 minutes; it is never stored. */
+function ClaimTicketNotice({ linked, onHide }: { linked: LinkedPeer & { name: string }; onHide: () => void }) {
+  return (
+    <Notice variant="info" title={`Link created for ${linked.name}`} className="mx-1.5 my-2">
+      <span className="block">Claim ticket, shown once. It works once and expires in 10 minutes.</span>
+      <code data-testid="peer-claim-ticket" className="mt-1 block font-mono text-meta break-all select-all">
+        {linked.claim.ticket}
+      </code>
+      <Button type="button" variant="ghost" size="sm" className="mt-1" onClick={onHide}>
+        Hide the ticket
+      </Button>
+    </Notice>
+  );
+}
+
+/** Moves this executor's link to another desktop: the old link is revoked at once, the new one starts over (fresh passkey). */
+function MovePeerDialog({
+  desktopId,
+  name,
+  peer,
+  peers,
+  onClose,
+  onMoved,
+}: {
+  desktopId: string;
+  name: string;
+  peer: Peer;
+  peers: Peer[];
+  onClose: () => void;
+  onMoved: (linked: LinkedPeer & { name: string }) => void;
+}) {
+  const queryClient = useQueryClient();
+  const desktops = useDesktops();
+  const move = useAction(desktopErrorMessage);
+  const [choice, setChoice] = useState("");
+  const current = otherName(peer);
+
+  const taken = new Set(peers.filter((item) => item.state !== "revoked" && item.role === "executor").map((item) => item.primaryDesktopId));
+  const candidates = (desktops.data?.desktops ?? []).filter((item) => item.id !== desktopId && item.id !== peer.primaryDesktopId && !taken.has(item.id));
+  const selected = candidates.some((item) => item.id === choice) ? choice : (candidates[0]?.id ?? "");
+
+  async function confirm() {
+    const primary = candidates.find((item) => item.id === selected);
+    if (!primary) return;
+    let result: LinkedPeer | null = null;
+    const ok = await move.run(async () => {
+      result = await movePeer(queryClient, desktopId, peer.peerId, primary.id);
+    });
+    if (ok && result) onMoved({ ...(result as LinkedPeer), name: safeName(primary.name, "Unnamed desktop") });
+  }
+
+  return (
+    <ConfirmDialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+      title="Move the link to another desktop?"
+      description={
+        <>
+          <span className="block">
+            {current} is revoked at once and its connection closes. The desktop you choose starts as read only and must be confirmed again on {name}, with its own
+            permission and selection: nothing is carried over. Moving back to a desktop you revoked on {name} itself needs "Allow again" there. Needs your passkey.
+          </span>
+          <label className="mt-3 flex flex-col gap-1 text-meta text-muted-text">
+            New desktop that may read {name}
+            <select
+              aria-label="New desktop that may read this one"
+              value={selected}
+              disabled={move.busy}
+              onChange={(event) => setChoice(event.target.value)}
+              className="h-9 rounded-[12px] border border-stroke bg-transparent px-2 text-body text-content"
+            >
+              {candidates.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {safeName(item.name, "Unnamed desktop")}
+                </option>
+              ))}
+            </select>
+          </label>
+          {desktops.data && candidates.length === 0 ? <span className="mt-2 block text-meta text-muted-text">No other desktop is available to move this link to.</span> : null}
+        </>
+      }
+      confirmLabel="Move link"
+      confirmDisabled={selected === ""}
+      busy={move.busy}
+      error={move.error}
+      notice={move.notice}
+      onConfirm={() => void confirm()}
+    />
   );
 }

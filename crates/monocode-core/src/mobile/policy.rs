@@ -488,6 +488,7 @@ pub const METHODS: &[Entry] = &[
     // (`chief_send_allowed`): the app checks that setting, so it can never be widened by the device.
     app("chief.profile", Class::Read),
     app("chief.proposals", Class::Read),
+    app("chief.machines", Class::Read),
     app("chief.proposal.send", Class::Control),
     app("chief.proposal.edit", Class::Control),
     app("chief.proposal.cancel", Class::Control),
@@ -1307,6 +1308,7 @@ mod tests {
         for (method, class) in [
             ("chief.profile", Class::Read),
             ("chief.proposals", Class::Read),
+            ("chief.machines", Class::Read),
             ("chief.proposal.send", Class::Control),
             ("chief.proposal.edit", Class::Control),
             ("chief.proposal.cancel", Class::Control),
@@ -1319,7 +1321,7 @@ mod tests {
         for kind in [DeviceKind::Phone, DeviceKind::Web] {
             let reader = ctx(kind, Permission::Read);
             let control = ctx(kind, Permission::Control);
-            for method in ["chief.profile", "chief.proposals"] {
+            for method in ["chief.profile", "chief.proposals", "chief.machines"] {
                 assert_eq!(call(&reader, method, json!({}), &ON), None, "{method}");
             }
             // A read-only device may read the Chief's chat but not write to it, or act on a card.
@@ -1366,6 +1368,7 @@ mod tests {
                 ("conversation.send", chat.clone()),
                 ("chief.proposals", json!({})),
                 ("chief.profile", json!({})),
+                ("chief.machines", json!({})),
                 ("chief.proposal.cancel", json!({"proposalId": "p_00000001"})),
                 ("chief.update", json!({"name": "Boss"})),
             ] {
@@ -2754,6 +2757,29 @@ mod tests {
         }
         assert!(checked > 100);
         assert!(METHODS.iter().any(|e| e.name.starts_with("chief.")));
+    }
+
+    #[test]
+    fn chief_machines_is_a_read_that_a_peer_never_reaches() {
+        let entry = entry("chief.machines").unwrap();
+        assert_eq!(
+            (entry.class, entry.transport),
+            (Class::Read, Transport::App)
+        );
+        assert!(!PEER_METHODS.iter().any(|e| e.name == "chief.machines"));
+        for permission in [Permission::Read, Permission::Control] {
+            let peer = DeviceContext {
+                id: "peer-1".into(),
+                kind: DeviceKind::Peer,
+                permission,
+                projects: None,
+                monos: None,
+            };
+            assert_eq!(
+                call(&peer, "chief.machines", json!({}), &ON),
+                Some(Code::Forbidden)
+            );
+        }
     }
 
     #[test]

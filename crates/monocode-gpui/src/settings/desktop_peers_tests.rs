@@ -487,3 +487,89 @@ fn a_linked_desktop_shows_online_or_offline_and_follows_the_presence_hint(cx: &m
     show(&window, visual, peers);
     assert!(drawn(visual, "peer-offline-row-1"));
 }
+
+const MOVED_FP: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+#[gpui::test]
+fn only_the_pending_dialog_says_nothing_is_carried_over(cx: &mut TestAppContext) {
+    let window = preview(cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    show(
+        &window,
+        visual,
+        PeerStatus {
+            flags: on(),
+            rows: vec![linked("row-1")],
+            pending: vec![waiting()],
+            ..Default::default()
+        },
+    );
+    click(visual, "peer-confirm-fedcba9876543210");
+    assert!(drawn(visual, "peer-confirm-fresh-note"));
+    click(visual, "peer-confirm-deny");
+    // Change of a linked desktop is not a new link, so it has no such note.
+    click(visual, "peer-change-row-1");
+    assert!(drawn(visual, "peer-confirm-dialog"));
+    assert!(!drawn(visual, "peer-confirm-fresh-note"));
+}
+
+#[gpui::test]
+fn a_link_moved_to_another_primary_waits_with_nothing_inherited(cx: &mut TestAppContext) {
+    let window = preview(cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    let mut old = linked("row-1");
+    old.fingerprint = PEER_FP.into();
+    show(
+        &window,
+        visual,
+        PeerStatus {
+            flags: on(),
+            rows: vec![old],
+            ..Default::default()
+        },
+    );
+    assert!(drawn(visual, "peer-row-row-1"));
+    // The owner moved the link on the web: the old row is revoked and a new primary waits. The
+    // old fingerprint is not offered again.
+    show(
+        &window,
+        visual,
+        PeerStatus {
+            flags: on(),
+            pending: vec![PendingPeer {
+                fingerprint: MOVED_FP.into(),
+                name: "Laptop".into(),
+                server_device_id: "peer-srv-2".into(),
+                online: false,
+            }],
+            ..Default::default()
+        },
+    );
+    assert!(!drawn(visual, "peer-row-row-1"));
+    assert!(!drawn(visual, "peer-pending-fedcba9876543210"));
+    assert!(drawn(visual, "peer-pending-0123456789abcdef"));
+    click(visual, "peer-confirm-0123456789abcdef");
+    assert!(drawn(visual, "peer-confirm-fresh-note"));
+    // The dialog shows the new primary's fingerprint and this desktop's own.
+    let prints = window
+        .update(visual, |preview, _, cx| {
+            preview.settings.read(cx).peer_dialog_prints()
+        })
+        .unwrap();
+    assert_eq!(prints, Some((MOVED_FP.to_owned(), FP.to_owned())));
+    // Read-only and nothing ticked: Confirm stays disabled until the owner picks Monos and projects.
+    assert!(!drawn(visual, "peer-confirm-accept"));
+    click(visual, "peer-confirm-ok");
+    assert!(events(&window, visual).is_empty());
+    click(visual, "peer-confirm-project-p1");
+    click(visual, "peer-confirm-ok");
+    assert!(events(&window, visual).is_empty());
+    click(visual, "peer-confirm-mono-m1");
+    click(visual, "peer-confirm-ok");
+    assert_eq!(
+        events(&window, visual),
+        [format!(
+            "peer-confirm:{MOVED_FP}:Read:[\"p1\"]:[\"m1\"]:false"
+        )]
+    );
+}

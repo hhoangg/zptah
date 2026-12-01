@@ -128,6 +128,11 @@ export const AUDIT_ACTIONS = {
   "peer.link": spec(["user"], { peerId: Id, primaryDesktopId: Id, executorDesktopId: Id }),
   /** The primary desktop exchanged the single-use claim ticket for its peer token. Ids only: never the ticket or the token. */
   "peer.claim": spec(["desktop"], { peerId: Id, primaryDesktopId: Id, executorDesktopId: Id }),
+  /**
+   * The owner moved the executor's link to another primary with a fresh passkey: the old link (fromPeerId) was revoked and a
+   * new pending one (peerId) was created. This single event covers both; no peer.link or peer.revoke is written for a move.
+   */
+  "peer.move": spec(["user"], { peerId: Id, fromPeerId: Id, primaryDesktopId: Id, executorDesktopId: Id }),
   /** The executor desktop confirmed the peer with a permission. */
   "peer.confirm": spec(["desktop"], { peerId: Id, executorDesktopId: Id, permission: Permission }),
   /** The peer was revoked: by the owner on the web, or by the executor desktop. Its token is revoked and its sockets closed. */
