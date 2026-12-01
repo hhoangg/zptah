@@ -339,10 +339,10 @@ pub(crate) async fn run(host: MobileHost, link: WebLink, identity: WebIdentity, 
     }
 }
 
-type Socket =
+pub(crate) type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-async fn connect(url: &str, token: &str) -> Result<Socket, End> {
+pub(crate) async fn connect(url: &str, token: &str) -> Result<Socket, End> {
     let mut request = url.into_client_request().map_err(|_| End::Lost)?;
     // The header text is wiped once the value is built. The `HeaderValue`'s
     // own bytes (and the request that carries them) are not wipeable.

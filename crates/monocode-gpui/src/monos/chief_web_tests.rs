@@ -576,17 +576,16 @@ fn the_web_cannot_send_a_command_for_a_mono_of_another_desktop(cx: &mut TestAppC
         proposal(&w, &id, cx).state,
         core_chief::ProposalState::AwaitingOwner
     );
-    // The desktop's own Send for a remote route is not wired yet: refused, nothing queued.
-    let error = w
-        .manager
+    // The desktop's own Send goes to the link manager. No link to "desktop-two" is up here, so
+    // the command is refused as offline: nothing is written and nothing is queued at a Mono.
+    w.manager
         .update(cx, |m, cx| {
             m.chief_confirm(&id, core_chief::Surface::Desktop, None, cx)
         })
-        .unwrap_err();
-    assert!(error.contains("not supported yet"), "{error}");
+        .unwrap();
     assert_eq!(
         proposal(&w, &id, cx).state,
-        core_chief::ProposalState::AwaitingOwner
+        core_chief::ProposalState::Refused("offline".into())
     );
     cx.update(|cx| {
         assert!(

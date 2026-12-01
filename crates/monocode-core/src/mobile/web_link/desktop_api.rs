@@ -521,6 +521,10 @@ pub struct ServerPeer {
     pub name: String,
     /// Base64url X25519 public key of the executor, when the server lists it (a primary pins it).
     pub executor_public_key: Option<String>,
+    /// The executor's name, untrusted text.
+    pub executor_name: String,
+    /// An unused, unexpired claim ticket exists for this row: a primary may claim it.
+    pub claimable: bool,
 }
 
 /// `GET /api/desktop/peers`: the readable rows, and the peer ids of entries that carried an id but
@@ -550,10 +554,17 @@ pub fn desktop_peers(base: &str, token: &str) -> Result<(Vec<ServerPeer>, Vec<St
                 state: text(&peer["state"])?,
                 requested: parse_permission(&peer["requestedPermission"]),
                 permission: parse_permission(&peer["permission"]),
-                public_key: text(&peer["publicKey"])?,
-                fingerprint: text(&peer["fingerprint"]).unwrap_or_default(),
-                name: text(&peer["name"]).unwrap_or_default(),
+                // The server names the primary's fields `primary*`; the short names are older.
+                public_key: text(&peer["primaryPublicKey"]).or_else(|| text(&peer["publicKey"]))?,
+                fingerprint: text(&peer["primaryFingerprint"])
+                    .or_else(|| text(&peer["fingerprint"]))
+                    .unwrap_or_default(),
+                name: text(&peer["primaryName"])
+                    .or_else(|| text(&peer["name"]))
+                    .unwrap_or_default(),
+                executor_name: text(&peer["executorName"]).unwrap_or_default(),
                 executor_public_key: text(&peer["executorPublicKey"]),
+                claimable: peer["claimable"] == true,
             })
         })
         .collect();

@@ -26,9 +26,9 @@ impl EventEmitter<ChiefProposalsChanged> for Monos {}
 /// What the owner's Mono reply and a failure reason keep, before the proposal clips them.
 const REPLY_KEPT: usize = 2000;
 
-/// The primary's Send handler for a proposal routed through a Mono of another desktop is not
-/// wired yet: nothing is sent and the card stays for the owner to cancel.
-const REMOTE_SEND_UNSUPPORTED: &str = "Sending to another desktop is not supported yet";
+/// Starting new work on another desktop is a later phase (a separate permission): a remote
+/// `proposeStart` is refused at propose time, and a stored one is never sent.
+const REMOTE_START_UNSUPPORTED: &str = "Starting new work on another desktop is not supported yet; command an existing session through one of its Monos";
 
 /// The facts about a target session a proposal and its confirmation both check.
 struct Target {
@@ -42,7 +42,7 @@ struct Target {
 }
 
 /// What the owning Monos say about the route.
-enum Routing {
+pub(super) enum Routing {
     Route(Route),
     NeedsMono(Vec<String>),
 }
@@ -119,6 +119,10 @@ impl Monos {
         proposal: &Proposal,
         cx: &gpui::App,
     ) -> Vec<&'static str> {
+        // The notes read live state of local sessions; a remote command has none here.
+        if proposal.route.remote_desktop().is_some() {
+            return Vec::new();
+        }
         if matches!(proposal.kind, ProposalKind::Start { .. }) {
             return self.chief_notes_for(proposal, None, cx);
         }
@@ -135,7 +139,7 @@ impl Monos {
 
     /// Applies `change` to a copy of the proposal and keeps it only when it succeeds; then the
     /// record goes to the audit log, the roster is saved and the UI is told.
-    fn chief_commit(
+    pub(super) fn chief_commit(
         &mut self,
         id: &str,
         change: impl FnOnce(&mut Proposal) -> Result<(), String>,
@@ -164,7 +168,7 @@ impl Monos {
         peer_commands::lookup_bound(&self.roster, id).map(|bound| bound.proposal())
     }
 
-    fn proposal_mut(&mut self, id: &str) -> Option<&mut Proposal> {
+    pub(super) fn proposal_mut(&mut self, id: &str) -> Option<&mut Proposal> {
         let in_chief = self
             .roster
             .chief
@@ -178,7 +182,7 @@ impl Monos {
         }
     }
 
-    fn chief_recorded(&mut self, proposal: &Proposal, cx: &mut Context<Self>) {
+    pub(super) fn chief_recorded(&mut self, proposal: &Proposal, cx: &mut Context<Self>) {
         // A command from a primary desktop is audited in `mobile-audit.jsonl` and kept in
         // `Roster.peer_commands`; the Chief's own command log stays the Chief's.
         if proposal.surface != Surface::Peer
@@ -196,7 +200,11 @@ impl Monos {
     /// a command is delivered" on, post one notice, once per proposal. The shell posts it, in a
     /// deferred task, since this can run inside a shell update.
     fn chief_delivered(&mut self, proposal: &Proposal, cx: &mut Context<Self>) {
-        if proposal.state != ProposalState::Sent || proposal.surface == Surface::Peer {
+        // A remote command's session number is the other desktop's, not a session of this one.
+        if proposal.state != ProposalState::Sent
+            || proposal.surface == Surface::Peer
+            || proposal.route.remote_desktop().is_some()
+        {
             return;
         }
         let Some(chief) = self.roster.chief.as_ref().filter(|c| c.notify_on_delivery) else {
@@ -250,7 +258,16 @@ impl Monos {
 
     /// Where a command for `session` goes, from the Monos that own it. `wanted` is the Mono the
     /// owner picked when several own it.
-    fn chief_routing(&self, session: i64, wanted: Option<&str>) -> Result<Routing, String> {
+    pub(super) fn chief_routing(
+        &self,
+        desktop: Option<&str>,
+        session: i64,
+        wanted: Option<&str>,
+    ) -> Result<Routing, String> {
+        // Another desktop's owners come from its last roster snapshot, never `owners_of`.
+        if let Some(desktop) = desktop {
+            return self.chief_routing_remote(desktop, session, wanted);
+        }
         match chief::owners_of(&self.roster, session) {
             Owners::One(owner) => match wanted {
                 Some(w) if w != owner => Err("That Mono does not own this session".into()),
@@ -316,9 +333,12 @@ impl Monos {
             .and_then(Value::as_str)
             .ok_or("Provide instruction")?;
         let wanted = input.get("mono").and_then(Value::as_str);
+        if let Some(desktop) = input.get("desktop").and_then(Value::as_str) {
+            return self.chief_propose_remote(desktop.trim(), session, instruction, wanted, cx);
+        }
         chief::can_open(self.chief_proposals())?;
         let target = self.chief_target(session, cx)?;
-        let route = match self.chief_routing(session, wanted)? {
+        let route = match self.chief_routing(None, session, wanted)? {
             Routing::NeedsMono(owners) => {
                 let nonce = defense::new_nonce();
                 let candidates: Vec<Value> = owners
@@ -437,6 +457,9 @@ impl Monos {
             .get("instruction")
             .and_then(Value::as_str)
             .ok_or("Provide instruction")?;
+        if input.get("desktop").is_some() {
+            return Err(REMOTE_START_UNSUPPORTED.into());
+        }
         let wanted = input.get("mono").and_then(Value::as_str);
         let title = input
             .get("title")
@@ -579,11 +602,13 @@ impl Monos {
             return self.chief_confirm_start(proposal, &project, title, surface, cx);
         }
         let session = proposal.session_id.ok_or("This proposal has no session")?;
+        // A command through a Mono of another desktop goes to that desktop's link, and only
+        // from a click on this desktop.
         if proposal.route.remote_desktop().is_some() {
-            return Err(REMOTE_SEND_UNSUPPORTED.into());
+            return self.chief_confirm_remote(proposal, surface, cx);
         }
         let target = self.chief_target(session, cx)?;
-        let routing = self.chief_routing(session, proposal.route.local_mono());
+        let routing = self.chief_routing(None, session, proposal.route.local_mono());
         // Same owner as when it was proposed, or the proposal no longer describes the world.
         let changed = "Who owns this session changed. Cancel this card and ask the Chief again";
         match (&proposal.route, routing) {
@@ -634,7 +659,7 @@ impl Monos {
     }
 
     /// Keeps a proposal the owner's click changed, records it and tells the UI.
-    fn chief_store(&mut self, proposal: Proposal, cx: &mut Context<Self>) {
+    pub(super) fn chief_store(&mut self, proposal: Proposal, cx: &mut Context<Self>) {
         let kept = proposal.clone();
         if let Some(slot) = self.proposal_mut(&proposal.id) {
             *slot = proposal;
@@ -656,7 +681,7 @@ impl Monos {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         if proposal.route.remote_desktop().is_some() {
-            return Err(REMOTE_SEND_UNSUPPORTED.into());
+            return Err(REMOTE_START_UNSUPPORTED.into());
         }
         let (path, _) = self.chief_resolve_project(project, cx)?;
         let routing = self.chief_start_routing(&path, proposal.route.local_mono());
@@ -1023,7 +1048,12 @@ impl Monos {
             .collect();
         let waiting: Vec<String> = self
             .all_proposals()
-            .filter(|p| p.state == ProposalState::QueuedAtMono)
+            .filter(|p| {
+                matches!(
+                    p.state,
+                    ProposalState::QueuedAtMono | ProposalState::QueuedAtPeer
+                )
+            })
             .map(|p| p.id.clone())
             .collect();
         if waiting.is_empty() {
@@ -1036,7 +1066,12 @@ impl Monos {
         let failed: Vec<Proposal> = waiting
             .iter()
             .filter_map(|id| self.find_proposal(id))
-            .filter(|p| p.state != ProposalState::QueuedAtMono)
+            .filter(|p| {
+                !matches!(
+                    p.state,
+                    ProposalState::QueuedAtMono | ProposalState::QueuedAtPeer
+                )
+            })
             .cloned()
             .collect();
         for proposal in failed {

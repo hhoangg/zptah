@@ -15,6 +15,7 @@
 //! side effects the pure parts return.
 pub mod client;
 pub mod executor;
+pub mod live;
 pub mod store;
 
 use zeroize::Zeroizing;

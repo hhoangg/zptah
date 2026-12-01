@@ -5231,6 +5231,8 @@ mod tests {
             fingerprint: super::super::web_link::noise::fingerprint(&key),
             name: "Studio".into(),
             executor_public_key: None,
+            executor_name: String::new(),
+            claimable: false,
         }
     }
 

@@ -2,6 +2,8 @@
 //! carries in a Mono's chat, its entry in the Monos rail and the floating panel, and the click
 //! handlers behind the card buttons. Every decision is the manager's (`chief_confirm`,
 //! `chief_edit`, `chief_cancel`); the transcript only draws and reports clicks.
+use super::peer_hub::PeerHub;
+use super::peer_overview::{clean_line, machine_label};
 use super::*;
 use crate::transcript::{ChiefCard, ChiefCardAction, ChiefCards, ChiefClick, ChiefTone};
 use mono::chief::{self as core_chief, Proposal, ProposalState, Route, Surface};
@@ -20,8 +22,29 @@ fn note_text(note: &str) -> String {
     .into()
 }
 
+/// The machine and the Mono of a proposal routed through another desktop, as the owner reads
+/// them: from the stored link and its last roster snapshot, cleaned, never from model text.
+fn remote_names(proposal: &Proposal, hub: &PeerHub) -> Option<(String, String)> {
+    let Route::ViaMono {
+        mono_id,
+        desktop_id: Some(desktop),
+    } = &proposal.route
+    else {
+        return None;
+    };
+    let link = hub.links.get(desktop);
+    let machine = machine_label(link.map_or("", |l| l.name.as_str()));
+    let mono = link
+        .and_then(|l| l.snapshot.as_ref())
+        .and_then(|s| s.mono(mono_id))
+        .map(|m| clean_line(&m.name, 40))
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "its Mono".into());
+    Some((machine, mono))
+}
+
 /// The chip of a proposal's state, and how it is tinted.
-fn chip(proposal: &Proposal, roster: &Roster) -> (String, ChiefTone) {
+fn chip(proposal: &Proposal, roster: &Roster, hub: &PeerHub) -> (String, ChiefTone) {
     match &proposal.state {
         ProposalState::AwaitingOwner => ("Waiting for your Send".into(), ChiefTone::Wait),
         ProposalState::QueuedAtMono => {
@@ -35,25 +58,37 @@ fn chip(proposal: &Proposal, roster: &Roster) -> (String, ChiefTone) {
                 Route::ViaMono {
                     desktop_id: Some(_),
                     ..
-                } => "its Mono on the other desktop".into(),
+                } => remote_names(proposal, hub).map_or_else(
+                    || "its Mono".into(),
+                    |(machine, mono)| format!("{mono} on {machine}"),
+                ),
                 Route::Direct => "the app".into(),
             };
             (format!("Waiting for {name}"), ChiefTone::Wait)
         }
         ProposalState::QueuedInSession => ("Queued in session".into(), ChiefTone::Wait),
         ProposalState::Sent => ("Sent".into(), ChiefTone::Good),
+        // The link was down at Send: nothing was written or queued anywhere.
+        ProposalState::Refused(reason)
+            if reason == "offline" && proposal.route.remote_desktop().is_some() =>
+        {
+            ("Offline, not sent".into(), ChiefTone::Bad)
+        }
         ProposalState::Refused(reason) => (format!("Refused: {reason}"), ChiefTone::Bad),
         ProposalState::NotAttempted => ("Not sent".into(), ChiefTone::Quiet),
         ProposalState::Failed(reason) => (format!("Failed: {reason}"), ChiefTone::Bad),
         ProposalState::Cancelled => ("Cancelled".into(), ChiefTone::Quiet),
-        ProposalState::QueuedAtPeer => ("Waiting for the other desktop".into(), ChiefTone::Wait),
-        ProposalState::Unknown => ("Unknown".into(), ChiefTone::Wait),
+        ProposalState::QueuedAtPeer => ("Waiting for the executor".into(), ChiefTone::Wait),
+        ProposalState::Unknown => (
+            "No answer yet, checking with the other desktop".into(),
+            ChiefTone::Wait,
+        ),
     }
 }
 
 /// `<Mono name> → #<id> <title> · <project> · <branch>`, or `Directly → ...`; a start reads
 /// `<Mono name|Directly> → new session · <project>`.
-fn route_line(proposal: &Proposal, roster: &Roster) -> String {
+fn route_line(proposal: &Proposal, roster: &Roster, hub: &PeerHub) -> String {
     let lead = match &proposal.route {
         Route::ViaMono {
             mono_id,
@@ -61,10 +96,14 @@ fn route_line(proposal: &Proposal, roster: &Roster) -> String {
         } => roster
             .get(mono_id)
             .map_or_else(|| "Unknown Mono".into(), Mono::label),
+        // The machine comes first, so a command for another desktop never reads as local.
         Route::ViaMono {
             desktop_id: Some(_),
             ..
-        } => "Another desktop".into(),
+        } => remote_names(proposal, hub).map_or_else(
+            || "Another desktop".into(),
+            |(machine, mono)| format!("{machine} / {mono}"),
+        ),
         Route::Direct => "Directly".into(),
     };
     let mut line = format!("{lead} \u{2192} ");
@@ -260,10 +299,10 @@ impl Monos {
                 } else {
                     Vec::new()
                 };
-                let (state, tone) = chip(&proposal, &self.roster);
+                let (state, tone) = chip(&proposal, &self.roster, &self.peer.hub);
                 let card = ChiefCard {
                     id: proposal.id.clone(),
-                    route: route_line(&proposal, &self.roster),
+                    route: route_line(&proposal, &self.roster, &self.peer.hub),
                     instruction: proposal.instruction.clone(),
                     sent_text: proposal.sent_text_if_different().map(str::to_owned),
                     notes,
@@ -277,7 +316,7 @@ impl Monos {
                         .filter(|_| proposal.is_open())
                         .cloned(),
                 };
-                if matches!(proposal.route, Route::ViaMono { .. }) && !proposal.is_open() {
+                if proposal.route.local_mono().is_some() && !proposal.is_open() {
                     relays.cards.insert(
                         proposal.id.clone(),
                         ChiefCard {
