@@ -445,9 +445,13 @@ pub fn apply_primary_sync(links: &mut PeerLinks, sync: &PrimarySync) -> Vec<Sync
     for row in &sync.rows {
         if row.state == "revoked" {
             if let Some(link) = links.get_mut(&row.desktop_id) {
-                if link.peer_id.as_deref() == Some(row.peer_id.as_str()) && !link.revoked {
-                    link.revoked = true;
-                    changes.push(SyncChange::Revoked(row.desktop_id.clone()));
+                if link.peer_id.as_deref() == Some(row.peer_id.as_str()) {
+                    let first = !link.revoked;
+                    // Also when a socket already saw the revoke: the pin and snapshot go now.
+                    link.end_pairing();
+                    if first {
+                        changes.push(SyncChange::Revoked(row.desktop_id.clone()));
+                    }
                 }
             }
             continue;
@@ -589,5 +593,62 @@ mod tests {
         failed.fetched = false;
         assert!(apply_primary_sync(&mut links, &failed).is_empty());
         assert!(links.get("e1").is_some());
+    }
+
+    #[test]
+    fn a_link_revoked_by_a_move_drops_its_pin_and_snapshot_and_a_new_claim_relinks() {
+        let mut links = PeerLinks::default();
+        apply_primary_sync(
+            &mut links,
+            &sync(vec![row("p1", "e1", "pending", 5)], &["p1"]),
+        );
+        links.set_snapshot(
+            "e1",
+            crate::mobile::peer_wire::ExecutorSnapshot::new(
+                7,
+                crate::mobile::peer_wire::RosterResult { monos: vec![] },
+            ),
+        );
+        // The executor was moved to another primary: this primary sees its row revoked.
+        let changes =
+            apply_primary_sync(&mut links, &sync(vec![row("p1", "e1", "revoked", 5)], &[]));
+        assert_eq!(changes, vec![SyncChange::Revoked("e1".into())]);
+        let link = links.get("e1").unwrap();
+        assert!(link.revoked && link.pinned_key().is_none() && link.snapshot.is_none());
+        // A repeated sync reports nothing new.
+        assert!(
+            apply_primary_sync(&mut links, &sync(vec![row("p1", "e1", "revoked", 5)], &[]))
+                .is_empty()
+        );
+        // A socket saw the revoke first: the next sync still drops the pin.
+        links.get_mut("e1").unwrap().executor_key = Some("kept".into());
+        assert!(
+            apply_primary_sync(&mut links, &sync(vec![row("p1", "e1", "revoked", 5)], &[]))
+                .is_empty()
+        );
+        assert!(links.get("e1").unwrap().executor_key.is_none());
+        // Moved back: a new pending row (new peer id) is not taken without the owner's ticket.
+        assert!(apply_primary_sync(
+            &mut links,
+            &sync(
+                vec![row("p1", "e1", "revoked", 5), row("p2", "e1", "pending", 5)],
+                &[]
+            )
+        )
+        .is_empty());
+        assert!(links.get("e1").unwrap().revoked);
+        // Pasting the new ticket works as the first time.
+        let changes = apply_primary_sync(
+            &mut links,
+            &sync(
+                vec![row("p1", "e1", "revoked", 5), row("p2", "e1", "pending", 5)],
+                &["p2"],
+            ),
+        );
+        assert_eq!(changes, vec![SyncChange::Linked("e1".into())]);
+        let link = links.get("e1").unwrap();
+        assert!(!link.revoked && link.enabled);
+        assert_eq!(link.peer_id.as_deref(), Some("p2"));
+        assert_eq!(link.pinned_key(), Some([5u8; 32]));
     }
 }

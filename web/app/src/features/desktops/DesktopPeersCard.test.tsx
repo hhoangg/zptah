@@ -148,4 +148,88 @@ describe("Linked desktops card", () => {
     const row = await within(section).findByRole("button", { name: /Allow another desktop to read this one/ });
     await waitFor(() => expect(row).toHaveAttribute("aria-disabled", "true"));
   });
+
+  describe("Move", () => {
+    const three = () => [desktop(), desktop({ id: "d2", name: "Linux box" }), desktop({ id: "d3", name: "Windows PC" })];
+
+    it("is offered only on a live link where this desktop is the executor", async () => {
+      install({
+        desktops: three(),
+        peers: {
+          d1: [
+            peer({ peerId: "p-live" }),
+            peer({ peerId: "p-revoked", primaryDesktopId: "d3", primaryName: "Windows PC", state: "revoked", permission: null }),
+            peer({ peerId: "p-primary", role: "primary", primaryDesktopId: "d1", executorDesktopId: "d2", executorName: "Linux box", primaryName: "Studio Mac" }),
+          ],
+        },
+      });
+      mountApp("/settings/desktops/d1");
+      const section = await card();
+      await within(section).findAllByText("Confirmed");
+      expect(within(section).getAllByRole("button", { name: /^Move the link with/ })).toHaveLength(1);
+      expect(within(section).getByRole("button", { name: "Move the link with Linux box to another desktop" })).toBeInTheDocument();
+    });
+
+    it("lists only desktops that are not this one, not the current primary and not already linked", async () => {
+      install({
+        desktops: [...three(), desktop({ id: "d4", name: "Raspberry" })],
+        peers: { d1: [peer(), peer({ peerId: "p3", primaryDesktopId: "d3", primaryName: "Windows PC" })] },
+      });
+      mountApp("/settings/desktops/d1");
+      const section = await card();
+      await userEvent.click(await within(section).findByRole("button", { name: "Move the link with Linux box to another desktop" }));
+      const dialog = await screen.findByRole("dialog");
+      expect(within(dialog).getByRole("heading", { name: "Move the link to another desktop?" })).toBeInTheDocument();
+      expect(within(dialog).getByText(/nothing is carried over/)).toBeInTheDocument();
+      expect(within(dialog).getByText(/Allow again/)).toBeInTheDocument();
+      const select = within(dialog).getByRole("combobox", { name: "New desktop that may read this one" });
+      expect(within(select).getAllByRole("option").map((option) => option.textContent)).toEqual(["Raspberry"]);
+      expect(server.calls.some((call) => call.path.endsWith("/move"))).toBe(false);
+    });
+
+    it("moves with a fresh passkey, revokes the old link and shows the new claim ticket once", async () => {
+      install({ desktops: three(), peers: { d1: [peer()] } });
+      mountApp("/settings/desktops/d1");
+      const section = await card();
+      await userEvent.click(await within(section).findByRole("button", { name: "Move the link with Linux box to another desktop" }));
+      const dialog = await screen.findByRole("dialog");
+      expect(within(dialog).getByRole("combobox", { name: "New desktop that may read this one" })).toHaveValue("d3");
+      await userEvent.click(within(dialog).getByRole("button", { name: "Move link" }));
+      await waitFor(() => expect(server.peers.d1?.find((item) => item.primaryDesktopId === "d3")?.state).toBe("pending"));
+      expect(server.peers.d1?.find((item) => item.peerId === "peer1")?.state).toBe("revoked");
+      expect(server.calls.filter((call) => call.path.endsWith("/peers/peer1/move"))).toHaveLength(2);
+      expect(server.reauths).toBe(1);
+      expect(webauthn.getPasskey).toHaveBeenCalledTimes(1);
+      expect(await screen.findByTestId("peer-claim-ticket")).toHaveTextContent(server.claims[0] as string);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      await userEvent.click(screen.getByRole("button", { name: "Hide the ticket" }));
+      expect(screen.queryByTestId("peer-claim-ticket")).toBeNull();
+    });
+
+    it("changes nothing when the passkey prompt is closed", async () => {
+      webauthn.getPasskey.mockResolvedValue({ status: "cancelled" });
+      install({ desktops: three(), peers: { d1: [peer()] } });
+      mountApp("/settings/desktops/d1");
+      const section = await card();
+      await userEvent.click(await within(section).findByRole("button", { name: "Move the link with Linux box to another desktop" }));
+      await userEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Move link" }));
+      await waitFor(() => expect(webauthn.getPasskey).toHaveBeenCalledTimes(1));
+      expect(server.peers.d1?.[0]?.state).toBe("confirmed");
+      expect(screen.queryByTestId("peer-claim-ticket")).toBeNull();
+    });
+
+    it("shows the error and keeps the dialog open when the server refuses", async () => {
+      install({ desktops: three(), peers: { d1: [peer()] } });
+      server.conflicts.add("POST /api/desktops/d1/peers/peer1/move");
+      mountApp("/settings/desktops/d1");
+      const section = await card();
+      await userEvent.click(await within(section).findByRole("button", { name: "Move the link with Linux box to another desktop" }));
+      const dialog = await screen.findByRole("dialog");
+      await userEvent.click(within(dialog).getByRole("button", { name: "Move link" }));
+      expect(await within(dialog).findByText("That change is no longer possible, because the access was revoked.")).toBeInTheDocument();
+      expect(screen.getByRole("dialog")).toBeInTheDocument();
+      expect(screen.queryByTestId("peer-claim-ticket")).toBeNull();
+      expect(server.peers.d1?.[0]?.state).toBe("confirmed");
+    });
+  });
 });

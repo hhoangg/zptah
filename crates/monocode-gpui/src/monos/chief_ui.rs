@@ -84,6 +84,12 @@ fn chip(proposal: &Proposal, roster: &Roster, hub: &PeerHub) -> (String, ChiefTo
                 ChiefTone::Bad,
             )
         }
+        // The link ended for good (moved to another primary, revoked, unlinked): nothing was sent.
+        ProposalState::Refused(reason)
+            if reason == "revoked" && proposal.route.remote_desktop().is_some() =>
+        {
+            ("Desktop link revoked, not sent".into(), ChiefTone::Bad)
+        }
         ProposalState::Refused(reason) => (format!("Refused: {reason}"), ChiefTone::Bad),
         ProposalState::NotAttempted => ("Not sent".into(), ChiefTone::Quiet),
         ProposalState::Failed(reason) => (format!("Failed: {reason}"), ChiefTone::Bad),

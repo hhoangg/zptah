@@ -68,6 +68,9 @@ pub(crate) mod peer_exec;
 #[cfg(test)]
 mod peer_exec_tests;
 mod peer_hub;
+mod peer_machines;
+#[cfg(test)]
+mod peer_machines_tests;
 mod peer_overview;
 pub(crate) mod peer_primary;
 #[cfg(test)]

@@ -55,6 +55,16 @@ impl ExecutorLink {
         let bytes = URL_SAFE_NO_PAD.decode(self.executor_key.as_deref()?).ok()?;
         bytes.try_into().ok()
     }
+
+    /// The pairing ended for good (the server revoked it, for example when the owner moved the
+    /// executor to another primary): the link is revoked, the pinned key and the roster snapshot
+    /// go, so nothing of the old pairing can route a command or be trusted again. Only a new
+    /// claim ([`PeerLinks::relink`]) makes the link usable.
+    pub fn end_pairing(&mut self) {
+        self.revoked = true;
+        self.executor_key = None;
+        self.snapshot = None;
+    }
 }
 
 /// The content of the `peer-links` setting.

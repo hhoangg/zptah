@@ -873,6 +873,17 @@ impl SettingsView {
                         .child(
                             "Compare both with the screen of the other desktop. They must be the same on both.",
                         ),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "peer-confirm-fresh-note".into())
+                        .mt(px(6.))
+                        .text_size(px(12.))
+                        .line_height(px(18.))
+                        .text_color(content(0.6))
+                        .child(
+                            "Nothing is carried over from an earlier link. Choose the permission and the Monos again.",
+                        ),
                 );
         }
         header = header.child(

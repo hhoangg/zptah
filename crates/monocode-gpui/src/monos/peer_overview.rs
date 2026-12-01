@@ -12,14 +12,14 @@ use monocode_core::mono::{browser::defense, chief};
 use serde_json::{Value, json};
 
 /// Longest machine, Mono, project and session text kept, in characters.
-const NAME_CHARS: usize = 60;
-const TITLE_CHARS: usize = 160;
-const PROJECT_CHARS: usize = 120;
-const BRANCH_CHARS: usize = 80;
+pub(super) const NAME_CHARS: usize = 60;
+pub(super) const TITLE_CHARS: usize = 160;
+pub(super) const PROJECT_CHARS: usize = 120;
+pub(super) const BRANCH_CHARS: usize = 80;
 /// The most Monos listed for one machine.
-const MONOS_MAX: usize = 64;
+pub(super) const MONOS_MAX: usize = 64;
 /// The most bytes of rows kept for one machine in one answer.
-const ROWS_BYTES_MAX: usize = 40_000;
+pub(super) const ROWS_BYTES_MAX: usize = 40_000;
 
 /// One line of text from another machine: invisible characters stripped, whitespace collapsed,
 /// clipped. The caller fences it.
@@ -33,7 +33,7 @@ pub(super) fn clean_line(text: &str, max: usize) -> String {
 
 /// A Mono id as the other desktop sent it: letters, digits and hyphens only, so it can never
 /// carry text.
-fn valid_mono_id(id: &str) -> bool {
+pub(super) fn valid_mono_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
@@ -64,7 +64,7 @@ fn fenced(text: &str, max: usize, nonce: &str) -> String {
 }
 
 /// How a machine's state reads in `chief.desktops`.
-fn permission_name(permission: Option<Permission>) -> Value {
+pub(super) fn permission_name(permission: Option<Permission>) -> Value {
     match permission {
         Some(Permission::Control) => json!("control"),
         Some(Permission::Read) => json!("read"),
