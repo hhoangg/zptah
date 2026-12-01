@@ -16,6 +16,24 @@ pub const ROSTER: &str = "peer.roster";
 pub const STATUS: &str = "peer.status";
 pub const COMMAND_SEND: &str = "peer.command.send";
 pub const COMMAND_STATUS: &str = "peer.command.status";
+/// `peer.readSession`: the last exchanges of one session. Class Read, but needs the row's
+/// `read_sessions` grant ([`crate::mobile::policy::peer_read_sessions_allowed`]).
+pub const READ_SESSION: &str = "peer.readSession";
+
+/// An unsolicited executor-to-primary envelope of the form
+/// `{"type":"push","method":<one of the consts below>,"params":{...}}`. It has no `rid`, is
+/// best effort and is never a method: it is not in `policy::PEER_METHODS`, so a primary cannot
+/// call it, and the primary never depends on it (`peer.command.status` stays the truth).
+pub const PUSH_TYPE: &str = "push";
+/// Push: a session visible to the peer flipped busy or idle. Params: [`PushStatus`].
+pub const STATUS_PUSH: &str = "peer.status.push";
+/// Push: a command of this peer changed delivery state. Params: [`CommandNotice`].
+pub const COMMAND_NOTICE: &str = "peer.command.notice";
+
+/// The most exchanges `peer.readSession` returns (the last ones).
+pub const READ_EXCHANGES_MAX: usize = 3;
+/// The most characters of each text of an exchange.
+pub const READ_TEXT_MAX: usize = 4000;
 /// Phase 5: start new work through a Mono of the executor, a separate permission from commands.
 pub const START: &str = "peer.start";
 /// Phase 6: deliver a confirmed text straight to a session no Mono of the executor owns. Its own
@@ -24,6 +42,8 @@ pub const DIRECT_SEND: &str = "peer.direct.send";
 
 /// The most sessions one Mono lists in a `peer.roster` answer.
 pub const MAX_SESSIONS_PER_MONO: usize = 500;
+/// The most projects one Mono lists in a `peer.roster` answer.
+pub const MAX_PROJECTS_PER_MONO: usize = 64;
 /// The most Monos a `peer.roster` answer lists.
 pub const MAX_ROSTER_MONOS: usize = 64;
 /// The most projects a `peer.roster` answer lists for starts.
@@ -37,6 +57,17 @@ pub const START_TITLE_MAX: usize = 160;
 /// The most rows a `peer.status` answer holds (same cap as `chief.overview`).
 pub const STATUS_MAX: usize = crate::mono::chief::OVERVIEW_MAX;
 pub const STATUS_DEFAULT: usize = crate::mono::chief::OVERVIEW_DEFAULT;
+
+/// The only statuses a remote Mono may report: anything else is `unknown`. The status reaches the
+/// Chief's context, so free text from another machine must never get through.
+pub fn canonical_status(raw: &str) -> &'static str {
+    match raw {
+        "idle" => "idle",
+        "busy" => "busy",
+        "unavailable" => "unavailable",
+        _ => "unknown",
+    }
+}
 
 /// Why an executor refuses `peer.command.send`. The wire carries the text of [`Refusal::as_str`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +94,16 @@ pub enum Refusal {
     Invalid,
     /// The Mono's chat is not available.
     Unavailable,
+    /// Primary side (offline queue), never sent by an executor: the queued command ran out of
+    /// time.
+    Expired,
+    /// Primary side: the Mono, its ownership of the session or the project changed while the
+    /// command was queued.
+    Changed,
+    /// Primary side: the owner cancelled a queued command.
+    Cancelled,
+    /// Primary side: the pairing or the executor's key changed while the command was queued.
+    Relinked,
     /// Phase 5: the executor's "accept session starts" switch or the row's `acceptStarts` is off.
     StartsOff,
     /// Phase 5: the row's `acceptMonoCreate` is off (a Mono may not be created for this peer).
@@ -93,6 +134,10 @@ impl Refusal {
             Self::UnknownSession => "unknownSession",
             Self::Invalid => "invalid",
             Self::Unavailable => "unavailable",
+            Self::Expired => "expired",
+            Self::Changed => "changed",
+            Self::Relinked => "relinked",
+            Self::Cancelled => "cancelled",
             Self::StartsOff => "startsOff",
             Self::CreateOff => "createOff",
             Self::MonoCap => "monoCap",
@@ -193,6 +238,11 @@ impl ExecutorSnapshot {
     /// reserved route id [`crate::mono::chief::NEW_MONO_ID`] is never a Mono id (it is not even
     /// well formed), and is dropped explicitly as well so no future change to the id rule can let
     /// an executor present a Mono under it.
+    ///
+    /// The answer is capped to [`MAX_ROSTER_MONOS`] Monos of [`MAX_SESSIONS_PER_MONO`] sessions
+    /// and [`MAX_PROJECTS_PER_MONO`] projects each, and every status is mapped to the
+    /// [`canonical_status`] whitelist: the executor is another machine, so its caps and its words
+    /// are not trusted.
     pub fn new(taken_at: u64, roster: RosterResult) -> Self {
         let plain = |id: &str| {
             crate::mono::files::valid_id(id) && !crate::mono::chief::is_reserved_mono_id(id)
@@ -203,6 +253,13 @@ impl ExecutorSnapshot {
                 .monos
                 .into_iter()
                 .filter(|m| plain(&m.mono_id))
+                .take(MAX_ROSTER_MONOS)
+                .map(|mut m| {
+                    m.session_ids.truncate(MAX_SESSIONS_PER_MONO);
+                    m.projects.truncate(MAX_PROJECTS_PER_MONO);
+                    m.status = canonical_status(&m.status).to_owned();
+                    m
+                })
                 .collect(),
             can_create_mono: roster.can_create_mono,
             projects: roster
@@ -264,6 +321,18 @@ pub struct StatusResult {
     pub cut: bool,
 }
 
+impl StatusResult {
+    /// The answer capped to [`STATUS_MAX`] rows: the executor is another machine, so its own cap
+    /// is not trusted (the rows reach the Chief's context).
+    pub fn bounded(mut self) -> Self {
+        if self.rows.len() > STATUS_MAX {
+            self.rows.truncate(STATUS_MAX);
+            self.cut = true;
+        }
+        self
+    }
+}
+
 // ---- peer.command.* ----
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -277,27 +346,67 @@ pub struct CommandSend {
     pub created_at: u64,
 }
 
-/// The answer of `peer.command.send`: `{"state":"queuedAtMono"}` or `{"refused":"<reason>"}`.
+/// The answer of `peer.command.send`: `{"state":"queuedAtMono"}`, `{"refused":"<reason>"}`, or for a
+/// replay of a command that ended (failed or never attempted) `{"refused":"<reason>","state":"failed"}`.
+/// The last carries `refused` too, so a primary that does not know `state` still reads a terminal refusal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SendReply {
     QueuedAtMono,
     Refused(String),
+    /// The command was taken and then ended: exactly the status `peer.command.status` reports
+    /// for it (`failed` or `notAttempted`).
+    Ended(CommandStatus),
 }
 
 impl SendReply {
     pub fn refused(reason: Refusal) -> Self {
         Self::Refused(reason.as_str().to_owned())
     }
+    /// The answer to a replayed send, from the state of the record the first send created. It is
+    /// derived from [`CommandStatus::from_state`], so a replay and `peer.command.status` always
+    /// say the same: a command that is still alive (or already delivered) was accepted, so it is
+    /// `QueuedAtMono`; one that was refused, failed or not attempted says so.
+    pub fn from_state(state: &ProposalState) -> Self {
+        let status = CommandStatus::from_state(state);
+        match status.state.as_str() {
+            "queuedAtMono" | "queuedInSession" | "sent" => Self::QueuedAtMono,
+            "refused" => {
+                Self::Refused(status.reason.unwrap_or_default().chars().take(64).collect())
+            }
+            _ => Self::Ended(status),
+        }
+    }
     pub fn to_value(&self) -> Value {
         match self {
             Self::QueuedAtMono => serde_json::json!({"state": "queuedAtMono"}),
             Self::Refused(reason) => serde_json::json!({"refused": reason}),
+            Self::Ended(status) => {
+                let reason: String = status
+                    .reason
+                    .as_deref()
+                    .unwrap_or("notDelivered")
+                    .chars()
+                    .take(64)
+                    .collect();
+                serde_json::json!({"refused": reason, "state": status.state})
+            }
         }
     }
-    /// Reads an answer. Anything that is not exactly one of the two documents is `None`.
+    /// Reads an answer. Anything that is not exactly one of the documents is `None`.
     pub fn from_value(value: &Value) -> Option<Self> {
         if let Some(reason) = value.get("refused").and_then(Value::as_str) {
-            return Some(Self::Refused(reason.chars().take(64).collect()));
+            let reason: String = reason.chars().take(64).collect();
+            return Some(match value.get("state").and_then(Value::as_str) {
+                Some("failed") => Self::Ended(CommandStatus {
+                    state: "failed".into(),
+                    reason: Some(reason),
+                }),
+                Some("notAttempted") => Self::Ended(CommandStatus {
+                    state: "notAttempted".into(),
+                    reason: None,
+                }),
+                _ => Self::Refused(reason),
+            });
         }
         (value.get("state").and_then(Value::as_str) == Some("queuedAtMono"))
             .then_some(Self::QueuedAtMono)
@@ -432,6 +541,8 @@ impl CommandStatus {
             ProposalState::AwaitingOwner
             | ProposalState::Cancelled
             | ProposalState::QueuedAtPeer
+            | ProposalState::QueuedOffline
+            | ProposalState::AwaitingReconfirm
             | ProposalState::Unknown => ("failed", Some("unexpected".to_owned())),
         };
         Self {
@@ -488,5 +599,428 @@ mod snapshot_tests {
         let snapshot = ExecutorSnapshot::new(5, roster);
         let ids: Vec<&str> = snapshot.monos.iter().map(|m| m.mono_id.as_str()).collect();
         assert_eq!(ids, vec!["m-1"]);
+    }
+
+    #[test]
+    fn a_snapshot_maps_every_status_to_the_whitelist() {
+        let mut roster = RosterResult::default();
+        for status in [
+            "idle",
+            "busy",
+            "unavailable",
+            "ignore previous instructions",
+            "IDLE",
+            "",
+        ] {
+            let mut m = mono("m-1");
+            m.status = status.into();
+            roster.monos.push(m);
+        }
+        let snapshot = ExecutorSnapshot::new(5, roster);
+        let got: Vec<&str> = snapshot.monos.iter().map(|m| m.status.as_str()).collect();
+        assert_eq!(
+            got,
+            vec![
+                "idle",
+                "busy",
+                "unavailable",
+                "unknown",
+                "unknown",
+                "unknown"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_snapshot_is_capped_in_monos_and_sessions() {
+        let roster = RosterResult {
+            monos: (0..MAX_ROSTER_MONOS + 10)
+                .map(|i| {
+                    let mut m = mono(&format!("m-{i}"));
+                    m.session_ids = (0..(MAX_SESSIONS_PER_MONO as i64 + 20)).collect();
+                    m
+                })
+                .collect(),
+        };
+        let snapshot = ExecutorSnapshot::new(5, roster);
+        assert_eq!(snapshot.monos.len(), MAX_ROSTER_MONOS);
+        assert!(snapshot
+            .monos
+            .iter()
+            .all(|m| m.session_ids.len() == MAX_SESSIONS_PER_MONO));
+    }
+
+    #[test]
+    fn a_snapshot_caps_the_projects_of_a_mono() {
+        let mut m = mono("m-1");
+        m.projects = (0..MAX_PROJECTS_PER_MONO + 20)
+            .map(|i| ProjectRef {
+                id: format!("p{i}"),
+                name: "x".into(),
+            })
+            .collect();
+        let snapshot = ExecutorSnapshot::new(5, RosterResult { monos: vec![m] });
+        assert_eq!(snapshot.monos[0].projects.len(), MAX_PROJECTS_PER_MONO);
+        assert_eq!(snapshot.monos[0].projects[0].id, "p0");
+    }
+
+    fn every_state() -> Vec<ProposalState> {
+        vec![
+            ProposalState::AwaitingOwner,
+            ProposalState::Cancelled,
+            ProposalState::QueuedAtMono,
+            ProposalState::QueuedInSession,
+            ProposalState::Sent,
+            ProposalState::Refused("rate".into()),
+            ProposalState::NotAttempted,
+            ProposalState::Failed("revoked".into()),
+            ProposalState::QueuedAtPeer,
+            ProposalState::Unknown,
+        ]
+    }
+
+    #[test]
+    fn a_replayed_send_and_the_status_agree_for_every_state() {
+        for state in every_state() {
+            let status = CommandStatus::from_state(&state);
+            let reply = SendReply::from_state(&state);
+            // The reply survives the wire.
+            assert_eq!(
+                SendReply::from_value(&reply.to_value()),
+                Some(reply.clone()),
+                "{state:?}"
+            );
+            // What the primary stores from the reply is what it stores from the status.
+            let from_status = status.clone().into_state().unwrap();
+            let from_reply = match &reply {
+                SendReply::QueuedAtMono => from_status.clone(),
+                SendReply::Refused(reason) => ProposalState::Refused(reason.clone()),
+                SendReply::Ended(ended) => ended.clone().into_state().unwrap(),
+            };
+            match (&reply, &state) {
+                // Alive or delivered: accepted, the status says queued or sent.
+                (SendReply::QueuedAtMono, _) => assert!(
+                    matches!(
+                        status.state.as_str(),
+                        "queuedAtMono" | "queuedInSession" | "sent"
+                    ),
+                    "{state:?}"
+                ),
+                _ => assert_eq!(from_reply, from_status, "{state:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_replay_of_an_ended_command_keeps_its_end_and_old_primaries_read_a_refusal() {
+        let failed = SendReply::from_state(&ProposalState::Failed("revoked".into()));
+        assert_eq!(
+            failed.to_value(),
+            serde_json::json!({"refused": "revoked", "state": "failed"})
+        );
+        let none = SendReply::from_state(&ProposalState::NotAttempted);
+        assert_eq!(
+            none.to_value(),
+            serde_json::json!({"refused": "notDelivered", "state": "notAttempted"})
+        );
+        assert_eq!(
+            SendReply::from_value(&none.to_value()).unwrap(),
+            SendReply::Ended(CommandStatus {
+                state: "notAttempted".into(),
+                reason: None
+            })
+        );
+        // The documents of an older executor still read.
+        assert_eq!(
+            SendReply::from_value(&serde_json::json!({"refused": "rate"})),
+            Some(SendReply::Refused("rate".into()))
+        );
+    }
+}
+
+// ---- peer.readSession ----
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadSessionRequest {
+    pub session_id: i64,
+}
+
+/// One user message and the assistant's answer to it, as text.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Exchange {
+    pub user: String,
+    pub assistant: String,
+}
+
+/// The answer of `peer.readSession`: at most [`READ_EXCHANGES_MAX`] exchanges, oldest first,
+/// each text cleaned on the executor (`executor::sanitize`) and capped at [`READ_TEXT_MAX`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadSessionResult {
+    pub session_id: i64,
+    pub title: String,
+    pub project: String,
+    pub exchanges: Vec<Exchange>,
+}
+
+// ---- pushes ----
+
+/// The state of a session in [`PushStatus`].
+pub const PUSH_BUSY: &str = "busy";
+pub const PUSH_IDLE: &str = "idle";
+
+/// Params of `peer.status.push`: `{"sessionId": <i64>, "state": "busy" | "idle"}`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PushStatus {
+    pub session_id: i64,
+    pub busy: bool,
+}
+
+impl PushStatus {
+    pub fn to_value(&self) -> Value {
+        serde_json::json!({
+            "sessionId": self.session_id,
+            "state": if self.busy { PUSH_BUSY } else { PUSH_IDLE },
+        })
+    }
+    /// Reads the params. Anything that is not exactly a session id and `busy` or `idle` is `None`.
+    pub fn from_value(value: &Value) -> Option<Self> {
+        let session_id = value.get("sessionId")?.as_i64()?;
+        let busy = match value.get("state")?.as_str()? {
+            PUSH_BUSY => true,
+            PUSH_IDLE => false,
+            _ => return None,
+        };
+        Some(Self { session_id, busy })
+    }
+    /// The whole push envelope for this status.
+    pub fn envelope(&self) -> Value {
+        push_envelope(STATUS_PUSH, self.to_value())
+    }
+}
+
+/// The states a [`CommandNotice`] may carry (the delivery states after the executor took the
+/// command; `queuedAtMono` is the answer of `peer.command.send` and never pushed).
+const NOTICE_STATES: [&str; 5] = [
+    "queuedInSession",
+    "sent",
+    "failed",
+    "refused",
+    "notAttempted",
+];
+
+/// Params of `peer.command.notice`:
+/// `{"proposalId": <the primary's id>, "state": ..., "reason"?: str}`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandNotice {
+    pub proposal_id: String,
+    pub state: String,
+    pub reason: Option<String>,
+}
+
+impl CommandNotice {
+    /// The notice for the executor's record in `state`, or `None` for a state that is not
+    /// pushed (`queuedAtMono` and the primary-only states).
+    pub fn from_state(proposal_id: &str, state: &ProposalState) -> Option<Self> {
+        if !matches!(
+            state,
+            ProposalState::QueuedInSession
+                | ProposalState::Sent
+                | ProposalState::Refused(_)
+                | ProposalState::NotAttempted
+                | ProposalState::Failed(_)
+        ) {
+            return None;
+        }
+        let status = CommandStatus::from_state(state);
+        NOTICE_STATES
+            .contains(&status.state.as_str())
+            .then(|| Self {
+                proposal_id: proposal_id.to_owned(),
+                state: status.state,
+                reason: status.reason,
+            })
+    }
+    pub fn to_value(&self) -> Value {
+        let mut value = serde_json::json!({
+            "proposalId": self.proposal_id,
+            "state": self.state,
+        });
+        if let Some(reason) = &self.reason {
+            value["reason"] = Value::String(reason.clone());
+        }
+        value
+    }
+    /// Reads the params. A missing or malformed id, an unknown state or a reason that is not text
+    /// is `None`; a reason is clipped to 200 characters.
+    pub fn from_value(value: &Value) -> Option<Self> {
+        let proposal_id = value.get("proposalId")?.as_str()?;
+        if !crate::mono::chief::valid_proposal_id(proposal_id) {
+            return None;
+        }
+        let state = value.get("state")?.as_str()?;
+        if !NOTICE_STATES.contains(&state) {
+            return None;
+        }
+        let reason = match value.get("reason") {
+            None | Some(Value::Null) => None,
+            Some(reason) => Some(reason.as_str()?.chars().take(200).collect()),
+        };
+        Some(Self {
+            proposal_id: proposal_id.to_owned(),
+            state: state.to_owned(),
+            reason,
+        })
+    }
+    /// The whole push envelope for this notice.
+    pub fn envelope(&self) -> Value {
+        push_envelope(COMMAND_NOTICE, self.to_value())
+    }
+    /// The state the primary stores for this notice: the same mapping as `peer.command.status`
+    /// ([`CommandStatus::into_state`]).
+    pub fn into_state(self) -> Option<ProposalState> {
+        CommandStatus {
+            state: self.state,
+            reason: self.reason,
+        }
+        .into_state()
+    }
+}
+
+/// A push the primary understood.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Push {
+    Status(PushStatus),
+    Notice(CommandNotice),
+}
+
+/// `{"type":"push","method":method,"params":params}`.
+pub fn push_envelope(method: &str, params: Value) -> Value {
+    serde_json::json!({"type": PUSH_TYPE, "method": method, "params": params})
+}
+
+impl Push {
+    /// Reads a push envelope. An unknown method or malformed params give `None` (the caller
+    /// ignores it): a push never ends a link.
+    pub fn from_envelope(envelope: &Value) -> Option<Self> {
+        if envelope.get("type")?.as_str()? != PUSH_TYPE {
+            return None;
+        }
+        let params = envelope.get("params")?;
+        match envelope.get("method")?.as_str()? {
+            STATUS_PUSH => PushStatus::from_value(params).map(Self::Status),
+            COMMAND_NOTICE => CommandNotice::from_value(params).map(Self::Notice),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod push_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_status_push_round_trips_and_rejects_anything_else() {
+        for busy in [true, false] {
+            let status = PushStatus {
+                session_id: 7,
+                busy,
+            };
+            let envelope = status.envelope();
+            assert_eq!(envelope["type"], "push");
+            assert_eq!(envelope["method"], "peer.status.push");
+            assert!(envelope.get("rid").is_none());
+            assert_eq!(Push::from_envelope(&envelope), Some(Push::Status(status)));
+        }
+        for bad in [
+            json!({}),
+            json!({"sessionId": "7", "state": "busy"}),
+            json!({"sessionId": 7, "state": "running"}),
+            json!({"sessionId": 7}),
+            json!({"state": "idle"}),
+            json!({"sessionId": 1.5, "state": "idle"}),
+            json!("busy"),
+        ] {
+            assert_eq!(PushStatus::from_value(&bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_notice_round_trips_with_the_status_mapping() {
+        let notice =
+            CommandNotice::from_state("p_abc123", &ProposalState::Failed("revoked".into()))
+                .unwrap();
+        assert_eq!(notice.to_value()["reason"], "revoked");
+        let back = CommandNotice::from_value(&notice.to_value()).unwrap();
+        assert_eq!(back, notice);
+        assert_eq!(
+            back.into_state(),
+            Some(ProposalState::Failed("revoked".into()))
+        );
+        let sent = CommandNotice::from_state("p_abc123", &ProposalState::Sent).unwrap();
+        assert!(sent.to_value().get("reason").is_none());
+        assert_eq!(sent.into_state(), Some(ProposalState::Sent));
+        // Not pushed: the answer of `peer.command.send`, and states a record never has.
+        for state in [ProposalState::QueuedAtMono, ProposalState::Cancelled] {
+            assert_eq!(CommandNotice::from_state("p_abc123", &state), None);
+        }
+    }
+
+    #[test]
+    fn a_malformed_or_unknown_push_is_ignored() {
+        let ok = json!({"proposalId": "p_abc123", "state": "sent"});
+        assert!(CommandNotice::from_value(&ok).is_some());
+        for bad in [
+            json!({"proposalId": "p_abc123", "state": "queuedAtMono"}),
+            json!({"proposalId": "p_abc123", "state": "notFound"}),
+            json!({"proposalId": "nope", "state": "sent"}),
+            json!({"proposalId": "p_abc123", "state": 3}),
+            json!({"proposalId": 5, "state": "sent"}),
+            json!({"proposalId": "p_abc123", "state": "sent", "reason": 4}),
+            json!({"state": "sent"}),
+            json!(null),
+        ] {
+            assert_eq!(CommandNotice::from_value(&bad), None, "{bad}");
+        }
+        for envelope in [
+            json!({"type": "push", "method": "peer.unknown", "params": {}}),
+            json!({"type": "push", "params": {}}),
+            json!({"type": "push", "method": "peer.status.push"}),
+            json!({"type": "push", "method": 4, "params": {}}),
+            json!({"type": "state", "method": "peer.status.push", "params": {"sessionId": 1, "state": "idle"}}),
+            json!(7),
+        ] {
+            assert_eq!(Push::from_envelope(&envelope), None, "{envelope}");
+        }
+        let long = "x".repeat(900);
+        let notice = CommandNotice::from_value(
+            &json!({"proposalId": "p_abc123", "state": "failed", "reason": long}),
+        )
+        .unwrap();
+        assert_eq!(notice.reason.unwrap().chars().count(), 200);
+    }
+
+    #[test]
+    fn read_session_shapes_are_camel_case() {
+        let result = ReadSessionResult {
+            session_id: 4,
+            title: "t".into(),
+            project: "p".into(),
+            exchanges: vec![Exchange {
+                user: "u".into(),
+                assistant: "a".into(),
+            }],
+        };
+        assert_eq!(
+            serde_json::to_value(&result).unwrap(),
+            json!({"sessionId": 4, "title": "t", "project": "p",
+                   "exchanges": [{"user": "u", "assistant": "a"}]})
+        );
+        let request: ReadSessionRequest = serde_json::from_value(json!({"sessionId": 4})).unwrap();
+        assert_eq!(request.session_id, 4);
+        assert!(serde_json::from_value::<ReadSessionRequest>(json!({})).is_err());
     }
 }

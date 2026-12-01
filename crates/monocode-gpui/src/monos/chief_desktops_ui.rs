@@ -2,7 +2,8 @@
 //! primary, with their state and when they were last seen, Unlink, and "Link a desktop", where
 //! the owner pastes the claim ticket the web app showed once. There is no Send switch here: a
 //! command for another desktop is only ever sent by a click on its card on this desktop.
-//! Dialogs use the shared modal.
+//! Dialogs use the shared modal. "Queue offline" lets a Send while a desktop is offline wait in a
+//! queue; a queued command is sent only after a second click when the desktop is back.
 use super::chief_settings::ChiefSettings;
 use super::panels::{button, card, heading};
 use super::peer_primary::DesktopRow;
@@ -62,6 +63,8 @@ impl ChiefSettings {
         });
         window.focus(&input.focus_handle(cx), cx);
         self.desktops.link = Some(input);
+        // A notice of an earlier attempt must not read as the answer to this one.
+        self.monos.update(cx, |monos, _| monos.peer.notice = None);
         cx.notify();
     }
 
@@ -72,12 +75,18 @@ impl ChiefSettings {
     }
 
     fn submit_link(&mut self, cx: &mut Context<Self>) {
-        let Some(input) = self.desktops.link.take() else {
+        let Some(input) = self.desktops.link.clone() else {
             return;
         };
         let ticket = input.read(cx).content.to_string();
-        self.monos
+        // The ticket is one-time: the dialog (and the text in it) closes only once the claim was
+        // sent, so a busy sync or a down service does not cost the owner a new ticket.
+        let done = self
+            .monos
             .update(cx, |monos, cx| monos.peer_link_ticket(&ticket, cx));
+        if done {
+            self.desktops.link = None;
+        }
         cx.notify();
     }
 
@@ -161,6 +170,19 @@ impl ChiefSettings {
                                             .child(format!("{}, {seen}", state_text(&row))),
                                     ),
                             )
+                            .child({
+                                let (queue_id, on) = (row.id.clone(), row.queue_offline);
+                                button(
+                                    ("chief-desktop-queue", ix),
+                                    if on { "Queue offline: on" } else { "Queue offline: off" },
+                                )
+                                .debug_selector(move || format!("chief-desktop-queue-{ix}"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.monos.update(cx, |monos, cx| {
+                                        monos.peer_set_queue_offline(&queue_id, !on, cx)
+                                    });
+                                }))
+                            })
                             .child(
                                 button(("chief-desktop-unlink", ix), "Unlink")
                                     .debug_selector(move || format!("chief-desktop-unlink-{ix}"))
@@ -211,6 +233,8 @@ impl ChiefSettings {
             let _ = weak.update(cx, |this, cx| this.close_desktop_dialogs(cx));
         };
         if let Some(input) = self.desktops.link.clone() {
+            // A refused Link ("A sync is running") is shown here: the dialog stays open and covers the card.
+            let notice = self.monos.read(cx).peer.notice.clone();
             let card = modal::card()
                 .id("chief-link-dialog")
                 .debug_selector(|| "chief-link-dialog".into())
@@ -233,6 +257,17 @@ impl ChiefSettings {
                                 .border_color(content(0.15))
                                 .child(input),
                         )
+                        .when_some(notice, |d, notice| {
+                            d.child(
+                                div()
+                                    .debug_selector(|| "chief-link-notice".into())
+                                    .mt(px(8.))
+                                    .text_size(px(12.))
+                                    .line_height(px(18.))
+                                    .text_color(content(0.6))
+                                    .child(notice),
+                            )
+                        })
                         .child(
                             modal::actions()
                                 .child(

@@ -8,6 +8,7 @@ import {
   DesktopPeerStateBody,
   LinkPeerBody,
   LinkPeerResponse,
+  MovePeerBody,
   PEER_CHANNEL_MIN,
   PeerSchema,
   PutPeerBody,
@@ -54,6 +55,14 @@ describe("peer API shapes", () => {
     expect(PeerSchema.safeParse({ ...PEER, state: "linked" }).success).toBe(false);
   });
 
+  it("parses the move request: only the new primary, nothing carried over", () => {
+    expect(MovePeerBody.safeParse({ primaryDesktopId: "d3" }).success).toBe(true);
+    expect(MovePeerBody.safeParse({}).success).toBe(false);
+    expect(MovePeerBody.safeParse({ primaryDesktopId: "" }).success).toBe(false);
+    // A permission sent along is dropped, never passed on.
+    expect(Object.keys(MovePeerBody.parse({ primaryDesktopId: "d3", permission: "control" }))).toEqual(["primaryDesktopId"]);
+  });
+
   it("lets the web side only revoke or request a permission", () => {
     expect(PutPeerBody.safeParse({ state: "revoked" }).success).toBe(true);
     expect(PutPeerBody.safeParse({ requestedPermission: "control" }).success).toBe(true);
@@ -73,6 +82,7 @@ describe("peer API shapes", () => {
     const byKey = Object.fromEntries(routesOfModule("peers").map((route) => [`${route.method} ${route.path}`, route.auth]));
     expect(byKey).toEqual({
       "POST /api/desktops/:id/peers": "fresh",
+      "POST /api/desktops/:id/peers/:peerId/move": "fresh",
       "GET /api/desktops/:id/peers": "session",
       "PUT /api/desktops/:id/peers/:peerId": "session",
       "GET /api/desktop/peers": "token:grants",

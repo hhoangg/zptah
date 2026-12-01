@@ -21,6 +21,7 @@ fn row(permission: Permission, accept: bool) -> Device {
         created_at: None,
         last_seen: None,
         accept_commands: accept,
+        read_sessions: false,
         accept_starts: false,
         accept_mono_create: false,
         created_monos: Vec::new(),

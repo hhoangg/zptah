@@ -254,6 +254,8 @@ pub(crate) enum SettingsEvent {
         projects: Vec<String>,
         monos: Vec<String>,
         accept_commands: bool,
+        /// "Allow session reads": the peer may read the last exchanges of the sessions it sees.
+        read_sessions: bool,
         accept_starts: bool,
         accept_mono_create: bool,
         accept_direct: bool,

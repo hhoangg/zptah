@@ -81,6 +81,12 @@ const CASES: ReadonlyArray<{ url: string; route: string; params: Record<string, 
     fullPath: "/d/$desktopId/monos/chief/",
   },
   {
+    url: "/d/dk1/monos/chief/machines",
+    route: "/d/:desktopId/monos/chief/machines",
+    params: { desktopId: "dk1" },
+    fullPath: "/d/$desktopId/monos/chief/machines",
+  },
+  {
     url: "/d/dk1/monos/chief/profile",
     route: "/d/:desktopId/monos/chief/profile",
     params: { desktopId: "dk1" },
@@ -219,6 +225,8 @@ const SCREENS: Record<string, string> = {
   // The Chief chat is titled "Chief" before the catalog names it; its profile page has the same title.
   "/d/dk1/monos/chief": "Chief",
   "/d/:desktopId/monos/chief": "Chief",
+  "/d/dk1/monos/chief/machines": "Machines",
+  "/d/:desktopId/monos/chief/machines": "Machines",
   "/d/dk1/monos/chief/profile": "Chief",
   "/d/:desktopId/monos/chief/profile": "Chief",
   "/d/dk1/monos/m1/profile": "Profile",

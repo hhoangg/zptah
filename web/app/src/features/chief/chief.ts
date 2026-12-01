@@ -77,6 +77,10 @@ export function stateText(proposal: ChiefProposal): string {
       return proposal.reason ? `Failed: ${proposal.reason}` : "Failed";
     case "cancelled":
       return "Cancelled";
+    case "queuedOffline":
+      return "Queued, not sent. Waiting for the desktop";
+    case "awaitingReconfirm":
+      return "Desktop is back. Confirm again on the primary desktop";
     default:
       return proposal.state;
   }

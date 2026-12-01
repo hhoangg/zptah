@@ -155,6 +155,21 @@ const fixtures: Record<MethodName, { params: unknown; result: unknown }> = {
   "mono.update": { params: { monoId: "m1", name: "Ada", color: "#aabbcc", subsessions: { harness: "claude", model: "claude:opus" } }, result: null },
   "mono.saveFile": { params: { monoId: "m1", file: "memory", text: "x", expectedHash: "abc" }, result: { hash: "def" } },
   "mono.emoji": { params: { monoId: "m1", hash: "a".repeat(64) }, result: { hash: "a".repeat(64), mime: "image/png", encoding: "base64", data: "AAAA" } },
+  "mono.browserApprovals": {
+    params: { monoId: "m1" },
+    result: {
+      remoteApprovals: true,
+      cards: [
+        {
+          id: "c1", monoId: "m1", tool: "browser_click", site: "example.com", createdMs: 1, expiresMs: 2,
+          headline: "Mira wants to post", lines: ["Button: Post"], purpose: null, categories: ["post_public"],
+          allowOnce: "Allow once", allowConversation: "Allow in this conversation", deny: "Don't allow",
+          answerable: true, readOnlyReason: null,
+        },
+      ],
+    },
+  },
+  "mono.answerBrowserApproval": { params: { monoId: "m1", approvalId: "c1", decision: "allowOnce" }, result: { ok: true } },
   "mono.reset": { params: { monoId: "m1", ticket: "t1", deleteFiles: false }, result: null },
   "mono.delete": { params: { monoId: "m1" }, result: null },
   "chief.profile": {
@@ -166,6 +181,27 @@ const fixtures: Record<MethodName, { params: unknown; result: unknown }> = {
     result: { enabled: true, name: "Boss", mascot: "owl", color: "#aabbcc", status: "idle", openCount: 1, allowWebSend: false, notifyOnDelivery: false, harness: { id: "claude", ok: true, line: "Claude Code" } },
   },
   "chief.proposals": { params: {}, result: { enabled: true, proposals: [chiefProposal], openCount: 1, allowWebSend: false } },
+  "chief.machines": {
+    params: {},
+    result: {
+      enabled: true,
+      machines: [
+        {
+          id: "exec-1",
+          name: "workstation",
+          state: "connected",
+          permission: "control",
+          canCommand: true,
+          lastSeenAgeMs: 1000,
+          snapshotAgeMs: 2000,
+          monos: [{ monoId: "m-build", name: "Build", status: "idle", projects: [{ id: "p1", name: "api" }], canCommand: true }],
+          rows: [{ sessionId: 7, title: "Fix the parser", project: "api", branch: "main", busy: true, updatedAt: 1, owners: ["m-build"] }],
+          rowsAgeMs: 3000,
+          rowsCut: false,
+        },
+      ],
+    },
+  },
   "chief.proposal.send": { params: { proposalId: "p_0000abcd", expectedInstruction: "Run the tests", instruction: "Run the tests" }, result: { proposal: chiefProposal } },
   "chief.proposal.edit": { params: { proposalId: "p_0000abcd", instruction: "Run the tests" }, result: { proposal: chiefProposal } },
   "chief.proposal.cancel": { params: { proposalId: "p_0000abcd" }, result: { proposal: chiefProposal } },
@@ -619,5 +655,31 @@ describe("chief.update", () => {
     for (const bad of [{}, { name: "   " }, { name: "x".repeat(41) }, { color: "#abc" }, { color: "#gggggg" }, { notifyOnDelivery: "yes" }]) {
       expect(params.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
     }
+  });
+});
+
+describe("chief.machines", () => {
+  const result = METHODS["chief.machines"].result;
+  it("is a read over the app transport", () => {
+    expect(METHODS["chief.machines"]).toMatchObject({ class: "read", transport: "app" });
+    expect(METHOD_LIST.some((entry) => entry.name === "chief.machines")).toBe(true);
+  });
+  it("accepts the disabled answer and an empty list", () => {
+    expect(result.safeParse({ enabled: false }).success).toBe(true);
+    expect(result.safeParse({ enabled: true, machines: [] }).success).toBe(true);
+  });
+  it("keeps unknown fields and a state this client does not know", () => {
+    const machine = { id: "e", name: "n", state: "future", canCommand: false, monos: [], rows: [], rowsCut: false, extra: 1 };
+    const parsed = result.parse({ enabled: true, machines: [machine], more: true });
+    expect(parsed.machines?.[0]).toMatchObject({ state: "future", extra: 1 });
+  });
+  it("refuses a machine without its flags and over-long text", () => {
+    const machine = { id: "e", name: "n", state: "off", canCommand: false, monos: [], rows: [], rowsCut: false };
+    expect(result.safeParse({ enabled: true, machines: [{ ...machine, rowsCut: undefined }] }).success).toBe(false);
+    expect(result.safeParse({ enabled: true, machines: [{ ...machine, name: "x".repeat(513) }] }).success).toBe(false);
+    expect(result.safeParse({ enabled: true, machines: [{ ...machine, permission: "owner" }] }).success).toBe(false);
+  });
+  it("takes no parameters", () => {
+    expect(METHODS["chief.machines"].params.safeParse({}).success).toBe(true);
   });
 });

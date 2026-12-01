@@ -608,36 +608,73 @@ fn kind_value(kind: &chief::ProposalKind, nonce: &str) -> Value {
     }
 }
 
+/// One proposal as `chief.commands` lists it. `source` is set for a command that arrived from a
+/// primary desktop: its text comes from another machine, so it is fenced like any other remote
+/// text (the Chief's own commands carry the owner's own text, unfenced).
+fn command_value(p: &chief::Proposal, source: Option<&str>, nonce: &str) -> Value {
+    json!({
+        "id":p.id,
+        "state":state_value(&p.state, nonce),
+        "route":p.route,
+        "kind":kind_value(&p.kind, nonce),
+        "sessionId":p.session_id,
+        "sessionTitle":fenced(&p.session_title, nonce),
+        "project":fenced_path(&p.project, nonce),
+        "branch":p.branch.as_deref().map(|b| fenced(b, nonce)),
+        "surface":p.surface,
+        "createdAt":p.created_at,
+        "confirmedAt":p.confirmed_at,
+        // The owner's own confirmed text, or for a remote command the other desktop's.
+        "instruction":match source {
+            Some(_) => fenced(&p.instruction, nonce),
+            None => json!(p.instruction),
+        },
+        // A Mono's words, never the Chief's to obey.
+        "monoReply":p.mono_reply.as_deref().map(|r| fenced(r, nonce)),
+        "source":source.map(|name| fenced(name, nonce)),
+        "readOnly":source.is_some(),
+    })
+}
+
 /// `chief.commands`: the proposals, newest first.
+#[cfg(test)]
 pub(super) fn commands(input: &Value, chief: Option<&chief::Chief>, nonce: &str) -> Value {
+    commands_with_peers(input, chief, &[], &|_| String::new(), nonce)
+}
+
+/// `chief.commands` with the commands this desktop accepted from primary desktops listed too,
+/// read only and marked with the primary's name (`source`), merged by time. They are never
+/// counted against the Chief's own caps and cannot be cancelled or edited from here. With no
+/// Chief nothing is listed (`chief` is `None`).
+pub(super) fn commands_with_peers(
+    input: &Value,
+    chief: Option<&chief::Chief>,
+    peer_commands: &[mono::peer_commands::PeerCommand],
+    source_name: &dyn Fn(&str) -> String,
+    nonce: &str,
+) -> Value {
     let limit = input
         .get("limit")
         .and_then(Value::as_u64)
         .map_or(20, |n| n as usize);
-    let proposals: Vec<Value> = chief
+    let mut entries: Vec<(u64, Value)> = chief
         .map(|c| c.proposals.iter().rev().take(limit).collect::<Vec<_>>())
         .unwrap_or_default()
         .into_iter()
-        .map(|p| {
-            json!({
-                "id":p.id,
-                "state":state_value(&p.state, nonce),
-                "route":p.route,
-                "kind":kind_value(&p.kind, nonce),
-                "sessionId":p.session_id,
-                "sessionTitle":fenced(&p.session_title, nonce),
-                "project":fenced_path(&p.project, nonce),
-                "branch":p.branch.as_deref().map(|b| fenced(b, nonce)),
-                "surface":p.surface,
-                "createdAt":p.created_at,
-                "confirmedAt":p.confirmed_at,
-                // The owner's own confirmed text.
-                "instruction":p.instruction,
-                // A Mono's words, never the Chief's to obey.
-                "monoReply":p.mono_reply.as_deref().map(|r| fenced(r, nonce)),
-            })
-        })
+        .map(|p| (p.created_at, command_value(p, None, nonce)))
         .collect();
+    if chief.is_some() {
+        entries.extend(peer_commands.iter().map(|c| {
+            let name = source_name(&c.peer_id);
+            (
+                c.proposal.created_at,
+                command_value(&c.proposal, Some(&name), nonce),
+            )
+        }));
+    }
+    // Stable: the Chief's own commands stay first on a tie.
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+    let proposals: Vec<Value> = entries.into_iter().take(limit).map(|(_, v)| v).collect();
     json!({"proposals":proposals})
 }
 
@@ -1091,9 +1128,19 @@ impl Monos {
             }
             "chief.overview" => self.chief_overview(call, nonce, cx),
             "chief.desktops" => self.chief_desktops(call, cx),
+            "chief.readSession" if call.input.get("desktop").is_some() => {
+                self.chief_read_session_remote(call, cx)
+            }
             "chief.readSession" => self.chief_read_session(call, nonce, cx),
             "chief.commands" => {
-                let value = commands(&call.input, self.roster.chief.as_ref(), &nonce);
+                let names = self.peer_source_names(cx);
+                let value = commands_with_peers(
+                    &call.input,
+                    self.roster.chief.as_ref(),
+                    &self.roster.peer_commands,
+                    &|peer| names.name_of(peer),
+                    &nonce,
+                );
                 self.finish_call(call, Ok(value), cx);
             }
             "chief.propose" => self.chief_propose(call, cx),

@@ -81,6 +81,20 @@ pub enum PeerEvent {
     CommandAccepted,
     /// A revoke or the feature switch ended the unsent commands of a peer; the count is how many.
     RevokeSweep,
+    /// `peer.readSession` was answered (ids only: never the text that was read).
+    ReadSession,
+    /// `peer.readSession` was refused; the reason is the denial code.
+    ReadSessionRefused,
+    /// A `peer.status.push` was sent to the peer.
+    PushStatus,
+    /// A `peer.command.notice` was sent to the peer.
+    PushNotice,
+    /// Primary: Send while the executor was offline kept the command in the offline queue.
+    CommandQueued,
+    /// Primary: the owner's second click on a queued command; `peer.command.send` follows.
+    CommandReconfirmed,
+    /// Primary: a queued command ended without being sent; the reason says why.
+    QueueDropped,
     /// `peer.start` arrived (written before any check).
     StartReceived,
     /// A start was refused; the reason is a [`Refusal`](super::peer_wire::Refusal).
@@ -104,6 +118,13 @@ impl PeerEvent {
             PeerEvent::CommandRefused => "peer_command_refused",
             PeerEvent::CommandAccepted => "peer_command_accepted",
             PeerEvent::RevokeSweep => "peer_revoke_sweep",
+            PeerEvent::ReadSession => "peer_read_session",
+            PeerEvent::ReadSessionRefused => "peer_read_session_refused",
+            PeerEvent::PushStatus => "peer_push_status",
+            PeerEvent::PushNotice => "peer_push_notice",
+            PeerEvent::CommandQueued => "peer_command_queued",
+            PeerEvent::CommandReconfirmed => "peer_command_reconfirmed",
+            PeerEvent::QueueDropped => "peer_queue_dropped",
             PeerEvent::StartReceived => "peer_start_received",
             PeerEvent::StartRefused => "peer_start_refused",
             PeerEvent::StartAccepted => "peer_start_accepted",
@@ -113,6 +134,23 @@ impl PeerEvent {
             PeerEvent::DirectAccepted => "peer_direct_accepted",
         }
     }
+}
+
+/// One audit record of a peer session read or push: ids and enums only, never the text read or
+/// pushed. Kept apart from [`PeerRecord`] so the command events keep their shape.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PeerSessionRecord<'a> {
+    /// One of [`PeerEvent::ReadSession`], [`PeerEvent::ReadSessionRefused`],
+    /// [`PeerEvent::PushStatus`], [`PeerEvent::PushNotice`].
+    pub event: PeerEvent,
+    /// The peer row id (the relay device id of the peer).
+    pub peer_id: &'a str,
+    pub fingerprint: &'a str,
+    pub session_id: Option<i64>,
+    /// The primary's proposal id, for a command notice.
+    pub proposal_id: Option<&'a str>,
+    /// For a refusal: the denial code (`Code::as_str`).
+    pub reason: Option<&'a str>,
 }
 
 /// One peer audit record: ids and enums only.
@@ -712,14 +750,20 @@ impl Log {
             "transport": Transport::Peer.as_str(),
             "event": event.as_str(),
             "method": match event {
-                PeerEvent::CommandReceived | PeerEvent::CommandRefused | PeerEvent::CommandAccepted => json!("peer.command.send"),
+                PeerEvent::CommandReceived
+                | PeerEvent::CommandRefused
+                | PeerEvent::CommandAccepted
+                | PeerEvent::CommandReconfirmed => json!("peer.command.send"),
                 PeerEvent::StartReceived | PeerEvent::StartRefused | PeerEvent::StartAccepted | PeerEvent::MonoCreated => json!("peer.start"),
                 PeerEvent::DirectReceived | PeerEvent::DirectRefused | PeerEvent::DirectAccepted => json!("peer.direct.send"),
-                PeerEvent::RevokeSweep => Value::Null,
+                PeerEvent::RevokeSweep | PeerEvent::CommandQueued | PeerEvent::QueueDropped => Value::Null,
+                PeerEvent::ReadSession | PeerEvent::ReadSessionRefused => json!("peer.readSession"),
+                PeerEvent::PushStatus => json!("peer.status.push"),
+                PeerEvent::PushNotice => json!("peer.command.notice"),
             },
             "projectId": null,
             "outcome": match event {
-                PeerEvent::CommandRefused | PeerEvent::StartRefused | PeerEvent::DirectRefused => format!("denied:{}", reason.map_or("unknown", |r| r.as_str())),
+                PeerEvent::CommandRefused | PeerEvent::StartRefused | PeerEvent::DirectRefused | PeerEvent::QueueDropped => format!("denied:{}", reason.map_or("unknown", |r| r.as_str())),
                 _ => "ok".to_owned(),
             },
             "commandId": id(remote_id),
@@ -727,6 +771,44 @@ impl Log {
             "monoId": id(mono_id),
             "reason": reason.map(|r| r.as_str()),
             "count": count,
+        }));
+    }
+
+    /// One line per peer session read or push: the event, the peer, the session id and, for a
+    /// notice, the proposal id; for a refusal the denial code. Never any text that was read or
+    /// pushed.
+    pub fn record_peer_session_event(&self, record: &PeerSessionRecord) {
+        let PeerSessionRecord {
+            event,
+            peer_id,
+            fingerprint,
+            session_id,
+            proposal_id,
+            reason,
+        } = *record;
+        self.append(&json!({
+            "ts": now_ms(),
+            "deviceId": capped(peer_id, ID_CHARS),
+            "fingerprint": prefix(fingerprint),
+            "transport": Transport::Peer.as_str(),
+            "event": event.as_str(),
+            "method": match event {
+                PeerEvent::ReadSession | PeerEvent::ReadSessionRefused => json!("peer.readSession"),
+                PeerEvent::PushStatus => json!("peer.status.push"),
+                PeerEvent::PushNotice => json!("peer.command.notice"),
+                _ => Value::Null,
+            },
+            "projectId": null,
+            "outcome": match (event, reason) {
+                (PeerEvent::ReadSessionRefused, reason) => {
+                    format!("denied:{}", capped(reason.unwrap_or("unknown"), METHOD_CHARS))
+                }
+                _ => "ok".to_owned(),
+            },
+            "commandId": null,
+            "proposalId": proposal_id.map(|v| capped(v, ID_CHARS)),
+            "sessionId": session_id,
+            "reason": reason.map(|v| capped(v, METHOD_CHARS)),
         }));
     }
 
@@ -891,6 +973,13 @@ pub fn record_approval_answer_with(device: &DeviceContext, answer: &ApprovalAnsw
 pub fn record_peer_event(record: &PeerRecord) {
     if let Some(log) = global() {
         log.record_peer_event(record);
+    }
+}
+
+/// Records one peer session read or push. A no-op before [`init`].
+pub fn record_peer_session_event(record: &PeerSessionRecord) {
+    if let Some(log) = global() {
+        log.record_peer_session_event(record);
     }
 }
 
@@ -1752,5 +1841,62 @@ mod tests {
         let line = &lines(dir.path())[0];
         assert!(line["deviceId"].as_str().unwrap().chars().count() <= ID_CHARS);
         assert!(line["commandId"].as_str().unwrap().chars().count() <= ID_CHARS);
+    }
+
+    #[test]
+    fn peer_session_events_carry_ids_and_enums_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = Log::new(dir.path());
+        let record = |event, session_id, proposal_id, reason| PeerSessionRecord {
+            event,
+            peer_id: "peer-1",
+            fingerprint: "abcdef0123456789",
+            session_id,
+            proposal_id,
+            reason,
+        };
+        log.record_peer_session_event(&record(PeerEvent::ReadSession, Some(7), None, None));
+        log.record_peer_session_event(&record(
+            PeerEvent::ReadSessionRefused,
+            Some(8),
+            None,
+            Some("not_selected"),
+        ));
+        log.record_peer_session_event(&record(PeerEvent::PushStatus, Some(7), None, None));
+        log.record_peer_session_event(&record(
+            PeerEvent::PushNotice,
+            None,
+            Some("p_remote01"),
+            None,
+        ));
+        let lines = lines(dir.path());
+        let events: Vec<&str> = lines.iter().map(|l| l["event"].as_str().unwrap()).collect();
+        assert_eq!(
+            events,
+            [
+                "peer_read_session",
+                "peer_read_session_refused",
+                "peer_push_status",
+                "peer_push_notice"
+            ]
+        );
+        for line in &lines {
+            assert_eq!(line["transport"], "peer");
+            assert_eq!(line["deviceId"], "peer-1");
+            assert_eq!(line["fingerprint"], "abcdef01");
+        }
+        assert_eq!(lines[0]["method"], "peer.readSession");
+        assert_eq!(lines[0]["sessionId"], 7);
+        assert_eq!(lines[0]["outcome"], "ok");
+        assert_eq!(lines[1]["outcome"], "denied:not_selected");
+        assert_eq!(lines[2]["method"], "peer.status.push");
+        assert_eq!(lines[3]["proposalId"], "p_remote01");
+        let keys: std::collections::BTreeSet<&str> = lines
+            .iter()
+            .flat_map(|l| l.as_object().unwrap().keys().map(String::as_str))
+            .collect();
+        for forbidden in ["instruction", "text", "name", "prompt", "path", "exchanges"] {
+            assert!(!keys.contains(forbidden), "{forbidden}");
+        }
     }
 }

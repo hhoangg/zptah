@@ -29,7 +29,8 @@ export interface RoomCalls {
 }
 
 /** A `ROOM` namespace double with revoke, notifyGrants and presence. `online` lists desktop ids that read as online. */
-export function fakeRoom(online: Iterable<string> = []): { namespace: TestEnv["ROOM"]; calls: RoomCalls; online: Set<string>; deviceSessionHashes: Map<string, string[]> } {
+export function fakeRoom(online: Iterable<string> = []): { namespace: TestEnv["ROOM"]; calls: RoomCalls; online: Set<string>; deviceSessionHashes: Map<string, string[]>; fail: { revoke: boolean } } {
+  const fail = { revoke: false };
   const calls: RoomCalls = { revokes: [], notifies: [] };
   /** Session hashes holding a live link, by device id (what `deviceSessions` answers). */
   const deviceSessionHashes = new Map<string, string[]>();
@@ -39,7 +40,7 @@ export function fakeRoom(online: Iterable<string> = []): { namespace: TestEnv["R
     get: (id: { name: string }) => ({
       revoke: (target: unknown, code: number) => {
         calls.revokes.push({ desktopId: id.name, target, code });
-        return Promise.resolve();
+        return fail.revoke ? Promise.reject(new Error("room down")) : Promise.resolve();
       },
       notifyGrants: () => {
         calls.notifies.push(id.name);
@@ -49,7 +50,7 @@ export function fakeRoom(online: Iterable<string> = []): { namespace: TestEnv["R
       deviceSessions: (deviceId: string) => Promise.resolve(deviceSessionHashes.get(deviceId) ?? []),
     }),
   };
-  return { namespace: namespace as unknown as TestEnv["ROOM"], calls, online: onlineIds, deviceSessionHashes };
+  return { namespace: namespace as unknown as TestEnv["ROOM"], calls, online: onlineIds, deviceSessionHashes, fail };
 }
 
 /** The test environment with own values (bindings or vars) laid over it, without touching the real `env`. */

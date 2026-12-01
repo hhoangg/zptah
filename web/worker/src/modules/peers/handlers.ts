@@ -19,8 +19,8 @@ import { apiError, respond, type AppContext, type AppEnv } from "../../http.ts";
 import { randomToken, sha256Hex } from "../../lib/crypto.ts";
 import { nowSeconds } from "../../lib/time.ts";
 import { requireAuth, requireFresh } from "../../middleware/auth.ts";
-import { notifyGrants, revokeInRooms } from "../../relay/rooms.ts";
-import { auditStatement, PREVIOUS_CHANGED } from "../audit/audit.ts";
+import { notifyGrants, revokeInRooms, revokeInRoomsChecked } from "../../relay/rooms.ts";
+import { auditStatement, PREVIOUS_CHANGED, writeAudit } from "../audit/audit.ts";
 import { requireDesktopToken } from "../desktops/token.ts";
 import { OWN_DESKTOP_SQL } from "../grants/handlers.ts";
 import { PEER_REVOKED_CODE } from "./revoke.ts";
@@ -44,8 +44,12 @@ export const DESKTOP_PEERS_SQL = `SELECT p.id, p.primary_desktop_id, p.executor_
 export const EXECUTOR_PEER_SQL = `SELECT p.primary_desktop_id, ${EFFECTIVE_STATE} AS state, p.permission, p.requested_permission FROM desktop_peers p JOIN desktops pd ON pd.id = p.primary_desktop_id JOIN desktops ed ON ed.id = p.executor_desktop_id WHERE p.executor_desktop_id = ? AND p.id = ?`;
 /** An earlier row of the same pair, replaced by a link (its id is dead: the room remembers it as revoked). */
 export const PAIR_PEER_SQL = "SELECT id FROM desktop_peers WHERE primary_desktop_id = ? AND executor_desktop_id = ? AND user_id = ?";
-/** Deletes the earlier row only when the new link can be created: the same live-desktop guard as {@link INSERT_PEER_SQL}. */
-export const DELETE_PAIR_PEER_SQL = `DELETE FROM desktop_peers WHERE primary_desktop_id = ? AND executor_desktop_id = ? AND user_id = ?
+/**
+ * Deletes the one earlier row this request revoked (by id, only while it is still revoked), and only when the new link
+ * can be created: the same live-desktop guard as {@link INSERT_PEER_SQL}. Deleting by pair would also remove the fresh
+ * row of a racing link. Binds: earlier id, primary id, user id, executor id, user id.
+ */
+export const DELETE_PAIR_PEER_SQL = `DELETE FROM desktop_peers WHERE id = ? AND state = 'revoked'
   AND EXISTS (SELECT 1 FROM desktops WHERE id = ? AND user_id = ? AND revoked_at IS NULL)
   AND EXISTS (SELECT 1 FROM desktops WHERE id = ? AND user_id = ? AND revoked_at IS NULL)`;
 /** Creates the pending link with its claim ticket when both desktops are the caller's and live. */
@@ -73,7 +77,7 @@ export const INSERT_PEER_TOKEN_SQL = "INSERT INTO peer_tokens (id, peer_id, toke
 /** A claim replaces the peer's earlier tokens. Binds: now, peer id, new token id, new token id. */
 export const REVOKE_OLD_PEER_TOKENS_SQL = "UPDATE peer_tokens SET revoked_at = ? WHERE peer_id = ? AND id != ? AND revoked_at IS NULL AND EXISTS (SELECT 1 FROM peer_tokens WHERE id = ?)";
 
-interface WebRow {
+export interface WebRow {
   id: string;
   primary_desktop_id: string;
   executor_desktop_id: string;
@@ -89,7 +93,7 @@ interface WebRow {
   claimable: number;
 }
 
-function toPeer(row: WebRow, desktopId: string) {
+export function toPeer(row: WebRow, desktopId: string) {
   return {
     peerId: row.id,
     role: row.executor_desktop_id === desktopId ? ("executor" as const) : ("primary" as const),
@@ -108,9 +112,9 @@ function toPeer(row: WebRow, desktopId: string) {
   };
 }
 
-const notFound = (c: AppContext, what = "Desktop"): Response => apiError(c, 404, "not_found", `${what} not found`);
+export const notFound = (c: AppContext, what = "Desktop"): Response => apiError(c, 404, "not_found", `${what} not found`);
 
-async function ownsDesktop(c: AppContext, desktopId: string, userId: string): Promise<boolean> {
+export async function ownsDesktop(c: AppContext, desktopId: string, userId: string): Promise<boolean> {
   return (await c.env.DB.prepare(OWN_DESKTOP_SQL).bind(desktopId, userId).first()) !== null;
 }
 
@@ -135,19 +139,48 @@ export const linkPeer: Handler<AppEnv> = async (c) => {
   if (!(await ownsDesktop(c, executorId, user.id))) return notFound(c);
   if (!(await ownsDesktop(c, primaryId, user.id))) return notFound(c, "Primary desktop");
 
+  // The earlier row of the pair holds the unique (primary, executor) index, so the new row can only be inserted once the
+  // earlier one is gone. It is not deleted before its sockets are closed: it is first revoked (final, with its tokens) in
+  // one batch, then the room must confirm the close, and only then does the delete and the insert run in one batch. If the
+  // room fails the answer is 502 and the revoked row stays, so a retry finds it revoked and tries the room again; the
+  // peer link never reads as gone while a socket of it may still be open.
   const earlier = await c.env.DB.prepare(PAIR_PEER_SQL).bind(primaryId, executorId, user.id).first<{ id: string }>();
+  if (earlier) {
+    const at = nowSeconds();
+    const [revoked] = await c.env.DB.batch([
+      c.env.DB.prepare(REVOKE_PEER_SQL).bind(at, earlier.id),
+      c.env.DB.prepare(REVOKE_PEER_TOKENS_SQL).bind(at, earlier.id),
+    ]);
+    if (!(await revokeInRoomsChecked(c.env, [executorId], { deviceId: earlier.id }, PEER_REVOKED_CODE))) {
+      // The earlier link is revoked for good now: record it and tell both desktops, as a plain revoke does.
+      if (revoked?.meta.changes === 1) {
+        await writeAudit(c.env, { action: "peer.revoke", actorUserId: user.id, targetType: "peer", targetId: earlier.id, meta: { peerId: earlier.id, executorDesktopId: executorId } });
+      }
+      await notifyBoth(c, primaryId, executorId);
+      return apiError(c, 502, "internal", "The earlier link could not be closed; try again");
+    }
+  }
   const peerId = crypto.randomUUID();
   const ticket = randomToken(32);
   const now = nowSeconds();
   const expiresAt = now + PEER_CLAIM_TTL_SECONDS;
-  const results = await c.env.DB.batch([
-    c.env.DB.prepare(DELETE_PAIR_PEER_SQL).bind(primaryId, executorId, user.id, primaryId, user.id, executorId, user.id),
+  // Without an earlier row nothing is deleted: a racing link that inserted first makes the unique index reject this
+  // insert, which is a 409. With one, only that row (by id) is deleted, never the fresh row of a racing link.
+  const statements = earlier ? [c.env.DB.prepare(DELETE_PAIR_PEER_SQL).bind(earlier.id, primaryId, user.id, executorId, user.id)] : [];
+  const insertAt = statements.length;
+  statements.push(
     c.env.DB.prepare(INSERT_PEER_SQL).bind(peerId, user.id, primaryId, executorId, now, now, await sha256Hex(ticket), expiresAt, primaryId, user.id, executorId, user.id),
     auditStatement(c.env, { action: "peer.link", actorUserId: user.id, targetType: "peer", targetId: peerId, meta: { peerId, primaryDesktopId: primaryId, executorDesktopId: executorId } }, PREVIOUS_CHANGED),
-  ]);
-  // A failed insert means the delete was guarded out too: the earlier link stays and its sockets stay open.
-  if (results[1]?.meta.changes !== 1) return notFound(c);
-  if (earlier) await revokeInRooms(c.env, [executorId], { deviceId: earlier.id }, PEER_REVOKED_CODE);
+  );
+  let results: D1Result[];
+  try {
+    results = await c.env.DB.batch(statements);
+  } catch (error) {
+    if (/UNIQUE|constraint/i.test(String(error))) return apiError(c, 409, "conflict", "The desktops were linked again meanwhile; try again");
+    throw error;
+  }
+  // A failed insert means the delete was guarded out too (a desktop was revoked meanwhile): the earlier row stays, revoked.
+  if (results[insertAt]?.meta.changes !== 1) return notFound(c);
   await notifyBoth(c, primaryId, executorId);
   const row = await c.env.DB.prepare(GET_PEER_SQL).bind(now, user.id, executorId, peerId).first<WebRow>();
   if (!row) return notFound(c, "Peer");
@@ -259,17 +292,22 @@ export const claimPeer: Handler<AppEnv> = async (c) => {
   const peerId = c.req.param("peerId") ?? "";
   const body = ClaimPeerBody.safeParse(await c.req.json().catch(() => null));
   if (!body.success) return apiError(c, 400, "invalid", "Invalid ticket");
+  // The link of this primary (the audit row names the executor); any other id is the same 404 as a wrong ticket.
+  const link = await c.env.DB.prepare("SELECT executor_desktop_id FROM desktop_peers WHERE id = ? AND primary_desktop_id = ?").bind(peerId, auth.desktopId).first<{ executor_desktop_id: string }>();
+  if (!link) return apiError(c, 404, "not_found", "Ticket not found");
   const now = nowSeconds();
   const token = randomToken(32);
   const tokenId = crypto.randomUUID();
   const results = await c.env.DB.batch([
     c.env.DB.prepare(CLAIM_PEER_SQL).bind(now, peerId, auth.desktopId, await sha256Hex(body.data.ticket)),
+    // Right after the claim, whose `changes()` it reads: written only by the one request that won it. Then the token
+    // insert reads the `changes()` of this row, which is 1 exactly when the audit row was written.
+    auditStatement(c.env, { action: "peer.claim", actorKind: "desktop", actorUserId: auth.userId, targetType: "peer", targetId: peerId, meta: { peerId, primaryDesktopId: auth.desktopId, executorDesktopId: link.executor_desktop_id } }, PREVIOUS_CHANGED),
     c.env.DB.prepare(INSERT_PEER_TOKEN_SQL).bind(tokenId, peerId, await sha256Hex(token), now),
     c.env.DB.prepare(REVOKE_OLD_PEER_TOKENS_SQL).bind(now, peerId, tokenId, tokenId),
   ]);
   if (results[0]?.meta.changes !== 1) return apiError(c, 404, "not_found", "Ticket not found");
-  const row = await c.env.DB.prepare("SELECT executor_desktop_id FROM desktop_peers WHERE id = ?").bind(peerId).first<{ executor_desktop_id: string }>();
-  return respond(c, ClaimPeerResponse, { peerToken: token, executorDesktopId: row?.executor_desktop_id ?? "" });
+  return respond(c, ClaimPeerResponse, { peerToken: token, executorDesktopId: link.executor_desktop_id });
 };
 
 /**

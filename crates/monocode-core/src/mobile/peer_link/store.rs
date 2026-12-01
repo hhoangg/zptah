@@ -44,6 +44,9 @@ pub struct ExecutorLink {
     pub revoked: bool,
     /// The last `peer.roster` answer with its time.
     pub snapshot: Option<ExecutorSnapshot>,
+    /// The owner lets a Send while this executor is offline wait in the primary's queue
+    /// (`mono::peer_queue`). Off by default; a queued command still needs a second click.
+    pub queue_offline: bool,
 }
 
 impl ExecutorLink {
@@ -51,6 +54,16 @@ impl ExecutorLink {
     pub fn pinned_key(&self) -> Option<[u8; 32]> {
         let bytes = URL_SAFE_NO_PAD.decode(self.executor_key.as_deref()?).ok()?;
         bytes.try_into().ok()
+    }
+
+    /// The pairing ended for good (the server revoked it, for example when the owner moved the
+    /// executor to another primary): the link is revoked, the pinned key and the roster snapshot
+    /// go, so nothing of the old pairing can route a command or be trusted again. Only a new
+    /// claim ([`PeerLinks::relink`]) makes the link usable.
+    pub fn end_pairing(&mut self) {
+        self.revoked = true;
+        self.executor_key = None;
+        self.snapshot = None;
     }
 }
 

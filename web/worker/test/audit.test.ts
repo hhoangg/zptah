@@ -28,6 +28,8 @@ const SAMPLES: { [A in AuditAction]: Record<string, unknown> } = {
   "device.revoke": { deviceId: "dev-1", grants: 3 },
   "grant.change": { deviceId: "dev-1", desktopId: "desk-1", state: "revoked", permission: "read", requestedPermission: "control" },
   "peer.link": { peerId: "peer-1", primaryDesktopId: "desk-1", executorDesktopId: "desk-2" },
+  "peer.claim": { peerId: "peer-1", primaryDesktopId: "desk-1", executorDesktopId: "desk-2" },
+  "peer.move": { peerId: "peer-2", fromPeerId: "peer-1", primaryDesktopId: "desk-3", executorDesktopId: "desk-2" },
   "peer.confirm": { peerId: "peer-1", executorDesktopId: "desk-2", permission: "read" },
   "peer.revoke": { peerId: "peer-1", executorDesktopId: "desk-2" },
   "peer.scope": { peerId: "peer-1", executorDesktopId: "desk-2", permission: "control", requestedPermission: "read" },
@@ -67,7 +69,7 @@ const SECURITY_MD_10_EVENTS = [
   // web Mono reset: ticket minted (user), ticket consumed by the desktop
   "mono.reset.ticket", "mono.reset.ticket.consumed",
   // desktop peers: link, confirm, revoke, scope
-  "peer.link", "peer.confirm", "peer.revoke", "peer.scope",
+  "peer.link", "peer.claim", "peer.move", "peer.confirm", "peer.revoke", "peer.scope",
   // block/unblock, admin actions (settings, grant invites)
   "user.block", "user.unblock", "admin.settings_change", "admin.invites_grant",
   // rate-limit breach, session revoke and logout, deploy

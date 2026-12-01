@@ -136,19 +136,65 @@ describe("POST /api/desktops/:id/peers", () => {
     expect((await claim(s, s.primary.token, first.peerId, first.ticket)).status).toBe(404);
   });
 
+  it("revokes the earlier link and its tokens before closing its sockets, and answers 502 without a new row when the room fails", async () => {
+    const s = await setup();
+    const first = await confirmedLink(s);
+    s.room.fail.revoke = true;
+    s.room.calls.notifies.length = 0;
+    const failed = await link(s);
+    expect(failed.status).toBe(502);
+    // The revoke is recorded and both desktops are told, even though the link failed.
+    expect((await auditOf(first.peerId)).filter((a) => a.action === "peer.revoke")).toEqual([{ action: "peer.revoke", actorKind: "user", meta: { peerId: first.peerId, executorDesktopId: s.executor.desktopId } }]);
+    expect([...s.room.calls.notifies].sort()).toEqual([s.executor.desktopId, s.primary.desktopId].sort());
+    // The earlier row is not gone while a socket of it may be open: it is revoked, with its tokens.
+    expect(await row(first.peerId)).toMatchObject({ state: "revoked" });
+    expect((await tokensOf(first.peerId)).every((t) => t.revoked_at !== null)).toBe(true);
+    const rows = await env.DB.prepare("SELECT id FROM desktop_peers WHERE primary_desktop_id = ? AND executor_desktop_id = ?").bind(s.primary.desktopId, s.executor.desktopId).all();
+    expect(rows.results).toHaveLength(1);
+    // The room is back: the retry closes the revoked row's sockets again and links.
+    s.room.fail.revoke = false;
+    const second = await linked(s);
+    expect(second.peerId).not.toBe(first.peerId);
+    expect(await row(first.peerId)).toBeNull();
+    expect(await row(second.peerId)).toMatchObject({ state: "pending" });
+  });
+
   it("never deletes the earlier link when a desktop was revoked after the ownership check", async () => {
     const s = await setup();
     const first = await confirmedLink(s);
-    const del = (primaryId: string, executorId: string) =>
-      env.DB.prepare(DELETE_PAIR_PEER_SQL).bind(primaryId, executorId, s.mine.user.id, primaryId, s.mine.user.id, executorId, s.mine.user.id).run();
+    await env.DB.prepare("UPDATE desktop_peers SET state = 'revoked' WHERE id = ?").bind(first.peerId).run();
+    const del = (id: string) => env.DB.prepare(DELETE_PAIR_PEER_SQL).bind(id, s.primary.desktopId, s.mine.user.id, s.executor.desktopId, s.mine.user.id).run();
     // The race: the primary is revoked between the handler's check and the batch.
     await env.DB.prepare("UPDATE desktops SET revoked_at = 1 WHERE id = ?").bind(s.primary.desktopId).run();
-    expect((await del(s.primary.desktopId, s.executor.desktopId)).meta.changes).toBe(0);
+    expect((await del(first.peerId)).meta.changes).toBe(0);
     expect(await row(first.peerId)).not.toBeNull();
     // Both desktops live: the delete still replaces the row.
     await env.DB.prepare("UPDATE desktops SET revoked_at = NULL WHERE id = ?").bind(s.primary.desktopId).run();
-    await del(s.primary.desktopId, s.executor.desktopId);
+    await del(first.peerId);
     expect(await row(first.peerId)).toBeNull();
+  });
+
+  it("deletes only the revoked earlier row by id, so a second link does not delete the first one's fresh row", async () => {
+    const s = await setup();
+    const first = await confirmedLink(s);
+    const second = await linked(s); // replaces `first`
+    const del = (id: string) => env.DB.prepare(DELETE_PAIR_PEER_SQL).bind(id, s.primary.desktopId, s.mine.user.id, s.executor.desktopId, s.mine.user.id).run();
+    // A racing request that saw `first` runs its delete after the other link finished: nothing matches.
+    expect((await del(first.peerId)).meta.changes).toBe(0);
+    expect(await row(second.peerId)).toMatchObject({ state: "pending" });
+    // The fresh row is not revoked, so even its own id is not deletable by this statement.
+    expect((await del(second.peerId)).meta.changes).toBe(0);
+    expect(await row(second.peerId)).not.toBeNull();
+  });
+
+  it("keeps exactly one row when two links of a fresh pair race, and answers the loser 409", async () => {
+    const s = await setup();
+    const results = await Promise.all([link(s), link(s)]);
+    const bodies = await Promise.all(results.map(async (r) => (r.status === 201 ? ((await r.json()) as { peer: { peerId: string } }).peer.peerId : null)));
+    for (const r of results) expect([201, 409]).toContain(r.status);
+    const rows = await env.DB.prepare("SELECT id FROM desktop_peers WHERE primary_desktop_id = ? AND executor_desktop_id = ?").bind(s.primary.desktopId, s.executor.desktopId).all<{ id: string }>();
+    expect(rows.results).toHaveLength(1);
+    expect(bodies).toContain(rows.results[0]?.id);
   });
 });
 
@@ -197,6 +243,29 @@ describe("POST /api/desktop/peers/:peerId/claim", () => {
     expect(await tokensOf(l.peerId)).toHaveLength(1);
     const listed = (await (await authedCall(s.mine.session, peersPath(s.executor.desktopId), {}, s.roomEnv)).json()) as { peers: { claimable: boolean }[] };
     expect(listed.peers[0]?.claimable).toBe(false);
+  });
+
+  it("lets exactly one of two parallel claims win: one 200, one 404, one token, one audit row", async () => {
+    const s = await setup();
+    const l = await linked(s);
+    const [a, b] = await Promise.all([claim(s, s.primary.token, l.peerId, l.ticket), claim(s, s.primary.token, l.peerId, l.ticket)]);
+    expect([a.status, b.status].sort()).toEqual([200, 404]);
+    expect(await tokensOf(l.peerId)).toHaveLength(1);
+    expect((await auditOf(l.peerId)).filter((e) => e.action === "peer.claim")).toHaveLength(1);
+  });
+
+  it("audits peer.claim as the primary desktop with ids only, never the ticket or the token", async () => {
+    const s = await setup();
+    const l = await linked(s);
+    const res = await claim(s, s.primary.token, l.peerId, l.ticket);
+    const { peerToken } = (await res.json()) as { peerToken: string };
+    const claimed = (await auditOf(l.peerId)).filter((e) => e.action === "peer.claim");
+    expect(claimed).toEqual([{ action: "peer.claim", actorKind: "desktop", meta: { peerId: l.peerId, primaryDesktopId: s.primary.desktopId, executorDesktopId: s.executor.desktopId } }]);
+    expect(JSON.stringify(claimed)).not.toContain(l.ticket);
+    expect(JSON.stringify(claimed)).not.toContain(peerToken);
+    // A refused claim writes nothing.
+    expect((await claim(s, s.primary.token, l.peerId, "not-the-ticket")).status).toBe(404);
+    expect((await auditOf(l.peerId)).filter((e) => e.action === "peer.claim")).toHaveLength(1);
   });
 
   it("refuses a wrong ticket, another desktop's token, the executor's own token, and a missing or foreign token", async () => {
@@ -461,6 +530,23 @@ describe("what ending a desktop does to its peer links", () => {
     const l = await confirmedLink(s);
     expect((await tokenCall("/api/desktop/me", s.executor.token, { method: "DELETE" }, s.roomEnv)).status).toBe(200);
     expect((await tokensOf(l.peerId)).every((t) => t.revoked_at !== null)).toBe(true);
+  });
+
+  it("DELETE /api/desktop/me of the executor voids the unused claim tickets of the links it serves", async () => {
+    const s = await setup();
+    const l = await linked(s);
+    expect(await row(l.peerId)).toMatchObject({ claim_hash: expect.any(String) });
+    expect((await tokenCall("/api/desktop/me", s.executor.token, { method: "DELETE" }, s.roomEnv)).status).toBe(200);
+    expect(await row(l.peerId)).toMatchObject({ claim_hash: null, claim_expires_at: null });
+    expect((await claim(s, s.primary.token, l.peerId, l.ticket)).status).toBe(404);
+  });
+
+  it("re-pairing the executor voids the unused claim tickets of the links it serves", async () => {
+    const s = await setup();
+    const l = await linked(s);
+    await pairDesktop(s.mine, { replaces: s.executor.desktopId, testEnv: s.roomEnv });
+    expect(await row(l.peerId)).toMatchObject({ claim_hash: null, claim_expires_at: null });
+    expect((await claim(s, s.primary.token, l.peerId, l.ticket)).status).toBe(404);
   });
 
   it("DELETE /api/desktops/:id of the primary revokes tokens and rows and closes the peer sockets", async () => {

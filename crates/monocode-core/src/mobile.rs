@@ -13,6 +13,7 @@ pub mod mentioned_file;
 pub mod notify;
 pub mod peer_access;
 pub mod peer_link;
+pub mod peer_push;
 pub mod peer_wire;
 pub mod policy;
 pub mod preview;

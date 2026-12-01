@@ -12,6 +12,7 @@ import {
   STARTUP_STEP_IDS,
   MOVE_STEP_IDS,
   type Approval,
+  type ChiefMachine,
   type ChiefProposal,
   type CloudField,
   type DesktopErrorCode,
@@ -144,6 +145,8 @@ export interface ChiefState {
   model?: string;
   effort?: string;
   proposals: ChiefProposal[];
+  /** The machines `chief.machines` lists (cache of the primary); none by default. */
+  machines?: ChiefMachine[];
 }
 
 export const CHIEF_CONVERSATION = "chief";
@@ -1374,6 +1377,12 @@ export const FIXTURE_HANDLERS: { [M in MethodName]: HandlerOf<M> } = {
     chiefGuard(ctx, "read");
     return { enabled: ctx.world.chief.enabled, ...ctx.world.chiefExtra() };
   },
+  "chief.machines": (_p, ctx) => {
+    if (!ctx.world.chief.supported) throw new FixtureError("This desktop does not know this method", "unsupported");
+    if (!chiefVisible(ctx)) throw new FixtureError("The Chief is not on this device's selection", "not_selected");
+    if (!ctx.world.chief.enabled) return { enabled: false };
+    return { enabled: true, machines: structuredClone(ctx.world.chief.machines ?? []) };
+  },
   "chief.proposal.send": (p, ctx) => {
     chiefGuard(ctx, "control");
     if (!ctx.world.chief.allowWebSend) throw new FixtureError("Allow Send from the web is off on the desktop", "disabled");
@@ -1389,6 +1398,9 @@ export const FIXTURE_HANDLERS: { [M in MethodName]: HandlerOf<M> } = {
   },
   "mono.document": (p) => ({ id: p.documentId, title: "Example document", kind: "note" }),
   "mono.profile": (p) => ({ id: p.monoId, name: "Example Mono", ...(p.monoId === MONO_EMOJI_FIXTURE_MONO_ID ? { resetFiles: { label: "Claude Code", supported: true } } : {}) }),
+  // The mock has no open browser card; an answer is acknowledged like the desktop's.
+  "mono.browserApprovals": () => ({ cards: [], remoteApprovals: false }),
+  "mono.answerBrowserApproval": () => ({ ok: true as const }),
   "mono.emoji": (p) => {
     if (p.hash !== MONO_EMOJI_FIXTURE_HASH) throw new FixtureError("No such emoji", "not_found");
     return { hash: p.hash, mime: "image/png", encoding: "base64", data: MONO_EMOJI_PNG_BASE64 };

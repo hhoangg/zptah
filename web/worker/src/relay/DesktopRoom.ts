@@ -166,6 +166,11 @@ export class DesktopRoom extends DurableObject<Env> {
       server.serializeAttachment(attachment);
       for (const device of this.#devices()) this.#sendCtrl(device, { t: "presence", desktop: "online" }, this.#att(device)?.deviceId ?? ZERO_UUID);
       this.#sendCtrl(server, { t: "grants" }, ZERO_UUID);
+      // Replay the peers already in the room: the new desktop socket has missed their `joined` events.
+      for (const device of this.#devices()) {
+        const att = this.#att(device);
+        if (att?.peer && att.deviceId) this.#sendCtrl(server, { t: "peer", id: att.deviceId, event: "joined" }, ZERO_UUID);
+      }
     } else {
       const id = deviceId as string;
       const refusal = await this.#joinRefusal(id, attachment);
@@ -176,13 +181,25 @@ export class DesktopRoom extends DurableObject<Env> {
         return new Response(null, { status: 101, webSocket: client });
       }
       this.#sweepExpired(true);
+      // A peer id that dials again has lost its old socket (a half-open connection looks alive here until the next ping
+      // times out): the old socket is closed REPLACED, like the desktop role, and the new one is accepted. The old
+      // client reconnects once at once and then backs off (4009), so a live second instance cannot spin. The cap of
+      // peer sockets below counts DIFFERENT peer ids: a stale socket never makes a re-dial look like a third peer.
+      if (peer) {
+        for (const old of this.#live(`device:${id}`)) {
+          if (this.#att(old)?.peer !== true) continue;
+          this.#markGone(old);
+          this.#close(old, CloseCodes.REPLACED);
+          logClose("device", CloseCodes.REPLACED);
+        }
+      }
       const sockets = this.#devices();
       // Peer sockets are counted apart from browser sockets: 16 browsers and 2 peers fit in one room.
       const same = sockets.filter((ws) => this.#att(ws)?.deviceId === id).length;
       let full: boolean;
       if (peer) {
         const peers = sockets.filter((ws) => this.#att(ws)?.peer === true).length;
-        full = peers >= ROOM_QUOTAS.peerSocketsPerRoom || same >= ROOM_QUOTAS.peerSocketsPerPeer;
+        full = peers >= ROOM_QUOTAS.peerSocketsPerRoom;
       } else {
         const browsers = sockets.filter((ws) => this.#att(ws)?.peer !== true);
         const pendingSockets = browsers.filter((ws) => this.#att(ws)?.grantState === "pending").length;
@@ -199,7 +216,8 @@ export class DesktopRoom extends DurableObject<Env> {
       server.serializeAttachment(attachment);
       this.#sendCtrl(server, { t: "presence", desktop: this.#online() ? "online" : "offline" }, id);
       const desktop = this.#desktop();
-      if (desktop) this.#sendCtrl(desktop, { t: "device", id, event: "joined" }, ZERO_UUID);
+      // A peer socket gets its own `peer` event (a presence hint only); a browser keeps `device`.
+      if (desktop) this.#sendCtrl(desktop, { t: peer ? "peer" : "device", id, event: "joined" }, ZERO_UUID);
     }
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -553,7 +571,7 @@ export class DesktopRoom extends DurableObject<Env> {
     const id = att.deviceId;
     if (!id || this.#live(`device:${id}`).length > 0) return;
     const desktop = this.#desktop();
-    if (desktop) this.#sendCtrl(desktop, { t: "device", id, event: "left" }, ZERO_UUID);
+    if (desktop) this.#sendCtrl(desktop, { t: att.peer ? "peer" : "device", id, event: "left" }, ZERO_UUID);
     // A peer id is not a `devices` row: nothing to touch.
     if (!att.peer) await this.#writeLastSeen(TOUCH_DEVICE_SEEN_SQL, id);
   }

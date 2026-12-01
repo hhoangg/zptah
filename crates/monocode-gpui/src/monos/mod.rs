@@ -70,10 +70,16 @@ pub(crate) mod peer_exec;
 #[cfg(test)]
 mod peer_exec_tests;
 mod peer_hub;
+mod peer_machines;
+#[cfg(test)]
+mod peer_machines_tests;
 mod peer_overview;
 pub(crate) mod peer_primary;
 #[cfg(test)]
 mod peer_primary_tests;
+mod peer_queue;
+#[cfg(test)]
+mod peer_queue_tests;
 #[cfg(test)]
 mod peer_start_tests;
 #[cfg(test)]
@@ -323,6 +329,8 @@ pub(crate) struct Monos {
     inflight: HashMap<String, Message>,
     /// This desktop as a primary: its links to the owner's other desktops.
     pub(crate) peer: peer_primary::PeerPrimary,
+    /// What this desktop, as an executor, has pushed to its peers (memory only).
+    pub(crate) peer_push: peer_exec::PeerPushState,
     /// When each Mono last sent `monos.send` messages, for the rate limit.
     peer_sends: HashMap<String, std::collections::VecDeque<u64>>,
     card_refresh: HashMap<String, u64>,
@@ -770,6 +778,7 @@ impl Monos {
             dispatch_limit: None,
             inflight: HashMap::new(),
             peer: peer_primary::PeerPrimary::load(&store_for_peers),
+            peer_push: peer_exec::PeerPushState::default(),
             peer_sends: HashMap::new(),
             card_refresh: HashMap::new(),
             session_filters,

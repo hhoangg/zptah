@@ -18,6 +18,7 @@ pub mod heartbeat;
 pub mod memory;
 pub mod move_api;
 pub mod peer_commands;
+pub mod peer_queue;
 pub mod peers;
 pub mod provider_files;
 pub mod work;

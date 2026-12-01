@@ -12,6 +12,11 @@
       "transport": "app"
     },
     {
+      "name": "chief.machines",
+      "class": "read",
+      "transport": "app"
+    },
+    {
       "name": "chief.profile",
       "class": "read",
       "transport": "app"
@@ -173,6 +178,16 @@
     },
     {
       "name": "models.list",
+      "class": "read",
+      "transport": "app"
+    },
+    {
+      "name": "mono.answerBrowserApproval",
+      "class": "control",
+      "transport": "app"
+    },
+    {
+      "name": "mono.browserApprovals",
       "class": "read",
       "transport": "app"
     },

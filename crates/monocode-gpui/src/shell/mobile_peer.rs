@@ -18,7 +18,9 @@ use gpui::Entity;
 use monocode_core::mobile::{
     host::{Device, MobileHost, PeerCall, PeerStartGrant, PeerStatus},
     peer_access::PeerDenylist,
-    peer_link::executor::{self, ExecutorData, SourceProject, SourceSession, StaticData},
+    peer_link::executor::{
+        self, ExecutorData, SourceExchange, SourceMono, SourceProject, SourceSession, StaticData,
+    },
     peer_wire::{
         self, CommandSend, CommandStatusRequest, DirectSend, Hello, Refusal, StartSend,
         StatusRequest,
@@ -44,6 +46,28 @@ pub(crate) struct PeerRequest {
     pub deny: PeerDenylist,
     pub method: String,
     pub params: Value,
+}
+
+/// The executor's data as the live app has it: the sessions and Monos of the shell, and the text
+/// of a session read from the store only when `peer.readSession` asks for it.
+pub(crate) struct AppData {
+    pub base: StaticData,
+    pub store: crate::runtime::Database,
+}
+
+impl ExecutorData for AppData {
+    fn monos(&self) -> Vec<SourceMono> {
+        self.base.monos()
+    }
+    fn sessions(&self) -> Vec<SourceSession> {
+        self.base.sessions()
+    }
+    fn exchanges(&self, session_id: i64, limit: usize) -> Option<Vec<SourceExchange>> {
+        peer_exec::session_exchanges(&self.store, session_id, limit)
+    }
+    fn project_path(&self, id: &str) -> Option<SourceProject> {
+        self.base.project_path(id)
+    }
 }
 
 fn invalid() -> Denial {
@@ -83,6 +107,10 @@ pub(crate) fn serve(
         method,
         params,
     } = request;
+    // `peer.readSession` checks the grant and the selection itself and audits every call.
+    if method == peer_wire::READ_SESSION {
+        return to_value(peer_exec::peer_read_session(data, row, flags, params)?);
+    }
     // The same checks the host ran, on the row as it is now. A method outside `PEER_METHODS`
     // (every browser method, every `chief.*`) is refused here.
     executor::authorize(row, method, params, flags)?;
@@ -256,7 +284,13 @@ fn peer_call_now(
         .ok_or_else(|| Denial::new(Code::Revoked))?;
     let (data, identity) = shell
         .read_with(cx, |shell, cx| {
-            (shell.peer_source_data(cx), shell.peer_identity())
+            (
+                AppData {
+                    base: shell.peer_source_data(cx),
+                    store: shell.store.clone(),
+                },
+                shell.peer_identity(),
+            )
         })
         .map_err(|_| Denial::new(Code::Busy))?;
     let request = PeerRequest {
@@ -277,6 +311,22 @@ fn peer_call_now(
 }
 
 impl Shell {
+    /// Reads the Settings context again whenever a peer joins or leaves the room, so the Desktop
+    /// peers page shows online or offline without polling.
+    pub(super) fn watch_peer_presence(&mut self, host: &MobileHost, cx: &mut Context<Self>) {
+        // The counter's value means nothing; each change is one refresh. The loop ends when the
+        // host drops its sender or the shell is gone.
+        let mut changes = host.peer_presence_changes();
+        cx.spawn(async move |this, cx| {
+            while changes.changed().await.is_ok() {
+                if this.update(cx, |this, cx| this.sync_settings(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     fn peer_identity(&self) -> PeerIdentity {
         let status = attached_host().map(|host| host.web_status());
         PeerIdentity {
@@ -337,9 +387,17 @@ impl Shell {
         let Some(monos) = self.monos.clone() else {
             return;
         };
+        // The sessions are read here, in the shell, then handed to the manager. The catalog is
+        // not built while nothing can be pushed to (feature off or no confirmed peer).
+        let data = if peer_exec::current(cx).is_some_and(|access| access.has_pushable()) {
+            self.peer_source_data(cx)
+        } else {
+            StaticData::default()
+        };
         cx.defer(move |cx| {
             monos.update(cx, |monos, cx| {
                 monos.peer_sweep_unadmitted(cx);
+                monos.peer_push_flips(&data, monocode_core::time::now_ms(), cx);
             });
         });
     }
@@ -467,10 +525,12 @@ impl Shell {
                 accept_commands,
                 accept_starts,
                 accept_mono_create,
+                read_sessions,
                 accept_direct,
             } => {
                 let (device_id, permission) = (device_id.clone(), *permission);
                 let (projects, monos, accept) = (projects.clone(), monos.clone(), *accept_commands);
+                let reads = *read_sessions;
                 let starts = PeerStartGrant {
                     accept_starts: *accept_starts,
                     accept_mono_create: *accept_mono_create,
@@ -486,6 +546,7 @@ impl Shell {
                             projects,
                             monos,
                             accept,
+                            reads,
                             Some(starts),
                         )
                         .map(|_| ())

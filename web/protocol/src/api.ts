@@ -373,6 +373,12 @@ export const PeerSchema = z.object({
 export const LinkPeerBody = z.object({ primaryDesktopId: Id });
 /** The claim ticket is shown once: only its SHA-256 is stored, it works once and lives 10 minutes. */
 export const LinkPeerResponse = z.object({ peer: PeerSchema, claim: z.object({ ticket: z.string().min(1).max(256), expiresAt: z.number() }) });
+/**
+ * `POST /api/desktops/:id/peers/:peerId/move` (`:id` is the executor, `:peerId` its current live link): revokes that link
+ * and links `primaryDesktopId` instead, in one step. Nothing is inherited: the new link is `pending` with no permission and
+ * the executor confirms it again. The response is the same as a link (new pending peer and a claim ticket shown once).
+ */
+export const MovePeerBody = z.object({ primaryDesktopId: Id });
 export const PeersResponse = z.object({ peers: z.array(PeerSchema) });
 export const PeerResponse = z.object({ peer: PeerSchema });
 /** `requestedPermission` asks for a change; `state: "revoked"` revokes (fresh re-auth). The web side can do nothing else. */
@@ -638,6 +644,7 @@ export const API_ROUTES: readonly ApiRoute[] = [
   r({ method: "PUT", path: "/api/desktops/:id/grants/:deviceId", auth: "session", module: "grants", owner: true, freshWhen: 'body.state === "revoked"', request: { params: desktopDeviceParams, body: PutGrantBody }, response: GrantResponse }),
 
   r({ method: "POST", path: "/api/desktops/:id/peers", auth: "fresh", module: "peers", owner: true, request: { params: idParam, body: LinkPeerBody }, response: LinkPeerResponse }),
+  r({ method: "POST", path: "/api/desktops/:id/peers/:peerId/move", auth: "fresh", module: "peers", owner: true, request: { params: desktopPeerParams, body: MovePeerBody }, response: LinkPeerResponse }),
   r({ method: "GET", path: "/api/desktops/:id/peers", auth: "session", module: "peers", owner: true, request: { params: idParam }, response: PeersResponse }),
   r({ method: "PUT", path: "/api/desktops/:id/peers/:peerId", auth: "session", module: "peers", owner: true, freshWhen: 'body.state === "revoked"', request: { params: desktopPeerParams, body: PutPeerBody }, response: PeerResponse }),
 

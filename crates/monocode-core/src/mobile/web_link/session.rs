@@ -515,7 +515,9 @@ impl SessionTable {
         // A peer desktop speaks `PEER_METHODS`, not the browser's methods: it is offered none of
         // the browser capabilities.
         let capabilities = match mode {
-            Mode::Ready(device) if device.kind == DeviceKind::Peer => Vec::new(),
+            Mode::Ready(device) if device.kind == DeviceKind::Peer => {
+                policy::peer_capabilities(device)
+            }
             Mode::Pending {
                 kind: DeviceKind::Peer,
                 ..
@@ -692,6 +694,25 @@ impl SessionTable {
         ready
     }
 
+    /// Every ready session of a peer desktop (kind `Peer`) with the device row stored at
+    /// connect time, in key order. A pending session is never listed, and neither is a browser.
+    /// The stored row goes stale when the owner changes the grant, so a caller that decides
+    /// something from the row (who may be pushed to) looks the current one up first.
+    pub fn ready_peer_sessions(&self) -> Vec<(SessionKey, Device)> {
+        let mut ready: Vec<(SessionKey, Device)> = self
+            .sessions
+            .iter()
+            .filter_map(|(k, s)| match &s.mode {
+                Mode::Ready(device) if device.kind == DeviceKind::Peer => {
+                    Some((*k, (**device).clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        ready.sort_by_key(|(key, _)| *key);
+        ready
+    }
+
     /// Moves a pending session to ready and sends the confirmed state. Does
     /// nothing for a session that is not pending.
     pub fn confirm(&mut self, key: SessionKey, device: Device, now_ms: u64) -> Vec<Action> {
@@ -741,6 +762,7 @@ mod tests {
             created_at: None,
             last_seen: None,
             accept_commands: false,
+            read_sessions: false,
             accept_starts: false,
             accept_mono_create: false,
             created_monos: Vec::new(),
@@ -1939,6 +1961,49 @@ mod tests {
         let top = Dev::new(2);
         h.confirmed_peer(&top);
         let _ = h.connect(&top, u16::MAX, 1_000);
+    }
+
+    #[test]
+    fn a_confirmed_peer_state_carries_read_sessions_only_with_the_grant() {
+        for (grant, expected) in [(false, json!([])), (true, json!(["readSessions"]))] {
+            let mut h = h();
+            let dev = Dev::new(1);
+            let server = relay_device_id(&dev.id);
+            let mut row = device_row(&dev.fp(), DeviceKind::Peer, Some(&server));
+            row.projects = Some(vec!["p1".into()]);
+            row.monos = Some(vec!["m1".into()]);
+            row.read_sessions = grant;
+            h.allow(&dev, Lookup::Confirmed { device: row });
+            let (_, msgs, _) = h.connect(&dev, PEER_CH, 1_000);
+            assert_eq!(msgs[0]["capabilities"], expected, "grant={grant}");
+        }
+    }
+
+    #[test]
+    fn only_ready_peer_sessions_are_listed_for_pushes() {
+        let mut h = h();
+        let ready = Dev::new(1);
+        let pending = Dev::new(2);
+        let browser = Dev::new(3);
+        h.confirmed_peer(&ready);
+        h.allow(&pending, pending_peer(&pending));
+        h.confirmed(&browser);
+        let _ = h.connect(&ready, PEER_CH, 1_000);
+        let _ = h.connect(&pending, PEER_CH, 1_000);
+        let _ = h.connect(&browser, PEER_CH, 1_000);
+        let listed = h.table.ready_peer_sessions();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].0, ready.key(PEER_CH));
+        assert_eq!(listed[0].1.kind, DeviceKind::Peer);
+        // The desktop can send an unsolicited push envelope to that session, and only to a
+        // ready one.
+        let push = json!({"type": "push", "method": "peer.status.push",
+                          "params": {"sessionId": 7, "state": "busy"}});
+        assert!(h.table.send(listed[0].0, &push, 2_000).is_ok());
+        assert_eq!(
+            h.table.send(pending.key(PEER_CH), &push, 2_000),
+            Err(SendError::NotReady)
+        );
     }
 
     #[test]
