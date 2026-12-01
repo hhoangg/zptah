@@ -792,6 +792,15 @@ pub fn start_outcome(result: &CallResult) -> (SendOutcome, Option<String>) {
                 reply: SendReply::Refused(reason),
                 ..
             }) => (SendOutcome::Refused(reason), None),
+            // A start is never queued or replayed, so no status replay is expected for it. If
+            // one arrives anyway, treat it like a command's replay and never send again.
+            Some(StartReply {
+                reply: SendReply::Ended(status),
+                ..
+            }) => match status.into_state() {
+                Some(state) if state.is_terminal() => (SendOutcome::Ended(state), None),
+                _ => (SendOutcome::Unknown, None),
+            },
             None => (SendOutcome::Unknown, None),
         },
         other => (send_outcome(other), None),

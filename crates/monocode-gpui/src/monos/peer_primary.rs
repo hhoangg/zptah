@@ -686,6 +686,9 @@ impl Monos {
                 PeerEvent::DirectRefused,
                 refusal_of(reason),
             ),
+            SendOutcome::Ended(_) => {
+                self.peer_audit_command(desktop, proposal, PeerEvent::DirectRefused, None)
+            }
             SendOutcome::Unknown => {}
         }
         let _ = self.chief_commit(
@@ -693,6 +696,7 @@ impl Monos {
             |p| match outcome {
                 SendOutcome::Accepted => p.apply_peer_state(ProposalState::QueuedInSession),
                 SendOutcome::Refused(reason) => p.apply_peer_state(ProposalState::Refused(reason)),
+                SendOutcome::Ended(state) => p.apply_peer_state(state),
                 SendOutcome::Unknown => p.mark_unknown(),
             },
             cx,
@@ -719,6 +723,9 @@ impl Monos {
                 PeerEvent::StartRefused,
                 refusal_of(reason),
             ),
+            SendOutcome::Ended(_) => {
+                self.peer_audit_command(desktop, proposal, PeerEvent::StartRefused, None)
+            }
             SendOutcome::Unknown => {}
         }
         let accepted = matches!(outcome, SendOutcome::Accepted);
@@ -731,6 +738,7 @@ impl Monos {
                     SendOutcome::Refused(reason) => {
                         p.apply_peer_state(ProposalState::Refused(reason))?
                     }
+                    SendOutcome::Ended(state) => p.apply_peer_state(state)?,
                     SendOutcome::Unknown => p.mark_unknown()?,
                 }
                 // The Mono the executor created is now a real one: the card names it.

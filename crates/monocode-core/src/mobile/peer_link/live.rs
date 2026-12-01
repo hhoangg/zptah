@@ -614,7 +614,10 @@ mod tests {
             "e1",
             crate::mobile::peer_wire::ExecutorSnapshot::new(
                 7,
-                crate::mobile::peer_wire::RosterResult { monos: vec![] },
+                crate::mobile::peer_wire::RosterResult {
+                    monos: vec![],
+                    ..Default::default()
+                },
             ),
         );
         // The executor was moved to another primary: this primary sees its row revoked.

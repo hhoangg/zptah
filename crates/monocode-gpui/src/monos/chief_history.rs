@@ -356,6 +356,7 @@ mod tests {
             peer_id: "peer-1".into(),
             remote_id: "p_remote01".into(),
             received_at: 12,
+            project_id: None,
             proposal: remote.clone(),
         });
         let rows = history_rows(&own, &roster, &|_| "Studio".into());

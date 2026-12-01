@@ -59,6 +59,7 @@ fn row(w: &World, fingerprint: &str, starts: bool, create: bool) -> Device {
         created_at: Some(1),
         last_seen: None,
         accept_commands: false,
+        read_sessions: false,
         accept_starts: starts,
         accept_mono_create: create,
         created_monos: Vec::new(),

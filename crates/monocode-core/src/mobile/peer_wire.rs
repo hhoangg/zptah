@@ -641,6 +641,7 @@ mod snapshot_tests {
                     m
                 })
                 .collect(),
+            ..Default::default()
         };
         let snapshot = ExecutorSnapshot::new(5, roster);
         assert_eq!(snapshot.monos.len(), MAX_ROSTER_MONOS);
@@ -659,7 +660,13 @@ mod snapshot_tests {
                 name: "x".into(),
             })
             .collect();
-        let snapshot = ExecutorSnapshot::new(5, RosterResult { monos: vec![m] });
+        let snapshot = ExecutorSnapshot::new(
+            5,
+            RosterResult {
+                monos: vec![m],
+                ..Default::default()
+            },
+        );
         assert_eq!(snapshot.monos[0].projects.len(), MAX_PROJECTS_PER_MONO);
         assert_eq!(snapshot.monos[0].projects[0].id, "p0");
     }

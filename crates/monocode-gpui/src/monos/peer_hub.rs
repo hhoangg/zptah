@@ -17,8 +17,8 @@ use monocode_core::mobile::{
         store::{ExecutorLink, PeerLinks},
     },
     peer_wire::{
-        self, CommandNotice, CommandSend, CommandStatusRequest, DirectSend, ExecutorSnapshot,
-        Push, ReadSessionRequest, RosterResult, StartSend, StatusRequest,
+        self, CommandNotice, CommandSend, CommandStatusRequest, DirectSend, ExecutorSnapshot, Push,
+        ReadSessionRequest, RosterResult, StartSend, StatusRequest,
     },
     policy::Permission,
     web_link::attached_host,

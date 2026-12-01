@@ -123,6 +123,7 @@ fn the_roster_caps_the_projects_of_a_mono() {
     let data = StaticData {
         monos: vec![mono("m1", many, &[], true)],
         sessions: Vec::new(),
+        projects: Vec::new(),
     };
     let answer = roster(&data, &open, &ON);
     assert_eq!(answer.monos[0].projects.len(), MAX_PROJECTS_PER_MONO);
@@ -2207,6 +2208,7 @@ fn a_status_push_goes_only_to_confirmed_peers_that_see_the_session() {
     let off = PeerFlags {
         enabled: false,
         accept_peer_commands: true,
+        ..Default::default()
     };
     assert!(push_targets(&data, &rows, &off, &deny, 7).is_empty());
 }

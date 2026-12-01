@@ -1245,6 +1245,7 @@ fn read_session_is_denied_without_the_grant_or_outside_the_selection_and_leaks_n
         flags: PeerFlags {
             enabled: false,
             accept_peer_commands: true,
+            ..Default::default()
         },
         deny: PeerDenylist::default(),
         method: peer_wire::READ_SESSION.into(),
@@ -1399,6 +1400,7 @@ fn a_peer_that_is_revoked_or_off_gets_nothing_and_is_told_afresh_when_it_returns
         PeerFlags {
             enabled: false,
             accept_peer_commands: true,
+            ..Default::default()
         },
         cx,
     );

@@ -89,6 +89,7 @@ fn row() -> Device {
         created_at: None,
         last_seen: None,
         accept_commands: false,
+        read_sessions: false,
         accept_starts: false,
         accept_mono_create: false,
         created_monos: Vec::new(),

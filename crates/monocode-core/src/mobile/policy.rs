@@ -3381,6 +3381,7 @@ mod tests {
             let off_flags = PeerFlags {
                 enabled: false,
                 accept_peer_commands: true,
+                ..Default::default()
             };
             assert_eq!(
                 authorize_peer(&row, "peer.readSession", &json!({}), &off_flags)

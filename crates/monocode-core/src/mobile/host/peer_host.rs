@@ -321,6 +321,7 @@ impl MobileHost {
     /// [`MobileHost::peer_set_access`] that also sets the start permissions of the row. `None`
     /// keeps the row's current start flags (and still clears them when the permission is no longer
     /// `control`). Only the owner's Settings calls this; no peer method reaches it.
+    #[allow(clippy::too_many_arguments)]
     pub fn peer_set_access_with(
         &self,
         device_id: &str,

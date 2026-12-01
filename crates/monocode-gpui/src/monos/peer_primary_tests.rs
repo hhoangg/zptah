@@ -563,6 +563,7 @@ fn a_remote_mono_status_outside_the_whitelist_reaches_the_chief_as_unknown() {
     let snapshot = ExecutorSnapshot {
         taken_at: T0,
         monos: vec![dirty, busy],
+        ..Default::default()
     };
     let fact = DesktopFact {
         id: "exec-1",

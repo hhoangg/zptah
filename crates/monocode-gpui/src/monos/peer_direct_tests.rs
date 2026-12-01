@@ -61,6 +61,7 @@ fn row(w: &World, fingerprint: &str, direct: bool) -> Device {
         created_at: Some(1),
         last_seen: None,
         accept_commands: false,
+        read_sessions: false,
         accept_starts: false,
         accept_mono_create: false,
         created_monos: Vec::new(),
@@ -1550,7 +1551,9 @@ fn the_web_and_the_history_show_a_direct_route_and_the_desktops_list_says_can_di
     let (web, history) = f.w.manager.read_with(cx, |m, _| {
         (
             m.chief_web_proposal(&p, &[]),
-            super::chief_history::history_rows(std::slice::from_ref(&p), &m.roster),
+            super::chief_history::history_rows(std::slice::from_ref(&p), &m.roster, &|_| {
+                String::new()
+            }),
         )
     });
     assert_eq!(
