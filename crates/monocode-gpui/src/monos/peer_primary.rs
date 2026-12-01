@@ -61,7 +61,7 @@ pub(crate) struct PeerPrimary {
     pub(super) hub: PeerHub,
     ops: HashMap<u64, ReadOp>,
     next_op: u64,
-    syncing: bool,
+    pub(super) syncing: bool,
     pumping: bool,
     /// What the last link attempt or sync told the owner, for Settings.
     pub(crate) notice: Option<String>,
@@ -157,20 +157,23 @@ impl Monos {
 
     /// Reads the rows of this primary from the web server (and claims `ticket`, when the owner
     /// pasted one), off the UI thread, then applies them.
-    pub(crate) fn peer_sync(&mut self, ticket: Option<String>, cx: &mut Context<Self>) {
+    ///
+    /// Returns whether the sync started. A caller holding a one-time ticket keeps it when this is
+    /// `false`: the ticket is only spent by a claim that was actually sent.
+    pub(crate) fn peer_sync(&mut self, ticket: Option<String>, cx: &mut Context<Self>) -> bool {
         if self.peer.syncing {
             if ticket.is_some() {
                 self.peer.notice = Some("A sync is running; try again in a moment".into());
                 cx.notify();
             }
-            return;
+            return false;
         }
         let Some(host) = attached_host() else {
             if ticket.is_some() {
                 self.peer.notice = Some("The mobile service is not running".into());
                 cx.notify();
             }
-            return;
+            return false;
         };
         self.peer.syncing = true;
         self.peer.last_sync = self.peer_now();
@@ -186,20 +189,29 @@ impl Monos {
             });
         })
         .detach();
+        true
     }
 
     /// The owner pasted a claim ticket (Settings > Chief > Desktops > Link a desktop).
-    pub(crate) fn peer_link_ticket(&mut self, ticket: &str, cx: &mut Context<Self>) {
+    ///
+    /// Returns whether the caller may drop what the owner typed: `true` when the claim started or
+    /// the text was not a ticket at all, `false` when a real ticket was held back (a sync is
+    /// running, the mobile service is down), so the one-time ticket is not lost.
+    pub(crate) fn peer_link_ticket(&mut self, ticket: &str, cx: &mut Context<Self>) -> bool {
         let ticket = ticket.trim();
         if ticket.is_empty() || ticket.chars().count() > 256 || ticket.contains(char::is_whitespace)
         {
             self.peer.notice = Some("Paste the claim ticket the web app showed".into());
             cx.notify();
-            return;
+            return true;
         }
-        self.peer.notice = Some("Linking...".into());
-        cx.notify();
-        self.peer_sync(Some(ticket.to_owned()), cx);
+        let started = self.peer_sync(Some(ticket.to_owned()), cx);
+        if started {
+            self.peer.notice = Some("Linking...".into());
+            cx.notify();
+        }
+        // When it did not start, `peer_sync` already set the reason as the notice.
+        started
     }
 
     /// Applies one sync: new pairings from a claim, revokes, removed links, a changed key. The
@@ -727,7 +739,7 @@ impl Monos {
         match result {
             CallResult::Ok(value) => match serde_json::from_value::<StatusResult>(value) {
                 Ok(rows) => {
-                    op.live.insert(desktop.to_owned(), rows);
+                    op.live.insert(desktop.to_owned(), rows.bounded());
                 }
                 Err(_) => {
                     op.missed

@@ -10,9 +10,9 @@
 use crate::mobile::host::Device;
 use crate::mobile::peer_access::PeerDenylist;
 use crate::mobile::peer_wire::{
-    CommandSend, CommandStatus, CommandStatusRequest, Hello, HelloResult, ProjectRef, Refusal,
-    RosterMono, RosterResult, SendReply, StatusRequest, StatusResult, StatusRow, MAX_ROSTER_MONOS,
-    MAX_SESSIONS_PER_MONO, STATUS_DEFAULT, STATUS_MAX,
+    canonical_status, CommandSend, CommandStatus, CommandStatusRequest, Hello, HelloResult,
+    ProjectRef, Refusal, RosterMono, RosterResult, SendReply, StatusRequest, StatusResult,
+    StatusRow, MAX_ROSTER_MONOS, MAX_SESSIONS_PER_MONO, STATUS_DEFAULT, STATUS_MAX,
 };
 use crate::mobile::policy::{self, Denial, PeerFlags};
 use crate::mono::browser::defense;
@@ -150,7 +150,7 @@ pub fn roster(data: &dyn ExecutorData, row: &Device, flags: &PeerFlags) -> Roste
                 })
                 .collect(),
             name: sanitize(&m.name, NAME_MAX),
-            status: sanitize(&m.status, 24),
+            status: canonical_status(&m.status).to_owned(),
             mono_id: m.id,
         })
         .collect();
@@ -309,9 +309,14 @@ fn decide_send(
     let row = ctx.row.ok_or(Refusal::Revoked)?;
     let peer_id = row.server_device_id.as_deref().ok_or(Refusal::Revoked)?;
     peer_commands::check_clock(request.created_at, ctx.now_ms)?;
-    if peer_commands::find_by_remote(&roster.peer_commands, peer_id, &request.proposal_id).is_some()
+    if let Some(found) =
+        peer_commands::find_by_remote(&roster.peer_commands, peer_id, &request.proposal_id)
     {
-        return Ok(SendDecision::Replay(SendReply::QueuedAtMono));
+        // The record may have moved on since the first answer (a revoke sweep or a failed
+        // delivery), so a replay reports where it is now, not always "queued".
+        return Ok(SendDecision::Replay(SendReply::from_state(
+            &found.proposal.state,
+        )));
     }
     peer_commands::check_rate(&roster.peer_commands, peer_id, ctx.now_ms)?;
     let (projects, monos) = selection(row).ok_or(Refusal::NotSelected)?;

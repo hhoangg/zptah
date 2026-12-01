@@ -126,6 +126,8 @@ export const AUDIT_ACTIONS = {
   // Desktop peers (a primary desktop reading an executor desktop of the same account): ids and enums only.
   /** The owner linked a primary desktop to an executor with a fresh passkey; a claim ticket was minted. */
   "peer.link": spec(["user"], { peerId: Id, primaryDesktopId: Id, executorDesktopId: Id }),
+  /** The primary desktop exchanged the single-use claim ticket for its peer token. Ids only: never the ticket or the token. */
+  "peer.claim": spec(["desktop"], { peerId: Id, primaryDesktopId: Id, executorDesktopId: Id }),
   /** The executor desktop confirmed the peer with a permission. */
   "peer.confirm": spec(["desktop"], { peerId: Id, executorDesktopId: Id, permission: Permission }),
   /** The peer was revoked: by the owner on the web, or by the executor desktop. Its token is revoked and its sockets closed. */

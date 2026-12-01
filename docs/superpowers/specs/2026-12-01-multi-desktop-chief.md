@@ -199,7 +199,8 @@ re-check, below).
    `web/worker/src/middleware/auth.ts:102`). It creates the `desktop_peers` row in state `pending`
    with the primary's public key and fingerprint, and a single-use **claim ticket** (only its
    SHA-256 is stored, 10 minute life, like the tickets of `0007_terminal_tickets.sql`).
-   The primary finds the new row and claims the ticket with its ordinary desktop token
+   The web app shows the ticket once. The owner pastes it into the primary's Settings > Chief >
+   Desktops "Link a desktop", and the primary claims it with its ordinary desktop token
    (`POST /api/desktop/peers/:peerId/claim`). The reply carries a new **peer token**, shown once,
    scope-less and bound to this (primary, executor) pair, which the primary seals in its identity
    store. The ordinary relay token never gains a scope (see Relay and Worker).
@@ -501,8 +502,11 @@ ticket that exists only for 10 minutes after a fresh-passkey link.
   (`DesktopRoom.ts:216`) a frame below `0x8000` from a **peer** socket closes it with
   `PROTOCOL_ERROR`; a browser socket is never closed for its channel (only a metric is counted). Forwarding rules are otherwise unchanged: only
   HS1, TRANSPORT, BYE, and the relay overwrites the device id.
-- **Quotas.** At most 2 peer sockets per room and 1 per peer id, counted apart from the 16 device
-  sockets: `#devices()` (`DesktopRoom.ts:395-400`) is split into browser and peer counts at the
+- **Quotas.** At most 2 peer sockets per room (of different peer ids) and 1 per peer id, counted apart from the 16 device
+  sockets. A peer id that dials again while an older socket of that id exists (a half-open
+  connection) does not hit the quota: the reconnect replaces its stale socket, which is closed
+  `4009` (`REPLACED`, like the desktop role) and the new one is accepted. Only a third different
+  peer id closes `4010`. Counted: `#devices()` (`DesktopRoom.ts:395-400`) is split into browser and peer counts at the
   quota check (`DesktopRoom.ts:156-160`). New constants `peerSocketsPerRoom` and
   `peerSocketsPerPeer` in `ROOM_QUOTAS` (`limits.ts:75`). Same rate limits as a device
   (`DEVICE_RATE`, `DesktopRoom.ts:79`). A peer socket has no cookie session, so it has no

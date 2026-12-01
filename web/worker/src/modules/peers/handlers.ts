@@ -19,7 +19,7 @@ import { apiError, respond, type AppContext, type AppEnv } from "../../http.ts";
 import { randomToken, sha256Hex } from "../../lib/crypto.ts";
 import { nowSeconds } from "../../lib/time.ts";
 import { requireAuth, requireFresh } from "../../middleware/auth.ts";
-import { notifyGrants, revokeInRooms } from "../../relay/rooms.ts";
+import { notifyGrants, revokeInRooms, revokeInRoomsChecked } from "../../relay/rooms.ts";
 import { auditStatement, PREVIOUS_CHANGED } from "../audit/audit.ts";
 import { requireDesktopToken } from "../desktops/token.ts";
 import { OWN_DESKTOP_SQL } from "../grants/handlers.ts";
@@ -135,7 +135,22 @@ export const linkPeer: Handler<AppEnv> = async (c) => {
   if (!(await ownsDesktop(c, executorId, user.id))) return notFound(c);
   if (!(await ownsDesktop(c, primaryId, user.id))) return notFound(c, "Primary desktop");
 
+  // The earlier row of the pair holds the unique (primary, executor) index, so the new row can only be inserted once the
+  // earlier one is gone. It is not deleted before its sockets are closed: it is first revoked (final, with its tokens) in
+  // one batch, then the room must confirm the close, and only then does the delete and the insert run in one batch. If the
+  // room fails the answer is 502 and the revoked row stays, so a retry finds it revoked and tries the room again; the
+  // peer link never reads as gone while a socket of it may still be open.
   const earlier = await c.env.DB.prepare(PAIR_PEER_SQL).bind(primaryId, executorId, user.id).first<{ id: string }>();
+  if (earlier) {
+    const at = nowSeconds();
+    await c.env.DB.batch([
+      c.env.DB.prepare(REVOKE_PEER_SQL).bind(at, earlier.id),
+      c.env.DB.prepare(REVOKE_PEER_TOKENS_SQL).bind(at, earlier.id),
+    ]);
+    if (!(await revokeInRoomsChecked(c.env, [executorId], { deviceId: earlier.id }, PEER_REVOKED_CODE))) {
+      return apiError(c, 502, "internal", "The earlier link could not be closed; try again");
+    }
+  }
   const peerId = crypto.randomUUID();
   const ticket = randomToken(32);
   const now = nowSeconds();
@@ -145,9 +160,8 @@ export const linkPeer: Handler<AppEnv> = async (c) => {
     c.env.DB.prepare(INSERT_PEER_SQL).bind(peerId, user.id, primaryId, executorId, now, now, await sha256Hex(ticket), expiresAt, primaryId, user.id, executorId, user.id),
     auditStatement(c.env, { action: "peer.link", actorUserId: user.id, targetType: "peer", targetId: peerId, meta: { peerId, primaryDesktopId: primaryId, executorDesktopId: executorId } }, PREVIOUS_CHANGED),
   ]);
-  // A failed insert means the delete was guarded out too: the earlier link stays and its sockets stay open.
+  // A failed insert means the delete was guarded out too (a desktop was revoked meanwhile): the earlier row stays, revoked.
   if (results[1]?.meta.changes !== 1) return notFound(c);
-  if (earlier) await revokeInRooms(c.env, [executorId], { deviceId: earlier.id }, PEER_REVOKED_CODE);
   await notifyBoth(c, primaryId, executorId);
   const row = await c.env.DB.prepare(GET_PEER_SQL).bind(now, user.id, executorId, peerId).first<WebRow>();
   if (!row) return notFound(c, "Peer");
@@ -259,17 +273,22 @@ export const claimPeer: Handler<AppEnv> = async (c) => {
   const peerId = c.req.param("peerId") ?? "";
   const body = ClaimPeerBody.safeParse(await c.req.json().catch(() => null));
   if (!body.success) return apiError(c, 400, "invalid", "Invalid ticket");
+  // The link of this primary (the audit row names the executor); any other id is the same 404 as a wrong ticket.
+  const link = await c.env.DB.prepare("SELECT executor_desktop_id FROM desktop_peers WHERE id = ? AND primary_desktop_id = ?").bind(peerId, auth.desktopId).first<{ executor_desktop_id: string }>();
+  if (!link) return apiError(c, 404, "not_found", "Ticket not found");
   const now = nowSeconds();
   const token = randomToken(32);
   const tokenId = crypto.randomUUID();
   const results = await c.env.DB.batch([
     c.env.DB.prepare(CLAIM_PEER_SQL).bind(now, peerId, auth.desktopId, await sha256Hex(body.data.ticket)),
+    // Right after the claim, whose `changes()` it reads: written only by the one request that won it. Then the token
+    // insert reads the `changes()` of this row, which is 1 exactly when the audit row was written.
+    auditStatement(c.env, { action: "peer.claim", actorKind: "desktop", actorUserId: auth.userId, targetType: "peer", targetId: peerId, meta: { peerId, primaryDesktopId: auth.desktopId, executorDesktopId: link.executor_desktop_id } }, PREVIOUS_CHANGED),
     c.env.DB.prepare(INSERT_PEER_TOKEN_SQL).bind(tokenId, peerId, await sha256Hex(token), now),
     c.env.DB.prepare(REVOKE_OLD_PEER_TOKENS_SQL).bind(now, peerId, tokenId, tokenId),
   ]);
   if (results[0]?.meta.changes !== 1) return apiError(c, 404, "not_found", "Ticket not found");
-  const row = await c.env.DB.prepare("SELECT executor_desktop_id FROM desktop_peers WHERE id = ?").bind(peerId).first<{ executor_desktop_id: string }>();
-  return respond(c, ClaimPeerResponse, { peerToken: token, executorDesktopId: row?.executor_desktop_id ?? "" });
+  return respond(c, ClaimPeerResponse, { peerToken: token, executorDesktopId: link.executor_desktop_id });
 };
 
 /**

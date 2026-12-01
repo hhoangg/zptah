@@ -365,7 +365,8 @@ impl PeerHub {
                                 && let Ok(rows) =
                                     serde_json::from_value::<peer_wire::StatusResult>(value.clone())
                             {
-                                self.last_status.insert(desktop.to_owned(), (now, rows));
+                                self.last_status
+                                    .insert(desktop.to_owned(), (now, rows.bounded()));
                             }
                             out.push(HubEvent::Read {
                                 desktop: desktop.to_owned(),

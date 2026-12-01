@@ -18,6 +18,11 @@ export const REVOKE_PRIMARY_PEER_TOKENS_SQL =
 /** The primary was unpaired or re-paired: every non-revoked row of that primary goes back to `pending`, and its claim ticket is gone. Binds: now, desktop id. */
 export const RESET_PRIMARY_PEERS_SQL =
   "UPDATE desktop_peers SET state = 'pending', permission = NULL, requested_permission = NULL, confirmed_at = NULL, claim_hash = NULL, claim_expires_at = NULL, claim_used_at = NULL, updated_at = ? WHERE primary_desktop_id = ? AND state != 'revoked'";
+/**
+ * The executor was unpaired or re-paired (its key is new): the claim tickets of the links it serves are void, so a ticket
+ * minted for the old key cannot be claimed against the new one. A ticket is only a hash, so clearing it is enough. Binds: desktop id.
+ */
+export const CLEAR_EXECUTOR_CLAIMS_SQL = "UPDATE desktop_peers SET claim_hash = NULL, claim_expires_at = NULL WHERE executor_desktop_id = ? AND claim_hash IS NOT NULL";
 /** A desktop was deleted: every link it is part of is revoked. Binds: now, now, desktop id, desktop id. */
 export const REVOKE_DESKTOP_PEERS_SQL =
   "UPDATE desktop_peers SET state = 'revoked', revoked_at = ?, updated_at = ? WHERE (primary_desktop_id = ? OR executor_desktop_id = ?) AND state != 'revoked'";

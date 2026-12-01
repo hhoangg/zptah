@@ -176,13 +176,25 @@ export class DesktopRoom extends DurableObject<Env> {
         return new Response(null, { status: 101, webSocket: client });
       }
       this.#sweepExpired(true);
+      // A peer id that dials again has lost its old socket (a half-open connection looks alive here until the next ping
+      // times out): the old socket is closed REPLACED, like the desktop role, and the new one is accepted. The old
+      // client reconnects once at once and then backs off (4009), so a live second instance cannot spin. The cap of
+      // peer sockets below counts DIFFERENT peer ids: a stale socket never makes a re-dial look like a third peer.
+      if (peer) {
+        for (const old of this.#live(`device:${id}`)) {
+          if (this.#att(old)?.peer !== true) continue;
+          this.#markGone(old);
+          this.#close(old, CloseCodes.REPLACED);
+          logClose("device", CloseCodes.REPLACED);
+        }
+      }
       const sockets = this.#devices();
       // Peer sockets are counted apart from browser sockets: 16 browsers and 2 peers fit in one room.
       const same = sockets.filter((ws) => this.#att(ws)?.deviceId === id).length;
       let full: boolean;
       if (peer) {
         const peers = sockets.filter((ws) => this.#att(ws)?.peer === true).length;
-        full = peers >= ROOM_QUOTAS.peerSocketsPerRoom || same >= ROOM_QUOTAS.peerSocketsPerPeer;
+        full = peers >= ROOM_QUOTAS.peerSocketsPerRoom;
       } else {
         const browsers = sockets.filter((ws) => this.#att(ws)?.peer !== true);
         const pendingSockets = browsers.filter((ws) => this.#att(ws)?.grantState === "pending").length;

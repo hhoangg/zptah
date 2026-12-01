@@ -72,12 +72,18 @@ impl ChiefSettings {
     }
 
     fn submit_link(&mut self, cx: &mut Context<Self>) {
-        let Some(input) = self.desktops.link.take() else {
+        let Some(input) = self.desktops.link.clone() else {
             return;
         };
         let ticket = input.read(cx).content.to_string();
-        self.monos
+        // The ticket is one-time: the dialog (and the text in it) closes only once the claim was
+        // sent, so a busy sync or a down service does not cost the owner a new ticket.
+        let done = self
+            .monos
             .update(cx, |monos, cx| monos.peer_link_ticket(&ticket, cx));
+        if done {
+            self.desktops.link = None;
+        }
         cx.notify();
     }
 

@@ -18,7 +18,7 @@ import { randomToken, sha256Hex, toBase64Url } from "../../lib/crypto.ts";
 import { clientIp, ipHash } from "../../lib/ip.ts";
 import { nowSeconds } from "../../lib/time.ts";
 import { requireAuth } from "../../middleware/auth.ts";
-import { closePeerSockets, primaryPeersOf, REVOKE_PRIMARY_PEER_TOKENS_SQL, RESET_PRIMARY_PEERS_SQL } from "../peers/revoke.ts";
+import { closePeerSockets, primaryPeersOf, REVOKE_PRIMARY_PEER_TOKENS_SQL, RESET_PRIMARY_PEERS_SQL, CLEAR_EXECUTOR_CLAIMS_SQL } from "../peers/revoke.ts";
 import { revokeInRooms } from "../../relay/rooms.ts";
 import { auditStatement, PREVIOUS_CHANGED } from "../audit/audit.ts";
 import { TOKEN_SCOPES } from "../desktops/token.ts";
@@ -268,12 +268,14 @@ export const pairApprove: Handler<AppEnv> = async (c) => {
       // The new key is a new primary for every executor: its peer tokens are revoked and its links go back to `pending`.
       c.env.DB.prepare(`${REVOKE_PRIMARY_PEER_TOKENS_SQL} AND ${REPLACE_GUARD}`).bind(now, desktopId, ...guard),
       c.env.DB.prepare(`${RESET_PRIMARY_PEERS_SQL} AND ${REPLACE_GUARD}`).bind(now, desktopId, ...guard),
+      // The new key is also a new executor: the claim tickets of the links it serves are void.
+      c.env.DB.prepare(`${CLEAR_EXECUTOR_CLAIMS_SQL} AND ${REPLACE_GUARD}`).bind(desktopId, ...guard),
       c.env.DB.prepare(APPROVE_REPLACE_SQL).bind(user.id, desktopId, row.id, now, desktopId, user.id),
       auditStatement(c.env, { action: "pairing.approve", actorUserId: user.id, targetType: "desktop", targetId: desktopId, meta: { desktopId, replaced: true } }, PREVIOUS_CHANGED),
       // After the audit row, which reads `changes()` of the approval above.
       c.env.DB.prepare(DENY_OTHER_APPROVED_SQL).bind(desktopId, row.id, row.id, desktopId),
     ]);
-    if (results[5]?.meta.changes !== 1) return approveFailure(c, code, now, true);
+    if (results[6]?.meta.changes !== 1) return approveFailure(c, code, now, true);
     await revokeInRooms(c.env, [desktopId], { all: true }, REVOKED);
     await closePeerSockets(c.env, peers);
     return respond(c, PairApproveResponse, { desktopId, name: target.name });

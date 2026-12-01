@@ -136,6 +136,25 @@ describe("POST /api/desktops/:id/peers", () => {
     expect((await claim(s, s.primary.token, first.peerId, first.ticket)).status).toBe(404);
   });
 
+  it("revokes the earlier link and its tokens before closing its sockets, and answers 502 without a new row when the room fails", async () => {
+    const s = await setup();
+    const first = await confirmedLink(s);
+    s.room.fail.revoke = true;
+    const failed = await link(s);
+    expect(failed.status).toBe(502);
+    // The earlier row is not gone while a socket of it may be open: it is revoked, with its tokens.
+    expect(await row(first.peerId)).toMatchObject({ state: "revoked" });
+    expect((await tokensOf(first.peerId)).every((t) => t.revoked_at !== null)).toBe(true);
+    const rows = await env.DB.prepare("SELECT id FROM desktop_peers WHERE primary_desktop_id = ? AND executor_desktop_id = ?").bind(s.primary.desktopId, s.executor.desktopId).all();
+    expect(rows.results).toHaveLength(1);
+    // The room is back: the retry closes the revoked row's sockets again and links.
+    s.room.fail.revoke = false;
+    const second = await linked(s);
+    expect(second.peerId).not.toBe(first.peerId);
+    expect(await row(first.peerId)).toBeNull();
+    expect(await row(second.peerId)).toMatchObject({ state: "pending" });
+  });
+
   it("never deletes the earlier link when a desktop was revoked after the ownership check", async () => {
     const s = await setup();
     const first = await confirmedLink(s);
@@ -197,6 +216,29 @@ describe("POST /api/desktop/peers/:peerId/claim", () => {
     expect(await tokensOf(l.peerId)).toHaveLength(1);
     const listed = (await (await authedCall(s.mine.session, peersPath(s.executor.desktopId), {}, s.roomEnv)).json()) as { peers: { claimable: boolean }[] };
     expect(listed.peers[0]?.claimable).toBe(false);
+  });
+
+  it("lets exactly one of two parallel claims win: one 200, one 404, one token, one audit row", async () => {
+    const s = await setup();
+    const l = await linked(s);
+    const [a, b] = await Promise.all([claim(s, s.primary.token, l.peerId, l.ticket), claim(s, s.primary.token, l.peerId, l.ticket)]);
+    expect([a.status, b.status].sort()).toEqual([200, 404]);
+    expect(await tokensOf(l.peerId)).toHaveLength(1);
+    expect((await auditOf(l.peerId)).filter((e) => e.action === "peer.claim")).toHaveLength(1);
+  });
+
+  it("audits peer.claim as the primary desktop with ids only, never the ticket or the token", async () => {
+    const s = await setup();
+    const l = await linked(s);
+    const res = await claim(s, s.primary.token, l.peerId, l.ticket);
+    const { peerToken } = (await res.json()) as { peerToken: string };
+    const claimed = (await auditOf(l.peerId)).filter((e) => e.action === "peer.claim");
+    expect(claimed).toEqual([{ action: "peer.claim", actorKind: "desktop", meta: { peerId: l.peerId, primaryDesktopId: s.primary.desktopId, executorDesktopId: s.executor.desktopId } }]);
+    expect(JSON.stringify(claimed)).not.toContain(l.ticket);
+    expect(JSON.stringify(claimed)).not.toContain(peerToken);
+    // A refused claim writes nothing.
+    expect((await claim(s, s.primary.token, l.peerId, "not-the-ticket")).status).toBe(404);
+    expect((await auditOf(l.peerId)).filter((e) => e.action === "peer.claim")).toHaveLength(1);
   });
 
   it("refuses a wrong ticket, another desktop's token, the executor's own token, and a missing or foreign token", async () => {
@@ -461,6 +503,23 @@ describe("what ending a desktop does to its peer links", () => {
     const l = await confirmedLink(s);
     expect((await tokenCall("/api/desktop/me", s.executor.token, { method: "DELETE" }, s.roomEnv)).status).toBe(200);
     expect((await tokensOf(l.peerId)).every((t) => t.revoked_at !== null)).toBe(true);
+  });
+
+  it("DELETE /api/desktop/me of the executor voids the unused claim tickets of the links it serves", async () => {
+    const s = await setup();
+    const l = await linked(s);
+    expect(await row(l.peerId)).toMatchObject({ claim_hash: expect.any(String) });
+    expect((await tokenCall("/api/desktop/me", s.executor.token, { method: "DELETE" }, s.roomEnv)).status).toBe(200);
+    expect(await row(l.peerId)).toMatchObject({ claim_hash: null, claim_expires_at: null });
+    expect((await claim(s, s.primary.token, l.peerId, l.ticket)).status).toBe(404);
+  });
+
+  it("re-pairing the executor voids the unused claim tickets of the links it serves", async () => {
+    const s = await setup();
+    const l = await linked(s);
+    await pairDesktop(s.mine, { replaces: s.executor.desktopId, testEnv: s.roomEnv });
+    expect(await row(l.peerId)).toMatchObject({ claim_hash: null, claim_expires_at: null });
+    expect((await claim(s, s.primary.token, l.peerId, l.ticket)).status).toBe(404);
   });
 
   it("DELETE /api/desktops/:id of the primary revokes tokens and rows and closes the peer sockets", async () => {

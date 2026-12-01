@@ -68,8 +68,10 @@ pub struct PeerStatus {
     pub denied: Vec<peer_access::PeerDenyEntry>,
 }
 
-/// How long the app has to answer a peer's call.
-const PEER_REPLY_WAIT: Duration = Duration::from_secs(25);
+/// How long the app has to answer a peer's call. It is shorter than the primary's
+/// `CALL_TIMEOUT`, so the primary reads the "busy" answer of a timeout (which it treats as
+/// unknown for a send) instead of timing out first.
+const PEER_REPLY_WAIT: Duration = Duration::from_secs(15);
 
 impl MobileHost {
     /// The peers, for Settings. One short lock, no I/O.
@@ -598,7 +600,20 @@ impl MobileHost {
         }
         match tokio::time::timeout(PEER_REPLY_WAIT, receive).await {
             Ok(Ok(result)) => result,
+            // No answer in time: the app may still have taken the call, so this is a "busy" the
+            // primary reads as unknown for a send, not as a refusal.
             _ => Err(Denial::new(Code::Busy)),
         }
+    }
+}
+
+#[cfg(test)]
+mod reply_wait_tests {
+    #[test]
+    fn the_executor_gives_up_before_the_primary_does() {
+        assert!(
+            super::PEER_REPLY_WAIT < crate::mobile::peer_link::client::CALL_TIMEOUT,
+            "the executor must answer before the primary's call timeout"
+        );
     }
 }

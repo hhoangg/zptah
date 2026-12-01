@@ -102,13 +102,15 @@ impl Monos {
             .map(|mono| SourceMono {
                 id: mono.id.clone(),
                 name: mono.label(),
-                status: if mono.unavailable_session.is_some() {
-                    "unavailable"
-                } else if self.chats.get(&mono.id).is_some_and(|c| c.read(cx).busy) {
-                    "busy"
-                } else {
-                    "idle"
-                }
+                status: monocode_core::mobile::peer_wire::canonical_status(
+                    if mono.unavailable_session.is_some() {
+                        "unavailable"
+                    } else if self.chats.get(&mono.id).is_some_and(|c| c.read(cx).busy) {
+                        "busy"
+                    } else {
+                        "idle"
+                    },
+                )
                 .to_owned(),
                 projects: mono
                     .projects

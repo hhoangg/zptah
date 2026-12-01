@@ -212,14 +212,33 @@ describe("peer quotas, apart from browsers", () => {
     await closeAll(peer, ...browsers);
   });
 
-  it("allows 1 socket per peer id: a second socket of the same peer closes 4010", async () => {
+  it("replaces the stale socket of a peer id that dials again: the old one closes 4009, the new one is accepted", async () => {
     const f = await seedPeerRoom();
     const first = await connectPeer(f.desktopId, f.peerToken);
     await first.until(() => first.ctrl().length === 1);
     const again = await connectPeer(f.desktopId, f.peerToken);
-    expect(await again.closed(1000)).toBe(4010);
-    expect(first.closeCode).toBeNull();
-    await closeAll(first);
+    expect(await first.closed(1000)).toBe(4009);
+    await again.until(() => again.ctrl().length === 1);
+    expect(again.closeCode).toBeNull();
+    await closeAll(again);
+  });
+
+  it("does not take a re-dial of a peer id for a third peer: the room holds 2 different peers and the re-dial still joins", async () => {
+    const f = await seedPeerRoom();
+    const second = await addSecondPeer(f);
+    const a = await connectPeer(f.desktopId, f.peerToken);
+    const b = await connectPeer(f.desktopId, second.peerToken);
+    await a.until(() => a.ctrl().length === 1);
+    await b.until(() => b.ctrl().length === 1);
+    const redial = await connectPeer(f.desktopId, f.peerToken);
+    expect(await a.closed(1000)).toBe(4009);
+    await redial.until(() => redial.ctrl().length === 1);
+    expect(redial.closeCode).toBeNull();
+    expect(b.closeCode).toBeNull();
+    // Still two different peers at most: a third distinct peer closes 4010.
+    const third = await addSecondPeer(f);
+    expect(await (await connectPeer(f.desktopId, third.peerToken)).closed(1000)).toBe(4010);
+    await closeAll(redial, b);
   });
 
   it("does not count pending peers against the pending-device cap of the browsers", async () => {

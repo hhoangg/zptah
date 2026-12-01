@@ -25,6 +25,10 @@ use crate::mobile::web_link::WebState;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::time::Duration;
+
+/// How long the primary waits for the answer to one call. The executor gives the app a shorter
+/// time (`PEER_REPLY_WAIT`), so its "busy" answer always arrives before this timeout fires.
+pub const CALL_TIMEOUT: Duration = Duration::from_secs(20);
 use zeroize::Zeroizing;
 
 /// How a connection of the transport ended.
@@ -97,7 +101,7 @@ impl Default for LinkTiming {
             penalty: Duration::from_secs(60),
             stable: Duration::from_secs(30),
             connect: Duration::from_secs(15),
-            call: Duration::from_secs(20),
+            call: CALL_TIMEOUT,
         }
     }
 }
@@ -704,6 +708,10 @@ pub fn send_outcome(result: &CallResult) -> SendOutcome {
             None => SendOutcome::Unknown,
         },
         // The executor's policy refused the call itself (revoked, read only, ...).
+        // `busy` is also what the executor answers when the app did not reply in time, after it
+        // may have taken the command: not delivered cannot be told from delivered, so the
+        // proposal is `Unknown` and `peer.command.status` resolves it.
+        CallResult::Failed { code, .. } if code.as_deref() == Some("busy") => SendOutcome::Unknown,
         CallResult::Failed { error, code } => SendOutcome::Refused(
             code.clone()
                 .unwrap_or_else(|| error.chars().take(64).collect()),

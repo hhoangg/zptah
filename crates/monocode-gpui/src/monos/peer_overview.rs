@@ -5,7 +5,7 @@
 //! the machine's name, and the rows and bytes are capped. Nothing is drawn from model text.
 use monocode_core::mobile::{
     peer_link::LinkState,
-    peer_wire::{ExecutorSnapshot, StatusResult, StatusRow},
+    peer_wire::{ExecutorSnapshot, StatusResult, StatusRow, canonical_status},
     policy::Permission,
 };
 use monocode_core::mono::{browser::defense, chief};
@@ -223,7 +223,7 @@ pub(super) fn machine_value(
             json!({
                 "id": m.mono_id,
                 "name": fenced(&m.name, NAME_CHARS, &nonce),
-                "status": clean_line(&m.status, 16),
+                "status": canonical_status(&m.status),
                 "projects": m.projects.iter().take(32)
                     .map(|p| fenced(&p.name, PROJECT_CHARS, &nonce))
                     .collect::<Vec<_>>(),

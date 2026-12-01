@@ -43,6 +43,7 @@ const AUDIT_TITLES: Record<string, string> = {
   "device.revoke": "Device removed",
   "grant.change": "Device access changed",
   "peer.link": "Desktop linked to read another desktop",
+  "peer.claim": "Desktop took its link ticket",
   "peer.confirm": "Linked desktop confirmed",
   "peer.revoke": "Linked desktop revoked",
   "peer.scope": "Linked desktop permission changed",
