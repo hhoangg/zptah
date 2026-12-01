@@ -38,6 +38,7 @@ fn row(kind: DeviceKind, permission: Permission, fingerprint: &str) -> Device {
         server_device_id: (kind == DeviceKind::Web).then(|| "srv-1".to_owned()),
         created_at: None,
         last_seen: None,
+        accept_commands: false,
     }
 }
 

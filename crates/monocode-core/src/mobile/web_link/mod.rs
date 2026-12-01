@@ -175,6 +175,8 @@ struct Shared {
     state: Mutex<(WebState, Option<String>)>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pending: grants::PendingGrants,
+    /// Peer desktops the server lists as waiting for the owner's confirmation here.
+    pending_peers: grants::PendingGrants,
     generation: AtomicU64,
     facts: Mutex<Option<Facts>>,
     pairing: Mutex<Option<Pairing>>,
@@ -273,6 +275,7 @@ impl WebLink {
         lock(&self.shared.access_changes).clear();
         lock(&self.shared.hidden).clear();
         self.shared.pending.clear();
+        self.shared.pending_peers.clear();
     }
 
     pub(crate) fn forget_facts(&self) {
@@ -410,6 +413,13 @@ impl WebLink {
 
     pub(crate) fn pending(&self) -> &grants::PendingGrants {
         &self.shared.pending
+    }
+
+    /// The peer desktops waiting for the owner's confirmation (fingerprint to name and peer id).
+    /// The grant sync of the peers fills it; the session table sees them as `Pending` rows of
+    /// kind `Peer`.
+    pub fn pending_peers(&self) -> &grants::PendingGrants {
+        &self.shared.pending_peers
     }
 
     fn is_running(&self) -> bool {

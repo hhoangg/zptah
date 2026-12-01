@@ -1,0 +1,284 @@
+//! The wire shapes of the desktop peer link: the `peer.*` request and result documents a
+//! primary desktop and an executor desktop exchange over the Noise transport of the web link
+//! (spec `2026-12-01-multi-desktop-chief`, "Wire methods"). Everything is camelCase JSON.
+//!
+//! This is not `mono/peers.rs`, which is Mono-to-Mono messaging on one machine, and nothing
+//! here imports it.
+use crate::mono::chief::ProposalState;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// The protocol version of `peer.hello`.
+pub const PROTO: u32 = 1;
+
+pub const HELLO: &str = "peer.hello";
+pub const ROSTER: &str = "peer.roster";
+pub const STATUS: &str = "peer.status";
+pub const COMMAND_SEND: &str = "peer.command.send";
+pub const COMMAND_STATUS: &str = "peer.command.status";
+
+/// The most sessions one Mono lists in a `peer.roster` answer.
+pub const MAX_SESSIONS_PER_MONO: usize = 500;
+/// The most Monos a `peer.roster` answer lists.
+pub const MAX_ROSTER_MONOS: usize = 64;
+/// The most rows a `peer.status` answer holds (same cap as `chief.overview`).
+pub const STATUS_MAX: usize = crate::mono::chief::OVERVIEW_MAX;
+pub const STATUS_DEFAULT: usize = crate::mono::chief::OVERVIEW_DEFAULT;
+
+/// Why an executor refuses `peer.command.send`. The wire carries the text of [`Refusal::as_str`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// Primary side: no handshake or no answer in time. Never sent by an executor.
+    Offline,
+    /// More than 20 commands from this peer in 10 minutes.
+    Rate,
+    /// `createdAt` is outside the clock window.
+    Clock,
+    /// The peer is revoked, denied or not confirmed (or the feature is off).
+    Revoked,
+    /// The executor's "Desktop peers" feature is off.
+    Disabled,
+    /// The executor's "accept peer commands" toggle or the row's `acceptCommands` is off.
+    NotAccepting,
+    /// The peer has `read` only.
+    ReadOnly,
+    /// The Mono or the session is outside the peer's selection.
+    NotSelected,
+    UnknownMono,
+    UnknownSession,
+    /// A malformed request (bad id, empty or oversized instruction).
+    Invalid,
+    /// The Mono's chat is not available.
+    Unavailable,
+}
+
+impl Refusal {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Offline => "offline",
+            Self::Rate => "rate",
+            Self::Clock => "clock",
+            Self::Revoked => "revoked",
+            Self::Disabled => "disabled",
+            Self::NotAccepting => "notAccepting",
+            Self::ReadOnly => "readOnly",
+            Self::NotSelected => "notSelected",
+            Self::UnknownMono => "unknownMono",
+            Self::UnknownSession => "unknownSession",
+            Self::Invalid => "invalid",
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
+// ---- peer.hello ----
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Hello {
+    pub proto: u32,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HelloResult {
+    pub proto: u32,
+    pub desktop_id: String,
+    pub name: String,
+    pub version: String,
+}
+
+// ---- peer.roster ----
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectRef {
+    pub id: String,
+    pub name: String,
+}
+
+/// One Mono of the executor inside the peer's selection. `session_ids` are the sessions the
+/// Mono owns (a launch that is not dismissed) inside the selected projects: what the primary
+/// reads owners from (`chief::owners_of_remote`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RosterMono {
+    pub mono_id: String,
+    pub name: String,
+    pub status: String,
+    pub projects: Vec<ProjectRef>,
+    pub can_command: bool,
+    #[serde(default)]
+    pub session_ids: Vec<i64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RosterResult {
+    pub monos: Vec<RosterMono>,
+}
+
+/// The last `peer.roster` answer of one executor with the time the primary took it. Stored in
+/// `peer-links` and read by the Chief to route and to refuse at propose time.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutorSnapshot {
+    /// Unix milliseconds on the primary's clock.
+    pub taken_at: u64,
+    pub monos: Vec<RosterMono>,
+}
+
+impl ExecutorSnapshot {
+    pub fn new(taken_at: u64, roster: RosterResult) -> Self {
+        Self {
+            taken_at,
+            monos: roster.monos,
+        }
+    }
+    /// Milliseconds since the snapshot was taken (0 when the clock went back).
+    pub fn age_ms(&self, now_ms: u64) -> u64 {
+        now_ms.saturating_sub(self.taken_at)
+    }
+    /// Whether the snapshot is older than `max_age_ms`.
+    pub fn is_stale(&self, now_ms: u64, max_age_ms: u64) -> bool {
+        self.age_ms(now_ms) > max_age_ms
+    }
+    pub fn mono(&self, mono_id: &str) -> Option<&RosterMono> {
+        self.monos.iter().find(|m| m.mono_id == mono_id)
+    }
+}
+
+// ---- peer.status ----
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusRequest {
+    #[serde(default)]
+    pub mono_id: Option<String>,
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusRow {
+    pub session_id: i64,
+    pub title: String,
+    pub project: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub busy: bool,
+    pub updated_at: u64,
+    pub owners: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusResult {
+    pub rows: Vec<StatusRow>,
+    /// More rows existed than were returned.
+    pub cut: bool,
+}
+
+// ---- peer.command.* ----
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandSend {
+    pub proposal_id: String,
+    pub mono_id: String,
+    pub session_id: i64,
+    pub instruction: String,
+    /// Unix milliseconds on the primary's clock, checked against the executor's clock window.
+    pub created_at: u64,
+}
+
+/// The answer of `peer.command.send`: `{"state":"queuedAtMono"}` or `{"refused":"<reason>"}`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SendReply {
+    QueuedAtMono,
+    Refused(String),
+}
+
+impl SendReply {
+    pub fn refused(reason: Refusal) -> Self {
+        Self::Refused(reason.as_str().to_owned())
+    }
+    pub fn to_value(&self) -> Value {
+        match self {
+            Self::QueuedAtMono => serde_json::json!({"state": "queuedAtMono"}),
+            Self::Refused(reason) => serde_json::json!({"refused": reason}),
+        }
+    }
+    /// Reads an answer. Anything that is not exactly one of the two documents is `None`.
+    pub fn from_value(value: &Value) -> Option<Self> {
+        if let Some(reason) = value.get("refused").and_then(Value::as_str) {
+            return Some(Self::Refused(reason.chars().take(64).collect()));
+        }
+        (value.get("state").and_then(Value::as_str) == Some("queuedAtMono"))
+            .then_some(Self::QueuedAtMono)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandStatusRequest {
+    pub proposal_id: String,
+}
+
+/// The answer of `peer.command.status`. `state` is `queuedAtMono`, `queuedInSession`, `sent`,
+/// `refused`, `notAttempted`, `failed`, or `notFound` when the executor holds no such record.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandStatus {
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl CommandStatus {
+    pub fn not_found() -> Self {
+        Self {
+            state: "notFound".into(),
+            reason: None,
+        }
+    }
+    /// The status an executor reports for the state of one of its records.
+    pub fn from_state(state: &ProposalState) -> Self {
+        let (name, reason) = match state {
+            ProposalState::QueuedAtMono => ("queuedAtMono", None),
+            ProposalState::QueuedInSession => ("queuedInSession", None),
+            ProposalState::Sent => ("sent", None),
+            ProposalState::Refused(reason) => ("refused", Some(reason.clone())),
+            ProposalState::NotAttempted => ("notAttempted", None),
+            ProposalState::Failed(reason) => ("failed", Some(reason.clone())),
+            // An executor record is never waiting for an owner, cancelled or queued at a peer.
+            ProposalState::AwaitingOwner
+            | ProposalState::Cancelled
+            | ProposalState::QueuedAtPeer
+            | ProposalState::Unknown => ("failed", Some("unexpected".to_owned())),
+        };
+        Self {
+            state: name.into(),
+            reason,
+        }
+    }
+    /// The state the primary stores for this report, or `None` for text it does not know.
+    /// An executor that holds no record never took the command: `Refused("notDelivered")`.
+    pub fn into_state(self) -> Option<ProposalState> {
+        let reason = || self.reason.clone().unwrap_or_default();
+        Some(match self.state.as_str() {
+            "queuedAtMono" => ProposalState::QueuedAtMono,
+            "queuedInSession" => ProposalState::QueuedInSession,
+            "sent" => ProposalState::Sent,
+            "refused" => ProposalState::Refused(reason()),
+            "notAttempted" => ProposalState::NotAttempted,
+            "failed" => ProposalState::Failed(reason()),
+            "notFound" => ProposalState::Refused("notDelivered".into()),
+            _ => return None,
+        })
+    }
+}

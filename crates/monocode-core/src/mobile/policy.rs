@@ -18,6 +18,9 @@ use std::sync::RwLock;
 pub enum DeviceKind {
     Phone,
     Web,
+    /// A desktop of the same account acting as a device (the primary of the desktop peers
+    /// feature). It may call only [`PEER_METHODS`] and never a `chief.*` method.
+    Peer,
 }
 
 /// What a device may do: `Read` devices get `read_only` for control methods.
@@ -41,6 +44,23 @@ pub struct DeviceContext {
 }
 
 impl DeviceContext {
+    /// The context of a peer desktop. A peer must have explicit selections: `None`, which means
+    /// "all" for a phone or a browser, is refused here.
+    pub fn peer(
+        id: &str,
+        permission: Permission,
+        projects: Option<Vec<String>>,
+        monos: Option<Vec<String>>,
+    ) -> Option<Self> {
+        Some(Self {
+            id: id.to_owned(),
+            kind: DeviceKind::Peer,
+            permission,
+            projects: Some(projects?),
+            monos: Some(monos?),
+        })
+    }
+
     /// A paired QUIC phone, as the host treats it today: it may control, and
     /// sees every project and Mono.
     pub fn phone(device: &Device) -> Self {
@@ -598,7 +618,101 @@ fn names_the_chief(method: &str, params: &Value) -> bool {
 /// Whether a device with `selection` may see the Chief at all. The Chief reads every session of
 /// every project, so a device narrowed to some projects or Monos never gets it.
 pub fn chief_visible(device: &DeviceContext) -> bool {
-    device.projects.is_none() && device.monos.is_none()
+    device.kind != DeviceKind::Peer && device.projects.is_none() && device.monos.is_none()
+}
+
+/// The methods a peer desktop may call, with their class. Separate from [`METHODS`]: a peer
+/// is refused every method of that table (and so every `chief.*`), and a phone or a browser
+/// is refused every method of this one.
+pub const PEER_METHODS: &[Entry] = &[
+    app("peer.hello", Class::Read),
+    app("peer.roster", Class::Read),
+    app("peer.status", Class::Read),
+    app("peer.command.send", Class::Control),
+    app("peer.command.status", Class::Read),
+];
+
+/// The row of `method` in [`PEER_METHODS`].
+pub fn peer_entry(method: &str) -> Option<&'static Entry> {
+    PEER_METHODS.iter().find(|entry| entry.name == method)
+}
+
+/// The desktop's toggles for the desktop peers feature. Both default to off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PeerFlags {
+    /// The master switch "Allow another desktop of mine to read status".
+    pub enabled: bool,
+    /// "Accept commands from peers": the executor's own opt-in for `peer.command.send`.
+    pub accept_peer_commands: bool,
+}
+
+/// Whether a peer may be served at all: it must be a peer with explicit selections of projects
+/// and Monos. The peer counterpart of [`chief_visible`].
+pub fn peer_visible(device: &DeviceContext) -> bool {
+    device.kind == DeviceKind::Peer && device.projects.is_some() && device.monos.is_some()
+}
+
+/// The rule of `peer.command.send`: the peer has `control`, the executor's own toggle
+/// ("accept peer commands") is on, and the row's `acceptCommands` is on. A read-only peer is
+/// refused whatever the toggles say.
+pub fn peer_command_allowed(device: &Device, flags: &PeerFlags) -> Result<(), Denial> {
+    if device.kind != DeviceKind::Peer {
+        return Err(Denial::new(Code::Forbidden));
+    }
+    if device.permission != Permission::Control {
+        return Err(Denial::new(Code::ReadOnly));
+    }
+    if !flags.accept_peer_commands || !device.accept_commands {
+        return Err(Denial::new(Code::Disabled));
+    }
+    Ok(())
+}
+
+/// Checks a peer's call before it runs. Order: the device is a peer with selections, the method
+/// is in [`PEER_METHODS`], the feature is on, the class (and for a command every toggle), then the
+/// Mono and project the call names must be inside the selection.
+pub fn authorize_peer(
+    device: &Device,
+    method: &str,
+    params: &Value,
+    flags: &PeerFlags,
+) -> Result<(), Denial> {
+    if device.kind != DeviceKind::Peer {
+        return Err(Denial::new(Code::Forbidden));
+    }
+    let Some(context) = DeviceContext::peer(
+        &device.id,
+        device.permission,
+        device.projects.clone(),
+        device.monos.clone(),
+    ) else {
+        return Err(Denial::new(Code::NotSelected));
+    };
+    if !peer_visible(&context) {
+        return Err(Denial::new(Code::NotSelected));
+    }
+    let Some(entry) = peer_entry(method) else {
+        return Err(Denial::new(Code::Forbidden));
+    };
+    if !flags.enabled {
+        return Err(Denial::new(Code::Disabled));
+    }
+    if entry.class == Class::Control {
+        peer_command_allowed(device, flags)?;
+    }
+    for (key, list) in [
+        ("monoId", &context.monos),
+        ("project", &context.projects),
+        ("projectId", &context.projects),
+    ] {
+        if let Some(id) = params[key].as_str() {
+            if !listed(list, id) {
+                return Err(Denial::new(Code::NotSelected));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The rule of `chief.proposal.send`, checked by the app with the Chief's own setting
@@ -683,6 +797,11 @@ pub fn authorize_full(
     approvals_gate: bool,
     terminal_on: bool,
 ) -> Result<(), Denial> {
+    // A peer desktop has its own table (`PEER_METHODS`, see `authorize_peer`): no method of the
+    // phone and browser table is ever open to it, whatever the class says.
+    if device.kind == DeviceKind::Peer {
+        return Err(Denial::new(Code::Forbidden));
+    }
     // Fail closed: a method with no class is unsupported, whoever answers it.
     let Some(access) = classify(method, params) else {
         return Err(Denial::new(Code::Unsupported));
@@ -1292,6 +1411,7 @@ mod tests {
             server_device_id: None,
             created_at: None,
             last_seen: None,
+            accept_commands: false,
         };
         let phone = DeviceContext::phone(&device);
         assert_eq!(phone.kind, DeviceKind::Phone);
@@ -2316,6 +2436,7 @@ mod tests {
             server_device_id: None,
             created_at: None,
             last_seen: None,
+            accept_commands: false,
         };
         let flags = PolicyFlags::default();
         let has = |device: &Device, name: &str| {
@@ -2349,6 +2470,7 @@ mod tests {
             server_device_id: None,
             created_at: None,
             last_seen: None,
+            accept_commands: false,
         };
         let flags = PolicyFlags::default();
         let has = |device: &Device| {
@@ -2370,5 +2492,327 @@ mod tests {
         // The desktop's own list never carries it.
         assert!(!capabilities(&flags).iter().any(|name| name == "terminal"));
         install_settings(before);
+    }
+
+    // ---- Peer desktops ----
+
+    fn peer_row(permission: Permission, accept: bool) -> Device {
+        Device {
+            id: "peer-row".into(),
+            name: "Studio".into(),
+            fingerprint: "ab12".into(),
+            push: None,
+            kind: DeviceKind::Peer,
+            permission,
+            projects: Some(vec!["p1".into()]),
+            monos: Some(vec!["m1".into()]),
+            server_device_id: Some("peer-1".into()),
+            created_at: None,
+            last_seen: None,
+            accept_commands: accept,
+        }
+    }
+
+    const PEER_ON: PeerFlags = PeerFlags {
+        enabled: true,
+        accept_peer_commands: true,
+    };
+
+    #[test]
+    fn a_peer_device_kind_is_written_lowercase() {
+        assert_eq!(
+            serde_json::to_value(DeviceKind::Peer).unwrap(),
+            json!("peer")
+        );
+        assert_eq!(
+            serde_json::from_value::<DeviceKind>(json!("peer")).unwrap(),
+            DeviceKind::Peer
+        );
+    }
+
+    #[test]
+    fn a_peer_context_needs_both_selections() {
+        let list = Some(vec!["x".to_owned()]);
+        assert!(DeviceContext::peer("d", Permission::Read, None, None).is_none());
+        assert!(DeviceContext::peer("d", Permission::Read, list.clone(), None).is_none());
+        assert!(DeviceContext::peer("d", Permission::Read, None, list.clone()).is_none());
+        let context = DeviceContext::peer("d", Permission::Control, list.clone(), Some(vec![]))
+            .expect("explicit selections, even an empty one");
+        assert_eq!(context.kind, DeviceKind::Peer);
+        assert_eq!(context.projects, list);
+        assert_eq!(context.monos, Some(vec![]));
+        assert!(peer_visible(&context));
+        // A literal peer context with a missing selection is not visible either.
+        let mut literal = context.clone();
+        literal.monos = None;
+        assert!(!peer_visible(&literal));
+        // Phones and browsers are never peers.
+        assert!(!peer_visible(&ctx(DeviceKind::Web, Permission::Control)));
+    }
+
+    #[test]
+    fn the_peer_table_is_separate_from_the_browser_table() {
+        let names: Vec<&str> = PEER_METHODS.iter().map(|e| e.name).collect();
+        assert_eq!(
+            names,
+            [
+                "peer.hello",
+                "peer.roster",
+                "peer.status",
+                "peer.command.send",
+                "peer.command.status"
+            ]
+        );
+        for entry in PEER_METHODS {
+            assert!(
+                super::entry(entry.name).is_none(),
+                "{} is also in METHODS",
+                entry.name
+            );
+            assert_eq!(peer_entry(entry.name).unwrap().name, entry.name);
+        }
+        assert_eq!(
+            peer_entry("peer.command.send").unwrap().class,
+            Class::Control
+        );
+        for read in [
+            "peer.hello",
+            "peer.roster",
+            "peer.status",
+            "peer.command.status",
+        ] {
+            assert_eq!(peer_entry(read).unwrap().class, Class::Read, "{read}");
+        }
+        assert!(peer_entry("workspace.list").is_none());
+        // No browser or phone may call a peer method: it is not in the table they use.
+        for kind in [DeviceKind::Phone, DeviceKind::Web] {
+            for entry in PEER_METHODS {
+                assert_eq!(
+                    call(&ctx(kind, Permission::Control), entry.name, json!({}), &ON),
+                    Some(Code::Unsupported),
+                    "{kind:?} {}",
+                    entry.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_peer_can_call_no_method_of_the_browser_table_and_never_a_chief_method() {
+        let mut checked = 0;
+        for permission in [Permission::Read, Permission::Control] {
+            for (projects, monos) in [
+                (Some(vec!["p1".to_owned()]), Some(vec!["m1".to_owned()])),
+                (Some(vec![]), Some(vec![])),
+                // A literal context with no selection, as a bug elsewhere might build it.
+                (None, None),
+            ] {
+                let peer = DeviceContext {
+                    id: "peer-1".into(),
+                    kind: DeviceKind::Peer,
+                    permission,
+                    projects,
+                    monos,
+                };
+                for entry in METHODS {
+                    for params in [
+                        json!({}),
+                        json!({"conversationId": "chief"}),
+                        json!({"monoId": "m1", "projectId": "p1"}),
+                    ] {
+                        let denied = authorize_with(&peer, entry.name, &params, &ON, true);
+                        assert_eq!(
+                            denied.err().map(|d| d.code),
+                            Some(Code::Forbidden),
+                            "{} {permission:?}",
+                            entry.name
+                        );
+                        checked += 1;
+                    }
+                }
+                assert!(!chief_visible(&peer));
+            }
+        }
+        assert!(checked > 100);
+        assert!(METHODS.iter().any(|e| e.name.starts_with("chief.")));
+    }
+
+    #[test]
+    fn a_peer_is_served_only_the_peer_methods_and_only_with_the_feature_on() {
+        let row = peer_row(Permission::Control, true);
+        for entry in PEER_METHODS {
+            assert!(
+                authorize_peer(&row, entry.name, &json!({}), &PEER_ON).is_ok(),
+                "{}",
+                entry.name
+            );
+            let off = PeerFlags {
+                enabled: false,
+                accept_peer_commands: true,
+            };
+            assert_eq!(
+                authorize_peer(&row, entry.name, &json!({}), &off)
+                    .unwrap_err()
+                    .code,
+                Code::Disabled
+            );
+        }
+        // Every method of the browser table, `chief.*` included, is refused to a peer.
+        for entry in METHODS {
+            assert_eq!(
+                authorize_peer(&row, entry.name, &json!({}), &PEER_ON)
+                    .unwrap_err()
+                    .code,
+                Code::Forbidden,
+                "{}",
+                entry.name
+            );
+        }
+        assert_eq!(
+            authorize_peer(&row, "nothing.here", &json!({}), &PEER_ON)
+                .unwrap_err()
+                .code,
+            Code::Forbidden
+        );
+        // A browser row never passes the peer door.
+        let mut web = row.clone();
+        web.kind = DeviceKind::Web;
+        assert_eq!(
+            authorize_peer(&web, "peer.roster", &json!({}), &PEER_ON)
+                .unwrap_err()
+                .code,
+            Code::Forbidden
+        );
+    }
+
+    #[test]
+    fn a_peer_row_without_selections_is_refused_and_a_call_outside_them_is_not_selected() {
+        let mut row = peer_row(Permission::Control, true);
+        row.projects = None;
+        assert_eq!(
+            authorize_peer(&row, "peer.roster", &json!({}), &PEER_ON)
+                .unwrap_err()
+                .code,
+            Code::NotSelected
+        );
+        let mut row = peer_row(Permission::Control, true);
+        row.monos = None;
+        assert_eq!(
+            authorize_peer(&row, "peer.roster", &json!({}), &PEER_ON)
+                .unwrap_err()
+                .code,
+            Code::NotSelected
+        );
+        let row = peer_row(Permission::Control, true);
+        assert!(authorize_peer(
+            &row,
+            "peer.status",
+            &json!({"monoId": "m1", "project": "p1"}),
+            &PEER_ON
+        )
+        .is_ok());
+        for params in [
+            json!({"monoId": "other"}),
+            json!({"project": "other"}),
+            json!({"projectId": "other"}),
+        ] {
+            assert_eq!(
+                authorize_peer(&row, "peer.status", &params, &PEER_ON)
+                    .unwrap_err()
+                    .code,
+                Code::NotSelected,
+                "{params}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_read_peer_is_refused_the_command_method_whatever_the_toggles_say() {
+        let read = peer_row(Permission::Read, true);
+        assert_eq!(
+            authorize_peer(&read, "peer.command.send", &json!({}), &PEER_ON)
+                .unwrap_err()
+                .code,
+            Code::ReadOnly
+        );
+        for method in [
+            "peer.hello",
+            "peer.roster",
+            "peer.status",
+            "peer.command.status",
+        ] {
+            assert!(
+                authorize_peer(&read, method, &json!({}), &PEER_ON).is_ok(),
+                "{method}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_peer_command_rule_is_control_and_the_executor_toggle_and_the_row_flag() {
+        for permission in [Permission::Read, Permission::Control] {
+            for toggle in [false, true] {
+                for row_flag in [false, true] {
+                    let flags = PeerFlags {
+                        enabled: true,
+                        accept_peer_commands: toggle,
+                    };
+                    let result = peer_command_allowed(&peer_row(permission, row_flag), &flags);
+                    let expected = match (permission, toggle && row_flag) {
+                        (Permission::Read, _) => Some(Code::ReadOnly),
+                        (Permission::Control, false) => Some(Code::Disabled),
+                        (Permission::Control, true) => None,
+                    };
+                    assert_eq!(
+                        code(result),
+                        expected,
+                        "{permission:?} toggle={toggle} row={row_flag}"
+                    );
+                }
+            }
+        }
+        // Not a peer row: never.
+        let mut phone = peer_row(Permission::Control, true);
+        phone.kind = DeviceKind::Phone;
+        assert_eq!(
+            code(peer_command_allowed(&phone, &PEER_ON)),
+            Some(Code::Forbidden)
+        );
+        // The defaults are off.
+        assert_eq!(
+            PeerFlags::default(),
+            PeerFlags {
+                enabled: false,
+                accept_peer_commands: false
+            }
+        );
+    }
+
+    #[test]
+    fn a_device_row_keeps_accept_commands_off_the_file_until_it_is_on() {
+        let row = peer_row(Permission::Control, false);
+        let text = serde_json::to_value(&row).unwrap();
+        assert!(text.get("acceptCommands").is_none());
+        assert_eq!(text["kind"], "peer");
+        let on = serde_json::to_value(peer_row(Permission::Control, true)).unwrap();
+        assert_eq!(on["acceptCommands"], true);
+        let back: Device = serde_json::from_value(on).unwrap();
+        assert!(back.accept_commands);
+        // A row an older build wrote has no field and reads as off.
+        let old: Device = serde_json::from_value(text).unwrap();
+        assert!(!old.accept_commands);
+    }
+
+    #[test]
+    fn the_chief_rules_for_phones_and_browsers_are_unchanged_by_the_peer_kind() {
+        for kind in [DeviceKind::Phone, DeviceKind::Web] {
+            let all = ctx(kind, Permission::Control);
+            assert!(chief_visible(&all));
+            let mut narrowed = all.clone();
+            narrowed.projects = Some(vec![]);
+            assert!(!chief_visible(&narrowed));
+            assert_eq!(code(chief_send_allowed(&all, false)), Some(Code::Disabled));
+            assert_eq!(code(chief_send_allowed(&all, true)), None);
+        }
     }
 }

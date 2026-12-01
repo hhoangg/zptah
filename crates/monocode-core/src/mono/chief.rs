@@ -6,6 +6,7 @@
 //! on a card the app draws, and a Mono's `sessions.send` carrying its id is accepted only when
 //! [`check_bound_send`] passes.
 use super::{browser::defense, files, Launch, Mono, Roster};
+use crate::mobile::peer_wire::ExecutorSnapshot;
 use crate::project_appearance::{self, Background, MASCOTS};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -298,9 +299,52 @@ impl Chief {
 )]
 pub enum Route {
     /// Through the Mono that owns the session; that Mono sends it.
-    ViaMono { mono_id: String },
-    /// The app sends it straight to an unowned session.
+    ViaMono {
+        mono_id: String,
+        /// `None` is this machine. `Some` is the server desktop id (UUID) of the executor that
+        /// owns the Mono. An older roster has no field, which reads as local.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        desktop_id: Option<String>,
+    },
+    /// The app sends it straight to an unowned session. Always local.
     Direct,
+}
+
+impl Route {
+    /// A route through a Mono of this machine.
+    pub fn local(mono_id: impl Into<String>) -> Self {
+        Self::ViaMono {
+            mono_id: mono_id.into(),
+            desktop_id: None,
+        }
+    }
+    /// A route through a Mono of the executor `desktop_id`.
+    pub fn remote(mono_id: impl Into<String>, desktop_id: impl Into<String>) -> Self {
+        Self::ViaMono {
+            mono_id: mono_id.into(),
+            desktop_id: Some(desktop_id.into()),
+        }
+    }
+    /// The Mono of this machine the route goes through. A remote route never names one.
+    pub fn local_mono(&self) -> Option<&str> {
+        match self {
+            Self::ViaMono {
+                mono_id,
+                desktop_id: None,
+            } => Some(mono_id),
+            _ => None,
+        }
+    }
+    /// The executor the route goes through, if it is a remote one.
+    pub fn remote_desktop(&self) -> Option<&str> {
+        match self {
+            Self::ViaMono {
+                desktop_id: Some(desktop),
+                ..
+            } => Some(desktop),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -308,6 +352,9 @@ pub enum Route {
 pub enum Surface {
     Desktop,
     Web,
+    /// A command that arrived from a primary desktop. Set only on the records of
+    /// `Roster.peer_commands` (see `super::peer_commands`).
+    Peer,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -341,6 +388,10 @@ pub enum ProposalState {
     /// The Mono's turn ended without a proposal-bound send.
     NotAttempted,
     Failed(String),
+    /// Primary only: sent to the executor's link, not yet confirmed by the executor.
+    QueuedAtPeer,
+    /// Primary only: the answer of the executor was lost; `peer.command.status` resolves it.
+    Unknown,
 }
 
 impl ProposalState {
@@ -528,12 +579,61 @@ impl Proposal {
     }
     /// Send clicked on a `ViaMono` proposal: the command is in the Mono's outbox.
     pub fn confirm_via_mono(&mut self, now: u64, outbox_id: String) -> Result<(), String> {
-        if !self.is_open() || !matches!(self.route, Route::ViaMono { .. }) {
+        if !self.is_open() || self.route.local_mono().is_none() {
             return Err(bad(&self.state, "QueuedAtMono"));
         }
         self.confirmed_at = Some(now);
         self.outbox_id = Some(outbox_id);
         self.state = ProposalState::QueuedAtMono;
+        Ok(())
+    }
+    /// Send clicked on the primary for a proposal routed through a Mono of an executor: the
+    /// command is handed to the peer link and waits for the executor's answer.
+    pub fn confirm_via_peer(&mut self, now: u64) -> Result<(), String> {
+        if !self.is_open() || self.route.remote_desktop().is_none() {
+            return Err(bad(&self.state, "QueuedAtPeer"));
+        }
+        self.confirmed_at = Some(now);
+        self.state = ProposalState::QueuedAtPeer;
+        Ok(())
+    }
+    /// The link dropped after the command was written and before the answer came.
+    pub fn mark_unknown(&mut self) -> Result<(), String> {
+        if self.state != ProposalState::QueuedAtPeer {
+            return Err(bad(&self.state, "Unknown"));
+        }
+        self.state = ProposalState::Unknown;
+        Ok(())
+    }
+    /// Applies what the executor reported for a remote proposal (an answer to
+    /// `peer.command.send` or `peer.command.status`). Only a proposal that is waiting on the
+    /// executor moves, and only to a state the executor can report; a terminal state never
+    /// changes.
+    pub fn apply_peer_state(&mut self, next: ProposalState) -> Result<(), String> {
+        let waiting = matches!(
+            self.state,
+            ProposalState::QueuedAtPeer
+                | ProposalState::Unknown
+                | ProposalState::QueuedAtMono
+                | ProposalState::QueuedInSession
+        );
+        let reportable = matches!(
+            next,
+            ProposalState::QueuedAtMono
+                | ProposalState::QueuedInSession
+                | ProposalState::Sent
+                | ProposalState::Refused(_)
+                | ProposalState::NotAttempted
+                | ProposalState::Failed(_)
+        );
+        if self.route.remote_desktop().is_none() || !waiting || !reportable {
+            return Err(bad(&self.state, "the reported state"));
+        }
+        self.state = match next {
+            ProposalState::Refused(reason) => ProposalState::Refused(clip(&reason, REPLY_MAX)),
+            ProposalState::Failed(reason) => ProposalState::Failed(clip(&reason, REPLY_MAX)),
+            other => other,
+        };
         Ok(())
     }
     /// Send clicked on a `Direct` proposal: sent now, or in the session's follow-up queue
@@ -657,6 +757,11 @@ pub fn fix_interrupted(proposals: &mut [Proposal], live_outbox_ids: &HashSet<Str
         if proposal.state == ProposalState::QueuedAtMono && gone {
             proposal.state = ProposalState::Failed("interrupted".into());
             changed += 1;
+        } else if proposal.state == ProposalState::QueuedAtPeer {
+            // A quit between the click and the executor's answer: whether the executor took the
+            // command is not known here, so `peer.command.status` has to say.
+            proposal.state = ProposalState::Unknown;
+            changed += 1;
         }
     }
     changed
@@ -685,6 +790,24 @@ pub fn owners_of(roster: &Roster, session_id: i64) -> Owners {
         .iter()
         .filter(|m| owns(m, session_id))
         .map(|m| m.id.clone())
+        .collect();
+    match ids.len() {
+        0 => Owners::None,
+        1 => Owners::One(ids.remove(0)),
+        _ => Owners::Many(ids),
+    }
+}
+
+/// The Monos of one executor that own `session_id`, read from the last `peer.roster` snapshot
+/// of that executor. Same answer shape as [`owners_of`], which stays local. The snapshot holds
+/// only what the executor's grant lets the primary see, so a Mono or a session outside it is
+/// never an owner here.
+pub fn owners_of_remote(snapshot: &ExecutorSnapshot, session_id: i64) -> Owners {
+    let mut ids: Vec<String> = snapshot
+        .monos
+        .iter()
+        .filter(|m| m.session_ids.contains(&session_id))
+        .map(|m| m.mono_id.clone())
         .collect();
     match ids.len() {
         0 => Owners::None,
@@ -799,9 +922,25 @@ fn inline(text: &str, max: usize) -> String {
 /// The instruction is the confirmed text and appears unchanged; the title and project come
 /// from sessions, so they are one clean line each.
 pub fn command_text(proposal: &Proposal) -> String {
-    let session = proposal.session_id.unwrap_or_default();
+    command_text_from(proposal, None)
+}
+
+/// The source line of a command that arrived from a primary desktop. The name is one clean
+/// line (the header neutralized inside it), so it cannot add lines or fake a header.
+pub fn source_line(primary_name: &str) -> String {
     format!(
-        "{HEADER}\nProposal: {id}  Session: #{session} \"{title}\" (project {project})\nThe owner confirmed this text:\n{instruction}\nSend it with sessions.send {{sessionId: {session}, proposalId: \"{id}\", notifyOnComplete: true}}.",
+        "From {}, confirmed by the owner there",
+        inline(primary_name, 60)
+    )
+}
+
+/// [`command_text`] with the source line of a command from another desktop (see
+/// [`source_line`]) right after the proposal line, so [`relay_proposal_id`] still reads the id.
+pub fn command_text_from(proposal: &Proposal, source: Option<&str>) -> String {
+    let session = proposal.session_id.unwrap_or_default();
+    let source = source.map(|line| format!("\n{line}")).unwrap_or_default();
+    format!(
+        "{HEADER}\nProposal: {id}  Session: #{session} \"{title}\" (project {project}){source}\nThe owner confirmed this text:\n{instruction}\nSend it with sessions.send {{sessionId: {session}, proposalId: \"{id}\", notifyOnComplete: true}}.",
         id = proposal.id,
         title = inline(&proposal.session_title, 80),
         project = inline(&proposal.project, 80),
@@ -898,7 +1037,14 @@ fn check_bound(
         other => return Err(format!("This proposal is no longer valid ({other:?})")),
     }
     match &proposal.route {
-        Route::ViaMono { mono_id: routed } if routed == mono_id => {}
+        Route::ViaMono {
+            mono_id: routed,
+            desktop_id: None,
+        } if routed == mono_id => {}
+        Route::ViaMono {
+            desktop_id: Some(_),
+            ..
+        } => return Err("This proposal is for a Mono on another desktop".into()),
         Route::ViaMono { .. } => return Err("This proposal is routed through another Mono".into()),
         Route::Direct => return Err("This proposal is sent by the app, not by a Mono".into()),
     }

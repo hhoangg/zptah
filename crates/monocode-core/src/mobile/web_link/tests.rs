@@ -281,6 +281,7 @@ fn web_row(peer: &Peer) -> Device {
         server_device_id: Some(peer.relay_id()),
         created_at: None,
         last_seen: None,
+        accept_commands: false,
     }
 }
 

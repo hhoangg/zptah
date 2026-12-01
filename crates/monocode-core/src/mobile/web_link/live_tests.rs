@@ -382,6 +382,7 @@ fn live(port: u16) -> Live {
         server_device_id: Some(DEVICE_UUID.into()),
         created_at: None,
         last_seen: None,
+        accept_commands: false,
     });
     Live {
         host,
