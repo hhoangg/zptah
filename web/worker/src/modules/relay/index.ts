@@ -18,7 +18,7 @@ export const DEVICE_JOIN_SQL =
   "SELECT g.state AS state FROM device_grants g JOIN devices v ON v.id = g.device_id JOIN desktops d ON d.id = g.desktop_id WHERE g.device_id = ? AND g.desktop_id = ? AND g.state != 'revoked' AND v.user_id = ? AND v.revoked_at IS NULL AND d.user_id = ? AND d.revoked_at IS NULL";
 
 /** Headers only the Worker may set; client copies are removed before forwarding. */
-const INTERNAL_HEADERS = ["x-role", "x-desktop-id", "x-device-id", "x-user-id", "x-session-id-hash", "x-session-expires-at", "x-grant-state"];
+export const INTERNAL_HEADERS = ["x-role", "x-desktop-id", "x-device-id", "x-user-id", "x-session-id-hash", "x-session-expires-at", "x-grant-state", "x-peer"];
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -31,7 +31,7 @@ const REFUSAL_CODE: Record<TokenRefusal, number> = {
 };
 
 /** A 101 whose socket is accepted and closed with `code` at once. */
-function refuse(code: number): Response {
+export function refuse(code: number): Response {
   const pair = new WebSocketPair();
   const server = pair[1];
   server.accept();
@@ -39,7 +39,7 @@ function refuse(code: number): Response {
   return new Response(null, { status: 101, webSocket: pair[0] });
 }
 
-function forward(c: AppContext, desktopId: string, internal: Record<string, string>): Promise<Response> {
+export function forward(c: AppContext, desktopId: string, internal: Record<string, string>): Promise<Response> {
   const headers = new Headers(c.req.raw.headers);
   for (const name of INTERNAL_HEADERS) headers.delete(name);
   headers.delete("Cookie");
@@ -49,7 +49,7 @@ function forward(c: AppContext, desktopId: string, internal: Record<string, stri
   return roomOf(c.env, desktopId).fetch(new Request(c.req.url, { headers }));
 }
 
-function isUpgrade(c: AppContext): boolean {
+export function isUpgrade(c: AppContext): boolean {
   return c.req.header("Upgrade")?.toLowerCase() === "websocket";
 }
 

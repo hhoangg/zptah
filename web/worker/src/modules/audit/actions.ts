@@ -123,6 +123,15 @@ export const AUDIT_ACTIONS = {
     permission: Permission.optional(),
     requestedPermission: Permission.optional(),
   }),
+  // Desktop peers (a primary desktop reading an executor desktop of the same account): ids and enums only.
+  /** The owner linked a primary desktop to an executor with a fresh passkey; a claim ticket was minted. */
+  "peer.link": spec(["user"], { peerId: Id, primaryDesktopId: Id, executorDesktopId: Id }),
+  /** The executor desktop confirmed the peer with a permission. */
+  "peer.confirm": spec(["desktop"], { peerId: Id, executorDesktopId: Id, permission: Permission }),
+  /** The peer was revoked: by the owner on the web, or by the executor desktop. Its token is revoked and its sockets closed. */
+  "peer.revoke": spec(["user", "desktop"], { peerId: Id, executorDesktopId: Id }),
+  /** A permission changed or was requested: by the owner on the web (a request) or by the executor (what it applied, or back to pending). */
+  "peer.scope": spec(["user", "desktop"], { peerId: Id, executorDesktopId: Id, permission: Permission.optional(), requestedPermission: Permission.optional() }),
   /** A web device got a single-use ticket to widen what it may see on a desktop (fresh passkey re-auth). */
   "selection.ticket": spec(["user"], { deviceId: Id, desktopId: Id }),
   /** The desktop consumed such a ticket: the widening is going ahead. */

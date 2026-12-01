@@ -30,8 +30,12 @@ const ANONYMOUS_ANSWERS = new Map<string, { status: number; code?: string }>([
   ["POST /api/desktop/grants/:deviceId/selection-ticket", { status: 401, code: "unauthorized" }],
   ["POST /api/desktop/grants/:deviceId/terminal-ticket", { status: 401, code: "unauthorized" }],
   ["POST /api/desktop/grants/:deviceId/mono-reset-ticket", { status: 401, code: "unauthorized" }],
+  ["GET /api/desktop/peers", { status: 401, code: "unauthorized" }],
+  ["POST /api/desktop/peers/:peerId/claim", { status: 401, code: "unauthorized" }],
+  ["POST /api/desktop/peers/:peerId/state", { status: 401, code: "unauthorized" }],
   ["POST /api/push/notify", { status: 401, code: "unauthorized" }],
   ["GET /relay/desktop/:desktopId", { status: 426, code: "invalid" }],
+  ["GET /relay/peer/:executorId", { status: 426, code: "invalid" }],
 ]);
 const needsCookie = (route: { auth: string }) => ["session", "fresh", "admin", "session+grant"].includes(route.auth);
 
@@ -46,7 +50,7 @@ describe("module mounting", () => {
     for (const module of API_MODULES) expect(names.has(module), module).toBe(true);
     expect(names.has("ratelimit")).toBe(true);
     // The fourteen modules of workstreams.md 3.1 are all there.
-    for (const module of ["auth", "sessions", "recovery", "invites", "passkeys", "admin", "ratelimit", "audit", "relay", "pairing", "desktops", "devices", "grants", "push"]) {
+    for (const module of ["auth", "sessions", "recovery", "invites", "passkeys", "admin", "ratelimit", "audit", "relay", "pairing", "desktops", "devices", "grants", "push", "peers"]) {
       expect(names.has(module), module).toBe(true);
     }
   });

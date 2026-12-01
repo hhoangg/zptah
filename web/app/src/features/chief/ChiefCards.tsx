@@ -15,7 +15,7 @@ import { useReadOnly } from "@/features/sessions/WorkspaceFrame";
 import { readProposalIds } from "@/features/transcript/turnItems";
 import { cn } from "@/lib/utils";
 import { Button } from "@/ui/button";
-import { noteText, routeLine, stateText, waitingLabel, CHIEF_ID } from "./chief";
+import { isRemoteProposal, noteText, routeLine, stateText, waitingLabel, CHIEF_ID } from "./chief";
 
 interface ChiefProposalsValue {
   /** Newest first, with this device's latest answers applied. */
@@ -145,6 +145,8 @@ export function ProposalCard({
   };
 
   const edited = editing && draft.trim() !== "" && draft !== proposal.instruction;
+  // A proposal for another desktop is read only here: Send, Edit and Cancel exist on the primary desktop.
+  const remote = isRemoteProposal(proposal);
   return (
     <article data-testid="chief-card" data-state={proposal.state} aria-label={routeLine(proposal)} className="flex flex-col gap-2 rounded-card border border-stroke bg-surface p-3">
       <p className="text-label font-medium text-muted-text wrap-anywhere">{routeLine(proposal)}</p>
@@ -174,16 +176,16 @@ export function ProposalCard({
       </div>
       {proposal.open ? (
         <div className="flex flex-wrap items-center gap-2">
-          {canSend ? (
+          {canSend && !remote ? (
             <Button type="button" size="sm" disabled={busy || (editing && draft.trim() === "")} onClick={() => void run(() => onSend(edited ? draft : undefined))}>
               Send
             </Button>
           ) : (
             <span data-testid="chief-confirm-desktop" className="text-small text-muted-text">
-              Confirm on the desktop
+              {remote ? "Confirm on the primary desktop" : "Confirm on the desktop"}
             </span>
           )}
-          {canControl && editing ? (
+          {canControl && !remote && editing ? (
             <>
               <Button type="button" size="sm" variant="outline" disabled={busy || draft.trim() === "" || draft === proposal.instruction} onClick={() => void run(() => onEdit(draft), () => setEditing(false))}>
                 Save
@@ -202,7 +204,7 @@ export function ProposalCard({
                 Discard
               </Button>
             </>
-          ) : canControl ? (
+          ) : canControl && !remote ? (
             <>
               <Button
                 type="button"

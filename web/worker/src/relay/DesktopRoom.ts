@@ -3,6 +3,7 @@ import {
   CloseCodes,
   FrameType,
   MAX_FRAME_SIZE,
+  PEER_CHANNEL_MIN,
   ROOM_QUOTAS,
   decodeFrame,
   desktopMaySend,
@@ -36,7 +37,12 @@ interface Attachment {
   channels: number[];
   /** Grant state of a device socket (`pending` sockets are capped per room); a missing header means `pending`. */
   grantState?: "pending" | "confirmed";
-  /** Absolute expiry of the cookie session behind a device socket, in ms; the room closes the socket past it (4001). */
+  /**
+   * A peer socket: a primary desktop dialing this room with a peer token. It keeps `role: "device"` (no third role) and is
+   * accepted with the same `device:<peerId>` tag as a browser, so HS2 and TRANSPORT reach it. Set from the Worker's `x-peer` header.
+   */
+  peer?: true;
+  /** Absolute expiry of the cookie session behind a device socket, in ms; the room closes the socket past it (4001). Never set on a peer socket (no cookie session; its life ends with its token). */
   expiresAt?: number;
   /** Random id keying the in-memory rate limiter. */
   sid: string;
@@ -84,6 +90,16 @@ function logClose(role: string, code: number): void {
 }
 
 /**
+ * Counted, never acted on: a browser frame in the peer channel range (metadata only, never frame bytes). It tells the owner of a
+ * deployment when the web build that masks its tab channel to 0x7FFF has spread.
+ *
+ * Optional hardening, NOT implemented in phase 1: once that metric has stayed near zero for a stated grace period (for example
+ * 30 days), the relay may start closing browser sockets in the peer range. It must then use a close code that old clients treat as
+ * terminal (never 4012, which makes them reconnect on the same channel and loop) and only after that grace period.
+ */
+const BROWSER_IN_PEER_RANGE_LOG = "relay browser_in_peer_range";
+
+/**
  * One room per desktop (`env.ROOM.idFromName(desktopId)`), SQLite-backed, WebSocket Hibernation API
  * (architecture.md 4.4). The Worker authenticated every upgrade and forwards it with `x-role`, `x-desktop-id`,
  * `x-user-id` and for devices `x-device-id` and `x-session-id-hash`; this class trusts those headers because the
@@ -114,6 +130,7 @@ export class DesktopRoom extends DurableObject<Env> {
     if ((role !== "desktop" && role !== "device") || !desktopId || !userId) return new Response("Bad request", { status: 400 });
     const deviceId = role === "device" ? (request.headers.get("x-device-id") ?? "").toLowerCase() : null;
     if (role === "device" && !deviceId) return new Response("Bad request", { status: 400 });
+    const peer = role === "device" && request.headers.get("x-peer") === "1";
 
     const pair = new WebSocketPair();
     const [client, server] = [pair[0], pair[1]];
@@ -124,11 +141,13 @@ export class DesktopRoom extends DurableObject<Env> {
       userId,
       sessionIdHash: role === "device" ? request.headers.get("x-session-id-hash") : null,
       ...(role === "device" ? { grantState: request.headers.get("x-grant-state") === "confirmed" ? ("confirmed" as const) : ("pending" as const) } : {}),
+      ...(peer ? { peer: true as const } : {}),
       joinedAt: Date.now(),
       channels: [],
       sid: crypto.randomUUID(),
     };
-    if (role === "device") {
+    // A peer socket has no cookie session, so it never gets an expiry.
+    if (role === "device" && !peer) {
       const expires = Number(request.headers.get("x-session-expires-at"));
       if (Number.isFinite(expires) && expires > 0) attachment.expiresAt = expires * 1000;
     }
@@ -153,11 +172,20 @@ export class DesktopRoom extends DurableObject<Env> {
         return new Response(null, { status: 101, webSocket: client });
       }
       this.#sweepExpired(true);
-      const all = this.#devices();
-      const same = all.filter((ws) => this.#att(ws)?.deviceId === id).length;
-      const pendingSockets = all.filter((ws) => this.#att(ws)?.grantState === "pending").length;
-      const pendingFull = attachment.grantState === "pending" && pendingSockets >= PENDING_DEVICE_SOCKETS_PER_ROOM;
-      if (all.length >= ROOM_QUOTAS.deviceSocketsPerRoom || same >= ROOM_QUOTAS.deviceSocketsPerDevice || pendingFull) {
+      const sockets = this.#devices();
+      // Peer sockets are counted apart from browser sockets: 16 browsers and 2 peers fit in one room.
+      const same = sockets.filter((ws) => this.#att(ws)?.deviceId === id).length;
+      let full: boolean;
+      if (peer) {
+        const peers = sockets.filter((ws) => this.#att(ws)?.peer === true).length;
+        full = peers >= ROOM_QUOTAS.peerSocketsPerRoom || same >= ROOM_QUOTAS.peerSocketsPerPeer;
+      } else {
+        const browsers = sockets.filter((ws) => this.#att(ws)?.peer !== true);
+        const pendingSockets = browsers.filter((ws) => this.#att(ws)?.grantState === "pending").length;
+        const pendingFull = attachment.grantState === "pending" && pendingSockets >= PENDING_DEVICE_SOCKETS_PER_ROOM;
+        full = browsers.length >= ROOM_QUOTAS.deviceSocketsPerRoom || same >= ROOM_QUOTAS.deviceSocketsPerDevice || pendingFull;
+      }
+      if (full) {
         server.accept();
         server.close(CloseCodes.ROOM_QUOTA, "room quota");
         logClose("device", CloseCodes.ROOM_QUOTA);
@@ -209,13 +237,21 @@ export class DesktopRoom extends DurableObject<Env> {
       await this.#drop(ws, CloseCodes.PROTOCOL_ERROR);
       return;
     }
-    if (att.role === "device") this.#fromDevice(ws, att, frame, bytes);
-    else this.#fromDesktop(frame, bytes);
+    if (att.role === "device") {
+      const violation = this.#fromDevice(ws, att, frame, bytes);
+      if (violation !== null) await this.#drop(ws, violation);
+    } else this.#fromDesktop(frame, bytes);
   }
 
-  #fromDevice(ws: WebSocket, att: Attachment, frame: ReturnType<typeof decodeFrame>, bytes: Uint8Array): void {
-    if (!deviceMaySend(frame.type)) return;
+  /** Forwards a device frame. Returns a close code when the socket broke a rule (a peer socket below the peer channel range), else null. */
+  #fromDevice(ws: WebSocket, att: Attachment, frame: ReturnType<typeof decodeFrame>, bytes: Uint8Array): number | null {
+    // Channel enforcement for peer sockets only: the executor tells a peer from a browser by its row and by this range.
+    if (att.peer && frame.channel < PEER_CHANNEL_MIN) return CloseCodes.PROTOCOL_ERROR;
+    if (!deviceMaySend(frame.type)) return null;
     const deviceId = att.deviceId as string;
+    // A browser socket is NEVER closed for its channel (a legacy tab would reconnect on the same channel and loop): count it,
+    // once per socket and channel so a busy tab does not flood the log. Metadata only, no frame bytes.
+    if (!att.peer && frame.channel >= PEER_CHANNEL_MIN && !att.channels.includes(frame.channel)) console.log(BROWSER_IN_PEER_RANGE_LOG);
     if (!att.channels.includes(frame.channel) && att.channels.length < MAX_CHANNELS) {
       att.channels.push(frame.channel);
       ws.serializeAttachment(att);
@@ -223,9 +259,10 @@ export class DesktopRoom extends DurableObject<Env> {
     const desktop = this.#desktop();
     if (!desktop) {
       this.#send(ws, encodeFrame({ type: FrameType.ERROR, channel: frame.channel, deviceId, body: encodeErrorBody({ code: "desktop_offline" }) }));
-      return;
+      return null;
     }
     this.#send(desktop, overwriteDeviceId(bytes, deviceId));
+    return null;
   }
 
   #fromDesktop(frame: ReturnType<typeof decodeFrame>, bytes: Uint8Array): void {
@@ -497,7 +534,8 @@ export class DesktopRoom extends DurableObject<Env> {
     if (!id || this.#live(`device:${id}`).length > 0) return;
     const desktop = this.#desktop();
     if (desktop) this.#sendCtrl(desktop, { t: "device", id, event: "left" }, ZERO_UUID);
-    await this.#writeLastSeen(TOUCH_DEVICE_SEEN_SQL, id);
+    // A peer id is not a `devices` row: nothing to touch.
+    if (!att.peer) await this.#writeLastSeen(TOUCH_DEVICE_SEEN_SQL, id);
   }
 
   async #writeLastSeen(sql: string, id: string): Promise<void> {

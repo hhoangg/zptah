@@ -10,6 +10,7 @@
 // sets `revoked` (which also wipes the persisted cache). Only an encrypted `state: "revoked"` and the
 // close code 4003 do.
 import {
+  BROWSER_CHANNEL_MAX,
   CloseCodes,
   DEAD_AFTER_MS,
   DesktopDirectoryResponse,
@@ -91,11 +92,16 @@ export function planForClose(code: number): ClosePlan {
   }
 }
 
-/** The Noise channel of this tab: a random u16 chosen once. */
-export const TAB_CHANNEL = (() => {
-  const bytes = randomBytes(2);
-  return ((bytes[0] ?? 0) << 8) | (bytes[1] ?? 0);
-})();
+/**
+ * A tab channel from two random bytes: a u16 masked to at most 0x7FFF. Channels from 0x8000 up belong to peer sockets (a
+ * primary desktop reading another desktop), which the relay enforces, so a browser must stay below that range.
+ */
+export function pickTabChannel(bytes: Uint8Array): number {
+  return (((bytes[0] ?? 0) << 8) | (bytes[1] ?? 0)) & BROWSER_CHANNEL_MAX;
+}
+
+/** The Noise channel of this tab: a random channel chosen once, at most 0x7FFF. */
+export const TAB_CHANNEL = pickTabChannel(randomBytes(2));
 
 /**
  * The pre-connect grant hook: runs before every (re)connect of the relay, once the device is registered and before the

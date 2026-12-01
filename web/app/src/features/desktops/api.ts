@@ -12,11 +12,16 @@ import {
   GrantResponse,
   GrantsResponse,
   HealthResponse,
+  LinkPeerBody,
+  LinkPeerResponse,
   MonoResetTicketBody,
   MonoResetTicketResponse,
   PatchDesktopBody,
   PatchDesktopResponse,
+  PeerResponse,
+  PeersResponse,
   PutGrantBody,
+  PutPeerBody,
   RequestGrantBody,
   SelectionTicketResponse,
   TerminalTicketBody,
@@ -39,6 +44,8 @@ export type DesktopDirectory = Output<typeof DesktopDirectoryResponse>;
 export type DeviceSummary = Output<typeof DevicesResponse>["devices"][number];
 export type Grant = Output<typeof GrantResponse>["grant"];
 export type Permission = NonNullable<Grant["permission"]>;
+export type Peer = Output<typeof PeerResponse>["peer"];
+export type LinkedPeer = Output<typeof LinkPeerResponse>;
 
 const Ok = HealthResponse;
 
@@ -52,6 +59,9 @@ export const desktopEndpoints = {
   grants: endpoint("GET", "/api/desktops/:id/grants", GrantsResponse),
   requestGrant: endpoint("POST", "/api/desktops/:id/grants", GrantResponse, RequestGrantBody),
   putGrant: endpoint("PUT", "/api/desktops/:id/grants/:deviceId", GrantResponse, PutGrantBody),
+  peers: endpoint("GET", "/api/desktops/:id/peers", PeersResponse),
+  linkPeer: endpoint("POST", "/api/desktops/:id/peers", LinkPeerResponse, LinkPeerBody),
+  putPeer: endpoint("PUT", "/api/desktops/:id/peers/:peerId", PeerResponse, PutPeerBody),
   selectionTicket: endpoint("POST", "/api/desktops/:id/grants/:deviceId/selection-ticket", SelectionTicketResponse),
   monoResetTicket: endpoint("POST", "/api/desktops/:id/grants/:deviceId/mono-reset-ticket", MonoResetTicketResponse, MonoResetTicketBody),
   terminalTicket: endpoint("POST", "/api/desktops/:id/grants/:deviceId/terminal-ticket", TerminalTicketResponse, TerminalTicketBody),
@@ -66,6 +76,7 @@ export const desktopKeys = {
   detail: (id: string) => ["desktops", "detail", id] as const,
   grantsRoot: ["desktops", "grants"] as const,
   grants: (id: string) => ["desktops", "grants", id] as const,
+  peers: (id: string) => ["desktops", "peers", id] as const,
   devices: ["desktops", "devices"] as const,
   thisDevice: ["desktops", "this-device"] as const,
 };
@@ -124,6 +135,13 @@ export const desktopGrantsQuery = (id: string, { poll = true }: GrantsQueryOptio
     ...(poll ? { refetchInterval: whileVisible } : { staleTime: GRANTS_GLANCE_STALE_MS, refetchInterval: visibleEvery(GRANTS_GLANCE_STALE_MS) }),
   });
 
+export const desktopPeersQuery = (id: string) =>
+  queryOptions({
+    queryKey: desktopKeys.peers(id),
+    queryFn: ({ signal }) => apiFetch(desktopEndpoints.peers, { params: { id }, signal }),
+    refetchInterval: whileVisible,
+  });
+
 export const devicesQuery = queryOptions({
   queryKey: desktopKeys.devices,
   queryFn: ({ signal }) => apiFetch(desktopEndpoints.devices, { signal }),
@@ -140,6 +158,10 @@ export function useDesktop(id: string) {
 export function useDesktopGrants(id: string, options: GrantsQueryOptions & { enabled?: boolean } = {}) {
   const { enabled, ...query } = options;
   return useQuery({ ...desktopGrantsQuery(id, query), ...(enabled === undefined ? {} : { enabled }) });
+}
+
+export function useDesktopPeers(id: string) {
+  return useQuery(desktopPeersQuery(id));
 }
 
 export function useDevices() {
@@ -210,6 +232,7 @@ export async function revokeDesktop(queryClient: QueryClient, id: string, option
   await options.afterRevoke?.();
   queryClient.removeQueries({ queryKey: desktopKeys.detail(id) });
   queryClient.removeQueries({ queryKey: desktopKeys.grants(id) });
+  queryClient.removeQueries({ queryKey: desktopKeys.peers(id) });
   queryClient.removeQueries({ queryKey: ["link", id] });
   await queryClient.invalidateQueries({ queryKey: desktopKeys.list, exact: true });
 }
@@ -258,6 +281,24 @@ export async function revokeGrant(queryClient: QueryClient, desktopId: string, d
     queryClient.invalidateQueries({ queryKey: desktopKeys.list, exact: true }),
   ]);
   return grant;
+}
+
+/**
+ * Links another desktop of the account as a primary that may read `executorId` (`POST /api/desktops/:id/peers`). Fresh
+ * route: prompts for the passkey once when the server asks. The answer carries the claim ticket, shown once: only its
+ * SHA-256 is stored on the server, it works once and lives 10 minutes. It is never stored or logged here.
+ */
+export async function linkPeer(queryClient: QueryClient, executorId: string, primaryDesktopId: string): Promise<LinkedPeer> {
+  const linked = await withFreshAuth(() => apiFetch(desktopEndpoints.linkPeer, { params: { id: executorId }, body: { primaryDesktopId } }));
+  await queryClient.invalidateQueries({ queryKey: desktopKeys.peers(executorId) });
+  return linked;
+}
+
+/** Revokes one peer link (fresh route): its token is revoked and its socket closed at once. */
+export async function revokePeer(queryClient: QueryClient, desktopId: string, peerId: string): Promise<Peer> {
+  const { peer } = await withFreshAuth(() => apiFetch(desktopEndpoints.putPeer, { params: { id: desktopId, peerId }, body: { state: "revoked" } }));
+  await queryClient.invalidateQueries({ queryKey: desktopKeys.peers(desktopId) });
+  return peer;
 }
 
 /**

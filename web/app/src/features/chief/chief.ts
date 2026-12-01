@@ -18,6 +18,17 @@ export function useChiefCatalog(): ChiefCatalog | undefined {
 
 export const chiefName = (chief: ChiefCatalog | undefined): string => chief?.name ?? CHIEF_DEFAULT_NAME;
 
+/**
+ * A proposal made for another desktop of the account (multi-desktop Chief) carries a `desktopId` on the proposal or on its
+ * route. Both schemas are loose, so an older web client still parses it. The web only shows such a proposal: it is
+ * confirmed, edited and cancelled on the primary desktop.
+ */
+export function isRemoteProposal(proposal: ChiefProposal): boolean {
+  const onProposal = proposal.desktopId;
+  const onRoute = (proposal.route as { desktopId?: unknown }).desktopId;
+  return (typeof onProposal === "string" && onProposal !== "") || (typeof onRoute === "string" && onRoute !== "");
+}
+
 /** "1 command waiting for you" / "3 commands waiting for you". */
 export const waitingLabel = (count: number): string => `${count} ${count === 1 ? "command" : "commands"} waiting for you`;
 
