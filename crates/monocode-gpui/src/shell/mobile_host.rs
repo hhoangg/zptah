@@ -1431,6 +1431,14 @@ impl Shell {
             }
             "chief.update" => self.mobile_chief_update(request, cx),
             "mono.emoji" => self.mobile_mono_emoji(request, cx),
+            "mono.browserApprovals" | "mono.answerBrowserApproval" => {
+                let answer = crate::mobile::browser_approvals::dispatch(
+                    &request.device,
+                    &method,
+                    &request.params,
+                );
+                request.reply(answer);
+            }
             "project.fileHighlight" => {
                 let job = string(&request.params, "job").unwrap_or_default();
                 let from = request.params["from"].as_u64().unwrap_or(0) as usize;
@@ -5264,6 +5272,7 @@ mod tests {
                     "mono.file",
                     "mono.emoji",
                     "mono.saveFile",
+                    "mono.browserApprovals",
                 ];
                 // Neither the project nor the Mono is selected, or nothing is.
                 for device in [

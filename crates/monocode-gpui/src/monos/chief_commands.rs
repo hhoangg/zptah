@@ -554,7 +554,21 @@ impl Monos {
 
     /// Cancel on a card.
     pub(crate) fn chief_cancel(&mut self, id: &str, cx: &mut Context<Self>) -> Result<(), String> {
-        self.chief_commit(id, |p| p.cancel(), cx)
+        let queued_on = self
+            .find_proposal(id)
+            .filter(|p| p.is_queued())
+            .and_then(|p| p.route.remote_desktop().map(str::to_owned));
+        self.chief_commit(id, |p| p.cancel(), cx)?;
+        if let Some(desktop) = queued_on {
+            self.peer.queue_shown.remove(id);
+            self.peer_audit_command(
+                &desktop,
+                id,
+                monocode_core::mobile::audit::PeerEvent::QueueDropped,
+                Some(monocode_core::mobile::peer_wire::Refusal::Cancelled),
+            );
+        }
+        Ok(())
     }
     /// Edit on a card: the owner changes the text before sending.
     pub(crate) fn chief_edit(
@@ -589,6 +603,9 @@ impl Monos {
             .as_ref()
             .ok_or("The Chief is turned off")?;
         let mut proposal = chief.proposal(id).cloned().ok_or("Unknown proposal")?;
+        if proposal.is_queued() {
+            return Err("This command is queued. It is sent only after you confirm it again when the desktop is back".into());
+        }
         if !proposal.is_open() {
             return Err("This command was already handled".into());
         }
@@ -1051,7 +1068,9 @@ impl Monos {
             .filter(|p| {
                 matches!(
                     p.state,
-                    ProposalState::QueuedAtMono | ProposalState::QueuedAtPeer
+                    ProposalState::QueuedAtMono
+                        | ProposalState::QueuedAtPeer
+                        | ProposalState::AwaitingReconfirm
                 ) || (p.state == ProposalState::QueuedInSession
                     && p.route.remote_desktop().is_some())
             })

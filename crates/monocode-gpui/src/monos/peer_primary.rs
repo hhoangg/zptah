@@ -72,6 +72,12 @@ pub(crate) struct PeerPrimary {
     /// The state each link was last audited in.
     audited: HashMap<String, LinkState>,
     last_sync: u64,
+    /// The queued cards as last handed to the transcript (offline queue, `peer_queue`).
+    pub(super) queue_shown: HashMap<String, super::peer_queue::ShownCard>,
+    /// A queue pass is running; a nested call does nothing.
+    pub(super) queue_busy: bool,
+    /// The latest time a queue pass saw, to catch a clock that went back.
+    pub(super) queue_high: u64,
 }
 
 impl PeerPrimary {
@@ -95,6 +101,9 @@ impl PeerPrimary {
             asked: HashMap::new(),
             audited: HashMap::new(),
             last_sync: 0,
+            queue_shown: HashMap::new(),
+            queue_busy: false,
+            queue_high: 0,
         }
     }
 }
@@ -109,6 +118,8 @@ pub(crate) struct DesktopRow {
     /// When the desktop was last connected, in the app's clock.
     pub last_seen: Option<u64>,
     pub permission: Option<Permission>,
+    /// A Send while the desktop is offline waits in the queue.
+    pub queue_offline: bool,
 }
 
 fn refusal_of(text: &str) -> Option<Refusal> {
@@ -125,6 +136,9 @@ fn refusal_of(text: &str) -> Option<Refusal> {
         Refusal::UnknownSession,
         Refusal::Invalid,
         Refusal::Unavailable,
+        Refusal::Expired,
+        Refusal::Changed,
+        Refusal::Relinked,
     ]
     .into_iter()
     .find(|r| r.as_str() == text)
@@ -138,7 +152,7 @@ impl Monos {
         self.peer.clock.unwrap_or_else(monocode_core::time::now_ms)
     }
 
-    fn peer_save(&mut self) {
+    pub(super) fn peer_save(&mut self) {
         let saved = locked(&self.store).and_then(|db| self.peer.hub.links.save(&db));
         if let Err(error) = saved {
             self.error = Some(format!("Could not save the linked desktops: {error}"));
@@ -356,6 +370,8 @@ impl Monos {
     /// The manager's tick: poll, ask about commands that wait at an executor, and read the web
     /// server's rows again now and then.
     pub(super) fn peer_tick(&mut self, now: u64, cx: &mut Context<Self>) {
+        // Before the early return: after the last unlink the queue still has to end.
+        self.peer_queue_tick(now, cx);
         if self.peer.hub.links.executors.is_empty() && !self.peer.hub.has_conns() {
             return;
         }
@@ -501,6 +517,8 @@ impl Monos {
         if shown {
             cx.notify();
         }
+        let now = self.peer_now();
+        self.peer_queue_tick(now, cx);
         self.peer_pump(cx);
     }
 
@@ -521,7 +539,7 @@ impl Monos {
         }
     }
 
-    fn peer_audit_command(
+    pub(super) fn peer_audit_command(
         &self,
         desktop: &str,
         proposal: &str,
@@ -601,6 +619,7 @@ impl Monos {
                     reason,
                     last_seen: self.peer.hub.last_seen(&link.desktop_id),
                     permission: self.peer.hub.permission_of(&link.desktop_id),
+                    queue_offline: link.queue_offline,
                 }
             })
             .collect()
@@ -961,6 +980,16 @@ impl Monos {
         }
         chief::can_open(self.chief_proposals())?;
         self.peer_command_ready(desktop)?;
+        if self.chief_proposals().iter().any(|p| {
+            p.is_queued()
+                && p.route.remote_desktop() == Some(desktop)
+                && p.session_id == Some(session)
+        }) {
+            return Err(
+                "A command to this session is already queued for that desktop. Cancel it first, or wait until it is sent or expires"
+                    .into(),
+            );
+        }
         if self
             .peer
             .hub
@@ -1085,10 +1114,27 @@ impl Monos {
         };
         let session = proposal.session_id.ok_or("This proposal has no session")?;
         let now = self.peer_now();
+        // An earlier queued command for this session goes first: a direct Send now would run
+        // before it.
+        if self.chief_proposals().iter().any(|p| {
+            p.is_queued()
+                && p.id != proposal.id
+                && p.route.remote_desktop() == Some(desktop.as_str())
+                && p.session_id == Some(session)
+        }) {
+            return Err(
+                "An earlier command to this session is queued for that desktop. Cancel it first, or wait until it is sent or expires"
+                    .into(),
+            );
+        }
         if !self.peer.hub.is_connected(&desktop) {
-            // Nothing is written or queued. A link that ended for good (revoked, moved)
-            // never comes back by itself, so it says `revoked`; an offline one is retried.
             let ended = self.peer.hub.state_of(&desktop).0 == LinkState::Revoked;
+            // A link that ended for good (revoked, moved) never comes back: nothing is queued for it.
+            if !ended && self.peer_queue_offline(&mut proposal, cx)? {
+                return Ok(());
+            }
+            // Nothing is written or queued. A link that ended for good (revoked, moved)
+            // says `revoked`; an offline one is retried by the owner when it is back.
             let refusal = if ended {
                 Refusal::Revoked
             } else {

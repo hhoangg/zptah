@@ -402,6 +402,33 @@ const VisualEventValue = z.union([z.null(), z.boolean(), z.string().max(4096), z
 const MonoEmojiHash = z.string().regex(/^[0-9a-f]{64}$/);
 const MonoEmojiMime = z.enum(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 /** `mono.profile` stays open; `resetFiles` is what the desktop's reset dialog offers (absent without a saved conversation or on an old desktop; a malformed one reads as absent). */
+// A Mono's open browser approval card (crates/monocode-core/src/mono/browser/trust/remote.rs). The text is the
+// desktop's, built from what the page said: untrusted, shown as plain text only. `answerable` is false for a card
+// about money, which is answered only on the computer (`readOnlyReason` says so); Deny is still accepted.
+export const BrowserApprovalSchema = z.looseObject({
+  id: z.string().min(1).max(128),
+  monoId: z.string(),
+  tool: z.string(),
+  site: z.string(),
+  createdMs: z.number(),
+  expiresMs: z.number(),
+  headline: z.string(),
+  lines: z.array(z.string()),
+  purpose: z.string().nullable(),
+  categories: z.array(z.string()),
+  allowOnce: z.string(),
+  allowConversation: z.string().nullable(),
+  deny: z.string(),
+  answerable: z.boolean(),
+  readOnlyReason: z.string().nullable(),
+});
+export type BrowserApproval = z.infer<typeof BrowserApprovalSchema>;
+export const BrowserApprovalsResultSchema = z.looseObject({
+  cards: z.array(BrowserApprovalSchema),
+  // The desktop's "remote approvals" toggle: off means the cards are shown but cannot be answered here.
+  remoteApprovals: z.boolean(),
+});
+
 export const MonoProfileResultSchema = z.looseObject({
   resetFiles: z.object({ label: z.string(), supported: z.boolean(), note: z.string().optional() }).optional().catch(undefined),
 });
@@ -833,6 +860,22 @@ export const METHODS = {
     result: Open,
   }),
   "mono.profile": method({ class: "read", transport: "app", params: z.object({ monoId: z.string().min(1) }), result: MonoProfileResultSchema }),
+  "mono.browserApprovals": method({
+    class: "read",
+    transport: "app",
+    params: z.object({ monoId: z.string().min(1).max(256) }),
+    result: BrowserApprovalsResultSchema,
+  }),
+  "mono.answerBrowserApproval": method({
+    class: "control",
+    transport: "app",
+    params: z.object({
+      monoId: z.string().min(1).max(256),
+      approvalId: z.string().min(1).max(128),
+      decision: z.enum(["allowOnce", "allowConversation", "deny"]),
+    }),
+    result: z.looseObject({ ok: z.literal(true) }),
+  }),
   "mono.emoji": method({
     class: "read",
     transport: "app",

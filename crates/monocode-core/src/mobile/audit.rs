@@ -81,6 +81,12 @@ pub enum PeerEvent {
     CommandAccepted,
     /// A revoke or the feature switch ended the unsent commands of a peer; the count is how many.
     RevokeSweep,
+    /// Primary: Send while the executor was offline kept the command in the offline queue.
+    CommandQueued,
+    /// Primary: the owner's second click on a queued command; `peer.command.send` follows.
+    CommandReconfirmed,
+    /// Primary: a queued command ended without being sent; the reason says why.
+    QueueDropped,
 }
 
 impl PeerEvent {
@@ -90,6 +96,9 @@ impl PeerEvent {
             PeerEvent::CommandRefused => "peer_command_refused",
             PeerEvent::CommandAccepted => "peer_command_accepted",
             PeerEvent::RevokeSweep => "peer_revoke_sweep",
+            PeerEvent::CommandQueued => "peer_command_queued",
+            PeerEvent::CommandReconfirmed => "peer_command_reconfirmed",
+            PeerEvent::QueueDropped => "peer_queue_dropped",
         }
     }
 }
@@ -691,12 +700,15 @@ impl Log {
             "transport": Transport::Peer.as_str(),
             "event": event.as_str(),
             "method": match event {
-                PeerEvent::CommandReceived | PeerEvent::CommandRefused | PeerEvent::CommandAccepted => json!("peer.command.send"),
-                PeerEvent::RevokeSweep => Value::Null,
+                PeerEvent::CommandReceived
+                | PeerEvent::CommandRefused
+                | PeerEvent::CommandAccepted
+                | PeerEvent::CommandReconfirmed => json!("peer.command.send"),
+                PeerEvent::RevokeSweep | PeerEvent::CommandQueued | PeerEvent::QueueDropped => Value::Null,
             },
             "projectId": null,
             "outcome": match event {
-                PeerEvent::CommandRefused => format!("denied:{}", reason.map_or("unknown", |r| r.as_str())),
+                PeerEvent::CommandRefused | PeerEvent::QueueDropped => format!("denied:{}", reason.map_or("unknown", |r| r.as_str())),
                 _ => "ok".to_owned(),
             },
             "commandId": id(remote_id),

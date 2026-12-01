@@ -121,6 +121,8 @@ describe("Chief text helpers", () => {
     expect(stateText(proposal({ state: "queuedAtMono", route: via }))).toBe("Waiting for Ada");
     expect(stateText(proposal({ state: "queuedAtMono" }))).toBe("Waiting for the app");
     expect(stateText(proposal({ state: "queuedInSession" }))).toBe("Queued in session");
+    expect(stateText(proposal({ state: "queuedOffline" }))).toBe("Queued, not sent. Waiting for the desktop");
+    expect(stateText(proposal({ state: "awaitingReconfirm" }))).toBe("Desktop is back. Confirm again on the primary desktop");
     expect(stateText(proposal({ state: "sent" }))).toBe("Sent");
     expect(stateText(proposal({ state: "refused", reason: "Session is gone" }))).toBe("Refused: Session is gone");
     expect(stateText(proposal({ state: "notAttempted" }))).toBe("Not sent");

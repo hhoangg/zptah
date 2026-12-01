@@ -75,6 +75,9 @@ mod peer_overview;
 pub(crate) mod peer_primary;
 #[cfg(test)]
 mod peer_primary_tests;
+mod peer_queue;
+#[cfg(test)]
+mod peer_queue_tests;
 #[cfg(test)]
 mod peer_tests;
 mod reset;
