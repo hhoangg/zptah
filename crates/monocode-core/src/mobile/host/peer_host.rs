@@ -66,6 +66,21 @@ pub struct PeerStatus {
     pub pending: Vec<PendingPeer>,
     /// Peers the owner revoked here, newest last.
     pub denied: Vec<peer_access::PeerDenyEntry>,
+    /// The server peer ids (lowercase) of the peers whose socket is joined to the room right
+    /// now, from the relay's `peer` control event. A presence hint only: never an authorization.
+    /// Use [`PeerStatus::is_online`].
+    pub online: Vec<String>,
+}
+
+impl PeerStatus {
+    /// Whether the relay says the peer behind `row` has a socket in this desktop's room.
+    pub fn is_online(&self, row: &Device) -> bool {
+        row.server_device_id.as_deref().is_some_and(|id| {
+            self.online
+                .iter()
+                .any(|online| online.eq_ignore_ascii_case(id))
+        })
+    }
 }
 
 /// How long the app has to answer a peer's call. It is shorter than the primary's
@@ -111,7 +126,31 @@ impl MobileHost {
             rows,
             pending,
             denied,
+            online: self.web.peers_online(),
         }
+    }
+
+    /// A counter that changes whenever a peer joins or leaves the room (the relay's `peer`
+    /// control event), for the app to refresh Settings without polling. `changed().await` on the
+    /// receiver is the hook; the value itself means nothing.
+    pub fn peer_presence_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.web.subscribe_peer_presence()
+    }
+
+    /// Sends an unsolicited push envelope (see `peer_wire::push_envelope`, [`PushStatus::envelope`]
+    /// and [`CommandNotice::envelope`]) over the web link to the ready sessions of kind `Peer`:
+    /// the ones of the peer `peer_id` (its server peer id), or every ready peer for `None`.
+    /// Best effort: with no link running, or no ready session, nothing happens. The app decides
+    /// who may be told (`executor::push_targets`) and how often (`PushLimiter`); the link only
+    /// delivers to peers that are still confirmed and enabled, and writes the audit line.
+    ///
+    /// [`PushStatus::envelope`]: crate::mobile::peer_wire::PushStatus::envelope
+    /// [`CommandNotice::envelope`]: crate::mobile::peer_wire::CommandNotice::envelope
+    pub fn peer_push(&self, peer_id: Option<&str>, envelope: Value) {
+        self.web.command(LinkCommand::PeerPush {
+            peer_id: peer_id.map(str::to_owned),
+            envelope: Box::new(envelope),
+        });
     }
 
     /// The confirmed peer row with this server peer id, if there is one.
@@ -182,6 +221,7 @@ impl MobileHost {
                 created_at: Some(now()),
                 last_seen: None,
                 accept_commands: accept_commands && permission == Permission::Control,
+                read_sessions: false,
             };
             let mut config = inner.config.clone();
             config.devices.push(device.clone());
@@ -204,7 +244,12 @@ impl MobileHost {
     }
 
     /// Changes what a confirmed peer may see and do. The selection stays required. Its live
-    /// sessions get a fresh state and the server hears the permission.
+    /// sessions get a fresh state (which carries the `readSessions` capability when
+    /// `read_sessions` is on) and the server hears the permission.
+    ///
+    /// `read_sessions` is the owner's "Allow session reads" switch: it lets the peer call
+    /// `peer.readSession` (the text of the last exchanges of the sessions it can see). It counts
+    /// for `read` and `control` alike. Only this method sets it, never the server or the primary.
     pub fn peer_set_access(
         &self,
         device_id: &str,
@@ -212,6 +257,7 @@ impl MobileHost {
         projects: Vec<String>,
         monos: Vec<String>,
         accept_commands: bool,
+        read_sessions: bool,
     ) -> Result<Device, String> {
         if projects.is_empty() || monos.is_empty() {
             return Err("Pick at least one Mono and one project for this desktop".into());
@@ -228,6 +274,7 @@ impl MobileHost {
             device.projects = Some(projects);
             device.monos = Some(monos);
             device.accept_commands = accept_commands && permission == Permission::Control;
+            device.read_sessions = read_sessions;
             let device = device.clone();
             self.save(&config)?;
             inner.config = config;

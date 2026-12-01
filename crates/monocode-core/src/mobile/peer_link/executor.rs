@@ -10,12 +10,13 @@
 use crate::mobile::host::Device;
 use crate::mobile::peer_access::PeerDenylist;
 use crate::mobile::peer_wire::{
-    canonical_status, CommandSend, CommandStatus, CommandStatusRequest, Hello, HelloResult,
-    ProjectRef, Refusal, RosterMono, RosterResult, SendReply, StatusRequest, StatusResult,
-    StatusRow, MAX_PROJECTS_PER_MONO, MAX_ROSTER_MONOS, MAX_SESSIONS_PER_MONO, STATUS_DEFAULT,
-    STATUS_MAX,
+    canonical_status, CommandSend, CommandStatus, CommandStatusRequest, Exchange, Hello,
+    HelloResult, ProjectRef, ReadSessionRequest, ReadSessionResult, Refusal, RosterMono,
+    RosterResult, SendReply, StatusRequest, StatusResult, StatusRow, MAX_PROJECTS_PER_MONO,
+    MAX_ROSTER_MONOS, MAX_SESSIONS_PER_MONO, READ_EXCHANGES_MAX, READ_SESSION, READ_TEXT_MAX,
+    STATUS_DEFAULT, STATUS_MAX,
 };
-use crate::mobile::policy::{self, Denial, PeerFlags};
+use crate::mobile::policy::{self, Code, Denial, PeerFlags};
 use crate::mono::browser::defense;
 use crate::mono::chief::{self, Proposal};
 use crate::mono::files;
@@ -50,11 +51,25 @@ pub struct SourceSession {
     pub updated_at: u64,
 }
 
+/// One finished exchange of a session as the data source reports it: the user's message and the
+/// assistant's answer, raw (the executor cleans them in [`read_session`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SourceExchange {
+    pub user: String,
+    pub assistant: String,
+}
+
 /// The executor's data, read only. The real implementation reads the app's roster and store;
 /// tests use [`StaticData`].
 pub trait ExecutorData {
     fn monos(&self) -> Vec<SourceMono>;
     fn sessions(&self) -> Vec<SourceSession>;
+    /// The last `limit` finished exchanges of session `session_id`, oldest first, raw text.
+    /// Called only for a session [`session_visible`] already approved. The default is a source
+    /// that holds no transcripts: `None`, which [`read_session`] answers as an empty list.
+    fn exchanges(&self, _session_id: i64, _limit: usize) -> Option<Vec<SourceExchange>> {
+        None
+    }
 }
 
 /// An [`ExecutorData`] that is a plain value.
@@ -91,6 +106,34 @@ fn listed(list: &[String], id: &str) -> bool {
 /// The explicit selection of a peer row: `(projects, monos)`. A row without both is refused.
 fn selection(row: &Device) -> Option<(&[String], &[String])> {
     Some((row.projects.as_deref()?, row.monos.as_deref()?))
+}
+
+/// The selected Monos of `row` that own `session`, when the session's project is selected too;
+/// empty when the session is not visible. This is the one selection predicate of `peer.status`,
+/// `peer.readSession` and the status pushes: a session is visible to a peer only when its project
+/// is selected AND at least one selected Mono owns it.
+fn visible_owners(
+    projects: &[String],
+    monos: &[String],
+    all_monos: &[SourceMono],
+    session: &SourceSession,
+) -> Vec<String> {
+    if !listed(projects, &session.project_id) {
+        return Vec::new();
+    }
+    all_monos
+        .iter()
+        .filter(|m| listed(monos, &m.id) && m.owned_sessions.contains(&session.id))
+        .map(|m| m.id.clone())
+        .collect()
+}
+
+/// Whether `session` is visible to the peer `row` (see [`visible_owners`]). A row without both
+/// selections sees nothing.
+pub fn session_visible(row: &Device, session: &SourceSession, all_monos: &[SourceMono]) -> bool {
+    selection(row).is_some_and(|(projects, monos)| {
+        !visible_owners(projects, monos, all_monos, session).is_empty()
+    })
 }
 
 /// Checks a call of the peer `row` before it runs: [`policy::authorize_peer`].
@@ -191,11 +234,7 @@ pub fn status(
         .filter_map(|s| {
             // Owners are the selected Monos that own the session; a session none of them owns is
             // not shown.
-            let owners: Vec<String> = all_monos
-                .iter()
-                .filter(|m| listed(monos, &m.id) && m.owned_sessions.contains(&s.id))
-                .map(|m| m.id.clone())
-                .collect();
+            let owners = visible_owners(projects, monos, &all_monos, &s);
             if owners.is_empty() {
                 return None;
             }
@@ -228,6 +267,74 @@ pub fn status(
     let cut = rows.len() > limit;
     rows.truncate(limit);
     Ok(StatusResult { rows, cut })
+}
+
+/// The answer of `peer.readSession`: the last [`READ_EXCHANGES_MAX`] exchanges of one session,
+/// each text cleaned with [`sanitize`] and capped at [`READ_TEXT_MAX`] characters. Allowed only
+/// when the row has the `read_sessions` grant and the session is visible to the peer by the same
+/// predicate as `peer.status` ([`session_visible`]). A session that does not exist and one that
+/// is outside the selection are the same denial (`not_selected`), so the primary cannot probe
+/// what exists; a missing grant is a different, explicit denial (`disabled`, "Session reads are
+/// off for this desktop").
+pub fn read_session(
+    data: &dyn ExecutorData,
+    row: &Device,
+    flags: &PeerFlags,
+    request: &ReadSessionRequest,
+) -> Result<ReadSessionResult, Denial> {
+    policy::authorize_peer(row, READ_SESSION, &json!({}), flags)?;
+    let not_selected = || Denial::new(Code::NotSelected);
+    let all_monos = data.monos();
+    let session = data
+        .sessions()
+        .into_iter()
+        .find(|s| s.id == request.session_id)
+        .filter(|s| session_visible(row, s, &all_monos))
+        .ok_or_else(not_selected)?;
+    let mut raw = data
+        .exchanges(session.id, READ_EXCHANGES_MAX)
+        .unwrap_or_default();
+    let extra = raw.len().saturating_sub(READ_EXCHANGES_MAX);
+    raw.drain(..extra);
+    Ok(ReadSessionResult {
+        session_id: session.id,
+        title: sanitize(&session.title, TITLE_MAX),
+        project: sanitize(&session.project, NAME_MAX),
+        exchanges: raw
+            .into_iter()
+            .map(|e| Exchange {
+                user: sanitize(&e.user, READ_TEXT_MAX),
+                assistant: sanitize(&e.assistant, READ_TEXT_MAX),
+            })
+            .collect(),
+    })
+}
+
+/// The server peer ids of the peers a status push about `session_id` may go to: confirmed rows
+/// of kind `Peer` (any permission) that are not on the deny list, while the feature is on, and
+/// whose selection shows the session ([`session_visible`]). Pending, revoked and denied peers
+/// and sessions outside the selection are never listed. Feed each id to a
+/// [`PushLimiter`](crate::mobile::peer_push::PushLimiter) before sending.
+pub fn push_targets(
+    data: &dyn ExecutorData,
+    rows: &[Device],
+    flags: &PeerFlags,
+    deny: &PeerDenylist,
+    session_id: i64,
+) -> Vec<String> {
+    if !flags.enabled {
+        return Vec::new();
+    }
+    let all_monos = data.monos();
+    let Some(session) = data.sessions().into_iter().find(|s| s.id == session_id) else {
+        return Vec::new();
+    };
+    rows.iter()
+        .filter(|row| row.kind == crate::mobile::policy::DeviceKind::Peer)
+        .filter(|row| !deny.contains(&row.fingerprint))
+        .filter(|row| session_visible(row, &session, &all_monos))
+        .filter_map(|row| row.server_device_id.clone())
+        .collect()
 }
 
 /// The answer of `peer.command.status`: the state of the peer's own record, or `notFound`. Only

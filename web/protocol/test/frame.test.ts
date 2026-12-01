@@ -143,13 +143,15 @@ describe("relay rules", () => {
 });
 
 describe("CTRL and ERROR bodies", () => {
-  it("round-trips the three control messages", () => {
+  it("round-trips the control messages", () => {
     for (const message of [
       { t: "presence", desktop: "online" },
       { t: "presence", desktop: "offline" },
       { t: "device", id: DEVICE, event: "joined" },
       { t: "device", id: DEVICE, event: "left" },
       { t: "grants" },
+      { t: "peer", id: DEVICE, event: "joined" },
+      { t: "peer", id: DEVICE, event: "left" },
     ] as const) {
       expect(decodeCtrlBody(encodeCtrlBody(message))).toEqual(message);
     }
@@ -157,6 +159,7 @@ describe("CTRL and ERROR bodies", () => {
   it("rejects an unknown control message", () => {
     expect(() => decodeCtrlBody(new TextEncoder().encode('{"t":"nope"}'))).toThrow();
     expect(() => decodeCtrlBody(new TextEncoder().encode('{"t":"presence","desktop":"asleep"}'))).toThrow();
+    expect(() => decodeCtrlBody(new TextEncoder().encode('{"t":"peer","id":"x","event":"gone"}'))).toThrow();
   });
   it("round-trips an ERROR body", () => {
     expect(decodeErrorBody(encodeErrorBody({ code: "desktop_offline" }))).toEqual({ code: "desktop_offline" });

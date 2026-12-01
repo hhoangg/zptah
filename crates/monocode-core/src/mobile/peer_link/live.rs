@@ -39,6 +39,11 @@ pub trait PeerConn {
     fn state(&self) -> LinkState;
     /// The permission the executor reported when it confirmed this primary.
     fn permission(&self) -> Option<Permission>;
+    /// Whether the executor allows `peer.readSession` on this link now (the link is `Connected`
+    /// and its last `confirmed` state carried `readSessions`).
+    fn can_read_sessions(&self) -> bool {
+        false
+    }
     fn start(&mut self, now_ms: u64) -> Vec<LinkEvent>;
     fn stop(&mut self) -> Vec<LinkEvent>;
     fn poll(&mut self, now_ms: u64) -> Vec<LinkEvent>;
@@ -61,6 +66,9 @@ impl<T: PeerTransport> PeerConn for PeerLink<T> {
     }
     fn permission(&self) -> Option<Permission> {
         PeerLink::permission(self)
+    }
+    fn can_read_sessions(&self) -> bool {
+        PeerLink::can_read_sessions(self)
     }
     fn start(&mut self, now_ms: u64) -> Vec<LinkEvent> {
         PeerLink::start(self, now_ms)

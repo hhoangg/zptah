@@ -22,7 +22,7 @@ use monocode_core::mobile::{
         live::{PrimarySync, SyncChange, apply_primary_sync, sync_primary},
         store::PeerLinks,
     },
-    peer_wire::{CommandSend, Refusal, StatusRequest, StatusResult},
+    peer_wire::{CommandSend, ReadSessionResult, Refusal, StatusRequest, StatusResult},
     policy::Permission,
     web_link::{attached_host, noise},
 };
@@ -56,10 +56,18 @@ struct ReadOp {
     limit: usize,
 }
 
+/// One remote `chief.readSession`, waiting for its machine to answer.
+struct SessionReadOp {
+    call: mono::bridge::Call,
+    desktop: String,
+    session: i64,
+}
+
 /// The primary's state in the manager.
 pub(crate) struct PeerPrimary {
     pub(super) hub: PeerHub,
     ops: HashMap<u64, ReadOp>,
+    session_ops: HashMap<u64, SessionReadOp>,
     next_op: u64,
     pub(super) syncing: bool,
     pumping: bool,
@@ -93,6 +101,7 @@ impl PeerPrimary {
         Self {
             hub: PeerHub::new(links, factory),
             ops: HashMap::new(),
+            session_ops: HashMap::new(),
             next_op: 1,
             syncing: false,
             pumping: false,
@@ -488,22 +497,19 @@ impl Monos {
                     outcome,
                 } => self.peer_sent(&desktop, &proposal, outcome, cx),
                 HubEvent::Resolved {
-                    proposal, state, ..
-                } => {
-                    if let Some(next) = state {
-                        let _ = self.chief_commit(
-                            &proposal,
-                            |p| {
-                                if p.state == next {
-                                    Ok(())
-                                } else {
-                                    p.apply_peer_state(next)
-                                }
-                            },
-                            cx,
-                        );
-                    }
+                    desktop,
+                    proposal,
+                    state,
+                } => self.peer_resolved(&desktop, &proposal, state, cx),
+                HubEvent::Notice { desktop, notice } => {
+                    let proposal = notice.proposal_id.clone();
+                    self.peer_resolved(&desktop, &proposal, notice.into_state(), cx);
                 }
+                HubEvent::SessionRead {
+                    desktop,
+                    op,
+                    result,
+                } => self.peer_session_read_done(&desktop, op, result, cx),
                 HubEvent::Read {
                     desktop,
                     op,
@@ -520,6 +526,38 @@ impl Monos {
         let now = self.peer_now();
         self.peer_queue_tick(now, cx);
         self.peer_pump(cx);
+    }
+
+    /// The executor reported a state for `proposal`, by `peer.command.status` or by a pushed
+    /// notice. It is applied only when the proposal is one of this executor's and is still
+    /// waiting (a terminal state never changes), so a stray or forged push changes nothing.
+    fn peer_resolved(
+        &mut self,
+        desktop: &str,
+        proposal: &str,
+        state: Option<ProposalState>,
+        cx: &mut Context<Self>,
+    ) {
+        let theirs = self
+            .chief_proposals()
+            .iter()
+            .any(|p| p.id == proposal && p.route.remote_desktop() == Some(desktop));
+        if !theirs {
+            return;
+        }
+        if let Some(next) = state {
+            let _ = self.chief_commit(
+                proposal,
+                |p| {
+                    if p.state == next {
+                        Ok(())
+                    } else {
+                        p.apply_peer_state(next)
+                    }
+                },
+                cx,
+            );
+        }
     }
 
     fn peer_audit_state(&mut self, desktop: &str, state: LinkState, reason: Option<&str>) {
@@ -701,6 +739,14 @@ impl Monos {
             .iter()
             .map(|l| self.peer.hub.state_of(&l.desktop_id))
             .collect();
+        let busy: Vec<Vec<(i64, bool, u64)>> = self
+            .peer
+            .hub
+            .links
+            .executors
+            .iter()
+            .map(|l| self.peer.hub.pushed_busy_all(&l.desktop_id))
+            .collect();
         let facts: Vec<DesktopFact> = self
             .peer
             .hub
@@ -708,13 +754,16 @@ impl Monos {
             .executors
             .iter()
             .zip(&states)
-            .map(|(link, (state, reason))| DesktopFact {
+            .zip(&busy)
+            .map(|((link, (state, reason)), busy)| DesktopFact {
                 id: &link.desktop_id,
                 name: &link.name,
                 state: *state,
                 reason: reason.as_deref(),
                 permission: self.peer.hub.permission_of(&link.desktop_id),
                 snapshot: link.snapshot.as_ref(),
+                can_read_sessions: self.peer.hub.can_read_sessions(&link.desktop_id),
+                busy,
             })
             .collect();
         let value = peer_overview::desktops_value(&facts, now);
@@ -870,6 +919,7 @@ impl Monos {
                 continue;
             };
             let (state, reason) = self.peer.hub.state_of(id);
+            let busy = self.peer.hub.pushed_busy_all(id);
             let fact = DesktopFact {
                 id,
                 name: &link.name,
@@ -877,6 +927,8 @@ impl Monos {
                 reason: reason.as_deref(),
                 permission: self.peer.hub.permission_of(id),
                 snapshot: link.snapshot.as_ref(),
+                can_read_sessions: self.peer.hub.can_read_sessions(id),
+                busy: &busy,
             };
             let (reading, outcome) = match op.live.get(id) {
                 Some(rows) => (Reading::Live(rows.clone()), "ok"),
@@ -902,6 +954,145 @@ impl Monos {
             }
         }
         self.finish_call(op.call, Ok(peer_overview::overview_value(machines)), cx);
+    }
+
+    // ---- Remote chief.readSession ----
+
+    /// `chief.readSession {desktop, sessionId}`: asks one executor for the last exchanges of one
+    /// of its sessions. Refused at once, with nothing written, when the link is not connected or
+    /// the executor did not grant session reads on it. The answer is cleaned and fenced under a
+    /// nonce that names the machine; nothing is written to a Mono's chat on either desktop.
+    pub(super) fn chief_read_session_remote(
+        &mut self,
+        call: mono::bridge::Call,
+        cx: &mut Context<Self>,
+    ) {
+        let ids = chief::desktop_ids(call.input["desktop"].as_str().unwrap_or_default());
+        let (Some(desktop), 1) = (ids.first().cloned(), ids.len()) else {
+            return self.finish_call(
+                call,
+                Err("desktop must be exactly one desktop id".into()),
+                cx,
+            );
+        };
+        let session = match super::host::id(&call.input, "sessionId") {
+            Ok(id) => id,
+            Err(error) => return self.finish_call(call, Err(error), cx),
+        };
+        if self.peer.hub.links.get(&desktop).is_none() {
+            return self.finish_call(
+                call,
+                Err("Unknown desktop. Use chief.desktops to see the linked desktops".into()),
+                cx,
+            );
+        }
+        let (state, _) = self.peer.hub.state_of(&desktop);
+        if state != LinkState::Connected {
+            let error = format!(
+                "That desktop is offline right now ({}), so its session cannot be read. Try again when it is connected",
+                state.as_str()
+            );
+            self.peer_audit_read(&desktop, "offline", cx);
+            return self.finish_call(call, Err(error), cx);
+        }
+        if !self.peer.hub.can_read_sessions(&desktop) {
+            self.peer_audit_read(&desktop, "noCapability", cx);
+            return self.finish_call(
+                call,
+                Err("That desktop does not allow session reads. Its owner can switch on Allow session reads for this desktop in Settings > Connections > Desktop peers".into()),
+                cx,
+            );
+        }
+        let now = self.peer_now();
+        let op_id = self.peer.next_op;
+        self.peer.next_op += 1;
+        self.peer.session_ops.insert(
+            op_id,
+            SessionReadOp {
+                call,
+                desktop: desktop.clone(),
+                session,
+            },
+        );
+        match self.peer.hub.read_session(&desktop, session, op_id, now) {
+            Ok(events) => self.peer_apply_events(events, cx),
+            Err(_) => {
+                if let Some(op) = self.peer.session_ops.remove(&op_id) {
+                    self.peer_audit_read(&desktop, "offline", cx);
+                    self.finish_call(op.call, Err("That desktop is offline right now".into()), cx);
+                }
+            }
+        }
+    }
+
+    fn peer_audit_read(&mut self, desktop: &str, outcome: &str, _cx: &mut Context<Self>) {
+        let dir = chief::dir(&self.chief_root());
+        if let Err(error) = chief::append_remote_read_audit(
+            &dir,
+            self.peer_now(),
+            desktop,
+            "chief.readSession",
+            outcome,
+        ) {
+            self.error = Some(format!("Could not write the Chief's command log: {error}"));
+        }
+    }
+
+    fn peer_session_read_done(
+        &mut self,
+        desktop: &str,
+        op_id: u64,
+        result: CallResult,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(op) = self.peer.session_ops.remove(&op_id) else {
+            return;
+        };
+        let answer: Result<Value, (String, &'static str)> = match result {
+            CallResult::Ok(value) => match serde_json::from_value::<ReadSessionResult>(value) {
+                // The answer must be about the session that was asked for.
+                Ok(read) if read.session_id == op.session => {
+                    let link = self.peer.hub.links.get(desktop);
+                    let name = link.map(|l| l.name.clone()).unwrap_or_default();
+                    let busy = self.peer.hub.pushed_busy_all(desktop);
+                    let fact = DesktopFact {
+                        id: desktop,
+                        name: &name,
+                        state: self.peer.hub.state_of(desktop).0,
+                        reason: None,
+                        permission: self.peer.hub.permission_of(desktop),
+                        snapshot: link.and_then(|l| l.snapshot.as_ref()),
+                        can_read_sessions: true,
+                        busy: &busy,
+                    };
+                    Ok(peer_overview::read_session_value(&fact, &read))
+                }
+                _ => Err((
+                    "The other desktop's answer could not be read".into(),
+                    "unreadable",
+                )),
+            },
+            CallResult::Failed { code, .. } => {
+                Err((read_refusal_text(code.as_deref()).into(), "refused"))
+            }
+            CallResult::Timeout => {
+                Err(("The other desktop did not answer in time".into(), "timeout"))
+            }
+            CallResult::Lost => Err((
+                "The connection to the other desktop was lost".into(),
+                "lost",
+            )),
+        };
+        match answer {
+            Ok(value) => {
+                self.peer_audit_read(&op.desktop, "ok", cx);
+                self.finish_call(op.call, Ok(value), cx);
+            }
+            Err((error, outcome)) => {
+                self.peer_audit_read(&op.desktop, outcome, cx);
+                self.finish_call(op.call, Err(error), cx);
+            }
+        }
     }
 
     // ---- chief.propose for another desktop ----
@@ -1180,5 +1371,25 @@ impl Monos {
             }
         }
         Ok(())
+    }
+}
+
+/// What the Chief is told when the other desktop refuses `peer.readSession`: a fixed text chosen
+/// by the denial code, never the other desktop's own words.
+fn read_refusal_text(code: Option<&str>) -> &'static str {
+    match code {
+        Some("disabled") => {
+            "The other desktop refused to show that session: session reads are switched off for this desktop. Its owner can switch on Allow session reads in Settings"
+        }
+        Some("not_selected") => {
+            "The other desktop refused to show that session: it is outside what that desktop shares with this one"
+        }
+        Some("revoked") => {
+            "The other desktop refused to show that session: this desktop is no longer paired with it"
+        }
+        Some("forbidden") | Some("read_only") => {
+            "The other desktop refused to show that session: this desktop is not allowed to read it"
+        }
+        _ => "The other desktop refused to show that session",
     }
 }

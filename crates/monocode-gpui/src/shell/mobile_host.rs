@@ -603,6 +603,7 @@ impl Shell {
         // The web terminal runs its shells on the same pseudo-terminals as the dock.
         host.set_shell_spawner(std::sync::Arc::new(crate::terminal::WebShellSpawner));
         web_link::start(&host);
+        self.watch_peer_presence(&host, cx);
         self.mobile.host = Some(host);
         // Close the link and release the router mapping with the app.
         cx.on_app_quit(|this, _| {

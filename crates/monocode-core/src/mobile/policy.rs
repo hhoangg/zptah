@@ -636,7 +636,42 @@ pub const PEER_METHODS: &[Entry] = &[
     app("peer.status", Class::Read),
     app("peer.command.send", Class::Control),
     app("peer.command.status", Class::Read),
+    // Needs the row's `read_sessions` grant on top of the class (see `authorize_peer`).
+    app("peer.readSession", Class::Read),
 ];
+
+/// The capability name the executor advertises in its `state: confirmed` envelope for a peer row
+/// that has the `read_sessions` grant (see [`peer_capabilities`]).
+pub const PEER_CAP_READ_SESSIONS: &str = "readSessions";
+
+/// The capabilities of a confirmed peer row, for the `capabilities` list of its `state`
+/// envelope: `["readSessions"]` when the row has the grant, else empty. Peers are never offered
+/// the browser capabilities.
+pub fn peer_capabilities(device: &Device) -> Vec<String> {
+    if device.kind == DeviceKind::Peer && device.read_sessions {
+        vec![PEER_CAP_READ_SESSIONS.to_owned()]
+    } else {
+        Vec::new()
+    }
+}
+
+/// The text of the denial for `peer.readSession` when the row has no `read_sessions` grant.
+pub const READ_SESSIONS_OFF: &str = "Session reads are off for this desktop";
+
+/// The rule of `peer.readSession` on the row: the executor's owner turned "Allow session reads"
+/// on for this peer. The grant is never taken from the primary or the server.
+pub fn peer_read_sessions_allowed(device: &Device) -> Result<(), Denial> {
+    if device.kind != DeviceKind::Peer {
+        return Err(Denial::new(Code::Forbidden));
+    }
+    if !device.read_sessions {
+        return Err(Denial {
+            code: Code::Disabled,
+            error: READ_SESSIONS_OFF.to_owned(),
+        });
+    }
+    Ok(())
+}
 
 /// The row of `method` in [`PEER_METHODS`].
 pub fn peer_entry(method: &str) -> Option<&'static Entry> {
@@ -706,6 +741,9 @@ pub fn authorize_peer(
     }
     if entry.class == Class::Control {
         peer_command_allowed(device, flags)?;
+    }
+    if method == crate::mobile::peer_wire::READ_SESSION {
+        peer_read_sessions_allowed(device)?;
     }
     for (key, list) in [
         ("monoId", &context.monos),
@@ -1424,6 +1462,7 @@ mod tests {
             created_at: None,
             last_seen: None,
             accept_commands: false,
+            read_sessions: false,
         };
         let phone = DeviceContext::phone(&device);
         assert_eq!(phone.kind, DeviceKind::Phone);
@@ -2515,6 +2554,7 @@ mod tests {
             created_at: None,
             last_seen: None,
             accept_commands: false,
+            read_sessions: false,
         };
         let flags = PolicyFlags::default();
         let has = |device: &Device, name: &str| {
@@ -2549,6 +2589,7 @@ mod tests {
             created_at: None,
             last_seen: None,
             accept_commands: false,
+            read_sessions: false,
         };
         let flags = PolicyFlags::default();
         let has = |device: &Device| {
@@ -2588,6 +2629,7 @@ mod tests {
             created_at: None,
             last_seen: None,
             accept_commands: accept,
+            read_sessions: false,
         }
     }
 
@@ -2638,7 +2680,8 @@ mod tests {
                 "peer.roster",
                 "peer.status",
                 "peer.command.send",
-                "peer.command.status"
+                "peer.command.status",
+                "peer.readSession"
             ]
         );
         for entry in PEER_METHODS {
@@ -2658,6 +2701,7 @@ mod tests {
             "peer.roster",
             "peer.status",
             "peer.command.status",
+            "peer.readSession",
         ] {
             assert_eq!(peer_entry(read).unwrap().class, Class::Read, "{read}");
         }
@@ -2740,7 +2784,8 @@ mod tests {
 
     #[test]
     fn a_peer_is_served_only_the_peer_methods_and_only_with_the_feature_on() {
-        let row = peer_row(Permission::Control, true);
+        let mut row = peer_row(Permission::Control, true);
+        row.read_sessions = true;
         for entry in PEER_METHODS {
             assert!(
                 authorize_peer(&row, entry.name, &json!({}), &PEER_ON).is_ok(),
@@ -2829,7 +2874,8 @@ mod tests {
 
     #[test]
     fn a_read_peer_is_refused_the_command_method_whatever_the_toggles_say() {
-        let read = peer_row(Permission::Read, true);
+        let mut read = peer_row(Permission::Read, true);
+        read.read_sessions = true;
         assert_eq!(
             authorize_peer(&read, "peer.command.send", &json!({}), &PEER_ON)
                 .unwrap_err()
@@ -2841,6 +2887,7 @@ mod tests {
             "peer.roster",
             "peer.status",
             "peer.command.status",
+            "peer.readSession",
         ] {
             assert!(
                 authorize_peer(&read, method, &json!({}), &PEER_ON).is_ok(),
@@ -2902,6 +2949,77 @@ mod tests {
         // A row an older build wrote has no field and reads as off.
         let old: Device = serde_json::from_value(text).unwrap();
         assert!(!old.accept_commands);
+    }
+
+    #[test]
+    fn peer_read_session_needs_the_row_grant_for_read_and_control_alike() {
+        for permission in [Permission::Read, Permission::Control] {
+            let mut row = peer_row(permission, true);
+            let off = authorize_peer(&row, "peer.readSession", &json!({"sessionId": 7}), &PEER_ON)
+                .unwrap_err();
+            assert_eq!(off.code, Code::Disabled, "{permission:?}");
+            assert_eq!(off.error, READ_SESSIONS_OFF);
+            // The other peer methods stay open without the grant.
+            assert!(authorize_peer(&row, "peer.status", &json!({}), &PEER_ON).is_ok());
+            row.read_sessions = true;
+            assert!(
+                authorize_peer(&row, "peer.readSession", &json!({"sessionId": 7}), &PEER_ON)
+                    .is_ok(),
+                "{permission:?}"
+            );
+            // The executor's feature switch still wins over the grant.
+            let off_flags = PeerFlags {
+                enabled: false,
+                accept_peer_commands: true,
+            };
+            assert_eq!(
+                authorize_peer(&row, "peer.readSession", &json!({}), &off_flags)
+                    .unwrap_err()
+                    .code,
+                Code::Disabled
+            );
+            // A named Mono outside the selection is still refused.
+            assert_eq!(
+                authorize_peer(&row, "peer.readSession", &json!({"monoId": "zz"}), &PEER_ON)
+                    .unwrap_err()
+                    .code,
+                Code::NotSelected
+            );
+        }
+        // The grant text differs from the selection refusal.
+        assert_ne!(READ_SESSIONS_OFF, Code::NotSelected.message());
+        // The grant on a non-peer row is never honoured.
+        let mut web = peer_row(Permission::Control, true);
+        web.kind = DeviceKind::Web;
+        web.read_sessions = true;
+        assert_eq!(
+            peer_read_sessions_allowed(&web).unwrap_err().code,
+            Code::Forbidden
+        );
+        assert!(peer_capabilities(&web).is_empty());
+    }
+
+    #[test]
+    fn a_peer_row_advertises_the_read_sessions_capability_only_with_the_grant() {
+        let mut row = peer_row(Permission::Read, false);
+        assert!(peer_capabilities(&row).is_empty());
+        row.read_sessions = true;
+        assert_eq!(peer_capabilities(&row), vec!["readSessions"]);
+    }
+
+    #[test]
+    fn a_device_row_keeps_read_sessions_off_the_file_until_it_is_on_and_old_rows_read_as_off() {
+        let off = serde_json::to_value(peer_row(Permission::Read, false)).unwrap();
+        assert!(off.get("readSessions").is_none());
+        let mut row = peer_row(Permission::Read, false);
+        row.read_sessions = true;
+        let on = serde_json::to_value(&row).unwrap();
+        assert_eq!(on["readSessions"], true);
+        let back: Device = serde_json::from_value(on).unwrap();
+        assert!(back.read_sessions);
+        // A row an older build wrote has no field and reads as off.
+        let old: Device = serde_json::from_value(off).unwrap();
+        assert!(!old.read_sessions);
     }
 
     #[test]

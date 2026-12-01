@@ -11,7 +11,7 @@ use monocode_core::mobile::{
     DeviceKind, Permission, audit,
     host::Device,
     peer_access::PeerDenylist,
-    peer_link::executor::{SourceMono, SourceSession, StaticData},
+    peer_link::executor::{ExecutorData, SourceExchange, SourceMono, SourceSession, StaticData},
     peer_wire::{CommandSend, ProjectRef, SendReply},
     policy::PeerFlags,
 };
@@ -53,6 +53,7 @@ fn row(
         created_at: Some(1),
         last_seen: None,
         accept_commands: accept,
+        read_sessions: false,
     }
 }
 
@@ -469,6 +470,27 @@ fn a_local_proposal_and_a_peer_command_with_the_same_id_do_not_collide(cx: &mut 
     });
 }
 
+#[gpui::test]
+fn the_chief_cannot_cancel_edit_or_send_a_peer_command(cx: &mut TestAppContext) {
+    let fp = fingerprint();
+    let w = world(cx, "claude");
+    let row = control_row(&w, &fp);
+    assert_eq!(send(&w, "p_aaaaaaaa", &row, cx), SendReply::QueuedAtMono);
+    let id = commands(&w, cx)[0].proposal.id.clone();
+    let cancel = w.manager.update(cx, |m, cx| m.chief_cancel(&id, cx));
+    assert_eq!(cancel, Err("Remote commands are read only".to_owned()));
+    let edit = w.manager.update(cx, |m, cx| m.chief_edit(&id, "x", cx));
+    assert_eq!(edit, Err("Remote commands are read only".to_owned()));
+    let send_now = w
+        .manager
+        .update(cx, |m, cx| m.chief_confirm(&id, Surface::Desktop, None, cx));
+    assert_eq!(send_now, Err("Remote commands are read only".to_owned()));
+    assert_eq!(
+        commands(&w, cx)[0].proposal.state,
+        ProposalState::QueuedAtMono
+    );
+}
+
 // ---- The Mono's bound send ----
 
 /// A command accepted from the peer, with the Mono's chat open and busy first (as in the Chief's
@@ -835,7 +857,7 @@ fn serve_as(
     row: &Device,
     method: &str,
     params: Value,
-    data: &StaticData,
+    data: &dyn ExecutorData,
     now: u64,
     cx: &mut TestAppContext,
 ) -> Result<Value, Denial> {
@@ -1083,6 +1105,432 @@ fn a_command_goes_through_the_handler_and_its_status_follows_the_record(cx: &mut
         status(&row, "p_aaaaaaaa", cx),
         json!({"state": "failed", "reason": "revoked"})
     );
+}
+
+// ---- peer.readSession ----
+
+/// The world's data plus the text of its sessions.
+struct ReadData {
+    base: StaticData,
+    text: Vec<SourceExchange>,
+}
+
+impl ExecutorData for ReadData {
+    fn monos(&self) -> Vec<SourceMono> {
+        self.base.monos()
+    }
+    fn sessions(&self) -> Vec<SourceSession> {
+        self.base.sessions()
+    }
+    fn exchanges(&self, _: i64, _: usize) -> Option<Vec<SourceExchange>> {
+        Some(self.text.clone())
+    }
+}
+
+fn exchange(n: usize) -> SourceExchange {
+    SourceExchange {
+        user: format!("question {n}"),
+        assistant: format!("answer {n}"),
+    }
+}
+
+fn read_data(w: &World, text: Vec<SourceExchange>) -> ReadData {
+    ReadData {
+        base: data(w),
+        text,
+    }
+}
+
+fn reader(w: &World, fingerprint: &str, permission: Permission) -> Device {
+    Device {
+        read_sessions: true,
+        ..row(w, PEER, fingerprint, permission, false)
+    }
+}
+
+fn read(
+    w: &World,
+    row: &Device,
+    session: i64,
+    data: &dyn ExecutorData,
+    cx: &mut TestAppContext,
+) -> Result<Value, Denial> {
+    serve_as(
+        w,
+        row,
+        peer_wire::READ_SESSION,
+        json!({"sessionId": session}),
+        data,
+        NOW,
+        cx,
+    )
+}
+
+#[gpui::test]
+fn read_session_returns_the_last_three_exchanges_cleaned_and_capped(cx: &mut TestAppContext) {
+    let fp = fingerprint();
+    let w = world(cx, "claude");
+    let long = format!("start\u{200b} {}", "word ".repeat(2_000));
+    let text = vec![
+        exchange(1),
+        SourceExchange {
+            user: "my password: hunter2\nsecond line".into(),
+            assistant: long,
+        },
+        exchange(3),
+        exchange(4),
+    ];
+    // Read-only peers may read too: the grant is the row's, not the permission's.
+    let row = reader(&w, &fp, Permission::Read);
+    let out = read(&w, &row, w.owned, &read_data(&w, text), cx).unwrap();
+    assert_eq!(out["sessionId"], w.owned);
+    assert_eq!(out["title"], "owned session");
+    assert_eq!(out["project"], "web");
+    let list = out["exchanges"].as_array().unwrap();
+    assert_eq!(list.len(), 3, "only the last three");
+    let first = list[0]["user"].as_str().unwrap();
+    assert!(!first.contains("hunter2"), "{first}");
+    assert!(!first.contains('\n'), "one line");
+    let big = list[0]["assistant"].as_str().unwrap();
+    assert_eq!(big.chars().count(), 4000);
+    assert!(!big.contains('\u{200b}'));
+    assert_eq!(list[2]["user"], "question 4");
+}
+
+#[gpui::test]
+fn read_session_is_denied_without_the_grant_or_outside_the_selection_and_leaks_nothing(
+    cx: &mut TestAppContext,
+) {
+    let fp = fingerprint();
+    let w = world(cx, "claude");
+    let source = read_data(&w, vec![exchange(1)]);
+    // No grant: its own refusal text, for read and control alike.
+    for permission in [Permission::Read, Permission::Control] {
+        let off = Device {
+            read_sessions: false,
+            ..reader(&w, &fp, permission)
+        };
+        let denial = read(&w, &off, w.owned, &source, cx).unwrap_err();
+        assert_eq!(denial.code, Code::Disabled, "{permission:?}");
+        assert_eq!(denial.error, policy::READ_SESSIONS_OFF);
+    }
+    let row = reader(&w, &fp, Permission::Control);
+    // A session no selected Mono owns, a project outside the selection and a session that does
+    // not exist are one and the same refusal.
+    let free = read(&w, &row, w.free, &source, cx).unwrap_err();
+    let missing = read(&w, &row, 424_242, &source, cx).unwrap_err();
+    let mut other_project = row.clone();
+    other_project.projects = Some(vec!["not-this-project".into()]);
+    let outside = read(&w, &other_project, w.owned, &source, cx).unwrap_err();
+    let mut other_mono = row.clone();
+    other_mono.monos = Some(vec!["mono-elsewhere".into()]);
+    let unselected = read(&w, &other_mono, w.owned, &source, cx).unwrap_err();
+    for denial in [&free, &missing, &outside, &unselected] {
+        assert_eq!(denial.code, Code::NotSelected);
+        assert_eq!(denial.error, free.error);
+    }
+    assert_ne!(free.error, policy::READ_SESSIONS_OFF);
+    // The feature switch still wins over the grant, and a bad request is refused.
+    let request = PeerRequest {
+        row: row.clone(),
+        flags: PeerFlags {
+            enabled: false,
+            accept_peer_commands: true,
+        },
+        deny: PeerDenylist::default(),
+        method: peer_wire::READ_SESSION.into(),
+        params: json!({"sessionId": w.owned}),
+    };
+    let off = cx.update(|cx| serve(&request, &source, &identity(), &w.manager, NOW, cx));
+    assert_eq!(code(off), Some(Code::Disabled));
+    let bad = serve_as(
+        &w,
+        &row,
+        peer_wire::READ_SESSION,
+        json!({"sessionId": "x"}),
+        &source,
+        NOW,
+        cx,
+    );
+    assert!(bad.is_err());
+}
+
+#[gpui::test]
+fn every_read_session_call_is_audited_with_ids_only(cx: &mut TestAppContext) {
+    let dir = log_dir();
+    let _turn = audit::test_log(&dir);
+    let fp = fingerprint();
+    let w = world(cx, "claude");
+    let source = read_data(
+        &w,
+        vec![SourceExchange {
+            user: "private question text".into(),
+            assistant: "private answer text".into(),
+        }],
+    );
+    let row = reader(&w, &fp, Permission::Read);
+    read(&w, &row, w.owned, &source, cx).unwrap();
+    read(&w, &row, w.free, &source, cx).unwrap_err();
+    let off = Device {
+        read_sessions: false,
+        ..row.clone()
+    };
+    read(&w, &off, w.owned, &source, cx).unwrap_err();
+    let lines = lines_of(&dir, &fp);
+    let events: Vec<&str> = lines.iter().map(|l| l["event"].as_str().unwrap()).collect();
+    assert_eq!(
+        events,
+        [
+            "peer_read_session",
+            "peer_read_session_refused",
+            "peer_read_session_refused"
+        ]
+    );
+    let outcomes: Vec<&str> = lines
+        .iter()
+        .map(|l| l["outcome"].as_str().unwrap())
+        .collect();
+    assert_eq!(outcomes[1], "denied:not_selected");
+    assert_eq!(outcomes[2], "denied:disabled");
+    let text = serde_json::to_string(&lines).unwrap();
+    assert!(!text.contains("private"), "the text read is never logged");
+    assert!(text.contains(&w.owned.to_string()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---- Pushes ----
+
+fn busy_data(w: &World, owned: bool, free: bool) -> StaticData {
+    let mut data = data(w);
+    data.sessions[0].busy = owned;
+    data.sessions[1].busy = free;
+    data
+}
+
+fn push_log(cx: &mut TestAppContext) -> peer_exec::PeerPushLog {
+    let log = peer_exec::PeerPushLog::default();
+    cx.update(|cx| cx.set_global(log.clone()));
+    log
+}
+
+fn flips(w: &World, data: &StaticData, now: u64, cx: &mut TestAppContext) {
+    w.manager
+        .update(cx, |m, cx| m.peer_push_flips(data, now, cx));
+}
+
+fn pushed(log: &peer_exec::PeerPushLog) -> Vec<(String, Value)> {
+    std::mem::take(&mut *log.0.borrow_mut())
+}
+
+#[gpui::test]
+fn a_busy_flip_is_pushed_only_for_selected_sessions_to_confirmed_peers_and_once(
+    cx: &mut TestAppContext,
+) {
+    let w = world(cx, "claude");
+    let log = push_log(cx);
+    let selected = control_row(&w, &fingerprint());
+    // A peer whose selection does not show the session, and one that is denied.
+    let mut elsewhere = row(&w, OTHER_PEER, &fingerprint(), Permission::Read, false);
+    elsewhere.monos = Some(vec!["mono-elsewhere".into()]);
+    let third = "44444444-4444-4444-4444-444444444444";
+    let denied = row(&w, third, &fingerprint(), Permission::Read, false);
+    let mut deny = PeerDenylist::default();
+    deny.add(&denied.fingerprint, NOW);
+    cx.update(|cx| {
+        cx.set_global(PeerAccessOverride(PeerAccess {
+            flags: ON,
+            rows: vec![selected.clone(), elsewhere, denied],
+            deny,
+        }))
+    });
+    // The first look only records the state.
+    flips(&w, &busy_data(&w, false, false), NOW, cx);
+    assert!(pushed(&log).is_empty());
+    // The owned session turns busy: the selected peer hears it, nobody else.
+    flips(&w, &busy_data(&w, true, false), NOW + 1, cx);
+    let sent = pushed(&log);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, PEER);
+    assert_eq!(
+        sent[0].1,
+        json!({"type": "push", "method": "peer.status.push",
+               "params": {"sessionId": w.owned, "state": "busy"}})
+    );
+    assert!(sent[0].1.get("rid").is_none());
+    // The same state again is not pushed; idle is.
+    flips(&w, &busy_data(&w, true, false), NOW + 2, cx);
+    assert!(pushed(&log).is_empty());
+    flips(&w, &busy_data(&w, false, false), NOW + 3, cx);
+    let sent = pushed(&log);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].1["params"]["state"], "idle");
+    // A session no selected Mono owns is never pushed, whoever is connected.
+    flips(&w, &busy_data(&w, false, true), NOW + 4, cx);
+    assert!(pushed(&log).is_empty());
+}
+
+#[gpui::test]
+fn a_peer_that_is_revoked_or_off_gets_nothing_and_is_told_afresh_when_it_returns(
+    cx: &mut TestAppContext,
+) {
+    let w = world(cx, "claude");
+    let log = push_log(cx);
+    let row = control_row(&w, &fingerprint());
+    install(vec![row.clone()], ON, cx);
+    flips(&w, &busy_data(&w, false, false), NOW, cx);
+    flips(&w, &busy_data(&w, true, false), NOW + 1, cx);
+    assert_eq!(pushed(&log).len(), 1);
+    // Revoked (row gone): the flip goes nowhere and the peer is forgotten.
+    install(Vec::new(), ON, cx);
+    flips(&w, &busy_data(&w, false, false), NOW + 2, cx);
+    assert!(pushed(&log).is_empty());
+    // The feature off: nothing either.
+    install(
+        vec![row.clone()],
+        PeerFlags {
+            enabled: false,
+            accept_peer_commands: true,
+        },
+        cx,
+    );
+    flips(&w, &busy_data(&w, true, false), NOW + 3, cx);
+    assert!(pushed(&log).is_empty());
+    // Back on: a changed state is pushed even though the same state was pushed before.
+    install(vec![row], ON, cx);
+    flips(&w, &busy_data(&w, false, false), NOW + 4, cx);
+    let sent = pushed(&log);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].1["params"]["state"], "idle");
+}
+
+#[gpui::test]
+fn a_command_that_changes_state_is_told_to_its_primary_once_per_state(cx: &mut TestAppContext) {
+    let w = world(cx, "claude");
+    let log = push_log(cx);
+    let row = control_row(&w, &fingerprint());
+    install(vec![row.clone()], ON, cx);
+    assert_eq!(send(&w, "p_aaaaaaaa", &row, cx), SendReply::QueuedAtMono);
+    assert!(
+        pushed(&log).is_empty(),
+        "queuedAtMono is the answer of the send, not a notice"
+    );
+    let local = commands(&w, cx)[0].proposal.id.clone();
+    let set = |state: ProposalState, cx: &mut TestAppContext| {
+        w.manager.update(cx, |m, cx| {
+            m.roster.peer_commands[0].proposal.state = state;
+            m.peer_command_recorded(&local, cx);
+        })
+    };
+    set(ProposalState::QueuedInSession, cx);
+    set(ProposalState::QueuedInSession, cx);
+    set(ProposalState::Sent, cx);
+    let sent = pushed(&log);
+    let states: Vec<&str> = sent
+        .iter()
+        .map(|(_, e)| e["params"]["state"].as_str().unwrap())
+        .collect();
+    assert_eq!(states, ["queuedInSession", "sent"], "once per state");
+    for (peer, envelope) in &sent {
+        assert_eq!(peer, PEER);
+        assert_eq!(envelope["method"], "peer.command.notice");
+        assert_eq!(
+            envelope["params"]["proposalId"], "p_aaaaaaaa",
+            "the primary's id"
+        );
+        assert!(envelope.get("rid").is_none());
+    }
+    // A failure carries its reason; a peer that is gone is not told.
+    install(Vec::new(), ON, cx);
+    set(ProposalState::Failed("revoked".into()), cx);
+    assert!(pushed(&log).is_empty());
+}
+
+// ---- The Chief's history lists remote commands ----
+
+#[gpui::test]
+fn chief_commands_lists_remote_commands_read_only_with_their_source_and_no_cap(
+    cx: &mut TestAppContext,
+) {
+    let w = world(cx, "claude");
+    let row = control_row(&w, &fingerprint());
+    install(vec![row.clone()], ON, cx);
+    for n in 0..8 {
+        assert_eq!(
+            send(&w, &format!("p_{n:08x}"), &row, cx),
+            SendReply::QueuedAtMono
+        );
+    }
+    let own = propose(&w, w.owned, None, cx).unwrap()["proposalId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let out = super::chief_tests::call_world(
+        &w,
+        w.chief_chat,
+        "chief.commands",
+        json!({"limit": 50}),
+        cx,
+    )
+    .unwrap();
+    let list = out["proposals"].as_array().unwrap();
+    assert_eq!(
+        list.len(),
+        9,
+        "more than MAX_OPEN: remote commands are not counted"
+    );
+    let remote: Vec<&Value> = list.iter().filter(|p| p["surface"] == "peer").collect();
+    assert_eq!(remote.len(), 8);
+    for p in &remote {
+        let source = p["source"].as_str().unwrap();
+        assert!(
+            source.contains("Studio") && source.starts_with("<untrusted-content-"),
+            "{source}"
+        );
+        assert_eq!(p["readOnly"], true);
+        assert!(
+            p["instruction"]
+                .as_str()
+                .unwrap()
+                .starts_with("<untrusted-content-")
+        );
+    }
+    let mine = list.iter().find(|p| p["id"] == own.as_str()).unwrap();
+    assert!(mine["source"].is_null());
+    assert_eq!(mine["readOnly"], false);
+    // They cannot be cancelled from the Chief, and the Chief's caps are untouched.
+    let local = commands(&w, cx)[0].proposal.id.clone();
+    let cancel = super::chief_tests::call_world(
+        &w,
+        w.chief_chat,
+        "chief.cancel",
+        json!({"proposalId": local}),
+        cx,
+    );
+    assert!(cancel.is_err(), "{cancel:?}");
+    cx.update(|cx| assert_eq!(w.manager.read(cx).chief_proposals().len(), 1));
+}
+
+#[gpui::test]
+fn with_the_chief_off_the_remote_commands_stay_in_the_roster_and_nothing_lists_them(
+    cx: &mut TestAppContext,
+) {
+    let w = world(cx, "claude");
+    let row = control_row(&w, &fingerprint());
+    install(vec![row.clone()], ON, cx);
+    assert_eq!(send(&w, "p_aaaaaaaa", &row, cx), SendReply::QueuedAtMono);
+    w.manager.update(cx, |m, _| m.roster.chief = None);
+    assert_eq!(commands(&w, cx).len(), 1);
+    let roster = cx.update(|cx| w.manager.read(cx).roster.clone());
+    let rows = super::chief_history::history_rows(&[], &roster, &|_| "Studio".into());
+    assert!(rows.is_empty());
+    let value = super::chief::commands_with_peers(
+        &json!({}),
+        None,
+        &roster.peer_commands,
+        &|_| "Studio".into(),
+        "abcdabcdabcdabcd",
+    );
+    assert_eq!(value["proposals"], json!([]));
 }
 
 // ---- A link moved to another primary ----

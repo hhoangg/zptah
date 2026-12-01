@@ -282,6 +282,7 @@ fn web_row(peer: &Peer) -> Device {
         created_at: None,
         last_seen: None,
         accept_commands: false,
+        read_sessions: false,
     }
 }
 
