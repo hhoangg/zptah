@@ -167,7 +167,7 @@ and a selection, then revocable from either side.
 | Selection | `None` = all | **required**, `None` is refused |
 | Chief methods (`chief.*`) | allowed by `chief_visible` | never |
 | Send | Control + web toggle | Control + owner click on the primary |
-| Told apart by the executor | channel below `0x8000` | channel `0x8000` and above, enforced by the relay |
+| Told apart by the executor | confirmed row kind `Web` (any channel) | confirmed row kind `Peer`, channel `0x8000` and above, enforced by the relay for peer sockets |
 
 **Decision: a new table and a new device kind, not a hidden browser device.** Reusing `devices`
 would need a cookie session the desktop does not have and would mix a machine into the list of
@@ -335,27 +335,48 @@ frame (`DesktopRoom.ts:212`, `:216`). A frame has no spare header field
 (`version, type, channel, deviceId`, `frame.ts:1-8`), the relay already overwrites `deviceId`
 (`frame.ts:121`), and the Noise prologue binds `desktopId || deviceId || channel`
 (`noise.rs:48`), so the role cannot be rewritten in flight without breaking the handshake. The
-rule is therefore a **reserved channel range that the relay enforces**:
+rule is therefore a **reserved channel range for peers, which the relay enforces for peer sockets only**:
 
-- Browser device sockets may use only channels `0x0000-0x7FFF`. Peer sockets may use only
-  `0x8000-0xFFFF`. In `#fromDevice` the relay compares the frame's channel with the socket's
-  attachment (`peer: true` or not) and closes the socket with `PROTOCOL_ERROR` (4012) on a
-  mismatch. A peer therefore cannot present itself as a browser, and a browser cannot present
-  itself as a peer. The constant is `PEER_CHANNEL_MIN = 0x8000` in `web/protocol/src/limits.ts` and
-  `web_link/frame.rs`.
+- **Peer sockets** may use only channels `0x8000-0xFFFF`. In `#fromDevice` the relay checks a
+  frame from a socket whose attachment has `peer: true` and closes the socket with
+  `PROTOCOL_ERROR` (4012) when the channel is below `0x8000`. Only our own new peer client ever
+  sees that close, so no existing client is affected. The constant is
+  `PEER_CHANNEL_MIN = 0x8000` in `web/protocol/src/limits.ts` and `web_link/frame.rs`.
+- **Browser sockets are not closed for their channel in phase 1.** Browsers built before the
+  masked web build pick a random u16 once per page load (`TAB_CHANNEL`,
+  `web/app/src/link/connection.ts:94-98`), and on 4012 the client follows
+  `reconnect_new_handshake` (`web/protocol/src/close.ts:108-111`) with the **same** channel, so
+  closing such a tab would loop until the user reloads (longer for a cached PWA build). The relay
+  therefore only counts a browser frame in the peer range (a metadata-only log line such as
+  `relay browser_in_peer_range`, never frame bytes) so the owner of the deployment can see when
+  the masked build has spread.
+- **Why this stays safe without closing browsers.** The executor's decision never rests on the
+  channel alone; it rests on the confirmed row. A `Peer` row binds `server_device_id` to a peer id
+  and a `Web` row to a browser device id. Both are server-minted UUIDs from different tables
+  (`desktop_peers.id`, `devices.id`, `crypto.randomUUID()`, `devices/handlers.ts:61`), and the relay
+  overwrites the frame's `deviceId` with the authenticated one (`frame.ts:121`), so a browser can
+  never present a peer id and a peer can never present a browser id. The executor answers HS2 to a
+  `Peer` row only on a channel `>= 0x8000`, which the relay guarantees for peer sockets, and to a
+  `Web` row on any channel, as today. A legacy browser that happens to hold a channel in the peer
+  range keeps working (its row is `Web`), and it still cannot reach `PEER_METHODS`.
+- **Optional hardening, not part of the MVP.** Once the masked build is widely deployed (the
+  metric above stays near zero for a stated grace period, for example 30 days), the relay may
+  start closing browser sockets in the peer range. It must not use 4012. It would use a close code
+  that old clients treat as terminal only if the grace period has passed, and that needs its own
+  decision because it locks out stale clients.
 - The channel is in the prologue, so both ends already agree on it; nothing is rewritten.
-- `SessionTable::on_frame` (`session.rs:300`) derives `Role::Peer` from `frame.channel >= 0x8000`,
-  else `Role::Web`, and stores the role on the `Session`. The `Directory` type
-  (`session.rs:67`) becomes `Fn(&str, &str, Role) -> Lookup`. In `handshake` the kind check at
-  `session.rs:414` becomes "the confirmed row's kind equals the role": a `Peer` row on a web
-  channel, or a `Web` row on a peer channel, gets no HS2. Pending caps (`session.rs:30-32`) are
-  counted per role.
+- `SessionTable` keeps the `Directory` type (`session.rs:67`) and derives the role from the
+  confirmed row's `kind`, stored on the `Session`. `Lookup::Pending` (`session.rs:61`) gains the
+  `kind` of the pending row so the same rule applies before confirmation. In `handshake` the kind
+  check at `session.rs:414` becomes: a `Web` row is accepted on any channel (as today); a `Peer`
+  row is accepted only when `key.channel >= 0x8000`; any other combination gets no HS2. Pending
+  caps (`session.rs:30-32`) are counted per kind.
 - `Action::Deliver` carries the `Device`, whose `kind` selects the method table: browsers and
   phones use `METHODS`, a `Peer` uses `PEER_METHODS` only. The two tables never mix.
-- Rollout: the web app picks its channel as a random u16 once per tab
-  (`web/app/src/link/connection.ts:94`); it is masked to `0x7FFF` first. The relay enforces the
-  range only after that build is deployed. A tab opened before that may hold a channel in the
-  peer range, gets 4012 once, and a reload picks a valid one.
+- **Rollout order.** (1) Ship the web build that masks `TAB_CHANNEL` to `0x7FFF`
+  (`connection.ts:94-98`); it needs no relay change. (2) Ship the relay with the peer-socket check
+  and the browser metric; no browser is ever closed for its channel. (3) Ship the native build with
+  the peer client. (4) Browser enforcement stays optional (above).
 
 ### Wire methods (JSON envelopes over Noise TRANSPORT, same framing as the web link)
 
@@ -477,8 +498,8 @@ ticket that exists only for 10 minutes after a fresh-passkey link.
   frames reach the primary. Peer ids and browser device ids are both server-minted UUIDs
   (`crypto.randomUUID()`, `devices/handlers.ts:61`), so the tags cannot collide.
 - **Channel enforcement** (see "Telling a Peer from a browser"): in `#fromDevice`
-  (`DesktopRoom.ts:216`) a frame whose channel is in the peer range on a non-peer socket, or the
-  reverse, closes the socket with `PROTOCOL_ERROR`. Forwarding rules are otherwise unchanged: only
+  (`DesktopRoom.ts:216`) a frame below `0x8000` from a **peer** socket closes it with
+  `PROTOCOL_ERROR`; a browser socket is never closed for its channel (only a metric is counted). Forwarding rules are otherwise unchanged: only
   HS1, TRANSPORT, BYE, and the relay overwrites the device id.
 - **Quotas.** At most 2 peer sockets per room and 1 per peer id, counted apart from the 16 device
   sockets: `#devices()` (`DesktopRoom.ts:395-400`) is split into browser and peer counts at the
@@ -529,11 +550,11 @@ fingerprint beyond what `grant.change` already allows, `actions.ts:119`).
 
 ## Executor desktop changes
 
-- **Session table:** role from the channel range and a role-aware directory, as defined in "Telling
-  a Peer from a browser" (`session.rs:300`, `:67`, `:414`). The pending path is shared
-  (`session.rs:419-437`) with its timeout, and its caps are counted per role.
+- **Session table:** role from the confirmed row's kind plus the peer channel rule, as defined in
+  "Telling a Peer from a browser" (`session.rs:61`, `:67`, `:414`). The pending path is shared
+  (`session.rs:419-437`) with its timeout, and its caps are counted per kind.
 - **Directory:** `Lookup` already distinguishes `Confirmed/Pending/Unknown` (`session.rs:59-62`).
-  For `Role::Peer` the directory returns `Unknown` when the feature is off **or the fingerprint is
+  For a `Peer` row the directory returns `Unknown` when the feature is off **or the fingerprint is
   on the local deny list**, so a disabled or revoked executor looks like an unknown one (no HS2).
   The deny list is `peerDenylist` in `mobile-access.json`: revoking a peer adds its fingerprint
   with the time; only "Allow again" in Settings (an explicit new pairing) removes it. The list
@@ -550,8 +571,10 @@ fingerprint beyond what `grant.change` already allows, `actions.ts:119`).
   Mono outbox, answer. **Idempotency** is keyed by `(peerId, remote_id)` on the stored record and
   its retention is the executor's own, independent of the primary's history of 100
   (`chief.rs:31`): a record is kept for at least the clock window (10 minutes) after
-  `received_at` and until more than 50 newer records of that peer exist. The command rate cap
-  (20 per 10 minutes) is below 50, so a key is never evicted inside the window; a replay outside the
+  `received_at` and until more than 50 newer records of that peer exist. The **executor enforces** the command rate cap itself
+  (20 `peer.command.send` per peer per 10 minutes, counted on its own records; the 21st gets
+  `refused("rate")` and is not stored), so a compromised primary cannot bloat the store. The cap is
+  below 50, so a key is never evicted inside the window; a replay outside the
   window is refused by the clock check anyway. A replay returns the stored answer and does nothing.
 - **Mono side:** the executor's Mono sees the usual command header and the source line
   "From <primary name>, confirmed by the owner there". `header_regex` neutralization
@@ -560,13 +583,19 @@ fingerprint beyond what `grant.change` already allows, `actions.ts:119`).
 - **One store, one lookup.** Remote commands live only in `Roster.peer_commands` (Decision above);
   they never enter `Roster.chief.proposals`, so the primary-style cap of 5 open and the Chief's
   history are untouched. The Mono's `sessions.send` finds the proposal through the helper described
-  in P3 step 6, which works when `Roster.chief` is `None`. `trim_history` (`chief.rs:637`) is applied
-  to this store with the retention rule above.
+  in P3 step 6, which works when `Roster.chief` is `None`. `trim_history(&mut Vec<Proposal>)`
+  (`chief.rs:637`) keeps the last 100 records and cannot take a `Vec<PeerCommand>`, so it does not
+  fit. A new function `trim_peer_commands(&mut Vec<PeerCommand>, now)` implements the executor's
+  rule (at least 10 minutes after `received_at`, and until more than 50 newer records of that peer
+  exist, never dropping a non-terminal record), next to `PeerCommand` in a new
+  `mono/peer_commands.rs` (not in `mono/peers.rs`, which is Mono-to-Mono).
 - **Wiring of the existing state machine to this store.** The Chief-side functions that act on
   proposals are generalized to iterate both stores: `chief_outbox_lost` and `chief_mono_lost`
-  (`chief_commands.rs:886`, `:902`), and `chief_fix_interrupted` (`chief_commands.rs:931`, run at
-  load from `monos/mod.rs:807`), which calls the slice function `fix_interrupted` (`chief.rs:650`) on
-  `peer_commands` too. A `QueuedAtMono` peer command whose outbox entry is gone becomes
+  (`chief_commands.rs:886` and `:903`; `:902` is its doc comment), and `chief_fix_interrupted`
+  (`chief_commands.rs:931`, run at load from `monos/mod.rs:807`). The free function
+  `fix_interrupted(&mut [Proposal], ..)` (`chief.rs:650`) cannot take `PeerCommand` records either,
+  so the adapter `fix_interrupted_peer(&mut [PeerCommand], live_outbox_ids)` in the same new module
+  applies the same rule through `PeerCommand.proposal`. A `QueuedAtMono` peer command whose outbox entry is gone becomes
   `failed("interrupted")` exactly as for a local one.
 - **Revoke sweep** (`peer_revoked(peer_id)`, run on executor revoke, on server revoke seen through
   the grants refresh, and when the feature is turned off): for every `PeerCommand` of that peer that
@@ -584,7 +613,7 @@ fingerprint beyond what `grant.change` already allows, `actions.ts:119`).
 - **Executor**, Settings > Connections > Desktop peers (new section next to `web_app.rs`):
   master switch "Allow another desktop of mine to read status" (off); list of peers with name,
   fingerprint, state, permission (Read, Control), selection (Monos and projects pickers),
-  "Allow session reads", "Accept commands" (only for Control); Confirm, Change, Revoke, and the
+  "Accept commands" (only for Control); "Allow session reads" is added in phase 2; Confirm, Change, Revoke, and the
   fingerprint comparison dialog (modelled on `settings/pages/web_app/confirm.rs`). The activity
   log view gets the `peer` transport.
 - **Primary**, Settings > Chief: a "Desktops" list with state, last seen and Unlink; the pairing
@@ -597,7 +626,7 @@ MVP: only what the account needs to authorize and revoke. The web app is a direc
 trust root.
 - `features/desktops/DesktopSettingsPage.tsx` gets a "Linked desktops" card: list of peer rows for
   this desktop, "Allow another desktop to read this one" (needs fresh passkey), Revoke. Server shapes
-  in `web/protocol/src/api.ts`; the room CTRL shape in `frame.ts`.
+  in `web/protocol/src/api.ts`. No CTRL change in the MVP.
 - No Chief view of other machines on the web in the MVP. `ChiefRouteSchema`
   (`web/protocol/src/chief.ts:13-16`) is a `looseObject`, so a `desktopId` on a route does not break
   an older web client; the web client shows remote proposals read only, with "Confirm on the primary
@@ -648,7 +677,7 @@ app (not the model) enforces authority, text from sessions is untrusted.
    `check_bound_send` (P3 step 6). Only a request already inside the room may finish (gap G12).
 9. **Offline means refuse.** No queue means no command can fire later without a fresh click.
 10. **Rate and size limits:** peer sockets counted apart from devices, device rate limits,
-    `INSTRUCTION_MAX`, a cap of 20 `peer.command.send` per executor per 10 minutes, at most 5 open
+    `INSTRUCTION_MAX`, a cap of 20 `peer.command.send` per peer per 10 minutes **enforced by the executor**, at most 5 open
     remote proposals per primary (reusing `MAX_OPEN`, `chief.rs:26`).
 
 ### Threat list
@@ -710,11 +739,12 @@ Core (`monocode-core`, Linux):
 - `chief_visible`, `chief_send_allowed` unchanged for phones and browsers (existing tests,
   `policy.rs:1142-1215`, still pass); a Peer never gets `chief.*`.
 - Session table with a Peer: unknown fingerprint gets one BYE; pending gets state only and expires
-  with `tick`; **role from the channel**: a handshake on channel `0x8000` or above looks up
-  `Role::Peer`, below it `Role::Web`; a confirmed `Peer` row on a web channel gets no HS2 and a
-  confirmed `Web` row on a peer channel gets no HS2; a peer and a browser with the same fingerprint
-  and different channels get their own sessions and method tables; pending caps are per role; a
-  changed key resets to pending; revoke closes live channels.
+  with `tick`; **role from the row**: a confirmed `Peer` row on a channel below `0x8000` gets no HS2; a
+  confirmed `Peer` row on `0x8000` or above gets HS2 and `PEER_METHODS`; a confirmed `Web` row gets
+  HS2 on a channel below **and** above `0x8000` (a legacy browser in the peer range keeps working)
+  and never `PEER_METHODS`; a peer id presented as a browser row, or a browser id as a peer row,
+  does not match; a pending `Peer` row below `0x8000` gets no pending state; pending caps are per
+  kind; a changed key resets to pending; revoke closes live channels.
 - **Deny list:** a peer is revoked on the executor while the server row (fake directory) still says
   `pending` or `confirmed`; the next HS1 from its fingerprint gets `Unknown` (no HS2, one BYE);
   a simulated primary re-pair that resets the row to `pending` changes nothing; only the explicit
@@ -734,7 +764,7 @@ Core (`monocode-core`, Linux):
   with an injected clock, a command for a Mono outside the selection is refused, audit line written.
 - **Idempotency retention:** with the primary's history simulated as empty or full, a replay inside
   the clock window returns the stored answer; records are kept for at least the window and
-  evicted only beyond 50 per peer; 20 commands in 10 minutes never evict a key in the window.
+  evicted only beyond 50 per peer; 20 commands in 10 minutes never evict a key in the window; the 21st command of a peer inside 10 minutes is refused `rate` by the executor and not stored, whatever the primary sends.
 - Header neutralization of the new source line (like `chief.rs:698` tests).
 - `Initiator` production path: HS1/HS2 vectors against the existing
   `testdata/noise_ik_vectors.json` so the Rust and TypeScript sides stay pinned.
@@ -753,11 +783,12 @@ GPUI (Linux-portable):
 
 Worker (`web/worker`, vitest with the existing D1 and room test harness):
 - Migration `0010` applies on a fresh and an upgraded DB; checks and unique index hold.
-- Join SQL: refuses another user, a revoked row, a revoked desktop, a missing scope; accepts
+- Join SQL: refuses another user, a revoked row, a revoked desktop, a revoked or unknown peer token, a token for another executor; accepts
   `pending` and `confirmed`.
 - Room: a peer socket (`role: "device"`, `peer: true`) receives HS2 and TRANSPORT through the
-  `device:${peerId}` tag; channel enforcement (a peer frame below `0x8000` and a browser frame at or
-  above it both close with 4012); quotas apart from browsers (16 browsers plus 2 peers fit, a 3rd
+  `device:${peerId}` tag; channel enforcement for **peer sockets only** (a peer frame below `0x8000`
+  closes with 4012); a browser socket sending in the peer range is **not** closed and increments
+  the metric (a regression test for the reconnect loop of N1); quotas apart from browsers (16 browsers plus 2 peers fit, a 3rd
   peer closes 4010); forwarding rules (HS1, TRANSPORT, BYE only), device id overwritten,
   `revoke {deviceId: peerId}` closes with 4003 and survives eviction; a peer socket never gets
   `expiresAt`.
@@ -769,8 +800,8 @@ Worker (`web/worker`, vitest with the existing D1 and room test harness):
   after 10 minutes, and is created only through a fresh passkey; `peer_tokens` stores only hashes.
 
 Web (`web/app`): linked desktops card states (empty, pending, confirmed, revoked), fresh-passkey
-prompt, loose route parsing of a `desktopId`, and the link channel is always at most `0x7FFF`
-(`connection.ts:94`).
+prompt, loose route parsing of a `desktopId`, and `TAB_CHANNEL` is always at most `0x7FFF`
+(`connection.ts:94-98`).
 
 Manual (not CI): two real desktops through a real relay (pair, compare fingerprints, read, command,
 revoke mid-flight, executor offline).
@@ -783,7 +814,7 @@ revoke mid-flight, executor offline).
    - Native: production `Initiator`, peer link manager, `DeviceKind::Peer`, `PEER_METHODS`, session
      table support, executor handlers and settings, fingerprint confirm, revoke.
    - Primary Chief reads status of several machines (`chief.desktops`, `desktop` on
-     `chief.overview`/`readSession`); commands only through executor Monos
+     `chief.overview`; `readSession` stays local until phase 2); commands only through executor Monos
      (`Route::ViaMono.desktop_id`), Send only on the primary desktop, offline refuses.
    - Web: linked desktops card (authorize and revoke only).
 2. **Phase 2.** `peer.readSession` with the `readSessions` grant (and remote `chief.readSession`),
@@ -802,7 +833,7 @@ revoke mid-flight, executor offline).
   `control`, scope and audit; cannot be removed (P-1).
 - **Native Noise initiator.** New production code for a security-critical path. Pinned to the existing
   vectors and reviewed on its own (secrets and handshake).
-- **Room change.** A third role touches the shared Durable Object. Existing device tests must pass
+- **Room change.** A peer flag on device sockets (no third role) touches the shared Durable Object. Existing device tests must pass
   unchanged; peer behaviour is covered by new tests.
 - **Naming.** "Peer" already means Mono-to-Mono in `mono/peers.rs`. New code uses the module name
   `desktop_peers` and `peer_link` and never imports that module.
