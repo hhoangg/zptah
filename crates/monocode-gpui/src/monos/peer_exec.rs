@@ -440,6 +440,11 @@ fn push_out(peer_id: &str, envelope: Value, cx: &App) {
 }
 
 impl PeerAccess {
+    /// Whether any peer may be pushed to at all.
+    pub(crate) fn has_pushable(&self) -> bool {
+        !self.pushable_ids().is_empty()
+    }
+
     /// The server peer ids that may be pushed to at all: a confirmed peer row, off the deny
     /// list, while the feature is on.
     fn pushable_ids(&self) -> HashSet<String> {

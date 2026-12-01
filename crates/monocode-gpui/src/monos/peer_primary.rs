@@ -991,14 +991,21 @@ impl Monos {
                     };
                     Ok(peer_overview::read_session_value(&fact, &read))
                 }
-                _ => Err(("The other desktop's answer could not be read".into(), "unreadable")),
+                _ => Err((
+                    "The other desktop's answer could not be read".into(),
+                    "unreadable",
+                )),
             },
-            CallResult::Failed { .. } => Err((
-                "The other desktop refused to show that session. It may be outside what it shared, or session reads may be off".into(),
-                "refused",
+            CallResult::Failed { code, .. } => {
+                Err((read_refusal_text(code.as_deref()).into(), "refused"))
+            }
+            CallResult::Timeout => {
+                Err(("The other desktop did not answer in time".into(), "timeout"))
+            }
+            CallResult::Lost => Err((
+                "The connection to the other desktop was lost".into(),
+                "lost",
             )),
-            CallResult::Timeout => Err(("The other desktop did not answer in time".into(), "timeout")),
-            CallResult::Lost => Err(("The connection to the other desktop was lost".into(), "lost")),
         };
         match answer {
             Ok(value) => {
@@ -1259,5 +1266,25 @@ impl Monos {
             }
         }
         Ok(())
+    }
+}
+
+/// What the Chief is told when the other desktop refuses `peer.readSession`: a fixed text chosen
+/// by the denial code, never the other desktop's own words.
+fn read_refusal_text(code: Option<&str>) -> &'static str {
+    match code {
+        Some("disabled") => {
+            "The other desktop refused to show that session: session reads are switched off for this desktop. Its owner can switch on Allow session reads in Settings"
+        }
+        Some("not_selected") => {
+            "The other desktop refused to show that session: it is outside what that desktop shares with this one"
+        }
+        Some("revoked") => {
+            "The other desktop refused to show that session: this desktop is no longer paired with it"
+        }
+        Some("forbidden") | Some("read_only") => {
+            "The other desktop refused to show that session: this desktop is not allowed to read it"
+        }
+        _ => "The other desktop refused to show that session",
     }
 }

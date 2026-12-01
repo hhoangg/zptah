@@ -317,8 +317,13 @@ impl Shell {
         let Some(monos) = self.monos.clone() else {
             return;
         };
-        // The sessions are read here, in the shell, then handed to the manager.
-        let data = self.peer_source_data(cx);
+        // The sessions are read here, in the shell, then handed to the manager. The catalog is
+        // not built while nothing can be pushed to (feature off or no confirmed peer).
+        let data = if peer_exec::current(cx).is_some_and(|access| access.has_pushable()) {
+            self.peer_source_data(cx)
+        } else {
+            StaticData::default()
+        };
         cx.defer(move |cx| {
             monos.update(cx, |monos, cx| {
                 monos.peer_sweep_unadmitted(cx);

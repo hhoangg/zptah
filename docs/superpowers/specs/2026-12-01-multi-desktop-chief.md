@@ -414,6 +414,14 @@ without a round trip when the link lacks it. A session outside the selection and
 give the same denial (no existence leak). Spec deviation: the 4000 char text is flattened to one
 line by the shared sanitizer.
 
+Further phase 2 deviations. (1) The executor detects busy flips on its 3 s housekeeping tick, not on the
+flip itself, so a push may lag by up to about 3 s. (2) "Allow session reads" is set in the Change
+dialog after a peer is confirmed, not in the first confirm dialog, so the first grant is always
+read-status only. (3) The executor's Chief lists `Roster.peer_commands` in its history and in
+`chief.commands` read only, marked with the source machine, outside `MAX_OPEN` and `MAX_HISTORY`;
+the Chief cannot cancel or edit them. (4) A status push dropped by the rate cap is not re-sent;
+`peer.status` is the truth.
+
 Limits: `instruction` at most `INSTRUCTION_MAX` (8000 chars, `chief.rs:39`); `proposalId` must pass
 `valid_proposal_id`. In the MVP the executor never sends file
 contents, diffs or transcripts: rows and metadata only. `peer.readSession` and its `readSessions`

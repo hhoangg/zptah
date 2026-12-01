@@ -470,6 +470,27 @@ fn a_local_proposal_and_a_peer_command_with_the_same_id_do_not_collide(cx: &mut 
     });
 }
 
+#[gpui::test]
+fn the_chief_cannot_cancel_edit_or_send_a_peer_command(cx: &mut TestAppContext) {
+    let fp = fingerprint();
+    let w = world(cx, "claude");
+    let row = control_row(&w, &fp);
+    assert_eq!(send(&w, "p_aaaaaaaa", &row, cx), SendReply::QueuedAtMono);
+    let id = commands(&w, cx)[0].proposal.id.clone();
+    let cancel = w.manager.update(cx, |m, cx| m.chief_cancel(&id, cx));
+    assert_eq!(cancel, Err("Remote commands are read only".to_owned()));
+    let edit = w.manager.update(cx, |m, cx| m.chief_edit(&id, "x", cx));
+    assert_eq!(edit, Err("Remote commands are read only".to_owned()));
+    let send_now = w
+        .manager
+        .update(cx, |m, cx| m.chief_confirm(&id, Surface::Desktop, None, cx));
+    assert_eq!(send_now, Err("Remote commands are read only".to_owned()));
+    assert_eq!(
+        commands(&w, cx)[0].proposal.state,
+        ProposalState::QueuedAtMono
+    );
+}
+
 // ---- The Mono's bound send ----
 
 /// A command accepted from the peer, with the Mono's chat open and busy first (as in the Chief's

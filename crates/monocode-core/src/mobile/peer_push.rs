@@ -86,8 +86,10 @@ impl PushLimiter {
         admit(&mut state.notice_at, now_ms, MAX_NOTICES_PER_WINDOW)
     }
 
-    /// Forgets a peer (revoked, disconnected or the feature turned off): the next push to it
-    /// starts clean, so a peer that reconnects is told the state again.
+    /// Forgets a peer that is no longer pushable (revoked, denied or the feature turned off).
+    /// It is not called when a peer merely disconnects: the state stays until the peer stops
+    /// being pushable. A status push dropped by the cap is not re-sent; `peer.status` is the
+    /// truth, a push is only a hint.
     pub fn forget_peer(&mut self, peer_id: &str) {
         self.peers.remove(peer_id);
     }

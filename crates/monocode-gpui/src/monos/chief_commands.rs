@@ -557,6 +557,7 @@ impl Monos {
 
     /// Cancel on a card.
     pub(crate) fn chief_cancel(&mut self, id: &str, cx: &mut Context<Self>) -> Result<(), String> {
+        self.refuse_peer_proposal(id)?;
         self.chief_commit(id, |p| p.cancel(), cx)
     }
     /// Edit on a card: the owner changes the text before sending.
@@ -566,7 +567,20 @@ impl Monos {
         text: &str,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        self.refuse_peer_proposal(id)?;
         self.chief_commit(id, |p| p.edit(text), cx)
+    }
+
+    /// A command accepted from a primary desktop is shown to the Chief read only: the Chief and
+    /// its cards can neither cancel, edit nor send it.
+    pub(super) fn refuse_peer_proposal(&self, id: &str) -> Result<(), String> {
+        if self
+            .find_proposal(id)
+            .is_some_and(|p| p.surface == Surface::Peer)
+        {
+            return Err("Remote commands are read only".into());
+        }
+        Ok(())
     }
 
     /// Send on a card, from `surface`. The target and the route are checked again (the world may
@@ -586,6 +600,7 @@ impl Monos {
         edited_instruction: Option<String>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        self.refuse_peer_proposal(id)?;
         let chief = self
             .roster
             .chief
