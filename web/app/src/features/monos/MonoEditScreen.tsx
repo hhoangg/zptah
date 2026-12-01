@@ -73,20 +73,20 @@ function Editor({ desktopId, monoId, mono, projects }: { desktopId: string; mono
   const [look, setLook] = useState({ mascot: mono.mascot ?? "ghost", color: safeHexColor(mono.color, MONO_SWATCHES[0]) });
   const [assigned, setAssigned] = useState<readonly string[]>(mono.projectIds ?? []);
 
+  // `mutateAsync`, not the callbacks of `mutate`: those are dropped once the screen is gone, and the name is
+  // saved as the page closes, so the catalog would stay stale and reopening would show the old value.
   const save = (change: Omit<Update, "monoId">, hooks: { onOk?: () => void; onFail?: () => void; onSettled?: () => void } = {}) => {
     setError(null);
-    update.mutate(
-      { monoId, ...change },
-      {
-        onSuccess: () => {
-          hooks.onOk?.();
-          void queryClient.invalidateQueries({ queryKey: catalogKey(desktopId) });
-        },
-        onError: (failure) => {
-          hooks.onFail?.();
-          setError(failure.message || "Could not save.");
-        },
-        onSettled: () => hooks.onSettled?.(),
+    update.mutateAsync({ monoId, ...change }).then(
+      () => {
+        hooks.onOk?.();
+        void queryClient.invalidateQueries({ queryKey: catalogKey(desktopId) });
+        hooks.onSettled?.();
+      },
+      (failure: unknown) => {
+        hooks.onFail?.();
+        setError((failure instanceof Error && failure.message) || "Could not save.");
+        hooks.onSettled?.();
       },
     );
   };
@@ -168,7 +168,7 @@ function Editor({ desktopId, monoId, mono, projects }: { desktopId: string; mono
 
       <Group title="Model">
         <div className="px-1 py-2">
-          <ModelControls conversationId={`mono:${monoId}`} onError={setError} />
+          <ModelControls conversationId={`mono:${monoId}`} onError={setError} showStatus />
         </div>
       </Group>
 

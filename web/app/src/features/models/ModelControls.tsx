@@ -37,6 +37,8 @@ export interface ModelControlsProps {
   /** Where the access menu opens. */
   side?: "top" | "bottom";
   onError?: (message: string) => void;
+  /** Shows "Saving…" and "Saved" beside the pills while a change of a running session goes to the desktop. */
+  showStatus?: boolean;
   className?: string;
 }
 
@@ -51,12 +53,13 @@ export function ModelControls({
   busy = false,
   side = "top",
   onError,
+  showStatus = false,
   className,
 }: ModelControlsProps) {
   const catalog = useModelCatalog({ conversationId, projectId });
   const [draft, setDraft] = useState<ModelSelection | null>(null);
   const [open, setOpen] = useState(false);
-  const { configure } = useSessionConfigure(conversationId, onError);
+  const { configure, status } = useSessionConfigure(conversationId, onError);
   const current = catalog.data;
   const selection = useMemo<ModelSelectionInput | null>(() => {
     if (value) return value;
@@ -107,6 +110,11 @@ export function ModelControls({
           busy={busy}
           side={side}
         />
+      ) : null}
+      {showStatus && conversationId ? (
+        <span role="status" aria-live="polite" data-configure-status={status} className="shrink-0 text-meta text-muted-text">
+          {status === "saving" ? "Saving…" : status === "saved" ? "Saved" : ""}
+        </span>
       ) : null}
       <ModelPicker
         open={open}
