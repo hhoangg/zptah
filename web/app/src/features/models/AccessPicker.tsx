@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils";
 import { MENU_ITEM, MENU_ITEM_ATTR, MENU_ITEM_HIGHLIGHTED } from "@/ui/menuSurface";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuTrigger } from "@/ui/dropdown-menu";
 import { Check, ChevronDown, Lock, Pencil, Shield, Sparkles } from "@/ui/icons";
-import { ACCESS_MODES, FULL_ACCESS_DISPLAY, accessMode, isFullAccess, type AccessMode } from "./access";
+import { ACCESS_MODES, FULL_ACCESS_DISPLAY, FULL_ACCESS_OFFER_NOTE, accessMode, isFullAccess, type AccessMode } from "./access";
 
 const ICONS = { lock: Lock, edit: Pencil, sparkle: Sparkles } as const;
 
@@ -98,6 +98,12 @@ export function AccessPicker({
             );
           })}
         </DropdownMenuPrimitive.RadioGroup>
+        {fullAccess ? null : (
+          <p className="flex items-center gap-2 px-3 py-1.5 text-caption text-muted-text" data-full-access-offer>
+            <Shield size={14} className="shrink-0" />
+            {FULL_ACCESS_OFFER_NOTE}
+          </p>
+        )}
         {busy ? (
           <p className="px-3 py-1.5 text-caption text-muted-text">
             Access changes apply to the next turn. Stop and resend to apply them now.
