@@ -139,7 +139,10 @@ export const desktopPeersQuery = (id: string) =>
   queryOptions({
     queryKey: desktopKeys.peers(id),
     queryFn: ({ signal }) => apiFetch(desktopEndpoints.peers, { params: { id }, signal }),
-    refetchInterval: whileVisible,
+    // Only a link that still waits for a person (pending, or a claim ticket not used yet) changes without an action
+    // of this page, so an idle page with no such link makes no repeated calls (API call budget).
+    refetchInterval: (query) =>
+      query.state.data?.peers.some((peer) => peer.state === "pending" || peer.claimable) ? whileVisible() : false,
   });
 
 export const devicesQuery = queryOptions({

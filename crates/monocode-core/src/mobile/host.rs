@@ -5308,7 +5308,7 @@ mod tests {
             )
             .is_err());
         let again = host_in(dir.path());
-        assert_eq!(again.peer_status().rows[0].accept_commands, true);
+        assert!(again.peer_status().rows[0].accept_commands);
     }
 
     #[test]
