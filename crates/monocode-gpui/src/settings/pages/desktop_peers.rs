@@ -250,10 +250,10 @@ impl SettingsView {
                 self.peers_ui.draft = None;
             }
         }
-        if let Some((id, _)) = &self.peers_ui.revoking {
-            if !peers.rows.iter().any(|row| &row.id == id) {
-                self.peers_ui.revoking = None;
-            }
+        if let Some((id, _)) = &self.peers_ui.revoking
+            && !peers.rows.iter().any(|row| &row.id == id)
+        {
+            self.peers_ui.revoking = None;
         }
     }
 

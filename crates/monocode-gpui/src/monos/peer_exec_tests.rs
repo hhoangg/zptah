@@ -213,7 +213,8 @@ fn an_accepted_command_is_stored_under_a_fresh_id_and_queued_at_its_mono(cx: &mu
         message.text
     );
     assert!(message.text.contains(&command.proposal.id) && message.text.contains(TEXT));
-    // Saved with the roster, and audited with ids only.
+    // Saved with the roster (the write runs on the background executor), and audited with ids only.
+    cx.run_until_parked();
     let saved = Roster::load(&locked(&w.store).unwrap()).unwrap();
     assert_eq!(saved.peer_commands.len(), 1);
     let events: Vec<String> = lines_of(&dir, &fp)

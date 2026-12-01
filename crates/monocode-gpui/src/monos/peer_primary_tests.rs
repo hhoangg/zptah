@@ -454,6 +454,7 @@ fn a_remote_overview_of_an_offline_desktop_shows_its_last_answer_with_its_age(
     down(&f.exec[0]);
     poll(&f, cx);
     set_clock(&f, T0 + 90_000, cx);
+    let asked_while_live = sent(&f.exec[0], "peer.status").len();
     // Offline: answered at once, from the last answer, marked with its age and never as live.
     let out = chief_call(&f, "chief.overview", json!({"desktop": "exec-1"}), cx).unwrap();
     let machine = &out["desktops"][0];
@@ -461,8 +462,9 @@ fn a_remote_overview_of_an_offline_desktop_shows_its_last_answer_with_its_age(
     assert_eq!(machine["problem"], "offline");
     assert_eq!(machine["answeredAgeMs"], 90_000);
     assert_eq!(machine["rows"].as_array().unwrap().len(), 1);
-    assert!(
-        sent(&f.exec[0], "peer.status").is_empty(),
+    assert_eq!(
+        sent(&f.exec[0], "peer.status").len(),
+        asked_while_live,
         "nothing was asked of a dead link"
     );
     // A desktop that was never linked says so, and four machines in one call are refused.
@@ -1143,7 +1145,7 @@ fn a_claimed_row_becomes_a_link_that_is_saved_and_started(cx: &mut TestAppContex
         assert_eq!(link.pinned_key(), Some([7u8; 32]));
         let notice = m.peer.notice.clone().unwrap();
         assert!(
-            notice.contains("Linked studio") && notice.contains("confirm"),
+            notice.contains("Linked studio") && notice.contains("Confirm this desktop"),
             "{notice}"
         );
     });

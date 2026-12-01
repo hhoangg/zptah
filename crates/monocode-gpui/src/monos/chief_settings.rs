@@ -713,9 +713,9 @@ impl gpui::Render for ChiefSettings {
                         .border_color(content(0.04)),
                     ),
             )
-            .child(desktops)
             .children(self.emoji_section(&chief, cx))
             .child(history)
+            .child(desktops)
             .child(heading("Soul", Some("Standing instructions the Chief keeps in every conversation.")))
             .child(
                 card().child(
