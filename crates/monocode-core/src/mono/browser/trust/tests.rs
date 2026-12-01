@@ -56,11 +56,33 @@ fn legacy_levels_become_act_and_unknown_ones_read_only() {
         ("ask-risky", Some(BrowserLevel::Act)),
         ("ask-every", Some(BrowserLevel::Act)),
         ("autonomous", Some(BrowserLevel::Act)),
+        ("full-auto", Some(BrowserLevel::FullAuto)),
         ("nope", None),
     ] {
         assert_eq!(BrowserLevel::from_id(id), level, "{id}");
     }
     assert!(approval_required(BrowserLevel::Act, Category::Payment));
+    // Full auto asks only about money and a rule the user wrote.
+    assert!(approval_required(BrowserLevel::FullAuto, Category::Payment));
+    assert!(approval_required(
+        BrowserLevel::FullAuto,
+        Category::CredentialEntry
+    ));
+    assert!(approval_required(
+        BrowserLevel::FullAuto,
+        Category::SoulRule
+    ));
+    for c in [
+        Category::Destructive,
+        Category::AccountSecurity,
+        Category::SendUnnamed,
+        Category::PostPublic,
+        Category::Upload,
+        Category::Injection,
+        Category::Tainted,
+    ] {
+        assert!(!approval_required(BrowserLevel::FullAuto, c), "{c:?}");
+    }
     assert!(!approval_required(
         BrowserLevel::ReadOnly,
         Category::Payment

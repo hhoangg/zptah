@@ -724,7 +724,7 @@ fn safety_rules_can_be_edited_and_invalid_origins_are_refused(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn the_trust_selector_offers_only_read_only_and_act_for_me(cx: &mut TestAppContext) {
+fn the_trust_selector_offers_read_only_act_for_me_and_full_auto(cx: &mut TestAppContext) {
     let mut page = open(cx);
     page.enable();
     // The old "ask before send, post, delete or pay" switch and its read-only note are gone.
@@ -745,7 +745,7 @@ fn the_trust_selector_offers_only_read_only_and_act_for_me(cx: &mut TestAppConte
     }
     assert_eq!(page.setting().unwrap().trust, BrowserLevel::Act);
 
-    for trust in BrowserLevel::ALL {
+    for trust in [BrowserLevel::ReadOnly, BrowserLevel::Act] {
         // The rows are far below the fold of the test window, so the row's action is called
         // directly; the click calls the same method.
         page.manager(|m, cx| m.browser_set_trust(trust, cx));
@@ -754,13 +754,53 @@ fn the_trust_selector_offers_only_read_only_and_act_for_me(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn full_auto_is_set_only_after_its_warning_is_confirmed(cx: &mut TestAppContext) {
+    let mut page = open(cx);
+    page.enable();
+    assert!(page.on(browser_ui::trust_selector(BrowserLevel::FullAuto)));
+    assert!(!page.on("mono-browser-full-auto-warning"));
+
+    // Picking it shows the warning and changes nothing yet.
+    page.manager(|m, cx| m.browser_set_trust(BrowserLevel::FullAuto, cx));
+    assert_eq!(page.setting().unwrap().trust, BrowserLevel::Act);
+    assert!(page.on("mono-browser-full-auto-warning"));
+    assert!(page.on("mono-browser-full-auto-confirm"));
+
+    // Cancel keeps Act for me.
+    page.manager(|m, cx| m.browser_confirm_full_auto(false, cx));
+    assert_eq!(page.setting().unwrap().trust, BrowserLevel::Act);
+    assert!(!page.on("mono-browser-full-auto-warning"));
+
+    // Confirming sets it, and the warning stays on the page as a note.
+    page.manager(|m, cx| m.browser_set_trust(BrowserLevel::FullAuto, cx));
+    page.manager(|m, cx| m.browser_confirm_full_auto(true, cx));
+    assert_eq!(page.setting().unwrap().trust, BrowserLevel::FullAuto);
+    assert!(page.on("mono-browser-full-auto-note"));
+    assert!(!page.on("mono-browser-full-auto-warning"));
+
+    // A confirm with no open warning does nothing.
+    page.manager(|m, cx| m.browser_set_trust(BrowserLevel::Act, cx));
+    page.manager(|m, cx| m.browser_confirm_full_auto(true, cx));
+    assert_eq!(page.setting().unwrap().trust, BrowserLevel::Act);
+}
+
+#[gpui::test]
 fn a_stored_legacy_level_reads_as_act_for_me_and_an_unknown_one_as_read_only(
     cx: &mut TestAppContext,
 ) {
     use super::browser_ui::{CHOICES, trust_label};
     use monocode_core::mono::browser::copy::Lang;
-    assert_eq!(CHOICES, [BrowserLevel::ReadOnly, BrowserLevel::Act]);
+    assert_eq!(
+        CHOICES,
+        [
+            BrowserLevel::ReadOnly,
+            BrowserLevel::Act,
+            BrowserLevel::FullAuto
+        ]
+    );
     for (stored, shown) in [
+        ("full-auto", BrowserLevel::FullAuto),
+        ("fullAuto", BrowserLevel::FullAuto),
         ("autonomous", BrowserLevel::Act),
         ("askRisky", BrowserLevel::Act),
         ("ask-every", BrowserLevel::Act),

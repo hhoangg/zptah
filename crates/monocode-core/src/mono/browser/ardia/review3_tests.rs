@@ -662,3 +662,47 @@ fn a_line_break_in_typed_text_reads_the_submit_context_too() {
         a.cards()
     );
 }
+
+// ---- Full auto ----
+
+#[test]
+fn full_auto_runs_risky_acts_without_a_card_logs_them_and_still_asks_for_a_payment() {
+    let a = act_with(BrowserLevel::FullAuto, no_limits());
+    let mut page = plain_page();
+    page.elements
+        .push(El::new("e12", "button", "Delete account").attr("type", "button"));
+    page.elements
+        .push(El::new("e40", "button", "Pay now").attr("type", "button"));
+    a.set_page(page);
+    let (error, text) = a.call("browser_open", json!({"url": "https://unnamed.example/"}));
+    assert!(!error, "{text}");
+    a.snapshot();
+
+    // Deleting the account would ask at Act for me: here it runs, and the audit says so.
+    let (error, text) = a.call("browser_click", json!({"ref": "e12"}));
+    assert!(!error, "{text}");
+    assert!(a.cards().is_empty(), "{:?}", a.cards());
+    let rows = a.rows_of("browser_click");
+    assert_eq!(rows.last().unwrap().decision, "full_auto", "{rows:?}");
+
+    // The Mono's own approval request for sending is answered by the level too.
+    let (error, text) = a.call(
+        "browser_request_approval",
+        json!({"action": "Send the reply", "category": "send_message"}),
+    );
+    assert!(!error, "{text}");
+    assert!(text.contains("Full auto"), "{text}");
+    assert!(a.cards().is_empty(), "{:?}", a.cards());
+
+    // A payment still asks, every time.
+    a.snapshot();
+    let (error, text) = a.call("browser_click", json!({"ref": "e40"}));
+    assert!(!error, "{text}");
+    let cards = a.cards();
+    assert_eq!(cards.len(), 1, "the payment asks");
+    assert!(categories(&cards[0]).contains(&Category::Payment));
+    assert_eq!(
+        a.rows_of("browser_click").last().unwrap().decision,
+        "asked_allowed_once"
+    );
+}

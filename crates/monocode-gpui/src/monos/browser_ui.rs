@@ -19,8 +19,13 @@ use monocode_core::mono::browser::{self, AuditEntry, BrowserLevel, MonoBrowser, 
 use std::sync::Arc;
 
 /// The trust levels a user can choose. `Ask every` and `Autonomous` are gone from the page; a
-/// stored legacy level already reads as `Act for me`.
-pub(super) const CHOICES: [BrowserLevel; 2] = [BrowserLevel::ReadOnly, BrowserLevel::Act];
+/// stored legacy level already reads as `Act for me`. `Full auto` is chosen only through the
+/// warning below it ([`Monos::browser_set_trust`]).
+pub(super) const CHOICES: [BrowserLevel; 3] = [
+    BrowserLevel::ReadOnly,
+    BrowserLevel::Act,
+    BrowserLevel::FullAuto,
+];
 
 /// The label of a trust level, in the app language like the approval cards.
 pub(super) fn trust_label(trust: BrowserLevel, lang: copy::Lang) -> &'static str {
@@ -29,6 +34,8 @@ pub(super) fn trust_label(trust: BrowserLevel, lang: copy::Lang) -> &'static str
         (BrowserLevel::ReadOnly, copy::Lang::Vi) => "Chỉ đọc",
         (BrowserLevel::Act, copy::Lang::En) => "Act for me",
         (BrowserLevel::Act, copy::Lang::Vi) => "Làm giúp tôi",
+        (BrowserLevel::FullAuto, copy::Lang::En) => "Full auto",
+        (BrowserLevel::FullAuto, copy::Lang::Vi) => "Tự động hoàn toàn",
     }
 }
 
@@ -53,6 +60,7 @@ pub(super) fn trust_selector(trust: BrowserLevel) -> &'static str {
     match trust {
         BrowserLevel::ReadOnly => "mono-browser-trust-read-only",
         BrowserLevel::Act => "mono-browser-trust-act",
+        BrowserLevel::FullAuto => "mono-browser-trust-full-auto",
     }
 }
 const TRUST_SUBTITLE: &str =
@@ -237,6 +245,8 @@ pub(super) struct BrowserUi {
     pub(super) profile_anchor: AnchorSlot,
     pub(super) error: Option<String>,
     pub(super) approval: super::browser_approval::ApprovalUi,
+    /// The user picked Full auto and the warning waits for "Turn on Full auto" or "Cancel".
+    pub(super) confirm_full_auto: bool,
 }
 impl BrowserUi {
     pub(super) fn new() -> Self {
@@ -248,6 +258,7 @@ impl BrowserUi {
             profile_anchor: AnchorSlot::default(),
             error: None,
             approval: super::browser_approval::ApprovalUi::new(),
+            confirm_full_auto: false,
         }
     }
     #[cfg(test)]
@@ -347,8 +358,28 @@ impl Monos {
     }
 
     /// A level row was chosen.
+    /// Picking a level. Full auto is not set by the pick: it opens the warning, and only its
+    /// "Turn on Full auto" ([`Self::browser_confirm_full_auto`]) sets it.
     pub(super) fn browser_set_trust(&mut self, trust: BrowserLevel, cx: &mut Context<Self>) {
+        if trust == BrowserLevel::FullAuto && self.browser_setting().trust != trust {
+            self.browser_ui.confirm_full_auto = true;
+            cx.notify();
+            return;
+        }
+        self.browser_ui.confirm_full_auto = false;
         self.browser_edit(cx, |b| b.trust = trust);
+    }
+
+    /// The warning's "Turn on Full auto" (`confirm`) or "Cancel".
+    pub(super) fn browser_confirm_full_auto(&mut self, confirm: bool, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.browser_ui.confirm_full_auto) {
+            return;
+        }
+        if confirm {
+            self.browser_edit(cx, |b| b.trust = BrowserLevel::FullAuto);
+        } else {
+            cx.notify();
+        }
     }
 
     fn browser_toggle(&mut self, cx: &mut Context<Self>) {
@@ -652,6 +683,44 @@ impl Monos {
             .gap_2()
             .child(heading("Trust level", Some(TRUST_SUBTITLE)))
             .child(card().children(rows))
+            .when(self.browser_ui.confirm_full_auto, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(alert(
+                            "mono-browser-full-auto-warning",
+                            BrowserLevel::FULL_AUTO_WARNING,
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .child(
+                                    action("mono-browser-full-auto-confirm", "Turn on Full auto")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.browser_confirm_full_auto(true, cx)
+                                        })),
+                                )
+                                .child(action("mono-browser-full-auto-cancel", "Cancel").on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.browser_confirm_full_auto(false, cx)
+                                    }),
+                                )),
+                        ),
+                )
+            })
+            .when(
+                !self.browser_ui.confirm_full_auto && setting_.trust == BrowserLevel::FullAuto,
+                |d| {
+                    d.child(note(
+                        "mono-browser-full-auto-note",
+                        BrowserLevel::FULL_AUTO_WARNING,
+                        0.6,
+                    ))
+                },
+            )
             .child(
                 note(
                     "mono-browser-trust-note",

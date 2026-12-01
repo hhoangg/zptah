@@ -44,15 +44,24 @@ pub enum BrowserLevel {
     /// Acts for the user inside the task; asks only for the risky categories.
     #[default]
     Act,
+    /// Acts for the user and approves every risky step itself, except a payment or entering a
+    /// card number, which still ask every time. Off unless the user picks it.
+    FullAuto,
 }
 
 impl BrowserLevel {
-    pub const ALL: [BrowserLevel; 2] = [Self::ReadOnly, Self::Act];
+    pub const ALL: [BrowserLevel; 3] = [Self::ReadOnly, Self::Act, Self::FullAuto];
+
+    /// Whether the Mono may act at all (click, type, run flows): every level but read only.
+    pub fn acts(self) -> bool {
+        self != Self::ReadOnly
+    }
 
     pub fn id(self) -> &'static str {
         match self {
             Self::ReadOnly => "read-only",
             Self::Act => "act",
+            Self::FullAuto => "full-auto",
         }
     }
 
@@ -64,6 +73,7 @@ impl BrowserLevel {
             "act" | "ask-risky" | "askRisky" | "ask-every" | "askEvery" | "autonomous" => {
                 Some(Self::Act)
             }
+            "full-auto" | "fullAuto" => Some(Self::FullAuto),
             _ => None,
         }
     }
@@ -72,6 +82,7 @@ impl BrowserLevel {
         match self {
             Self::ReadOnly => "Read only",
             Self::Act => "Act for me",
+            Self::FullAuto => "Full auto",
         }
     }
 }
@@ -95,7 +106,21 @@ impl BrowserLevel {
         match self {
             Self::ReadOnly => "Looks only: opens pages, reads them, takes screenshots, reads the console and scrolls. It cannot click, type or submit.",
             Self::Act => "Reads, clicks, types, fills forms and uploads files on its own, and asks you first only before risky steps such as payments, deletions, sending, posting and account changes. It never types passwords or one-time codes, and an upload always asks.",
+            Self::FullAuto => "Does everything Act for me does, and approves risky steps itself: sending, posting, uploading, downloading, deleting and account changes run without asking you. A payment or a card number still asks you, every time, and it still never types passwords or one-time codes. Every step it approves is written to the activity log.",
         }
+    }
+
+    /// The warning shown with [`Self::FullAuto`] and before choosing it.
+    pub const FULL_AUTO_WARNING: &'static str = "Text on a web page can trick a Mono into acting (prompt injection). At Full auto nothing stops it to ask you first, so it could send, post, delete or change your accounts because a page told it to. Use it only with a browser profile kept for this Mono, without your personal or work accounts.";
+
+    /// Whether a card about these categories is answered by the level itself, with no one asked:
+    /// at [`Self::FullAuto`] every card except one about money or a card number
+    /// ([`super::risk::decide::full_auto_asks`]).
+    pub fn answers_itself(self, categories: &BTreeSet<Category>) -> bool {
+        self == Self::FullAuto
+            && !categories
+                .iter()
+                .any(|c| super::risk::decide::full_auto_asks(*c))
     }
 
     /// What the app guarantees, shown once under the levels.
@@ -127,9 +152,14 @@ impl BrowserLevel {
 
 /// Whether a risk category needs the user's answer at `level`. At `read-only` nothing that acts is
 /// allowed at all (the decision denies it first), so there is nothing to approve; at `act` every
-/// category of the classifier asks, unless a live grant covers it (see [`decide`]).
-pub fn approval_required(level: BrowserLevel, _category: Category) -> bool {
-    level == BrowserLevel::Act
+/// category of the classifier asks, unless a live grant covers it (see [`decide`]); at
+/// `full-auto` only a payment or a card number asks.
+pub fn approval_required(level: BrowserLevel, category: Category) -> bool {
+    match level {
+        BrowserLevel::ReadOnly => false,
+        BrowserLevel::Act => true,
+        BrowserLevel::FullAuto => super::risk::decide::full_auto_asks(category),
+    }
 }
 
 // ---- Tiers (spec 7.1) ----
@@ -317,6 +347,9 @@ pub struct Evaluation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answer {
     AllowedOnce,
+    /// Nobody was asked: the Full auto level approved it ([`BrowserLevel::answers_itself`]).
+    /// Never records a grant.
+    AutoAllowed,
     /// "Allow in this conversation".
     AllowedTask,
     Denied,

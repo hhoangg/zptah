@@ -355,7 +355,13 @@ fn the_prompt_block_carries_the_safety_rules_only_when_the_browser_is_active() {
         // The approval tool exists only at the act level, and only there is the Mono told about it.
         assert_eq!(
             text.contains("browser_request_approval"),
-            trust == BrowserLevel::Act,
+            trust.acts(),
+            "{trust:?}"
+        );
+        // Only Full auto tells the Mono it approves risky steps itself, and that money still asks.
+        assert_eq!(
+            text.contains("Full auto:"),
+            trust == BrowserLevel::FullAuto,
             "{trust:?}"
         );
     }
@@ -585,7 +591,7 @@ fn the_levels_have_clear_names_ids_and_distinct_explanations() {
     ] {
         assert_eq!(BrowserLevel::from_id(old), Some(BrowserLevel::Act), "{old}");
     }
-    let [one, two] = BrowserLevel::ALL;
+    let [one, two, three] = BrowserLevel::ALL;
     assert_eq!(one.label(), "Read only");
     assert_eq!(two.label(), "Act for me");
     assert!(one.explanation().contains("cannot click, type or submit"));
@@ -596,6 +602,15 @@ fn the_levels_have_clear_names_ids_and_distinct_explanations() {
     // Serialized names are stable.
     assert_eq!(serde_json::to_string(&one).unwrap(), "\"readOnly\"");
     assert_eq!(serde_json::to_string(&two).unwrap(), "\"act\"");
+    assert_eq!(serde_json::to_string(&three).unwrap(), "\"fullAuto\"");
+    assert_eq!(three.label(), "Full auto");
+    assert!(three
+        .explanation()
+        .contains("payment or a card number still asks"));
+    assert!(BrowserLevel::FULL_AUTO_WARNING.contains("prompt injection"));
+    assert!(BrowserLevel::FULL_AUTO_WARNING.contains("browser profile kept for this Mono"));
+    // Off by default, and a roster without it keeps Act for me.
+    assert_ne!(BrowserLevel::default(), BrowserLevel::FullAuto);
 }
 
 #[test]
