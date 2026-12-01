@@ -607,6 +607,12 @@ fn app_loop(
         while let Ok(event) = events.try_recv() {
             idle = false;
             match event {
+                // The headless harness is no executor: a peer call is refused.
+                Event::Peer(call) => {
+                    call.reply(Err(monocode_core::mobile::policy::Denial::new(
+                        monocode_core::mobile::policy::Code::Unsupported,
+                    )));
+                }
                 Event::Request(request) => {
                     say(
                         &lines,

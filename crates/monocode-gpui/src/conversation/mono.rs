@@ -175,6 +175,25 @@ impl Conversation {
             FollowUpStatus::Gone
         }
     }
+    /// Withdraws a queued command (a revoke of the desktop that sent it): it leaves the queue
+    /// unless the provider is taking it right now. True when it was removed.
+    pub(crate) fn chief_dequeue(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        if self.follow_ups.sending.as_deref() == Some(id) {
+            return false;
+        }
+        let before = self.follow_ups.state.messages.len();
+        self.follow_ups.state.messages.retain(|m| m.id != id);
+        self.follow_ups.continuations.retain(|queued| queued != id);
+        if self.follow_ups.requested.as_deref() == Some(id) {
+            self.follow_ups.requested = self.follow_ups.continuations.front().cloned();
+        }
+        let removed = self.follow_ups.state.messages.len() != before;
+        if removed {
+            self.save_follow_ups(cx);
+            cx.notify();
+        }
+        removed
+    }
     /// What the agent said last this turn, for the Chief to keep on a command it relayed.
     pub(crate) fn chief_final_reply(&self, cx: &gpui::App) -> String {
         monocode_core::response::final_reply(self.transcript.read(cx).source_rows())
@@ -207,6 +226,11 @@ impl Conversation {
             .iter()
             .map(|m| m.id.clone())
             .collect()
+    }
+    /// Marks a queued message as the one the provider is taking right now.
+    #[cfg(test)]
+    pub(crate) fn test_mark_sending(&mut self, id: &str) {
+        self.follow_ups.sending = Some(id.to_owned());
     }
     /// The provider accepted a queued message.
     #[cfg(test)]

@@ -50,6 +50,8 @@ pub(crate) struct ChiefSettings {
     error: Option<String>,
     /// The history rows shown in full, by proposal id.
     pub(super) expanded: HashSet<String>,
+    /// What the Desktops card has open (the link and unlink dialogs).
+    pub(super) desktops: super::chief_desktops_ui::DesktopsUi,
     _events: Vec<Subscription>,
 }
 
@@ -108,6 +110,7 @@ impl ChiefSettings {
             discovered: None,
             error: None,
             expanded: HashSet::new(),
+            desktops: Default::default(),
             _events: events,
         };
         this.reload_files(cx);
@@ -529,7 +532,7 @@ impl ChiefSettings {
 }
 
 impl gpui::Render for ChiefSettings {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let chief = self.chief(cx);
         let status = self.monos.read(cx).chief_status.clone();
         let kind = self.monos.read(cx).chief_kind();
@@ -560,6 +563,8 @@ impl gpui::Render for ChiefSettings {
             .unwrap_or_else(|| "App default".into());
         let facts: Vec<String> = self.memory.clone().unwrap_or_default();
         let history = self.history_section(cx);
+        let desktops = self.desktops_section(cx);
+        let desktops_overlay = self.desktops_overlay(window, cx);
         let body = div()
             .id("chief-settings")
             .debug_selector(|| "chief-settings".into())
@@ -710,6 +715,7 @@ impl gpui::Render for ChiefSettings {
             )
             .children(self.emoji_section(&chief, cx))
             .child(history)
+            .child(desktops)
             .child(heading("Soul", Some("Standing instructions the Chief keeps in every conversation.")))
             .child(
                 card().child(
@@ -784,6 +790,7 @@ impl gpui::Render for ChiefSettings {
         div()
             .size_full()
             .child(body)
+            .children(desktops_overlay)
             .children(
                 self.emoji_select
                     .as_ref()

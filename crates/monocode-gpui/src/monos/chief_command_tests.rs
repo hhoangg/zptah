@@ -858,9 +858,7 @@ fn a_command_queued_at_a_mono_whose_message_is_gone_is_interrupted_on_load(
             "owned session",
             "web",
             None,
-            Route::ViaMono {
-                mono_id: "mono-one".into(),
-            },
+            Route::local("mono-one"),
             TEXT,
             Surface::Desktop,
         )

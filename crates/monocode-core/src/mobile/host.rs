@@ -6,7 +6,8 @@ use super::catalog::{recent_sessions, session_page};
 use super::cloud_policy;
 use super::folders;
 use super::identity_store::{self, IdentityKeychain, SystemKeychain};
-use super::policy::{self, DeviceContext, DeviceKind, Permission};
+use super::peer_access::{self, PeerDenylist};
+use super::policy::{self, DeviceContext, DeviceKind, PeerFlags, Permission};
 use super::terminal;
 use super::web_link::{desktop_api, LinkCommand, PairPoll, PairTicket, PermissionRequest};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
@@ -27,7 +28,10 @@ use terminal_host::{catalog_project_name, terminal_rights};
 use tokio::sync::oneshot;
 use zeroize::Zeroizing;
 
+mod peer_host;
 mod terminal_host;
+
+pub use peer_host::{PeerCall, PeerStatus, PendingPeer};
 
 /// Methods the host answers itself (the `match` in `call_from`, pairing and
 /// the watch). Every one needs a class in `policy::METHODS`; `authorize`
@@ -245,6 +249,10 @@ pub struct Device {
     /// Unix seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_seen: Option<u64>,
+    /// A peer desktop with `control` may send commands only while this is on (the executor's
+    /// "Accept commands" switch for that row). Off by default; meaningless for other kinds.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub accept_commands: bool,
 }
 
 fn phone_kind() -> DeviceKind {
@@ -261,8 +269,24 @@ fn is_control(permission: &Permission) -> bool {
 }
 
 /// The context of a request from the stored device. For a phone row an earlier
-/// version wrote, this equals `DeviceContext::phone`.
+/// version wrote, this equals `DeviceContext::phone`. A peer row without both selections
+/// (which no confirmation writes) gets empty ones: it sees nothing.
 fn device_context(device: &Device) -> DeviceContext {
+    if device.kind == DeviceKind::Peer {
+        return DeviceContext::peer(
+            &device.id,
+            device.permission,
+            device.projects.clone(),
+            device.monos.clone(),
+        )
+        .unwrap_or_else(|| DeviceContext {
+            id: device.id.clone(),
+            kind: DeviceKind::Peer,
+            permission: Permission::Read,
+            projects: Some(Vec::new()),
+            monos: Some(Vec::new()),
+        });
+    }
     DeviceContext {
         id: device.id.clone(),
         kind: device.kind,
@@ -300,6 +324,16 @@ struct Config {
     /// oldest are dropped) and cleared on Unpair and on a new pairing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     web_revoked: Vec<String>,
+    /// The fingerprints of peer desktops the owner revoked here. A listed fingerprint is never
+    /// served again until "Allow again" removes it; it wins over whatever the server says.
+    #[serde(default, skip_serializing_if = "PeerDenylist::is_empty")]
+    peer_denylist: PeerDenylist,
+    /// The desktop peers toggles (executor opt-in, off by default).
+    #[serde(default, skip_serializing_if = "is_default_peer_flags")]
+    peers: PeerFlags,
+}
+fn is_default_peer_flags(flags: &PeerFlags) -> bool {
+    *flags == PeerFlags::default()
 }
 /// How many revoked server ids are remembered.
 const MAX_REVOKED_IDS: usize = 256;
@@ -324,6 +358,8 @@ impl Default for Config {
             devices: Vec::new(),
             web_enabled: false,
             web_revoked: Vec::new(),
+            peer_denylist: PeerDenylist::default(),
+            peers: PeerFlags::default(),
         }
     }
 }
@@ -435,6 +471,8 @@ impl WatchStart {
 }
 
 pub enum Event {
+    /// A call of a confirmed peer desktop (an executor serves it): answer with [`PeerCall::reply`].
+    Peer(PeerCall),
     Request(Request),
     Watch(WatchStart),
     WatchStop(String),
@@ -716,9 +754,7 @@ impl MobileHost {
                 enabled,
                 open_router,
                 remote_address: remote_address.into(),
-                devices: inner.config.devices.clone(),
-                web_enabled: inner.config.web_enabled,
-                web_revoked: inner.config.web_revoked.clone(),
+                ..inner.config.clone()
             };
             self.save(&config)?;
             inner.config = config;
@@ -1111,6 +1147,7 @@ impl MobileHost {
             server_device_id: None,
             created_at: None,
             last_seen: None,
+            accept_commands: false,
         });
         self.save(&config)?;
         audit::record_lifecycle(
@@ -1414,7 +1451,7 @@ impl MobileHost {
         let response = response?;
         let admitted = match via {
             DeviceKind::Phone => self.gate.admits(peer),
-            DeviceKind::Web => self
+            DeviceKind::Web | DeviceKind::Peer => self
                 .inner
                 .lock()
                 .is_ok_and(|inner| find_device(&inner, via, peer).is_ok()),
@@ -1600,6 +1637,9 @@ fn check_enabled(inner: &Inner, via: DeviceKind) -> Result<(), String> {
     match via {
         DeviceKind::Phone if !inner.config.enabled => Err("Mobile access disabled".into()),
         DeviceKind::Web if !inner.config.web_enabled => Err("Web access disabled".into()),
+        DeviceKind::Peer if !inner.config.web_enabled || !inner.config.peers.enabled => {
+            Err("Desktop peers disabled".into())
+        }
         _ => Ok(()),
     }
 }
@@ -1647,6 +1687,7 @@ fn audit_event(device: &Device, method: &str, request: &Value) -> AuditEvent {
         match device.kind {
             DeviceKind::Phone => Transport::Quic,
             DeviceKind::Web => Transport::Web,
+            DeviceKind::Peer => Transport::Peer,
         },
         method,
         request,
@@ -2072,6 +2113,49 @@ impl MobileHost {
         Ok(())
     }
 
+    /// Seals the peer token of the pair `peer_id` (a primary's link to one executor). Never
+    /// written to `mobile-access.json` or to `peer-links`.
+    pub fn save_peer_token(&self, peer_id: &str, token: &str) -> Result<(), String> {
+        identity_store::save_peer_token(
+            &self.web_database()?,
+            &identity_store::peer_account_for(&self.path, peer_id),
+            token,
+        )
+    }
+
+    /// The sealed peer token of the pair `peer_id`, `Ok(None)` when there is none.
+    pub fn load_peer_token(&self, peer_id: &str) -> Result<Option<Zeroizing<String>>, String> {
+        identity_store::load_peer_token(
+            &self.web_database()?,
+            &identity_store::peer_account_for(&self.path, peer_id),
+        )
+    }
+
+    /// Removes the sealed peer token of the pair `peer_id`.
+    pub fn wipe_peer_token(&self, peer_id: &str) -> Result<(), String> {
+        identity_store::wipe_peer_token(
+            &self.web_database()?,
+            &identity_store::peer_account_for(&self.path, peer_id),
+        )
+    }
+
+    /// What a primary needs to dial an executor: this desktop's own key and ids from the sealed web
+    /// identity. `Ok(None)` when the desktop is not paired with the web server.
+    pub fn primary_identity(&self) -> Result<Option<super::peer_link::PrimaryIdentity>, String> {
+        let Some(identity) = self.read_web_identity_quietly()? else {
+            return Ok(None);
+        };
+        let base = desktop_api::base_url(&identity.relay_url, cfg!(debug_assertions))?;
+        Ok(Some(super::peer_link::PrimaryIdentity {
+            static_private: Zeroizing::new(identity.static_private),
+            static_public: identity.static_public,
+            desktop_id: identity.desktop_id.clone(),
+            desktop_token: Zeroizing::new(identity.desktop_token.clone()),
+            base,
+            name: self.web.desktop_name(),
+        }))
+    }
+
     /// Reads the sealed web identity once into the facts `web_status` shows.
     /// Blocking (a database read): call it off the UI thread. The app does so
     /// at start through `web_link::start`.
@@ -2430,6 +2514,7 @@ impl MobileHost {
                 server_device_id: Some(grant.server_device_id),
                 created_at: Some(now()),
                 last_seen: None,
+                accept_commands: false,
             };
             let mut config = inner.config.clone();
             config.devices.push(device.clone());
@@ -2870,6 +2955,55 @@ impl MobileHost {
 }
 
 impl MobileHost {
+    /// The desktop peers toggles (executor opt-in). Both are off by default.
+    pub fn peer_flags(&self) -> PeerFlags {
+        self.inner
+            .lock()
+            .map(|inner| inner.config.peers)
+            .unwrap_or_default()
+    }
+
+    /// Turns the desktop peers feature on or off and saves it. Turning it off hides every peer
+    /// from the session table at once; the caller runs the revoke sweep and closes the live
+    /// peer sessions.
+    pub fn set_desktop_peers(&self, enabled: bool) -> Result<(), String> {
+        self.update_config(|config| config.peers.enabled = enabled)
+    }
+
+    /// The executor's own switch for `peer.command.send`.
+    pub fn set_accept_peer_commands(&self, enabled: bool) -> Result<(), String> {
+        self.update_config(|config| config.peers.accept_peer_commands = enabled)
+    }
+
+    /// The local deny list of revoked peer fingerprints.
+    pub fn peer_denylist(&self) -> PeerDenylist {
+        self.inner
+            .lock()
+            .map(|inner| inner.config.peer_denylist.clone())
+            .unwrap_or_default()
+    }
+
+    /// Adds `fingerprint` to the deny list (a revoke on this desktop), saved at once.
+    pub fn deny_peer(&self, fingerprint: &str, revoked_at: u64) -> Result<(), String> {
+        self.update_config(|config| config.peer_denylist.add(fingerprint, revoked_at))
+    }
+
+    /// "Allow again": removes `fingerprint` from the deny list. True when it was listed.
+    pub fn allow_peer_again(&self, fingerprint: &str) -> Result<bool, String> {
+        let mut removed = false;
+        self.update_config(|config| removed = config.peer_denylist.remove(fingerprint))?;
+        Ok(removed)
+    }
+
+    fn update_config(&self, change: impl FnOnce(&mut Config)) -> Result<(), String> {
+        let mut inner = self.inner.lock().map_err(unavailable)?;
+        let mut config = inner.config.clone();
+        change(&mut config);
+        self.save(&config)?;
+        inner.config = config;
+        Ok(())
+    }
+
     /// Whether the web link is switched on (independent of QUIC access).
     pub fn web_enabled(&self) -> bool {
         self.inner
@@ -2996,30 +3130,35 @@ impl MobileHost {
         relay_id: Option<&str>,
     ) -> super::web_link::session::Lookup {
         use super::web_link::session::Lookup;
-        if let Ok(inner) = self.inner.lock() {
-            if let Some(device) = inner
-                .config
-                .devices
-                .iter()
-                .find(|device| device.fingerprint == fingerprint)
-            {
-                return if device.kind == DeviceKind::Web {
-                    Lookup::Confirmed {
-                        device: device.clone(),
-                    }
-                } else {
-                    Lookup::Unknown
-                };
+        let Ok(inner) = self.inner.lock() else {
+            return Lookup::Unknown;
+        };
+        let mut waiting: Vec<peer_access::PendingRow> = self
+            .web
+            .pending()
+            .get(fingerprint)
+            .map(|grant| peer_access::PendingRow {
+                fingerprint: fingerprint.to_owned(),
+                kind: DeviceKind::Web,
+                server_device_id: grant.server_device_id,
+            })
+            .into_iter()
+            .collect();
+        waiting.extend(self.web.pending_peers().get(fingerprint).map(|grant| {
+            peer_access::PendingRow {
+                fingerprint: fingerprint.to_owned(),
+                kind: DeviceKind::Peer,
+                server_device_id: grant.server_device_id,
             }
-        }
-        let pending = self.web.pending().get(fingerprint).is_some_and(|grant| {
-            relay_id.is_none_or(|id| grant.server_device_id.eq_ignore_ascii_case(id))
-        });
-        if pending {
-            Lookup::Pending
-        } else {
-            Lookup::Unknown
-        }
+        }));
+        peer_access::lookup(
+            fingerprint,
+            relay_id,
+            &inner.config.devices,
+            &waiting,
+            &inner.config.peers,
+            &inner.config.peer_denylist,
+        )
     }
 
     /// Whether `peer` is still a paired web device. The shared serve asks
@@ -3246,6 +3385,7 @@ mod tests {
             server_device_id: None,
             created_at: None,
             last_seen: None,
+            accept_commands: false,
         }
     }
 
@@ -3333,6 +3473,7 @@ mod tests {
             server_device_id: Some("srv-1".into()),
             created_at: Some(1_700_000_000),
             last_seen: Some(1_700_000_500),
+            accept_commands: false,
         };
         let mut config = host.inner.lock().unwrap().config.clone();
         config.devices.push(web.clone());
@@ -4877,5 +5018,483 @@ mod tests {
         }
         assert!(!host.gate.admits(&phone));
         std::fs::remove_dir_all(host.path.parent().unwrap()).unwrap();
+    }
+
+    // ---- Desktop peers ----
+
+    const PEER_UUID: &str = "22222222-2222-2222-2222-222222222222";
+    const WEB_UUID: &str = "11111111-1111-1111-1111-111111111111";
+
+    fn peer_row(fingerprint: &str) -> Device {
+        Device {
+            id: "peer-row".into(),
+            name: "Studio".into(),
+            fingerprint: fingerprint.into(),
+            kind: DeviceKind::Peer,
+            permission: Permission::Control,
+            projects: Some(vec!["p1".into()]),
+            monos: Some(vec!["m1".into()]),
+            server_device_id: Some(PEER_UUID.into()),
+            accept_commands: true,
+            ..phone_row()
+        }
+    }
+
+    #[test]
+    fn peer_settings_and_the_deny_list_persist_in_the_access_file_and_default_to_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("mobile-access.json");
+        let host = host_in(dir.path());
+        assert_eq!(host.peer_flags(), PeerFlags::default());
+        assert!(host.peer_denylist().is_empty());
+        host.set_desktop_peers(true).unwrap();
+        host.set_accept_peer_commands(true).unwrap();
+        host.deny_peer("ab12", 100).unwrap();
+        host.deny_peer("cd34", 200).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("peerDenylist") && text.contains(r#""fingerprint":"ab12""#));
+        assert!(text.contains(r#""revokedAt":100"#));
+        // A restart reads the same.
+        let again = host_in(dir.path());
+        assert_eq!(
+            again.peer_flags(),
+            PeerFlags {
+                enabled: true,
+                accept_peer_commands: true
+            }
+        );
+        assert!(again.peer_denylist().contains("ab12") && again.peer_denylist().contains("cd34"));
+        // Other settings that rewrite the config keep them.
+        again.configure(false, true, "").unwrap();
+        assert!(again.peer_denylist().contains("ab12"));
+        assert!(again.peer_flags().enabled);
+        // "Allow again" removes one, and only that one.
+        assert_eq!(again.allow_peer_again("ab12"), Ok(true));
+        assert_eq!(again.allow_peer_again("ab12"), Ok(false));
+        assert!(!again.peer_denylist().contains("ab12") && again.peer_denylist().contains("cd34"));
+        // Everything off again leaves no trace in the file.
+        again.set_desktop_peers(false).unwrap();
+        again.set_accept_peer_commands(false).unwrap();
+        assert_eq!(again.allow_peer_again("cd34"), Ok(true));
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            !text.contains("peerDenylist") && !text.contains("peers"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_peer_row_without_selections_gets_a_context_that_sees_nothing() {
+        let mut row = peer_row("ab12");
+        let context = device_context(&row);
+        assert_eq!(context.kind, DeviceKind::Peer);
+        assert_eq!(context.projects, Some(vec!["p1".to_owned()]));
+        row.projects = None;
+        let context = device_context(&row);
+        assert_eq!(context.projects, Some(vec![]));
+        assert_eq!(context.monos, Some(vec![]));
+        assert_eq!(context.permission, Permission::Read);
+        assert!(!policy::chief_visible(&context));
+    }
+
+    #[test]
+    fn the_directory_serves_a_peer_row_only_with_the_feature_on_and_off_the_deny_list() {
+        use super::super::web_link::session::Lookup;
+        let dir = tempfile::tempdir().unwrap();
+        let host = host_in(dir.path());
+        host.add_device_for_test(peer_row("ab12"));
+        let confirmed = |host: &MobileHost| {
+            matches!(
+                host.web_lookup_for("ab12", PEER_UUID),
+                Lookup::Confirmed { .. }
+            )
+        };
+        assert!(!confirmed(&host), "the feature is off by default");
+        host.set_desktop_peers(true).unwrap();
+        assert!(confirmed(&host));
+        // Under a browser's id the peer row does not match.
+        assert_eq!(host.web_lookup_for("ab12", WEB_UUID), Lookup::Unknown);
+        host.deny_peer("ab12", 1).unwrap();
+        assert_eq!(host.web_lookup_for("ab12", PEER_UUID), Lookup::Unknown);
+        assert_eq!(host.allow_peer_again("ab12"), Ok(true));
+        assert!(confirmed(&host));
+    }
+
+    #[test]
+    fn a_pending_peer_and_a_pending_browser_are_looked_up_in_their_own_tables() {
+        use super::super::web_link::session::Lookup;
+        let dir = tempfile::tempdir().unwrap();
+        let host = host_in(dir.path());
+        host.web.pending().insert("web-fp", "Laptop", WEB_UUID);
+        host.web
+            .pending_peers()
+            .insert("peer-fp", "Studio", PEER_UUID);
+        assert_eq!(
+            host.web_lookup_for("web-fp", WEB_UUID),
+            Lookup::Pending {
+                kind: DeviceKind::Web,
+                relay_id: WEB_UUID.into()
+            }
+        );
+        // A browser's id never opens a peer's pending row, nor the other way round.
+        assert_eq!(host.web_lookup_for("web-fp", PEER_UUID), Lookup::Unknown);
+        assert_eq!(host.web_lookup_for("peer-fp", WEB_UUID), Lookup::Unknown);
+        // The peer waits only while the feature is on.
+        assert_eq!(host.web_lookup_for("peer-fp", PEER_UUID), Lookup::Unknown);
+        host.set_desktop_peers(true).unwrap();
+        assert_eq!(
+            host.web_lookup_for("peer-fp", PEER_UUID),
+            Lookup::Pending {
+                kind: DeviceKind::Peer,
+                relay_id: PEER_UUID.into()
+            }
+        );
+        host.deny_peer("peer-fp", 1).unwrap();
+        assert_eq!(host.web_lookup_for("peer-fp", PEER_UUID), Lookup::Unknown);
+    }
+
+    #[test]
+    fn a_peer_token_is_sealed_per_pair_and_never_reaches_the_settings_file() {
+        let (dir, host) = host_with_store();
+        host.save_web_identity(&web_identity()).unwrap();
+        assert!(host.load_peer_token("peer-a").unwrap().is_none());
+        host.save_peer_token("peer-a", "peer-token-not-real-a")
+            .unwrap();
+        host.save_peer_token("peer-b", "peer-token-not-real-b")
+            .unwrap();
+        assert_eq!(
+            host.load_peer_token("peer-a").unwrap().unwrap().as_str(),
+            "peer-token-not-real-a"
+        );
+        assert_eq!(
+            host.load_peer_token("peer-b").unwrap().unwrap().as_str(),
+            "peer-token-not-real-b"
+        );
+        // Replacing one pair's token leaves the other and the web identity alone.
+        host.save_peer_token("peer-a", "peer-token-not-real-a2")
+            .unwrap();
+        assert_eq!(
+            host.load_peer_token("peer-a").unwrap().unwrap().as_str(),
+            "peer-token-not-real-a2"
+        );
+        assert_eq!(host.load_web_identity(), Ok(Some(web_identity())));
+        let mut config = host.inner.lock().unwrap().config.clone();
+        config.enabled = true;
+        host.save(&config).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("mobile-access.json")).unwrap();
+        assert!(!text.contains("peer-token-not-real"));
+        host.wipe_peer_token("peer-a").unwrap();
+        assert!(host.load_peer_token("peer-a").unwrap().is_none());
+        assert!(host.load_peer_token("peer-b").unwrap().is_some());
+        host.wipe_peer_token("peer-a").unwrap();
+        // The token row cannot be read as a web identity, nor the web identity as a token.
+        assert_eq!(host.load_web_identity(), Ok(Some(web_identity())));
+    }
+
+    #[test]
+    fn the_primary_identity_comes_from_the_sealed_web_identity() {
+        let (_dir, host) = host_with_store();
+        assert!(host.primary_identity().unwrap().is_none());
+        let mut identity = web_identity();
+        identity.relay_url = "https://relay.example.test".into();
+        host.save_web_identity(&identity).unwrap();
+        let primary = host.primary_identity().unwrap().unwrap();
+        assert_eq!(primary.desktop_id, "desktop-9");
+        assert_eq!(primary.base, "https://relay.example.test");
+        assert_eq!(primary.static_public, [4; 32]);
+        assert_eq!(*primary.static_private, [3; 32]);
+        let shown = format!("{primary:?}");
+        assert!(!shown.contains("test-token-not-real"));
+    }
+    // ---- Desktop peers, the executor side ----
+
+    fn waiting_peer(host: &MobileHost, fingerprint: &str) {
+        host.web
+            .pending_peers()
+            .insert(fingerprint, "Studio", PEER_UUID);
+    }
+
+    fn server_peer(
+        peer_id: &str,
+        state: &str,
+        key: [u8; 32],
+        executor: &str,
+    ) -> desktop_api::ServerPeer {
+        desktop_api::ServerPeer {
+            peer_id: peer_id.into(),
+            primary_desktop_id: "desktop-primary".into(),
+            executor_desktop_id: executor.into(),
+            state: state.into(),
+            requested: None,
+            permission: None,
+            public_key: URL_SAFE_NO_PAD.encode(key),
+            fingerprint: super::super::web_link::noise::fingerprint(&key),
+            name: "Studio".into(),
+            executor_public_key: None,
+            executor_name: String::new(),
+            claimable: false,
+        }
+    }
+
+    #[test]
+    fn a_peer_is_confirmed_only_with_the_feature_on_a_selection_and_a_waiting_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = host_in(dir.path());
+        let confirm = |host: &MobileHost, projects: &[&str], monos: &[&str], accept: bool| {
+            host.peer_confirm(
+                "peer-fp",
+                Permission::Read,
+                projects.iter().map(|p| p.to_string()).collect(),
+                monos.iter().map(|m| m.to_string()).collect(),
+                accept,
+            )
+        };
+        assert!(
+            confirm(&host, &["p1"], &["m1"], false).is_err(),
+            "not waiting"
+        );
+        waiting_peer(&host, "peer-fp");
+        assert!(confirm(&host, &["p1"], &["m1"], false)
+            .unwrap_err()
+            .contains("off"));
+        host.set_desktop_peers(true).unwrap();
+        // The selection is required: both lists need something.
+        assert!(confirm(&host, &[], &["m1"], false).is_err());
+        assert!(confirm(&host, &["p1"], &[], false).is_err());
+        assert!(host.peer_status().rows.is_empty());
+        // Read-only keeps "accept commands" off whatever was asked.
+        let row = confirm(&host, &["p1"], &["m1"], true).unwrap();
+        assert_eq!(row.kind, DeviceKind::Peer);
+        assert!(!row.accept_commands);
+        assert_eq!(row.projects, Some(vec!["p1".to_owned()]));
+        assert_eq!(row.monos, Some(vec!["m1".to_owned()]));
+        assert_eq!(row.server_device_id.as_deref(), Some(PEER_UUID));
+        let status = host.peer_status();
+        assert_eq!(status.rows, vec![row.clone()]);
+        assert!(status.pending.is_empty(), "the waiting row was used");
+        assert!(host.peer_row(PEER_UUID).is_some());
+        // Saved, and a second confirm of the same desktop is refused.
+        waiting_peer(&host, "peer-fp");
+        assert!(confirm(&host, &["p1"], &["m1"], false)
+            .unwrap_err()
+            .contains("already"));
+        // Change: control with the switch on counts, an empty selection does not.
+        let changed = host
+            .peer_set_access(
+                &row.id,
+                Permission::Control,
+                vec!["p2".into()],
+                vec!["m2".into()],
+                true,
+            )
+            .unwrap();
+        assert!(changed.accept_commands && changed.permission == Permission::Control);
+        assert!(host
+            .peer_set_access(
+                &row.id,
+                Permission::Control,
+                vec![],
+                vec!["m2".into()],
+                true
+            )
+            .is_err());
+        assert!(host
+            .peer_set_access(
+                "nobody",
+                Permission::Read,
+                vec!["p".into()],
+                vec!["m".into()],
+                false
+            )
+            .is_err());
+        let again = host_in(dir.path());
+        assert!(again.peer_status().rows[0].accept_commands);
+    }
+
+    #[test]
+    fn revoking_a_peer_removes_the_row_and_denies_its_fingerprint() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = host_in(dir.path());
+        host.set_desktop_peers(true).unwrap();
+        host.add_device_for_test(peer_row("ab12"));
+        let row = host.peer_status().rows[0].clone();
+        assert!(host.peer_revoke("nobody").is_err());
+        let removed = host.peer_revoke(&row.id).unwrap();
+        assert_eq!(removed.fingerprint, "ab12");
+        let status = host.peer_status();
+        assert!(status.rows.is_empty());
+        assert_eq!(status.denied.len(), 1);
+        assert_eq!(status.denied[0].fingerprint, "ab12");
+        // The directory no longer serves it, and only "Allow again" brings it back.
+        assert_eq!(
+            host.web_lookup_for("ab12", PEER_UUID),
+            super::super::web_link::session::Lookup::Unknown
+        );
+        assert_eq!(host.allow_peer_again("ab12"), Ok(true));
+        // A denied waiting desktop is never listed again.
+        waiting_peer(&host, "cd34");
+        host.peer_deny_pending("cd34").unwrap();
+        assert!(host.peer_status().pending.is_empty());
+        assert!(host.peer_denylist().contains("cd34"));
+        assert!(host.peer_deny_pending("cd34").is_err());
+    }
+
+    #[test]
+    fn the_server_peers_become_pending_rows_with_a_fingerprint_computed_here() {
+        let (_dir, host) = host_with_store();
+        host.save_web_identity(&web_identity()).unwrap();
+        host.web_refresh_identity().unwrap();
+        host.set_desktop_peers(true).unwrap();
+        let generation = host.web_link().generation();
+        let mine = |id: &str, state: &str, key: u8| server_peer(id, state, [key; 32], "desktop-9");
+        // Another executor's row is not ours; a row whose claimed fingerprint is wrong is not
+        // trusted; a pending row of this executor waits for the owner.
+        let mut lying = mine("peer-lie", "pending", 7);
+        lying.fingerprint = "00".repeat(32);
+        let rows = [
+            mine("peer-a", "pending", 5),
+            lying,
+            server_peer("peer-other", "pending", [6; 32], "desktop-elsewhere"),
+        ];
+        let reports = host.apply_server_peers(&rows, &[], generation);
+        assert!(reports.is_empty());
+        let status = host.peer_status();
+        assert_eq!(status.pending.len(), 1);
+        assert_eq!(status.pending[0].server_device_id, "peer-a");
+        assert_eq!(
+            status.pending[0].fingerprint,
+            super::super::web_link::noise::fingerprint(&[5; 32])
+        );
+        // A stale generation (unpaired meanwhile) applies nothing.
+        assert!(host.apply_server_peers(&[], &[], generation + 1).is_empty());
+        assert_eq!(host.peer_status().pending.len(), 1);
+        // A user-denied fingerprint is never listed and the server hears `revoked` again.
+        host.deny_peer(&super::super::web_link::noise::fingerprint(&[5; 32]), 1)
+            .unwrap();
+        let reports = host.apply_server_peers(&[mine("peer-a", "pending", 5)], &[], generation);
+        assert_eq!(reports, vec![("peer-a".to_owned(), "revoked", None)]);
+        assert!(host.peer_status().pending.is_empty());
+    }
+
+    #[test]
+    fn a_server_revoke_or_a_deleted_row_removes_the_confirmed_peer_and_a_new_key_waits() {
+        let (_dir, host) = host_with_store();
+        host.save_web_identity(&web_identity()).unwrap();
+        host.web_refresh_identity().unwrap();
+        host.set_desktop_peers(true).unwrap();
+        let generation = host.web_link().generation();
+        let key = [5u8; 32];
+        let fingerprint = super::super::web_link::noise::fingerprint(&key);
+        let confirmed = |host: &MobileHost, peer_id: &str| {
+            let mut row = peer_row(&fingerprint);
+            row.id = format!("row-{peer_id}");
+            row.server_device_id = Some(peer_id.into());
+            host.add_device_for_test(row);
+        };
+        // Revoked on the server: the row goes, without a deny entry (a new pairing may follow).
+        confirmed(&host, "peer-a");
+        let revoked = server_peer("peer-a", "revoked", key, "desktop-9");
+        host.apply_server_peers(&[revoked], &[], generation);
+        assert!(host.peer_row("peer-a").is_none());
+        assert!(host.peer_denylist().is_empty());
+        // Not listed at all: deleted there, so it goes too; an unreadable entry keeps it.
+        confirmed(&host, "peer-b");
+        host.apply_server_peers(&[], &["peer-b".to_owned()], generation);
+        assert!(host.peer_row("peer-b").is_some());
+        host.apply_server_peers(&[], &[], generation);
+        assert!(host.peer_row("peer-b").is_none());
+        // The same peer id with another key: the old row goes and the new key waits.
+        confirmed(&host, "peer-c");
+        let reset = server_peer("peer-c", "pending", [9; 32], "desktop-9");
+        host.apply_server_peers(&[reset], &[], generation);
+        assert!(host.peer_row("peer-c").is_none());
+        let status = host.peer_status();
+        assert_eq!(status.pending.len(), 1);
+        assert_eq!(
+            status.pending[0].fingerprint,
+            super::super::web_link::noise::fingerprint(&[9; 32])
+        );
+        // A confirmed server row this desktop has no row for is reported `pending` again.
+        let orphan = server_peer("peer-d", "confirmed", [8; 32], "desktop-9");
+        let reports = host.apply_server_peers(&[orphan], &[], generation);
+        assert_eq!(reports, vec![("peer-d".to_owned(), "pending", None)]);
+    }
+
+    #[test]
+    fn a_peer_call_reaches_the_app_only_when_the_host_still_admits_the_peer() {
+        use policy::Code;
+        let dir = tempfile::tempdir().unwrap();
+        let (host, events) = MobileHost::open(dir.path().join("mobile-access.json")).unwrap();
+        host.set_flags_for_test(false, true);
+        host.add_device_for_test(peer_row("ab12"));
+        let session = host.peer_status().rows.first().cloned().unwrap_or_else(|| {
+            let mut row = peer_row("ab12");
+            row.id = "peer-row".into();
+            row
+        });
+        let call = |host: &MobileHost, method: &str, params: Value| {
+            let envelope = json!({"version": VERSION, "method": method, "params": params});
+            let host = host.clone();
+            let session = session.clone();
+            async move { host.peer_call(&session, envelope).await }
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            // The feature is off: refused before the app hears of it.
+            assert_eq!(
+                call(&host, "peer.roster", json!({}))
+                    .await
+                    .unwrap_err()
+                    .code,
+                Code::Disabled
+            );
+            host.set_desktop_peers(true).unwrap();
+            // A method of the browser table is not a peer method.
+            assert_eq!(
+                call(&host, "workspace.list", json!({}))
+                    .await
+                    .unwrap_err()
+                    .code,
+                Code::Forbidden
+            );
+            // Outside the selection.
+            assert_eq!(
+                call(&host, "peer.status", json!({"monoId": "other"}))
+                    .await
+                    .unwrap_err()
+                    .code,
+                Code::NotSelected
+            );
+            // Admitted: the app gets the call with the current row and answers it.
+            let answer = async {
+                let Ok(Event::Peer(call)) = events.recv().await else {
+                    panic!("a peer call");
+                };
+                assert_eq!(call.method, "peer.roster");
+                assert_eq!(call.device.fingerprint, "ab12");
+                assert!(call.flags.enabled);
+                call.reply(Ok(json!({"monos": []})));
+            };
+            let (result, ()) = tokio::join!(call(&host, "peer.roster", json!({})), answer);
+            assert_eq!(result.unwrap(), json!({"monos": []}));
+            // Denied: the row is on the deny list, so the same session is revoked.
+            host.deny_peer("ab12", 1).unwrap();
+            assert_eq!(
+                call(&host, "peer.roster", json!({}))
+                    .await
+                    .unwrap_err()
+                    .code,
+                Code::Revoked
+            );
+            // A request of another protocol version is not served.
+            let stale = host.peer_call(
+                &session,
+                json!({"version": 0, "method": "peer.roster", "params": {}}),
+            );
+            assert_eq!(stale.await.unwrap_err().code, Code::Unsupported);
+        });
     }
 }

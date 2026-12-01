@@ -22,6 +22,7 @@ import { setDesktopColor, useDesktop, useDesktops, type DesktopDirectory } from 
 import { DESKTOP_COLORS, findDesktopColor } from "./colors";
 import { DesktopAccessCard } from "./DesktopAccessCard";
 import { DesktopAvatarSection } from "./DesktopAvatarSection";
+import { DesktopPeersCard } from "./DesktopPeersCard";
 import { DesktopRemoveCard } from "./DesktopRemoveCard";
 import { wasGrantRequested } from "./storage";
 import { useThisDeviceQuery } from "./thisDevice";
@@ -186,6 +187,7 @@ function DesktopSettings({ desktop }: { desktop: DesktopDirectory }) {
       </SettingsCard>
       <DesktopUpdateSection id="desktop-update" desktopId={id} link={link} status={status} pending={!deviceKnown} />
       <DesktopAccessCard desktopId={id} name={name} />
+      <DesktopPeersCard desktopId={id} name={name} />
       <SettingsCard id="desktop-troubleshoot" className={SETTINGS_ANCHOR} title="Troubleshoot">
         <SettingsRow
           icon="refresh"

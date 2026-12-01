@@ -24,6 +24,10 @@ pub const CHUNK_FLAG_LAST: u8 = 0x01;
 pub const MAX_REQUEST_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_REASSEMBLY_IN_FLIGHT: usize = 4;
 pub const REASSEMBLY_TIMEOUT_MS: u64 = 60_000;
+/// The first channel of the range reserved for peer desktops (`web/protocol/src/limits.ts`
+/// `PEER_CHANNEL_MIN`). The relay lets a peer socket use only channels from here up; a peer row
+/// is answered on no other channel.
+pub const PEER_CHANNEL_MIN: u16 = 0x8000;
 
 // --- Outer frame ---
 
@@ -782,5 +786,17 @@ mod tests {
         };
         assert_eq!(strings("desktop"), DESKTOP_ERROR_CODES);
         assert_eq!(strings("relay"), RELAY_ERROR_CODES);
+    }
+
+    #[test]
+    fn the_peer_channel_range_is_the_top_half_of_the_channel_space() {
+        assert_eq!(PEER_CHANNEL_MIN, 0x8000);
+        assert_eq!(PEER_CHANNEL_MIN, u16::MAX / 2 + 1);
+        // The web side writes the same number (web/protocol/src/limits.ts).
+        let limits = include_str!("../../../../../web/protocol/src/limits.ts");
+        assert!(
+            limits.contains("export const PEER_CHANNEL_MIN = 0x8000;"),
+            "limits.ts disagrees with frame.rs"
+        );
     }
 }

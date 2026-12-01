@@ -2436,7 +2436,7 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.set_enabled
             let held = |launch: &Launch| {
                 launch.origin.as_ref().is_some_and(|origin| {
                     origin.follow_up_id.is_some()
-                        && self.chief_proposals().iter().any(|p| {
+                        && self.all_proposals().any(|p| {
                             p.id == origin.proposal_id
                                 && p.state == mono::chief::ProposalState::QueuedInSession
                         })

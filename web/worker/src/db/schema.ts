@@ -15,6 +15,7 @@ import {
   primaryKey,
   sqliteTable,
   text,
+  uniqueIndex,
   type AnySQLiteColumn,
 } from "drizzle-orm/sqlite-core";
 
@@ -346,6 +347,63 @@ export const terminalTickets = sqliteTable(
   ],
 );
 
+/**
+ * One (primary, executor) peer link of one account (0010): the primary desktop reads the executor's room as a device
+ * socket marked `peer`. `id` is the peer id, used as the relay device id. The executor desktop is the authority for
+ * `state` `confirmed` and `permission`, as for `deviceGrants`. The claim columns hold the single-use claim ticket.
+ */
+export const desktopPeers = sqliteTable(
+  "desktop_peers",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    primaryDesktopId: text("primary_desktop_id")
+      .notNull()
+      .references(() => desktops.id, { onDelete: "cascade" }),
+    executorDesktopId: text("executor_desktop_id")
+      .notNull()
+      .references(() => desktops.id, { onDelete: "cascade" }),
+    state: text("state", { enum: GRANT_STATES }).notNull().default("pending"),
+    permission: text("permission", { enum: PERMISSIONS }),
+    requestedPermission: text("requested_permission", { enum: PERMISSIONS }),
+    confirmedAt: integer("confirmed_at"),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+    revokedAt: integer("revoked_at"),
+    /** SHA-256 hex of the single-use claim ticket; the ticket itself is never stored. */
+    claimHash: text("claim_hash"),
+    claimExpiresAt: integer("claim_expires_at"),
+    claimUsedAt: integer("claim_used_at"),
+  },
+  (t) => [
+    check("desktop_peers_state_check", oneOf("state", GRANT_STATES)),
+    check("desktop_peers_permission_check", sql`${t.permission} IS NULL OR ${oneOf("permission", PERMISSIONS)}`),
+    check("desktop_peers_distinct_check", sql`${t.primaryDesktopId} != ${t.executorDesktopId}`),
+    uniqueIndex("desktop_peers_pair_unique").on(t.primaryDesktopId, t.executorDesktopId),
+    index("desktop_peers_executor_idx").on(t.executorDesktopId),
+    index("desktop_peers_user_idx").on(t.userId),
+  ],
+);
+
+/** The bearer token of a peer link (0010). No scope column: it opens `/relay/peer/:executorId` for its own pair only. */
+export const peerTokens = sqliteTable(
+  "peer_tokens",
+  {
+    id: text("id").primaryKey(),
+    peerId: text("peer_id")
+      .notNull()
+      .references(() => desktopPeers.id, { onDelete: "cascade" }),
+    /** SHA-256 hex of the token; the token itself is never stored. */
+    tokenHash: text("token_hash").notNull().unique(),
+    createdAt: integer("created_at").notNull(),
+    lastUsedAt: integer("last_used_at"),
+    revokedAt: integer("revoked_at"),
+  },
+  (t) => [index("peer_tokens_peer_id_idx").on(t.peerId)],
+);
+
 /** Single-use proof of a fresh passkey re-auth that lets a web device reset a Mono's conversation on a desktop, bound to one Mono (0009). */
 export const monoResetTickets = sqliteTable(
   "mono_reset_tickets",
@@ -523,6 +581,8 @@ export const TABLES = {
   desktopTokens,
   devices,
   deviceGrants,
+  desktopPeers,
+  peerTokens,
   selectionTickets,
   terminalTickets,
   monoResetTickets,

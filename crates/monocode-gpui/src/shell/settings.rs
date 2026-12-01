@@ -86,6 +86,7 @@ impl Shell {
             web_monos: web_choices.1,
             web_terminals: self.web_open_terminals(cx),
             web_policy: monocode_core::mobile::policy::flags(),
+            peers: self.peer_status(),
             quick_error: {
                 let chief = self
                     .quick
@@ -326,6 +327,13 @@ impl Shell {
                 | SettingsEvent::WebSetTerminalAllowed { .. }
                 | SettingsEvent::WebKillTerminal(_)
                 | SettingsEvent::WebAnswerRequest { .. } => this.web_settings_event(event, cx),
+                SettingsEvent::PeerSetEnabled(_)
+                | SettingsEvent::PeerSetAcceptCommands(_)
+                | SettingsEvent::PeerConfirm { .. }
+                | SettingsEvent::PeerSetAccess { .. }
+                | SettingsEvent::PeerDeny(_)
+                | SettingsEvent::PeerRevoke(_)
+                | SettingsEvent::PeerAllowAgain(_) => this.peer_settings_event(event, cx),
             },
         ));
         // This dialog is painted at the window root, like React's portal.

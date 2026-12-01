@@ -69,6 +69,7 @@ impl SettingsView {
             return;
         }
         self.leave_web_app(cx);
+        self.leave_peers();
     }
 
     /// Escape closes the web app dialogs.
@@ -76,13 +77,14 @@ impl SettingsView {
         if self.section != Section::Connections {
             return false;
         }
-        self.dismiss_web_app(cx)
+        self.dismiss_web_app(cx) || self.dismiss_peers(cx)
     }
 
     /// The web app dialogs, presented by Shell alongside the other window
     /// overlays so their scrim and centering cover the entire viewport.
     pub(crate) fn mobile_overlay_open(&self) -> bool {
-        self.section == Section::Connections && self.web_overlay_open()
+        self.section == Section::Connections
+            && (self.web_overlay_open() || self.peers_overlay_open())
     }
 
     pub(crate) fn mobile_overlay(
@@ -94,6 +96,7 @@ impl SettingsView {
             return None;
         }
         self.web_overlay(window, cx)
+            .or_else(|| self.peers_overlay(window, cx))
     }
 }
 

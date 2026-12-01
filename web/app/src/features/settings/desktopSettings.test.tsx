@@ -809,6 +809,7 @@ describe("page structure", () => {
     "desktop-projects",
     "desktop-update",
     "desktop-access",
+    "desktop-linked",
     "desktop-troubleshoot",
     "desktop-remove",
   ];

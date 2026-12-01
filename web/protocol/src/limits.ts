@@ -70,6 +70,15 @@ export const REKEY_AFTER_MS = 60 * 60 * 1000;
 /** A session ends after this idle time (5.4). */
 export const SESSION_IDLE_LIMIT_MS = 12 * 60 * 60 * 1000;
 
+/**
+ * Peer sockets may only use channels `PEER_CHANNEL_MIN` and above (0x8000-0xFFFF); the relay closes a peer socket
+ * that sends a frame below it with 4012. Browser sockets are never closed for their channel (they only feed a
+ * metric), and the web app masks its tab channel to at most 0x7FFF.
+ */
+export const PEER_CHANNEL_MIN = 0x8000;
+/** The largest channel a browser tab picks (see `TAB_CHANNEL` in the web app). */
+export const BROWSER_CHANNEL_MAX = PEER_CHANNEL_MIN - 1;
+
 // --- Per-room quotas (4.4) ---
 
 export const ROOM_QUOTAS = {
@@ -79,6 +88,10 @@ export const ROOM_QUOTAS = {
   deviceSocketsPerRoom: 16,
   /** Device sockets per device id (several tabs). */
   deviceSocketsPerDevice: 4,
+  /** Peer sockets (a primary desktop dialing an executor's room) per room, counted apart from device sockets; a new one closes 4010. */
+  peerSocketsPerRoom: 2,
+  /** Peer sockets per peer id. */
+  peerSocketsPerPeer: 1,
   /** Device inbound rate: sustained msg/s, burst, bytes/s. */
   deviceRate: { messagesPerSecond: 40, burst: 100, bytesPerSecond: 1024 * 1024 },
   /** Desktop outbound rate. */

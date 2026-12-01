@@ -231,6 +231,7 @@ impl App {
                     continue;
                 };
                 match event {
+                    Event::Peer(call) => panic!("unexpected peer call {}", call.method),
                     Event::Request(request) => {
                         assert_eq!(request.method, "conversation.read");
                         let blob = request.params["blob"].as_str().map(str::len);
@@ -382,6 +383,7 @@ fn live(port: u16) -> Live {
         server_device_id: Some(DEVICE_UUID.into()),
         created_at: None,
         last_seen: None,
+        accept_commands: false,
     });
     Live {
         host,

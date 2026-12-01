@@ -17,6 +17,7 @@ pub mod habits;
 pub mod heartbeat;
 pub mod memory;
 pub mod move_api;
+pub mod peer_commands;
 pub mod peers;
 pub mod provider_files;
 pub mod work;
@@ -384,6 +385,11 @@ pub struct Roster {
     /// no loop over the Monos reaches it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chief: Option<chief::Chief>,
+    /// Commands this desktop accepted from a primary desktop (the desktop peers feature). A
+    /// sibling of `chief`, not inside it: it exists while the Chief is off, and its records
+    /// never count against the Chief's open proposals or history.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub peer_commands: Vec<peer_commands::PeerCommand>,
 }
 impl Roster {
     pub fn load(store: &Store) -> Result<Self, String> {

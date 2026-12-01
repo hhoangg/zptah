@@ -131,13 +131,13 @@ describe("route registry shape", () => {
     expect(findRoute("GET", "/nope")).toBeUndefined();
   });
 
-  it("marks the two relay routes as upgrades", () => {
-    expect(API_ROUTES.filter((route) => route.upgrade).map(key).sort()).toEqual(["GET /relay/desktop/:desktopId", "GET /relay/device/:desktopId"]);
+  it("marks the three relay routes as upgrades", () => {
+    expect(API_ROUTES.filter((route) => route.upgrade).map(key).sort()).toEqual(["GET /relay/desktop/:desktopId", "GET /relay/device/:desktopId", "GET /relay/peer/:executorId"]);
   });
 
   it("only token routes use a token scope", () => {
     for (const route of API_ROUTES) {
-      if (route.path.startsWith("/api/desktop/") || route.path === "/api/push/notify" || route.path === "/relay/desktop/:desktopId") {
+      if (route.path.startsWith("/api/desktop/") || route.path === "/api/push/notify" || route.path === "/relay/desktop/:desktopId" || route.path === "/relay/peer/:executorId") {
         expect(route.auth.startsWith("token:"), key(route)).toBe(true);
       }
     }

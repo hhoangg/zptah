@@ -486,6 +486,178 @@ pub fn delete_me(base: &str, token: &str, timeout: Duration) -> Result<Unpaired,
     ok_body(answer).map(|_| Unpaired::Deleted)
 }
 
+// ---- Desktop peers (the claim ticket and the peer rows) ----
+
+/// The relay address a primary dials to join the room of `executor_id` as a peer
+/// (`wss://HOST/relay/peer/<executorId>`). Same host rules as [`relay_url`].
+pub fn peer_relay_url(
+    host_url: &str,
+    executor_id: &str,
+    allow_insecure_localhost: bool,
+) -> Result<String, String> {
+    let url = relay_url(host_url, executor_id, allow_insecure_localhost)?;
+    let (head, id) = url
+        .split_once(RELAY_PATH)
+        .ok_or("Invalid web host address")?;
+    Ok(format!("{head}/relay/peer/{id}"))
+}
+
+/// One row of `GET /api/desktop/peers`: a (primary, executor) pair this desktop is part of, in
+/// either role. `name` and `fingerprint` are untrusted: the desktop computes its own fingerprint
+/// from `public_key`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerPeer {
+    pub peer_id: String,
+    pub primary_desktop_id: String,
+    pub executor_desktop_id: String,
+    /// `pending`, `confirmed` or `revoked`.
+    pub state: String,
+    pub requested: Option<Permission>,
+    pub permission: Option<Permission>,
+    /// Base64url X25519 public key of the primary.
+    pub public_key: String,
+    pub fingerprint: String,
+    /// The primary's name, untrusted text.
+    pub name: String,
+    /// Base64url X25519 public key of the executor, when the server lists it (a primary pins it).
+    pub executor_public_key: Option<String>,
+    /// The executor's name, untrusted text.
+    pub executor_name: String,
+    /// An unused, unexpired claim ticket exists for this row: a primary may claim it.
+    pub claimable: bool,
+}
+
+/// `GET /api/desktop/peers`: the readable rows, and the peer ids of entries that carried an id but
+/// could not be read (a row in the second list is still listed by the server, so it must not be
+/// dropped locally).
+pub fn desktop_peers(base: &str, token: &str) -> Result<(Vec<ServerPeer>, Vec<String>), String> {
+    let answer = call(
+        "GET",
+        base,
+        "/api/desktop/peers",
+        Some(token),
+        None,
+        TIMEOUT,
+    )?;
+    let body = ok_body(answer)?;
+    let text = |value: &Value| value.as_str().map(str::to_owned);
+    let entries = body["peers"]
+        .as_array()
+        .ok_or("The web server sent an unreadable peer list")?;
+    let peers: Vec<ServerPeer> = entries
+        .iter()
+        .filter_map(|peer| {
+            Some(ServerPeer {
+                peer_id: text(&peer["peerId"])?,
+                primary_desktop_id: text(&peer["primaryDesktopId"])?,
+                executor_desktop_id: text(&peer["executorDesktopId"])?,
+                state: text(&peer["state"])?,
+                requested: parse_permission(&peer["requestedPermission"]),
+                permission: parse_permission(&peer["permission"]),
+                // The server names the primary's fields `primary*`; the short names are older.
+                public_key: text(&peer["primaryPublicKey"]).or_else(|| text(&peer["publicKey"]))?,
+                fingerprint: text(&peer["primaryFingerprint"])
+                    .or_else(|| text(&peer["fingerprint"]))
+                    .unwrap_or_default(),
+                name: text(&peer["primaryName"])
+                    .or_else(|| text(&peer["name"]))
+                    .unwrap_or_default(),
+                executor_name: text(&peer["executorName"]).unwrap_or_default(),
+                executor_public_key: text(&peer["executorPublicKey"]),
+                claimable: peer["claimable"] == true,
+            })
+        })
+        .collect();
+    let unreadable = entries
+        .iter()
+        .filter_map(|peer| text(&peer["peerId"]))
+        .filter(|id| !peers.iter().any(|p| &p.peer_id == id))
+        .collect();
+    Ok((peers, unreadable))
+}
+
+/// What `POST /api/desktop/peers/:peerId/claim` answered.
+pub enum Claim {
+    /// The ticket was unused and unexpired: this is the peer token, shown once.
+    Claimed {
+        peer_id: String,
+        executor_desktop_id: String,
+        peer_token: Zeroizing<String>,
+    },
+    /// 404, 409 or 410: no such row, the ticket was already used, or it expired. Nothing to retry.
+    Rejected,
+}
+
+impl std::fmt::Debug for Claim {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Claim::Claimed {
+                peer_id,
+                executor_desktop_id,
+                ..
+            } => f
+                .debug_struct("Claimed")
+                .field("peer_id", peer_id)
+                .field("executor_desktop_id", executor_desktop_id)
+                .field("peer_token", &"<redacted>")
+                .finish(),
+            Claim::Rejected => f.write_str("Rejected"),
+        }
+    }
+}
+
+/// `POST /api/desktop/peers/:peerId/claim` with the ordinary desktop token: exchanges the single-use
+/// claim ticket for the peer token of this (primary, executor) pair, once.
+pub fn claim_peer(
+    base: &str,
+    token: &str,
+    peer_id: &str,
+    ticket: Option<&str>,
+) -> Result<Claim, String> {
+    let path = format!("/api/desktop/peers/{}/claim", path_id(peer_id)?);
+    let body = match ticket {
+        Some(ticket) => json!({"ticket": ticket}),
+        None => json!({}),
+    };
+    let answer = call("POST", base, &path, Some(token), Some(&body), TIMEOUT)?;
+    if matches!(answer.status, 404 | 409 | 410) {
+        return Ok(Claim::Rejected);
+    }
+    let body = ok_body(answer)?;
+    let text = |value: &Value| value.as_str().map(str::to_owned);
+    let token = text(&body["peerToken"]).or_else(|| text(&body["token"]));
+    match (token, text(&body["executorDesktopId"])) {
+        (Some(token), Some(executor)) if !token.is_empty() => Ok(Claim::Claimed {
+            peer_id: text(&body["peerId"]).unwrap_or_else(|| peer_id.to_owned()),
+            executor_desktop_id: executor,
+            peer_token: Zeroizing::new(token),
+        }),
+        _ => Err("The web server sent an incomplete claim".into()),
+    }
+}
+
+/// `POST /api/desktop/peers/:peerId/state`: what the executor applied (`confirmed` with a
+/// permission, or `revoked`). A 404 or 409 means the server no longer has the row, or revoked it
+/// for good ([`Reported::Gone`]).
+pub fn report_peer_state(
+    base: &str,
+    token: &str,
+    peer_id: &str,
+    state: &str,
+    permission: Option<Permission>,
+) -> Result<Reported, String> {
+    let mut body = json!({"state": state});
+    if let Some(permission) = permission {
+        body["permission"] = json!(permission_name(permission));
+    }
+    let path = format!("/api/desktop/peers/{}/state", path_id(peer_id)?);
+    let answer = call("POST", base, &path, Some(token), Some(&body), TIMEOUT)?;
+    if matches!(answer.status, 404 | 409) {
+        return Ok(Reported::Gone);
+    }
+    ok_body(answer).map(|_| Reported::Accepted)
+}
+
 /// Why `POST /api/push/notify` failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PushError {
@@ -720,5 +892,145 @@ mod transfer_tests {
             transfer_head("http://127.0.0.1:1", "t", "../x"),
             Err(StoreError::Failed)
         );
+    }
+}
+
+#[cfg(test)]
+mod peer_tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    /// Serves one request with `status` and a JSON `body`; returns what it received.
+    fn serve_json(
+        status: &'static str,
+        body: &'static str,
+    ) -> (String, std::thread::JoinHandle<(String, String)>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut head = String::new();
+            let mut length = 0usize;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" || line.is_empty() {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+                head.push_str(&line);
+            }
+            let mut sent = vec![0u8; length];
+            reader.read_exact(&mut sent).unwrap();
+            let mut stream = stream;
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            (head, String::from_utf8(sent).unwrap())
+        });
+        (base, handle)
+    }
+
+    #[test]
+    fn the_peer_relay_address_is_the_peer_route_of_the_executor() {
+        assert_eq!(
+            peer_relay_url("https://app.example.com", "exec-1", false).unwrap(),
+            "wss://app.example.com/relay/peer/exec-1"
+        );
+        assert!(peer_relay_url("https://app.example.com", "a/b", false).is_err());
+        assert!(peer_relay_url("http://app.example.com", "exec-1", false).is_err());
+    }
+
+    #[test]
+    fn a_claim_posts_the_ticket_with_the_desktop_token_and_returns_the_peer_token() {
+        let (base, server) = serve_json(
+            "200 OK",
+            r#"{"peerId":"peer-1","executorDesktopId":"exec-1","peerToken":"tok-secret-value"}"#,
+        );
+        let claim = claim_peer(&base, "desk", "peer-1", Some("tick-1")).unwrap();
+        let (head, body) = server.join().unwrap();
+        assert!(head.starts_with("POST /api/desktop/peers/peer-1/claim HTTP/1.1"));
+        assert!(head.contains("Authorization: Bearer desk"));
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap(),
+            json!({"ticket": "tick-1"})
+        );
+        let Claim::Claimed {
+            peer_id,
+            executor_desktop_id,
+            peer_token,
+        } = &claim
+        else {
+            panic!("{claim:?}");
+        };
+        assert_eq!(
+            (peer_id.as_str(), executor_desktop_id.as_str()),
+            ("peer-1", "exec-1")
+        );
+        assert_eq!(peer_token.as_str(), "tok-secret-value");
+        // The token never shows in a Debug output.
+        assert!(!format!("{claim:?}").contains("tok-secret-value"));
+    }
+
+    #[test]
+    fn a_used_or_expired_ticket_is_rejected_and_a_bad_id_never_reaches_the_network() {
+        for status in ["404 Not Found", "409 Conflict", "410 Gone"] {
+            let (base, server) = serve_json(status, "{}");
+            assert!(matches!(
+                claim_peer(&base, "desk", "peer-1", Some("t")).unwrap(),
+                Claim::Rejected
+            ));
+            server.join().unwrap();
+        }
+        assert!(claim_peer("http://127.0.0.1:1", "t", "../x", None).is_err());
+        let (base, server) = serve_json("200 OK", r#"{"peerId":"peer-1"}"#);
+        assert!(claim_peer(&base, "desk", "peer-1", None).is_err());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn the_peer_list_keeps_readable_rows_and_names_the_unreadable_ones() {
+        let (base, server) = serve_json(
+            "200 OK",
+            r#"{"peers":[
+              {"peerId":"p1","primaryDesktopId":"a","executorDesktopId":"b","state":"pending","publicKey":"k","name":"Laptop","requestedPermission":"control"},
+              {"peerId":"p2","primaryDesktopId":"a"}
+            ]}"#,
+        );
+        let (peers, unreadable) = desktop_peers(&base, "desk").unwrap();
+        let (head, _) = server.join().unwrap();
+        assert!(head.starts_with("GET /api/desktop/peers HTTP/1.1"));
+        assert_eq!(peers.len(), 1);
+        assert_eq!(peers[0].requested, Some(Permission::Control));
+        assert_eq!(peers[0].permission, None);
+        assert_eq!(unreadable, vec!["p2".to_owned()]);
+    }
+
+    #[test]
+    fn a_state_report_sends_the_state_and_maps_gone() {
+        let (base, server) = serve_json("200 OK", "{}");
+        assert_eq!(
+            report_peer_state(&base, "desk", "peer-1", "confirmed", Some(Permission::Read))
+                .unwrap(),
+            Reported::Accepted
+        );
+        let (head, body) = server.join().unwrap();
+        assert!(head.starts_with("POST /api/desktop/peers/peer-1/state HTTP/1.1"));
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap(),
+            json!({"state": "confirmed", "permission": "read"})
+        );
+        let (base, server) = serve_json("409 Conflict", "{}");
+        assert_eq!(
+            report_peer_state(&base, "desk", "peer-1", "confirmed", None).unwrap(),
+            Reported::Gone
+        );
+        server.join().unwrap();
     }
 }

@@ -24,6 +24,9 @@ or ask a Mono directly. See [session visuals](visuals.md) and the
 
 ## Monos
 
+To let one desktop read and command the Monos of another desktop of yours, see
+[Desktop peers](desktop-peers.md).
+
 A Mono's **Overview** tab brings together its current activity, a contribution
 calendar, today's work, upcoming habits and new documents. **Sub-agents** lists
 the sessions it launched, with their model, provider, checkout and state. Monos

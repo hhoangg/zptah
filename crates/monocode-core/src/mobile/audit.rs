@@ -45,13 +45,16 @@ fn capped_opt(text: &Option<String>, max: usize) -> Option<String> {
 pub enum Transport {
     Quic,
     Web,
+    /// A peer desktop over the web link's relay (the desktop peers feature).
+    Peer,
 }
 
 impl Transport {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Transport::Quic => "quic",
             Transport::Web => "web",
+            Transport::Peer => "peer",
         }
     }
 }
@@ -61,8 +64,51 @@ impl From<DeviceKind> for Transport {
         match kind {
             DeviceKind::Phone => Transport::Quic,
             DeviceKind::Web => Transport::Web,
+            DeviceKind::Peer => Transport::Peer,
         }
     }
+}
+
+/// What happened to a command that arrived from a peer desktop, or to its commands as a whole.
+/// Only ids and enums are ever written for one: never the instruction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PeerEvent {
+    /// `peer.command.send` arrived (written before any check).
+    CommandReceived,
+    /// It was refused; the reason is a [`Refusal`](super::peer_wire::Refusal).
+    CommandRefused,
+    /// It was stored and handed to the Mono's outbox.
+    CommandAccepted,
+    /// A revoke or the feature switch ended the unsent commands of a peer; the count is how many.
+    RevokeSweep,
+}
+
+impl PeerEvent {
+    fn as_str(self) -> &'static str {
+        match self {
+            PeerEvent::CommandReceived => "peer_command_received",
+            PeerEvent::CommandRefused => "peer_command_refused",
+            PeerEvent::CommandAccepted => "peer_command_accepted",
+            PeerEvent::RevokeSweep => "peer_revoke_sweep",
+        }
+    }
+}
+
+/// One peer audit record: ids and enums only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PeerRecord<'a> {
+    pub event: PeerEvent,
+    /// The peer row id (the relay device id of the peer).
+    pub peer_id: &'a str,
+    pub fingerprint: &'a str,
+    /// The proposal id on the executor (local id) when there is one.
+    pub proposal_id: Option<&'a str>,
+    /// The id the primary gave the command.
+    pub remote_id: Option<&'a str>,
+    pub mono_id: Option<&'a str>,
+    pub reason: Option<super::peer_wire::Refusal>,
+    /// For a sweep: how many commands it ended.
+    pub count: Option<usize>,
 }
 
 /// What became of the call.
@@ -624,6 +670,43 @@ impl Log {
         }));
     }
 
+    /// One line per peer command event: the event, the peer and command ids and, for a refusal,
+    /// the reason as an enum. Never the instruction, a name or any text a peer chose.
+    pub fn record_peer_event(&self, record: &PeerRecord) {
+        let PeerRecord {
+            event,
+            peer_id,
+            fingerprint,
+            proposal_id,
+            remote_id,
+            mono_id,
+            reason,
+            count,
+        } = *record;
+        let id = |value: Option<&str>| value.map(|v| capped(v, ID_CHARS));
+        self.append(&json!({
+            "ts": now_ms(),
+            "deviceId": capped(peer_id, ID_CHARS),
+            "fingerprint": prefix(fingerprint),
+            "transport": Transport::Peer.as_str(),
+            "event": event.as_str(),
+            "method": match event {
+                PeerEvent::CommandReceived | PeerEvent::CommandRefused | PeerEvent::CommandAccepted => json!("peer.command.send"),
+                PeerEvent::RevokeSweep => Value::Null,
+            },
+            "projectId": null,
+            "outcome": match event {
+                PeerEvent::CommandRefused => format!("denied:{}", reason.map_or("unknown", |r| r.as_str())),
+                _ => "ok".to_owned(),
+            },
+            "commandId": id(remote_id),
+            "proposalId": id(proposal_id),
+            "monoId": id(mono_id),
+            "reason": reason.map(|r| r.as_str()),
+            "count": count,
+        }));
+    }
+
     /// One line per web push attempt or drop: category, target kind
     /// (`session`, `mono`, `habit`), device count and the outcome text. Metadata
     /// only: no token, URL, title, name or message text.
@@ -778,6 +861,13 @@ pub fn record_chief_command_with(device: &DeviceContext, command: &ChiefCommand)
 pub fn record_approval_answer_with(device: &DeviceContext, answer: &ApprovalAnswer) {
     if let Some(log) = global() {
         log.record_approval_answer(device, answer);
+    }
+}
+
+/// Records one peer command event. A no-op before [`init`].
+pub fn record_peer_event(record: &PeerRecord) {
+    if let Some(log) = global() {
+        log.record_peer_event(record);
     }
 }
 
@@ -1514,5 +1604,130 @@ mod tests {
         // The log dir is under a regular file, so creating it fails.
         let log = Log::new(&blocker.join("sub"));
         log.record(&device(), &event("conversation.send", Outcome::Ok));
+    }
+
+    // ---- Peer desktops ----
+
+    #[test]
+    fn the_peer_kind_is_the_peer_transport() {
+        assert_eq!(Transport::from(DeviceKind::Peer), Transport::Peer);
+        assert_eq!(Transport::Peer.as_str(), "peer");
+        assert_eq!(Transport::from(DeviceKind::Web).as_str(), "web");
+        assert_eq!(Transport::from(DeviceKind::Phone).as_str(), "quic");
+    }
+
+    #[test]
+    fn a_peer_connect_and_a_revoke_are_written_with_the_peer_transport() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = Log::new(dir.path());
+        log.record_lifecycle(
+            Lifecycle::Connect,
+            "peer-1",
+            "abcdef0123456789",
+            Transport::Peer,
+            None,
+        );
+        log.record_lifecycle(
+            Lifecycle::Disconnect,
+            "peer-1",
+            "abcdef0123456789",
+            Transport::Peer,
+            None,
+        );
+        log.record_lifecycle(
+            Lifecycle::Revoke,
+            "peer-1",
+            "abcdef0123456789",
+            Transport::Peer,
+            Some("swept"),
+        );
+        let lines = lines(dir.path());
+        assert_eq!(lines.len(), 3);
+        for (line, event) in lines.iter().zip(["connect", "disconnect", "revoke"]) {
+            assert_eq!(line["transport"], "peer");
+            assert_eq!(line["event"], event);
+            assert_eq!(line["fingerprint"], "abcdef01");
+        }
+    }
+
+    fn peer_record<'a>(event: PeerEvent) -> PeerRecord<'a> {
+        PeerRecord {
+            event,
+            peer_id: "peer-1",
+            fingerprint: "abcdef0123456789",
+            proposal_id: Some("p_local001"),
+            remote_id: Some("p_remote01"),
+            mono_id: Some("m1"),
+            reason: None,
+            count: None,
+        }
+    }
+
+    #[test]
+    fn peer_command_events_carry_ids_and_enums_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = Log::new(dir.path());
+        log.record_peer_event(&peer_record(PeerEvent::CommandReceived));
+        log.record_peer_event(&PeerRecord {
+            reason: Some(super::super::peer_wire::Refusal::Rate),
+            proposal_id: None,
+            ..peer_record(PeerEvent::CommandRefused)
+        });
+        log.record_peer_event(&peer_record(PeerEvent::CommandAccepted));
+        log.record_peer_event(&PeerRecord {
+            count: Some(3),
+            proposal_id: None,
+            remote_id: None,
+            mono_id: None,
+            ..peer_record(PeerEvent::RevokeSweep)
+        });
+        let lines = lines(dir.path());
+        let events: Vec<&str> = lines.iter().map(|l| l["event"].as_str().unwrap()).collect();
+        assert_eq!(
+            events,
+            [
+                "peer_command_received",
+                "peer_command_refused",
+                "peer_command_accepted",
+                "peer_revoke_sweep"
+            ]
+        );
+        for line in &lines {
+            assert_eq!(line["transport"], "peer");
+            assert_eq!(line["deviceId"], "peer-1");
+            assert_eq!(line["fingerprint"], "abcdef01");
+        }
+        assert_eq!(lines[0]["commandId"], "p_remote01");
+        assert_eq!(lines[0]["proposalId"], "p_local001");
+        assert_eq!(lines[0]["monoId"], "m1");
+        assert_eq!(lines[0]["method"], "peer.command.send");
+        assert_eq!(lines[1]["outcome"], "denied:rate");
+        assert_eq!(lines[1]["reason"], "rate");
+        assert_eq!(lines[2]["outcome"], "ok");
+        assert_eq!(lines[3]["count"], 3);
+        assert!(lines[3]["method"].is_null());
+        // Whatever the record is, no field of the line can hold free text: only ids, enums and a count.
+        let keys: std::collections::BTreeSet<&str> = lines
+            .iter()
+            .flat_map(|l| l.as_object().unwrap().keys().map(String::as_str))
+            .collect();
+        for forbidden in ["instruction", "text", "name", "prompt", "path"] {
+            assert!(!keys.contains(forbidden), "{forbidden}");
+        }
+    }
+
+    #[test]
+    fn a_peer_ids_are_capped_so_a_long_one_cannot_flood_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = Log::new(dir.path());
+        let long = "x".repeat(5000);
+        log.record_peer_event(&PeerRecord {
+            peer_id: &long,
+            remote_id: Some(&long),
+            ..peer_record(PeerEvent::CommandReceived)
+        });
+        let line = &lines(dir.path())[0];
+        assert!(line["deviceId"].as_str().unwrap().chars().count() <= ID_CHARS);
+        assert!(line["commandId"].as_str().unwrap().chars().count() <= ID_CHARS);
     }
 }
