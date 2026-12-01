@@ -7,6 +7,8 @@ pub(crate) mod cloud_env;
 mod cloud_tests;
 mod data;
 #[cfg(test)]
+mod desktop_peers_tests;
+#[cfg(test)]
 mod import_tests;
 mod keymap;
 #[cfg(test)]
@@ -90,6 +92,8 @@ pub(crate) struct SettingsContext {
     /// The desktop toggles that gate remote Git push and cloud start. They
     /// have no storage yet, so the page shows them off and disabled.
     pub web_policy: monocode_core::mobile::policy::PolicyFlags,
+    /// The desktop peers feature (this desktop as an executor), or `None` without a host.
+    pub peers: Option<monocode_core::mobile::host::PeerStatus>,
     /// Minutes after midnight when the Today work day starts; `None` until Today has loaded it.
     pub today_rollover_minutes: Option<u32>,
     /// The native store, for the Cloud page's Docker accounts. `None` without one.
@@ -124,6 +128,7 @@ impl PartialEq for SettingsContext {
             && self.web_monos == other.web_monos
             && self.web_terminals == other.web_terminals
             && self.web_policy == other.web_policy
+            && self.peers == other.peers
             && self.today_rollover_minutes == other.today_rollover_minutes
             && self.store == other.store
     }
@@ -218,6 +223,32 @@ pub(crate) enum SettingsEvent {
         device_id: String,
         approve: bool,
     },
+    /// The master switch of Desktop peers (this desktop as an executor).
+    PeerSetEnabled(bool),
+    /// The switch that lets any peer send commands (each peer also needs its own).
+    PeerSetAcceptCommands(bool),
+    /// Confirm a waiting desktop by key fingerprint. The selection is required.
+    PeerConfirm {
+        fingerprint: String,
+        permission: monocode_core::mobile::Permission,
+        projects: Vec<String>,
+        monos: Vec<String>,
+        accept_commands: bool,
+    },
+    /// Change a confirmed desktop's permission, selection and Accept commands.
+    PeerSetAccess {
+        device_id: String,
+        permission: monocode_core::mobile::Permission,
+        projects: Vec<String>,
+        monos: Vec<String>,
+        accept_commands: bool,
+    },
+    /// Refuse a waiting desktop, by key fingerprint.
+    PeerDeny(String),
+    /// Revoke a confirmed desktop, by row id.
+    PeerRevoke(String),
+    /// Take a revoked fingerprint off the deny list.
+    PeerAllowAgain(String),
 }
 
 /// The desktop toggles that gate a remote capability.
@@ -373,6 +404,7 @@ pub(crate) struct SettingsView {
     accent_anchor: AnchorSlot,
     mobile: pages::MobileState,
     web_app: pages::WebAppState,
+    peers_ui: pages::PeersState,
     ticket_scoring: pages::ScoringState,
     cloud: pages::CloudState,
     import: pages::ImportState,
@@ -543,6 +575,7 @@ impl SettingsView {
             accent_anchor: AnchorSlot::default(),
             mobile: pages::MobileState::default(),
             web_app: pages::WebAppState::default(),
+            peers_ui: pages::PeersState::default(),
             ticket_scoring: pages::ScoringState::default(),
             cloud: pages::CloudState::default(),
             import: pages::ImportState::default(),

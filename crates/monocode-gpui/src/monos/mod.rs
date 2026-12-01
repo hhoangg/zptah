@@ -63,6 +63,9 @@ mod notifications;
 mod overview;
 mod panel_stack;
 mod panels;
+pub(crate) mod peer_exec;
+#[cfg(test)]
+mod peer_exec_tests;
 #[cfg(test)]
 mod peer_tests;
 mod reset;
@@ -1451,8 +1454,20 @@ impl Monos {
         internal: bool,
         cx: &mut Context<Self>,
     ) -> Option<String> {
+        self.enqueue_with(id, mono::new_id(), text, attachments, internal, cx)
+    }
+    /// [`Self::enqueue`] under a message id the caller chose (a command from a primary desktop
+    /// is stored with its outbox id before the message is queued).
+    fn enqueue_with(
+        &mut self,
+        id: &str,
+        message_id: String,
+        text: String,
+        attachments: Vec<String>,
+        internal: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
         if let Some(mono) = self.roster.get_mut(id) {
-            let message_id = mono::new_id();
             mono.outbox.push(Message {
                 id: message_id.clone(),
                 text,

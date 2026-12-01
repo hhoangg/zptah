@@ -311,6 +311,11 @@ impl WebLink {
         lock(&self.shared.pairing)
     }
 
+    /// The fingerprints of the pending sessions connected right now.
+    pub(crate) fn online_fingerprints(&self) -> Vec<String> {
+        lock(&self.shared.live).values().cloned().collect()
+    }
+
     pub(crate) fn live_insert(&self, key: SessionKey, fingerprint: String) {
         lock(&self.shared.live).insert(key, fingerprint);
     }

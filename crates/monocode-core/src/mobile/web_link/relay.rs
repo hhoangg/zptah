@@ -12,7 +12,7 @@ use super::session::{Action, Directory, Lookup, SendError, SessionTable, PROTO};
 use super::{LinkCommand, WebLink, WebState};
 use crate::mobile::host::MobileHost;
 use crate::mobile::identity_store::WebIdentity;
-use crate::mobile::policy;
+use crate::mobile::policy::{self, DeviceKind};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -404,6 +404,7 @@ impl GrantSync {
     }
 
     fn once(&self) {
+        self.once_peers();
         let Ok((grants, unreadable)) = desktop_api::desktop_grants(&self.base, &self.token) else {
             return;
         };
@@ -421,6 +422,31 @@ impl GrantSync {
             );
             // The server says the grant is gone or revoked: go round once
             // more, which drops the row it still has here.
+            if answer == Ok(desktop_api::Reported::Gone) {
+                self.link.sync_gate().enter();
+            }
+        }
+    }
+}
+
+impl GrantSync {
+    /// The desktop peers of this desktop (as an executor): the server's rows become the pending
+    /// peers, and a row the server revoked loses its local row. Best effort, like the grants.
+    fn once_peers(&self) {
+        let Ok((peers, unreadable)) = desktop_api::desktop_peers(&self.base, &self.token) else {
+            return;
+        };
+        for (peer_id, state, permission) in
+            self.host
+                .apply_server_peers(&peers, &unreadable, self.generation)
+        {
+            let answer = desktop_api::report_peer_state(
+                &self.base,
+                &self.token,
+                &peer_id,
+                state,
+                permission,
+            );
             if answer == Ok(desktop_api::Reported::Gone) {
                 self.link.sync_gate().enter();
             }
@@ -532,6 +558,15 @@ fn collect(actions: Vec<Action>, requests: &mut Requests, link: &WebLink, frames
     for action in actions {
         match action {
             Action::Send(frame) => frames.push(frame),
+            Action::Deliver {
+                key,
+                device,
+                envelope,
+                ..
+            } if device.kind == DeviceKind::Peer => {
+                // A peer desktop speaks only the `peer.*` methods, answered by the app.
+                requests.deliver_peer(key, device, envelope);
+            }
             Action::Deliver {
                 key,
                 peer,

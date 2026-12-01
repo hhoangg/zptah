@@ -231,6 +231,7 @@ impl App {
                     continue;
                 };
                 match event {
+                    Event::Peer(call) => panic!("unexpected peer call {}", call.method),
                     Event::Request(request) => {
                         assert_eq!(request.method, "conversation.read");
                         let blob = request.params["blob"].as_str().map(str::len);

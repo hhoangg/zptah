@@ -8,6 +8,7 @@ mod cloud_auto_stop;
 pub(super) mod cloud_backends;
 pub(super) mod cloud_docker;
 mod connections;
+mod desktop_peers;
 mod general;
 mod import;
 mod inbox;
@@ -29,6 +30,7 @@ pub(super) use cloud::CloudState;
 #[cfg(test)]
 pub(super) use cloud::Load as CloudLoad;
 pub(super) use connections::ConnectionsState;
+pub(super) use desktop_peers::PeersState;
 pub(super) use import::ImportState;
 pub(crate) use keybindings::command_shortcut;
 pub(super) use mobile::MobileState;
@@ -47,6 +49,7 @@ impl SettingsView {
                 // Settings → Connections holds the machines and the web app.
                 let mut page = self.connections_page(cx);
                 page.extend(self.web_app_page(cx));
+                page.extend(self.desktop_peers_page(cx));
                 page
             }
             Section::Appearance => self.appearance_page(window, cx),

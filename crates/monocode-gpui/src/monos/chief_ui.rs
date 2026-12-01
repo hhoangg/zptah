@@ -26,9 +26,16 @@ fn chip(proposal: &Proposal, roster: &Roster) -> (String, ChiefTone) {
         ProposalState::AwaitingOwner => ("Waiting for your Send".into(), ChiefTone::Wait),
         ProposalState::QueuedAtMono => {
             let name = match &proposal.route {
-                Route::ViaMono { mono_id } => roster
+                Route::ViaMono {
+                    mono_id,
+                    desktop_id: None,
+                } => roster
                     .get(mono_id)
                     .map_or_else(|| "its Mono".into(), Mono::label),
+                Route::ViaMono {
+                    desktop_id: Some(_),
+                    ..
+                } => "its Mono on the other desktop".into(),
                 Route::Direct => "the app".into(),
             };
             (format!("Waiting for {name}"), ChiefTone::Wait)
@@ -39,6 +46,8 @@ fn chip(proposal: &Proposal, roster: &Roster) -> (String, ChiefTone) {
         ProposalState::NotAttempted => ("Not sent".into(), ChiefTone::Quiet),
         ProposalState::Failed(reason) => (format!("Failed: {reason}"), ChiefTone::Bad),
         ProposalState::Cancelled => ("Cancelled".into(), ChiefTone::Quiet),
+        ProposalState::QueuedAtPeer => ("Waiting for the other desktop".into(), ChiefTone::Wait),
+        ProposalState::Unknown => ("Unknown".into(), ChiefTone::Wait),
     }
 }
 
@@ -46,9 +55,16 @@ fn chip(proposal: &Proposal, roster: &Roster) -> (String, ChiefTone) {
 /// `<Mono name|Directly> → new session · <project>`.
 fn route_line(proposal: &Proposal, roster: &Roster) -> String {
     let lead = match &proposal.route {
-        Route::ViaMono { mono_id } => roster
+        Route::ViaMono {
+            mono_id,
+            desktop_id: None,
+        } => roster
             .get(mono_id)
             .map_or_else(|| "Unknown Mono".into(), Mono::label),
+        Route::ViaMono {
+            desktop_id: Some(_),
+            ..
+        } => "Another desktop".into(),
         Route::Direct => "Directly".into(),
     };
     let mut line = format!("{lead} \u{2192} ");

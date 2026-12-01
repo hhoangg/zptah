@@ -30,6 +30,8 @@ fn state_parts(state: &ProposalState) -> (&'static str, Option<String>) {
         ProposalState::NotAttempted => ("Not sent", None),
         ProposalState::Failed(reason) => ("Failed", Some(reason.clone())),
         ProposalState::Cancelled => ("Cancelled", None),
+        ProposalState::QueuedAtPeer => ("Waiting for the other desktop", None),
+        ProposalState::Unknown => ("Unknown", None),
     }
 }
 
@@ -45,9 +47,17 @@ fn time_label(at: u64) -> String {
 
 fn route_label(proposal: &Proposal, roster: &Roster) -> String {
     match &proposal.route {
-        Route::ViaMono { mono_id } => roster
+        Route::ViaMono {
+            mono_id,
+            desktop_id: None,
+        } => roster
             .get(mono_id)
             .map_or_else(|| "Unknown Mono".into(), Mono::label),
+        // A Mono of another desktop is never one of this roster's.
+        Route::ViaMono {
+            desktop_id: Some(_),
+            ..
+        } => "Another desktop".into(),
         Route::Direct => "Directly".into(),
     }
 }
@@ -260,13 +270,7 @@ mod tests {
             ..Default::default()
         });
         let first = proposal(1_000, 5, Route::Direct);
-        let mut second = proposal(
-            2_000,
-            7,
-            Route::ViaMono {
-                mono_id: "m1".into(),
-            },
-        );
+        let mut second = proposal(2_000, 7, Route::local("m1"));
         second.state = ProposalState::Refused("The Mono was busy".into());
         let rows = history_rows(&[first, second], &roster);
         assert_eq!(rows.len(), 2);

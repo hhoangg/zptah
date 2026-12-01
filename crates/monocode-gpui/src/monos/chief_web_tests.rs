@@ -535,3 +535,68 @@ fn chief_update_never_widens_the_chiefs_power(cx: &mut TestAppContext) {
         Some("disabled")
     );
 }
+
+#[gpui::test]
+fn the_web_cannot_send_a_command_for_a_mono_of_another_desktop(cx: &mut TestAppContext) {
+    let w = world(cx, "claude");
+    allow_web_send(&w, true, cx);
+    let remote = core_chief::Proposal::new(
+        1,
+        w.owned,
+        "owned session",
+        "web",
+        None,
+        core_chief::Route::remote("mono-far-away", "desktop-two"),
+        TEXT,
+        core_chief::Surface::Desktop,
+    )
+    .unwrap();
+    let id = remote.id.clone();
+    w.manager.update(cx, |m, _| {
+        m.roster
+            .chief
+            .as_mut()
+            .unwrap()
+            .add_proposal(remote)
+            .unwrap()
+    });
+    // The web card is drawn from the record and names the other desktop, not a local Mono.
+    let listed = ask(&w, &reader(), "chief.proposals", json!({}), cx).unwrap();
+    assert_eq!(
+        listed["proposals"][0]["route"]["desktopId"], "desktop-two",
+        "{listed}"
+    );
+    // Send from the web is refused with the code of "do it on the desktop", and nothing moved.
+    let send = json!({"proposalId": id, "expectedInstruction": TEXT});
+    assert_eq!(
+        code(ask(&w, &control(), "chief.proposal.send", send, cx)).as_deref(),
+        Some("needs_desktop")
+    );
+    assert_eq!(
+        proposal(&w, &id, cx).state,
+        core_chief::ProposalState::AwaitingOwner
+    );
+    // The desktop's own Send for a remote route is not wired yet: refused, nothing queued.
+    let error = w
+        .manager
+        .update(cx, |m, cx| {
+            m.chief_confirm(&id, core_chief::Surface::Desktop, None, cx)
+        })
+        .unwrap_err();
+    assert!(error.contains("not supported yet"), "{error}");
+    assert_eq!(
+        proposal(&w, &id, cx).state,
+        core_chief::ProposalState::AwaitingOwner
+    );
+    cx.update(|cx| {
+        assert!(
+            w.manager
+                .read(cx)
+                .roster
+                .get("mono-one")
+                .unwrap()
+                .outbox
+                .is_empty()
+        );
+    });
+}

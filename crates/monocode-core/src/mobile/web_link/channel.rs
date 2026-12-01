@@ -9,7 +9,7 @@
 //! stream, which ends a watch.
 use super::pacer::{Msg, Pacer, QUEUE, WATCH_INTERVAL};
 use super::session::SessionKey;
-use crate::mobile::host::MobileHost;
+use crate::mobile::host::{Device, MobileHost};
 use crate::mobile::policy::{self, Access};
 use monocode_mobile_link::{serve_stream, Duplex, ServeOptions};
 use serde_json::{json, Map, Value};
@@ -304,7 +304,24 @@ impl Requests {
         }
     }
 
-    pub(super) fn deliver(&mut self, key: SessionKey, peer: String, mut envelope: Value) {
+    pub(super) fn deliver(&mut self, key: SessionKey, peer: String, envelope: Value) {
+        self.deliver_as(key, peer, None, envelope);
+    }
+
+    /// A request of a confirmed peer desktop: answered by the app through `Event::Peer`, never
+    /// by the browser methods, and always in arrival order on the session's queue.
+    pub(super) fn deliver_peer(&mut self, key: SessionKey, device: Device, envelope: Value) {
+        let peer = device.fingerprint.clone();
+        self.deliver_as(key, peer, Some(device), envelope);
+    }
+
+    fn deliver_as(
+        &mut self,
+        key: SessionKey,
+        peer: String,
+        peer_device: Option<Device>,
+        mut envelope: Value,
+    ) {
         let Some(object) = envelope.as_object_mut() else {
             return;
         };
@@ -329,8 +346,10 @@ impl Requests {
         self.concurrent.retain(|_, (task, _)| !task.is_finished());
         // A watch only reads. Anything the policy table does not know counts
         // as control, so it keeps its place in the queue.
-        let watch = envelope["watch"] == true;
+        let is_peer = peer_device.is_some();
+        let watch = !is_peer && envelope["watch"] == true;
         let read = !watch
+            && !is_peer
             && matches!(
                 policy::classify(
                     envelope["method"].as_str().unwrap_or(""),
@@ -340,13 +359,14 @@ impl Requests {
             );
         // A shell's polls and keystrokes never wait behind a chat command (and
         // its long poll never takes a chat read's place): they run alongside.
-        let terminal = matches!(
-            policy::classify(
-                envelope["method"].as_str().unwrap_or(""),
-                &envelope["params"]
-            ),
-            Some(Access::Terminal)
-        );
+        let terminal = !is_peer
+            && matches!(
+                policy::classify(
+                    envelope["method"].as_str().unwrap_or(""),
+                    &envelope["params"]
+                ),
+                Some(Access::Terminal)
+            );
         let terminal_read = terminal && envelope["method"] == "terminal.read";
         let class = if watch {
             Class::Watch
@@ -404,7 +424,12 @@ impl Requests {
             finished: Arc::default(),
         };
         let host = self.host.clone();
-        let job: Job = if watch {
+        let job: Job = if let Some(device) = peer_device {
+            Box::pin(async move {
+                let _in_flight = in_flight;
+                serve_peer_request(host, device, channel).await;
+            })
+        } else if watch {
             let (channel, pacer) = channel.paced(WATCH_INTERVAL, ServeOptions::WEB.heartbeat);
             let admits = self.host.clone();
             let owner = peer.clone();
@@ -437,6 +462,22 @@ impl Requests {
             let _ = fresh.jobs.send(failed.0);
             self.queues.insert(key, fresh);
         }
+    }
+}
+
+/// Serves one request of a peer desktop: the app answers through `Event::Peer`.
+async fn serve_peer_request(host: MobileHost, device: Device, mut channel: Channel) {
+    let Ok(request) = channel.read_request(0).await else {
+        return;
+    };
+    let result = host.peer_call(&device, request).await;
+    let mut reply = crate::mobile::peer_link::executor::reply_envelope(&Value::Null, result);
+    if let Some(object) = reply.as_object_mut() {
+        // The channel adds the request id.
+        object.remove("rid");
+    }
+    if channel.write(&reply, 0).await.is_ok() {
+        let _ = channel.finish();
     }
 }
 

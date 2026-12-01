@@ -326,6 +326,11 @@ impl Shell {
         cx.notify();
     }
 
+    /// `web_set_notice` for the Desktop peers actions, which show their errors in the same place.
+    pub(super) fn web_set_notice_pub(&mut self, notice: Option<String>, cx: &mut Context<Self>) {
+        self.web_set_notice(notice, cx);
+    }
+
     /// Routes the Web app events of the Settings page.
     pub(super) fn web_settings_event(&mut self, event: &SettingsEvent, cx: &mut Context<Self>) {
         match event {

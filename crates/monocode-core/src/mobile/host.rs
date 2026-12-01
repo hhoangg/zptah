@@ -28,7 +28,10 @@ use terminal_host::{catalog_project_name, terminal_rights};
 use tokio::sync::oneshot;
 use zeroize::Zeroizing;
 
+mod peer_host;
 mod terminal_host;
+
+pub use peer_host::{PeerCall, PeerStatus, PendingPeer};
 
 /// Methods the host answers itself (the `match` in `call_from`, pairing and
 /// the watch). Every one needs a class in `policy::METHODS`; `authorize`
@@ -468,6 +471,8 @@ impl WatchStart {
 }
 
 pub enum Event {
+    /// A call of a confirmed peer desktop (an executor serves it): answer with [`PeerCall::reply`].
+    Peer(PeerCall),
     Request(Request),
     Watch(WatchStart),
     WatchStop(String),
@@ -5200,5 +5205,294 @@ mod tests {
         assert_eq!(*primary.static_private, [3; 32]);
         let shown = format!("{primary:?}");
         assert!(!shown.contains("test-token-not-real"));
+    }
+    // ---- Desktop peers, the executor side ----
+
+    fn waiting_peer(host: &MobileHost, fingerprint: &str) {
+        host.web
+            .pending_peers()
+            .insert(fingerprint, "Studio", PEER_UUID);
+    }
+
+    fn server_peer(
+        peer_id: &str,
+        state: &str,
+        key: [u8; 32],
+        executor: &str,
+    ) -> desktop_api::ServerPeer {
+        desktop_api::ServerPeer {
+            peer_id: peer_id.into(),
+            primary_desktop_id: "desktop-primary".into(),
+            executor_desktop_id: executor.into(),
+            state: state.into(),
+            requested: None,
+            permission: None,
+            public_key: URL_SAFE_NO_PAD.encode(key),
+            fingerprint: super::super::web_link::noise::fingerprint(&key),
+            name: "Studio".into(),
+            executor_public_key: None,
+        }
+    }
+
+    #[test]
+    fn a_peer_is_confirmed_only_with_the_feature_on_a_selection_and_a_waiting_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = host_in(dir.path());
+        let confirm = |host: &MobileHost, projects: &[&str], monos: &[&str], accept: bool| {
+            host.peer_confirm(
+                "peer-fp",
+                Permission::Read,
+                projects.iter().map(|p| p.to_string()).collect(),
+                monos.iter().map(|m| m.to_string()).collect(),
+                accept,
+            )
+        };
+        assert!(
+            confirm(&host, &["p1"], &["m1"], false).is_err(),
+            "not waiting"
+        );
+        waiting_peer(&host, "peer-fp");
+        assert!(confirm(&host, &["p1"], &["m1"], false)
+            .unwrap_err()
+            .contains("off"));
+        host.set_desktop_peers(true).unwrap();
+        // The selection is required: both lists need something.
+        assert!(confirm(&host, &[], &["m1"], false).is_err());
+        assert!(confirm(&host, &["p1"], &[], false).is_err());
+        assert!(host.peer_status().rows.is_empty());
+        // Read-only keeps "accept commands" off whatever was asked.
+        let row = confirm(&host, &["p1"], &["m1"], true).unwrap();
+        assert_eq!(row.kind, DeviceKind::Peer);
+        assert!(!row.accept_commands);
+        assert_eq!(row.projects, Some(vec!["p1".to_owned()]));
+        assert_eq!(row.monos, Some(vec!["m1".to_owned()]));
+        assert_eq!(row.server_device_id.as_deref(), Some(PEER_UUID));
+        let status = host.peer_status();
+        assert_eq!(status.rows, vec![row.clone()]);
+        assert!(status.pending.is_empty(), "the waiting row was used");
+        assert!(host.peer_row(PEER_UUID).is_some());
+        // Saved, and a second confirm of the same desktop is refused.
+        waiting_peer(&host, "peer-fp");
+        assert!(confirm(&host, &["p1"], &["m1"], false)
+            .unwrap_err()
+            .contains("already"));
+        // Change: control with the switch on counts, an empty selection does not.
+        let changed = host
+            .peer_set_access(
+                &row.id,
+                Permission::Control,
+                vec!["p2".into()],
+                vec!["m2".into()],
+                true,
+            )
+            .unwrap();
+        assert!(changed.accept_commands && changed.permission == Permission::Control);
+        assert!(host
+            .peer_set_access(
+                &row.id,
+                Permission::Control,
+                vec![],
+                vec!["m2".into()],
+                true
+            )
+            .is_err());
+        assert!(host
+            .peer_set_access(
+                "nobody",
+                Permission::Read,
+                vec!["p".into()],
+                vec!["m".into()],
+                false
+            )
+            .is_err());
+        let again = host_in(dir.path());
+        assert_eq!(again.peer_status().rows[0].accept_commands, true);
+    }
+
+    #[test]
+    fn revoking_a_peer_removes_the_row_and_denies_its_fingerprint() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = host_in(dir.path());
+        host.set_desktop_peers(true).unwrap();
+        host.add_device_for_test(peer_row("ab12"));
+        let row = host.peer_status().rows[0].clone();
+        assert!(host.peer_revoke("nobody").is_err());
+        let removed = host.peer_revoke(&row.id).unwrap();
+        assert_eq!(removed.fingerprint, "ab12");
+        let status = host.peer_status();
+        assert!(status.rows.is_empty());
+        assert_eq!(status.denied.len(), 1);
+        assert_eq!(status.denied[0].fingerprint, "ab12");
+        // The directory no longer serves it, and only "Allow again" brings it back.
+        assert_eq!(
+            host.web_lookup_for("ab12", PEER_UUID),
+            super::super::web_link::session::Lookup::Unknown
+        );
+        assert_eq!(host.allow_peer_again("ab12"), Ok(true));
+        // A denied waiting desktop is never listed again.
+        waiting_peer(&host, "cd34");
+        host.peer_deny_pending("cd34").unwrap();
+        assert!(host.peer_status().pending.is_empty());
+        assert!(host.peer_denylist().contains("cd34"));
+        assert!(host.peer_deny_pending("cd34").is_err());
+    }
+
+    #[test]
+    fn the_server_peers_become_pending_rows_with_a_fingerprint_computed_here() {
+        let (_dir, host) = host_with_store();
+        host.save_web_identity(&web_identity()).unwrap();
+        host.web_refresh_identity().unwrap();
+        host.set_desktop_peers(true).unwrap();
+        let generation = host.web_link().generation();
+        let mine = |id: &str, state: &str, key: u8| server_peer(id, state, [key; 32], "desktop-9");
+        // Another executor's row is not ours; a row whose claimed fingerprint is wrong is not
+        // trusted; a pending row of this executor waits for the owner.
+        let mut lying = mine("peer-lie", "pending", 7);
+        lying.fingerprint = "00".repeat(32);
+        let rows = [
+            mine("peer-a", "pending", 5),
+            lying,
+            server_peer("peer-other", "pending", [6; 32], "desktop-elsewhere"),
+        ];
+        let reports = host.apply_server_peers(&rows, &[], generation);
+        assert!(reports.is_empty());
+        let status = host.peer_status();
+        assert_eq!(status.pending.len(), 1);
+        assert_eq!(status.pending[0].server_device_id, "peer-a");
+        assert_eq!(
+            status.pending[0].fingerprint,
+            super::super::web_link::noise::fingerprint(&[5; 32])
+        );
+        // A stale generation (unpaired meanwhile) applies nothing.
+        assert!(host.apply_server_peers(&[], &[], generation + 1).is_empty());
+        assert_eq!(host.peer_status().pending.len(), 1);
+        // A user-denied fingerprint is never listed and the server hears `revoked` again.
+        host.deny_peer(&super::super::web_link::noise::fingerprint(&[5; 32]), 1)
+            .unwrap();
+        let reports = host.apply_server_peers(&[mine("peer-a", "pending", 5)], &[], generation);
+        assert_eq!(reports, vec![("peer-a".to_owned(), "revoked", None)]);
+        assert!(host.peer_status().pending.is_empty());
+    }
+
+    #[test]
+    fn a_server_revoke_or_a_deleted_row_removes_the_confirmed_peer_and_a_new_key_waits() {
+        let (_dir, host) = host_with_store();
+        host.save_web_identity(&web_identity()).unwrap();
+        host.web_refresh_identity().unwrap();
+        host.set_desktop_peers(true).unwrap();
+        let generation = host.web_link().generation();
+        let key = [5u8; 32];
+        let fingerprint = super::super::web_link::noise::fingerprint(&key);
+        let confirmed = |host: &MobileHost, peer_id: &str| {
+            let mut row = peer_row(&fingerprint);
+            row.id = format!("row-{peer_id}");
+            row.server_device_id = Some(peer_id.into());
+            host.add_device_for_test(row);
+        };
+        // Revoked on the server: the row goes, without a deny entry (a new pairing may follow).
+        confirmed(&host, "peer-a");
+        let revoked = server_peer("peer-a", "revoked", key, "desktop-9");
+        host.apply_server_peers(&[revoked], &[], generation);
+        assert!(host.peer_row("peer-a").is_none());
+        assert!(host.peer_denylist().is_empty());
+        // Not listed at all: deleted there, so it goes too; an unreadable entry keeps it.
+        confirmed(&host, "peer-b");
+        host.apply_server_peers(&[], &["peer-b".to_owned()], generation);
+        assert!(host.peer_row("peer-b").is_some());
+        host.apply_server_peers(&[], &[], generation);
+        assert!(host.peer_row("peer-b").is_none());
+        // The same peer id with another key: the old row goes and the new key waits.
+        confirmed(&host, "peer-c");
+        let reset = server_peer("peer-c", "pending", [9; 32], "desktop-9");
+        host.apply_server_peers(&[reset], &[], generation);
+        assert!(host.peer_row("peer-c").is_none());
+        let status = host.peer_status();
+        assert_eq!(status.pending.len(), 1);
+        assert_eq!(
+            status.pending[0].fingerprint,
+            super::super::web_link::noise::fingerprint(&[9; 32])
+        );
+        // A confirmed server row this desktop has no row for is reported `pending` again.
+        let orphan = server_peer("peer-d", "confirmed", [8; 32], "desktop-9");
+        let reports = host.apply_server_peers(&[orphan], &[], generation);
+        assert_eq!(reports, vec![("peer-d".to_owned(), "pending", None)]);
+    }
+
+    #[test]
+    fn a_peer_call_reaches_the_app_only_when_the_host_still_admits_the_peer() {
+        use policy::Code;
+        let dir = tempfile::tempdir().unwrap();
+        let (host, events) = MobileHost::open(dir.path().join("mobile-access.json")).unwrap();
+        host.set_flags_for_test(false, true);
+        host.add_device_for_test(peer_row("ab12"));
+        let session = host.peer_status().rows.first().cloned().unwrap_or_else(|| {
+            let mut row = peer_row("ab12");
+            row.id = "peer-row".into();
+            row
+        });
+        let call = |host: &MobileHost, method: &str, params: Value| {
+            let envelope = json!({"version": VERSION, "method": method, "params": params});
+            let host = host.clone();
+            let session = session.clone();
+            async move { host.peer_call(&session, envelope).await }
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            // The feature is off: refused before the app hears of it.
+            assert_eq!(
+                call(&host, "peer.roster", json!({}))
+                    .await
+                    .unwrap_err()
+                    .code,
+                Code::Disabled
+            );
+            host.set_desktop_peers(true).unwrap();
+            // A method of the browser table is not a peer method.
+            assert_eq!(
+                call(&host, "workspace.list", json!({}))
+                    .await
+                    .unwrap_err()
+                    .code,
+                Code::Forbidden
+            );
+            // Outside the selection.
+            assert_eq!(
+                call(&host, "peer.status", json!({"monoId": "other"}))
+                    .await
+                    .unwrap_err()
+                    .code,
+                Code::NotSelected
+            );
+            // Admitted: the app gets the call with the current row and answers it.
+            let answer = async {
+                let Ok(Event::Peer(call)) = events.recv().await else {
+                    panic!("a peer call");
+                };
+                assert_eq!(call.method, "peer.roster");
+                assert_eq!(call.device.fingerprint, "ab12");
+                assert!(call.flags.enabled);
+                call.reply(Ok(json!({"monos": []})));
+            };
+            let (result, ()) = tokio::join!(call(&host, "peer.roster", json!({})), answer);
+            assert_eq!(result.unwrap(), json!({"monos": []}));
+            // Denied: the row is on the deny list, so the same session is revoked.
+            host.deny_peer("ab12", 1).unwrap();
+            assert_eq!(
+                call(&host, "peer.roster", json!({}))
+                    .await
+                    .unwrap_err()
+                    .code,
+                Code::Revoked
+            );
+            // A request of another protocol version is not served.
+            let stale = host.peer_call(
+                &session,
+                json!({"version": 0, "method": "peer.roster", "params": {}}),
+            );
+            assert_eq!(stale.await.unwrap_err().code, Code::Unsupported);
+        });
     }
 }
