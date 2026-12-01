@@ -166,6 +166,11 @@ export class DesktopRoom extends DurableObject<Env> {
       server.serializeAttachment(attachment);
       for (const device of this.#devices()) this.#sendCtrl(device, { t: "presence", desktop: "online" }, this.#att(device)?.deviceId ?? ZERO_UUID);
       this.#sendCtrl(server, { t: "grants" }, ZERO_UUID);
+      // Replay the peers already in the room: the new desktop socket has missed their `joined` events.
+      for (const device of this.#devices()) {
+        const att = this.#att(device);
+        if (att?.peer) this.#sendCtrl(server, { t: "peer", id: att.deviceId, event: "joined" }, ZERO_UUID);
+      }
     } else {
       const id = deviceId as string;
       const refusal = await this.#joinRefusal(id, attachment);
@@ -211,7 +216,8 @@ export class DesktopRoom extends DurableObject<Env> {
       server.serializeAttachment(attachment);
       this.#sendCtrl(server, { t: "presence", desktop: this.#online() ? "online" : "offline" }, id);
       const desktop = this.#desktop();
-      if (desktop) this.#sendCtrl(desktop, { t: "device", id, event: "joined" }, ZERO_UUID);
+      // A peer socket gets its own `peer` event (a presence hint only); a browser keeps `device`.
+      if (desktop) this.#sendCtrl(desktop, { t: peer ? "peer" : "device", id, event: "joined" }, ZERO_UUID);
     }
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -565,7 +571,7 @@ export class DesktopRoom extends DurableObject<Env> {
     const id = att.deviceId;
     if (!id || this.#live(`device:${id}`).length > 0) return;
     const desktop = this.#desktop();
-    if (desktop) this.#sendCtrl(desktop, { t: "device", id, event: "left" }, ZERO_UUID);
+    if (desktop) this.#sendCtrl(desktop, { t: att.peer ? "peer" : "device", id, event: "left" }, ZERO_UUID);
     // A peer id is not a `devices` row: nothing to touch.
     if (!att.peer) await this.#writeLastSeen(TOUCH_DEVICE_SEEN_SQL, id);
   }

@@ -668,6 +668,7 @@ mod tests {
             created_at: None,
             last_seen: None,
             accept_commands: false,
+            read_sessions: false,
         });
         policy::set_terminal_allowed("row-detach", true);
         let hub = host.terminals().clone();

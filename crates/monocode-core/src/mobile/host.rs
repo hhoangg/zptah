@@ -253,6 +253,12 @@ pub struct Device {
     /// "Accept commands" switch for that row). Off by default; meaningless for other kinds.
     #[serde(default, skip_serializing_if = "is_false")]
     pub accept_commands: bool,
+    /// A peer desktop may read the text of recent exchanges of the sessions it can see
+    /// (`peer.readSession`) only while this is on. Off by default, written only by the
+    /// executor's owner (Settings "Allow session reads"), never by the server or the primary.
+    /// A row an older build wrote has no field and reads as off. Meaningless for other kinds.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub read_sessions: bool,
 }
 
 fn phone_kind() -> DeviceKind {
@@ -1148,6 +1154,7 @@ impl MobileHost {
             created_at: None,
             last_seen: None,
             accept_commands: false,
+            read_sessions: false,
         });
         self.save(&config)?;
         audit::record_lifecycle(
@@ -2515,6 +2522,7 @@ impl MobileHost {
                 created_at: Some(now()),
                 last_seen: None,
                 accept_commands: false,
+                read_sessions: false,
             };
             let mut config = inner.config.clone();
             config.devices.push(device.clone());
@@ -3386,6 +3394,7 @@ mod tests {
             created_at: None,
             last_seen: None,
             accept_commands: false,
+            read_sessions: false,
         }
     }
 
@@ -3474,6 +3483,7 @@ mod tests {
             created_at: Some(1_700_000_000),
             last_seen: Some(1_700_000_500),
             accept_commands: false,
+            read_sessions: false,
         };
         let mut config = host.inner.lock().unwrap().config.clone();
         config.devices.push(web.clone());
@@ -5036,6 +5046,7 @@ mod tests {
             monos: Some(vec!["m1".into()]),
             server_device_id: Some(PEER_UUID.into()),
             accept_commands: true,
+            read_sessions: false,
             ..phone_row()
         }
     }
@@ -5286,16 +5297,43 @@ mod tests {
                 vec!["p2".into()],
                 vec!["m2".into()],
                 true,
+                false,
             )
             .unwrap();
         assert!(changed.accept_commands && changed.permission == Permission::Control);
+        assert!(!changed.read_sessions, "session reads are off by default");
+        // The owner's "Allow session reads" is set here only, for read and control alike.
+        let reads = host
+            .peer_set_access(
+                &row.id,
+                Permission::Read,
+                vec!["p2".into()],
+                vec!["m2".into()],
+                true,
+                true,
+            )
+            .unwrap();
+        assert!(reads.read_sessions && !reads.accept_commands);
+        assert!(host.peer_status().rows[0].read_sessions);
+        let back = host
+            .peer_set_access(
+                &row.id,
+                Permission::Control,
+                vec!["p2".into()],
+                vec!["m2".into()],
+                true,
+                false,
+            )
+            .unwrap();
+        assert!(!back.read_sessions && back.accept_commands);
         assert!(host
             .peer_set_access(
                 &row.id,
                 Permission::Control,
                 vec![],
                 vec!["m2".into()],
-                true
+                true,
+                false
             )
             .is_err());
         assert!(host
@@ -5304,6 +5342,7 @@ mod tests {
                 Permission::Read,
                 vec!["p".into()],
                 vec!["m".into()],
+                false,
                 false
             )
             .is_err());

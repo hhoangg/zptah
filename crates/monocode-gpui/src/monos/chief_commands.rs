@@ -190,6 +190,9 @@ impl Monos {
         {
             self.error = Some(format!("Could not write the Chief's command log: {error}"));
         }
+        if proposal.surface == Surface::Peer {
+            self.peer_push_notice(&proposal.id, cx);
+        }
         self.save(cx);
         cx.emit(ChiefProposalsChanged);
         self.chief_sync_cards(cx);

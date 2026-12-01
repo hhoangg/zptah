@@ -35,6 +35,8 @@ pub(in crate::settings) struct Draft {
     projects: HashSet<String>,
     monos: HashSet<String>,
     pub(in crate::settings) accept_commands: bool,
+    /// "Allow session reads" (only in the Change dialog of a linked desktop).
+    pub(in crate::settings) read_sessions: bool,
 }
 
 impl Draft {
@@ -45,6 +47,7 @@ impl Draft {
             projects: HashSet::new(),
             monos: HashSet::new(),
             accept_commands: false,
+            read_sessions: false,
         }
     }
 
@@ -55,6 +58,7 @@ impl Draft {
             projects: row.projects.iter().flatten().cloned().collect(),
             monos: row.monos.iter().flatten().cloned().collect(),
             accept_commands: row.accept_commands,
+            read_sessions: row.read_sessions,
         }
     }
 
@@ -517,12 +521,34 @@ impl SettingsView {
                         ", commands off"
                     });
                 }
+                detail.push_str(if row.read_sessions {
+                    ", session reads on"
+                } else {
+                    ", session reads off"
+                });
+                // A hint from the relay, never an authorization.
+                let online = peers.is_online(row);
+                detail.push_str(if online { ", online" } else { ", offline" });
                 row_base()
                     .debug_selector({
                         let id = id.clone();
                         move || format!("peer-row-{id}")
                     })
-                    .child(name_block(row.name.clone(), &row.fingerprint, detail))
+                    .child(
+                        div()
+                            .debug_selector({
+                                let id = id.clone();
+                                move || {
+                                    format!(
+                                        "peer-{}-{id}",
+                                        if online { "online" } else { "offline" }
+                                    )
+                                }
+                            })
+                            .flex_1()
+                            .min_w_0()
+                            .child(name_block(row.name.clone(), &row.fingerprint, detail)),
+                    )
                     .child(
                         secondary_button(
                             SharedString::from(format!("peer-change-{id}")),
@@ -726,6 +752,7 @@ impl SettingsView {
         let (peer_fingerprint, own) = self.peer_dialog_prints()?;
         let permission = draft.permission;
         let accept = draft.accept_commands;
+        let reads = draft.read_sessions;
         let ready = draft.ready();
         let projects = self.ctx.web_projects.clone();
         let monos = self.ctx.web_monos.clone();
@@ -822,6 +849,48 @@ impl SettingsView {
                     ),
             )
         });
+        // Offered for a desktop that is already linked, for read-only and control alike.
+        let reads_row = (!pending).then(|| {
+            div()
+                .mt(px(10.))
+                .child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap_2()
+                        .child(
+                            checkbox(
+                                "peer-confirm-reads",
+                                "Allow session reads",
+                                reads,
+                                false,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(draft) = this.peers_ui.draft.as_mut() {
+                                    draft.read_sessions = !draft.read_sessions;
+                                }
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .text_size(px(13.))
+                                .child("Allow session reads"),
+                        ),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "peer-confirm-reads-note".into())
+                        .mt(px(4.))
+                        .text_size(px(12.))
+                        .line_height(px(18.))
+                        .text_color(content(0.6))
+                        .child(
+                            "Lets that desktop read the text of the last exchanges of the sessions it can see. When on, that text is sent to the other desktop and then to the model provider its Chief uses. Off by default.",
+                        ),
+                )
+        });
         let mut header = div().flex().flex_col().child(modal::title(if pending {
             "Confirm this desktop?"
         } else {
@@ -883,7 +952,7 @@ impl SettingsView {
                 .line_height(px(18.))
                 .text_color(content(0.6))
                 .child(
-                    "Status text (session titles, projects, branches) is sent to the other desktop and then to the model provider its Chief uses.",
+                    "Status text (session titles, projects, branches) is sent to the other desktop and then to the model provider its Chief uses. If you later switch on Allow session reads for it, the text of recent exchanges goes the same way.",
                 ),
         );
         let lists = div()
@@ -916,6 +985,7 @@ impl SettingsView {
             .child(section_label("Permission"))
             .child(div().mt(px(6.)).child(permission_control))
             .children(accept_row)
+            .children(reads_row)
             .child(
                 modal::actions()
                     .child(if pending {
@@ -976,6 +1046,7 @@ impl SettingsView {
                                     projects,
                                     monos,
                                     accept_commands,
+                                    read_sessions: draft.read_sessions,
                                 },
                             });
                             cx.notify();

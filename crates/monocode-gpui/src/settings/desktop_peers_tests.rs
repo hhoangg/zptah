@@ -43,6 +43,7 @@ fn linked(id: &str) -> Device {
         created_at: Some(1),
         last_seen: None,
         accept_commands: true,
+        read_sessions: false,
     }
 }
 
@@ -107,6 +108,7 @@ fn turning_the_switch_off_drops_every_peer_from_the_page_at_once(cx: &mut TestAp
                 fingerprint: "00ff".repeat(16),
                 revoked_at: 1,
             }],
+            ..Default::default()
         },
     );
     for selector in [
@@ -292,7 +294,7 @@ fn change_starts_from_the_row_and_saves_what_is_ticked(cx: &mut TestAppContext) 
     click(visual, "peer-confirm-ok");
     assert_eq!(
         events(&window, visual),
-        ["peer-access:row-1:Control:[\"p1\"]:[\"m2\"]:true"]
+        ["peer-access:row-1:Control:[\"p1\"]:[\"m2\"]:true:false"]
     );
 }
 
@@ -398,4 +400,90 @@ fn without_a_host_the_section_is_not_drawn(cx: &mut TestAppContext) {
     assert!(!drawn(visual, "peers-header"));
     show(&window, visual, PeerStatus::default());
     assert!(drawn(visual, "peers-header"));
+}
+
+#[gpui::test]
+fn allow_session_reads_is_off_by_default_persists_through_save_and_is_for_read_only_too(
+    cx: &mut TestAppContext,
+) {
+    let window = preview(cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    let mut read_only = linked("row-1");
+    read_only.permission = Permission::Read;
+    read_only.accept_commands = false;
+    show(
+        &window,
+        visual,
+        PeerStatus {
+            flags: on(),
+            rows: vec![read_only.clone()],
+            ..Default::default()
+        },
+    );
+    click(visual, "peer-change-row-1");
+    // Drawn for a read-only desktop, with the privacy note, and off.
+    assert!(drawn(visual, "peer-confirm-reads"));
+    assert!(drawn(visual, "peer-confirm-reads-note"));
+    click(visual, "peer-confirm-reads");
+    click(visual, "peer-confirm-ok");
+    assert_eq!(
+        events(&window, visual),
+        ["peer-access:row-1:Read:[\"p1\"]:[\"m1\"]:false:true"]
+    );
+    // A row that already has the grant starts with it on, and Save keeps it.
+    read_only.read_sessions = true;
+    show(
+        &window,
+        visual,
+        PeerStatus {
+            flags: on(),
+            rows: vec![read_only],
+            ..Default::default()
+        },
+    );
+    click(visual, "peer-change-row-1");
+    click(visual, "peer-confirm-ok");
+    assert_eq!(
+        events(&window, visual).last().unwrap(),
+        "peer-access:row-1:Read:[\"p1\"]:[\"m1\"]:false:true"
+    );
+    // The confirm dialog of a waiting desktop does not offer it: it is set on a linked desktop.
+    show(
+        &window,
+        visual,
+        PeerStatus {
+            flags: on(),
+            pending: vec![waiting()],
+            ..Default::default()
+        },
+    );
+    click(visual, "peer-confirm-fedcba9876543210");
+    assert!(!drawn(visual, "peer-confirm-reads"));
+}
+
+#[gpui::test]
+fn a_linked_desktop_shows_online_or_offline_and_follows_the_presence_hint(cx: &mut TestAppContext) {
+    let window = preview(cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    let peers = PeerStatus {
+        flags: on(),
+        rows: vec![linked("row-1")],
+        ..Default::default()
+    };
+    show(&window, visual, peers.clone());
+    assert!(drawn(visual, "peer-offline-row-1"));
+    assert!(!drawn(visual, "peer-online-row-1"));
+    // The host's presence changed: the page is given the new status and redraws.
+    show(
+        &window,
+        visual,
+        PeerStatus {
+            online: vec!["PEER-SRV-1".into()],
+            ..peers.clone()
+        },
+    );
+    assert!(drawn(visual, "peer-online-row-1"));
+    assert!(!drawn(visual, "peer-offline-row-1"));
+    show(&window, visual, peers);
+    assert!(drawn(visual, "peer-offline-row-1"));
 }

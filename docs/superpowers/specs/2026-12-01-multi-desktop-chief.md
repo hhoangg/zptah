@@ -390,10 +390,29 @@ device may call **only** these; every other method, including every `chief.*`, a
 | `peer.hello` | read | `{proto, name}` (in the HS1 payload, as `session.rs:406`) | `{proto, desktopId, name, version}` |
 | `peer.roster` | read | `{}` | `{monos:[{monoId, name, status, projects:[{id,name}], canCommand}]}` limited to the selection |
 | `peer.status` | read | `{monoId?, project?, limit?}` | `{rows:[{sessionId, title, project, branch, busy, updatedAt, owners:[monoId]}], cut}` |
-| `peer.readSession` (phase 2, not in the MVP) | read | `{sessionId}` (only if the grant has `readSessions`) | last 3 exchanges, 4000 chars each |
+| `peer.readSession` (phase 2) | read | `{sessionId}` (only if the grant has `readSessions`) | `{sessionId, title, project, exchanges:[{user, assistant}]}`: last 3 exchanges, 4000 chars each, sanitized (one line per text) |
 | `peer.command.send` | control | `{proposalId, monoId, sessionId, instruction, createdAt}` | `{state:"queuedAtMono"}` or `{refused:reason}` |
 | `peer.command.status` | read | `{proposalId}` | `{state, reason?}` |
-| `peer.status.push` (phase 2) | executor to primary | `{sessionId, state}` | none |
+| `peer.status.push` (phase 2) | executor to primary, unsolicited | `{sessionId, state: "busy"\|"idle"}` | none |
+| `peer.command.notice` (phase 2) | executor to primary, unsolicited | `{proposalId, state, reason?}` | none |
+
+Phase 2 push design. A push is an envelope `{type:"push", method, params}` with no `rid`, sent over the
+same Noise transport to the ready (confirmed) Peer sessions only. It is **not** a `PEER_METHODS`
+entry (a primary cannot call it) and it is best effort: the primary applies a notice only to a
+non-terminal proposal of that executor and treats a status push as a hint with an age; a malformed
+or unknown push is dropped and never ends the link. `peer.command.status` stays the truth. The
+executor sends a status push only when a session inside the peer's selection flips busy or idle
+(coalesced, at most 20 per 10 s per peer, 256 tracked sessions per peer) and a notice only to the
+peer that sent the command (at most 40 per 10 s). The delivery notice is optional for the primary
+(nothing depends on it). Deviation from the first sketch: `state` of the status push is `busy` or
+`idle`, because a richer state would duplicate `peer.status` rows.
+
+`peer.readSession` is allowed for `read` and `control` peers alike when the row has `readSessions`.
+The grant reaches the primary as `capabilities: ["readSessions"]` in the executor's `state:
+confirmed` message (never from the server), so the primary refuses a remote `chief.readSession`
+without a round trip when the link lacks it. A session outside the selection and an unknown session
+give the same denial (no existence leak). Spec deviation: the 4000 char text is flattened to one
+line by the shared sanitizer.
 
 Limits: `instruction` at most `INSTRUCTION_MAX` (8000 chars, `chief.rs:39`); `proposalId` must pass
 `valid_proposal_id`. In the MVP the executor never sends file
@@ -513,8 +532,11 @@ ticket that exists only for 10 minutes after a fresh-passkey link.
   `expiresAt`; its lifetime ends with its token (revocation closes it).
 - `revoke` (`RevokeTarget`, `DesktopRoom.ts:24`) already takes a `deviceId`; the peer id goes in that
   field, with the same 30 day revocation list (`DesktopRoom.ts:49-53`).
-- Presence CTRL `{t:"device", ...}` messages (`frame.ts:158-162`) are unchanged. A peer-specific CTRL
-  event is not needed in the MVP: the executor learns of a peer from its HS1. It is a phase 2 item.
+- Presence CTRL `{t:"device", ...}` messages (`frame.ts:158-162`) are unchanged for browsers. Phase 2 adds
+  `{t:"peer", id, event:"joined"|"left"}` to the desktop socket for peer sockets, **instead of** the
+  `device` event phase 1 sent for them. It is a presence hint for Settings (online/offline), never an
+  authorization input. When a desktop socket attaches, the room replays `joined` for the peers already
+  in the room, so a relay reconnect does not leave them shown offline.
 - The executor still has exactly one desktop socket (`ROOM_QUOTAS.desktopSockets`), unchanged.
 
 ### Audit (server)

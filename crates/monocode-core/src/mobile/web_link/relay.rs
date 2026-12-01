@@ -630,8 +630,83 @@ fn control(body: &[u8], table: &mut SessionTable, sync: &GrantSync) -> Vec<Actio
             sync.trigger();
             Vec::new()
         }
+        Some("peer") => peer_presence(&message, table, &sync.link),
         _ => Vec::new(),
     }
+}
+
+/// The relay's `{"t":"peer","id":<peer relay id>,"event":"joined"|"left"}` control event: a peer
+/// desktop's socket joined the room or closed. It only marks the peer online or offline for
+/// Settings (and ends the peer's sessions when it left, as a browser's `device` event does): it
+/// is a presence hint, never an authorization. A malformed id or an unknown event changes
+/// nothing.
+fn peer_presence(message: &Value, table: &mut SessionTable, link: &WebLink) -> Vec<Action> {
+    let Some(id) = message["id"]
+        .as_str()
+        .and_then(|id| uuid::Uuid::parse_str(id).ok())
+    else {
+        return Vec::new();
+    };
+    let relay_id = id.hyphenated().to_string();
+    match message["event"].as_str() {
+        Some("joined") => {
+            link.peer_presence_set(&relay_id, true);
+            Vec::new()
+        }
+        Some("left") => {
+            link.peer_presence_set(&relay_id, false);
+            table.close_device(id.as_bytes())
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The ready peer sessions a push goes to: those of kind `Peer` whose row is still confirmed
+/// right now (`current` looks the fingerprint up: the feature is on, the fingerprint is not
+/// denied, the row exists), whose relay id matches the row, and, when `target` is given, whose
+/// server peer id is `target`. The copy of the row stored at connect time is never trusted.
+pub(crate) fn select_push_sessions(
+    ready: Vec<(super::session::SessionKey, crate::mobile::host::Device)>,
+    target: Option<&str>,
+    current: impl Fn(&str) -> Lookup,
+) -> Vec<(super::session::SessionKey, crate::mobile::host::Device)> {
+    ready
+        .into_iter()
+        .filter_map(|(key, stored)| {
+            let Lookup::Confirmed { device } = current(&stored.fingerprint) else {
+                return None;
+            };
+            let relay_id = uuid::Uuid::from_bytes(key.device_id)
+                .hyphenated()
+                .to_string();
+            let own = device.server_device_id.as_deref()?;
+            let matches = device.kind == DeviceKind::Peer
+                && own.eq_ignore_ascii_case(&relay_id)
+                && target.is_none_or(|wanted| own.eq_ignore_ascii_case(wanted));
+            matches.then_some((key, device))
+        })
+        .collect()
+}
+
+/// Writes the audit line of one push that was sent: the peer and the session or proposal id,
+/// never the pushed values.
+fn audit_push(device: &crate::mobile::host::Device, envelope: &Value) {
+    use crate::mobile::audit::{self, PeerEvent, PeerSessionRecord};
+    use crate::mobile::peer_wire::Push;
+    let peer_id = device.server_device_id.as_deref().unwrap_or("");
+    let (event, session_id, proposal_id) = match Push::from_envelope(envelope) {
+        Some(Push::Status(status)) => (PeerEvent::PushStatus, Some(status.session_id), None),
+        Some(Push::Notice(notice)) => (PeerEvent::PushNotice, None, Some(notice.proposal_id)),
+        None => return,
+    };
+    audit::record_peer_session_event(&PeerSessionRecord {
+        event,
+        peer_id,
+        fingerprint: &device.fingerprint,
+        session_id,
+        proposal_id: proposal_id.as_deref(),
+        reason: None,
+    });
 }
 
 /// Logs a relay ERROR frame by its code only.
@@ -684,7 +759,7 @@ fn confirmed_state(device: &crate::mobile::host::Device, name: &str) -> Value {
     // A peer desktop speaks `PEER_METHODS`, not the browser's methods: it is offered none of
     // the browser capabilities (as `Sessions::state_message_with` does).
     let capabilities = if device.kind == DeviceKind::Peer {
-        Vec::new()
+        policy::peer_capabilities(device)
     } else {
         policy::device_capabilities(&policy::flags(), device)
     };
@@ -766,6 +841,27 @@ fn run_command(
         }
         // Handled by the loop, which owns the grant sync.
         LinkCommand::SyncGrants => {}
+        LinkCommand::PeerPush { peer_id, envelope } => {
+            // Only a ready session of a peer that is still confirmed gets it; pending, revoked
+            // and denied peers have none, and a send that fails is dropped (best effort).
+            let targets =
+                select_push_sessions(table.ready_peer_sessions(), peer_id.as_deref(), |fp| {
+                    host.web_lookup(fp)
+                });
+            for (key, device) in targets {
+                match table.send(key, &envelope, now) {
+                    Ok(sent) => {
+                        frames.extend(sent);
+                        audit_push(&device, &envelope);
+                    }
+                    Err(SendError::Encrypt) => {
+                        frames.push(SessionTable::bye_frame(key));
+                        requests.closed(key);
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
         LinkCommand::ResendAll => {
             // The permission comes from the desktop's current row, as for
             // `Resend`, never from the copy stored when the tab connected.
@@ -822,6 +918,7 @@ mod confirmed_state_tests {
             created_at: None,
             last_seen: None,
             accept_commands: true,
+            read_sessions: false,
         }
     }
 
@@ -839,5 +936,165 @@ mod confirmed_state_tests {
                 &device(DeviceKind::Web)
             ))
         );
+    }
+
+    #[test]
+    fn a_confirmed_peer_state_carries_read_sessions_only_with_the_grant() {
+        let mut peer = device(DeviceKind::Peer);
+        assert_eq!(confirmed_state(&peer, "Studio")["capabilities"], json!([]));
+        peer.read_sessions = true;
+        assert_eq!(
+            confirmed_state(&peer, "Studio")["capabilities"],
+            json!(["readSessions"])
+        );
+        // The grant on a browser row is not a browser capability.
+        let mut web = device(DeviceKind::Web);
+        web.read_sessions = true;
+        assert!(!confirmed_state(&web, "Studio")["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c == "readSessions"));
+    }
+
+    // ---- Pushes and the peer control event ----
+
+    use super::super::session::SessionKey;
+
+    const PEER_A: [u8; 16] = [0xA1; 16];
+    const PEER_B: [u8; 16] = [0xB2; 16];
+
+    fn relay_id(id: [u8; 16]) -> String {
+        uuid::Uuid::from_bytes(id).hyphenated().to_string()
+    }
+
+    fn peer_row(id: [u8; 16], fingerprint: &str) -> Device {
+        let mut row = device(DeviceKind::Peer);
+        row.fingerprint = fingerprint.into();
+        row.server_device_id = Some(relay_id(id));
+        row
+    }
+
+    fn key(id: [u8; 16]) -> SessionKey {
+        SessionKey {
+            device_id: id,
+            channel: 0x8000,
+        }
+    }
+
+    fn directory(rows: Vec<Device>) -> impl Fn(&str) -> Lookup {
+        move |fingerprint| {
+            rows.iter()
+                .find(|row| row.fingerprint == fingerprint)
+                .map_or(Lookup::Unknown, |device| Lookup::Confirmed {
+                    device: device.clone(),
+                })
+        }
+    }
+
+    #[test]
+    fn a_push_goes_to_every_confirmed_peer_or_to_the_named_one() {
+        let a = peer_row(PEER_A, "fa");
+        let b = peer_row(PEER_B, "fb");
+        let ready = vec![(key(PEER_A), a.clone()), (key(PEER_B), b.clone())];
+        let current = directory(vec![a, b]);
+        let all = select_push_sessions(ready.clone(), None, &current);
+        assert_eq!(all.len(), 2);
+        let only_b = select_push_sessions(ready.clone(), Some(&relay_id(PEER_B)), &current);
+        assert_eq!(only_b.len(), 1);
+        assert_eq!(only_b[0].0, key(PEER_B));
+        // The id match ignores case, as every peer id comparison does.
+        let upper = relay_id(PEER_A).to_uppercase();
+        assert_eq!(
+            select_push_sessions(ready.clone(), Some(&upper), &current).len(),
+            1
+        );
+        assert!(select_push_sessions(ready, Some("nobody"), &current).is_empty());
+    }
+
+    #[test]
+    fn a_push_skips_a_peer_that_is_not_confirmed_now_or_is_not_a_peer() {
+        let a = peer_row(PEER_A, "fa");
+        let ready = vec![(key(PEER_A), a.clone())];
+        // Revoked, denied or the feature off: the directory no longer knows it.
+        assert!(select_push_sessions(ready.clone(), None, directory(vec![])).is_empty());
+        // Pending only.
+        let pending = |_: &str| Lookup::Pending {
+            kind: DeviceKind::Peer,
+            relay_id: relay_id(PEER_A),
+        };
+        assert!(select_push_sessions(ready.clone(), None, pending).is_empty());
+        // The current row names another relay id than the session.
+        let moved = peer_row(PEER_B, "fa");
+        assert!(select_push_sessions(ready.clone(), None, directory(vec![moved])).is_empty());
+        // A browser row, even stored as ready, never gets a push.
+        let mut web = a.clone();
+        web.kind = DeviceKind::Web;
+        assert!(
+            select_push_sessions(vec![(key(PEER_A), web.clone())], None, directory(vec![web]))
+                .is_empty()
+        );
+        // A row with no relay id is not reachable.
+        let mut anonymous = a;
+        anonymous.server_device_id = None;
+        assert!(select_push_sessions(ready, None, directory(vec![anonymous])).is_empty());
+    }
+
+    fn table() -> SessionTable {
+        let (private, _) = super::super::noise::generate_static().unwrap();
+        SessionTable::new(
+            private,
+            [9; 16],
+            "Desk",
+            "0",
+            Box::new(|_, _| Lookup::Unknown),
+        )
+    }
+
+    #[test]
+    fn the_peer_control_event_marks_a_peer_online_and_offline() {
+        let link = WebLink::default();
+        let mut table = table();
+        let mut changes = link.subscribe_peer_presence();
+        let id = relay_id(PEER_A);
+        let joined = json!({"t": "peer", "id": id, "event": "joined"});
+        assert!(peer_presence(&joined, &mut table, &link).is_empty());
+        assert_eq!(link.peers_online(), vec![id.clone()]);
+        assert!(changes.has_changed().unwrap());
+        changes.mark_changed();
+        // The same event again changes nothing.
+        let seen = *changes.borrow_and_update();
+        peer_presence(&joined, &mut table, &link);
+        assert_eq!(*changes.borrow(), seen);
+        // An upper-case id is the same peer.
+        let upper = json!({"t": "peer", "id": id.to_uppercase(), "event": "left"});
+        peer_presence(&upper, &mut table, &link);
+        assert!(link.peers_online().is_empty());
+        assert!(*changes.borrow() > seen);
+    }
+
+    #[test]
+    fn a_malformed_peer_control_event_changes_nothing() {
+        let link = WebLink::default();
+        let mut table = table();
+        let id = relay_id(PEER_A);
+        for message in [
+            json!({"t": "peer"}),
+            json!({"t": "peer", "id": 5, "event": "joined"}),
+            json!({"t": "peer", "id": "not-a-uuid", "event": "joined"}),
+            json!({"t": "peer", "id": id, "event": "wandered"}),
+            json!({"t": "peer", "id": id}),
+            json!({"t": "peer", "id": id, "event": 3}),
+        ] {
+            assert!(
+                peer_presence(&message, &mut table, &link).is_empty(),
+                "{message}"
+            );
+            assert!(link.peers_online().is_empty(), "{message}");
+        }
+        // A forgotten link has no joined peers.
+        link.peer_presence_set(&id, true);
+        link.live_clear();
+        assert!(link.peers_online().is_empty());
     }
 }

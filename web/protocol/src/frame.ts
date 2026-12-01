@@ -159,6 +159,7 @@ export const CtrlMessageSchema = z.discriminatedUnion("t", [
   z.object({ t: z.literal("presence"), desktop: z.enum(["online", "offline"]) }),
   z.object({ t: z.literal("device"), id: z.string(), event: z.enum(["joined", "left"]) }),
   z.object({ t: z.literal("grants") }),
+  z.object({ t: z.literal("peer"), id: z.string(), event: z.enum(["joined", "left"]) }),
 ]);
 export type CtrlMessage = z.infer<typeof CtrlMessageSchema>;
 

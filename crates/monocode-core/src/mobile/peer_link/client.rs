@@ -12,7 +12,7 @@
 //!
 //! Nothing here logs frame bytes, plaintext or key material.
 use super::LinkState;
-use crate::mobile::peer_wire::{CommandStatus, Refusal, SendReply};
+use crate::mobile::peer_wire::{CommandStatus, Push, Refusal, SendReply};
 use crate::mobile::policy::Permission;
 use crate::mobile::web_link::frame::{
     split_message, Frame, FrameType, Plaintext, Pushed, Reassembler, MAX_REQUEST_BYTES,
@@ -176,7 +176,17 @@ pub enum LinkEvent {
     Permission(Permission),
     /// A call ended.
     Answer { id: CallId, result: CallResult },
+    /// The capabilities the executor granted this primary, from its `state: confirmed` envelope
+    /// (sent right after [`LinkEvent::Permission`], and again whenever the owner changes them).
+    /// `["readSessions"]` means `peer.readSession` is allowed. Unknown names are kept as sent.
+    Capabilities(Vec<String>),
+    /// An unsolicited push of the executor (`type: "push"`). Best effort: nothing depends on it.
+    /// A push that is unknown or malformed never reaches here.
+    Push(Push),
 }
+
+/// The capability name that allows `peer.readSession`.
+pub const CAP_READ_SESSIONS: &str = "readSessions";
 
 enum Phase {
     /// Nothing running (never started, or stopped by the owner).
@@ -215,6 +225,7 @@ pub struct PeerLink<T: PeerTransport> {
     phase: Phase,
     state: LinkState,
     permission: Option<Permission>,
+    capabilities: Vec<String>,
     attempt: u32,
     budget: Budget,
     calls: HashMap<CallId, Call>,
@@ -243,6 +254,7 @@ impl<T: PeerTransport> PeerLink<T> {
             phase: Phase::Stopped,
             state: LinkState::Off,
             permission: None,
+            capabilities: Vec::new(),
             attempt: 0,
             budget: Budget::new(),
             calls: HashMap::new(),
@@ -264,6 +276,20 @@ impl<T: PeerTransport> PeerLink<T> {
     /// The permission the executor reported when it confirmed this primary.
     pub fn permission(&self) -> Option<Permission> {
         self.permission
+    }
+
+    /// The capabilities the executor reported when it confirmed this primary (empty until then,
+    /// and again after the link drops or the executor says pending).
+    pub fn capabilities(&self) -> &[String] {
+        &self.capabilities
+    }
+
+    /// Whether `peer.readSession` is allowed on this link right now: the link is `Connected` and
+    /// the executor's last `confirmed` state carried `readSessions`. The executor still checks
+    /// on every call; this only lets the Chief refuse early with a clear reason.
+    pub fn can_read_sessions(&self) -> bool {
+        self.state == LinkState::Connected
+            && self.capabilities.iter().any(|c| c == CAP_READ_SESSIONS)
     }
 
     pub fn transport_mut(&mut self) -> &mut T {
@@ -301,6 +327,7 @@ impl<T: PeerTransport> PeerLink<T> {
         self.fail_calls(&mut out);
         self.phase = Phase::Stopped;
         self.permission = None;
+        self.capabilities.clear();
         self.set_state(LinkState::Off, None, &mut out);
         out
     }
@@ -328,6 +355,7 @@ impl<T: PeerTransport> PeerLink<T> {
         self.transport.close();
         self.fail_calls(out);
         self.permission = None;
+        self.capabilities.clear();
         let step = react(ended.into(), &mut self.budget);
         match step {
             Step::Stop {
@@ -564,14 +592,37 @@ impl<T: PeerTransport> PeerLink<T> {
                         _ => Permission::Read,
                     };
                     self.permission = Some(permission);
+                    // Only text names are kept; anything else in the list is dropped.
+                    self.capabilities = envelope["capabilities"]
+                        .as_array()
+                        .map(|list| {
+                            list.iter()
+                                .filter_map(Value::as_str)
+                                .take(16)
+                                .map(|name| name.chars().take(32).collect())
+                                .collect()
+                        })
+                        .unwrap_or_default();
                     self.set_state(LinkState::Connected, None, out);
                     out.push(LinkEvent::Permission(permission));
+                    out.push(LinkEvent::Capabilities(self.capabilities.clone()));
                 }
                 Some("pending") => {
                     self.permission = None;
+                    self.capabilities.clear();
                     self.set_state(LinkState::Pending, None, out);
                 }
                 _ => {}
+            }
+            return;
+        }
+        if envelope["type"] == "push" {
+            // Only a confirmed link takes a push, and one that is unknown or malformed is
+            // dropped: a push never ends the link.
+            if self.state == LinkState::Connected {
+                if let Some(push) = Push::from_envelope(envelope) {
+                    out.push(LinkEvent::Push(push));
+                }
             }
             return;
         }

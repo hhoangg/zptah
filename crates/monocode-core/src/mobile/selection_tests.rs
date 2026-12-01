@@ -39,6 +39,7 @@ fn row(kind: DeviceKind, permission: Permission, fingerprint: &str) -> Device {
         created_at: None,
         last_seen: None,
         accept_commands: false,
+        read_sessions: false,
     }
 }
 
