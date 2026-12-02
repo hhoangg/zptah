@@ -1058,7 +1058,7 @@ All in `agent_dock/` modules, run by the existing GPUI test jobs.
     and leaves `dock_panel` stored; with `set_reduce_motion(true)` no ghost is shown and the panel
     appears with the fade and translate path. `placement::ghost_rect` is unit-tested for t = 0
     (seat rect), t = 1 (panel rect), both edges and monotonic growth.
-- **Pulse isolation** (`pulse.rs`): the two tests of 11.1.
+- **Pulse isolation** (`pulse.rs`): the three tests of 11.1.
 - **Display key** (`displays.rs`): a `DisplayKey` with no uuid matches by bounds; a saved
   `specific` choice survives a display that comes back with a new id.
 
@@ -1150,7 +1150,7 @@ mechanism, measured costs. Item 1, 2 or 6 failing stops the project until the ow
 4. The platform layer (`platform/macos.rs`, `stub.rs`) and the dock window with seats and badges,
    no animation.
 5. `floating.rs`: `open_floating_at`, `dock_panel`, `open_chief_panel_at`, the close path and the
-   the ghost-frame open and close with its reduced-motion path (8.2), the failed signal and its
+   ghost-frame open and close with its reduced-motion path (8.2), the failed signal and its
    acknowledgment (6.2.1), and the Esc close (8.3).
    The `can_become_key` vendor flag (16) and the `pulse` window exclusion (11.1) land before this step,
    each in its own commit.
