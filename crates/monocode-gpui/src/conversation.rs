@@ -1829,6 +1829,12 @@ impl Conversation {
                             if !stopping && let Some(limit) = update.usage_limit {
                                 this.settings.usage_limit = Some(limit);
                             }
+                            if let Some(outcome) = update.goal
+                                && let Some(goal) = this.settings.goal.as_mut()
+                            {
+                                goal.apply(outcome);
+                                this.save_settings(cx);
+                            }
                             if !this.is_remote() {
                                 this.detect_usage_limit(cx);
                             }
@@ -3727,6 +3733,7 @@ impl Conversation {
                         })),
                 )
             })
+            .children(self.settings.goal.as_ref().map(crate::goal_badge::chip))
             .child(
                 div()
                     .ml_auto()

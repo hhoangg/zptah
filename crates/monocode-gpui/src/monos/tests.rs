@@ -7241,3 +7241,132 @@ fn a_tick_that_finds_nothing_new_does_not_wake_the_view(cx: &mut TestAppContext)
     tick(now, cx);
     assert_eq!(woken.get(), before + 1, "and only once");
 }
+
+#[gpui::test]
+fn a_started_session_keeps_its_goal_and_a_goal_for_another_harness_creates_nothing(
+    cx: &mut TestAppContext,
+) {
+    let s = setup(cx);
+    let before = session_count(&s);
+    // The effective harness decides, whether it is named or comes from the Mono's own provider.
+    for (request, input) in [
+        (
+            "named",
+            json!({"project":s.project,"prompt":"Go","draft":true,"harness":"codex","goal":"PR opened"}),
+        ),
+        (
+            "empty",
+            json!({"project":s.project,"prompt":"Go","draft":true,"harness":"claude","goal":" "}),
+        ),
+        (
+            "long",
+            json!({"project":s.project,"prompt":"Go","draft":true,"harness":"claude","goal":"x".repeat(501)}),
+        ),
+    ] {
+        assert!(start(&s, request, input, cx).is_err(), "{request}");
+    }
+    let refused = start(
+        &s,
+        "codex",
+        json!({"project":s.project,"prompt":"Go","draft":true,"harness":"codex","goal":"PR opened"}),
+        cx,
+    )
+    .unwrap_err();
+    assert_eq!(refused, "goal is only supported for Claude sessions");
+    assert_eq!(session_count(&s), before, "a refused start made a session");
+
+    let started = start(
+        &s,
+        "claude",
+        json!({"project":s.project,"prompt":"Go","draft":true,"harness":"claude","goal":"PR opened, CI green","goalMaxTurns":40}),
+        cx,
+    )
+    .unwrap();
+    let id = started["sessionId"].as_i64().unwrap();
+    let saved = locked(&s.store)
+        .unwrap()
+        .agent_settings(id)
+        .unwrap()
+        .unwrap();
+    let goal = saved.goal.expect("the goal is saved with the session");
+    assert_eq!(goal.condition, "PR opened, CI green");
+    assert_eq!(goal.max_turns, 40);
+    assert_eq!(goal.status, monocode_core::goal::Status::Running);
+    // The list and the read report it, and a session without a goal reports none.
+    let list = call(
+        &s,
+        "list",
+        "sessions.list",
+        json!({"project":s.project}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    let row = list["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == id)
+        .unwrap();
+    assert_eq!(row["goal"], "PR opened, CI green");
+    assert_eq!(row["goalStatus"], "running");
+    assert!(
+        list["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["id"] != id)
+            .all(|row| row.get("goalStatus").is_none())
+    );
+}
+
+#[gpui::test]
+fn the_completion_report_leads_with_how_the_goal_ended(cx: &mut TestAppContext) {
+    use monocode_core::goal::{Goal, Outcome, Status};
+    use std::collections::HashMap;
+    let s = setup(cx);
+    let started = start(
+        &s,
+        "goal-report",
+        json!({"project":s.project,"prompt":"Go","draft":true,"harness":"claude","goal":"PR opened, CI green"}),
+        cx,
+    )
+    .unwrap();
+    let child = started["sessionId"].as_i64().unwrap();
+    let report = |live: HashMap<i64, Option<Goal>>| {
+        host::with_goals(
+            &s.store,
+            vec![(child, "Review".into(), "Prose".into())],
+            live,
+        )
+        .remove(0)
+        .2
+    };
+    // Still running: nothing yet.
+    assert_eq!(report(HashMap::new()), "Prose");
+    // Stopped at the limit and only in memory (not saved yet): the open session wins.
+    let mut goal = Goal {
+        condition: "PR opened, CI green".into(),
+        max_turns: 10,
+        ..Goal::default()
+    };
+    goal.apply(Outcome::not_met("turn limit (10 turns)", 10));
+    let text = report(HashMap::from([(child, Some(goal.clone()))]));
+    assert_eq!(
+        text,
+        "[Goal not met (turn limit (10 turns)): PR opened, CI green]\nProse"
+    );
+    // A session that is not open reports the saved goal.
+    {
+        let db = locked(&s.store).unwrap();
+        let mut saved = db.agent_settings(child).unwrap().unwrap();
+        saved.goal.as_mut().unwrap().status = Status::Met;
+        saved.revision = 5;
+        db.configure_agent(child, "claude", &saved).unwrap();
+    }
+    assert_eq!(
+        report(HashMap::new()),
+        "[Goal met: PR opened, CI green]\nProse"
+    );
+}

@@ -2410,6 +2410,23 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.set_enabled
             })
             .collect()
     }
+    /// The goal of each open session, as it stands in memory (it is saved in the background, so
+    /// a report must not read the saved copy of a session that is open).
+    pub(super) fn live_goals(
+        &self,
+        ids: &[i64],
+        cx: &App,
+    ) -> HashMap<i64, Option<monocode_core::goal::Goal>> {
+        let Some(owner) = self.owner.upgrade() else {
+            return HashMap::new();
+        };
+        ids.iter()
+            .filter_map(|&id| {
+                let view = owner.read(cx).mono_session_entity(id)?;
+                Some((id, view.read(cx).settings.goal.clone()))
+            })
+            .collect()
+    }
     pub(super) fn check_completions(&mut self, cx: &mut Context<Self>) {
         self.chief_sync_follow_ups(cx);
         let views = self
@@ -2460,11 +2477,13 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.set_enabled
             self.completion_work.insert((id.clone(), batch));
             let store = self.store.clone();
             let book = crate::accounts::get(cx).map(|center| center.read(cx).book.clone());
-            let live =
-                self.live_limits(&sessions.iter().map(|(id, _)| *id).collect::<Vec<_>>(), cx);
-            let work = cx
-                .background_executor()
-                .spawn(async move { completion_results(&store, sessions, book.as_ref(), live) });
+            let ids = sessions.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+            let live = self.live_limits(&ids, cx);
+            let live_goals = self.live_goals(&ids, cx);
+            let work = cx.background_executor().spawn(async move {
+                let results = completion_results(&store, sessions, book.as_ref(), live);
+                with_goals(&store, results, live_goals)
+            });
             cx.spawn(async move |this, cx| {
                 let results = work.await;
                 let _ = this.update(cx, |this, cx| {
@@ -2486,6 +2505,29 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.set_enabled
             .detach();
         }
     }
+}
+
+/// Leads each report with its session's goal once the goal has an answer: met, not met (with the
+/// reason: turn limit, stopped by the user, failed) or unconfirmed. `live` holds the open
+/// sessions, which win over the saved copy.
+pub(super) fn with_goals(
+    store: &Database,
+    mut results: Vec<(i64, String, String)>,
+    mut live: HashMap<i64, Option<monocode_core::goal::Goal>>,
+) -> Vec<(i64, String, String)> {
+    for (id, _, prose) in &mut results {
+        let goal = match live.remove(id) {
+            Some(goal) => goal,
+            None => locked(store)
+                .ok()
+                .and_then(|db| db.agent_settings(*id).ok().flatten())
+                .and_then(|settings| settings.goal),
+        };
+        if let Some(goal) = goal.filter(|g| !g.active()) {
+            *prose = format!("{}\n{prose}", goal.report_line());
+        }
+    }
+    results
 }
 
 /// A session's usage limit and the account it was on.

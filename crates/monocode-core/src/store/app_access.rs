@@ -76,16 +76,27 @@ impl Store {
                     }
                     _ => (None, None),
                 };
-                (
-                    session.id,
-                    json!({
-                        "archivedAt": times.archived_at(session),
-                        "lastActivityAt": times.last_activity_at(session),
-                        "worktreePath": path,
-                        "worktreeDirty": dirty,
-                        "worktreeUnpushed": unpushed,
-                    }),
-                )
+                let mut facts = json!({
+                    "archivedAt": times.archived_at(session),
+                    "lastActivityAt": times.last_activity_at(session),
+                    "worktreePath": path,
+                    "worktreeDirty": dirty,
+                    "worktreeUnpushed": unpushed,
+                });
+                // Only a session started with a goal has these, so a Mono can filter on them.
+                if let Some(goal) = self
+                    .agent_settings(session.id)
+                    .ok()
+                    .flatten()
+                    .and_then(|settings| settings.goal)
+                {
+                    facts["goal"] = json!(goal.condition);
+                    facts["goalStatus"] = json!(goal.status.id());
+                    facts["goalReason"] = json!(goal.reason);
+                    facts["goalTurns"] = json!(goal.turns);
+                    facts["goalMaxTurns"] = json!(goal.max_turns);
+                }
+                (session.id, facts)
             })
             .collect())
     }
@@ -205,5 +216,59 @@ impl Store {
             }
         }
         Ok(page)
+    }
+}
+
+#[cfg(test)]
+mod goal_tests {
+    use super::*;
+    use crate::goal::{Goal, Outcome};
+
+    #[test]
+    fn sessions_list_and_read_report_the_goal_and_its_status_from_storage() {
+        let store = Store::open_monocode(std::path::Path::new(":memory:")).unwrap();
+        let plain = store.create("claude", "/project").unwrap();
+        let goaled = store.create("claude", "/project").unwrap();
+        let mut settings = crate::agent::Settings {
+            goal: Some(Goal {
+                condition: "PR opened, CI green".into(),
+                max_turns: 30,
+                ..Goal::default()
+            }),
+            ..Default::default()
+        };
+        store
+            .configure_agent(goaled.id, "claude", &settings)
+            .unwrap();
+        let sessions = store.sessions().unwrap();
+        let refs: Vec<_> = sessions.iter().collect();
+        let facts = store.app_session_facts(&refs, false).unwrap();
+        assert_eq!(facts[&goaled.id]["goal"], "PR opened, CI green");
+        assert_eq!(facts[&goaled.id]["goalStatus"], "running");
+        assert!(facts[&goaled.id]["goalReason"].is_null());
+        assert_eq!(facts[&goaled.id]["goalMaxTurns"], 30);
+        // A session without a goal has none of the fields, so a Mono can filter on them.
+        assert!(facts[&plain.id].get("goal").is_none());
+        assert!(facts[&plain.id].get("goalStatus").is_none());
+
+        // The run ends at the turn limit: the status is saved and read back after a reload.
+        settings
+            .goal
+            .as_mut()
+            .unwrap()
+            .apply(Outcome::not_met("turn limit (30 turns)", 30));
+        settings.revision = 1;
+        store
+            .configure_agent(goaled.id, "claude", &settings)
+            .unwrap();
+        let facts = store.app_session_facts(&refs, false).unwrap();
+        assert_eq!(facts[&goaled.id]["goalStatus"], "notMet");
+        assert_eq!(facts[&goaled.id]["goalReason"], "turn limit (30 turns)");
+        assert_eq!(facts[&goaled.id]["goalTurns"], 30);
+        let page = store
+            .app_conversation(goaled.id, &json!({}), false, false)
+            .unwrap();
+        assert_eq!(page["goalStatus"], "notMet");
+        assert_eq!(page["goal"], "PR opened, CI green");
     }
 }
