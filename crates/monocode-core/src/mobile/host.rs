@@ -5702,6 +5702,7 @@ mod tests {
         let (host, events) = MobileHost::open(file.clone()).unwrap();
         host.set_flags_for_test(false, true);
         let mut row = peer_row("ab12");
+        row.read_sessions = true;
         row.accept_starts = true;
         row.accept_mono_create = true;
         row.accept_direct = true;

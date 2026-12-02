@@ -841,7 +841,7 @@ fn change_shows_the_rows_direct_switch_and_turning_it_off_is_saved(cx: &mut Test
     click(visual, "peer-confirm-ok");
     assert_eq!(
         events(&window, visual),
-        ["peer-access:row-1:Control:[\"p1\"]:[\"m1\"]:true:direct"]
+        ["peer-access:row-1:Control:[\"p1\"]:[\"m1\"]:true:false:direct"]
     );
     // Turning it off in Change is saved as off, which the host answers with a sweep.
     let mut row = linked("row-1");
@@ -860,6 +860,6 @@ fn change_shows_the_rows_direct_switch_and_turning_it_off_is_saved(cx: &mut Test
     click(visual, "peer-confirm-ok");
     assert_eq!(
         events(&window, visual).last().unwrap(),
-        "peer-access:row-1:Control:[\"p1\"]:[\"m1\"]:true"
+        "peer-access:row-1:Control:[\"p1\"]:[\"m1\"]:true:false"
     );
 }
