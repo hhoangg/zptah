@@ -91,7 +91,9 @@ pub struct PolicyFlags {
     pub show_push_content: bool,
     /// "Allow browser setup from the web": a web device with Control may turn a Mono's browser
     /// on or raise it (profile, trust level, origins), each time with a fresh passkey ticket
-    /// (`mono::browser::web_setup`). Off by default. Lowering never needs it.
+    /// (`mono::browser::web_setup`). Off by default. Lowering never needs it. Left out of the file
+    /// while off, so an earlier file is unchanged.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub remote_browser_setup: bool,
 }
 
