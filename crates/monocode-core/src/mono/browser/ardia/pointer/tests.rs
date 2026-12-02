@@ -347,6 +347,19 @@ fn same_identity_compares_what_a_click_would_reach() {
     with("view dpr", &|b| b.view.dpr = 2.0);
     with("view width", &|b| b.view.inner_w = 1000.0);
     with("flag", &|b| b.flags.covered = true);
+    with("path", &|b| b.top.as_mut().unwrap().path.push_str("x"));
+    with("input type", &|b| {
+        b.top.as_mut().unwrap().input_type = Some("password".into())
+    });
+    with("disabled", &|b| b.top.as_mut().unwrap().disabled = true);
+    with("target", &|b| {
+        b.interactive.as_mut().unwrap().target = Some("_blank".into())
+    });
+    with("autocomplete", &|b| {
+        b.interactive.as_mut().unwrap().autocomplete = Some("cc-number".into())
+    });
+    with("editable", &|b| b.top.as_mut().unwrap().editable = true);
+    with("file zone", &|b| b.top.as_mut().unwrap().file_zone = true);
     for (label, b) in cases {
         assert!(!same_identity(&a, &b), "{label}");
     }
@@ -644,6 +657,17 @@ fn an_acknowledgement_must_be_an_object() {
         assert!(parse_ack(&data(fixture)).is_ok());
     }
     assert!(parse_ack(&json!({})).is_ok());
+    assert!(parse_ack(&json!({"ok": true, "moved": {"x": 1}})).is_ok());
+    // An object that says it failed is not an acknowledgement, even when Ardia exited 0.
+    for failed in [
+        json!({"ok": false}),
+        json!({"success": false}),
+        json!({"error": "no such command"}),
+        json!({"ok": true, "error": "boom"}),
+    ] {
+        assert!(parse_ack(&failed).is_err(), "{failed}");
+    }
+    assert!(parse_ack(&json!({"error": null})).is_ok());
     for bad in [json!("ok"), json!([1]), Value::Null, json!(true), json!(3)] {
         let err = parse_ack(&bad).unwrap_err();
         assert!(err.to_string().starts_with(
@@ -810,6 +834,8 @@ fn plain(path: &str, r: Rect) -> ElementInfo {
         form_action: None,
         submit_text: None,
         disabled: false,
+        editable: false,
+        file_zone: false,
         pointer_events: None,
         cursor: None,
         rect: r,
@@ -1230,4 +1256,24 @@ fn verify_after_move_needs_the_same_element_and_an_exact_hover() {
         VerifyFailure::Changed.to_string(),
         "the element changed, take a new snapshot"
     );
+}
+
+#[test]
+fn the_point_script_looks_for_closed_shadow_hosts_editable_regions_and_file_zones() {
+    let s = point_script(10.0, 20.0).unwrap();
+    // A closed root hides itself: the script flags custom element tags and nameless leaves.
+    assert!(s.contains(r#"indexOf("-")>0"#), "custom element tag");
+    assert!(s.contains("customElements"), "registered custom element");
+    assert!(s.contains("H(T)||(I&&H(I))||((!I||cov)&&N(T))"), "shadow flag");
+    assert!(s.contains(r#"ce:g(e,"isContentEditable")===true"#), "editable");
+    assert!(s.contains("fl:W(e)"), "file zone");
+    assert!(s.contains("input[type=file]"));
+}
+
+#[test]
+fn a_point_reply_without_the_editable_and_file_fields_is_not_read() {
+    let mut v: Value = serde_json::from_str(POINT_BUTTON).unwrap();
+    let result = v["data"]["result"].as_str().unwrap().replace("\"ce\":false,", "");
+    v["data"]["result"] = json!(result);
+    assert_eq!(parse_point(&v).unwrap_err(), Unresolved::NoReply);
 }

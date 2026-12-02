@@ -587,6 +587,10 @@ pub(super) struct PEl {
     pub attrs: HashMap<String, String>,
     pub form: Option<usize>,
     pub disabled: bool,
+    /// `contenteditable` (what `isContentEditable` answers).
+    pub editable: bool,
+    /// The element is, holds or sits beside a `type=file` input.
+    pub file_zone: bool,
     /// A plain leaf the calibration may use.
     pub probe: bool,
 }
@@ -610,6 +614,8 @@ impl PEl {
             attrs: HashMap::new(),
             form: None,
             disabled: false,
+            editable: false,
+            file_zone: false,
             probe: false,
         }
     }
@@ -640,6 +646,14 @@ impl PEl {
     }
     pub fn attr(mut self, key: &str, value: &str) -> Self {
         self.attrs.insert(key.into(), value.into());
+        self
+    }
+    pub fn editable(mut self) -> Self {
+        self.editable = true;
+        self
+    }
+    pub fn file_zone(mut self) -> Self {
+        self.file_zone = true;
         self
     }
     pub fn interactive(mut self) -> Self {
@@ -771,7 +785,7 @@ impl PointFake {
             "tag": e.tag.to_uppercase(), "role": e.role, "label": e.label, "text": e.text,
             "type": attr("type"), "ac": attr("ac"), "name": attr("name"), "href": attr("href"),
             "target": attr("target"), "fi": e.form, "fa": attr("fa"), "sb": attr("sb"),
-            "disabled": e.disabled, "pe": "auto", "cursor": attr("cursor").unwrap_or("auto"),
+            "disabled": e.disabled, "ce": e.editable, "fl": e.file_zone, "pe": "auto", "cursor": attr("cursor").unwrap_or("auto"),
             "rect": e.rect, "path": e.path,
         })
     }
@@ -822,9 +836,28 @@ impl PointFake {
             "top": Self::el_json(top),
             "interactive": interactive.map(Self::el_json),
             "chain": chain,
-            "flags": {"iframe": top.frame, "shadow": top.shadow, "canvas": top.canvas, "covered": covered, "transform": top.transform},
+            "flags": {"iframe": top.frame, "shadow": Self::shadow_suspect(top, interactive, covered), "canvas": top.canvas, "covered": covered, "transform": top.transform},
         })
         .to_string()
+    }
+
+    /// What the point script's `shadow` flag says: an element that reports a shadow root, a custom
+    /// element tag (a closed root hides itself), or a nameless leaf with no interactive ancestor.
+    fn shadow_suspect(top: &PEl, interactive: Option<&PEl>, covered: bool) -> bool {
+        let custom = |e: &PEl| e.tag.contains('-');
+        let nameless_leaf = (interactive.is_none() || covered)
+            && top.text.is_none()
+            && top.label.is_none()
+            && !top.frame
+            && !top.canvas
+            && !matches!(
+                top.tag.to_uppercase().as_str(),
+                "IMG" | "INPUT" | "SELECT" | "TEXTAREA" | "HR" | "BR" | "SVG" | "VIDEO" | "AUDIO"
+                    | "CANVAS" | "PROGRESS" | "METER" | "HTML" | "BODY"
+            )
+            && top.rect[2] >= 4.0
+            && top.rect[3] >= 4.0;
+        top.shadow || custom(top) || interactive.is_some_and(custom) || nameless_leaf
     }
 
     fn probe_json(&self) -> String {

@@ -242,7 +242,20 @@ pub fn cancel_drag_cmds(neutral: DevicePoint) -> Result<Vec<Cmd>, PointerError> 
 /// not an acknowledgement.
 pub fn parse_ack(data: &Value) -> Result<(), PointerError> {
     match data {
-        Value::Object(_) => Ok(()),
+        Value::Object(map) => {
+            // An object that says it failed is not an acknowledgement, whatever the exit code was.
+            let failed = ["ok", "success"]
+                .iter()
+                .any(|k| map.get(*k) == Some(&Value::Bool(false)))
+                || map.get("error").is_some_and(|e| !e.is_null());
+            if failed {
+                Err(PointerError::Unexpected(
+                    "the reply to a mouse command says it failed".into(),
+                ))
+            } else {
+                Ok(())
+            }
+        }
         other => Err(PointerError::Unexpected(format!(
             "the reply to a mouse command was {}, not an object",
             kind_of(other)

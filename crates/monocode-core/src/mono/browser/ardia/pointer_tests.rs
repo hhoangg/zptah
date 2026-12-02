@@ -8,6 +8,7 @@ use super::pointer::scripts::{
     is_pointer_gate_script, CLICKABLE_SCRIPT, HOVER_SCRIPT, PROBE_SCRIPT,
 };
 use super::tests::no_limits;
+use crate::mono::browser::gate::Upstream;
 use super::upstream::{tool_definitions, POINTER_TOOLS};
 use crate::mono::browser::copy::{ActionDesc, PointTarget};
 use crate::mono::browser::risk::Category;
@@ -709,4 +710,263 @@ fn a_click_on_a_child_of_a_button_is_judged_as_the_button() {
     let cards = a.cards();
     assert_eq!(cards.len(), 1, "the button, not the span, was judged");
     assert!(cards[0].facts.categories.contains(&Category::Destructive));
+}
+
+// ---- Review findings of PR 145 ----
+
+const UL: &str = "html:1>body:2>ul:2";
+const LI: &str = "html:1>body:2>li:1";
+
+/// One harmless point click first, so the tab is calibrated and the log starts empty after it.
+fn calibrated(a: &Act) {
+    let (error, text) = click(a, 330.0, 220.0);
+    assert!(!error, "{text}");
+    let mut st = a.r.runner.lock();
+    st.pt.log.clear();
+    st.pt.clicks.clear();
+    st.pt.drops.clear();
+    st.pt.point_calls = 0;
+    st.act_sent.clear();
+}
+
+fn page_with(extra: Vec<PEl>) -> Vec<PEl> {
+    let mut els = vec![add()];
+    els.extend(drag_page());
+    els.extend(extra);
+    els
+}
+
+#[test]
+fn a_custom_element_host_is_blind_even_when_it_looks_like_a_plain_element() {
+    // A closed shadow root: the page shows the host, `shadowRoot` is null, so only the tag tells.
+    let host = PEl::new(
+        "html:1>body:2>delete-widget:5",
+        "DELETE-WIDGET",
+        [600.0, 400.0, 160.0, 40.0],
+    );
+    for level in [BrowserLevel::Act, BrowserLevel::FullAuto] {
+        let a = pa(level, vec![add(), host.clone()]);
+        let (error, text) = click(&a, 620.0, 410.0);
+        assert!(!error, "{text}");
+        let cards = a.cards();
+        assert_eq!(cards.len(), 1, "{level:?}: a closed shadow host asks");
+        assert!(cards[0].facts.categories.contains(&Category::BlindPointer));
+        assert!(matches!(
+            &cards[0].facts.action,
+            ActionDesc::PointClick {
+                target: PointTarget::Unresolved { .. },
+                ..
+            }
+        ));
+    }
+}
+
+#[test]
+fn a_nameless_textless_host_with_a_size_is_blind_but_a_named_one_is_not() {
+    let host = PEl::new("html:1>body:2>div:7", "DIV", [600.0, 400.0, 160.0, 40.0]);
+    let a = pa(BrowserLevel::Act, vec![host]);
+    let (error, text) = click(&a, 620.0, 410.0);
+    assert!(!error, "{text}");
+    assert!(a.cards()[0]
+        .facts
+        .categories
+        .contains(&Category::BlindPointer));
+    // The same box with a visible name is an ordinary element: no card.
+    let named = PEl::new("html:1>body:2>div:7", "DIV", [600.0, 400.0, 160.0, 40.0]).text("Notes");
+    let b = pa(BrowserLevel::Act, vec![named]);
+    let (error, text) = click(&b, 620.0, 410.0);
+    assert!(!error, "{text}");
+    assert!(b.cards().is_empty());
+}
+
+#[test]
+fn a_drop_target_that_changes_with_the_button_down_cancels_the_drag() {
+    let a = pa(BrowserLevel::Act, drag_page());
+    calibrated(&a);
+    // The probes of one drag: both ends, both ends again, the two moves, then the drop check (7).
+    a.r.runner.lock().pt.point_hooks.insert(
+        7,
+        Box::new(|st| {
+            // The page builds an overlay on dragenter.
+            st.pt.els.push(
+                PEl::new("html:1>body:2>div:9", "DIV", [700.0, 300.0, 200.0, 100.0])
+                    .text("Share publicly")
+                    .interactive()
+                    .z(9),
+            );
+        }),
+    );
+    let (error, text) = a.call(
+        "browser_drag",
+        json!({"from": {"x": 750, "y": 130}, "to": {"x": 800, "y": 350}}),
+    );
+    assert!(error && text == "the element changed, take a new snapshot", "{text}");
+    let st = a.r.runner.lock();
+    assert!(
+        st.act_sent.iter().any(|c| c == &["press", "Escape"]),
+        "Escape cancels the drag: {:?}",
+        st.act_sent
+    );
+    assert!(st.pt.clicks.is_empty());
+    assert!(
+        st.pt.drops.iter().all(|(_, to)| to.as_deref() != Some("html:1>body:2>div:9")
+            && to.as_deref() != Some(UL)),
+        "the button was released away from the drop target: {:?}",
+        st.pt.drops
+    );
+    assert_eq!(st.pt.log.last().map(String::as_str), Some("mouse up left"));
+}
+
+#[test]
+fn dropping_into_a_contenteditable_is_typing_text_the_gate_cannot_see() {
+    let compose = PEl::new("html:1>body:2>div:3", "DIV", [700.0, 500.0, 200.0, 100.0])
+        .editable()
+        .interactive();
+    let a = pa(BrowserLevel::Act, page_with(vec![compose]));
+    a.up.note_read(
+        0,
+        "https://mail.example/inbox",
+        "confidential statement reference 1234567890",
+    );
+    let (error, text) = a.call(
+        "browser_drag",
+        json!({"from": {"x": 750, "y": 130}, "to": {"x": 800, "y": 520}}),
+    );
+    assert!(!error, "{text}");
+    let cards = a.cards();
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    assert!(
+        cards[0].facts.categories.contains(&Category::Tainted),
+        "{:?}",
+        cards[0].facts.categories
+    );
+}
+
+#[test]
+fn dropping_onto_a_list_after_a_foreign_read_is_not_tainted() {
+    let a = pa(BrowserLevel::Act, drag_page());
+    a.up.note_read(0, "https://mail.example/inbox", "confidential statement reference 1234567890");
+    let (error, text) = a.call(
+        "browser_drag",
+        json!({"from": {"x": 750, "y": 130}, "to": {"x": 800, "y": 350}}),
+    );
+    assert!(!error, "{text}");
+    assert!(a.cards().is_empty(), "{:?}", a.cards());
+}
+
+#[test]
+fn dropping_on_an_upload_zone_by_name_or_next_to_a_file_input_always_asks() {
+    for zone in [
+        PEl::new("html:1>body:2>div:3", "DIV", [700.0, 500.0, 200.0, 100.0])
+            .text("Upload files here")
+            .interactive(),
+        PEl::new("html:1>body:2>div:3", "DIV", [700.0, 500.0, 200.0, 100.0])
+            .text("Attach")
+            .file_zone()
+            .interactive(),
+    ] {
+        let a = pa(BrowserLevel::Act, page_with(vec![zone]));
+        let (error, text) = a.call(
+            "browser_drag",
+            json!({"from": {"x": 750, "y": 130}, "to": {"x": 800, "y": 520}}),
+        );
+        assert!(!error, "{text}");
+        let cards = a.cards();
+        assert_eq!(cards.len(), 1, "{cards:?}");
+        assert!(cards[0].facts.categories.contains(&Category::Upload));
+    }
+}
+
+/// Stops the turn while the call that is hanging is in flight, and returns the call's answer.
+fn stop_while_hanging(a: &Act, needle: &str, tool: &str, args: serde_json::Value) -> String {
+    a.r.runner.lock().hang_on = Some(needle.into());
+    let worker = std::thread::spawn({
+        let up = a.up.clone();
+        move || super::tests::call(&up, tool, args)
+    });
+    assert!(super::tests::wait_until(|| a.r.runner.lock().hanging == 1));
+    a.r.runner.lock().hang_on = None;
+    a.up.stop_turn(0);
+    let (error, text) = worker.join().unwrap();
+    assert!(error, "{text}");
+    text
+}
+
+fn released_away_from_the_source(a: &Act) {
+    let st = a.r.runner.lock();
+    assert!(
+        st.act_sent.iter().any(|c| c == &["press", "Escape"]),
+        "{:?}",
+        st.act_sent
+    );
+    assert!(st.pt.clicks.is_empty(), "the source was clicked: {:?}", st.pt.clicks);
+    let n = st.pt.log.len();
+    assert!(n >= 2, "{:?}", st.pt.log);
+    assert!(st.pt.log[n - 2].starts_with("mouse move"), "{:?}", st.pt.log);
+    assert_eq!(st.pt.log[n - 1], "mouse up left", "{:?}", st.pt.log);
+    assert!(
+        st.pt.drops.iter().all(|(_, to)| to.as_deref() != Some(UL) && to.as_deref() != Some(LI)),
+        "{:?}",
+        st.pt.drops
+    );
+}
+
+#[test]
+fn a_stop_in_the_middle_of_a_drag_releases_the_button_away_from_the_source() {
+    let a = pa(BrowserLevel::Act, drag_page());
+    calibrated(&a);
+    let text = stop_while_hanging(
+        &a,
+        "mouse up",
+        "browser_drag",
+        json!({"from": {"x": 750, "y": 130}, "to": {"x": 800, "y": 350}}),
+    );
+    assert!(text.contains("stopped the browser"), "{text}");
+    released_away_from_the_source(&a);
+}
+
+#[test]
+fn a_stop_during_the_press_itself_still_releases_the_button() {
+    let a = pa(BrowserLevel::Act, drag_page());
+    calibrated(&a);
+    let text = stop_while_hanging(
+        &a,
+        "mouse down",
+        "browser_drag",
+        json!({"from": {"x": 750, "y": 130}, "to": {"x": 800, "y": 350}}),
+    );
+    assert!(text.contains("stopped the browser"), "{text}");
+    released_away_from_the_source(&a);
+}
+
+#[test]
+fn a_lost_ardia_during_the_press_still_runs_the_release_sequence() {
+    let a = pa(BrowserLevel::Act, drag_page());
+    calibrated(&a);
+    a.r.runner.lock().pt.fail_mouse = Some(("down".into(), FailKind::Gone));
+    let (error, text) = a.call(
+        "browser_drag",
+        json!({"from": {"x": 750, "y": 130}, "to": {"x": 800, "y": 350}}),
+    );
+    assert!(error && text.contains("NOT repeated"), "{text}");
+    let st = a.r.runner.lock();
+    assert!(st.act_sent.iter().any(|c| c == &["press", "Escape"]), "{:?}", st.act_sent);
+    assert_eq!(st.pt.log.iter().filter(|l| *l == "mouse down left").count(), 1);
+}
+
+#[test]
+fn the_blind_card_count_resets_only_when_the_user_speaks() {
+    let a = act_page();
+    for n in 1..=3 {
+        let (error, text) = click(&a, 850.0, 150.0);
+        assert!(!error, "{n}: {text}");
+    }
+    // An automation run, or another Mono's message, is not the user speaking.
+    a.up.run_started_by(0, "run the nightly report", false);
+    let (error, text) = click(&a, 850.0, 150.0);
+    assert!(error && text.contains("already asked about 3"), "{text}");
+    // The user typing resets it.
+    a.up.run_started_by(0, "go on", true);
+    let (error, text) = click(&a, 850.0, 150.0);
+    assert!(!error, "{text}");
 }

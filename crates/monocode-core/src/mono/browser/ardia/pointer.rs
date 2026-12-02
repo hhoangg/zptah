@@ -1,7 +1,7 @@
 //! The pure core of the coordinate (pointer) tools: no process, no page, no clock.
 //!
 //! Everything here is a function of the replies a page or Ardia gave, so it is tested from fixtures
-//! and a fake page (design spec `/tmp/ardia-full-gate-spec.md`, sections 6, 7 and 16).
+//! and a fake page (design spec `docs/superpowers/specs/2026-12-02-ardia-full-gate.md`, sections 6, 7 and 16).
 //!
 //! * [`adapter`]: the ONLY place with Ardia pointer syntax and reply parsing (assumed, to verify).
 //! * [`scripts`]: the fixed `eval --isolated` scripts the gate sends (they read the DOM only).

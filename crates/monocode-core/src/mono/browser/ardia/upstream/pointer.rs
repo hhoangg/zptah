@@ -348,6 +348,8 @@ fn role_of(el: &ElementInfo) -> String {
             "range" => "slider",
             _ => "textbox",
         },
+        // A `contenteditable` region is a text box to the user (a compose box, a rich editor).
+        _ if el.editable => "textbox",
         _ => "",
     }
     .to_owned()
@@ -365,17 +367,18 @@ enum DropKind {
 }
 
 fn drop_kind(el: &ElementInfo, role: &str) -> DropKind {
-    let file = el
-        .input_type
-        .as_deref()
-        .is_some_and(|t| t.eq_ignore_ascii_case("file"));
+    let file = el.file_zone
+        || el
+            .input_type
+            .as_deref()
+            .is_some_and(|t| t.eq_ignore_ascii_case("file"));
     let zone = [&el.text, &el.label, &el.name]
         .into_iter()
         .flatten()
         .any(|t| {
             t.to_lowercase()
                 .split(|c: char| !c.is_alphanumeric())
-                .any(|w| w == "drop" || w == "dropzone")
+                .any(|w| matches!(w, "drop" | "dropzone" | "upload"))
         });
     if file || zone {
         DropKind::Upload
@@ -520,6 +523,14 @@ enum EndRole {
 /// What one end of the call came to.
 struct Judgement {
     ev: Evaluation,
+}
+
+/// What the drop end of a drag is, asked with the button down.
+enum DropCheck {
+    Same,
+    Changed,
+    /// The call was stopped while asking; the text is what the Mono is told.
+    Stopped(String),
 }
 
 /// How the call was decided.
@@ -1024,8 +1035,40 @@ impl ArdiaUpstream {
         let watch = self.watch_before(id, tab);
         let mut pressed = false;
         for (n, cmd) in cmds.iter().enumerate() {
+            let word = cmd.words.get(1).copied();
+            // The drop end is checked again with the button down, right before it is released: a
+            // page can build an overlay or a drop zone on `dragenter`, so the element under the
+            // pointer now may not be the one that was classified (spec 6.6).
+            if word == Some(adapter::UP) && matches!(call, Call::Drag { .. }) && pressed {
+                let outcome = self.drop_check(id, &aims[1], &second[1]);
+                if !matches!(outcome, DropCheck::Same) {
+                    self.release_at_neutral(id, &calibration);
+                    let _ = self.watch_after(id, tab, watch);
+                    return Err(match outcome {
+                        DropCheck::Stopped(text) => text,
+                        _ => self.changed(
+                            id,
+                            call,
+                            &ctx,
+                            &ev,
+                            decision,
+                            &approval_id,
+                            &resolved_line,
+                            "the element under the drop point is not the one that was classified, the drag was cancelled",
+                        ),
+                    });
+                }
+            }
             if let Err(failure) = self.send_cmd(id, cmd) {
-                if pressed {
+                // A `down` that was killed or lost may have pressed the button: the outcome is
+                // unknown, so the release sequence runs as if it had (only a refusal, or a call
+                // that never started, is known not to have pressed).
+                let down_unknown = word == Some(adapter::DOWN)
+                    && !matches!(
+                        failure,
+                        SendErr::Failure(Failure::Refused { .. } | Failure::BudgetSpent)
+                    );
+                if pressed || down_unknown {
                     self.release_at_neutral(id, &calibration);
                 }
                 let effects = self.watch_after(id, tab, watch);
@@ -1042,7 +1085,7 @@ impl ArdiaUpstream {
                     &effects.lines(),
                 ));
             }
-            match cmd.words.get(1).copied() {
+            match word {
                 Some(adapter::DOWN) => pressed = true,
                 Some(adapter::UP) => pressed = false,
                 _ => {}
@@ -1227,6 +1270,26 @@ impl ArdiaUpstream {
             format!("{STOPPED} The last action may or may not have run: look at the page before trying anything again.\n{cleanup}")
         } else {
             format!("The result of this action is unknown: Ardia stopped answering after the command was sent, so it may or may not have run. It was NOT repeated. Look at the page (browser_snapshot) before trying again.\n{cleanup}")
+        }
+    }
+
+    /// Asks about the drop end of a drag with the button down: still the classified element?
+    fn drop_check(&self, id: i64, aim: &Aim, second: &PointInfo) -> DropCheck {
+        let third = match self.point_probe(id, aim.css) {
+            Ok(Ok(third)) => third,
+            Ok(Err(_)) => return DropCheck::Changed,
+            Err(text) if text == STOPPED => return DropCheck::Stopped(text),
+            Err(_) => return DropCheck::Changed,
+        };
+        let hover = match self.eval_gate(id, HOVER_SCRIPT) {
+            Ok(data) => parse_hover(&data),
+            Err(text) if text == STOPPED => return DropCheck::Stopped(text),
+            Err(_) => return DropCheck::Changed,
+        };
+        if verify_after_move(second, &third, hover.as_deref()).is_ok() {
+            DropCheck::Same
+        } else {
+            DropCheck::Changed
         }
     }
 

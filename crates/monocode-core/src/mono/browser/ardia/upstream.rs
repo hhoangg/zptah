@@ -1591,9 +1591,12 @@ impl Upstream for ArdiaUpstream {
                 c.stopped = false;
                 c.cancel = CancelToken::new();
             }
-            if words {
-                // The blind pointer cards of the last turn do not count against this one.
+            if words && typed_by_user {
+                // The blind pointer cards count until the user speaks again: an automation run or
+                // another Mono's message does not reset them.
                 c.pointer.new_turn();
+            }
+            if words {
                 c.user_messages.push(user_message.to_owned());
                 let extra = c.user_messages.len().saturating_sub(50);
                 c.user_messages.drain(..extra);

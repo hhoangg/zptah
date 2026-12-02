@@ -53,8 +53,10 @@ mouse`, `drag` and key-chord semantics are known from the owner's words only (`g
 mouse`, `elementFromPoint` and `drag` finds nothing in `BD` or the specs). The design survives that
 gap in three ways: unknown commands ask (section 8), coordinate actions check themselves at run time
 on the owner's machine (section 6.0 and 6.1), and chords are classified by what they would do if the
-browser handled them (section 10). Section 19 lists what to confirm; two answers are preconditions to
-merging phase 1 (items 2 and 3, the mouse and drag syntax and the coordinate system).
+browser handled them (section 10). Section 19 lists what to confirm; two answers (items 2 and 3, the
+mouse and drag syntax and the coordinate system) were first written as preconditions to merging phase 1.
+Owner decision 2026-12-02: phase 1 merges first, fail closed, and the syntax and coordinate system are
+verified with real Ardia in a local session before any release (section 17).
 
 ## 2. Current state (verified on main)
 
@@ -978,8 +980,11 @@ Each phase is releasable, adds to the registry only and keeps earlier behavior.
   (6.5), the cards `PointClick` and `Drag`, the audit fields, the `blind_pointer` category with the
   session grant of 5.1 and the blind-click guard; (c) the registry module with the existing tools
   moved in with no behavior change, the two-way tests, and `answers_itself` honoring `Tier::Always`.
-  **Hard preconditions to merge phase 1 code:** the syntax and coordinate space of `ardia browse mouse`
-  and drag (section 19, items 2 and 3) are confirmed by the owner or by the spike. The calibration is
+  **Preconditions of phase 1 (owner decision 2026-12-02):** phase 1 merges first, fail closed, and the
+  syntax and coordinate system of `ardia browse mouse` and drag (section 19, items 2 and 3) are verified
+  with real Ardia in a local session before any release. Until that session the pointer tools are
+  unverified against real Ardia: every reply that is not understood, and a calibration that does not
+  match, turn the feature off for the tab (nothing is pressed). The calibration is
   what makes the code safe whatever the coordinate answer is (a wrong coordinate space turns the
   feature off for the tab, never into a wrong click). Whether chords go to the browser UI (item 5) is
   **not** a phase 1 precondition: chords are not in phase 1 and the chord table is safe either way; it
@@ -1036,8 +1041,9 @@ Still open:
 
 The sandbox that wrote this spec had no Ardia and did not run it. Everything below is **not**
 established by the repository and must be confirmed with the owner, or by the phase 0 spike, before
-the phase that needs it. Items marked **precondition** (items 2 and 3) must be answered before phase 1
-code merges.
+the phase that needs it. Items marked **precondition** (items 2 and 3) must be verified with real Ardia
+in a local session before any release that contains phase 1 (owner decision 2026-12-02: the phase 1 code
+merges first and fails closed until then).
 The design does not depend on any single answer, because an unknown command asks (section 8) and
 coordinate actions verify themselves (section 6.0).
 

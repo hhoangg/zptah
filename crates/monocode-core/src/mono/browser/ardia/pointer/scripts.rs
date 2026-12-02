@@ -29,6 +29,10 @@ macro_rules! js_helpers {
 const POINT_HEAD: &str = "var __PT=[";
 
 /// The fixed body of the point script, a `JSON.stringify` expression (the value `eval` returns).
+/// The `shadow` flag is also set for a CLOSED shadow root, which the page does not show
+/// (`elementsFromPoint` returns the host, `shadowRoot` is null and `getRootNode` is the document):
+/// a custom element tag (a name with a dash, or one registered), and a nameless, textless leaf
+/// with a size that has no interactive ancestor, are treated as a possible host.
 /// It answers for `document.elementsFromPoint`: the top element and its nearest interactive
 /// ancestor (or the interactive element it covers), the chain, the view values and the flags.
 const POINT_BODY: &str = concat!(
@@ -40,13 +44,16 @@ const POINT_BODY: &str = concat!(
     r#"function S(e){return /^(A|BUTTON|INPUT|SELECT|TEXTAREA|SUMMARY|OPTION|LABEL)$/.test(g(e,"tagName"))||A(e,"role")!==null||A(e,"tabindex")!==null||A(e,"onclick")!==null||A(e,"contenteditable")!==null}"#,
     r#"function F(e){try{var c=getComputedStyle(e);return c.transform!=="none"||c.perspective!=="none"||c.filter!=="none"||(c.zoom!==undefined&&c.zoom!==""&&c.zoom!=="1")}catch(z){return true}}"#,
     r#"function B(f){var b=Element.prototype.querySelector.call(f,'button:not([type]),button[type=submit],input[type=submit],input[type=image]');return b?(X(b)||A(b,"value")||A(b,"aria-label")||"").slice(0,80):null}"#,
-    r#"function E(e){var c=getComputedStyle(e),t=g(e,"tagName").toUpperCase(),f=Element.prototype.closest.call(e,"form"),ty=A(e,"type"),tx=X(e);if(!tx&&t==="INPUT"&&/^(submit|button|reset)$/.test(ty||""))tx=(A(e,"value")||"").slice(0,80);return{tag:t,role:A(e,"role"),label:A(e,"aria-label"),text:tx,type:ty,ac:A(e,"autocomplete"),name:A(e,"name"),href:U(A(e,"href")),target:A(e,"target"),fi:f?Array.prototype.indexOf.call(Document.prototype.querySelectorAll.call(D,"form"),f):null,fa:(f&&/^(BUTTON|INPUT)$/.test(t))?U(A(e,"formaction")!==null?A(e,"formaction"):(A(f,"action")||"")):null,sb:f?B(f):null,disabled:A(e,"disabled")!==null||A(e,"aria-disabled")==="true",pe:c.pointerEvents,cursor:c.cursor,rect:Z(R(e)),path:P(e)}}"#,
+    r#"function W(e){try{var q='input[type=file]',p=g(e,"parentNode"),l=Element.prototype.closest.call(e,"label");return/^INPUT$/i.test(g(e,"tagName"))&&A(e,"type")==="file"||!!Element.prototype.querySelector.call(e,q)||!!(p&&g(p,"nodeType")===1&&(A(p,"type")==="file"||Element.prototype.querySelector.call(p,q)))||!!(l&&Element.prototype.querySelector.call(l,q))}catch(z){return true}}"#,
+    r#"function H(e){try{var t=g(e,"tagName").toLowerCase(),m=window.customElements;return t.indexOf("-")>0||!!(m&&m.get(t))}catch(z){return true}}"#,
+    r#"function N(e){try{var t=g(e,"tagName").toLowerCase();if(/^(img|input|select|textarea|hr|br|svg|video|audio|canvas|progress|meter|html|body)$/.test(t))return false;var r=R(e);return r.width>=4&&r.height>=4&&!g(e,"firstElementChild")&&X(e)===""&&A(e,"aria-label")===null&&A(e,"title")===null&&A(e,"alt")===null}catch(z){return true}}"#,
+    r#"function E(e){var c=getComputedStyle(e),t=g(e,"tagName").toUpperCase(),f=Element.prototype.closest.call(e,"form"),ty=A(e,"type"),tx=X(e);if(!tx&&t==="INPUT"&&/^(submit|button|reset)$/.test(ty||""))tx=(A(e,"value")||"").slice(0,80);return{tag:t,role:A(e,"role"),label:A(e,"aria-label"),text:tx,type:ty,ac:A(e,"autocomplete"),name:A(e,"name"),href:U(A(e,"href")),target:A(e,"target"),fi:f?Array.prototype.indexOf.call(Document.prototype.querySelectorAll.call(D,"form"),f):null,fa:(f&&/^(BUTTON|INPUT)$/.test(t))?U(A(e,"formaction")!==null?A(e,"formaction"):(A(f,"action")||"")):null,sb:f?B(f):null,disabled:A(e,"disabled")!==null||A(e,"aria-disabled")==="true",ce:g(e,"isContentEditable")===true,fl:W(e),pe:c.pointerEvents,cursor:c.cursor,rect:Z(R(e)),path:P(e)}}"#,
     r#"for(n=T;n&&g(n,"nodeType")===1;n=g(n,"parentNode")){if(S(n)){I=n;break}}"#,
     r#"if(!I&&getComputedStyle(T).cursor==="pointer"){I=T;while((n=g(I,"parentNode"))&&g(n,"nodeType")===1&&getComputedStyle(n).cursor==="pointer")I=n}"#,
     r#"if(!I){for(k=1;k<L.length;k++){if(S(L[k])&&!Node.prototype.contains.call(L[k],T)){I=L[k];cov=true;break}}}"#,
     r#"for(n=T;n&&g(n,"nodeType")===1;n=g(n,"parentNode")){if(F(n)){tr=true;break}}"#,
     r#"var tg=g(T,"tagName").toUpperCase();"#,
-    r#"return{pt:[x,y],view:V(),top:E(T),interactive:I?E(I):null,chain:L.slice(0,12).map(P),flags:{iframe:/^(IFRAME|FRAME|OBJECT|EMBED)$/.test(tg),shadow:!!g(T,"shadowRoot")||Node.prototype.getRootNode.call(T)!==D,canvas:tg==="CANVAS",covered:cov,transform:tr}}"#,
+    r#"return{pt:[x,y],view:V(),top:E(T),interactive:I?E(I):null,chain:L.slice(0,12).map(P),flags:{iframe:/^(IFRAME|FRAME|OBJECT|EMBED)$/.test(tg),shadow:!!g(T,"shadowRoot")||Node.prototype.getRootNode.call(T)!==D||H(T)||(I&&H(I))||((!I||cov)&&N(T)),canvas:tg==="CANVAS",covered:cov,transform:tr}}"#,
     "}catch(z){return null}})())"
 );
 

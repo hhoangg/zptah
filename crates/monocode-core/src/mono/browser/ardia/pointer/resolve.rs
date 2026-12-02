@@ -86,6 +86,10 @@ pub struct ElementInfo {
     /// Text of the form's default submit button.
     pub submit_text: Option<String>,
     pub disabled: bool,
+    /// The element is editable (`contenteditable`, inherited): a text field to the user.
+    pub editable: bool,
+    /// The element is, holds, or sits beside a `type=file` input: a file drop zone.
+    pub file_zone: bool,
     pub pointer_events: Option<String>,
     pub cursor: Option<String>,
     pub rect: Rect,
@@ -237,6 +241,8 @@ fn element_of(v: &Value) -> Result<ElementInfo, ()> {
         form_action: opt_str(v, "fa", MAX_URL)?,
         submit_text: opt_str(v, "sb", MAX_TEXT)?,
         disabled: flag(v, "disabled")?,
+        editable: flag(v, "ce")?,
+        file_zone: flag(v, "fl")?,
         pointer_events: opt_str(v, "pe", MAX_FIELD)?,
         cursor: opt_str(v, "cursor", MAX_FIELD)?,
         rect: rect_of(&v["rect"])?,
@@ -357,6 +363,13 @@ fn same_element(a: &ElementInfo, b: &ElementInfo) -> bool {
         && a.name == b.name
         && a.href == b.href
         && a.form_action == b.form_action
+        && a.path == b.path
+        && a.input_type == b.input_type
+        && a.disabled == b.disabled
+        && a.editable == b.editable
+        && a.file_zone == b.file_zone
+        && a.target == b.target
+        && a.autocomplete == b.autocomplete
         && a.rect.rounded() == b.rect.rounded()
 }
 

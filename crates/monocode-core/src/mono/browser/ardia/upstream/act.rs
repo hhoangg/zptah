@@ -301,7 +301,7 @@ impl ArdiaUpstream {
         self.with_trust(session, |state, _| state.begin_run(message));
     }
     /// What the Mono read is remembered (in memory), to spot it being sent to another site.
-    pub(super) fn note_read(&self, session: i64, url: &str, text: &str) {
+    pub(in crate::mono::browser::ardia) fn note_read(&self, session: i64, url: &str, text: &str) {
         self.with_trust(session, |state, _| state.note_read(url, text));
     }
 
