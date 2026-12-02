@@ -20,12 +20,14 @@ impl Shell {
         let profiles = monos.update(cx, |monos, cx| monos.mobile_browser_profiles(cx));
         cx.spawn(async move |_, cx| {
             let profiles = profiles.await;
-            let result = monos.update(cx, |monos, _| {
-                if let Ok(profiles) = profiles {
-                    monos.remember_browser_profiles(profiles);
-                }
-                monos.mobile_browser_settings(&id)
-            });
+            let result = monos
+                .update(cx, |monos, _| {
+                    if let Ok(profiles) = profiles {
+                        monos.remember_browser_profiles(profiles);
+                    }
+                    monos.mobile_browser_settings(&id)
+                })
+                .unwrap_or_else(|_| Err("Mono is no longer available".to_owned()));
             request.reply(result.map_err(Failure::from));
         })
         .detach();

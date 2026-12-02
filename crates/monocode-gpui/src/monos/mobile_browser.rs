@@ -2,6 +2,7 @@
 //! happen is decided by `monocode_core::mono::browser::web_setup` (lowering with Control only,
 //! raising with the desktop's toggle and a verified passkey ticket); this applies it to the roster
 //! like a change made on the Browser page, and writes it to the Mono's browser activity log.
+use super::browser_ui::BrowserOps;
 use super::*;
 use gpui::Task;
 use monocode_core::mono::browser::ardia::ArdiaProfile;

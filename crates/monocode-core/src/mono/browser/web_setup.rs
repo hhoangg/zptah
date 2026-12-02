@@ -100,7 +100,7 @@ impl Refusal {
     /// The text for the device.
     pub fn message(&self) -> &'static str {
         match self {
-            Refusal::Invalid(text) => text,
+            Refusal::Invalid(text) => *text,
             Refusal::UnknownProfile => "Choose a browser profile the computer knows",
             Refusal::SetupOff => "Turn on \"Allow browser setup from the web\" on the computer",
             Refusal::TicketRequired => "Confirm with your passkey again",
