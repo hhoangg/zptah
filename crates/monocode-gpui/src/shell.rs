@@ -7024,7 +7024,16 @@ impl Shell {
             mark.update(cx, |mark, cx| mark.set_size(side, cx));
         }
         let work_item = self.work_item_badge(id, compact, cx);
-        let has_badges = work_item.is_some() || mode.is_some();
+        // A session started with a goal: the mark follows the open view, which holds the status
+        // as the last run left it (a session not opened since the app started shows it once opened).
+        let goal_mark = self.sessions.get(&id).and_then(|view| {
+            view.read(cx)
+                .settings
+                .goal
+                .as_ref()
+                .map(|goal| crate::goal_badge::mark(("session-goal", id as usize), goal, 14.))
+        });
+        let has_badges = work_item.is_some() || mode.is_some() || goal_mark.is_some();
         let session = self.session_metadata(id, cx);
         let active = self.selected_sessions.contains(&id)
             || (self.workspace.active == Some(id)
@@ -7183,6 +7192,7 @@ impl Shell {
             .items_center()
             .gap_1()
             .flex_shrink_0()
+            .children(goal_mark)
             .children(work_item)
             // Marked on the right like a linked issue or PR, in its mode's colour.
             .when_some(mode, |d, (glyph, color, label)| {

@@ -35,7 +35,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "accounts.list"=>"provider",
         "sessions.list"|"folders.list"|"worktrees.list"=>"project",
         "sessions.read"=>"sessionId project before limit maxChars",
-        "sessions.start"=>"proposalId prompt project harness model modelSettings effort runtimeMode title draft reveal workspaceMode worktreeBase worktreeCwd placement besideSessionId notifyOnComplete completionDelivery parentSessionId folderName folderId target account",
+        "sessions.start"=>"proposalId prompt project harness model modelSettings effort runtimeMode title draft reveal workspaceMode worktreeBase worktreeCwd placement besideSessionId notifyOnComplete completionDelivery parentSessionId folderName folderId target account goal goalMaxTurns",
         action if action.starts_with("cloud.") => {
             cloud_fields = cloud::fields(action).ok_or("Unknown app action. Run app help")?;
             cloud_fields.as_str()
@@ -179,6 +179,8 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "parentSessionId",
             // sessions.start target; checked by validate_target.
             "target",
+            // A whole number; checked by goal::validate_input.
+            "goalMaxTurns",
             // A workflow definition and its input values are objects.
             "workflow",
             "values",
@@ -238,6 +240,10 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
                 return Err(format!("{key} is at most {TERMINAL_INPUT_MAX} bytes"));
             }
         }
+    }
+    // `sessions.start` is the only action that takes a goal.
+    if action == "sessions.start" {
+        crate::goal::validate_input(input)?;
     }
     if let Some(account) = input.get("account") {
         let account = account.as_str().unwrap_or_default();
@@ -378,6 +384,48 @@ mod tests {
         assert!(!is_format_char('\u{301}') && !is_format_char('\u{3000}'));
         for c in ['a', ' ', 'é', 'ệ', '日', '😀', '-', '\\', '·'] {
             assert!(!is_format_char(c), "{c}");
+        }
+    }
+    #[test]
+    fn a_goal_is_checked_before_anything_is_created() {
+        let ok = |input| validate("sessions.start", &input);
+        assert!(ok(json!({"prompt":"x","goal":"PR opened, CI green"})).is_ok());
+        assert!(
+            ok(json!({"prompt":"x","harness":"claude","goal":"done","goalMaxTurns":50})).is_ok()
+        );
+        for (input, why) in [
+            (
+                json!({"prompt":"x","harness":"codex","goal":"done"}),
+                "Claude sessions",
+            ),
+            (json!({"prompt":"x","goal":""}), "empty"),
+            (json!({"prompt":"x","goal":"   "}), "empty"),
+            (json!({"prompt":"x","goal":"a".repeat(501)}), "at most 500"),
+            (json!({"prompt":"x","goal":5}), "must be text"),
+            (
+                json!({"prompt":"x","goal":"done","goalMaxTurns":0}),
+                "1 to 500",
+            ),
+            (
+                json!({"prompt":"x","goal":"done","goalMaxTurns":501}),
+                "1 to 500",
+            ),
+            (
+                json!({"prompt":"x","goal":"done","goalMaxTurns":"9"}),
+                "1 to 500",
+            ),
+            (json!({"prompt":"x","goalMaxTurns":9}), "requires goal"),
+            (
+                json!({"prompt":"x","goal":"done","target":{"kind":"sandbox"}}),
+                "cloud sessions",
+            ),
+        ] {
+            let error = ok(input).unwrap_err();
+            assert!(error.contains(why), "{why}: {error}");
+        }
+        // Only a start takes a goal.
+        for action in ["sessions.send", "sessions.draft"] {
+            assert!(validate(action, &json!({"sessionId":1,"prompt":"x","goal":"done"})).is_err());
         }
     }
     #[test]

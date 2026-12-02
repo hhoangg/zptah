@@ -229,7 +229,7 @@ fn the_prompt_and_help_describe_each_delivery_and_habit_reporting() {
     assert!(!bridge::HELP.contains("Ignored for drafts"));
     for needle in [
         "accounts.list {provider?}",
-        "target?,account?}",
+        "target?,account?,goal?,goalMaxTurns?}",
         "sessions.start account:",
         "NEW codespace or sandbox only",
         "the account belongs to the instance",
@@ -952,4 +952,37 @@ fn a_monos_rules_name_the_chief_only_while_it_is_on() {
         files::content_hash(&on),
         "the rules hash changes with the toggle"
     );
+}
+#[test]
+fn the_help_and_the_rules_guide_monos_to_give_delegated_work_a_goal() {
+    let rules = instructions(&Mono::default(), std::path::Path::new("/bin/app"));
+    // The rules: a goal for multi-step work, none for quick lookups, Claude only, bounded.
+    for needle in [
+        "## Goals",
+        "PR opened, CI green",
+        "no sandbox of mine left in sbx --cloud ls",
+        "Do not pass a goal for a quick lookup",
+        "only for Claude sessions",
+        "goalMaxTurns",
+    ] {
+        assert!(rules.contains(needle), "the rules lack {needle}");
+    }
+    // The help: the inputs, the Claude-only refusal, the limit and the fields it reports.
+    for needle in [
+        "goal?,goalMaxTurns?}",
+        "sessions.start goal:",
+        "Do not pass one for a quick lookup",
+        "goal is only supported for Claude sessions",
+        "(1 to 500, default 200",
+        "goalStatus",
+        "goalReason",
+        "[Goal met: ...]",
+    ] {
+        assert!(bridge::HELP.contains(needle), "the help lacks {needle}");
+    }
+    // The tool description a Mono reads carries the help.
+    let tools = bridge::tool_definitions_for(false);
+    assert!(tools[0]["description"]
+        .as_str()
+        .is_some_and(|d| d.contains("sessions.start goal:")));
 }

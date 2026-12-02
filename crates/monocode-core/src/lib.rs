@@ -22,6 +22,7 @@ pub mod follow_up;
 pub mod git;
 pub mod git_credentials;
 pub mod github_star;
+pub mod goal;
 pub mod harness_updates;
 pub mod inbox;
 pub mod mobile;

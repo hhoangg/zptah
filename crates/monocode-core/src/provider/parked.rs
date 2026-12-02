@@ -352,9 +352,12 @@ pub(super) fn put(wire: Wire, mut protocol: Protocol) {
     if LIMIT.load(Ordering::Relaxed) == 0
         || protocol.request.provider_id.is_none()
         || !protocol.claude_unstarted_steers.is_empty()
+        // A run the turn limit stopped leaves the CLI mid-goal.
+        || protocol.goal_stopped
     {
         return;
     }
+    protocol.goal_active = false;
     if !process::may_park(wire.epoch) {
         return;
     }

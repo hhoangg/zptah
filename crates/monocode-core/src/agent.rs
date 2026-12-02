@@ -99,6 +99,9 @@ pub struct Settings {
     pub browser_unavailable: Option<String>,
     pub account: crate::accounts::Profile,
     pub usage_limit: Option<crate::usage::Limit>,
+    /// The completion condition of a Claude session (`/goal`) with its turn limit and how its
+    /// last run ended. Saved with the session, so the status survives a restart.
+    pub goal: Option<crate::goal::Goal>,
     /// The user turned automatic resume off for this session while the global
     /// "auto resume at usage limit reset" preference was on. The global switch
     /// never arms an opted-out session again; arming it by hand clears this.
