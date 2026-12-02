@@ -62,11 +62,12 @@ fn legacy_levels_become_act_and_unknown_ones_read_only() {
         assert_eq!(BrowserLevel::from_id(id), level, "{id}");
     }
     assert!(approval_required(BrowserLevel::Act, Category::Payment));
-    // Full auto asks about money, a banking site, a rule the user wrote and a step the page is
-    // steering (injection, taint).
+    // Full auto asks about money, a banking site, a change to the account's security, a rule the
+    // user wrote and a step the page is steering (injection, taint).
     assert!(approval_required(BrowserLevel::FullAuto, Category::Payment));
     for c in [
         Category::SensitiveSite,
+        Category::AccountSecurity,
         Category::Injection,
         Category::Tainted,
     ] {
@@ -82,7 +83,6 @@ fn legacy_levels_become_act_and_unknown_ones_read_only() {
     ));
     for c in [
         Category::Destructive,
-        Category::AccountSecurity,
         Category::SendUnnamed,
         Category::PostPublic,
         Category::Upload,
@@ -1301,5 +1301,42 @@ fn after_an_injection_an_address_with_read_data_asks_and_signing_a_contract_asks
     for name in ["Accept all", "I agree", "Chấp nhận tất cả"] {
         let eval = s.evaluate(&act(), &click(&args, "https://loan.example/", name));
         assert_eq!(eval.decision, Decision::Allow, "{name}");
+    }
+}
+
+#[test]
+fn full_auto_answers_a_card_only_when_nothing_it_keeps_is_in_it() {
+    use super::super::copy::{ActionDesc, CardFacts};
+    use super::super::risk::signals::SiteCategory;
+    let facts = |action: ActionDesc, site_kind: Option<SiteCategory>| {
+        let mut f = CardFacts::new("Mono", "shop.example", action, Vec::new());
+        f.site_kind = site_kind;
+        f
+    };
+    let ask = |cats: &[Category], f: &CardFacts, level: BrowserLevel| {
+        !level.answers_itself(&set(cats), f)
+    };
+    let plain = facts(ActionDesc::Other, None);
+    let full = BrowserLevel::FullAuto;
+    assert!(!ask(&[Category::Destructive], &plain, full));
+    // A card built by hand with no categories at all is answered, unless it is the tab card or
+    // is on a banking site.
+    assert!(!ask(&[], &plain, full));
+    assert!(ask(
+        &[],
+        &facts(ActionDesc::Other, Some(SiteCategory::Banking)),
+        full
+    ));
+    let tab = facts(
+        ActionDesc::TabTransfer {
+            title: "t".into(),
+            from: "your browser".into(),
+        },
+        None,
+    );
+    assert!(ask(&[], &tab, full));
+    assert!(ask(&[Category::AccountSecurity], &plain, full));
+    for level in [BrowserLevel::Act, BrowserLevel::ReadOnly] {
+        assert!(ask(&[], &plain, level), "{level:?} never answers itself");
     }
 }

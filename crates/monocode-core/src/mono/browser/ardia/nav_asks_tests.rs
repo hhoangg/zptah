@@ -798,3 +798,92 @@ fn in_an_unmatched_modal_a_button_like_anchor_and_a_sign_up_ask_but_a_real_link_
     );
     assert!(a.cards().is_empty(), "{:?}", a.cards());
 }
+
+// ---- Full auto and a form sent again ----
+
+/// A Full auto Mono on `form_url` whose click lands on `answer_url`, the answer of a POST.
+fn full_auto_after_a_post(form_url: &str, answer_url: &str) -> Act {
+    let a = act_with(BrowserLevel::FullAuto, no_limits());
+    a.on_at(
+        Page {
+            title: "Order form".into(),
+            elements: vec![El::new("e1", "link", "Results")
+                .attr("href", answer_url)
+                .attr("network", &form_post(answer_url))],
+            ..Page::default()
+        },
+        form_url,
+    );
+    let (error, text) = a.call("browser_click", json!({"ref": "e1"}));
+    assert!(!error, "{text}");
+    assert!(a.cards().is_empty(), "{:?}", a.cards());
+    a.r.runner.lock().nav_history = history(
+        2,
+        &[
+            ("about:blank", "auto_toplevel"),
+            (form_url, "typed"),
+            (answer_url, "form_submit"),
+        ],
+    );
+    a
+}
+
+#[test]
+fn at_full_auto_a_reload_or_back_into_a_post_on_a_bank_or_checkout_page_shows_a_card() {
+    for (form_url, answer_url, category) in [
+        (
+            "https://vietcombank.com.vn/transfer",
+            "https://vietcombank.com.vn/transfer/result",
+            Category::SensitiveSite,
+        ),
+        (
+            "https://shop.example/cart",
+            "https://shop.example/checkout/done",
+            Category::Payment,
+        ),
+    ] {
+        let a = full_auto_after_a_post(form_url, answer_url);
+        a.answer(Some(UserAnswer::Deny));
+        let (error, text) = a.call("browser_reload", json!({}));
+        assert!(error && text.contains("Denied"), "{answer_url}: {text}");
+        let cards = a.cards();
+        assert_eq!(cards.len(), 1, "{answer_url}: the level never answers it");
+        let found = categories(&cards[0]);
+        assert!(found.contains(&category), "{answer_url}: {found:?}");
+        assert!(
+            found.contains(&Category::Payment),
+            "{answer_url}: {found:?}"
+        );
+        assert_eq!(a.r.runner.count("reload"), 0, "denied: not reloaded");
+        assert_eq!(
+            a.rows_of("browser_reload").last().unwrap().decision,
+            "asked_denied"
+        );
+        // Going back into the answer of the POST asks the same way.
+        a.r.runner.lock().nav_history = history(
+            3,
+            &[
+                ("about:blank", "auto_toplevel"),
+                (form_url, "typed"),
+                (answer_url, "form_submit"),
+                ("https://elsewhere.example/next", "link"),
+            ],
+        );
+        let (error, text) = a.call("browser_back", json!({}));
+        assert!(error && text.contains("Denied"), "{answer_url}: {text}");
+        assert_eq!(a.cards().len(), 2, "{answer_url}: back asks too");
+    }
+}
+
+#[test]
+fn at_full_auto_a_reload_of_a_post_on_an_ordinary_site_is_answered_by_the_level() {
+    let a = full_auto_after_a_post("https://shop.example/form", ANSWER);
+    let (error, text) = a.call("browser_reload", json!({}));
+    assert!(!error, "{text}");
+    assert!(a.cards().is_empty(), "{:?}", a.cards());
+    assert_eq!(a.r.runner.count("reload"), 1);
+    assert_eq!(
+        a.rows_of("browser_reload").last().unwrap().decision,
+        "full_auto"
+    );
+}

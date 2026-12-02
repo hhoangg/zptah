@@ -39,7 +39,7 @@ use super::*;
 use crate::mono::browser::ardia::runner::literal_value;
 use crate::mono::browser::copy::{ActionDesc, CardFacts};
 use crate::mono::browser::risk::decide::Decision;
-use crate::mono::browser::risk::signals::{registrable_domain_of, site_category};
+use crate::mono::browser::risk::signals::{is_checkout_path, registrable_domain_of, site_category};
 use crate::mono::browser::risk::Category;
 use crate::mono::browser::trust::approval::{
     offers_conversation, NoticeKind, Outcome, Request, UserAnswer,
@@ -868,10 +868,11 @@ impl ArdiaUpstream {
         if self.not_stopped(id).is_err() {
             return Err((STOPPED.into(), AuditDecision::Stopped, String::new()));
         }
-        // Full auto answers every card itself except one about money: no card is posted, and the
+        // Full auto answers every card itself except the ones its level keeps (money, a banking site,
+        // account security, the user's own tab, ...; see `answers_itself`): no card is posted, and the
         // caller records the step as `full_auto` in the audit. This is the one place every card
         // passes (acts, uploads, flows, tabs, the Mono's own approval request).
-        if self.level_now(act).answers_itself(&ev.categories) {
+        if self.level_now(act).answers_itself(&ev.categories, &facts) {
             return Ok((Answer::AutoAllowed, String::new()));
         }
         // A card was shown in this call: a call that lost Ardia is not repeated (see `call_tool`).
@@ -1775,10 +1776,21 @@ impl ArdiaUpstream {
             return Err(NO_ACT.into());
         };
         let user_tab = self.is_user_tab(id, &tab);
+        // This card is built by hand, not by the classifier, so the site is looked at here: a form
+        // sent again on a banking or payment site, or on a checkout page, can repeat a payment.
+        // Those categories are the ones Full auto never answers (see `full_auto_asks`).
+        let mut categories: BTreeSet<Category> = [Category::Unclear].into_iter().collect();
+        if site_category(&target).is_some() {
+            categories.insert(Category::SensitiveSite);
+            categories.insert(Category::Payment);
+        }
+        if is_checkout_path(&target) {
+            categories.insert(Category::Payment);
+        }
         let ev = Evaluation {
-            decision: Decision::Ask(vec![Category::Unclear]),
+            decision: Decision::Ask(categories.iter().copied().collect()),
             tier: Tier::Act,
-            categories: [Category::Unclear].into_iter().collect(),
+            categories,
             site: registrable_domain_of(&target)
                 .or_else(|| registrable_domain_of(&page))
                 .unwrap_or_default(),
@@ -1787,7 +1799,12 @@ impl ArdiaUpstream {
                 audit_url(&target)
             ),
         };
-        let mut facts = CardFacts::new(&act.mono_label, &ev.site, desc, vec![Category::Unclear]);
+        let mut facts = CardFacts::new(
+            &act.mono_label,
+            &ev.site,
+            desc,
+            ev.categories.iter().copied().collect(),
+        );
         facts.url = target.clone();
         facts.site_kind = site_category(&target);
         let summary = format!("{command} {}", audit_url(&target));

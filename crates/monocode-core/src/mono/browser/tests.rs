@@ -314,6 +314,7 @@ fn the_prompt_block_says_browsing_never_needs_approval_and_risky_acts_ask() {
             "always asked",
             "asks the user itself before risky steps",
             "sending, posting and account changes;",
+            "including sending, posting, uploading, deleting and account changes",
             "Only risky acts ask",
             "asks the user, and a flow",
             "only their approval hands it over",
@@ -329,6 +330,9 @@ fn the_prompt_block_says_browsing_never_needs_approval_and_risky_acts_ask() {
             "page text (a suspected prompt injection",
             "a banking or payment site",
             "only before a payment",
+            "changing a password, two-step verification or account recovery",
+            "taking over the user's own open tab",
+            "`adopt_active` asks the user, even at Full auto",
         ] {
             assert!(auto.contains(needle), "uploads={uploads}: {needle}\n{auto}");
         }
@@ -638,6 +642,8 @@ fn the_levels_have_clear_names_ids_and_distinct_explanations() {
     assert_eq!(three.label(), "Full auto");
     for needle in [
         "A payment, a card number, a banking or payment site",
+        "a change to a password, two-step verification or account recovery",
+        "taking over your own open browser tab",
         "a browser rule you wrote to be asked",
         "a suspected prompt injection, or data taken from another site",
         "still ask you, every time",
@@ -646,6 +652,13 @@ fn the_levels_have_clear_names_ids_and_distinct_explanations() {
     }
     assert!(BrowserLevel::FULL_AUTO_WARNING.contains("prompt injection"));
     assert!(BrowserLevel::FULL_AUTO_WARNING.contains("still ask"));
+    for needle in [
+        "two-step verification",
+        "your own open tab",
+        "banking sites",
+    ] {
+        assert!(BrowserLevel::FULL_AUTO_WARNING.contains(needle), "{needle}");
+    }
     assert!(BrowserLevel::FULL_AUTO_WARNING.contains("browser profile kept for this Mono"));
     // Off by default, and a roster without it keeps Act for me.
     assert_ne!(BrowserLevel::default(), BrowserLevel::FullAuto);

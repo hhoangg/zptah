@@ -19,6 +19,7 @@ pub mod grants;
 pub mod remote;
 pub mod rules;
 
+use super::copy::{ActionDesc, CardFacts};
 use super::risk::decide::{
     decide, effective, is_risky_act, never_granted, Decision, DecisionInput,
 };
@@ -46,9 +47,10 @@ pub enum BrowserLevel {
     #[default]
     Act,
     /// Acts for the user and approves every risky step itself, except a payment, entering a card
-    /// number, an act on a banking or payment site, a rule the user wrote as `ask`, and a step a
-    /// page is steering (a prompt injection or data carried from another site), which still ask
-    /// every time. Off unless the user picks it.
+    /// number, an act on a banking or payment site, a change to a password, two-step verification
+    /// or recovery, a rule the user wrote as `ask`, taking over the user's own open tab, and a
+    /// step a page is steering (a prompt injection or data carried from another site), which still
+    /// ask every time. Off unless the user picks it.
     FullAuto,
 }
 
@@ -109,18 +111,23 @@ impl BrowserLevel {
         match self {
             Self::ReadOnly => "Looks only: opens pages, reads them, takes screenshots, reads the console and scrolls. It cannot click, type or submit.",
             Self::Act => "Reads, clicks, types, fills forms and uploads files on its own, and asks you first only before risky steps such as payments, deletions, sending, posting and account changes. It never types passwords or one-time codes, and an upload always asks.",
-            Self::FullAuto => "Does everything Act for me does, and approves risky steps itself: sending, posting, uploading, downloading, deleting and account changes run without asking you. A payment, a card number, a banking or payment site, a browser rule you wrote to be asked, and any step a web page seems to be steering (a suspected prompt injection, or data taken from another site) still ask you, every time, and it still never types passwords or one-time codes. Every step it approves is written to the activity log.",
+            Self::FullAuto => "Does everything Act for me does, and approves risky steps itself: sending, posting, uploading, downloading and deleting run without asking you. A payment, a card number, a banking or payment site, a change to a password, two-step verification or account recovery, taking over your own open browser tab, a browser rule you wrote to be asked, and any step a web page seems to be steering (a suspected prompt injection, or data taken from another site) still ask you, every time, and it still never types passwords or one-time codes. Every step it approves is written to the activity log.",
         }
     }
 
     /// The warning shown with [`Self::FullAuto`] and before choosing it.
-    pub const FULL_AUTO_WARNING: &'static str = "Text on a web page can trick a Mono into acting (prompt injection). At Full auto it does not ask you first before ordinary sending, posting, deleting or account changes. Steps that look page-steered (a suspected prompt injection, or data taken from another site) and payments still ask, but a trick zptah does not recognise could still make it send, post, delete or change your accounts because a page told it to. Use it only with a browser profile kept for this Mono, without your personal or work accounts.";
+    pub const FULL_AUTO_WARNING: &'static str = "Text on a web page can trick a Mono into acting (prompt injection). At Full auto it does not ask you first before ordinary sending, posting, uploading or deleting. Payments, banking sites, password, two-step verification and recovery changes, taking over your own open tab, and steps that look page-steered (a suspected prompt injection, or data taken from another site) still ask, but a trick zptah does not recognise could still make it send, post or delete because a page told it to. Use it only with a browser profile kept for this Mono, without your personal or work accounts.";
 
     /// Whether a card about these categories is answered by the level itself, with no one asked:
-    /// at [`Self::FullAuto`] every card except one about money, a banking or payment site, a rule
-    /// of the user or a step the page is steering ([`super::risk::decide::full_auto_asks`]).
-    pub fn answers_itself(self, categories: &BTreeSet<Category>) -> bool {
+    /// at [`Self::FullAuto`] every card except one about money, a change to the account's
+    /// security, a rule of the user or a step the page is steering
+    /// ([`super::risk::decide::full_auto_asks`]), one on a banking or payment site (whatever
+    /// categories the caller found: some cards are built by hand, without the classifier), and
+    /// the one about taking over the user's own open tab, which is outside the Mono's profile.
+    pub fn answers_itself(self, categories: &BTreeSet<Category>, facts: &CardFacts) -> bool {
         self == Self::FullAuto
+            && facts.site_kind.is_none()
+            && !matches!(facts.action, ActionDesc::TabTransfer { .. })
             && !categories
                 .iter()
                 .any(|c| super::risk::decide::full_auto_asks(*c))
@@ -157,7 +164,7 @@ impl BrowserLevel {
 /// allowed at all (the decision denies it first), so there is nothing to approve; at `act` every
 /// category of the classifier asks, unless a live grant covers it (see [`decide`]); at
 /// `full-auto` only the categories of [`super::risk::decide::full_auto_asks`] ask (money, a
-/// banking or payment site, a user rule, an injection or taint).
+/// banking or payment site, account security, a user rule, an injection or taint).
 pub fn approval_required(level: BrowserLevel, category: Category) -> bool {
     match level {
         BrowserLevel::ReadOnly => false,
