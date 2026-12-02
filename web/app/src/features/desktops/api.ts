@@ -15,6 +15,8 @@ import {
   LinkPeerBody,
   MovePeerBody,
   LinkPeerResponse,
+  MonoBrowserTicketBody,
+  MonoBrowserTicketResponse,
   MonoResetTicketBody,
   MonoResetTicketResponse,
   PatchDesktopBody,
@@ -66,6 +68,7 @@ export const desktopEndpoints = {
   putPeer: endpoint("PUT", "/api/desktops/:id/peers/:peerId", PeerResponse, PutPeerBody),
   selectionTicket: endpoint("POST", "/api/desktops/:id/grants/:deviceId/selection-ticket", SelectionTicketResponse),
   monoResetTicket: endpoint("POST", "/api/desktops/:id/grants/:deviceId/mono-reset-ticket", MonoResetTicketResponse, MonoResetTicketBody),
+  monoBrowserTicket: endpoint("POST", "/api/desktops/:id/grants/:deviceId/mono-browser-ticket", MonoBrowserTicketResponse, MonoBrowserTicketBody),
   terminalTicket: endpoint("POST", "/api/desktops/:id/grants/:deviceId/terminal-ticket", TerminalTicketResponse, TerminalTicketBody),
 };
 
@@ -347,6 +350,17 @@ export async function requestTerminalTicket(desktopId: string, deviceId: string,
  */
 export async function requestMonoResetTicket(desktopId: string, deviceId: string, monoId: string): Promise<string> {
   const { ticket } = await withFreshAuth(() => apiFetch(desktopEndpoints.monoResetTicket, { params: { id: desktopId, deviceId }, body: { monoId } }));
+  return ticket;
+}
+
+/**
+ * A single-use ticket (60 s) that proves a fresh passkey re-auth to the desktop before it raises the browser settings
+ * of `monoId` (turn it on, choose a profile, raise the trust level, unblock or allow a site). Same flow as
+ * `requestMonoResetTicket`, a ticket kind of its own: the desktop never takes a reset ticket for it. Lowering never
+ * asks for one.
+ */
+export async function requestMonoBrowserTicket(desktopId: string, deviceId: string, monoId: string): Promise<string> {
+  const { ticket } = await withFreshAuth(() => apiFetch(desktopEndpoints.monoBrowserTicket, { params: { id: desktopId, deviceId }, body: { monoId } }));
   return ticket;
 }
 

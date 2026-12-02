@@ -217,6 +217,10 @@ pub enum Lifecycle {
     TerminalToggle,
     /// A web Mono reset was refused for its ticket. The ticket is never logged.
     MonoResetTicketRefused,
+    /// A web Mono browser setup was refused for its ticket. The ticket is never logged.
+    MonoBrowserTicketRefused,
+    /// A remote device changed a Mono's browser settings; the detail says what (no path or secret).
+    MonoBrowserChanged,
     /// A device changed a Mono's heartbeat or its switch for messages from other Monos. The
     /// detail names the setting and its new value (`mono=<id> acceptPeerMessages=false`), never
     /// content.
@@ -243,6 +247,8 @@ impl Lifecycle {
             Lifecycle::TerminalClose => "terminal_close",
             Lifecycle::TerminalToggle => "terminal_toggle",
             Lifecycle::MonoResetTicketRefused => "mono_reset_ticket_refused",
+            Lifecycle::MonoBrowserTicketRefused => "mono_browser_ticket_refused",
+            Lifecycle::MonoBrowserChanged => "mono_browser_changed",
             Lifecycle::MonoSettingChange => "mono_setting_change",
         }
     }

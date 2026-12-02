@@ -60,6 +60,9 @@ pub(crate) mod hotkeys;
 pub(crate) mod html;
 mod memory_ui;
 mod mobile;
+mod mobile_browser;
+#[cfg(test)]
+mod mobile_browser_tests;
 mod needs_input;
 #[cfg(test)]
 mod needs_input_tests;

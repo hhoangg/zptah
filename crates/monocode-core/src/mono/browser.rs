@@ -22,6 +22,7 @@ pub mod server;
 pub mod soul_rules;
 pub mod status;
 pub mod trust;
+pub mod web_setup;
 pub use trust::BrowserLevel;
 
 /// Name of the MCP server the gate offers. Distinct from a user-level `playwright` server.

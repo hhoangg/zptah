@@ -29,6 +29,7 @@ import { Input } from "@/ui/input";
 import { Notice } from "@/ui/Notice";
 import { setMonoAccent, useMonoAccent } from "./monoAccent";
 import { MONO_MASCOT_NAMES, MONO_NAME_MAX, MONO_SWATCHES, MONO_SWATCH_NAMES } from "./monoLook";
+import { MonoBrowserSection } from "./MonoBrowserSetup";
 import { MonoMascot } from "./MonoMascot";
 import { BACK_LINK_CLASS, BackIcon, Group, MonoPage } from "./MonoPage";
 import { MonoRemoteSettings } from "./MonoRemoteSettings";
@@ -244,6 +245,8 @@ function Editor({ desktopId, monoId, mono, projects }: { desktopId: string; mono
         )}
       </Group>
       <p className="px-1 text-meta text-muted-text">Without a project the Mono works from your home folder.</p>
+
+      <MonoBrowserSection desktopId={desktopId} monoId={monoId} />
     </>
   );
 }

@@ -523,6 +523,8 @@ pub const KNOWN_CAPABILITIES: &[&str] = &[
     "slashCommands",
     "monoEmoji",
     "monoReset",
+    "monoBrowser",
+    "monoBrowserSetup",
     "visualControls",
     "workflows",
 ];

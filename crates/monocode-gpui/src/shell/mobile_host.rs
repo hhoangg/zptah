@@ -1465,6 +1465,8 @@ impl Shell {
             }
             "chief.update" => self.mobile_chief_update(request, cx),
             "mono.emoji" => self.mobile_mono_emoji(request, cx),
+            "mono.browserSettings" => self.mobile_browser_settings(request, cx),
+            "mono.browserUpdate" => self.mobile_browser_update(request, cx),
             "mono.browserApprovals" | "mono.answerBrowserApproval" => {
                 let answer = crate::mobile::browser_approvals::dispatch(
                     &request.device,
@@ -4624,6 +4626,7 @@ fn hidden_providers(prefs: &crate::settings::Preferences, cwd: &str) -> Vec<Stri
     prefs.hidden_for(cwd)
 }
 
+mod browser_setup;
 mod chief_start;
 #[cfg(test)]
 mod cloud_lifecycle_tests;
@@ -6062,6 +6065,138 @@ mod tests {
         let answer = reset_mono(&window, cx, &web(None, None), json!({"monoId": "gone"}));
         assert!(matches!(answer, Some(Err(_))));
         assert_eq!(notices(cx).len(), before + 1);
+    }
+
+    /// Sends a `mono.browser*` call as `device` and returns the answer once it settled.
+    fn browser_call(
+        window: &gpui::WindowHandle<Shell>,
+        cx: &mut gpui::TestAppContext,
+        device: &DeviceContext,
+        method: &str,
+        params: Value,
+    ) -> Option<Result<Value, Failure>> {
+        let command = format!("c-browser-{params}");
+        let (request, mut answer) =
+            Request::with_receiver(&command, method, params, device.clone());
+        window
+            .update(cx, |shell, window, cx| {
+                shell.handle_mobile_request(request, window, cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        answer.try_recv().ok()
+    }
+
+    #[gpui::test]
+    fn a_remote_browser_raise_needs_the_toggle_and_a_ticket_and_every_change_is_announced(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let before_flags = policy::flags();
+        let set_toggle = |on: bool| {
+            policy::set_flags(policy::PolicyFlags {
+                remote_browser_setup: on,
+                ..before_flags
+            })
+        };
+        let (window, _, _) = super::super::tests::window(cx);
+        let (id, name) = new_mono(&window, cx);
+        let notices = |cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                cx.default_global::<super::super::remote_update::State>()
+                    .notices
+                    .clone()
+            })
+        };
+        let start = notices(cx).len();
+        let code = |answer: Option<Result<Value, Failure>>| {
+            answer
+                .expect("answered")
+                .err()
+                .and_then(|failure| failure.code)
+        };
+        let raise = json!({"monoId": id, "enabled": true, "ticketVerified": true});
+        // Toggle off: refused even with a verified ticket.
+        set_toggle(false);
+        let answer = browser_call(
+            &window,
+            cx,
+            &web(None, None),
+            "mono.browserUpdate",
+            raise.clone(),
+        );
+        assert_eq!(code(answer).as_deref(), Some("disabled"));
+        set_toggle(true);
+        // No ticket: refused.
+        let answer = browser_call(
+            &window,
+            cx,
+            &web(None, None),
+            "mono.browserUpdate",
+            json!({"monoId": id, "enabled": true}),
+        );
+        assert_eq!(code(answer).as_deref(), Some("fresh_required"));
+        // A phone can never raise: only the host's web ticket check sets the flag.
+        let answer = browser_call(&window, cx, &phone(), "mono.browserUpdate", raise.clone());
+        assert_eq!(code(answer).as_deref(), Some("fresh_required"));
+        // A device without Control, or one whose selection leaves the Mono out.
+        let mut reader = web(None, None);
+        reader.permission = Permission::Read;
+        let answer = browser_call(&window, cx, &reader, "mono.browserUpdate", raise.clone());
+        assert_eq!(code(answer).as_deref(), Some("read_only"));
+        let answer = browser_call(
+            &window,
+            cx,
+            &web(None, Some(vec!["other".into()])),
+            "mono.browserUpdate",
+            raise.clone(),
+        );
+        assert_eq!(code(answer).as_deref(), Some("not_selected"));
+        assert_eq!(
+            notices(cx).len(),
+            start,
+            "nothing changed, nothing announced"
+        );
+        // Toggle on and a verified ticket: applied and announced.
+        let answer = browser_call(&window, cx, &web(None, None), "mono.browserUpdate", raise);
+        let reply = answer.expect("answered").expect("applied");
+        assert_eq!(reply["setting"]["enabled"], true);
+        assert_eq!(
+            notices(cx).last().unwrap(),
+            &format!("Browser for {name} changed from A remote device: on.")
+        );
+        // Lowering needs only Control, also with the toggle off.
+        set_toggle(false);
+        let answer = browser_call(
+            &window,
+            cx,
+            &web(None, None),
+            "mono.browserUpdate",
+            json!({"monoId": id, "enabled": false, "addBlocked": ["evil.example"]}),
+        );
+        let reply = answer.expect("answered").expect("lowered");
+        assert_eq!(reply["setting"]["enabled"], false);
+        assert_eq!(
+            reply["setting"]["blockedOrigins"][0],
+            "https://evil.example"
+        );
+        assert_eq!(notices(cx).len(), start + 2);
+        // The settings read carries ids, names and the warning, never a path.
+        let answer = browser_call(
+            &window,
+            cx,
+            &web(None, None),
+            "mono.browserSettings",
+            json!({"monoId": id}),
+        );
+        let settings = answer.expect("answered").expect("settings");
+        assert_eq!(settings["setupAllowed"], false);
+        assert!(
+            settings["fullAutoWarning"]
+                .as_str()
+                .unwrap()
+                .contains("prompt injection")
+        );
+        policy::set_flags(before_flags);
     }
 
     #[gpui::test]

@@ -340,6 +340,12 @@ export const DesktopTerminalTicketBody = z.object({ ticket: z.string().min(1).ma
 export const MonoResetTicketBody = z.object({ monoId: z.string().min(1).max(256) });
 /** Same shape as a selection ticket: single use, 60 s, bound to one user, desktop, device and Mono. */
 export const MonoResetTicketResponse = SelectionTicketResponse;
+/** `POST /api/desktops/:id/grants/:deviceId/mono-browser-ticket`: the Mono whose browser settings will be raised. */
+export const MonoBrowserTicketBody = MonoResetTicketBody;
+/** Same shape as a Mono reset ticket, in a table of its own: a reset ticket never raises a browser and back. */
+export const MonoBrowserTicketResponse = SelectionTicketResponse;
+/** `POST /api/desktop/grants/:deviceId/mono-browser-ticket`: the desktop verifies (and consumes) the ticket. */
+export const DesktopMonoBrowserTicketBody = z.object({ ticket: z.string().min(1).max(256), monoId: z.string().min(1).max(256) });
 /** `POST /api/desktop/grants/:deviceId/mono-reset-ticket`: the desktop verifies (and consumes) a ticket the web sent over E2E with `mono.reset`. */
 export const DesktopMonoResetTicketBody = z.object({ ticket: z.string().min(1).max(256), monoId: z.string().min(1).max(256) });
 /** The desktop reports what it applied. `revoked` calls `room.revoke` for the device. */
@@ -657,6 +663,8 @@ export const API_ROUTES: readonly ApiRoute[] = [
   r({ method: "POST", path: "/api/desktop/grants/:deviceId/terminal-ticket", auth: "token:grants", module: "grants", request: { params: deviceIdParam, body: DesktopTerminalTicketBody }, response: Ok }),
   r({ method: "POST", path: "/api/desktops/:id/grants/:deviceId/mono-reset-ticket", auth: "fresh", module: "grants", owner: true, request: { params: desktopDeviceParams, body: MonoResetTicketBody }, response: MonoResetTicketResponse }),
   r({ method: "POST", path: "/api/desktop/grants/:deviceId/mono-reset-ticket", auth: "token:grants", module: "grants", request: { params: deviceIdParam, body: DesktopMonoResetTicketBody }, response: Ok }),
+  r({ method: "POST", path: "/api/desktops/:id/grants/:deviceId/mono-browser-ticket", auth: "fresh", module: "grants", owner: true, request: { params: desktopDeviceParams, body: MonoBrowserTicketBody }, response: MonoBrowserTicketResponse }),
+  r({ method: "POST", path: "/api/desktop/grants/:deviceId/mono-browser-ticket", auth: "token:grants", module: "grants", request: { params: deviceIdParam, body: DesktopMonoBrowserTicketBody }, response: Ok }),
   r({ method: "POST", path: "/api/desktop/grants/:deviceId/state", auth: "token:grants", module: "grants", request: { params: deviceIdParam, body: DesktopGrantStateBody }, response: Ok }),
   r({ method: "GET", path: "/api/desktop/peers", auth: "token:grants", module: "peers", request: {}, response: DesktopPeersResponse }),
   r({ method: "POST", path: "/api/desktop/peers/:peerId/claim", auth: "token:grants", module: "peers", request: { params: peerIdParam, body: ClaimPeerBody }, response: ClaimPeerResponse }),

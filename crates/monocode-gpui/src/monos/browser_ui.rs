@@ -247,6 +247,8 @@ pub(super) struct BrowserUi {
     pub(super) approval: super::browser_approval::ApprovalUi,
     /// The user picked Full auto and the warning waits for "Turn on Full auto" or "Cancel".
     pub(super) confirm_full_auto: bool,
+    /// The profiles Ardia listed when a web device last read the browser settings.
+    pub(super) remote_profiles: Vec<ArdiaProfile>,
 }
 impl BrowserUi {
     pub(super) fn new() -> Self {
@@ -259,6 +261,7 @@ impl BrowserUi {
             error: None,
             approval: super::browser_approval::ApprovalUi::new(),
             confirm_full_auto: false,
+            remote_profiles: Vec::new(),
         }
     }
     #[cfg(test)]
@@ -338,6 +341,17 @@ impl Monos {
         let Some(id) = self.active.clone() else {
             return;
         };
+        self.browser_edit_mono(&id, cx, change);
+    }
+
+    /// [`Self::browser_edit`] for the Mono `id`, open or not (a remote device's change).
+    pub(super) fn browser_edit_mono(
+        &mut self,
+        id: &str,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut MonoBrowser),
+    ) {
+        let id = id.to_owned();
         let Some(mono) = self.roster.get_mut(&id) else {
             return;
         };

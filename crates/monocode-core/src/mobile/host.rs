@@ -96,6 +96,8 @@ pub(super) const APP_METHODS: &[&str] = &[
     "mono.saveFile",
     "mono.browserApprovals",
     "mono.answerBrowserApproval",
+    "mono.browserSettings",
+    "mono.browserUpdate",
     "chief.profile",
     "chief.proposals",
     "chief.machines",
@@ -589,6 +591,10 @@ enum Locked {
     /// `mono.reset` of a web device: forwarded to the app once the server has
     /// accepted its passkey ticket (checked with no lock held).
     MonoReset(Box<Device>),
+    /// `mono.browserUpdate` of a web device that carries a passkey ticket:
+    /// forwarded once the server accepted it (checked with no lock held), with
+    /// [`crate::mono::browser::web_setup::TICKET_VERIFIED`] set.
+    MonoBrowser(Box<Device>),
 }
 
 /// Says whether the server accepted a selection ticket: `(server device id,
@@ -612,6 +618,8 @@ struct SelectionState {
     terminal_verifier: Mutex<Option<TerminalTicketVerifier>>,
     /// Replaces the HTTP call that checks a Mono reset ticket (tests).
     mono_reset_verifier: Mutex<Option<MonoResetTicketVerifier>>,
+    /// Replaces the HTTP call that checks a Mono browser setup ticket (tests).
+    mono_browser_verifier: Mutex<Option<MonoResetTicketVerifier>>,
 }
 
 impl SelectionState {
@@ -624,6 +632,7 @@ impl SelectionState {
             verifier: Mutex::default(),
             terminal_verifier: Mutex::default(),
             mono_reset_verifier: Mutex::default(),
+            mono_browser_verifier: Mutex::default(),
         }
     }
 }
@@ -1262,9 +1271,16 @@ impl MobileHost {
             return Err("Update zptah on both devices".into());
         }
         let method = request["method"].as_str().ok_or("Invalid mobile method")?;
-        let params = request["params"].clone();
+        let mut params = request["params"].clone();
         if !params.is_object() {
             return Err("Invalid mobile parameters".into());
+        }
+        // Only the host says a browser setup ticket was verified: a device's
+        // own copy of the flag is dropped before anything reads the call.
+        if method == "mono.browserUpdate" {
+            if let Some(map) = params.as_object_mut() {
+                map.remove(crate::mono::browser::web_setup::TICKET_VERIFIED);
+            }
         }
         let locked = 'locked: {
             let mut inner = self.inner.lock().map_err(unavailable)?;
@@ -1394,6 +1410,16 @@ impl MobileHost {
                     // with no lock held.
                     break 'locked Locked::MonoReset(Box::new(device));
                 }
+                "mono.browserUpdate" if params.get("ticket").is_some() => {
+                    // A ticket is only ever spent while the desktop allows
+                    // browser setup from the web, and only by a web device.
+                    if via != DeviceKind::Web || !policy::flags().remote_browser_setup {
+                        let denial = policy::Denial::new(policy::Code::Disabled);
+                        mark_denied(audited, &denial);
+                        return Err(denial.into());
+                    }
+                    break 'locked Locked::MonoBrowser(Box::new(device));
+                }
                 "device.push" => {
                     let push = push_registration(&params)?;
                     let mut config = inner.config.clone();
@@ -1428,6 +1454,26 @@ impl MobileHost {
                 }
                 self.verify_mono_reset(&device, peer, method, &params)
                     .await?
+            }
+            Locked::MonoBrowser(device) => {
+                request["id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty() && id.len() <= 128)
+                    .ok_or("Missing command ID")?;
+                if self.pending.load(Ordering::SeqCst) >= MAX_PENDING {
+                    return Err(busy());
+                }
+                let context = self
+                    .verify_mono_browser(&device, peer, method, &params)
+                    .await?;
+                if let Some(map) = params.as_object_mut() {
+                    map.remove("ticket");
+                    map.insert(
+                        crate::mono::browser::web_setup::TICKET_VERIFIED.into(),
+                        json!(true),
+                    );
+                }
+                context
             }
             Locked::Forward(context) => context,
         };
@@ -1986,6 +2032,116 @@ impl MobileHost {
         let context = device_context(&device);
         policy::authorize(&context, method, params).map_err(Failure::from)?;
         Ok(context)
+    }
+
+    /// The passkey gate of a web `mono.browserUpdate` that raises a Mono's
+    /// browser settings: the same rules as [`Self::verify_mono_reset`], with a
+    /// ticket of its own kind (a reset ticket is never accepted here). The
+    /// desktop's toggle is read again after the server answered.
+    async fn verify_mono_browser(
+        &self,
+        device: &Device,
+        peer: &str,
+        method: &str,
+        params: &Value,
+    ) -> Result<DeviceContext, Failure> {
+        let named: String = params["monoId"]
+            .as_str()
+            .unwrap_or_default()
+            .chars()
+            .take(64)
+            .collect();
+        let refuse = |detail: &str| {
+            audit_device(
+                audit::Lifecycle::MonoBrowserTicketRefused,
+                device,
+                Some(&format!("{detail} mono={named}")),
+            );
+            policy::Code::FreshRequired.failure()
+        };
+        let ticket = params["ticket"]
+            .as_str()
+            .filter(|ticket| !ticket.is_empty() && ticket.len() <= 4096)
+            .ok_or_else(|| refuse("no ticket"))?
+            .to_owned();
+        let mono_id = params["monoId"].as_str().unwrap_or_default().to_owned();
+        let server_id = device
+            .server_device_id
+            .clone()
+            .ok_or_else(|| refuse(TicketCheck::NoIdentity.reason()))?;
+        let host = self.clone();
+        let check = tokio::task::spawn_blocking(move || {
+            host.verify_mono_browser_ticket_blocking(&server_id, &ticket, &mono_id)
+        })
+        .await
+        .unwrap_or(TicketCheck::Unreachable);
+        if !check.accepted() {
+            return Err(refuse(check.reason()));
+        }
+        if !policy::flags().remote_browser_setup {
+            return Err(policy::Code::Disabled.failure());
+        }
+        let inner = self.inner.lock().map_err(unavailable)?;
+        check_enabled(&inner, DeviceKind::Web)?;
+        let device = find_device(&inner, DeviceKind::Web, peer)?;
+        let context = device_context(&device);
+        policy::authorize(&context, method, params).map_err(Failure::from)?;
+        Ok(context)
+    }
+
+    /// Whether the web server accepted (and consumed) the passkey `ticket` of
+    /// the grant `server_device_id` for raising `mono_id`'s browser settings.
+    fn verify_mono_browser_ticket_blocking(
+        &self,
+        server_device_id: &str,
+        ticket: &str,
+        mono_id: &str,
+    ) -> TicketCheck {
+        let fake = self
+            .selection
+            .mono_browser_verifier
+            .lock()
+            .ok()
+            .and_then(|verifier| verifier.clone());
+        if let Some(verify) = fake {
+            return verify(
+                server_device_id.to_owned(),
+                ticket.to_owned(),
+                mono_id.to_owned(),
+            );
+        }
+        let Ok(database) = self.web_database() else {
+            return TicketCheck::NoIdentity;
+        };
+        let Ok(Some(identity)) =
+            identity_store::load_web(&database, &identity_store::web_account_for(&self.path))
+        else {
+            return TicketCheck::NoIdentity;
+        };
+        let Ok(base) = desktop_api::base_url(&identity.relay_url, cfg!(debug_assertions)) else {
+            return TicketCheck::NoIdentity;
+        };
+        desktop_api::verify_mono_browser_ticket(
+            &base,
+            &identity.desktop_token,
+            server_device_id,
+            ticket,
+            mono_id,
+        )
+    }
+
+    /// Replaces the server call that checks a Mono browser setup ticket:
+    /// `(server device id, ticket, Mono id)`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_mono_browser_ticket_verifier(
+        &self,
+        verifier: impl Fn(String, String, String) -> TicketCheck + Send + Sync + 'static,
+    ) {
+        *self
+            .selection
+            .mono_browser_verifier
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(verifier));
     }
 
     /// Whether the web server accepted (and consumed) the passkey `ticket` of
@@ -4746,6 +4902,156 @@ mod tests {
             .unwrap();
         assert_eq!(answer, Value::Null);
         answering.await.unwrap();
+        drop(_turn);
+        let _ = std::fs::remove_dir_all(&log);
+        std::fs::remove_dir_all(host.path.parent().unwrap()).unwrap();
+    }
+
+    fn browser_call(params: Value) -> Value {
+        json!({"version":VERSION,"id":"b","method":"mono.browserUpdate","params":params})
+    }
+
+    /// Sets "Allow browser setup from the web" for one test and puts the
+    /// earlier toggles back when dropped.
+    struct BrowserSetup(policy::PolicyFlags);
+    impl BrowserSetup {
+        fn set(on: bool) -> Self {
+            let before = policy::flags();
+            policy::set_flags(policy::PolicyFlags {
+                remote_browser_setup: on,
+                ..before
+            });
+            Self(before)
+        }
+    }
+    impl Drop for BrowserSetup {
+        fn drop(&mut self) {
+            policy::set_flags(self.0);
+        }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_web_browser_raise_needs_the_toggle_and_an_accepted_browser_ticket() {
+        let _serial = policy::TEST_SETTINGS_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (host, events, _phone) = paired();
+        host.set_flags_for_test(true, true);
+        let mut control = web_row("wc", "web-control");
+        control.permission = Permission::Control;
+        host.add_device_for_test(control);
+        host.add_device_for_test(web_row("wr", "web-read"));
+        let log =
+            std::env::temp_dir().join(format!("monoptah-browser-audit-{}", uuid::Uuid::new_v4()));
+        let _turn = audit::test_log(&log);
+        let seen = Arc::new(Mutex::new(Vec::<(String, String, String)>::new()));
+        let verdict = Arc::new(Mutex::new(TicketCheck::Rejected));
+        {
+            let (seen, verdict) = (seen.clone(), verdict.clone());
+            host.set_mono_browser_ticket_verifier(move |device, ticket, mono| {
+                seen.lock().unwrap().push((device, ticket, mono));
+                *verdict.lock().unwrap()
+            });
+        }
+        // A reset ticket check is never asked for a browser change.
+        host.set_mono_reset_ticket_verifier(|_, _, _| panic!("not a reset"));
+        let raise = json!({"monoId": "m1", "enabled": true, "ticket": "fake-ticket"});
+
+        // The toggle is off: the ticket is not even spent.
+        let toggle = BrowserSetup::set(false);
+        let failure = host
+            .handle_web("web-control", browser_call(raise.clone()))
+            .await
+            .unwrap_err();
+        assert_eq!(failure.code.as_deref(), Some("disabled"));
+        assert!(seen.lock().unwrap().is_empty());
+        drop(toggle);
+
+        let _toggle = BrowserSetup::set(true);
+        // A read-only device never gets as far as the ticket.
+        let failure = host
+            .handle_web("web-read", browser_call(raise.clone()))
+            .await
+            .unwrap_err();
+        assert_eq!(failure.code.as_deref(), Some("read_only"));
+        assert!(seen.lock().unwrap().is_empty());
+        // A wrong or expired ticket (the server's 404), an unreachable server
+        // and a missing identity all fail closed, audited without the ticket.
+        for check in [
+            TicketCheck::Rejected,
+            TicketCheck::Unreachable,
+            TicketCheck::NoIdentity,
+        ] {
+            *verdict.lock().unwrap() = check;
+            let failure = host
+                .handle_web("web-control", browser_call(raise.clone()))
+                .await
+                .unwrap_err();
+            assert_eq!(failure.code.as_deref(), Some("fresh_required"), "{check:?}");
+        }
+        for params in [
+            json!({"monoId": "m1", "ticket": ""}),
+            json!({"monoId": "m1", "ticket": 5}),
+        ] {
+            let failure = host
+                .handle_web("web-control", browser_call(params))
+                .await
+                .unwrap_err();
+            assert_eq!(failure.code.as_deref(), Some("fresh_required"));
+        }
+        assert_eq!(
+            seen.lock().unwrap()[0],
+            (
+                "srv-1".to_owned(),
+                "fake-ticket".to_owned(),
+                "m1".to_owned()
+            )
+        );
+        assert!(events.try_recv().is_err(), "nothing reached the app");
+        let lines = audit::read_recent(&log, 50);
+        let refused = lines
+            .iter()
+            .filter(|line| line["event"] == "mono_browser_ticket_refused")
+            .count();
+        assert_eq!(refused, 5, "{lines:?}");
+        assert!(!format!("{lines:?}").contains("fake-ticket"));
+
+        // An accepted ticket reaches the app as verified, without the ticket.
+        *verdict.lock().unwrap() = TicketCheck::Accepted;
+        let answering = tokio::spawn(async move {
+            let Ok(Event::Request(request)) = events.recv().await else {
+                panic!("expected a request");
+            };
+            assert_eq!(request.method, "mono.browserUpdate");
+            assert_eq!(request.params["ticketVerified"], true);
+            assert!(request.params.get("ticket").is_none());
+            request.reply(Ok(Value::Null));
+            events
+        });
+        host.handle_web("web-control", browser_call(raise.clone()))
+            .await
+            .unwrap();
+        let events = answering.await.unwrap();
+
+        // A device's own `ticketVerified` is dropped: a lowering without a
+        // ticket reaches the app unverified, and no ticket is checked.
+        let before = seen.lock().unwrap().len();
+        let answering = tokio::spawn(async move {
+            let Ok(Event::Request(request)) = events.recv().await else {
+                panic!("expected a request");
+            };
+            assert!(request.params.get("ticketVerified").is_none());
+            request.reply(Ok(Value::Null));
+        });
+        host.handle_web(
+            "web-control",
+            browser_call(json!({"monoId": "m1", "enabled": false, "ticketVerified": true})),
+        )
+        .await
+        .unwrap();
+        answering.await.unwrap();
+        assert_eq!(seen.lock().unwrap().len(), before);
         drop(_turn);
         let _ = std::fs::remove_dir_all(&log);
         std::fs::remove_dir_all(host.path.parent().unwrap()).unwrap();

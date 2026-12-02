@@ -432,6 +432,34 @@ export const monoResetTickets = sqliteTable(
   ],
 );
 
+/** Single-use proof of a fresh passkey re-auth that lets a web device raise a Mono's browser settings on a desktop, bound to one Mono (0011). */
+export const monoBrowserTickets = sqliteTable(
+  "mono_browser_tickets",
+  {
+    /** SHA-256 hex of the ticket; the ticket itself is never stored. */
+    tokenHash: text("token_hash").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    desktopId: text("desktop_id")
+      .notNull()
+      .references(() => desktops.id, { onDelete: "cascade" }),
+    deviceId: text("device_id")
+      .notNull()
+      .references(() => devices.id, { onDelete: "cascade" }),
+    monoId: text("mono_id").notNull(),
+    createdAt: integer("created_at").notNull(),
+    expiresAt: integer("expires_at").notNull(),
+    usedAt: integer("used_at"),
+  },
+  (t) => [
+    index("mono_browser_tickets_user_id_idx").on(t.userId),
+    index("mono_browser_tickets_desktop_id_idx").on(t.desktopId),
+    index("mono_browser_tickets_device_id_idx").on(t.deviceId),
+    index("mono_browser_tickets_expires_at_idx").on(t.expiresAt),
+  ],
+);
+
 // --- Push ---
 
 export const pushSubscriptions = sqliteTable(
@@ -586,6 +614,7 @@ export const TABLES = {
   selectionTickets,
   terminalTickets,
   monoResetTickets,
+  monoBrowserTickets,
   pushSubscriptions,
   pushPrefs,
   pairingRequests,

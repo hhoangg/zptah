@@ -39,6 +39,8 @@ const SAMPLES: { [A in AuditAction]: Record<string, unknown> } = {
   "terminal.ticket.consumed": { deviceId: "dev-1", desktopId: "desk-1" },
   "mono.reset.ticket": { deviceId: "dev-1", desktopId: "desk-1" },
   "mono.reset.ticket.consumed": { deviceId: "dev-1", desktopId: "desk-1" },
+  "mono.browser.ticket": { deviceId: "dev-1", desktopId: "desk-1" },
+  "mono.browser.ticket.consumed": { deviceId: "dev-1", desktopId: "desk-1" },
   "user.block": { cascade: true, count: 4 },
   "user.unblock": { cascade: false },
   "admin.settings_change": { invitesPaused: true },
@@ -67,7 +69,7 @@ const SECURITY_MD_10_EVENTS = [
   // web terminal: ticket minted (user), ticket consumed by the desktop
   "terminal.ticket", "terminal.ticket.consumed",
   // web Mono reset: ticket minted (user), ticket consumed by the desktop
-  "mono.reset.ticket", "mono.reset.ticket.consumed",
+  "mono.reset.ticket", "mono.reset.ticket.consumed", "mono.browser.ticket", "mono.browser.ticket.consumed",
   // desktop peers: link, confirm, revoke, scope
   "peer.link", "peer.claim", "peer.move", "peer.confirm", "peer.revoke", "peer.scope",
   // block/unblock, admin actions (settings, grant invites)

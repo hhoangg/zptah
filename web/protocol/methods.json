@@ -192,6 +192,16 @@
       "transport": "app"
     },
     {
+      "name": "mono.browserSettings",
+      "class": "control",
+      "transport": "app"
+    },
+    {
+      "name": "mono.browserUpdate",
+      "class": "control",
+      "transport": "app"
+    },
+    {
       "name": "mono.create",
       "class": "control",
       "transport": "app"

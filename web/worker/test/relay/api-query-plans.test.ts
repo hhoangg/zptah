@@ -33,8 +33,10 @@ import {
   CONFIRM_GRANT_SQL,
   CONSUME_SELECTION_TICKET_SQL,
   CONSUME_MONO_RESET_TICKET_SQL,
+  CONSUME_MONO_BROWSER_TICKET_SQL,
   CONSUME_TERMINAL_TICKET_SQL,
   INSERT_MONO_RESET_TICKET_SQL,
+  INSERT_MONO_BROWSER_TICKET_SQL,
   INSERT_TERMINAL_TICKET_SQL,
   CONTROL_GRANT_SQL,
   INSERT_SELECTION_TICKET_SQL,
@@ -133,6 +135,8 @@ const CASES: PlanCase[] = [
   { name: "desktop/grants: consume terminal ticket", sql: CONSUME_TERMINAL_TICKET_SQL, bind: [1, s, s, s, s] },
   { name: "grants: insert Mono reset ticket", sql: INSERT_MONO_RESET_TICKET_SQL, bind: [s, s, s, s, s, 1, 2] },
   { name: "desktop/grants: consume Mono reset ticket", sql: CONSUME_MONO_RESET_TICKET_SQL, bind: [1, s, s, s, s] },
+  { name: "grants: insert Mono browser ticket", sql: INSERT_MONO_BROWSER_TICKET_SQL, bind: [s, s, s, s, s, 1, 2] },
+  { name: "desktop/grants: consume Mono browser ticket", sql: CONSUME_MONO_BROWSER_TICKET_SQL, bind: [1, s, s, s, s] },
   { name: "cleanup: pending grants", sql: (GRANT_CLEANUP[0] as { sql: string }).sql, bind: [1] },
 ];
 
@@ -167,6 +171,7 @@ describe("relay API query plans", () => {
       [(GRANT_CLEANUP[1] as { sql: string }).sql, "selection_tickets_expires_at_idx"],
       [(GRANT_CLEANUP[2] as { sql: string }).sql, "terminal_tickets_expires_at_idx"],
       [(GRANT_CLEANUP[3] as { sql: string }).sql, "mono_reset_tickets_expires_at_idx"],
+      [(GRANT_CLEANUP[4] as { sql: string }).sql, "mono_browser_tickets_expires_at_idx"],
     ] as const) {
       const { results } = await env.DB.prepare(`EXPLAIN QUERY PLAN ${sql}`).bind(1).all<{ detail: string }>();
       expect(results.map((r) => r.detail).join(" | ")).toContain(index);

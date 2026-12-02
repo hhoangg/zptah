@@ -380,6 +380,13 @@ impl SettingsView {
                 flags.show_push_content,
                 WebPolicyFlag::PushContent,
             ),
+            (
+                "web-policy-browser-setup",
+                "Allow browser setup from the web",
+                "Lets control devices turn on a Mono's browser, choose its profile, raise its trust level and change its sites, each time after confirming with a passkey. Turning a browser off or lowering it never needs this. Off by default",
+                flags.remote_browser_setup,
+                WebPolicyFlag::BrowserSetup,
+            ),
         ];
         let rows = rows
             .into_iter()

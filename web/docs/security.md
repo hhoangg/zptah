@@ -106,6 +106,7 @@ The per-IP, per-code, per-handle and per-user groups in the table use the D1 `ra
 | `push/notify` | 30 per desktop token per minute; WS-A addition: 120 per IP per minute, checked first |
 | `terminal-ticket` | 20 per user per 10 min (counted in the handler, after auth, keyed by a salted hash of the user id; a breach is audited with the user as actor) |
 | `mono-reset-ticket` | 10 per user per 10 min (counted in the handler, after auth, keyed by a salted hash of the user id; a breach is audited with the user as actor) |
+| `mono-browser-ticket` | 10 per user per 10 min (counted in the handler, after auth, keyed by a salted hash of the user id; a breach is audited with the user as actor) |
 | `push/test` | 3 per user per 10 min (counted in the handler, after auth, keyed by a salted hash of the user id; a breach is audited with the user as actor). No per-IP limit: the IP middleware runs before auth and would add an unauthenticated D1 write, so unauthenticated calls get 401 with no write |
 | `GET /api/desktops/:id/avatar` | 300 per session per minute, in its own in-memory bucket (per isolate, best effort); these calls do not count toward the general 120. The session is resolved first (401 and 403 as everywhere); the first breach of a window is audited with group `session-avatar` |
 | Everything else authenticated | 120 per session per minute (in memory, per isolate, best effort) |
@@ -326,6 +327,27 @@ unreachable server) is `fresh_required` and nothing is reset. Refusals are not a
 flood); the desktop records its own refusal as `MonoResetTicketRefused`, and a performed reset in `mobile-audit.jsonl`. While a web reset runs the
 desktop shows a banner naming the device. A stolen session cookie alone cannot reset a Mono: minting needs a fresh passkey assertion. `mono.delete` and
 `mono.saveFile` stay denied for web devices.
+
+### Mono browser setup
+
+A Mono's browser settings stay the desktop's by default (H1, H-03). `mono.browserSettings` and `mono.browserUpdate` (class `control`,
+capability `monoBrowser` for Control web devices) let a paired web device read them and change them under these rules, decided on the
+desktop by comparing the setting before and after (`mono::browser::web_setup`), so no combination of fields raises more than it says:
+
+- **Lowering** (turn the browser off, a lower trust level, add a blocked site, narrow the allowed list) needs Control only: the remote
+  kill-switch works even while the toggle below is off.
+- **Raising** (turn it on, choose or change the Ardia profile, a higher trust level, remove a blocked site, add an allowed site or empty the
+  allowed list) also needs (1) the desktop's "Allow browser setup from the web" (off by default, Settings > Web app; capability
+  `monoBrowserSetup`) and (2) a passkey re-auth within the last 60 seconds, proven by a single-use ticket from
+  `POST /api/desktops/:id/grants/:deviceId/mono-browser-ticket {monoId}`, with the same rules as the Mono reset ticket but its own table
+  `mono_browser_tickets`, so neither kind is accepted for the other. The desktop consumes it with
+  `POST /api/desktop/grants/:deviceId/mono-browser-ticket {ticket, monoId}`. The host spends a ticket only while the toggle is on, verifies it
+  with no lock held, reads the toggle and the device again afterwards, and only then marks the call verified; a device's own copy of that
+  mark is dropped. Full auto also needs `confirmFullAuto`, sent after the web showed the desktop's own `FULL_AUTO_WARNING`.
+- A profile is named by id and must be one the desktop already knows (Ardia's list or one saved on a Mono); its name comes from the
+  desktop. A path, a secret or any other key is refused.
+- Every applied change is written to `mobile-audit.jsonl` (`mono_browser_changed`), to the Mono's browser activity log, and shown as a
+  desktop notice naming the device. A refused ticket is `mono_browser_ticket_refused` (the ticket is never logged).
 
 ### Terminal
 

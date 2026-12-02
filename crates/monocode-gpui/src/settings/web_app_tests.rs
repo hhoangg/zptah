@@ -1242,6 +1242,27 @@ fn the_remote_action_toggles_render_off_and_emit_the_new_state(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn the_browser_setup_toggle_defaults_off_and_emits_on(cx: &mut TestAppContext) {
+    let window = preview(cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    set_web(&window, visual, |ctx| ctx.web = Some(paired()));
+    window
+        .update(visual, |preview, _, cx| {
+            assert!(
+                !preview
+                    .settings
+                    .read(cx)
+                    .ctx
+                    .web_policy
+                    .remote_browser_setup
+            );
+        })
+        .unwrap();
+    click(visual, "settings-toggle-web-policy-browser-setup");
+    assert_eq!(events(&window, visual), ["policy:BrowserSetup:true"]);
+}
+
+#[gpui::test]
 fn the_approvals_toggle_that_is_on_emits_off(cx: &mut TestAppContext) {
     let window = preview(cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);

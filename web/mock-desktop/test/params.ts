@@ -55,6 +55,8 @@ export const SAMPLE_PARAMS: Record<MethodName, Record<string, unknown>> = {
   "mono.answerBrowserApproval": { monoId: "mono-example", approvalId: "c1", decision: "deny" },
   "mono.emoji": { monoId: "mono-example", hash: MONO_EMOJI_FIXTURE_HASH },
   "mono.reset": { monoId: "mono-example", ticket: "ticket-1" },
+  "mono.browserSettings": { monoId: "mono-example" },
+  "mono.browserUpdate": { monoId: "mono-example", enabled: false },
   "mono.delete": { monoId: "mono-example" },
   "workspace.list": {},
   "sessions.list": { projectId: "proj-alpha" },
