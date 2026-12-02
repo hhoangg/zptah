@@ -10,7 +10,6 @@
 //! * [`calibrate`]: the run-time calibration of the coordinate map and the verify-after-move check.
 //!
 //! The integration (act.rs, the fake page) calls this API later, so parts of it are unused until then.
-#![allow(dead_code)]
 
 pub mod adapter;
 pub mod calibrate;

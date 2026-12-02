@@ -112,6 +112,14 @@ fn build_plan(tool: &str, args: &Value) -> Result<Plan, String> {
             .as_str()
             .or_else(|| args["target"].as_str())
             .ok_or("This needs `ref`: the [ref=eN] of an element from a browser_snapshot.")?;
+        // A `gN` ref is a point the gate clicks, not an element Ardia knows: only the tools that
+        // click, hover or drag take it.
+        if crate::mono::browser::ardia::pointer::resolve::parse_gref(raw).is_ok() {
+            return Err(format!(
+                "{tool} does not take a g ref (`{}`): g refs work with browser_click, browser_hover and browser_drag only. Use an eN ref from browser_snapshot.",
+                raw.chars().take(20).collect::<String>()
+            ));
+        }
         fresh::parse_ref(raw)
     };
     let mut plan = Plan {
@@ -334,6 +342,8 @@ impl ArdiaUpstream {
     /// Stop: the open cards of the conversation are withdrawn and one row says so.
     pub(super) fn stopped_by_user(&self, conversation: i64) {
         self.end_run_cards(conversation);
+        // A Stop ends every "always allow in this session" the user gave (spec section 5.1).
+        self.with_trust(conversation, |state, _| state.clear_session_grants());
         let url = self.conv(conversation, |c| c.page.clone());
         self.write_row(DecisionAudit {
             ts_ms: crate::time::now_ms(),
@@ -870,7 +880,10 @@ impl ArdiaUpstream {
         // account security, the user's own tab, ...; see `answers_itself`): no card is posted, and the
         // caller records the step as `full_auto` in the audit. This is the one place every card
         // passes (acts, uploads, flows, tabs, the Mono's own approval request).
-        if self.level_now(act).answers_itself(&ev.categories, &facts, ev.tier) {
+        if self
+            .level_now(act)
+            .answers_itself(&ev.categories, &facts, ev.tier)
+        {
             return Ok((Answer::AutoAllowed, String::new()));
         }
         // A card was shown in this call: a call that lost Ardia is not repeated (see `call_tool`).
@@ -1245,6 +1258,8 @@ impl ArdiaUpstream {
                     epoch: None,
                     refs: HashMap::new(),
                 };
+                // What the Mono looked at, and its `g` refs, belong to the old page too.
+                c.pointer.forget_page(&read.tab);
             }
             seen.refs.extend(listed);
         });

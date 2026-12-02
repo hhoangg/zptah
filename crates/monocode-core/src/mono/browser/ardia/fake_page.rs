@@ -203,6 +203,15 @@ impl State {
                 }))
             }
             (["eval"], _) => panic!("an eval without --isolated: the page's own world can lie"),
+            (["eval", "--isolated"], [script]) if *script != super::upstream::FOCUS_SCRIPT => {
+                assert!(
+                    super::pointer::scripts::is_pointer_gate_script(script),
+                    "the only evals the gate sends are its own fixed scripts (the focus script and the pointer set)"
+                );
+                Some(self.pointer_eval(script))
+            }
+            (["mouse", sub, rest @ ..], values) => Some(self.mouse(sub, rest, values)),
+            (["get", "box"], [target]) => Some(self.get_box(target)),
             (["eval", "--isolated"], [script]) => {
                 self.evals.push(script.to_string());
                 assert_eq!(
@@ -528,6 +537,462 @@ impl State {
                     d["in"] = json!(target);
                 }
             }),
+        }
+    }
+}
+
+// ---- the pointer tools (`browser_mouse`, `browser_drag`, g refs) ----
+
+/// How the fake `mouse` command reads its numbers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Convention {
+    /// CSS pixels of the viewport.
+    Css,
+    /// Device pixels: CSS times this factor.
+    Device(f64),
+    /// Window coordinates: CSS plus this offset (set `PointFake::outer` to match).
+    Offset(f64, f64),
+}
+
+impl Convention {
+    fn to_css(self, x: f64, y: f64) -> (f64, f64) {
+        match self {
+            Self::Css => (x, y),
+            Self::Device(k) => (x / k, y / k),
+            Self::Offset(ox, oy) => (x - ox, y - oy),
+        }
+    }
+}
+
+/// One element of the pointer page: a box, a stacking order, a parent and what the point script
+/// reports about it.
+#[derive(Clone, Debug)]
+pub(super) struct PEl {
+    pub path: String,
+    pub parent: Option<String>,
+    pub tag: String,
+    pub role: Option<String>,
+    pub label: Option<String>,
+    pub text: Option<String>,
+    /// `[x, y, w, h]` in CSS px.
+    pub rect: [f64; 4],
+    pub z: i32,
+    /// The element is what the page script calls interactive (button, link, role, onclick...).
+    pub interactive: bool,
+    pub frame: bool,
+    pub shadow: bool,
+    pub canvas: bool,
+    pub transform: bool,
+    /// `type`, `ac`, `name`, `href`, `target`, `fa`, `sb`, `cursor`.
+    pub attrs: HashMap<String, String>,
+    pub form: Option<usize>,
+    pub disabled: bool,
+    /// A plain leaf the calibration may use.
+    pub probe: bool,
+}
+
+impl PEl {
+    pub fn new(path: &str, tag: &str, rect: [f64; 4]) -> Self {
+        Self {
+            path: path.into(),
+            parent: None,
+            tag: tag.into(),
+            role: None,
+            label: None,
+            text: None,
+            rect,
+            z: 1,
+            interactive: false,
+            frame: false,
+            shadow: false,
+            canvas: false,
+            transform: false,
+            attrs: HashMap::new(),
+            form: None,
+            disabled: false,
+            probe: false,
+        }
+    }
+    /// A `button` with text, interactive.
+    pub fn button(path: &str, text: &str, rect: [f64; 4]) -> Self {
+        let mut e = Self::new(path, "BUTTON", rect);
+        e.text = Some(text.into());
+        e.interactive = true;
+        e
+    }
+    /// A plain probe leaf.
+    pub fn probe(path: &str, rect: [f64; 4]) -> Self {
+        let mut e = Self::new(path, "P", rect);
+        e.probe = true;
+        e
+    }
+    pub fn parent(mut self, path: &str) -> Self {
+        self.parent = Some(path.into());
+        self
+    }
+    pub fn z(mut self, z: i32) -> Self {
+        self.z = z;
+        self
+    }
+    pub fn text(mut self, text: &str) -> Self {
+        self.text = Some(text.into());
+        self
+    }
+    pub fn attr(mut self, key: &str, value: &str) -> Self {
+        self.attrs.insert(key.into(), value.into());
+        self
+    }
+    pub fn interactive(mut self) -> Self {
+        self.interactive = true;
+        self
+    }
+    fn contains(&self, x: f64, y: f64) -> bool {
+        let [rx, ry, w, h] = self.rect;
+        x >= rx && x < rx + w && y >= ry && y < ry + h
+    }
+}
+
+/// The two probe leaves every pointer page has (far apart, small, plain).
+pub(super) fn probe_pair() -> Vec<PEl> {
+    vec![
+        PEl::probe("html:1>body:2>p:1", [100.0, 100.0, 60.0, 20.0]),
+        PEl::probe("html:1>body:2>p:2", [400.0, 300.0, 60.0, 20.0]),
+    ]
+}
+
+/// What the fake page answers to the pointer scripts and the `mouse` command.
+///
+/// Counting rule for `point_hooks`: every `POINT_SCRIPT` the fake answers counts (the calibration
+/// of a tab asks two per probe pass). A test that wants a hook on "the second resolve of a click"
+/// first makes one harmless call so the tab is calibrated, then sets `point_calls` to 0 and arms
+/// the hooks: 1 is the first resolve of the call, 2 the one after the card, 3 the one after the
+/// move.
+pub(super) struct PointFake {
+    pub els: Vec<PEl>,
+    pub convention: Convention,
+    /// `(innerWidth, innerHeight)`.
+    pub view: (f64, f64),
+    pub dpr: f64,
+    /// `visualViewport.scale`.
+    pub pinch: f64,
+    /// `(outerWidth, outerHeight)`.
+    pub outer: (f64, f64),
+    /// What the clickable script lists: `(label, tag, [x, y, w, h], path)`.
+    pub clickable: Vec<(String, String, [f64; 4], String)>,
+    pub clickable_fails: bool,
+    /// Every pointer script is refused.
+    pub fails: bool,
+    /// What the hover script answers instead of the element under the pointer.
+    pub hover_override: Option<Option<String>>,
+    /// `get box` answers by ref (`e3`).
+    pub boxes: HashMap<String, [f64; 4]>,
+    /// Where the pointer is (CSS px).
+    pub cursor: (f64, f64),
+    /// The path under the pointer when a button went down.
+    pub down_at: Option<Option<String>>,
+    /// Every `mouse` command that arrived: its words and values.
+    pub log: Vec<String>,
+    /// `(path, button)` of each click that completed.
+    pub clicks: Vec<(String, String)>,
+    /// `(from path, to path)` of each drop that completed.
+    pub drops: Vec<(Option<String>, Option<String>)>,
+    pub point_calls: usize,
+    /// Every pointer script the gate sent.
+    pub gate_evals: Vec<String>,
+    pub point_hooks: HashMap<usize, CloseHookFake>,
+    /// Runs when the first `mouse <sub>` arrives (`("up", hook)`).
+    pub mouse_hook: Option<(String, CloseHookFake)>,
+    /// The next `mouse <sub>` fails like this.
+    pub fail_mouse: Option<(String, FailKind)>,
+}
+
+pub(super) type CloseHookFake = Box<dyn FnOnce(&mut State) + Send>;
+
+impl Default for PointFake {
+    fn default() -> Self {
+        Self {
+            els: Vec::new(),
+            convention: Convention::Css,
+            view: (1280.0, 800.0),
+            dpr: 1.0,
+            pinch: 1.0,
+            outer: (1280.0, 880.0),
+            clickable: Vec::new(),
+            clickable_fails: false,
+            fails: false,
+            hover_override: None,
+            boxes: HashMap::new(),
+            cursor: (0.0, 0.0),
+            down_at: None,
+            log: Vec::new(),
+            clicks: Vec::new(),
+            drops: Vec::new(),
+            point_calls: 0,
+            gate_evals: Vec::new(),
+            point_hooks: HashMap::new(),
+            mouse_hook: None,
+            fail_mouse: None,
+        }
+    }
+}
+
+impl PointFake {
+    /// A page with the two probes and these elements.
+    pub fn with(els: Vec<PEl>) -> Self {
+        let mut all = probe_pair();
+        all.extend(els);
+        Self {
+            els: all,
+            ..Self::default()
+        }
+    }
+
+    fn top_at(&self, x: f64, y: f64) -> Option<&PEl> {
+        self.els.iter().filter(|e| e.contains(x, y)).fold(
+            None,
+            |best: Option<&PEl>, e| match best {
+                Some(b) if b.z > e.z => Some(b),
+                _ => Some(e),
+            },
+        )
+    }
+
+    fn by_path(&self, path: &str) -> Option<&PEl> {
+        self.els.iter().find(|e| e.path == path)
+    }
+
+    fn view_json(&self) -> Value {
+        json!({"dpr": self.dpr, "scale": self.pinch, "ol": 0, "ot": 0, "iw": self.view.0, "ih": self.view.1})
+    }
+
+    fn el_json(e: &PEl) -> Value {
+        let attr = |k: &str| e.attrs.get(k).map(String::as_str);
+        json!({
+            "tag": e.tag.to_uppercase(), "role": e.role, "label": e.label, "text": e.text,
+            "type": attr("type"), "ac": attr("ac"), "name": attr("name"), "href": attr("href"),
+            "target": attr("target"), "fi": e.form, "fa": attr("fa"), "sb": attr("sb"),
+            "disabled": e.disabled, "pe": "auto", "cursor": attr("cursor").unwrap_or("auto"),
+            "rect": e.rect, "path": e.path,
+        })
+    }
+
+    fn is_ancestor(&self, maybe: &PEl, of: &PEl) -> bool {
+        let mut cur = of.parent.clone();
+        while let Some(p) = cur {
+            if p == maybe.path {
+                return true;
+            }
+            cur = self.by_path(&p).and_then(|e| e.parent.clone());
+        }
+        false
+    }
+
+    fn point_json(&self, x: f64, y: f64) -> String {
+        let mut hits: Vec<&PEl> = self.els.iter().filter(|e| e.contains(x, y)).collect();
+        hits.sort_by_key(|e| std::cmp::Reverse(e.z));
+        let Some(top) = hits.first().copied() else {
+            return "null".into();
+        };
+        let mut interactive: Option<&PEl> = None;
+        let mut cur = Some(top);
+        while let Some(e) = cur {
+            if e.interactive {
+                interactive = Some(e);
+                break;
+            }
+            cur = e.parent.as_deref().and_then(|p| self.by_path(p));
+        }
+        let mut covered = false;
+        if interactive.is_none() {
+            for k in hits.iter().skip(1) {
+                if k.interactive && !self.is_ancestor(k, top) {
+                    interactive = Some(k);
+                    covered = true;
+                    break;
+                }
+            }
+        }
+        let mut chain: Vec<String> = hits.iter().map(|e| e.path.clone()).collect();
+        chain.push("html:1>body:2".into());
+        chain.push("html:1".into());
+        chain.truncate(12);
+        json!({
+            "pt": [x, y],
+            "view": self.view_json(),
+            "top": Self::el_json(top),
+            "interactive": interactive.map(Self::el_json),
+            "chain": chain,
+            "flags": {"iframe": top.frame, "shadow": top.shadow, "canvas": top.canvas, "covered": covered, "transform": top.transform},
+        })
+        .to_string()
+    }
+
+    fn probe_json(&self) -> String {
+        let probes: Vec<Value> = self
+            .els
+            .iter()
+            .filter(|e| e.probe)
+            .map(|e| {
+                let [x, y, w, h] = e.rect;
+                json!({"path": e.path, "rect": e.rect, "c": [x + w / 2.0, y + h / 2.0]})
+            })
+            .collect();
+        json!({"probes": probes, "win": {"sx": 0, "sy": 0, "ow": self.outer.0, "oh": self.outer.1}, "view": self.view_json()})
+            .to_string()
+    }
+
+    fn clickable_json(&self) -> String {
+        let list: Vec<Value> = self
+            .clickable
+            .iter()
+            .map(|(label, tag, rect, path)| {
+                let [x, y, w, h] = *rect;
+                json!({"tag": tag, "label": label, "rect": rect, "c": [(x + w / 2.0).round(), (y + h / 2.0).round()], "path": path})
+            })
+            .collect();
+        Value::Array(list).to_string()
+    }
+
+    fn hover_json(&self) -> String {
+        let path = match &self.hover_override {
+            Some(over) => over.clone(),
+            None => self
+                .top_at(self.cursor.0, self.cursor.1)
+                .map(|e| e.path.clone()),
+        };
+        json!(path).to_string()
+    }
+}
+
+impl State {
+    fn pointer_eval(&mut self, script: &str) -> Result<Output, RunFailure> {
+        use super::pointer::scripts::{
+            parse_point_script, CLICKABLE_SCRIPT, HOVER_SCRIPT, PROBE_SCRIPT,
+        };
+        self.pt.gate_evals.push(script.to_string());
+        if self.pt.fails {
+            return refused(
+                r#"{"success":false,"data":null,"error":"eval is unavailable","code":"command_failed"}"#,
+            );
+        }
+        let result = if let Some((x, y)) = parse_point_script(script) {
+            self.pt.point_calls += 1;
+            let n = self.pt.point_calls;
+            if let Some(hook) = self.pt.point_hooks.remove(&n) {
+                hook(self);
+            }
+            self.pt.point_json(x, y)
+        } else if script == PROBE_SCRIPT {
+            self.pt.probe_json()
+        } else if script == CLICKABLE_SCRIPT {
+            if self.pt.clickable_fails {
+                return refused(
+                    r#"{"success":false,"data":null,"error":"eval is unavailable","code":"command_failed"}"#,
+                );
+            }
+            self.pt.clickable_json()
+        } else if script == HOVER_SCRIPT {
+            self.pt.hover_json()
+        } else {
+            unreachable!("checked by is_pointer_gate_script")
+        };
+        ok(
+            json!({"success": true, "data": {"origin": "https://shop.example", "result": result}, "error": null}),
+        )
+    }
+
+    fn mouse(&mut self, sub: &str, rest: &[&str], values: &[&str]) -> Result<Output, RunFailure> {
+        let mut words = vec!["mouse".to_owned(), sub.to_owned()];
+        words.extend(rest.iter().map(|s| s.to_string()));
+        words.extend(values.iter().map(|s| s.to_string()));
+        self.act_sent.push(words.clone());
+        self.pt.log.push(words.join(" "));
+        if self
+            .pt
+            .fail_mouse
+            .as_ref()
+            .is_some_and(|(name, _)| name == sub)
+        {
+            let (_, kind) = self.pt.fail_mouse.take().unwrap();
+            return match kind {
+                FailKind::Gone => {
+                    self.up = false;
+                    Ok(Output {
+                        code: 2,
+                        stdout: DAEMON_GONE.into(),
+                        stderr: String::new(),
+                    })
+                }
+                FailKind::Timeout => Err(RunFailure::TimedOut),
+                FailKind::Garbage => Ok(Output {
+                    code: 0,
+                    stdout: "not json at all".into(),
+                    stderr: String::new(),
+                }),
+            };
+        }
+        if self
+            .pt
+            .mouse_hook
+            .as_ref()
+            .is_some_and(|(name, _)| name == sub)
+        {
+            if let Some((_, hook)) = self.pt.mouse_hook.take() {
+                hook(self);
+            }
+        }
+        match sub {
+            "move" => {
+                let num = |i: usize| values.get(i).and_then(|v| v.parse::<f64>().ok());
+                let (Some(x), Some(y)) = (num(0), num(1)) else {
+                    return refused(
+                        r#"{"success":false,"data":null,"error":"mouse move needs x and y","code":"command_failed"}"#,
+                    );
+                };
+                self.pt.cursor = self.pt.convention.to_css(x, y);
+                ok(json!({"success": true, "data": {"moved": {"x": x, "y": y}}, "error": null}))
+            }
+            "down" => {
+                let under = self
+                    .pt
+                    .top_at(self.pt.cursor.0, self.pt.cursor.1)
+                    .map(|e| e.path.clone());
+                self.pt.down_at = Some(under);
+                ok(json!({"success": true, "data": {"down": rest.first()}, "error": null}))
+            }
+            "up" => {
+                if let Some(from) = self.pt.down_at.take() {
+                    let to = self
+                        .pt
+                        .top_at(self.pt.cursor.0, self.pt.cursor.1)
+                        .map(|e| e.path.clone());
+                    if from == to {
+                        if let Some(path) = to {
+                            self.pt
+                                .clicks
+                                .push((path, rest.first().copied().unwrap_or("left").to_owned()));
+                        }
+                    } else {
+                        self.pt.drops.push((from, to));
+                    }
+                }
+                ok(json!({"success": true, "data": {"up": rest.first()}, "error": null}))
+            }
+            _ => refused(
+                r#"{"success":false,"data":null,"error":"unknown mouse command","code":"unknown_command"}"#,
+            ),
+        }
+    }
+
+    fn get_box(&mut self, target: &str) -> Result<Output, RunFailure> {
+        let r = target.trim_start_matches('@');
+        match self.pt.boxes.get(r) {
+            Some([x, y, w, h]) => ok(
+                json!({"success": true, "data": {"x": x, "y": y, "width": w, "height": h}, "error": null}),
+            ),
+            None => refused(
+                r#"{"success":false,"data":null,"error":"No element for that ref","code":"command_failed"}"#,
+            ),
         }
     }
 }

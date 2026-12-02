@@ -14,6 +14,12 @@ use serde_json::Value;
 
 use super::coord::DevicePoint;
 
+/// Words of the command that reads an element's box (assumed: `get box <ref>`, a reply with `x`,
+/// `y`, `width` and `height`, or the same under `box`, in CSS pixels of the viewport). Only used
+/// to find the centre of an `eN` ref for `browser_click` with `double` or `button`; the point is
+/// then resolved and checked like any other, so a wrong box can only make the call fail.
+pub const GET: &str = "get";
+pub const BOX: &str = "box";
 /// First word of every pointer command.
 pub const MOUSE: &str = "mouse";
 pub const MOVE: &str = "move";
@@ -32,6 +38,7 @@ pub enum DoubleClickSyntax {
     /// Two `down` and `up` pairs (assumed).
     TwoPairs,
     /// One `mouse dblclick <x> <y>` command.
+    #[allow(dead_code)] // the alternative the owner can flip to; see DOUBLE_CLICK_SYNTAX
     Dblclick,
 }
 
@@ -40,6 +47,7 @@ pub const DOUBLE_CLICK_SYNTAX: DoubleClickSyntax = DoubleClickSyntax::TwoPairs;
 
 /// Spec section 7, layer 1: whether `snapshot` has a flag that lists clickable elements is NOT
 /// known, so there is none. The gate-side candidates (`CLICKABLE_SCRIPT`) are always used.
+#[allow(dead_code)] // documents the assumption; asserted in tests
 pub const SNAPSHOT_CLICKABLE_FLAG: Option<&str> = None;
 
 /// Biggest coordinate printed into a command.
@@ -63,7 +71,10 @@ impl std::fmt::Display for PointerError {
         match self {
             Self::BadNumber(why) => write!(f, "not a usable coordinate: {why}"),
             Self::OutsideViewport => {
-                write!(f, "that point is outside the visible page, scroll to it first")
+                write!(
+                    f,
+                    "that point is outside the visible page, scroll to it first"
+                )
             }
             Self::Unexpected(what) => write!(
                 f,
@@ -149,6 +160,41 @@ pub fn down_cmd(button: Button) -> Cmd {
 /// `mouse up <button>`.
 pub fn up_cmd(button: Button) -> Cmd {
     Cmd::words(&[MOUSE, UP, button.word()])
+}
+
+/// `get box @eN` (assumed syntax, see the module doc).
+pub fn get_box_cmd(ref_: &str) -> Cmd {
+    let mut cmd = Cmd::words(&[GET, BOX]);
+    cmd.values = vec![format!("@{ref_}")];
+    cmd
+}
+
+/// Reads the reply to [`get_box_cmd`]: `{x, y, width, height}` at the top or under `box`. FAIL
+/// CLOSED: a missing or non finite number, or an empty box, is an error.
+pub fn parse_box(data: &Value) -> Result<super::coord::Rect, PointerError> {
+    let v = if data["box"].is_object() {
+        &data["box"]
+    } else {
+        data
+    };
+    let n = |key: &str| {
+        v[key]
+            .as_f64()
+            .filter(|n| n.is_finite())
+            .ok_or_else(|| PointerError::Unexpected(format!("the box has no usable `{key}`")))
+    };
+    let rect = super::coord::Rect {
+        x: n("x")?,
+        y: n("y")?,
+        w: n("width")?,
+        h: n("height")?,
+    };
+    if rect.w <= 0.0 || rect.h <= 0.0 || rect.x < 0.0 || rect.y < 0.0 {
+        return Err(PointerError::Unexpected(
+            "the box is empty or off the page".into(),
+        ));
+    }
+    Ok(rect)
 }
 
 /// A single press and release, once the pointer is already at the verified point.
