@@ -54,9 +54,32 @@ impl Shell {
         let result = monos.update(cx, |monos, cx| {
             monos.mobile_browser_update(&id, &request.params, grant, &device_name, cx)
         });
+        let fingerprint = self
+            .mobile
+            .host
+            .as_ref()
+            .and_then(|host| {
+                host.status()
+                    .devices
+                    .into_iter()
+                    .find(|device| device.id == request.device.id)
+            })
+            .map(|device| device.fingerprint)
+            .unwrap_or_default();
         let changed = match result {
             Ok(changed) => changed,
             Err(refusal) => {
+                // A raise a Control device tried and the rules refused is worth a row too: the
+                // text is the stable refusal message, never the request.
+                if refusal.code().is_some() {
+                    audit::record_lifecycle(
+                        audit::Lifecycle::MonoBrowserTicketRefused,
+                        &request.device.id,
+                        &fingerprint,
+                        request.device.kind.into(),
+                        Some(&format!("{} mono={id}", refusal.message())),
+                    );
+                }
                 let failure = match refusal.code() {
                     Some(code) => code.failure(),
                     None => Failure::from(refusal.message()),
@@ -65,18 +88,6 @@ impl Shell {
             }
         };
         if changed.summary != "no change" {
-            let fingerprint = self
-                .mobile
-                .host
-                .as_ref()
-                .and_then(|host| {
-                    host.status()
-                        .devices
-                        .into_iter()
-                        .find(|device| device.id == request.device.id)
-                })
-                .map(|device| device.fingerprint)
-                .unwrap_or_default();
             audit::record_lifecycle(
                 audit::Lifecycle::MonoBrowserChanged,
                 &request.device.id,

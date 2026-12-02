@@ -39,6 +39,8 @@ pub const TICKET_VERIFIED: &str = "ticketVerified";
 
 /// At most this many origins per list in one call.
 const MAX_ORIGINS: usize = 16;
+/// A list a device may grow to: lowering needs only Control, so it must not grow without bound.
+const MAX_LIST: usize = 64;
 
 /// A profile the desktop knows: listed by Ardia, or saved on a Mono.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -193,6 +195,11 @@ fn rank(level: BrowserLevel) -> u8 {
 
 /// What a raise consists of, in words for the notice and the audit.
 fn raises(before: &MonoBrowser, after: &MonoBrowser) -> Vec<&'static str> {
+    // `after` is normalized: compare with `before` read the same way, so an entry stored in an
+    // older form is not mistaken for a removed one.
+    let mut before = before.clone();
+    before.normalize();
+    let before = &before;
     let mut raised = Vec::new();
     if after.enabled && !before.enabled {
         raised.push("turned the browser on");
@@ -210,11 +217,14 @@ fn raises(before: &MonoBrowser, after: &MonoBrowser) -> Vec<&'static str> {
     {
         raised.push("removed a blocked site");
     }
-    let opened = after
-        .allowed_origins
-        .iter()
-        .any(|origin| !before.allowed_origins.contains(origin))
-        || (!before.allowed_origins.is_empty() && after.allowed_origins.is_empty());
+    // An empty allowed list allows every site: a first entry narrows it, and only a list that
+    // already restricts can be widened (a new site) or opened up (emptied).
+    let opened = !before.allowed_origins.is_empty()
+        && (after.allowed_origins.is_empty()
+            || after
+                .allowed_origins
+                .iter()
+                .any(|origin| !before.allowed_origins.contains(origin)));
     if opened {
         raised.push("allowed a site");
     }
@@ -257,6 +267,14 @@ pub fn apply(
         .allowed_origins
         .extend(change.add_allowed.iter().cloned());
     after.normalize();
+    for (now, was) in [
+        (&after.blocked_origins, &before.blocked_origins),
+        (&after.allowed_origins, &before.allowed_origins),
+    ] {
+        if now.len() > MAX_LIST && now.len() > was.len() {
+            return Err(Refusal::Invalid("Too many sites in the list"));
+        }
+    }
     if !raises(before, &after).is_empty() {
         if !grant.setup_allowed {
             return Err(Refusal::SetupOff);

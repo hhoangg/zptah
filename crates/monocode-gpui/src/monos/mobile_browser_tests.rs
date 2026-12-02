@@ -38,6 +38,25 @@ fn a_remote_browser_change_is_checked_saved_and_logged(cx: &mut TestAppContext) 
         "{text}"
     );
     assert_eq!(settings["fullAutoWarning"], BrowserLevel::FULL_AUTO_WARNING);
+    // The web shows the desktop's own copy, so it follows every change of the Full auto rules:
+    // forms sent again, saved flows and blind pointer clicks still ask at that level.
+    for phrase in ["sending a form again", "saving a flow", "blind pointer"] {
+        assert!(
+            BrowserLevel::FULL_AUTO_WARNING.contains(phrase),
+            "{phrase} is missing from the Full auto warning"
+        );
+        assert!(
+            BrowserLevel::FullAuto.explanation().contains(phrase),
+            "{phrase} is missing from the Full auto explanation"
+        );
+    }
+    let levels = settings["levels"].as_array().unwrap();
+    assert_eq!(levels.len(), BrowserLevel::ALL.len());
+    for (sent, level) in levels.iter().zip(BrowserLevel::ALL) {
+        assert_eq!(sent["id"], level.id());
+        assert_eq!(sent["label"], level.label());
+        assert_eq!(sent["explanation"], level.explanation());
+    }
     assert_eq!(settings["setting"]["enabled"], false);
 
     let update = |params: serde_json::Value, grant: Grant, cx: &mut TestAppContext| {
