@@ -28,6 +28,8 @@ const CHANNEL: u16 = PEER_CHANNEL_MIN + 3;
 const ON: PeerFlags = PeerFlags {
     enabled: true,
     accept_peer_commands: true,
+    accept_peer_starts: false,
+    accept_peer_direct: false,
 };
 
 fn relay_id() -> String {
@@ -85,6 +87,7 @@ fn data() -> StaticData {
             session(10, "p1", "Docs", 100),
             session(11, "p3", "Deploy", 1100),
         ],
+        ..Default::default()
     }
 }
 
@@ -103,6 +106,10 @@ fn row(permission: Permission, accept: bool) -> Device {
         last_seen: None,
         accept_commands: accept,
         read_sessions: false,
+        accept_starts: false,
+        accept_mono_create: false,
+        created_monos: Vec::new(),
+        accept_direct: false,
     }
 }
 
@@ -116,6 +123,7 @@ fn the_roster_caps_the_projects_of_a_mono() {
     let data = StaticData {
         monos: vec![mono("m1", many, &[], true)],
         sessions: Vec::new(),
+        projects: Vec::new(),
     };
     let answer = roster(&data, &open, &ON);
     assert_eq!(answer.monos[0].projects.len(), MAX_PROJECTS_PER_MONO);
@@ -186,6 +194,8 @@ fn the_roster_says_cannot_command_unless_control_and_both_toggles() {
             PeerFlags {
                 enabled: true,
                 accept_peer_commands: false,
+                accept_peer_starts: false,
+                accept_peer_direct: false,
             },
             false,
         ),
@@ -2198,6 +2208,7 @@ fn a_status_push_goes_only_to_confirmed_peers_that_see_the_session() {
     let off = PeerFlags {
         enabled: false,
         accept_peer_commands: true,
+        ..Default::default()
     };
     assert!(push_targets(&data, &rows, &off, &deny, 7).is_empty());
 }

@@ -31,6 +31,7 @@ fn mono(id: &str, name: &str, can_command: bool) -> RosterMono {
         }],
         can_command,
         session_ids: vec![1],
+        ..Default::default()
     }
 }
 
@@ -50,6 +51,7 @@ fn snapshot(at: u64, monos: Vec<RosterMono>) -> ExecutorSnapshot {
     ExecutorSnapshot {
         taken_at: at,
         monos,
+        ..Default::default()
     }
 }
 

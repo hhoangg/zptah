@@ -37,8 +37,8 @@ pub(super) const T0: u64 = 1_700_000_000_000;
 
 #[derive(Default)]
 pub(super) struct Script {
-    state: LinkState,
-    permission: Option<Permission>,
+    pub(super) state: LinkState,
+    pub(super) permission: Option<Permission>,
     /// The executor advertised `readSessions` on this link.
     can_read: bool,
     inbox: Vec<LinkEvent>,
@@ -163,6 +163,7 @@ pub(super) fn roster_mono(can_command: bool, sessions: &[i64]) -> RosterMono {
         }],
         can_command,
         session_ids: sessions.to_vec(),
+        ..Default::default()
     }
 }
 
@@ -190,7 +191,7 @@ pub(super) fn fleet(cx: &mut TestAppContext) -> Fleet {
 
 /// `tag` prefixes the peer ids, so a test that reads the process-wide audit log can tell its own
 /// lines from those of tests running beside it.
-fn fleet_named(cx: &mut TestAppContext, tag: &str) -> Fleet {
+pub(super) fn fleet_named(cx: &mut TestAppContext, tag: &str) -> Fleet {
     let w = world(cx, "claude");
     let exec = [Shared::default(), Shared::default(), Shared::default()];
     let mut links = PeerLinks::default();
@@ -245,7 +246,13 @@ pub(super) fn bring_up(
     answer(
         &f.exec[ix],
         "peer.roster",
-        CallResult::Ok(serde_json::to_value(RosterResult { monos }).unwrap()),
+        CallResult::Ok(
+            serde_json::to_value(RosterResult {
+                monos,
+                ..Default::default()
+            })
+            .unwrap(),
+        ),
     );
     poll(f, cx);
 }
@@ -504,6 +511,7 @@ fn remote_text_is_cleaned_fenced_and_bounded_by_rows_and_bytes() {
     let snapshot = ExecutorSnapshot {
         taken_at: T0,
         monos: vec![roster_mono(true, &[1])],
+        ..Default::default()
     };
     let fact = DesktopFact {
         id: "exec-1",
@@ -555,6 +563,7 @@ fn a_remote_mono_status_outside_the_whitelist_reaches_the_chief_as_unknown() {
     let snapshot = ExecutorSnapshot {
         taken_at: T0,
         monos: vec![dirty, busy],
+        ..Default::default()
     };
     let fact = DesktopFact {
         id: "exec-1",
@@ -587,6 +596,7 @@ fn desktops_value_never_lets_a_read_only_or_offline_desktop_be_commanded() {
     let snapshot = ExecutorSnapshot {
         taken_at: T0,
         monos: vec![roster_mono(true, &[1])],
+        ..Default::default()
     };
     let fact = |state, permission| DesktopFact {
         id: "e",
@@ -669,7 +679,13 @@ pub(super) fn bring_up_again(f: &Fleet, monos: Vec<RosterMono>, cx: &mut TestApp
     answer(
         &f.exec[0],
         "peer.roster",
-        CallResult::Ok(serde_json::to_value(RosterResult { monos }).unwrap()),
+        CallResult::Ok(
+            serde_json::to_value(RosterResult {
+                monos,
+                ..Default::default()
+            })
+            .unwrap(),
+        ),
     );
     poll(f, cx);
 }
@@ -713,7 +729,9 @@ fn at_most_five_remote_proposals_are_open_per_primary(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_remote_propose_start_is_refused_in_phase_one(cx: &mut TestAppContext) {
+fn a_remote_propose_start_needs_a_mono_that_takes_starts_on_that_desktop(cx: &mut TestAppContext) {
+    // Phase 5: the old "not supported yet" refusal is gone. The Mono of `ready` takes commands
+    // but not starts, so the start is refused for the reason that matters, and nothing is stored.
     let f = ready(cx);
     let error = chief_call(
         &f,
@@ -722,7 +740,9 @@ fn a_remote_propose_start_is_refused_in_phase_one(cx: &mut TestAppContext) {
         cx,
     )
     .unwrap_err();
-    assert!(error.contains("not supported yet"), "{error}");
+    assert!(!error.contains("not supported yet"), "{error}");
+    assert!(error.contains("takes starts"), "{error}");
+    cx.update(|cx| assert_eq!(f.w.manager.read(cx).chief_open_count(), 0));
 }
 
 #[gpui::test]
@@ -947,6 +967,7 @@ fn an_offline_send_is_refused_offline_and_nothing_is_queued(cx: &mut TestAppCont
         CallResult::Ok(
             serde_json::to_value(RosterResult {
                 monos: vec![roster_mono(true, &[12, 13])],
+                ..Default::default()
             })
             .unwrap(),
         ),

@@ -25,6 +25,8 @@ const NOW: u64 = 1_700_000_000_000;
 const ON: PeerFlags = PeerFlags {
     enabled: true,
     accept_peer_commands: true,
+    accept_peer_starts: false,
+    accept_peer_direct: false,
 };
 
 fn project_id(w: &World) -> String {
@@ -54,6 +56,10 @@ fn row(
         last_seen: None,
         accept_commands: accept,
         read_sessions: false,
+        accept_starts: false,
+        accept_mono_create: false,
+        created_monos: Vec::new(),
+        accept_direct: false,
     }
 }
 
@@ -88,6 +94,7 @@ fn data(w: &World) -> StaticData {
             session(w.owned, "owned session"),
             session(w.free, "free session"),
         ],
+        ..Default::default()
     }
 }
 
@@ -382,6 +389,8 @@ fn every_admission_check_refuses_with_its_reason_and_writes_an_audit_line(cx: &m
     let toggle_off = PeerFlags {
         enabled: true,
         accept_peer_commands: false,
+        accept_peer_starts: false,
+        accept_peer_direct: false,
     };
     assert_eq!(
         go("p_00000003", &control, toggle_off, &none, cx),
@@ -1236,6 +1245,7 @@ fn read_session_is_denied_without_the_grant_or_outside_the_selection_and_leaks_n
         flags: PeerFlags {
             enabled: false,
             accept_peer_commands: true,
+            ..Default::default()
         },
         deny: PeerDenylist::default(),
         method: peer_wire::READ_SESSION.into(),
@@ -1390,6 +1400,7 @@ fn a_peer_that_is_revoked_or_off_gets_nothing_and_is_told_afresh_when_it_returns
         PeerFlags {
             enabled: false,
             accept_peer_commands: true,
+            ..Default::default()
         },
         cx,
     );

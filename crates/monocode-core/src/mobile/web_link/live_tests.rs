@@ -385,6 +385,10 @@ fn live(port: u16) -> Live {
         last_seen: None,
         accept_commands: false,
         read_sessions: false,
+        accept_starts: false,
+        accept_mono_create: false,
+        created_monos: Vec::new(),
+        accept_direct: false,
     });
     Live {
         host,

@@ -34,6 +34,14 @@ pub(super) fn remote_names(proposal: &Proposal, hub: &PeerHub) -> Option<(String
     };
     let link = hub.links.get(desktop);
     let machine = machine_label(link.map_or("", |l| l.name.as_str()));
+    // A start through a Mono the desktop will create: the card says so.
+    if proposal.route.is_remote_new_mono() {
+        return Some((machine, "new Mono".into()));
+    }
+    // A direct send (phase 6) has no Mono; the card says so plainly.
+    if proposal.route.is_remote_direct() {
+        return Some((machine, "no Mono".into()));
+    }
     let mono = link
         .and_then(|l| l.snapshot.as_ref())
         .and_then(|s| s.mono(mono_id))
@@ -55,6 +63,13 @@ fn chip(proposal: &Proposal, roster: &Roster, hub: &PeerHub) -> (String, ChiefTo
                 } => roster
                     .get(mono_id)
                     .map_or_else(|| "its Mono".into(), Mono::label),
+                Route::ViaMono {
+                    desktop_id: Some(_),
+                    ..
+                } if proposal.route.is_remote_direct() => remote_names(proposal, hub).map_or_else(
+                    || "the session".into(),
+                    |(machine, _)| format!("the session on {machine}"),
+                ),
                 Route::ViaMono {
                     desktop_id: Some(_),
                     ..
@@ -124,6 +139,14 @@ fn route_line(proposal: &Proposal, roster: &Roster, hub: &PeerHub) -> String {
         } => roster
             .get(mono_id)
             .map_or_else(|| "Unknown Mono".into(), Mono::label),
+        // A direct send names the machine and says plainly that no Mono reads the text first.
+        Route::ViaMono {
+            desktop_id: Some(_),
+            ..
+        } if proposal.route.is_remote_direct() => remote_names(proposal, hub).map_or_else(
+            || "Directly, no Mono (another desktop)".into(),
+            |(machine, _)| format!("Directly, no Mono ({machine})"),
+        ),
         // The machine comes first, so a command for another desktop never reads as local.
         Route::ViaMono {
             desktop_id: Some(_),

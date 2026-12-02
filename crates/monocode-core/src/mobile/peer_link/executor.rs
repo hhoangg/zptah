@@ -10,11 +10,12 @@
 use crate::mobile::host::Device;
 use crate::mobile::peer_access::PeerDenylist;
 use crate::mobile::peer_wire::{
-    canonical_status, CommandSend, CommandStatus, CommandStatusRequest, Exchange, Hello,
-    HelloResult, ProjectRef, ReadSessionRequest, ReadSessionResult, Refusal, RosterMono,
-    RosterResult, SendReply, StatusRequest, StatusResult, StatusRow, MAX_PROJECTS_PER_MONO,
-    MAX_ROSTER_MONOS, MAX_SESSIONS_PER_MONO, READ_EXCHANGES_MAX, READ_SESSION, READ_TEXT_MAX,
-    STATUS_DEFAULT, STATUS_MAX,
+    canonical_status, CommandSend, CommandStatus, CommandStatusRequest, DirectSend, Exchange,
+    Hello, HelloResult, ProjectRef, ReadSessionRequest, ReadSessionResult, Refusal, RosterMono,
+    RosterResult, SendReply, StartReply, StartSend, StatusRequest, StatusResult, StatusRow,
+    MAX_PROJECTS_PER_MONO, MAX_ROSTER_MONOS, MAX_ROSTER_PROJECTS, MAX_SESSIONS_PER_MONO,
+    MONO_NAME_MAX, PROJECT_ID_MAX, READ_EXCHANGES_MAX, READ_SESSION, READ_TEXT_MAX,
+    START_TITLE_MAX, STATUS_DEFAULT, STATUS_MAX,
 };
 use crate::mobile::policy::{self, Code, Denial, PeerFlags};
 use crate::mono::browser::defense;
@@ -59,6 +60,15 @@ pub struct SourceExchange {
     pub assistant: String,
 }
 
+/// A project of this desktop, as the executor's data source reports it (phase 5). `id` is the id
+/// `peer.roster` lists (the phone catalog's project id); `path` is the folder it resolves to here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceProject {
+    pub id: String,
+    pub path: String,
+    pub name: String,
+}
+
 /// The executor's data, read only. The real implementation reads the app's roster and store;
 /// tests use [`StaticData`].
 pub trait ExecutorData {
@@ -70,6 +80,11 @@ pub trait ExecutorData {
     fn exchanges(&self, _session_id: i64, _limit: usize) -> Option<Vec<SourceExchange>> {
         None
     }
+    /// The project with this id and the folder it resolves to on this desktop, or `None` (the
+    /// default, which refuses every start: default deny). A project id is never a path.
+    fn project_path(&self, _id: &str) -> Option<SourceProject> {
+        None
+    }
 }
 
 /// An [`ExecutorData`] that is a plain value.
@@ -77,6 +92,7 @@ pub trait ExecutorData {
 pub struct StaticData {
     pub monos: Vec<SourceMono>,
     pub sessions: Vec<SourceSession>,
+    pub projects: Vec<SourceProject>,
 }
 
 impl ExecutorData for StaticData {
@@ -85,6 +101,9 @@ impl ExecutorData for StaticData {
     }
     fn sessions(&self) -> Vec<SourceSession> {
         self.sessions.clone()
+    }
+    fn project_path(&self, id: &str) -> Option<SourceProject> {
+        self.projects.iter().find(|p| p.id == id).cloned()
     }
 }
 
@@ -163,6 +182,7 @@ pub fn roster(data: &dyn ExecutorData, row: &Device, flags: &PeerFlags) -> Roste
         return RosterResult::default();
     };
     let can_command = policy::peer_command_allowed(row, flags).is_ok();
+    let can_start = policy::peer_start_allowed(row, flags).is_ok();
     let sessions = data.sessions();
     let in_scope = |id: i64| {
         sessions
@@ -177,6 +197,7 @@ pub fn roster(data: &dyn ExecutorData, row: &Device, flags: &PeerFlags) -> Roste
         .take(MAX_ROSTER_MONOS)
         .map(|m| RosterMono {
             can_command: can_command && m.chat_available,
+            can_start: can_start && m.chat_available,
             session_ids: m
                 .owned_sessions
                 .iter()
@@ -199,16 +220,65 @@ pub fn roster(data: &dyn ExecutorData, row: &Device, flags: &PeerFlags) -> Roste
             mono_id: m.id,
         })
         .collect();
-    RosterResult { monos }
+    // Phase 5: what a start may name. Both lists stay empty for a peer that may not start, so
+    // the primary learns nothing it cannot use.
+    let all = data.monos();
+    let can_create_mono = can_start
+        && policy::peer_mono_create_allowed(row, flags).is_ok()
+        && created_alive(row, &all) < peer_commands::MONO_CREATE_CAP;
+    let shared_projects = if can_start {
+        projects
+            .iter()
+            .filter_map(|id| data.project_path(id))
+            .take(MAX_ROSTER_PROJECTS)
+            .map(|p| ProjectRef {
+                id: p.id,
+                name: sanitize(&p.name, NAME_MAX),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    RosterResult {
+        monos,
+        can_create_mono,
+        projects: shared_projects,
+        // Phase 6: only a peer that may send directly learns it can; others read false.
+        can_direct: policy::peer_direct_allowed(row, flags).is_ok(),
+    }
 }
 
-/// The answer of `peer.status`. A Mono or project outside the selection is refused, not
-/// answered empty, so the primary cannot probe what exists.
+/// How many of the Monos created for `row` still exist on this desktop.
+fn created_alive(row: &Device, monos: &[SourceMono]) -> usize {
+    row.created_monos
+        .iter()
+        .filter(|id| monos.iter().any(|m| &m.id == *id))
+        .count()
+}
+
+/// The answer of `peer.status` for a peer with no direct permission: [`status_with`] with every
+/// flag off, so a session no selected Mono owns is not shown.
 pub fn status(
     data: &dyn ExecutorData,
     row: &Device,
     request: &StatusRequest,
 ) -> Result<StatusResult, Refusal> {
+    status_with(data, row, &PeerFlags::default(), request)
+}
+
+/// The answer of `peer.status`. A Mono or project outside the selection is refused, not
+/// answered empty, so the primary cannot probe what exists. A session no selected Mono owns is not
+/// shown, unless the row has direct permission ([`policy::peer_direct_allowed`]): then a session of
+/// a selected project that NO Mono of this desktop owns (selected or not) is listed with `owners:
+/// []`, which is what lets the primary propose a direct send. Without that grant the answer is
+/// exactly what it was before direct sends existed.
+pub fn status_with(
+    data: &dyn ExecutorData,
+    row: &Device,
+    flags: &PeerFlags,
+    request: &StatusRequest,
+) -> Result<StatusResult, Refusal> {
+    let direct = flags.enabled && policy::peer_direct_allowed(row, flags).is_ok();
     let (projects, monos) = selection(row).ok_or(Refusal::NotSelected)?;
     if request
         .mono_id
@@ -236,7 +306,12 @@ pub fn status(
             // not shown.
             let owners = visible_owners(projects, monos, &all_monos, &s);
             if owners.is_empty() {
-                return None;
+                // Unowned by every selected Mono. Shown only to a peer that may send directly,
+                // and only when no Mono at all (selected or not) owns it.
+                let owned_by_any = all_monos.iter().any(|m| m.owned_sessions.contains(&s.id));
+                if !direct || owned_by_any || request.mono_id.is_some() {
+                    return None;
+                }
             }
             if request
                 .mono_id
@@ -469,6 +544,363 @@ fn decide_send(
     )
     .map_err(|_| Refusal::Invalid)?;
     Ok(SendDecision::Accept(Box::new(command)))
+}
+
+// ---- peer.start (phase 5) ----
+
+/// Where an accepted start goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StartTarget {
+    /// An existing Mono of this desktop, inside the peer's selection and covering the project.
+    Existing { mono_id: String },
+    /// A Mono this desktop creates for the peer: covers exactly the one project, default
+    /// settings, `name` already sanitized. The app creates it, then asks the host to add it to
+    /// the peer's selection ([`crate::mobile::host::MobileHost::peer_grant_created_mono`]), and
+    /// only then builds the record with [`StartPlan::command`].
+    Create { name: String },
+}
+
+/// Everything the app needs to carry out an accepted start. Built from this desktop's own data:
+/// `project_path` and `project_name` are the executor's, never text the primary sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StartPlan {
+    pub peer_id: String,
+    pub remote_id: String,
+    pub now_ms: u64,
+    pub project_id: String,
+    pub project_path: String,
+    pub project_name: String,
+    pub title: Option<String>,
+    pub instruction: String,
+    pub target: StartTarget,
+}
+
+impl StartPlan {
+    /// The record to store once the Mono `mono_id` exists (the planned one, or the one just
+    /// created), under a fresh local proposal id and `outbox_id`.
+    pub fn command(
+        &self,
+        roster: &Roster,
+        mono_id: &str,
+        outbox_id: &str,
+    ) -> Result<PeerCommand, String> {
+        peer_commands::accepted_start(
+            roster,
+            &self.peer_id,
+            &self.remote_id,
+            self.now_ms,
+            mono_id,
+            &self.project_path,
+            &self.project_name,
+            self.title.clone(),
+            &self.instruction,
+            outbox_id,
+        )
+    }
+}
+
+/// What the executor does with a `peer.start`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StartDecision {
+    /// The start was seen before: answer with the first answer and do nothing.
+    Replay(StartReply),
+    /// Refused. Not stored. The app layer audits the refusal with the reason.
+    Refused(Refusal),
+    /// Accepted. The app layer carries the plan out (creating the Mono first when asked).
+    Accept(Box<StartPlan>),
+}
+
+impl StartDecision {
+    /// The wire answer for a decision that needs no more work (an accepted start is answered by
+    /// the app once the Mono is known).
+    pub fn reply(&self) -> Option<StartReply> {
+        match self {
+            Self::Replay(reply) => Some(reply.clone()),
+            Self::Refused(reason) => Some(StartReply::refused(*reason)),
+            Self::Accept(_) => None,
+        }
+    }
+}
+
+/// Validates a `peer.start`. Order: the request is well formed (exactly one of `monoId` and
+/// `createMono`; the reserved route id is never a Mono id); the peer is admitted for starts
+/// (feature on, not denied, `control`, the executor's start switch and the row's `acceptStarts`);
+/// the clock window; a replay of `(peer, proposalId)` returns the first answer; the rate cap
+/// shared with commands (20 per peer per 10 minutes over every kind of record); then the project
+/// must be in the selection and resolve to a folder on this desktop; an existing Mono must be in
+/// the selection, cover the project and have an available chat; a Mono to create needs the row's
+/// `acceptMonoCreate`, is capped at [`peer_commands::MONO_CREATE_CAP`] live Monos per peer, and its
+/// name is sanitized.
+pub fn receive_start(
+    ctx: &SendContext,
+    roster: &Roster,
+    data: &dyn ExecutorData,
+    request: &StartSend,
+) -> StartDecision {
+    match decide_start(ctx, roster, data, request) {
+        Ok(decision) => decision,
+        Err(reason) => StartDecision::Refused(reason),
+    }
+}
+
+fn decide_start(
+    ctx: &SendContext,
+    roster: &Roster,
+    data: &dyn ExecutorData,
+    request: &StartSend,
+) -> Result<StartDecision, Refusal> {
+    let plain_project = |id: &str| {
+        !id.is_empty()
+            && id.len() <= PROJECT_ID_MAX
+            && !id.chars().any(|c| c.is_control() || c.is_whitespace())
+    };
+    if !chief::valid_proposal_id(&request.proposal_id) || !plain_project(&request.project) {
+        return Err(Refusal::Invalid);
+    }
+    // Exactly one way to name the Mono. A named id must be a plain Mono id, which excludes the
+    // reserved route id `*new`.
+    match (&request.mono_id, &request.create_mono) {
+        (Some(id), None) if files::valid_id(id) && !chief::is_reserved_mono_id(id) => {}
+        (None, Some(_)) => {}
+        _ => return Err(Refusal::Invalid),
+    }
+    let instruction =
+        chief::clean_instruction(&request.instruction).map_err(|_| Refusal::Invalid)?;
+    peer_commands::start_admission(ctx.row, ctx.flags, ctx.deny)?;
+    let row = ctx.row.ok_or(Refusal::Revoked)?;
+    let peer_id = row.server_device_id.as_deref().ok_or(Refusal::Revoked)?;
+    peer_commands::check_clock(request.created_at, ctx.now_ms)?;
+    if let Some(stored) =
+        peer_commands::find_by_remote(&roster.peer_commands, peer_id, &request.proposal_id)
+    {
+        // The same id seen before: the first answer, with the Mono it went through. A command
+        // that used the id is not a start, so the id is refused instead of answered.
+        return match (&stored.proposal.kind, stored.proposal.route.local_mono()) {
+            (chief::ProposalKind::Start { .. }, Some(mono)) => {
+                Ok(StartDecision::Replay(StartReply::queued(mono)))
+            }
+            _ => Err(Refusal::Invalid),
+        };
+    }
+    peer_commands::check_rate(&roster.peer_commands, peer_id, ctx.now_ms)?;
+    let (projects, monos) = selection(row).ok_or(Refusal::NotSelected)?;
+    if !listed(projects, &request.project) {
+        return Err(Refusal::NotSelected);
+    }
+    let project = data
+        .project_path(&request.project)
+        .ok_or(Refusal::UnknownProject)?;
+    let title = request
+        .title
+        .as_deref()
+        .map(|t| sanitize(t, START_TITLE_MAX))
+        .filter(|t| !t.is_empty());
+    let all = data.monos();
+    let target = match (&request.mono_id, &request.create_mono) {
+        (Some(mono_id), _) => {
+            if !listed(monos, mono_id) {
+                return Err(Refusal::NotSelected);
+            }
+            let mono = all
+                .iter()
+                .find(|m| &m.id == mono_id)
+                .ok_or(Refusal::UnknownMono)?;
+            if !mono.projects.iter().any(|p| p.id == request.project) {
+                return Err(Refusal::NotSelected);
+            }
+            if !mono.chat_available {
+                return Err(Refusal::Unavailable);
+            }
+            StartTarget::Existing {
+                mono_id: mono_id.clone(),
+            }
+        }
+        (None, Some(_)) => {
+            policy::peer_mono_create_allowed(row, ctx.flags).map_err(|_| Refusal::CreateOff)?;
+            if created_alive(row, &all) >= peer_commands::MONO_CREATE_CAP {
+                return Err(Refusal::MonoCap);
+            }
+            // The name is this desktop's own project name, never text the primary sent: the
+            // name enters the Mono's instructions on every turn and outlives a revoke.
+            StartTarget::Create {
+                name: sanitize(&project.name, MONO_NAME_MAX),
+            }
+        }
+        (None, None) => return Err(Refusal::Invalid),
+    };
+    Ok(StartDecision::Accept(Box::new(StartPlan {
+        peer_id: peer_id.to_owned(),
+        remote_id: request.proposal_id.clone(),
+        now_ms: ctx.now_ms,
+        project_id: project.id,
+        project_path: project.path,
+        project_name: sanitize(&project.name, NAME_MAX),
+        title,
+        instruction,
+        target,
+    })))
+}
+
+// ---- peer.direct.send (phase 6) ----
+
+/// Everything the app needs to deliver an accepted direct send. Built from this desktop's own
+/// data: the title, project and branch are the executor's, never text the primary sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirectPlan {
+    pub peer_id: String,
+    pub remote_id: String,
+    pub now_ms: u64,
+    pub session_id: i64,
+    pub session_title: String,
+    /// The project's name as this desktop shows it.
+    pub project: String,
+    /// The project's id as `peer.roster` lists it: what the row's selection names.
+    pub project_id: String,
+    pub branch: Option<String>,
+    pub instruction: String,
+}
+
+impl DirectPlan {
+    /// The record to keep once the text is in the session, under a fresh local proposal id. It is
+    /// returned waiting for the delivery: the app confirms it with `Proposal::confirm_direct`.
+    pub fn command(&self, roster: &Roster) -> Result<PeerCommand, String> {
+        peer_commands::accepted_direct(
+            roster,
+            &self.peer_id,
+            &self.remote_id,
+            self.now_ms,
+            self.session_id,
+            &self.session_title,
+            &self.project,
+            &self.project_id,
+            self.branch.clone(),
+            &self.instruction,
+        )
+    }
+}
+
+/// What the executor does with a `peer.direct.send`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DirectDecision {
+    /// The send was seen before: answer with the first answer and do nothing.
+    Replay(SendReply),
+    /// Refused. Not stored. The app layer audits the refusal with the reason.
+    Refused(Refusal),
+    /// Accepted by the pure rules. The app still checks the session is a plain session and
+    /// checks the peer's admission again right before it delivers the text.
+    Accept(Box<DirectPlan>),
+}
+
+impl DirectDecision {
+    /// The wire answer for a decision that needs no more work (an accepted send is answered by
+    /// the app once the text is in the session).
+    pub fn reply(&self) -> Option<SendReply> {
+        match self {
+            Self::Replay(reply) => Some(reply.clone()),
+            Self::Refused(reason) => Some(SendReply::refused(*reason)),
+            Self::Accept(_) => None,
+        }
+    }
+}
+
+/// Validates a `peer.direct.send`. Order: the request is well formed; the peer is admitted for
+/// direct sends (feature on, not denied, `control`, the executor's direct switch and the row's
+/// `acceptDirect`, independent of commands and starts); the clock window; a replay of
+/// `(peer, proposalId)` returns the first answer (an id that belongs to another kind of record is
+/// `invalid`); the rate cap shared with commands and starts (20 per peer per 10 minutes over every
+/// kind); then the session must exist on this desktop and its project must be in the row's
+/// selection (a session that does not exist and one outside the selection are both `unknownSession`,
+/// so the peer cannot probe for sessions it was not shown), and NO Mono of this desktop may own it
+/// (selected or not: a session a Mono owns is never reachable directly, that Mono must be the
+/// voice). The Mono selection plays no part. The app layer adds the checks only it can make
+/// (archived, the Chief's chat, a Mono's chat, a habit run, a workflow, a worker) and checks the
+/// admission again right before delivery.
+pub fn receive_direct(
+    ctx: &SendContext,
+    roster: &Roster,
+    data: &dyn ExecutorData,
+    request: &DirectSend,
+) -> DirectDecision {
+    match decide_direct(ctx, roster, data, request) {
+        Ok(decision) => decision,
+        Err(reason) => DirectDecision::Refused(reason),
+    }
+}
+
+fn decide_direct(
+    ctx: &SendContext,
+    roster: &Roster,
+    data: &dyn ExecutorData,
+    request: &DirectSend,
+) -> Result<DirectDecision, Refusal> {
+    if !chief::valid_proposal_id(&request.proposal_id) || request.session_id <= 0 {
+        return Err(Refusal::Invalid);
+    }
+    let instruction =
+        chief::clean_instruction(&request.instruction).map_err(|_| Refusal::Invalid)?;
+    peer_commands::direct_admission(ctx.row, ctx.flags, ctx.deny)?;
+    let row = ctx.row.ok_or(Refusal::Revoked)?;
+    let peer_id = row.server_device_id.as_deref().ok_or(Refusal::Revoked)?;
+    peer_commands::check_clock(request.created_at, ctx.now_ms)?;
+    if let Some(stored) =
+        peer_commands::find_by_remote(&roster.peer_commands, peer_id, &request.proposal_id)
+    {
+        return if stored.is_direct() {
+            Ok(DirectDecision::Replay(SendReply::QueuedAtMono))
+        } else {
+            Err(Refusal::Invalid)
+        };
+    }
+    peer_commands::check_rate(&roster.peer_commands, peer_id, ctx.now_ms)?;
+    let (projects, selected_monos) = selection(row).ok_or(Refusal::UnknownSession)?;
+    let session = data
+        .sessions()
+        .into_iter()
+        .find(|s| s.id == request.session_id)
+        .filter(|s| listed(projects, &s.project_id))
+        .ok_or(Refusal::UnknownSession)?;
+    let owners: Vec<SourceMono> = data
+        .monos()
+        .into_iter()
+        .filter(|m| m.owned_sessions.contains(&session.id))
+        .collect();
+    if !owners.is_empty() {
+        // Never reachable directly. A session a selected Mono owns is one the peer was shown, so
+        // it learns why; one owned only by Monos outside the selection was never shown to it and
+        // answers like a missing session, so the peer cannot probe for it.
+        return Err(if owners.iter().any(|m| listed(selected_monos, &m.id)) {
+            Refusal::Owned
+        } else {
+            Refusal::UnknownSession
+        });
+    }
+    Ok(DirectDecision::Accept(Box::new(DirectPlan {
+        peer_id: peer_id.to_owned(),
+        remote_id: request.proposal_id.clone(),
+        now_ms: ctx.now_ms,
+        session_id: session.id,
+        session_title: sanitize(&session.title, TITLE_MAX),
+        project: sanitize(&session.project, NAME_MAX),
+        project_id: session.project_id,
+        branch: session
+            .branch
+            .map(|b| sanitize(&b, NAME_MAX))
+            .filter(|b| !b.is_empty()),
+        instruction,
+    })))
+}
+
+/// The text delivered to the session for an accepted direct send: the source line "From <primary
+/// name>, confirmed by the owner there" (one clean line), a blank line, then the confirmed
+/// instruction unchanged.
+pub fn direct_message_text(proposal: &Proposal, primary_name: &str) -> String {
+    chief::direct_text_from(proposal, &chief::source_line(primary_name))
+}
+
+/// The internal message the owning Mono receives for an accepted start: the usual start message
+/// with the source line "From <primary name>, confirmed by the owner there".
+pub fn start_message_text(proposal: &Proposal, primary_name: &str) -> String {
+    chief::start_text_from(proposal, Some(&chief::source_line(primary_name)))
 }
 
 /// The internal message the owning Mono receives for an accepted command: the usual command

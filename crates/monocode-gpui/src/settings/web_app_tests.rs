@@ -72,14 +72,22 @@ fn tag(event: &SettingsEvent) -> Option<String> {
         } => format!("web-selection:{device_id}:{projects:?}:{monos:?}"),
         SettingsEvent::PeerSetEnabled(on) => format!("peers-enabled:{on}"),
         SettingsEvent::PeerSetAcceptCommands(on) => format!("peers-accept:{on}"),
+        SettingsEvent::PeerSetAcceptStarts(on) => format!("peers-accept-starts:{on}"),
+        SettingsEvent::PeerSetAcceptDirect(on) => format!("peers-accept-direct:{on}"),
         SettingsEvent::PeerConfirm {
             fingerprint,
             permission,
             projects,
             monos,
             accept_commands,
+            accept_starts,
+            accept_mono_create,
+            accept_direct,
         } => format!(
-            "peer-confirm:{fingerprint}:{permission:?}:{projects:?}:{monos:?}:{accept_commands}"
+            "peer-confirm:{fingerprint}:{permission:?}:{projects:?}:{monos:?}:{accept_commands}{}{}{}",
+            if *accept_starts { ":starts" } else { "" },
+            if *accept_mono_create { ":create" } else { "" },
+            if *accept_direct { ":direct" } else { "" },
         ),
         SettingsEvent::PeerSetAccess {
             device_id,
@@ -88,8 +96,14 @@ fn tag(event: &SettingsEvent) -> Option<String> {
             monos,
             accept_commands,
             read_sessions,
+            accept_starts,
+            accept_mono_create,
+            accept_direct,
         } => format!(
-            "peer-access:{device_id}:{permission:?}:{projects:?}:{monos:?}:{accept_commands}:{read_sessions}"
+            "peer-access:{device_id}:{permission:?}:{projects:?}:{monos:?}:{accept_commands}:{read_sessions}{}{}{}",
+            if *accept_starts { ":starts" } else { "" },
+            if *accept_mono_create { ":create" } else { "" },
+            if *accept_direct { ":direct" } else { "" },
         ),
         SettingsEvent::PeerDeny(fp) => format!("peer-deny:{fp}"),
         SettingsEvent::PeerRevoke(id) => format!("peer-revoke:{id}"),
@@ -238,6 +252,10 @@ fn device(id: &str, permission: Permission) -> Device {
         last_seen: Some(2),
         accept_commands: false,
         read_sessions: false,
+        accept_starts: false,
+        accept_mono_create: false,
+        created_monos: Vec::new(),
+        accept_direct: false,
     }
 }
 

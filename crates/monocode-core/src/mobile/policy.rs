@@ -638,6 +638,12 @@ pub const PEER_METHODS: &[Entry] = &[
     app("peer.command.status", Class::Read),
     // Needs the row's `read_sessions` grant on top of the class (see `authorize_peer`).
     app("peer.readSession", Class::Read),
+    // Phase 5: start new work through a Mono of this desktop. A separate permission from
+    // `peer.command.send` (see `peer_start_allowed`).
+    app("peer.start", Class::Control),
+    // Phase 6: deliver a confirmed text straight to a session no Mono owns. The riskiest peer
+    // permission, so its own switches (see `peer_direct_allowed`).
+    app("peer.direct.send", Class::Control),
 ];
 
 /// The capability name the executor advertises in its `state: confirmed` envelope for a peer row
@@ -686,6 +692,13 @@ pub struct PeerFlags {
     pub enabled: bool,
     /// "Accept commands from peers": the executor's own opt-in for `peer.command.send`.
     pub accept_peer_commands: bool,
+    /// "Accept session starts from peers": the executor's own opt-in for `peer.start`. Separate
+    /// from `accept_peer_commands`: neither implies the other.
+    pub accept_peer_starts: bool,
+    /// "Accept direct sends from peers" (phase 6): the executor's own opt-in for
+    /// `peer.direct.send`, a text delivered to a session no Mono owns. Separate from both
+    /// `accept_peer_commands` and `accept_peer_starts`: none of the three implies another.
+    pub accept_peer_direct: bool,
 }
 
 /// Whether a peer may be served at all: it must be a peer with explicit selections of projects
@@ -705,6 +718,51 @@ pub fn peer_command_allowed(device: &Device, flags: &PeerFlags) -> Result<(), De
         return Err(Denial::new(Code::ReadOnly));
     }
     if !flags.accept_peer_commands || !device.accept_commands {
+        return Err(Denial::new(Code::Disabled));
+    }
+    Ok(())
+}
+
+/// The rule of `peer.start`: the peer has `control`, the executor's own toggle ("accept session
+/// starts from peers") is on, and the row's `acceptStarts` is on. Independent of
+/// [`peer_command_allowed`]: a peer may command without starting and the other way round. A
+/// read-only peer is refused whatever the toggles say.
+pub fn peer_start_allowed(device: &Device, flags: &PeerFlags) -> Result<(), Denial> {
+    if device.kind != DeviceKind::Peer {
+        return Err(Denial::new(Code::Forbidden));
+    }
+    if device.permission != Permission::Control {
+        return Err(Denial::new(Code::ReadOnly));
+    }
+    if !flags.accept_peer_starts || !device.accept_starts {
+        return Err(Denial::new(Code::Disabled));
+    }
+    Ok(())
+}
+
+/// The rule of `peer.direct.send` (phase 6): the peer has `control`, the executor's own toggle
+/// ("accept direct sends from peers") is on, and the row's `acceptDirect` is on. Independent of
+/// [`peer_command_allowed`] and [`peer_start_allowed`]. A read-only peer is refused whatever the
+/// toggles say. A direct send reaches a session without a Mono reading it first, so it has its own
+/// permission and both switches default to off.
+pub fn peer_direct_allowed(device: &Device, flags: &PeerFlags) -> Result<(), Denial> {
+    if device.kind != DeviceKind::Peer {
+        return Err(Denial::new(Code::Forbidden));
+    }
+    if device.permission != Permission::Control {
+        return Err(Denial::new(Code::ReadOnly));
+    }
+    if !flags.accept_peer_direct || !device.accept_direct {
+        return Err(Denial::new(Code::Disabled));
+    }
+    Ok(())
+}
+
+/// The rule for creating a Mono for a start: [`peer_start_allowed`] AND the row's
+/// `acceptMonoCreate`. Creating needs starting; it is never granted on its own.
+pub fn peer_mono_create_allowed(device: &Device, flags: &PeerFlags) -> Result<(), Denial> {
+    peer_start_allowed(device, flags)?;
+    if !device.accept_mono_create {
         return Err(Denial::new(Code::Disabled));
     }
     Ok(())
@@ -740,7 +798,14 @@ pub fn authorize_peer(
         return Err(Denial::new(Code::Disabled));
     }
     if entry.class == Class::Control {
-        peer_command_allowed(device, flags)?;
+        // Each control method has its own permission: a start is not a command.
+        if method == "peer.start" {
+            peer_start_allowed(device, flags)?;
+        } else if method == "peer.direct.send" {
+            peer_direct_allowed(device, flags)?;
+        } else {
+            peer_command_allowed(device, flags)?;
+        }
     }
     if method == crate::mobile::peer_wire::READ_SESSION {
         peer_read_sessions_allowed(device)?;
@@ -1463,6 +1528,10 @@ mod tests {
             last_seen: None,
             accept_commands: false,
             read_sessions: false,
+            accept_starts: false,
+            accept_mono_create: false,
+            created_monos: Vec::new(),
+            accept_direct: false,
         };
         let phone = DeviceContext::phone(&device);
         assert_eq!(phone.kind, DeviceKind::Phone);
@@ -2555,6 +2624,10 @@ mod tests {
             last_seen: None,
             accept_commands: false,
             read_sessions: false,
+            accept_starts: false,
+            accept_mono_create: false,
+            created_monos: Vec::new(),
+            accept_direct: false,
         };
         let flags = PolicyFlags::default();
         let has = |device: &Device, name: &str| {
@@ -2590,6 +2663,10 @@ mod tests {
             last_seen: None,
             accept_commands: false,
             read_sessions: false,
+            accept_starts: false,
+            accept_mono_create: false,
+            created_monos: Vec::new(),
+            accept_direct: false,
         };
         let flags = PolicyFlags::default();
         let has = |device: &Device| {
@@ -2630,12 +2707,18 @@ mod tests {
             last_seen: None,
             accept_commands: accept,
             read_sessions: false,
+            accept_starts: accept,
+            accept_mono_create: false,
+            created_monos: Vec::new(),
+            accept_direct: false,
         }
     }
 
     const PEER_ON: PeerFlags = PeerFlags {
         enabled: true,
         accept_peer_commands: true,
+        accept_peer_starts: true,
+        accept_peer_direct: true,
     };
 
     #[test]
@@ -2681,7 +2764,9 @@ mod tests {
                 "peer.status",
                 "peer.command.send",
                 "peer.command.status",
-                "peer.readSession"
+                "peer.readSession",
+                "peer.start",
+                "peer.direct.send"
             ]
         );
         for entry in PEER_METHODS {
@@ -2694,6 +2779,11 @@ mod tests {
         }
         assert_eq!(
             peer_entry("peer.command.send").unwrap().class,
+            Class::Control
+        );
+        assert_eq!(peer_entry("peer.start").unwrap().class, Class::Control);
+        assert_eq!(
+            peer_entry("peer.direct.send").unwrap().class,
             Class::Control
         );
         for read in [
@@ -2786,6 +2876,7 @@ mod tests {
     fn a_peer_is_served_only_the_peer_methods_and_only_with_the_feature_on() {
         let mut row = peer_row(Permission::Control, true);
         row.read_sessions = true;
+        row.accept_direct = true;
         for entry in PEER_METHODS {
             assert!(
                 authorize_peer(&row, entry.name, &json!({}), &PEER_ON).is_ok(),
@@ -2795,6 +2886,8 @@ mod tests {
             let off = PeerFlags {
                 enabled: false,
                 accept_peer_commands: true,
+                accept_peer_starts: false,
+                accept_peer_direct: false,
             };
             assert_eq!(
                 authorize_peer(&row, entry.name, &json!({}), &off)
@@ -2882,6 +2975,12 @@ mod tests {
                 .code,
             Code::ReadOnly
         );
+        assert_eq!(
+            authorize_peer(&read, "peer.start", &json!({}), &PEER_ON)
+                .unwrap_err()
+                .code,
+            Code::ReadOnly
+        );
         for method in [
             "peer.hello",
             "peer.roster",
@@ -2904,6 +3003,8 @@ mod tests {
                     let flags = PeerFlags {
                         enabled: true,
                         accept_peer_commands: toggle,
+                        accept_peer_starts: false,
+                        accept_peer_direct: false,
                     };
                     let result = peer_command_allowed(&peer_row(permission, row_flag), &flags);
                     let expected = match (permission, toggle && row_flag) {
@@ -2931,9 +3032,318 @@ mod tests {
             PeerFlags::default(),
             PeerFlags {
                 enabled: false,
-                accept_peer_commands: false
+                accept_peer_commands: false,
+                accept_peer_starts: false,
+                accept_peer_direct: false
             }
         );
+    }
+
+    fn start_row(permission: Permission, starts: bool, create: bool) -> Device {
+        let mut row = peer_row(permission, false);
+        row.accept_starts = starts;
+        row.accept_mono_create = create;
+        row
+    }
+
+    #[test]
+    fn the_peer_start_rule_is_control_and_the_executor_switch_and_the_row_flag() {
+        for kind in [DeviceKind::Phone, DeviceKind::Web, DeviceKind::Peer] {
+            for permission in [Permission::Read, Permission::Control] {
+                for master in [false, true] {
+                    for starts in [false, true] {
+                        for create in [false, true] {
+                            let mut row = start_row(permission, starts, create);
+                            row.kind = kind;
+                            let flags = PeerFlags {
+                                enabled: true,
+                                accept_peer_commands: false,
+                                accept_peer_starts: master,
+                                accept_peer_direct: false,
+                            };
+                            let label = format!(
+                                "{kind:?} {permission:?} master={master} starts={starts} create={create}"
+                            );
+                            let start = code(peer_start_allowed(&row, &flags));
+                            let make = code(peer_mono_create_allowed(&row, &flags));
+                            let (start_want, make_want) = match (kind, permission) {
+                                (DeviceKind::Peer, Permission::Control) => {
+                                    let start_ok = master && starts;
+                                    (
+                                        (!start_ok).then_some(Code::Disabled),
+                                        (!(start_ok && create)).then_some(Code::Disabled),
+                                    )
+                                }
+                                (DeviceKind::Peer, Permission::Read) => {
+                                    (Some(Code::ReadOnly), Some(Code::ReadOnly))
+                                }
+                                _ => (Some(Code::Forbidden), Some(Code::Forbidden)),
+                            };
+                            assert_eq!(start, start_want, "{label}");
+                            assert_eq!(make, make_want, "{label}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_start_works_with_commands_off_and_a_command_works_with_starts_off() {
+        let starts_only = PeerFlags {
+            enabled: true,
+            accept_peer_commands: false,
+            accept_peer_starts: true,
+            accept_peer_direct: false,
+        };
+        let mut row = start_row(Permission::Control, true, false);
+        row.accept_commands = false;
+        assert!(authorize_peer(&row, "peer.start", &json!({}), &starts_only).is_ok());
+        assert_eq!(
+            authorize_peer(&row, "peer.command.send", &json!({}), &starts_only)
+                .unwrap_err()
+                .code,
+            Code::Disabled
+        );
+        let commands_only = PeerFlags {
+            enabled: true,
+            accept_peer_commands: true,
+            accept_peer_starts: false,
+            accept_peer_direct: false,
+        };
+        let mut row = start_row(Permission::Control, false, false);
+        row.accept_commands = true;
+        assert!(authorize_peer(&row, "peer.command.send", &json!({}), &commands_only).is_ok());
+        assert_eq!(
+            authorize_peer(&row, "peer.start", &json!({}), &commands_only)
+                .unwrap_err()
+                .code,
+            Code::Disabled
+        );
+        // The row flag alone is not enough either, and neither is the master switch alone.
+        let both = PeerFlags {
+            enabled: true,
+            accept_peer_commands: true,
+            accept_peer_starts: true,
+            accept_peer_direct: false,
+        };
+        assert_eq!(
+            authorize_peer(&row, "peer.start", &json!({}), &both)
+                .unwrap_err()
+                .code,
+            Code::Disabled
+        );
+    }
+
+    #[test]
+    fn a_start_names_its_project_and_mono_inside_the_selection() {
+        let row = start_row(Permission::Control, true, true);
+        assert!(authorize_peer(
+            &row,
+            "peer.start",
+            &json!({"project": "p1", "monoId": "m1"}),
+            &PEER_ON
+        )
+        .is_ok());
+        for params in [json!({"project": "other"}), json!({"monoId": "other"})] {
+            assert_eq!(
+                authorize_peer(&row, "peer.start", &params, &PEER_ON)
+                    .unwrap_err()
+                    .code,
+                Code::NotSelected,
+                "{params}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_device_row_keeps_the_start_flags_and_created_monos_off_the_file_until_set() {
+        let row = peer_row(Permission::Control, false);
+        let text = serde_json::to_value(&row).unwrap();
+        for key in ["acceptStarts", "acceptMonoCreate", "createdMonos"] {
+            assert!(text.get(key).is_none(), "{key}");
+        }
+        let mut on = start_row(Permission::Control, true, true);
+        on.created_monos = vec!["m9".into()];
+        let value = serde_json::to_value(&on).unwrap();
+        assert_eq!(value["acceptStarts"], true);
+        assert_eq!(value["acceptMonoCreate"], true);
+        assert_eq!(value["createdMonos"], json!(["m9"]));
+        let back: Device = serde_json::from_value(value).unwrap();
+        assert_eq!(back, on);
+        // A row an older build wrote reads as off.
+        let old: Device = serde_json::from_value(text).unwrap();
+        assert!(!old.accept_starts && !old.accept_mono_create && old.created_monos.is_empty());
+        assert!(!PeerFlags::default().accept_peer_starts);
+    }
+
+    fn direct_row(permission: Permission, direct: bool) -> Device {
+        let mut row = peer_row(permission, false);
+        row.accept_direct = direct;
+        row
+    }
+
+    #[test]
+    fn the_peer_direct_rule_is_control_and_the_executor_switch_and_the_row_flag() {
+        for kind in [DeviceKind::Phone, DeviceKind::Web, DeviceKind::Peer] {
+            for permission in [Permission::Read, Permission::Control] {
+                for master in [false, true] {
+                    for row_flag in [false, true] {
+                        let mut row = direct_row(permission, row_flag);
+                        row.kind = kind;
+                        let flags = PeerFlags {
+                            enabled: true,
+                            accept_peer_commands: true,
+                            accept_peer_starts: true,
+                            accept_peer_direct: master,
+                        };
+                        let got = code(peer_direct_allowed(&row, &flags));
+                        let want = match (kind, permission) {
+                            (DeviceKind::Peer, Permission::Control) => {
+                                (!(master && row_flag)).then_some(Code::Disabled)
+                            }
+                            (DeviceKind::Peer, Permission::Read) => Some(Code::ReadOnly),
+                            _ => Some(Code::Forbidden),
+                        };
+                        assert_eq!(
+                            got, want,
+                            "{kind:?} {permission:?} master={master} row={row_flag}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_direct_send_is_independent_of_commands_and_starts_in_both_directions() {
+        let direct_only = PeerFlags {
+            enabled: true,
+            accept_peer_commands: false,
+            accept_peer_starts: false,
+            accept_peer_direct: true,
+        };
+        let mut row = direct_row(Permission::Control, true);
+        row.accept_commands = false;
+        row.accept_starts = false;
+        assert!(authorize_peer(&row, "peer.direct.send", &json!({}), &direct_only).is_ok());
+        for other in ["peer.command.send", "peer.start"] {
+            assert_eq!(
+                authorize_peer(&row, other, &json!({}), &direct_only)
+                    .unwrap_err()
+                    .code,
+                Code::Disabled,
+                "{other}"
+            );
+        }
+        // Commands and starts fully on, direct off: the direct method is still refused.
+        let mut row = direct_row(Permission::Control, false);
+        row.accept_commands = true;
+        row.accept_starts = true;
+        let no_direct = PeerFlags {
+            enabled: true,
+            accept_peer_commands: true,
+            accept_peer_starts: true,
+            accept_peer_direct: false,
+        };
+        assert!(authorize_peer(&row, "peer.command.send", &json!({}), &no_direct).is_ok());
+        assert!(authorize_peer(&row, "peer.start", &json!({}), &no_direct).is_ok());
+        assert_eq!(
+            authorize_peer(&row, "peer.direct.send", &json!({}), &no_direct)
+                .unwrap_err()
+                .code,
+            Code::Disabled
+        );
+        // The row flag alone, or the master switch alone, is not enough.
+        let row_only = direct_row(Permission::Control, true);
+        assert_eq!(
+            authorize_peer(&row_only, "peer.direct.send", &json!({}), &no_direct)
+                .unwrap_err()
+                .code,
+            Code::Disabled
+        );
+        assert_eq!(
+            authorize_peer(&row, "peer.direct.send", &json!({}), &direct_only)
+                .unwrap_err()
+                .code,
+            Code::Disabled
+        );
+        // A read-only peer is refused whatever the switches say, and the feature switch gates all.
+        let read = direct_row(Permission::Read, true);
+        let all_on = PeerFlags {
+            enabled: true,
+            accept_peer_commands: true,
+            accept_peer_starts: true,
+            accept_peer_direct: true,
+        };
+        assert_eq!(
+            authorize_peer(&read, "peer.direct.send", &json!({}), &all_on)
+                .unwrap_err()
+                .code,
+            Code::ReadOnly
+        );
+        let off = PeerFlags {
+            enabled: false,
+            ..all_on
+        };
+        assert_eq!(
+            authorize_peer(
+                &direct_row(Permission::Control, true),
+                "peer.direct.send",
+                &json!({}),
+                &off
+            )
+            .unwrap_err()
+            .code,
+            Code::Disabled
+        );
+    }
+
+    #[test]
+    fn phones_and_browsers_never_reach_the_direct_method() {
+        for kind in [DeviceKind::Phone, DeviceKind::Web] {
+            assert_eq!(
+                call(
+                    &ctx(kind, Permission::Control),
+                    "peer.direct.send",
+                    json!({}),
+                    &ON
+                ),
+                Some(Code::Unsupported),
+                "{kind:?}"
+            );
+        }
+        let mut phone = direct_row(Permission::Control, true);
+        phone.kind = DeviceKind::Phone;
+        let all_on = PeerFlags {
+            enabled: true,
+            accept_peer_commands: true,
+            accept_peer_starts: true,
+            accept_peer_direct: true,
+        };
+        assert_eq!(
+            authorize_peer(&phone, "peer.direct.send", &json!({}), &all_on)
+                .unwrap_err()
+                .code,
+            Code::Forbidden
+        );
+    }
+
+    #[test]
+    fn a_device_row_keeps_accept_direct_off_the_file_until_set() {
+        let row = peer_row(Permission::Control, false);
+        let text = serde_json::to_value(&row).unwrap();
+        assert!(text.get("acceptDirect").is_none());
+        let on = direct_row(Permission::Control, true);
+        let value = serde_json::to_value(&on).unwrap();
+        assert_eq!(value["acceptDirect"], true);
+        let back: Device = serde_json::from_value(value).unwrap();
+        assert_eq!(back, on);
+        // A row or a flags document an older build wrote reads as off.
+        let old: Device = serde_json::from_value(text).unwrap();
+        assert!(!old.accept_direct);
+        let flags: PeerFlags = serde_json::from_value(json!({"enabled": true})).unwrap();
+        assert!(!flags.accept_peer_direct && !PeerFlags::default().accept_peer_direct);
     }
 
     #[test]
@@ -2971,6 +3381,7 @@ mod tests {
             let off_flags = PeerFlags {
                 enabled: false,
                 accept_peer_commands: true,
+                ..Default::default()
             };
             assert_eq!(
                 authorize_peer(&row, "peer.readSession", &json!({}), &off_flags)

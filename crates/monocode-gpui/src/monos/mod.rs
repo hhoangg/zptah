@@ -64,6 +64,8 @@ mod notifications;
 mod overview;
 mod panel_stack;
 mod panels;
+#[cfg(test)]
+mod peer_direct_tests;
 pub(crate) mod peer_exec;
 #[cfg(test)]
 mod peer_exec_tests;
@@ -78,6 +80,8 @@ mod peer_primary_tests;
 mod peer_queue;
 #[cfg(test)]
 mod peer_queue_tests;
+#[cfg(test)]
+mod peer_start_tests;
 #[cfg(test)]
 mod peer_tests;
 mod reset;

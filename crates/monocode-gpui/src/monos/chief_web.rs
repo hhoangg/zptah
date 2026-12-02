@@ -42,6 +42,14 @@ impl Monos {
                 "monoId": mono_id,
                 "monoName": self.roster.get(mono_id).map_or_else(|| "Unknown Mono".to_owned(), Mono::label),
             }),
+            // A direct send to a session of another desktop (phase 6): no Mono, so the web reads it
+            // as direct, with the desktop it goes to. The web cannot send it (needs the desktop).
+            Route::ViaMono {
+                desktop_id: Some(desktop_id),
+                ..
+            } if proposal.route.is_remote_direct() => {
+                json!({"type": "direct", "desktopId": desktop_id})
+            }
             // A Mono of another desktop: never looked up in this roster.
             Route::ViaMono {
                 mono_id,
@@ -49,7 +57,8 @@ impl Monos {
             } => json!({
                 "type": "viaMono",
                 "monoId": mono_id,
-                "monoName": "Unknown Mono",
+                // A start through a Mono the other desktop creates has no name yet.
+                "monoName": if proposal.route.is_remote_new_mono() { "New Mono" } else { "Unknown Mono" },
                 "desktopId": desktop_id,
             }),
             Route::Direct => json!({"type": "direct"}),

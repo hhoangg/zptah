@@ -22,12 +22,18 @@ fn row(permission: Permission, accept: bool) -> Device {
         last_seen: None,
         accept_commands: accept,
         read_sessions: false,
+        accept_starts: false,
+        accept_mono_create: false,
+        created_monos: Vec::new(),
+        accept_direct: false,
     }
 }
 
 const ON: PeerFlags = PeerFlags {
     enabled: true,
     accept_peer_commands: true,
+    accept_peer_starts: false,
+    accept_peer_direct: false,
 };
 
 fn roster() -> Roster {
@@ -524,6 +530,8 @@ fn admission_needs_the_feature_a_listed_control_row_and_both_toggles() {
     let off_toggle = PeerFlags {
         enabled: true,
         accept_peer_commands: false,
+        accept_peer_starts: false,
+        accept_peer_direct: false,
     };
     assert_eq!(
         peer_admission(Some(&control), &off_toggle, &deny),
@@ -669,4 +677,455 @@ fn a_sent_command_is_unchanged_by_a_feature_off_sweep_and_stays_history() {
     let mut list = vec![finished(command(PEER, "p_sent", MIN, &roster))];
     assert_eq!(revoke_all(&mut list), RevokeSweep::default());
     assert_eq!(list[0].proposal.state, ProposalState::Sent);
+}
+
+// ---- Phase 5: starts of new work ----
+
+const STARTS_ON: PeerFlags = PeerFlags {
+    enabled: true,
+    accept_peer_commands: false,
+    accept_peer_starts: true,
+    accept_peer_direct: false,
+};
+
+/// A control row with starts as asked (and commands as asked), selection `p1` / `m1`.
+fn start_row(commands: bool, starts: bool, create: bool) -> Device {
+    let mut row = row(Permission::Control, commands);
+    row.accept_starts = starts;
+    row.accept_mono_create = create;
+    row
+}
+
+fn start_cmd(peer: &str, remote: &str, at: u64, roster: &Roster) -> PeerCommand {
+    accepted_start(
+        roster,
+        peer,
+        remote,
+        at,
+        "m1",
+        "/work/api",
+        "api",
+        Some("Fix CI".into()),
+        "Add a changelog entry.",
+        &format!("out-{remote}"),
+    )
+    .unwrap()
+}
+
+#[test]
+fn an_accepted_start_is_a_confirmed_local_start_proposal_of_surface_peer_under_a_fresh_id() {
+    let roster = roster();
+    let c = start_cmd(PEER, "p_start01", 5 * MIN, &roster);
+    let p = &c.proposal;
+    assert!(c.is_start() && c.is_live());
+    assert_eq!(p.surface, Surface::Peer);
+    assert_eq!(p.route, Route::local("m1"));
+    assert_eq!(p.state, ProposalState::QueuedAtMono);
+    assert_eq!(p.outbox_id.as_deref(), Some("out-p_start01"));
+    assert_eq!(p.session_id, None);
+    assert_eq!(p.project, "api");
+    assert!(matches!(
+        &p.kind,
+        chief::ProposalKind::Start { project, title }
+            if project == "/work/api" && title.as_deref() == Some("Fix CI")
+    ));
+    assert_ne!(p.id, "p_start01");
+    assert!(chief::valid_proposal_id(&p.id));
+    // A command record is not a start.
+    assert!(!command(PEER, "p_cmd01", MIN, &roster).is_start());
+}
+
+#[test]
+fn start_admission_needs_the_feature_a_listed_control_row_and_both_start_switches() {
+    let deny = PeerDenylist::default();
+    let row_on = start_row(false, true, false);
+    assert_eq!(start_admission(Some(&row_on), &STARTS_ON, &deny), Ok(()));
+    assert_eq!(
+        start_admission(Some(&row_on), &PeerFlags::default(), &deny),
+        Err(Refusal::Disabled)
+    );
+    assert_eq!(
+        start_admission(None, &STARTS_ON, &deny),
+        Err(Refusal::Revoked)
+    );
+    let mut denied = PeerDenylist::default();
+    denied.add("ab12cd34", 1);
+    assert_eq!(
+        start_admission(Some(&row_on), &STARTS_ON, &denied),
+        Err(Refusal::Revoked)
+    );
+    // The executor's start switch off, or the row's.
+    let master_off = PeerFlags {
+        accept_peer_starts: false,
+        accept_peer_direct: false,
+        ..STARTS_ON
+    };
+    assert_eq!(
+        start_admission(Some(&row_on), &master_off, &deny),
+        Err(Refusal::StartsOff)
+    );
+    assert_eq!(
+        start_admission(Some(&start_row(true, false, false)), &STARTS_ON, &deny),
+        Err(Refusal::StartsOff)
+    );
+    // Read-only is read only, whatever the switches say.
+    let mut read = start_row(true, true, true);
+    read.permission = Permission::Read;
+    assert_eq!(
+        start_admission(Some(&read), &STARTS_ON, &deny),
+        Err(Refusal::ReadOnly)
+    );
+}
+
+#[test]
+fn starts_and_commands_are_admitted_independently() {
+    let deny = PeerDenylist::default();
+    let both = PeerFlags {
+        accept_peer_commands: true,
+        ..STARTS_ON
+    };
+    // Commands on, starts off: a command passes and a start does not.
+    let commands_only = start_row(true, false, false);
+    assert_eq!(peer_admission(Some(&commands_only), &both, &deny), Ok(()));
+    assert!(start_admission(Some(&commands_only), &both, &deny).is_err());
+    // Starts on, commands off: the other way round.
+    let starts_only = start_row(false, true, false);
+    assert!(peer_admission(Some(&starts_only), &both, &deny).is_err());
+    assert_eq!(start_admission(Some(&starts_only), &both, &deny), Ok(()));
+}
+
+#[test]
+fn a_bound_start_passes_with_the_chief_off_and_is_refused_once_the_peer_loses_a_start_permission() {
+    let mut roster = roster();
+    assert!(roster.chief.is_none());
+    let c = start_cmd(PEER, "p_s1", MIN, &roster);
+    let local = c.proposal.id.clone();
+    roster.peer_commands.push(c);
+    // The lookup that serves `sessions.send` finds a start too, with the Chief off.
+    let found = lookup_bound(&roster, &local).unwrap();
+    let BoundRef::Peer(c) = found else {
+        panic!("a peer command")
+    };
+    let prompt = c.proposal.instruction.clone();
+    let deny = PeerDenylist::default();
+    let row_on = start_row(false, true, false);
+    let check = |row: Option<&Device>, flags: &PeerFlags, deny: &PeerDenylist| {
+        check_peer_bound_start(c, row, flags, deny, "m1", "/work/api", "p1", &prompt)
+    };
+    assert_eq!(check(Some(&row_on), &STARTS_ON, &deny), Ok(()));
+    // Row gone (revoked), deny list, feature off, master switch off, row switch off, downgrade.
+    assert_eq!(
+        check(None, &STARTS_ON, &deny),
+        Err(BoundDenied::Admission(Refusal::Revoked))
+    );
+    let mut denied = PeerDenylist::default();
+    denied.add("ab12cd34", 5);
+    assert_eq!(
+        check(Some(&row_on), &STARTS_ON, &denied),
+        Err(BoundDenied::Admission(Refusal::Revoked))
+    );
+    assert_eq!(
+        check(Some(&row_on), &PeerFlags::default(), &deny),
+        Err(BoundDenied::Admission(Refusal::Disabled))
+    );
+    let master_off = PeerFlags {
+        accept_peer_starts: false,
+        accept_peer_direct: false,
+        ..STARTS_ON
+    };
+    assert_eq!(
+        check(Some(&row_on), &master_off, &deny),
+        Err(BoundDenied::Admission(Refusal::StartsOff))
+    );
+    assert_eq!(
+        check(Some(&start_row(false, false, false)), &STARTS_ON, &deny),
+        Err(BoundDenied::Admission(Refusal::StartsOff))
+    );
+    let mut read = start_row(false, true, false);
+    read.permission = Permission::Read;
+    assert_eq!(
+        check(Some(&read), &STARTS_ON, &deny),
+        Err(BoundDenied::Admission(Refusal::ReadOnly))
+    );
+    // Another peer's row does not stand in.
+    let mut other = start_row(false, true, false);
+    other.server_device_id = Some(OTHER_PEER.into());
+    assert_eq!(
+        check(Some(&other), &STARTS_ON, &deny),
+        Err(BoundDenied::Admission(Refusal::Revoked))
+    );
+    // The Mono or the project left the selection.
+    let mut no_mono = row_on.clone();
+    no_mono.monos = Some(vec!["other".into()]);
+    assert_eq!(
+        check(Some(&no_mono), &STARTS_ON, &deny),
+        Err(BoundDenied::Admission(Refusal::NotSelected))
+    );
+    let mut no_project = row_on.clone();
+    no_project.projects = Some(vec!["other".into()]);
+    assert_eq!(
+        check(Some(&no_project), &STARTS_ON, &deny),
+        Err(BoundDenied::Admission(Refusal::NotSelected))
+    );
+}
+
+#[test]
+fn a_bound_start_must_name_the_stored_project_mono_and_text() {
+    let roster = roster();
+    let c = start_cmd(PEER, "p_s1", MIN, &roster);
+    let prompt = c.proposal.instruction.clone();
+    let deny = PeerDenylist::default();
+    let row_on = start_row(false, true, false);
+    let run = |mono: &str, project: &str, prompt: &str| {
+        check_peer_bound_start(
+            &c,
+            Some(&row_on),
+            &STARTS_ON,
+            &deny,
+            mono,
+            project,
+            "p1",
+            prompt,
+        )
+    };
+    assert_eq!(run("m1", "/work/api", &prompt), Ok(()));
+    assert!(matches!(
+        run("m1", "/work/other", &prompt),
+        Err(BoundDenied::Check(_))
+    ));
+    // A Mono outside the selection fails the admission; a selected Mono the start is not routed
+    // through fails the ordinary check.
+    assert_eq!(
+        run("m2", "/work/api", &prompt),
+        Err(BoundDenied::Admission(Refusal::NotSelected))
+    );
+    let mut wide = row_on.clone();
+    wide.monos = Some(vec!["m1".into(), "m2".into()]);
+    assert!(matches!(
+        check_peer_bound_start(
+            &c,
+            Some(&wide),
+            &STARTS_ON,
+            &deny,
+            "m2",
+            "/work/api",
+            "p1",
+            &prompt
+        ),
+        Err(BoundDenied::Check(_))
+    ));
+    assert!(matches!(
+        run("m1", "/work/api", "something else"),
+        Err(BoundDenied::Check(_))
+    ));
+    // A command record is not a start, and a start is not a command.
+    let cmd = command(PEER, "p_c1", MIN, &roster);
+    assert!(matches!(
+        check_peer_bound_start(
+            &cmd,
+            Some(&row_on),
+            &STARTS_ON,
+            &deny,
+            "m1",
+            "/p",
+            "p1",
+            &prompt
+        ),
+        Err(BoundDenied::Check(_))
+    ));
+    let commands_row = start_row(true, true, false);
+    let both = PeerFlags {
+        accept_peer_commands: true,
+        ..STARTS_ON
+    };
+    assert!(matches!(
+        check_peer_bound_send(&c, Some(&commands_row), &both, &deny, "m1", 7, &prompt),
+        Err(BoundDenied::Check(_))
+    ));
+}
+
+#[test]
+fn the_revoke_sweep_covers_start_commands_like_commands() {
+    let roster = roster();
+    let mut list = vec![
+        start_cmd(PEER, "p_s1", MIN, &roster),
+        command(PEER, "p_c1", MIN, &roster),
+        start_cmd(OTHER_PEER, "p_s2", MIN, &roster),
+    ];
+    let sweep = peer_revoked(&mut list, PEER);
+    assert_eq!(sweep.failed.len(), 2);
+    assert_eq!(
+        list[0].proposal.state,
+        ProposalState::Failed("revoked".into())
+    );
+    assert_eq!(
+        list[1].proposal.state,
+        ProposalState::Failed("revoked".into())
+    );
+    assert_eq!(list[2].proposal.state, ProposalState::QueuedAtMono);
+    // Turning the feature off ends every peer's start as well.
+    let sweep = revoke_all(&mut list);
+    assert_eq!(sweep.failed.len(), 1);
+    assert_eq!(
+        list[2].proposal.state,
+        ProposalState::Failed("revoked".into())
+    );
+}
+
+#[test]
+fn losing_only_the_start_permission_sweeps_only_the_starts_and_the_other_way_round() {
+    let roster = roster();
+    let mut list = vec![
+        start_cmd(PEER, "p_s1", MIN, &roster),
+        command(PEER, "p_c1", MIN, &roster),
+    ];
+    let sweep = peer_revoked_kinds(
+        &mut list,
+        PEER,
+        SweepKinds {
+            commands: false,
+            starts: true,
+            directs: false,
+        },
+    );
+    assert_eq!(sweep.failed.len(), 1);
+    assert_eq!(
+        list[0].proposal.state,
+        ProposalState::Failed("revoked".into())
+    );
+    assert_eq!(list[1].proposal.state, ProposalState::QueuedAtMono);
+    let sweep = peer_revoked_kinds(
+        &mut list,
+        PEER,
+        SweepKinds {
+            commands: true,
+            starts: false,
+            directs: false,
+        },
+    );
+    assert_eq!(sweep.failed.len(), 1);
+    assert_eq!(
+        list[1].proposal.state,
+        ProposalState::Failed("revoked".into())
+    );
+}
+
+#[test]
+fn a_record_is_admitted_by_the_permission_of_its_own_kind() {
+    let roster = roster();
+    let start = start_cmd(PEER, "p_s1", MIN, &roster);
+    let cmd = command(PEER, "p_c1", MIN, &roster);
+    let deny = PeerDenylist::default();
+    let both = PeerFlags {
+        accept_peer_commands: true,
+        accept_peer_starts: true,
+        accept_peer_direct: false,
+        ..ON
+    };
+    let commands_only = start_row(true, false, false);
+    assert!(command_admitted(&cmd, Some(&commands_only), &both, &deny));
+    assert!(!command_admitted(
+        &start,
+        Some(&commands_only),
+        &both,
+        &deny
+    ));
+    let starts_only = start_row(false, true, false);
+    assert!(command_admitted(&start, Some(&starts_only), &both, &deny));
+    assert!(!command_admitted(&cmd, Some(&starts_only), &both, &deny));
+    assert!(!command_admitted(&start, None, &both, &deny));
+}
+
+#[test]
+fn a_start_counts_toward_the_same_rate_cap_as_commands() {
+    let roster = roster();
+    let mut list: Vec<PeerCommand> = (0..19)
+        .map(|n| command(PEER, &format!("p_c{n}"), MIN, &roster))
+        .collect();
+    list.push(start_cmd(PEER, "p_s1", MIN, &roster));
+    assert_eq!(recent_count(&list, PEER, MIN), 20);
+    assert_eq!(check_rate(&list, PEER, MIN), Err(Refusal::Rate));
+    assert_eq!(check_rate(&list, OTHER_PEER, MIN), Ok(()));
+}
+
+#[test]
+fn a_created_mono_joins_the_row_only_through_the_executors_own_grant_and_within_the_cap() {
+    let deny = PeerDenylist::default();
+    let flags = STARTS_ON;
+    let mut row = start_row(false, true, true);
+    let alive = |ids: &[&str]| ids.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        grant_created_mono(&mut row, &flags, &deny, "new1", &alive(&["new1"]), 3),
+        Ok(())
+    );
+    assert_eq!(row.created_monos, vec!["new1".to_owned()]);
+    assert_eq!(row.monos, Some(vec!["m1".to_owned(), "new1".to_owned()]));
+    // Idempotent for the same id.
+    assert!(grant_created_mono(&mut row, &flags, &deny, "new1", &alive(&["new1"]), 3).is_ok());
+    assert_eq!(row.created_monos.len(), 1);
+    // The cap counts only Monos that still exist.
+    grant_created_mono(
+        &mut row,
+        &flags,
+        &deny,
+        "new2",
+        &alive(&["new1", "new2"]),
+        3,
+    )
+    .unwrap();
+    grant_created_mono(
+        &mut row,
+        &flags,
+        &deny,
+        "new3",
+        &alive(&["new1", "new2", "new3"]),
+        3,
+    )
+    .unwrap();
+    let all = alive(&["new1", "new2", "new3", "new4"]);
+    let before = row.clone();
+    assert!(grant_created_mono(&mut row, &flags, &deny, "new4", &all, 3).is_err());
+    assert_eq!(row, before, "a refusal changes nothing");
+    // new1 was deleted by the owner: a slot is free again.
+    let without = alive(&["new2", "new3", "new4"]);
+    assert!(grant_created_mono(&mut row, &flags, &deny, "new4", &without, 3).is_ok());
+}
+
+#[test]
+fn a_created_mono_is_granted_only_with_every_start_and_create_flag_and_never_a_reserved_id() {
+    let deny = PeerDenylist::default();
+    let alive = vec!["x".to_owned()];
+    let cases: [(Device, PeerFlags); 5] = [
+        (start_row(false, true, false), STARTS_ON),
+        (start_row(false, false, true), STARTS_ON),
+        (
+            start_row(false, true, true),
+            PeerFlags {
+                accept_peer_starts: false,
+                accept_peer_direct: false,
+                ..STARTS_ON
+            },
+        ),
+        (start_row(false, true, true), PeerFlags::default()),
+        (
+            {
+                let mut read = start_row(false, true, true);
+                read.permission = Permission::Read;
+                read
+            },
+            STARTS_ON,
+        ),
+    ];
+    for (mut row, flags) in cases {
+        let before = row.clone();
+        assert!(grant_created_mono(&mut row, &flags, &deny, "x", &alive, 3).is_err());
+        assert_eq!(row, before);
+    }
+    let mut row = start_row(false, true, true);
+    for reserved in ["*new", "*x", ""] {
+        assert!(grant_created_mono(&mut row, &STARTS_ON, &deny, reserved, &alive, 3).is_err());
+    }
+    let mut denied = PeerDenylist::default();
+    denied.add("ab12cd34", 1);
+    assert!(grant_created_mono(&mut row, &STARTS_ON, &denied, "x", &alive, 3).is_err());
 }

@@ -104,7 +104,13 @@ fn the_executor_returning_offers_the_card_only_after_a_fresh_roster_and_writes_n
     answer(
         &f.exec[0],
         "peer.roster",
-        CallResult::Ok(serde_json::to_value(RosterResult { monos: mono(&[12]) }).unwrap()),
+        CallResult::Ok(
+            serde_json::to_value(RosterResult {
+                monos: mono(&[12]),
+                ..Default::default()
+            })
+            .unwrap(),
+        ),
     );
     poll(&f, cx);
     assert_eq!(state(&f, &id, cx), ProposalState::AwaitingReconfirm);

@@ -95,6 +95,20 @@ pub enum PeerEvent {
     CommandReconfirmed,
     /// Primary: a queued command ended without being sent; the reason says why.
     QueueDropped,
+    /// `peer.start` arrived (written before any check).
+    StartReceived,
+    /// A start was refused; the reason is a [`Refusal`](super::peer_wire::Refusal).
+    StartRefused,
+    /// A start was stored and handed to the Mono's outbox.
+    StartAccepted,
+    /// The executor created a Mono for a peer's start (`mono_id` is the new Mono).
+    MonoCreated,
+    /// `peer.direct.send` arrived (written before any check).
+    DirectReceived,
+    /// A direct send was refused; the reason is a [`Refusal`](super::peer_wire::Refusal).
+    DirectRefused,
+    /// A direct send was stored and handed to the session's follow-up queue (or sent at once).
+    DirectAccepted,
 }
 
 impl PeerEvent {
@@ -111,6 +125,13 @@ impl PeerEvent {
             PeerEvent::CommandQueued => "peer_command_queued",
             PeerEvent::CommandReconfirmed => "peer_command_reconfirmed",
             PeerEvent::QueueDropped => "peer_queue_dropped",
+            PeerEvent::StartReceived => "peer_start_received",
+            PeerEvent::StartRefused => "peer_start_refused",
+            PeerEvent::StartAccepted => "peer_start_accepted",
+            PeerEvent::MonoCreated => "peer_mono_created",
+            PeerEvent::DirectReceived => "peer_direct_received",
+            PeerEvent::DirectRefused => "peer_direct_refused",
+            PeerEvent::DirectAccepted => "peer_direct_accepted",
         }
     }
 }
@@ -733,6 +754,8 @@ impl Log {
                 | PeerEvent::CommandRefused
                 | PeerEvent::CommandAccepted
                 | PeerEvent::CommandReconfirmed => json!("peer.command.send"),
+                PeerEvent::StartReceived | PeerEvent::StartRefused | PeerEvent::StartAccepted | PeerEvent::MonoCreated => json!("peer.start"),
+                PeerEvent::DirectReceived | PeerEvent::DirectRefused | PeerEvent::DirectAccepted => json!("peer.direct.send"),
                 PeerEvent::RevokeSweep | PeerEvent::CommandQueued | PeerEvent::QueueDropped => Value::Null,
                 PeerEvent::ReadSession | PeerEvent::ReadSessionRefused => json!("peer.readSession"),
                 PeerEvent::PushStatus => json!("peer.status.push"),
@@ -740,7 +763,7 @@ impl Log {
             },
             "projectId": null,
             "outcome": match event {
-                PeerEvent::CommandRefused | PeerEvent::QueueDropped => format!("denied:{}", reason.map_or("unknown", |r| r.as_str())),
+                PeerEvent::CommandRefused | PeerEvent::StartRefused | PeerEvent::DirectRefused | PeerEvent::QueueDropped => format!("denied:{}", reason.map_or("unknown", |r| r.as_str())),
                 _ => "ok".to_owned(),
             },
             "commandId": id(remote_id),

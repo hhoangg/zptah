@@ -187,7 +187,9 @@ mod tests {
                 }],
                 can_command: true,
                 session_ids: vec![4],
+                ..Default::default()
             }],
+            ..Default::default()
         }
     }
 

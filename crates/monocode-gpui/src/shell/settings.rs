@@ -329,6 +329,8 @@ impl Shell {
                 | SettingsEvent::WebAnswerRequest { .. } => this.web_settings_event(event, cx),
                 SettingsEvent::PeerSetEnabled(_)
                 | SettingsEvent::PeerSetAcceptCommands(_)
+                | SettingsEvent::PeerSetAcceptStarts(_)
+                | SettingsEvent::PeerSetAcceptDirect(_)
                 | SettingsEvent::PeerConfirm { .. }
                 | SettingsEvent::PeerSetAccess { .. }
                 | SettingsEvent::PeerDeny(_)

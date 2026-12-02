@@ -11,14 +11,14 @@ use monocode_core::mobile::{
         LinkState,
         client::{
             CallError, CallId, CallResult, LinkEvent, SendOutcome, offline_outcome, send_outcome,
-            status_state,
+            start_outcome, status_state,
         },
         live::{self, PeerConn, PrimaryPrep},
         store::{ExecutorLink, PeerLinks},
     },
     peer_wire::{
-        self, CommandNotice, CommandSend, CommandStatusRequest, ExecutorSnapshot, Push,
-        ReadSessionRequest, RosterResult, StatusRequest,
+        self, CommandNotice, CommandSend, CommandStatusRequest, DirectSend, ExecutorSnapshot, Push,
+        ReadSessionRequest, RosterResult, StartSend, StatusRequest,
     },
     policy::Permission,
     web_link::attached_host,
@@ -60,10 +60,26 @@ impl ConnFactory for LiveFactory {
 /// What a call in flight was for.
 enum Call {
     Roster,
-    Send { proposal: String },
-    Status { proposal: String },
-    Read { op: u64 },
-    ReadSession { op: u64 },
+    Send {
+        proposal: String,
+    },
+    /// A `peer.start` (phase 5).
+    Start {
+        proposal: String,
+    },
+    /// A `peer.direct.send` (phase 6).
+    Direct {
+        proposal: String,
+    },
+    Status {
+        proposal: String,
+    },
+    Read {
+        op: u64,
+    },
+    ReadSession {
+        op: u64,
+    },
 }
 
 /// The most sessions whose busy flag is remembered per executor.
@@ -82,6 +98,20 @@ pub(crate) enum HubEvent {
     Changed,
     /// The answer to a `peer.command.send` of this proposal.
     Sent {
+        desktop: String,
+        proposal: String,
+        outcome: SendOutcome,
+    },
+    /// The answer to a `peer.start` of this proposal (phase 5): the outcome and, for an accepted
+    /// start, the id of the Mono it went through.
+    StartSent {
+        desktop: String,
+        proposal: String,
+        outcome: SendOutcome,
+        mono_id: Option<String>,
+    },
+    /// The answer to a `peer.direct.send` of this proposal (phase 6).
+    DirectSent {
         desktop: String,
         proposal: String,
         outcome: SendOutcome,
@@ -459,6 +489,20 @@ impl PeerHub {
                             proposal,
                             outcome: send_outcome(&result),
                         }),
+                        Call::Start { proposal } => {
+                            let (outcome, mono_id) = start_outcome(&result);
+                            out.push(HubEvent::StartSent {
+                                desktop: desktop.to_owned(),
+                                proposal,
+                                outcome,
+                                mono_id,
+                            });
+                        }
+                        Call::Direct { proposal } => out.push(HubEvent::DirectSent {
+                            desktop: desktop.to_owned(),
+                            proposal,
+                            outcome: send_outcome(&result),
+                        }),
                         Call::Status { proposal } => out.push(HubEvent::Resolved {
                             desktop: desktop.to_owned(),
                             proposal,
@@ -536,6 +580,59 @@ impl PeerHub {
             peer_wire::COMMAND_SEND,
             params,
             Call::Send {
+                proposal: send.proposal_id.clone(),
+            },
+            now,
+        )
+        .map_err(|error| match error {
+            CallError::Offline(_) => offline_outcome(),
+            CallError::TooLarge => SendOutcome::Refused("invalid".to_owned()),
+        })
+    }
+
+    /// Sends the owner's confirmed start (phase 5). Same semantics as [`PeerHub::send_command`]:
+    /// `Err` means nothing was written (the link is not `Connected`, or the request does not
+    /// fit); a lost answer is resolved later with `peer.command.status`, never by sending again.
+    pub(crate) fn send_start(
+        &mut self,
+        desktop: &str,
+        send: &StartSend,
+        now: u64,
+    ) -> Result<Vec<HubEvent>, SendOutcome> {
+        let params =
+            serde_json::to_value(send).map_err(|_| SendOutcome::Refused("invalid".to_owned()))?;
+        self.requested(
+            desktop,
+            peer_wire::START,
+            params,
+            Call::Start {
+                proposal: send.proposal_id.clone(),
+            },
+            now,
+        )
+        .map_err(|error| match error {
+            CallError::Offline(_) => offline_outcome(),
+            CallError::TooLarge => SendOutcome::Refused("invalid".to_owned()),
+        })
+    }
+
+    /// Sends the owner's confirmed direct send (phase 6). Same semantics as
+    /// [`PeerHub::send_command`]: `Err` means nothing was written (the link is not `Connected`, or
+    /// the request does not fit); a lost answer is resolved later with `peer.command.status`,
+    /// never by sending again.
+    pub(crate) fn send_direct(
+        &mut self,
+        desktop: &str,
+        send: &DirectSend,
+        now: u64,
+    ) -> Result<Vec<HubEvent>, SendOutcome> {
+        let params =
+            serde_json::to_value(send).map_err(|_| SendOutcome::Refused("invalid".to_owned()))?;
+        self.requested(
+            desktop,
+            peer_wire::DIRECT_SEND,
+            params,
+            Call::Direct {
                 proposal: send.proposal_id.clone(),
             },
             now,

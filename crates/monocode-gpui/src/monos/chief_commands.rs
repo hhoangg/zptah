@@ -26,10 +26,6 @@ impl EventEmitter<ChiefProposalsChanged> for Monos {}
 /// What the owner's Mono reply and a failure reason keep, before the proposal clips them.
 const REPLY_KEPT: usize = 2000;
 
-/// Starting new work on another desktop is a later phase (a separate permission): a remote
-/// `proposeStart` is refused at propose time, and a stored one is never sent.
-const REMOTE_START_UNSUPPORTED: &str = "Starting new work on another desktop is not supported yet; command an existing session through one of its Monos";
-
 /// The facts about a target session a proposal and its confirmation both check.
 struct Target {
     title: String,
@@ -259,6 +255,18 @@ impl Monos {
         })
     }
 
+    /// Whether `session` is one the Chief may command at all: the checks of [`Self::chief_target`]
+    /// (it exists, is not archived, and is not a Mono's chat, the Chief's chat, a habit run, a
+    /// workflow question or a worker). The executor uses it for a direct send from another
+    /// desktop (phase 6), so a peer can reach no session the local Chief could not.
+    pub(super) fn chief_session_commandable(
+        &self,
+        session: i64,
+        cx: &gpui::App,
+    ) -> Result<(), String> {
+        self.chief_target(session, cx).map(|_| ())
+    }
+
     /// Where a command for `session` goes, from the Monos that own it. `wanted` is the Mono the
     /// owner picked when several own it.
     pub(super) fn chief_routing(
@@ -460,14 +468,25 @@ impl Monos {
             .get("instruction")
             .and_then(Value::as_str)
             .ok_or("Provide instruction")?;
-        if input.get("desktop").is_some() {
-            return Err(REMOTE_START_UNSUPPORTED.into());
-        }
         let wanted = input.get("mono").and_then(Value::as_str);
         let title = input
             .get("title")
             .and_then(Value::as_str)
             .and_then(clean_title);
+        // Another desktop: only through one of its Monos (or a new one it creates), judged from
+        // its last roster snapshot, under its own start permission (phase 5).
+        if let Some(desktop) = input.get("desktop").and_then(Value::as_str) {
+            let create = input.get("createMono").and_then(Value::as_bool) == Some(true);
+            return self.chief_propose_start_remote(
+                desktop.trim(),
+                chief::unfence(project).as_str(),
+                instruction,
+                wanted,
+                title,
+                create,
+                cx,
+            );
+        }
         chief::can_open(self.chief_proposals())?;
         let (path, name) = self.chief_resolve_project(project, cx)?;
         let route = match self.chief_start_routing(&path, wanted)? {
@@ -715,8 +734,10 @@ impl Monos {
         surface: Surface,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        // A start through a Mono of another desktop goes to that desktop's link, and only from a
+        // click on this desktop.
         if proposal.route.remote_desktop().is_some() {
-            return Err(REMOTE_START_UNSUPPORTED.into());
+            return self.chief_confirm_remote_start(proposal, project, title, surface, cx);
         }
         let (path, _) = self.chief_resolve_project(project, cx)?;
         let routing = self.chief_start_routing(&path, proposal.route.local_mono());
@@ -865,24 +886,36 @@ impl Monos {
         draft: bool,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let proposal = self
-            .roster
-            .chief
-            .as_ref()
-            .and_then(|c| c.proposal(proposal_id))
-            .cloned()
-            .ok_or("Unknown proposal")?;
-        let checked =
-            chief::check_bound_start(&proposal, mono_id, project, prompt).and_then(|()| {
-                if draft {
-                    Err(
-                        "An owner command starts a session that runs: it cannot be a draft"
-                            .to_owned(),
-                    )
-                } else {
-                    Ok(())
-                }
-            });
+        // The Chief's own proposals first, then the starts accepted from a primary desktop: the
+        // lookup works with the Chief off.
+        let command: Option<PeerCommand> =
+            match peer_commands::lookup_bound(&self.roster, proposal_id) {
+                None => return Err("Unknown proposal".into()),
+                Some(BoundRef::Chief(_)) => None,
+                Some(BoundRef::Peer(command)) => Some(command.clone()),
+            };
+        let checked = match command {
+            Some(command) => {
+                self.chief_check_peer_bound_start(&command, mono_id, project, prompt, cx)?
+            }
+            None => {
+                let proposal = self
+                    .roster
+                    .chief
+                    .as_ref()
+                    .and_then(|c| c.proposal(proposal_id))
+                    .cloned()
+                    .ok_or("Unknown proposal")?;
+                chief::check_bound_start(&proposal, mono_id, project, prompt)
+            }
+        }
+        .and_then(|()| {
+            if draft {
+                Err("An owner command starts a session that runs: it cannot be a draft".to_owned())
+            } else {
+                Ok(())
+            }
+        });
         let Err(reason) = checked else {
             if !self.chief_starting.insert(proposal_id.to_owned()) {
                 return Err("This proposal was already used".into());
@@ -891,6 +924,48 @@ impl Monos {
         };
         self.chief_refuse_bound(proposal_id, mono_id, &reason, cx);
         Err(reason)
+    }
+
+    /// The bound start of a start that came from a primary desktop (phase 5). Before the usual
+    /// check the peer is admitted again against its current row: confirmed, off the deny list, the
+    /// feature on, still `control` with the executor's start switch and the row's `acceptStarts`
+    /// on, the Mono and the project still in its selection. A failed admission fails the start with
+    /// `Failed("revoked")` and refuses it, so nothing a revoke or a switch missed can run. With no
+    /// way to read the rows the start is refused too. `Ok(Err(reason))` is an ordinary refusal
+    /// (wrong text, project, Mono or state) the caller records as `Refused`.
+    fn chief_check_peer_bound_start(
+        &mut self,
+        command: &PeerCommand,
+        mono_id: &str,
+        project: &str,
+        prompt: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<Result<(), String>, String> {
+        let id = command.proposal.id.clone();
+        let Some(access) = super::peer_exec::current(cx) else {
+            let _ = self.chief_commit(&id, |p| p.fail(peer_commands::REVOKED_REASON), cx);
+            return Err("This command is no longer allowed".into());
+        };
+        let row = access.row(&command.peer_id);
+        let project_id = crate::shell::Shell::mobile_project_id(project);
+        match peer_commands::check_peer_bound_start(
+            command,
+            row.as_ref(),
+            &access.flags,
+            &access.deny,
+            mono_id,
+            project,
+            &project_id,
+            prompt,
+        ) {
+            Ok(()) => Ok(Ok(())),
+            Err(BoundDenied::Admission(_)) => {
+                // Terminal already (swept, sent or failed): the failure below is then a no-op.
+                let _ = self.chief_commit(&id, |p| p.fail(peer_commands::REVOKED_REASON), cx);
+                Err("This command is no longer allowed: the desktop that sent it was revoked or lost its permission".into())
+            }
+            Err(BoundDenied::Check(reason)) => Ok(Err(reason)),
+        }
     }
 
     /// The bound start created session `session`: the proposal is used and records it, with the

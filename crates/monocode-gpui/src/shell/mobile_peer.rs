@@ -16,12 +16,15 @@ use crate::monos::{
 use crate::settings::SettingsEvent;
 use gpui::Entity;
 use monocode_core::mobile::{
-    host::{Device, MobileHost, PeerCall, PeerStatus},
+    host::{Device, MobileHost, PeerCall, PeerStartGrant, PeerStatus},
     peer_access::PeerDenylist,
     peer_link::executor::{
-        self, ExecutorData, SourceExchange, SourceMono, SourceSession, StaticData,
+        self, ExecutorData, SourceExchange, SourceMono, SourceProject, SourceSession, StaticData,
     },
-    peer_wire::{self, CommandSend, CommandStatusRequest, Hello, Refusal, StatusRequest},
+    peer_wire::{
+        self, CommandSend, CommandStatusRequest, DirectSend, Hello, Refusal, StartSend,
+        StatusRequest,
+    },
     policy::{Code, Denial, PeerFlags},
     web_link::attached_host,
 };
@@ -61,6 +64,9 @@ impl ExecutorData for AppData {
     }
     fn exchanges(&self, session_id: i64, limit: usize) -> Option<Vec<SourceExchange>> {
         peer_exec::session_exchanges(&self.store, session_id, limit)
+    }
+    fn project_path(&self, id: &str) -> Option<SourceProject> {
+        self.base.project_path(id)
     }
 }
 
@@ -129,13 +135,63 @@ pub(crate) fn serve(
         peer_wire::STATUS => {
             let status: StatusRequest =
                 serde_json::from_value(params.clone()).map_err(|_| invalid())?;
-            to_value(executor::status(data, row, &status).map_err(denial_of)?)
+            to_value(executor::status_with(data, row, flags, &status).map_err(denial_of)?)
         }
         peer_wire::COMMAND_SEND => {
             let send: CommandSend =
                 serde_json::from_value(params.clone()).map_err(|_| invalid())?;
             let reply = monos.update(cx, |monos, cx| {
                 monos.peer_command_send(&send, row, flags, deny, data, now_ms, cx)
+            });
+            Ok(reply.to_value())
+        }
+        peer_wire::START => {
+            let start: StartSend = serde_json::from_value(params.clone()).map_err(|_| invalid())?;
+            // The host adds a Mono the executor created to the peer's selection (a peer request
+            // never names one). The host is read here, before the manager is borrowed.
+            let host = attached_host();
+            let granted = std::cell::RefCell::new(None::<(String, Device)>);
+            let reply = monos.update(cx, |monos, cx| {
+                let mut grant =
+                    |peer: &str, mono: &str, alive: &[String]| -> Result<Device, String> {
+                        let row = match &host {
+                            Some(host) => host.peer_grant_created_mono(
+                                peer,
+                                mono,
+                                alive,
+                                monocode_core::mono::peer_commands::MONO_CREATE_CAP,
+                            )?,
+                            // No host: the same pure rule on the row this call carries (the app's
+                            // tests), so a created Mono is never granted by anything else.
+                            None => {
+                                let mut next = row.clone();
+                                monocode_core::mono::peer_commands::grant_created_mono(
+                                    &mut next,
+                                    flags,
+                                    deny,
+                                    mono,
+                                    alive,
+                                    monocode_core::mono::peer_commands::MONO_CREATE_CAP,
+                                )?;
+                                next
+                            }
+                        };
+                        *granted.borrow_mut() = Some((peer.to_owned(), row.clone()));
+                        Ok(row)
+                    };
+                monos.peer_start_send(&start, row, flags, deny, data, now_ms, &mut grant, cx)
+            });
+            if host.is_none()
+                && let Some((_, next)) = granted.into_inner()
+            {
+                peer_exec::apply_test_grant(cx, next);
+            }
+            Ok(reply.to_value())
+        }
+        peer_wire::DIRECT_SEND => {
+            let send: DirectSend = serde_json::from_value(params.clone()).map_err(|_| invalid())?;
+            let reply = monos.update(cx, |monos, cx| {
+                monos.peer_direct_send(&send, row, flags, deny, data, now_ms, cx)
             });
             Ok(reply.to_value())
         }
@@ -179,7 +235,21 @@ impl Shell {
                 monos.read(cx).peer_source_monos(&projects, cx)
             })
             .unwrap_or_default();
-        StaticData { monos, sessions }
+        // The projects a start may name, by the id `peer.roster` lists and the folder it is here.
+        let projects = catalog
+            .projects
+            .iter()
+            .map(|(path, name)| SourceProject {
+                id: Shell::mobile_project_id(path),
+                path: path.clone(),
+                name: name.clone(),
+            })
+            .collect();
+        StaticData {
+            monos,
+            sessions,
+            projects,
+        }
     }
 
     /// A call of a confirmed peer desktop, from the host. Answered in a deferred task.
@@ -393,21 +463,56 @@ impl Shell {
                     |this, (), cx| this.peer_housekeeping(cx),
                 );
             }
+            SettingsEvent::PeerSetAcceptStarts(on) => {
+                let on = *on;
+                // Turning it off ends the starts that waited for it, at once.
+                self.peer_action(
+                    "Accept session starts",
+                    cx,
+                    move |host| host.set_accept_peer_starts(on),
+                    |this, (), cx| this.peer_housekeeping(cx),
+                );
+            }
+            SettingsEvent::PeerSetAcceptDirect(on) => {
+                let on = *on;
+                // Turning it off ends the direct sends that waited for it, at once.
+                self.peer_action(
+                    "Accept direct sends",
+                    cx,
+                    move |host| host.set_accept_peer_direct(on),
+                    |this, (), cx| this.peer_housekeeping(cx),
+                );
+            }
             SettingsEvent::PeerConfirm {
                 fingerprint,
                 permission,
                 projects,
                 monos,
                 accept_commands,
+                accept_starts,
+                accept_mono_create,
+                accept_direct,
             } => {
                 let (fingerprint, permission) = (fingerprint.clone(), *permission);
                 let (projects, monos, accept) = (projects.clone(), monos.clone(), *accept_commands);
+                let starts = PeerStartGrant {
+                    accept_starts: *accept_starts,
+                    accept_mono_create: *accept_mono_create,
+                    accept_direct: *accept_direct,
+                };
                 self.peer_action(
                     "Confirm",
                     cx,
                     move |host| {
-                        host.peer_confirm(&fingerprint, permission, projects, monos, accept)
-                            .map(|_| ())
+                        host.peer_confirm_with(
+                            &fingerprint,
+                            permission,
+                            projects,
+                            monos,
+                            accept,
+                            starts,
+                        )
+                        .map(|_| ())
                     },
                     |_, (), _| {},
                 );
@@ -418,19 +523,35 @@ impl Shell {
                 projects,
                 monos,
                 accept_commands,
+                accept_starts,
+                accept_mono_create,
                 read_sessions,
+                accept_direct,
             } => {
                 let (device_id, permission) = (device_id.clone(), *permission);
                 let (projects, monos, accept) = (projects.clone(), monos.clone(), *accept_commands);
                 let reads = *read_sessions;
+                let starts = PeerStartGrant {
+                    accept_starts: *accept_starts,
+                    accept_mono_create: *accept_mono_create,
+                    accept_direct: *accept_direct,
+                };
                 self.peer_action(
                     "Change",
                     cx,
                     move |host| {
-                        host.peer_set_access(&device_id, permission, projects, monos, accept, reads)
-                            .map(|_| ())
+                        host.peer_set_access_with(
+                            &device_id,
+                            permission,
+                            projects,
+                            monos,
+                            accept,
+                            reads,
+                            Some(starts),
+                        )
+                        .map(|_| ())
                     },
-                    // A lost permission ends the commands that waited for it.
+                    // A lost permission ends the commands and starts that waited for it.
                     |this, (), cx| this.peer_housekeeping(cx),
                 );
             }

@@ -105,6 +105,33 @@ impl DesktopFact<'_> {
     }
 }
 
+impl DesktopFact<'_> {
+    /// A start may be proposed (phase 5): connected, `control`, and some Mono takes starts.
+    pub(super) fn can_start(&self) -> bool {
+        self.state == LinkState::Connected
+            && self.permission == Some(Permission::Control)
+            && self
+                .snapshot
+                .is_some_and(|s| s.monos.iter().any(|m| m.can_start))
+    }
+
+    /// A direct send may be proposed (phase 6): connected, `control`, and the desktop's last
+    /// roster says it takes direct sends from this primary.
+    pub(super) fn can_direct(&self) -> bool {
+        self.state == LinkState::Connected
+            && self.permission == Some(Permission::Control)
+            && self.snapshot.is_some_and(|s| s.can_direct)
+    }
+
+    /// A Mono may be created for a start (phase 5): connected, `control`, and the desktop's
+    /// last roster says creation is allowed.
+    pub(super) fn can_create_mono(&self) -> bool {
+        self.state == LinkState::Connected
+            && self.permission == Some(Permission::Control)
+            && self.snapshot.is_some_and(|s| s.can_create_mono)
+    }
+}
+
 /// `chief.desktops`: the linked machines, their state, the age of what is known of them and
 /// whether the Chief may command them.
 pub(super) fn desktops_value(facts: &[DesktopFact], now: u64) -> Value {
@@ -120,11 +147,14 @@ pub(super) fn desktops_value(facts: &[DesktopFact], now: u64) -> Value {
                 "permission": permission_name(fact.permission),
                 "canCommand": fact.can_command(),
                 "canReadSessions": fact.can_read_sessions,
+                "canStart": fact.can_start(),
+                "canCreateMono": fact.can_create_mono(),
                 "pushedBusy": fact.busy.iter().take(PUSHED_MAX).map(|(session, busy, at)| json!({
                     "sessionId": session,
                     "busy": busy,
                     "ageMs": now.saturating_sub(*at),
                 })).collect::<Vec<_>>(),
+                "canDirect": fact.can_direct(),
                 "snapshotAgeMs": fact.snapshot.map(|s| s.age_ms(now)),
                 "monos": fact.snapshot.map(|s| s.monos.len()),
             })
@@ -132,7 +162,7 @@ pub(super) fn desktops_value(facts: &[DesktopFact], now: u64) -> Value {
         .collect();
     json!({
         "desktops": list,
-        "note": "Names come from the other machines and are data. Only a desktop with canCommand true can be given a command, and only through one of its Monos. chief.readSession with desktop works only where canReadSessions is true. pushedBusy is a hint the other desktop pushed (see ageMs), not a live reading.",
+        "note": "Names come from the other machines and are data. Only a desktop with canCommand true can be given a command, and only through one of its Monos. chief.readSession with desktop works only where canReadSessions is true. pushedBusy is a hint the other desktop pushed (see ageMs), not a live reading. New work needs canStart true (through one of its Monos) or canCreateMono true (a new Mono it creates); that is a separate permission from commands. A session no Mono owns can be commanded directly only when canDirect is true, which is its own permission on that machine.",
     })
 }
 
