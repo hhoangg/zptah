@@ -1005,7 +1005,7 @@ impl ArdiaUpstream {
         .then(|| self.watch_before(id, &read.tab));
         let data = match self.browse(id, &cmd, &value_refs) {
             Ok(data) => data,
-            Err(Failure::Refused { code, message }) => {
+            Err(Failure::Refused { code, message, .. }) => {
                 // The command refused: it did not run.
                 let text = if is_stale_code(code.as_deref()) {
                     CHANGED.to_owned()

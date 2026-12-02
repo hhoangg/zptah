@@ -15,6 +15,12 @@
 //!
 //! Not measured against a real Ardia (marked where used): the reply of `hover` on success (the
 //! key that names the act is a guess: the gate does not read it).
+//!
+//! The pointer replies are the ones measured on Ardia 0.7.0 (2026-12-02): `moved`, `down` and `up`
+//! acknowledgements, the `dblclick` reply, and for a native HTML5 drag (a `draggable` element)
+//! `input_not_delivered` for the moves, the release and `Escape`, with the trusted drag events a
+//! recorder would have seen (a move to a new element gives `dragenter`, a second move to the same
+//! point gives `dragover`, `:hover` stays on `html:1`).
 use super::runner::{Output, RunFailure};
 use super::tests::{json_of, State};
 use serde_json::{json, Value};
@@ -321,6 +327,9 @@ impl State {
             }
             (["press"], [key]) => {
                 self.act_sent.push(vec!["press".into(), key.to_string()]);
+                if *key == "Escape" && self.pt.drag_active {
+                    return Some(self.pt.escape_in_drag());
+                }
                 Some(self.press(key, None))
             }
             (["press"], [target, key]) => {
@@ -593,6 +602,8 @@ pub(super) struct PEl {
     pub file_zone: bool,
     /// A plain leaf the calibration may use.
     pub probe: bool,
+    /// The element has `draggable=true`: a press and a move on it start a native HTML5 drag.
+    pub draggable: bool,
 }
 
 impl PEl {
@@ -617,6 +628,7 @@ impl PEl {
             editable: false,
             file_zone: false,
             probe: false,
+            draggable: false,
         }
     }
     /// A `button` with text, interactive.
@@ -658,6 +670,10 @@ impl PEl {
     }
     pub fn interactive(mut self) -> Self {
         self.interactive = true;
+        self
+    }
+    pub fn draggable(mut self) -> Self {
+        self.draggable = true;
         self
     }
     fn contains(&self, x: f64, y: f64) -> bool {
@@ -718,6 +734,58 @@ pub(super) struct PointFake {
     pub mouse_hook: Option<(String, CloseHookFake)>,
     /// The next `mouse <sub>` fails like this.
     pub fail_mouse: Option<(String, FailKind)>,
+    /// The next `mouse <sub>` answers `input_not_delivered` (and is not otherwise run).
+    pub not_delivered_next: Option<String>,
+    /// The path under the pointer for each `mouse dblclick` that arrived.
+    pub dblclicks: Vec<String>,
+    // ---- a native HTML5 drag (a `draggable` element) ----
+    /// The draggable element the button went down on.
+    pub drag_src: Option<String>,
+    /// The page started a native drag (`dragstart` was fired).
+    pub drag_active: bool,
+    /// The element the drag is over.
+    pub drag_target: Option<String>,
+    /// The drag recorder is installed (`DRAG_RECORDER_SCRIPT` ran).
+    pub recorder_on: bool,
+    /// The events the recorder holds, with their sequence numbers.
+    pub drag_events: Vec<DragRec>,
+    pub drag_seq: u64,
+    /// `DRAG_RECORDER_SCRIPT` answers `null`.
+    pub recorder_fails: bool,
+    /// `DRAG_EVENTS_SCRIPT` answers `null`.
+    pub events_null: bool,
+    /// Every drag event is reported on this path instead of its real target (a child or a parent).
+    pub event_path_override: Option<String>,
+    /// Added to the `clientX`, `clientY` of every drag event.
+    pub event_offset: (f64, f64),
+    /// `Escape` cancels the drag (it does not, most of the time).
+    pub escape_cancels: bool,
+    /// The drop is not reported to the page (no `drop`, no `dragend`).
+    pub silent_drop: bool,
+}
+
+/// One drag event of the fake recorder.
+#[derive(Clone, Debug)]
+pub(super) struct DragRec {
+    pub n: u64,
+    pub kind: String,
+    pub path: String,
+    pub x: f64,
+    pub y: f64,
+}
+
+/// The reply of Ardia to a command whose events the page did not get (measured: also during a
+/// native drag, although the page did get them).
+fn not_delivered(sent: &str, missing: &str) -> Result<Output, RunFailure> {
+    refused(
+        &json!({
+            "success": false,
+            "data": {"missing": [missing]},
+            "error": format!("The {sent} was sent, but the page received none of its {missing} events."),
+            "code": "input_not_delivered",
+        })
+        .to_string(),
+    )
 }
 
 pub(super) type CloseHookFake = Box<dyn FnOnce(&mut State) + Send>;
@@ -746,6 +814,20 @@ impl Default for PointFake {
             point_hooks: HashMap::new(),
             mouse_hook: None,
             fail_mouse: None,
+            not_delivered_next: None,
+            dblclicks: Vec::new(),
+            drag_src: None,
+            drag_active: false,
+            drag_target: None,
+            recorder_on: false,
+            drag_events: Vec::new(),
+            drag_seq: 0,
+            recorder_fails: false,
+            events_null: false,
+            event_path_override: None,
+            event_offset: (0.0, 0.0),
+            escape_cancels: false,
+            silent_drop: false,
         }
     }
 }
@@ -898,7 +980,96 @@ impl PointFake {
         Value::Array(list).to_string()
     }
 
+    /// Records a trusted drag event, when the recorder is installed.
+    fn record(&mut self, kind: &str, path: String) {
+        if !self.recorder_on {
+            return;
+        }
+        self.drag_seq += 1;
+        let path = self.event_path_override.clone().unwrap_or(path);
+        self.drag_events.push(DragRec {
+            n: self.drag_seq,
+            kind: kind.to_owned(),
+            path,
+            x: (self.cursor.0 + self.event_offset.0).round(),
+            y: (self.cursor.1 + self.event_offset.1).round(),
+        });
+        if self.drag_events.len() > 30 {
+            self.drag_events.remove(0);
+        }
+    }
+
+    /// A move while a draggable element is pressed: the first one starts the native drag, each
+    /// one is `dragenter` on a new element and `dragover` on the same one.
+    fn drag_move(&mut self) {
+        let Some(src) = self.drag_src.clone() else {
+            return;
+        };
+        if !self.drag_active {
+            self.drag_active = true;
+            self.record("dragstart", src);
+        }
+        let target = self
+            .top_at(self.cursor.0, self.cursor.1)
+            .map(|e| e.path.clone());
+        if let Some(target) = target {
+            let kind = if self.drag_target.as_ref() == Some(&target) {
+                "dragover"
+            } else {
+                "dragenter"
+            };
+            self.drag_target = Some(target.clone());
+            self.record(kind, target);
+        }
+    }
+
+    /// The release of a native drag: the page gets `drop` and `dragend`.
+    fn drag_release(&mut self) {
+        let src = self.drag_src.take().unwrap_or_default();
+        let target = self
+            .top_at(self.cursor.0, self.cursor.1)
+            .map(|e| e.path.clone());
+        if !self.silent_drop {
+            if let Some(t) = target.clone() {
+                self.record("drop", t);
+            }
+            self.record("dragend", src.clone());
+        }
+        self.drops.push((Some(src), target));
+        self.drag_active = false;
+        self.drag_target = None;
+    }
+
+    /// `press Escape` during a native drag: Ardia says the page got no `keydown`; the drag
+    /// is cancelled only when `escape_cancels` says so.
+    fn escape_in_drag(&mut self) -> Result<Output, RunFailure> {
+        if self.escape_cancels {
+            let src = self.drag_src.take().unwrap_or_default();
+            self.record("dragend", src);
+            self.drag_active = false;
+            self.drag_target = None;
+            self.down_at = None;
+        }
+        not_delivered("key press", "keydown")
+    }
+
+    fn events_json(&self) -> String {
+        if !self.recorder_on || self.events_null {
+            return "null".into();
+        }
+        let ev: Vec<Value> = self
+            .drag_events
+            .iter()
+            .map(|e| json!({"n": e.n, "t": e.kind, "p": e.path, "x": e.x, "y": e.y}))
+            .collect();
+        json!({"seq": self.drag_seq, "ev": ev}).to_string()
+    }
+
     fn hover_json(&self) -> String {
+        // Measured: during a native drag the deepest `:hover` element stays `html`.
+        if self.drag_active {
+            return json!("html:1").to_string();
+        }
         let path = match &self.hover_override {
             Some(over) => over.clone(),
             None => self
@@ -912,7 +1083,8 @@ impl PointFake {
 impl State {
     fn pointer_eval(&mut self, script: &str) -> Result<Output, RunFailure> {
         use super::pointer::scripts::{
-            parse_point_script, CLICKABLE_SCRIPT, HOVER_SCRIPT, PROBE_SCRIPT,
+            parse_point_script, CLICKABLE_SCRIPT, DRAG_EVENTS_SCRIPT, DRAG_RECORDER_SCRIPT,
+            HOVER_SCRIPT, PROBE_SCRIPT,
         };
         self.pt.gate_evals.push(script.to_string());
         if self.pt.fails {
@@ -938,6 +1110,15 @@ impl State {
             self.pt.clickable_json()
         } else if script == HOVER_SCRIPT {
             self.pt.hover_json()
+        } else if script == DRAG_RECORDER_SCRIPT {
+            if self.pt.recorder_fails {
+                "null".into()
+            } else {
+                self.pt.recorder_on = true;
+                json!({"seq": self.pt.drag_seq}).to_string()
+            }
+        } else if script == DRAG_EVENTS_SCRIPT {
+            self.pt.events_json()
         } else {
             unreachable!("checked by is_pointer_gate_script")
         };
@@ -952,6 +1133,15 @@ impl State {
         words.extend(values.iter().map(|s| s.to_string()));
         self.act_sent.push(words.clone());
         self.pt.log.push(words.join(" "));
+        if self.pt.not_delivered_next.as_deref() == Some(sub) {
+            self.pt.not_delivered_next = None;
+            return match sub {
+                "up" => not_delivered("mouse up", "mouseup|pointerup"),
+                "down" => not_delivered("mouse down", "mousedown|pointerdown"),
+                "dblclick" => not_delivered("mouse dblclick", "dblclick"),
+                _ => not_delivered("mouse move", "mousemove"),
+            };
+        }
         if self
             .pt
             .fail_mouse
@@ -995,17 +1185,31 @@ impl State {
                     );
                 };
                 self.pt.cursor = self.pt.convention.to_css(x, y);
-                ok(json!({"success": true, "data": {"moved": {"x": x, "y": y}}, "error": null}))
+                if self.pt.drag_src.is_some() {
+                    self.pt.drag_move();
+                    // Measured: Ardia says the page got none of the moves of a native drag.
+                    return not_delivered("mouse move", "mousemove");
+                }
+                ok(json!({"success": true, "data": {"moved": true}, "error": null}))
             }
             "down" => {
                 let under = self
                     .pt
                     .top_at(self.pt.cursor.0, self.pt.cursor.1)
-                    .map(|e| e.path.clone());
-                self.pt.down_at = Some(under);
-                ok(json!({"success": true, "data": {"down": rest.first()}, "error": null}))
+                    .map(|e| (e.path.clone(), e.draggable));
+                self.pt.drag_src = under
+                    .as_ref()
+                    .and_then(|(path, draggable)| draggable.then(|| path.clone()));
+                self.pt.down_at = Some(under.map(|(path, _)| path));
+                ok(json!({"success": true, "data": {"down": true}, "error": null}))
             }
             "up" => {
+                if self.pt.drag_active {
+                    self.pt.down_at = None;
+                    self.pt.drag_release();
+                    return not_delivered("mouse up", "mouseup|pointerup");
+                }
+                self.pt.drag_src = None;
                 if let Some(from) = self.pt.down_at.take() {
                     let to = self
                         .pt
@@ -1021,7 +1225,24 @@ impl State {
                         self.pt.drops.push((from, to));
                     }
                 }
-                ok(json!({"success": true, "data": {"up": rest.first()}, "error": null}))
+                ok(json!({"success": true, "data": {"up": true}, "error": null}))
+            }
+            "dblclick" => {
+                let num = |i: usize| values.get(i).and_then(|v| v.parse::<f64>().ok());
+                let (Some(x), Some(y)) = (num(0), num(1)) else {
+                    return refused(
+                        r#"{"success":false,"data":null,"error":"mouse dblclick needs x and y","code":"command_failed"}"#,
+                    );
+                };
+                self.pt.cursor = self.pt.convention.to_css(x, y);
+                if let Some(e) = self.pt.top_at(self.pt.cursor.0, self.pt.cursor.1) {
+                    let path = e.path.clone();
+                    self.pt.dblclicks.push(path);
+                }
+                ok(json!({"success": true, "data": {
+                    "clicked": [x, y], "button": values.get(2).copied().unwrap_or("left"), "count": 2,
+                    "changes": {"document": "same", "url": null, "title": null, "added": [], "removed": [], "changed": [], "network": [], "back": [], "rerendered": []},
+                }, "error": null}))
             }
             _ => refused(
                 r#"{"success":false,"data":null,"error":"unknown mouse command","code":"unknown_command"}"#,
@@ -1036,7 +1257,7 @@ impl State {
                 json!({"success": true, "data": {"x": x, "y": y, "width": w, "height": h}, "error": null}),
             ),
             None => refused(
-                r#"{"success":false,"data":null,"error":"No element for that ref","code":"command_failed"}"#,
+                r#"{"success":false,"data":null,"error":"Unknown ref: e999","code":"unknown_ref","remedy":"ardia browse snapshot -i"}"#,
             ),
         }
     }

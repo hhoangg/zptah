@@ -664,7 +664,7 @@ impl ArdiaUpstream {
                 });
                 "Ardia was closed or stopped answering during the call. Call the tool again: zptah opens Ardia again where it can, then open the page again with browser_open.".into()
             }
-            Failure::Refused { code, message } => match code.as_deref() {
+            Failure::Refused { code, message, .. } => match code.as_deref() {
                 Some("tab_asleep") => "The tab did not load in Ardia. Try again.".into(),
                 Some("no_session_tab") => {
                     "No tab is bound in this conversation. Open a page with browser_open first."

@@ -132,8 +132,40 @@ pub const PROBE_SCRIPT: &str = concat!(
     "}catch(z){return null}})())"
 );
 
+/// The drag recorder (spec 6.6): installs ONCE per isolated world (a second run changes nothing)
+/// capture listeners on `window` for `dragstart`, `dragenter`, `dragover`, `drop` and `dragend`.
+/// Only `isTrusted` events are kept, as `{n, t, p, x, y}` (a sequence number, the type, the path of
+/// the target and `clientX`, `clientY`), the last 30. Measured on Ardia 0.7.0: during a native HTML5
+/// drag `:hover` stays on `html` and Ardia answers the moves with `input_not_delivered`, but these
+/// events reach the page with the CSS point that was sent. Returns `{seq}` (the number of events
+/// recorded so far, the baseline a caller compares with) or `null`.
+pub const DRAG_RECORDER_SCRIPT: &str = concat!(
+    "JSON.stringify((function(){try{",
+    js_helpers!(),
+    r#"var w=window,S=w.__zd,T=["dragstart","dragenter","dragover","drop","dragend"],i;"#,
+    r#"function H(ev){try{var t=ev.target;if(ev.isTrusted!==true||!t||g(t,"nodeType")!==1)return;S.n++;S.b.push({n:S.n,t:ev.type,p:P(t),x:ev.clientX,y:ev.clientY});if(S.b.length>30)S.b.shift()}catch(z){}}"#,
+    r#"if(!S||typeof S.n!=="number"||!Array.isArray(S.b)){S={n:0,b:[]};w.__zd=S;for(i=0;i<T.length;i++)w.addEventListener(T[i],H,true)}"#,
+    r#"return{seq:S.n}"#,
+    "}catch(z){return null}})())"
+);
+
+/// The events [`DRAG_RECORDER_SCRIPT`] recorded: `{seq, ev: [{n, t, p, x, y}, ...]}`, or `null`
+/// when the recorder is not installed in this world.
+pub const DRAG_EVENTS_SCRIPT: &str = concat!(
+    "JSON.stringify((function(){try{",
+    r#"var S=window.__zd;if(!S||typeof S.n!=="number"||!Array.isArray(S.b))return null;"#,
+    r#"return{seq:S.n,ev:S.b.slice(-30)}"#,
+    "}catch(z){return null}})())"
+);
+
 /// The constant gate scripts of this feature. `FOCUS_SCRIPT` is added by the caller.
-pub const FIXED_GATE_SCRIPTS: [&str; 3] = [CLICKABLE_SCRIPT, HOVER_SCRIPT, PROBE_SCRIPT];
+pub const FIXED_GATE_SCRIPTS: [&str; 5] = [
+    CLICKABLE_SCRIPT,
+    HOVER_SCRIPT,
+    PROBE_SCRIPT,
+    DRAG_RECORDER_SCRIPT,
+    DRAG_EVENTS_SCRIPT,
+];
 
 /// Whether `script` is one of the fixed scripts or a legal [`point_script`] instance.
 pub fn is_pointer_gate_script(script: &str) -> bool {

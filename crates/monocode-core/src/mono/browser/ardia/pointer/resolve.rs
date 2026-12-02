@@ -402,6 +402,91 @@ pub fn parse_hover(data: &Value) -> Option<String> {
     (!path.is_empty()).then_some(path)
 }
 
+// ---- the drag recorder ----
+
+/// One trusted drag event the page recorded (`DRAG_RECORDER_SCRIPT`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DragEvent {
+    /// The recorder's sequence number, increasing.
+    pub n: u64,
+    /// `dragstart`, `dragenter`, `dragover`, `drop` or `dragend`.
+    pub kind: String,
+    /// The path of the event's target.
+    pub path: String,
+    pub x: f64,
+    pub y: f64,
+}
+
+const DRAG_KINDS: [&str; 5] = ["dragstart", "dragenter", "dragover", "drop", "dragend"];
+
+/// Reads the reply to `DRAG_RECORDER_SCRIPT`: the sequence number recorded so far (the baseline).
+/// `None` (null, or any other shape) means the recorder is not there, and the drag must not start.
+pub fn parse_drag_baseline(data: &Value) -> Option<u64> {
+    unwrap_reply(data)?["seq"].as_u64()
+}
+
+/// Reads the reply to `DRAG_EVENTS_SCRIPT`: the recorded events, oldest first, with strictly
+/// increasing sequence numbers. `None` for null or any other shape (one bad entry rejects all).
+pub fn parse_drag_events(data: &Value) -> Option<Vec<DragEvent>> {
+    let v = unwrap_reply(data)?;
+    let list = v["ev"].as_array().filter(|a| a.len() <= 30)?;
+    let mut out: Vec<DragEvent> = Vec::new();
+    for e in list {
+        let kind = e["t"].as_str().filter(|k| DRAG_KINDS.contains(k))?;
+        let ev = DragEvent {
+            n: e["n"].as_u64()?,
+            kind: kind.to_owned(),
+            path: clean(e["p"].as_str()?, MAX_PATH),
+            x: number(&e["x"])?,
+            y: number(&e["y"])?,
+        };
+        if out.last().is_some_and(|last| last.n >= ev.n) {
+            return None;
+        }
+        out.push(ev);
+    }
+    Some(out)
+}
+
+/// The events recorded after the press (`n` above the baseline).
+pub fn drag_events_since(events: &[DragEvent], baseline: u64) -> impl Iterator<Item = &DragEvent> {
+    events.iter().filter(move |e| e.n > baseline)
+}
+
+/// Whether the drag started as a native HTML5 drag: a trusted `dragstart` after the press.
+pub fn drag_started(events: &[DragEvent], baseline: u64) -> bool {
+    drag_events_since(events, baseline).any(|e| e.kind == "dragstart")
+}
+
+/// The drop check of an HTML5 drag, in place of the `:hover` check (which cannot work during a
+/// native drag): the newest event after the press is a `dragover` or `dragenter` whose target is
+/// exactly the element classified at the drop point (not a child, not a parent) and whose
+/// `clientX`, `clientY` are exactly the rounded CSS point of the drop.
+pub fn drop_confirmed(
+    events: &[DragEvent],
+    baseline: u64,
+    drop_path: &str,
+    point: CssPoint,
+) -> bool {
+    let Some(last) = drag_events_since(events, baseline).last() else {
+        return false;
+    };
+    matches!(last.kind.as_str(), "dragover" | "dragenter")
+        && hover_matches(drop_path, Some(&last.path))
+        && last.x.round() == point.x.round()
+        && last.y.round() == point.y.round()
+}
+
+/// Whether the page saw the drag end: a `drop` or a `dragend` after the press.
+pub fn drag_ended(events: &[DragEvent], baseline: u64) -> bool {
+    drag_events_since(events, baseline).any(|e| matches!(e.kind.as_str(), "drop" | "dragend"))
+}
+
+/// Whether the page got a `drop` event after the press.
+pub fn drag_dropped(events: &[DragEvent], baseline: u64) -> bool {
+    drag_events_since(events, baseline).any(|e| e.kind == "drop")
+}
+
 // ---- calibration probes ----
 
 /// One calibration probe element.

@@ -18,7 +18,9 @@
 //! 3. the card (when asked), then the point is resolved AGAIN and must be the same element;
 //! 4. `mouse move` alone, then a third resolve and the deepest `:hover` element, which must be
 //!    exactly the element of step 3 (never a child or a parent);
-//! 5. only then the press, then the tab URL is read, the origin rules run and stray windows are
+//! 5. only then the press (a drag checks its drop point with the events the page recorded when it
+//!    is a native HTML5 drag, because `:hover` does not follow the pointer then), then the tab URL
+//!    is read, the origin rules run and stray windows are
 //!    closed, as after every act, and one audit row says what was hit and where.
 //!
 //! A pointer call is never repeated: when Ardia goes away after a command was sent the Mono is told
@@ -33,12 +35,14 @@ use crate::mono::browser::ardia::pointer::calibrate::{
 };
 use crate::mono::browser::ardia::pointer::coord::{css_point, CssPoint, DevicePoint};
 use crate::mono::browser::ardia::pointer::resolve::{
-    classify_resolution, parse_clickable, parse_gref, parse_hover, parse_point, parse_probes,
-    render_clickable_lines, same_identity, ElementInfo, GRef, PointInfo, ProbeSet, Resolved,
-    Unresolved, ViewState,
+    classify_resolution, drag_dropped, drag_ended, drag_started, drop_confirmed, parse_clickable,
+    parse_drag_baseline, parse_drag_events, parse_gref, parse_hover, parse_point, parse_probes,
+    render_clickable_lines, same_identity, DragEvent, ElementInfo, GRef, PointInfo, ProbeSet,
+    Resolved, Unresolved, ViewState,
 };
 use crate::mono::browser::ardia::pointer::scripts::{
-    is_pointer_gate_script, point_script, CLICKABLE_SCRIPT, HOVER_SCRIPT, PROBE_SCRIPT,
+    is_pointer_gate_script, point_script, CLICKABLE_SCRIPT, DRAG_EVENTS_SCRIPT,
+    DRAG_RECORDER_SCRIPT, HOVER_SCRIPT, PROBE_SCRIPT,
 };
 use crate::mono::browser::copy::{ActionDesc, CardFacts, PointEnd, PointTarget};
 use crate::mono::browser::risk::decide::Decision;
@@ -533,6 +537,55 @@ enum DropCheck {
     Stopped(String),
 }
 
+/// How the press of a drag ended up wrong. The button was already released at the neutral point
+/// (see [`DragFail`]) whenever it had been pressed.
+enum DragStop {
+    /// A command of the sequence failed; `index` is its place in the five commands.
+    Failed { failure: SendErr, index: usize },
+    /// The text the Mono is told as it is (a Stop, or Ardia could not ask the page).
+    Said(String),
+    /// A check made before or with the button down did not hold: why (for the audit row).
+    Changed(&'static str),
+    /// The release was sent (so it is not repeated at the neutral point) but nothing shows how it
+    /// ended: the text the Mono is told, as it is.
+    Unknown(String),
+}
+
+/// A drag that did not complete: why, and the sentence about where the button was released (empty
+/// when it had not been pressed).
+struct DragFail {
+    stop: DragStop,
+    released: String,
+}
+
+/// A drag that completed.
+struct DragDone {
+    /// It was a native HTML5 drag (the page got `dragstart`).
+    html5: bool,
+    /// Only for an HTML5 drag: whether the page recorded a `drop` event (`None`: could not tell).
+    dropped: Option<bool>,
+}
+
+/// How a command of a drag was answered: acknowledged, or `input_not_delivered` that the caller
+/// allows (Ardia says so for the moves and the release of a native drag although the page got them).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sent {
+    Acked,
+    NotDelivered,
+}
+
+/// Whether a failed command is known not to have run: a refusal (other than
+/// `input_not_delivered`, which says the command was sent) or a call that never started.
+fn known_not_run(failure: &SendErr) -> bool {
+    match failure {
+        SendErr::Failure(Failure::Refused { code, .. }) => {
+            !adapter::is_not_delivered_code(code.as_deref())
+        }
+        SendErr::Failure(Failure::BudgetSpent) => true,
+        _ => false,
+    }
+}
+
 /// How the call was decided.
 enum Decided {
     Go,
@@ -605,7 +658,30 @@ impl ArdiaUpstream {
         let data = self
             .browse(id, &cmd.words, &cmd.value_refs())
             .map_err(SendErr::Failure)?;
-        adapter::parse_ack(&data).map_err(SendErr::Unexpected)
+        adapter::parse_ack(cmd, &data).map_err(SendErr::Unexpected)
+    }
+
+    /// [`Self::send_cmd`] during a native HTML5 drag: an `input_not_delivered` failure that
+    /// `accept` allows (the `missing` list is checked by the adapter) counts as sent, any other
+    /// failure stays one.
+    fn send_during_drag(
+        &self,
+        id: i64,
+        cmd: &Cmd,
+        accept: impl Fn(&adapter::NotDelivered) -> bool,
+    ) -> Result<Sent, SendErr> {
+        match self.browse(id, &cmd.words, &cmd.value_refs()) {
+            Ok(data) => adapter::parse_ack(cmd, &data)
+                .map(|()| Sent::Acked)
+                .map_err(SendErr::Unexpected),
+            Err(Failure::Refused { code, data, .. })
+                if adapter::parse_not_delivered(code.as_deref(), &data)
+                    .is_some_and(|nd| accept(&nd)) =>
+            {
+                Ok(Sent::NotDelivered)
+            }
+            Err(failure) => Err(SendErr::Failure(failure)),
+        }
     }
 
     /// A command that only moves the pointer: nothing was pressed, so a failure is a plain error.
@@ -1011,42 +1087,49 @@ impl ArdiaUpstream {
 
         // 6. The press.
         let device: Vec<DevicePoint> = aims.iter().map(|a| calibration.map.apply(a.css)).collect();
-        let cmds: Vec<Cmd> = match call {
-            Call::One {
-                gesture: Gesture::Move,
-                ..
-            } => Vec::new(),
-            Call::One {
-                gesture: Gesture::Click,
-                ..
-            } => adapter::click_cmds(Button::Left),
-            Call::One {
-                gesture: Gesture::Right,
-                ..
-            } => adapter::click_cmds(Button::Right),
-            Call::One {
-                gesture: Gesture::Double,
-                ..
-            } => adapter::double_click_cmds(device[0]).map_err(|e| format!("Not done: {e}."))?,
-            Call::Drag { .. } => {
-                adapter::drag_cmds(device[0], device[1]).map_err(|e| format!("Not done: {e}."))?
-            }
-        };
         let watch = self.watch_before(id, tab);
-        let mut pressed = false;
-        for (n, cmd) in cmds.iter().enumerate() {
-            let word = cmd.words.get(1).copied();
-            // The drop end is checked again with the button down, right before it is released: a
-            // page can build an overlay or a drop zone on `dragenter`, so the element under the
-            // pointer now may not be the one that was classified (spec 6.6).
-            if word == Some(adapter::UP) && matches!(call, Call::Drag { .. }) && pressed {
-                let outcome = self.drop_check(id, &aims[1], &second[1]);
-                if !matches!(outcome, DropCheck::Same) {
-                    self.release_at_neutral(id, &calibration);
-                    let _ = self.watch_after(id, tab, watch);
-                    return Err(match outcome {
-                        DropCheck::Stopped(text) => text,
-                        _ => self.changed(
+        let mut drag_done: Option<DragDone> = None;
+        let effects = if let Call::Drag { .. } = call {
+            let cmds =
+                adapter::drag_cmds(device[0], device[1]).map_err(|e| format!("Not done: {e}."))?;
+            match self.drag_press(id, &cmds, &aims[1], &second[1], &calibration) {
+                Ok(done) => {
+                    drag_done = Some(done);
+                    self.watch_after(id, tab, watch)
+                }
+                Err(DragFail { stop, released }) => {
+                    let effects = self.watch_after(id, tab, watch);
+                    let joined = |text: String| {
+                        if released.is_empty() {
+                            text
+                        } else {
+                            format!("{text}. {released}")
+                        }
+                    };
+                    return Err(match stop {
+                        DragStop::Unknown(text) => {
+                            self.point_row(
+                                id,
+                                call,
+                                &ctx.plan.tool,
+                                ctx.read,
+                                Some(&ev),
+                                decision,
+                                &format!("{}; the outcome is unknown", ev.reason),
+                                approval_id.clone(),
+                                Some(resolved_line.clone()),
+                                &ctx.plan.summary,
+                            );
+                            text
+                        }
+                        DragStop::Said(text) => {
+                            if released.is_empty() {
+                                text
+                            } else {
+                                format!("{text} {released}")
+                            }
+                        }
+                        DragStop::Changed(why) => joined(self.changed(
                             id,
                             call,
                             &ctx,
@@ -1054,44 +1137,77 @@ impl ArdiaUpstream {
                             decision,
                             &approval_id,
                             &resolved_line,
-                            "the element under the drop point is not the one that was classified, the drag was cancelled",
+                            why,
+                        )),
+                        DragStop::Failed { failure, index } => self.after_failed_command(
+                            id,
+                            call,
+                            &ctx,
+                            &ev,
+                            decision,
+                            &approval_id,
+                            &resolved_line,
+                            failure,
+                            index,
+                            &format!("{}{released}", effects.lines()),
                         ),
                     });
                 }
             }
-            if let Err(failure) = self.send_cmd(id, cmd) {
-                // A `down` that was killed or lost may have pressed the button: the outcome is
-                // unknown, so the release sequence runs as if it had (only a refusal, or a call
-                // that never started, is known not to have pressed).
-                let down_unknown = word == Some(adapter::DOWN)
-                    && !matches!(
-                        failure,
-                        SendErr::Failure(Failure::Refused { .. } | Failure::BudgetSpent)
-                    );
-                if pressed || down_unknown {
-                    self.release_at_neutral(id, &calibration);
+        } else {
+            let cmds: Vec<Cmd> = match call {
+                Call::One {
+                    gesture: Gesture::Click,
+                    ..
+                } => adapter::click_cmds(Button::Left),
+                Call::One {
+                    gesture: Gesture::Right,
+                    ..
+                } => adapter::click_cmds(Button::Right),
+                Call::One {
+                    gesture: Gesture::Double,
+                    ..
+                } => {
+                    adapter::double_click_cmds(device[0]).map_err(|e| format!("Not done: {e}."))?
                 }
-                let effects = self.watch_after(id, tab, watch);
-                return Err(self.after_failed_command(
-                    id,
-                    call,
-                    &ctx,
-                    &ev,
-                    decision,
-                    &approval_id,
-                    &resolved_line,
-                    failure,
-                    n,
-                    &effects.lines(),
-                ));
+                // A hover only moves, and the move was done and verified above.
+                Call::One { .. } | Call::Drag { .. } => Vec::new(),
+            };
+            let mut pressed = false;
+            for (n, cmd) in cmds.iter().enumerate() {
+                let word = cmd.words.get(1).copied();
+                if let Err(failure) = self.send_cmd(id, cmd) {
+                    // A `down` that was killed or lost may have pressed the button: the outcome is
+                    // unknown, so the release sequence runs as if it had (only a refusal, or a
+                    // call that never started, is known not to have pressed).
+                    let down_unknown = word == Some(adapter::DOWN) && !known_not_run(&failure);
+                    let released = if pressed || down_unknown {
+                        self.release_at_neutral(id, &calibration)
+                    } else {
+                        String::new()
+                    };
+                    let effects = self.watch_after(id, tab, watch);
+                    return Err(self.after_failed_command(
+                        id,
+                        call,
+                        &ctx,
+                        &ev,
+                        decision,
+                        &approval_id,
+                        &resolved_line,
+                        failure,
+                        n,
+                        &format!("{}{released}", effects.lines()),
+                    ));
+                }
+                match word {
+                    Some(adapter::DOWN) => pressed = true,
+                    Some(adapter::UP) => pressed = false,
+                    _ => {}
+                }
             }
-            match word {
-                Some(adapter::DOWN) => pressed = true,
-                Some(adapter::UP) => pressed = false,
-                _ => {}
-            }
-        }
-        let effects = self.watch_after(id, tab, watch);
+            self.watch_after(id, tab, watch)
+        };
 
         // 7. Where the tab is now, as after every act.
         let after = match self.url_now(id) {
@@ -1164,6 +1280,21 @@ impl ArdiaUpstream {
             Call::Drag { .. } => "Dragged",
         };
         body.push_str(&format!("- {done}: {resolved_line}.\n"));
+        if let Some(DragDone {
+            html5: true,
+            dropped,
+        }) = &drag_done
+        {
+            body.push_str(match dropped {
+                Some(true) => "- The page received the drop.\n",
+                Some(false) => {
+                    "- The page did not report a drop (it may have refused it): look at the page.\n"
+                }
+                None => {
+                    "- zptah could not confirm that the page received the drop: look at the page.\n"
+                }
+            });
+        }
         if navigated {
             body.push_str("- The page changed: the refs of the old page no longer work.\n");
         }
@@ -1220,13 +1351,24 @@ impl ArdiaUpstream {
             SendErr::Failure(Failure::Cancelled) => (true, false, false, false),
             SendErr::Failure(Failure::BudgetSpent) => (false, index == 0, false, false),
             SendErr::Failure(Failure::Unreachable(_)) => (false, false, false, true),
+            // `input_not_delivered` says the command was sent: it may have happened.
+            SendErr::Failure(Failure::Refused { code, .. })
+                if adapter::is_not_delivered_code(code.as_deref()) =>
+            {
+                (false, false, false, false)
+            }
             SendErr::Failure(Failure::Refused { .. }) | SendErr::Unexpected(_) => {
                 (false, false, index == 0, false)
             }
             SendErr::Failure(_) => (false, false, false, false),
         };
+        let maybe_done = matches!(
+            &failure,
+            SendErr::Failure(Failure::Refused { code, .. })
+                if adapter::is_not_delivered_code(code.as_deref())
+        );
         let refused_text = match &failure {
-            SendErr::Failure(Failure::Refused { code, message }) if refused_first => {
+            SendErr::Failure(Failure::Refused { code, message, .. }) if refused_first => {
                 if code.as_deref() == Some("unknown_command") {
                     Some("Not done: this Ardia version does not have the `mouse` command; update Ardia. Nothing was clicked.".to_owned())
                 } else {
@@ -1266,6 +1408,8 @@ impl ArdiaUpstream {
             text
         } else if not_started {
             format!("This action was NOT started: the time for this call ran out first, so nothing changed. Try it again. If it keeps happening, quit and reopen Ardia.\n{cleanup}")
+        } else if maybe_done {
+            format!("The result of this action is unknown: Ardia sent the command, but the page reported receiving none of its events, so it may or may not have happened. It was NOT repeated. Look at the page (browser_snapshot) before trying again.\n{cleanup}")
         } else if stopped {
             format!("{STOPPED} The last action may or may not have run: look at the page before trying anything again.\n{cleanup}")
         } else {
@@ -1293,13 +1437,17 @@ impl ArdiaUpstream {
         }
     }
 
-    /// The button was pressed and the call cannot go on (a Stop, Ardia gone): `Escape` (which
-    /// cancels an HTML5 drag), a move to a neutral probe point and the release there, never at the
-    /// source (spec section 15). Sent even after a Stop, so it does not use the call's cancel.
-    fn release_at_neutral(&self, id: i64, calibration: &Calibration) {
+    /// The button was pressed and the call cannot go on (a Stop, Ardia gone, a check that failed):
+    /// `Escape`, a move to a neutral probe point and the release there (aimed away from the source;
+    /// if the move fails the button is released wherever the pointer is)
+    /// (spec section 15). `Escape` is not a reliable cancel of an HTML5 drag (measured on Ardia
+    /// 0.7.0) and Ardia answers it with `input_not_delivered`, so no reply stops the sequence, and
+    /// the release may drop at the neutral point. Sent even after a Stop, so it does not use the
+    /// call's cancel. Returns the sentence that tells the Mono where the button was released.
+    fn release_at_neutral(&self, id: i64, calibration: &Calibration) -> String {
         let _cleanup = budget::cleanup();
         let Ok(cmds) = adapter::cancel_drag_cmds(calibration.neutral) else {
-            return;
+            return String::new();
         };
         for cmd in &cmds {
             let _ = self.controller.cli().browse_cancellable(
@@ -1310,6 +1458,143 @@ impl ArdiaUpstream {
                 None,
             );
         }
+        let at = calibration.map.invert(calibration.neutral);
+        format!(
+            "The mouse button was released at ({}, {}), away from the source; if something was being dragged it may have been dropped there. Look at the page (browser_snapshot) before trying again.",
+            number_text(at.x.round()),
+            number_text(at.y.round())
+        )
+    }
+
+    /// The events the page recorded, read with the button down.
+    fn drag_events(&self, id: i64) -> Result<Vec<DragEvent>, DragStop> {
+        match self.eval_gate(id, DRAG_EVENTS_SCRIPT) {
+            Ok(data) => parse_drag_events(&data).ok_or(DragStop::Changed(
+                "the drag events of the page could not be read",
+            )),
+            Err(text) if text == STOPPED => Err(DragStop::Said(text)),
+            Err(_) => Err(DragStop::Changed(
+                "the page could not be asked while the button was down",
+            )),
+        }
+    }
+
+    /// The press of a drag: install the event recorder, move to the source, press, move, move to
+    /// the drop point, release. Five commands `cmds`. A native HTML5 drag (the page got a trusted
+    /// `dragstart`) is checked with the recorded events, since `:hover` stays on `html` during it
+    /// and Ardia answers its moves and its release with `input_not_delivered`; any other drag
+    /// keeps the `:hover` check. Fail closed: whenever the button is down and a check or command
+    /// fails, it is released at the neutral point and the call fails.
+    fn drag_press(
+        &self,
+        id: i64,
+        cmds: &[Cmd],
+        drop_aim: &Aim,
+        drop_second: &PointInfo,
+        calibration: &Calibration,
+    ) -> Result<DragDone, DragFail> {
+        let plain = |stop: DragStop| DragFail {
+            stop,
+            released: String::new(),
+        };
+        // The recorder goes in before anything is pressed: no reply, no drag.
+        let baseline = match self.eval_gate(id, DRAG_RECORDER_SCRIPT) {
+            Ok(data) => parse_drag_baseline(&data).ok_or_else(|| {
+                plain(DragStop::Changed(
+                    "the page could not record drag events, nothing was pressed",
+                ))
+            })?,
+            Err(text) => return Err(plain(DragStop::Said(text))),
+        };
+        let [to_source, down, first_move, to_drop, up] = cmds else {
+            return Err(plain(DragStop::Changed("the drag had no commands")));
+        };
+        self.send_cmd(id, to_source)
+            .map_err(|failure| plain(DragStop::Failed { failure, index: 0 }))?;
+        if let Err(failure) = self.send_cmd(id, down) {
+            // A `down` that was killed or lost may have pressed the button.
+            let unknown = !known_not_run(&failure);
+            return Err(DragFail {
+                stop: DragStop::Failed { failure, index: 1 },
+                released: if unknown {
+                    self.release_at_neutral(id, calibration)
+                } else {
+                    String::new()
+                },
+            });
+        }
+        // From here the button is down: every failure releases it.
+        let stop = |stop: DragStop| DragFail {
+            stop,
+            released: self.release_at_neutral(id, calibration),
+        };
+        let first = self
+            .send_during_drag(id, first_move, |nd| nd.is_mouse_move())
+            .map_err(|failure| stop(DragStop::Failed { failure, index: 2 }))?;
+        let events = self.drag_events(id).map_err(stop)?;
+        let html5 = drag_started(&events, baseline);
+        if first == Sent::NotDelivered && !html5 {
+            return Err(stop(DragStop::Changed(
+                "Ardia did not deliver the mouse move and no drag started",
+            )));
+        }
+        if !html5 {
+            self.send_cmd(id, to_drop)
+                .map_err(|failure| stop(DragStop::Failed { failure, index: 3 }))?;
+            match self.drop_check(id, drop_aim, drop_second) {
+                DropCheck::Same => {}
+                DropCheck::Stopped(text) => return Err(stop(DragStop::Said(text))),
+                DropCheck::Changed => {
+                    return Err(stop(DragStop::Changed(
+                        "the element under the drop point is not the one that was classified, the button was released away from it",
+                    )))
+                }
+            }
+            self.send_cmd(id, up)
+                .map_err(|failure| stop(DragStop::Failed { failure, index: 4 }))?;
+            return Ok(DragDone {
+                html5: false,
+                dropped: None,
+            });
+        }
+        // A native drag: the same point twice (the first move can give `dragenter` and the page's
+        // `dragover` can lag one move), then the newest event must be the classified element at
+        // exactly that point.
+        for _ in 0..2 {
+            self.send_during_drag(id, to_drop, |nd| nd.is_mouse_move())
+                .map_err(|failure| stop(DragStop::Failed { failure, index: 3 }))?;
+        }
+        let events = self.drag_events(id).map_err(stop)?;
+        let confirmed = drop_second
+            .top
+            .as_ref()
+            .is_some_and(|top| drop_confirmed(&events, baseline, &top.path, drop_aim.css));
+        if !confirmed {
+            return Err(stop(DragStop::Changed(
+                "the drag events of the page do not show the element that was classified under the drop point, the button was released away from it",
+            )));
+        }
+        let sent = self
+            .send_during_drag(id, up, |nd| nd.is_mouse_up())
+            .map_err(|failure| stop(DragStop::Failed { failure, index: 4 }))?;
+        let after = self.drag_events(id);
+        if sent == Sent::NotDelivered && !after.as_ref().is_ok_and(|ev| drag_ended(ev, baseline)) {
+            // The button was already released at the drop point: no second release.
+            let why = if after.is_ok() {
+                "the page recorded no drop or end of the drag"
+            } else {
+                "the drag events of the page could not be read"
+            };
+            return Err(plain(DragStop::Unknown(format!(
+                "The result of this drag is unknown: the mouse button was released at the drop point ({}, {}), but Ardia did not deliver the release and {why}, so zptah cannot tell whether the drop happened. It was NOT repeated. Look at the page (browser_snapshot) before trying again.",
+                number_text(drop_aim.css.x.round()),
+                number_text(drop_aim.css.y.round())
+            ))));
+        }
+        Ok(DragDone {
+            html5: true,
+            dropped: after.ok().map(|ev| drag_dropped(&ev, baseline)),
+        })
     }
 
     // ---- where a target is ----

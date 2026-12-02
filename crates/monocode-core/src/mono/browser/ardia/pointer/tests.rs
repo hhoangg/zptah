@@ -1,11 +1,16 @@
 //! Tests of the pointer core. Pure and table driven: no process, no page, no clock.
 //!
-//! NOTE ON THE FIXTURES: `point_resolve_*.json`, `hover_probe.json`, `probe_set.json`,
-//! `clickable_candidates.json`, `mouse_move.json`, `mouse_click.json` and `drag.json` in
-//! `ardia/fixtures/` are HAND-WRITTEN from the shapes of the fixed scripts and the assumed Ardia
-//! syntax of `adapter.rs`; none was recorded from a real Ardia (JSON cannot carry a comment, so the
-//! note lives here). Recording them on the owner's machine is a bonus: phase 1 verifies itself at
-//! run time (calibration). The mouse replies in particular are ASSUMED shapes.
+//! NOTE ON THE FIXTURES (JSON cannot carry a comment, so the note lives here). Every
+//! `ardia/fixtures/real_*.json` and `browse_snapshot_clickable_real.json` is a REAL recording from
+//! Ardia 0.7.0 on 2026-12-02 (a local test page at `http://127.0.0.1:8765/`): the probe set, the
+//! `:hover` probe, the point replies (background image div, closed shadow host, same-origin iframe,
+//! transparent overlay, contenteditable), the clickable candidates, the mouse acknowledgements, the
+//! `dblclick` reply, `get box` and its `unknown_ref` failure, the `input_not_delivered` failures of
+//! a move, a release and `Escape` during an HTML5 drag, the page's own drag log, and a snapshot
+//! with `clickable [..]` suffixes. The other fixtures, `point_resolve_*.json`, `hover_probe.json`,
+//! `probe_set.json` and `clickable_candidates.json`, are still HAND-WRITTEN from the shapes of the
+//! fixed scripts (they cover cases the recordings do not, such as a link, a form button and a
+//! canvas).
 use serde_json::{json, Value};
 
 use super::adapter::*;
@@ -22,9 +27,27 @@ const POINT_CANVAS: &str = include_str!("../fixtures/point_resolve_canvas.json")
 const HOVER_PROBE: &str = include_str!("../fixtures/hover_probe.json");
 const PROBE_SET: &str = include_str!("../fixtures/probe_set.json");
 const CLICKABLE: &str = include_str!("../fixtures/clickable_candidates.json");
-const MOUSE_MOVE: &str = include_str!("../fixtures/mouse_move.json");
-const MOUSE_CLICK: &str = include_str!("../fixtures/mouse_click.json");
-const DRAG: &str = include_str!("../fixtures/drag.json");
+const REAL_PROBE_SET: &str = include_str!("../fixtures/real_probe_set.json");
+const REAL_HOVER: &str = include_str!("../fixtures/real_hover_probe.json");
+const REAL_BGDIV: &str = include_str!("../fixtures/real_point_bgdiv.json");
+const REAL_SHADOW: &str = include_str!("../fixtures/real_point_shadow_host.json");
+const REAL_IFRAME: &str = include_str!("../fixtures/real_point_iframe.json");
+const REAL_OVERLAY: &str = include_str!("../fixtures/real_point_overlay.json");
+const REAL_EDITABLE: &str = include_str!("../fixtures/real_point_contenteditable.json");
+const REAL_CLICKABLE: &str = include_str!("../fixtures/real_clickable_candidates.json");
+const REAL_BOX: &str = include_str!("../fixtures/real_get_box.json");
+const REAL_BOX_UNKNOWN: &str = include_str!("../fixtures/real_get_box_unknown_ref.json");
+const REAL_MOVE: &str = include_str!("../fixtures/real_mouse_move.json");
+const REAL_DOWN: &str = include_str!("../fixtures/real_mouse_down.json");
+const REAL_UP: &str = include_str!("../fixtures/real_mouse_up.json");
+const REAL_DBLCLICK: &str = include_str!("../fixtures/real_mouse_dblclick.json");
+const REAL_BAD_BUTTON: &str = include_str!("../fixtures/real_mouse_bad_button.json");
+const REAL_MOVE_NOT_DELIVERED: &str =
+    include_str!("../fixtures/real_mouse_move_not_delivered.json");
+const REAL_UP_NOT_DELIVERED: &str = include_str!("../fixtures/real_drag_up.json");
+const REAL_ESCAPE_NOT_DELIVERED: &str = include_str!("../fixtures/real_press_escape_in_drag.json");
+const REAL_DRAG_LOG: &str = include_str!("../fixtures/real_drag_log.json");
+const REAL_DRAG_HOVER: &str = include_str!("../fixtures/real_drag_hover_at_drop.json");
 
 /// The `data` of a fixture envelope.
 fn data(fixture: &str) -> Value {
@@ -347,7 +370,7 @@ fn same_identity_compares_what_a_click_would_reach() {
     with("view dpr", &|b| b.view.dpr = 2.0);
     with("view width", &|b| b.view.inner_w = 1000.0);
     with("flag", &|b| b.flags.covered = true);
-    with("path", &|b| b.top.as_mut().unwrap().path.push_str("x"));
+    with("path", &|b| b.top.as_mut().unwrap().path.push('x'));
     with("input type", &|b| {
         b.top.as_mut().unwrap().input_type = Some("password".into())
     });
@@ -579,7 +602,7 @@ fn numbers_are_printed_in_a_fixed_form() {
 }
 
 #[test]
-fn commands_have_the_assumed_words_and_values() {
+fn commands_have_the_verified_words_and_values() {
     let m = move_cmd(dp(12.5, 40.0)).unwrap();
     assert_eq!(
         (m.words.as_slice(), m.values.as_slice()),
@@ -598,19 +621,15 @@ fn commands_have_the_assumed_words_and_values() {
 }
 
 #[test]
-fn a_double_click_is_two_pairs_unless_the_const_says_otherwise() {
-    assert_eq!(DOUBLE_CLICK_SYNTAX, DoubleClickSyntax::TwoPairs);
-    let cmds = double_click_cmds(dp(1.0, 2.0)).unwrap();
-    let words: Vec<_> = cmds.iter().map(|c| c.words.join(" ")).collect();
-    assert_eq!(
-        words,
-        [
-            "mouse down left",
-            "mouse up left",
-            "mouse down left",
-            "mouse up left"
-        ]
-    );
+fn a_double_click_is_one_dblclick_command() {
+    // Measured: two down/up pairs are two plain clicks (detail 1, no `dblclick` event).
+    assert_eq!(DOUBLE_CLICK_SYNTAX, DoubleClickSyntax::Dblclick);
+    let cmds = double_click_cmds(dp(70.0, 60.0)).unwrap();
+    assert_eq!(cmds.len(), 1);
+    assert_eq!(cmds[0].words, ["mouse", "dblclick"]);
+    assert_eq!(cmds[0].values, ["70", "60", "left"]);
+    assert_eq!(cmds[0].ack, Ack::Dblclick);
+    assert!(double_click_cmds(dp(-1.0, 60.0)).is_err());
 }
 
 #[test]
@@ -633,7 +652,7 @@ fn a_drag_moves_presses_moves_and_releases() {
 }
 
 #[test]
-fn stopping_a_drag_escapes_then_releases_at_the_neutral_point() {
+fn stopping_a_drag_tries_escape_then_releases_at_the_neutral_point() {
     let cmds = cancel_drag_cmds(dp(300.0, 400.0)).unwrap();
     assert_eq!(cmds[0].words, ["press"]);
     assert_eq!(cmds[0].values, ["Escape"]);
@@ -651,30 +670,159 @@ fn bad_numbers_never_reach_a_command() {
     assert!(cancel_drag_cmds(dp(5.0, -5.0)).is_err());
 }
 
+/// A command with this ack kind and these values (the words do not matter to `parse_ack`).
+fn ack_cmd(ack: Ack, values: &[&str]) -> Cmd {
+    Cmd {
+        words: vec!["mouse"],
+        values: values.iter().map(|v| v.to_string()).collect(),
+        ack,
+    }
+}
+
 #[test]
-fn an_acknowledgement_must_be_an_object() {
-    for fixture in [MOUSE_MOVE, MOUSE_CLICK, DRAG] {
-        assert!(parse_ack(&data(fixture)).is_ok());
+fn the_real_acknowledgements_are_read_per_command() {
+    let mv = move_cmd(dp(70.0, 60.0)).unwrap();
+    let down = down_cmd(Button::Left);
+    let up = up_cmd(Button::Right);
+    let dbl = double_click_cmds(dp(70.0, 60.0)).unwrap().remove(0);
+    assert!(parse_ack(&mv, &data(REAL_MOVE)).is_ok());
+    assert!(parse_ack(&down, &data(REAL_DOWN)).is_ok());
+    assert!(parse_ack(&up, &data(REAL_UP)).is_ok());
+    assert!(parse_ack(&dbl, &data(REAL_DBLCLICK)).is_ok());
+    assert_eq!(data(REAL_DBLCLICK)["count"], 2);
+    // A reply to another command is not this command's acknowledgement.
+    assert!(parse_ack(&mv, &data(REAL_DOWN)).is_err());
+    assert!(parse_ack(&down, &data(REAL_UP)).is_err());
+    assert!(parse_ack(&up, &data(REAL_MOVE)).is_err());
+    assert!(parse_ack(&dbl, &data(REAL_MOVE)).is_err());
+    assert_eq!((mv.ack, down.ack, up.ack), (Ack::Moved, Ack::Down, Ack::Up));
+}
+
+#[test]
+fn a_strict_acknowledgement_rejects_what_does_not_confirm() {
+    for (ack, key) in [(Ack::Moved, "moved"), (Ack::Down, "down"), (Ack::Up, "up")] {
+        let cmd = ack_cmd(ack, &[]);
+        assert!(parse_ack(&cmd, &json!({ key: true })).is_ok());
+        for bad in [
+            json!({ key: false }),
+            json!({ key: "true" }),
+            json!({ key: 1 }),
+            json!({ key: null }),
+            json!({}),
+            json!({"ok": true}),
+            json!({"success": true}),
+            json!({"moved": {"x": 1, "y": 2}}),
+            json!({"error": "no such command"}),
+            // A reply that says it failed is never an acknowledgement, whatever else it holds.
+            json!({ key: true, "ok": false }),
+            json!({ key: true, "success": false }),
+            json!({ key: true, "error": "boom" }),
+        ] {
+            assert!(parse_ack(&cmd, &bad).is_err(), "{ack:?} {bad}");
+        }
+        assert!(parse_ack(&cmd, &json!({ key: true, "error": null })).is_ok());
     }
-    assert!(parse_ack(&json!({})).is_ok());
-    assert!(parse_ack(&json!({"ok": true, "moved": {"x": 1}})).is_ok());
-    // An object that says it failed is not an acknowledgement, even when Ardia exited 0.
-    for failed in [
-        json!({"ok": false}),
-        json!({"success": false}),
-        json!({"error": "no such command"}),
-        json!({"ok": true, "error": "boom"}),
+    // Every kind, `Object` included, rejects a reply that says it failed.
+    for ack in [Ack::Moved, Ack::Down, Ack::Up, Ack::Dblclick, Ack::Object] {
+        let cmd = ack_cmd(ack, &["1", "2"]);
+        for failed in [
+            json!({"ok": false}),
+            json!({"success": false}),
+            json!({"error": "no such command"}),
+            json!({"ok": true, "error": "boom"}),
+            json!({"moved": true, "error": "boom"}),
+            json!({"clicked": [1, 2], "button": "left", "count": 2, "error": "boom"}),
+        ] {
+            assert!(parse_ack(&cmd, &failed).is_err(), "{ack:?} {failed}");
+        }
+    }
+    assert!(parse_ack(&ack_cmd(Ack::Object, &[]), &json!({})).is_ok());
+    assert!(parse_ack(&ack_cmd(Ack::Object, &[]), &json!({"error": null})).is_ok());
+    assert!(parse_ack(
+        &ack_cmd(Ack::Object, &[]),
+        &json!({"ok": true, "pressed": "Escape"})
+    )
+    .is_ok());
+    // A double click needs count 2, the left button and the point that was sent.
+    let dbl = ack_cmd(Ack::Dblclick, &["70", "60", "left"]);
+    assert!(parse_ack(
+        &dbl,
+        &json!({"clicked": [70, 60], "button": "left", "count": 2})
+    )
+    .is_ok());
+    assert!(parse_ack(
+        &dbl,
+        &json!({"clicked": [70.0, 60.004], "button": "left", "count": 2})
+    )
+    .is_ok());
+    for bad in [
+        json!({"clicked": [70, 60], "button": "left", "count": 1}),
+        json!({"clicked": [70, 60], "button": "right", "count": 2}),
+        json!({"clicked": [70, 60], "button": "left"}),
+        json!({"count": 2, "button": "left"}),
+        json!({"clicked": [71, 60], "button": "left", "count": 2}),
+        json!({"clicked": [70, 61], "button": "left", "count": 2}),
+        json!({"clicked": [70], "button": "left", "count": 2}),
+        json!({"clicked": ["70", "60"], "button": "left", "count": 2}),
+        json!({"clicked": 70, "button": "left", "count": 2}),
+        json!({"count": "2", "button": "left"}),
+        json!({}),
     ] {
-        assert!(parse_ack(&failed).is_err(), "{failed}");
+        assert!(parse_ack(&dbl, &bad).is_err(), "{bad}");
     }
-    assert!(parse_ack(&json!({"error": null})).is_ok());
     for bad in [json!("ok"), json!([1]), Value::Null, json!(true), json!(3)] {
-        let err = parse_ack(&bad).unwrap_err();
-        assert!(err.to_string().starts_with(
-            "this Ardia answered in a form zptah does not know, so nothing was clicked:"
-        ));
+        for ack in [Ack::Moved, Ack::Down, Ack::Up, Ack::Dblclick, Ack::Object] {
+            let err = parse_ack(&ack_cmd(ack, &["1", "2"]), &bad).unwrap_err();
+            assert!(err.to_string().starts_with(
+                "this Ardia answered in a form zptah does not know, so nothing was clicked:"
+            ));
+        }
     }
     assert!(SNAPSHOT_CLICKABLE_FLAG.is_none());
+}
+
+#[test]
+fn input_not_delivered_is_read_with_its_missing_list() {
+    let reply = |fixture: &str| -> (Option<String>, Value) {
+        let v: Value = serde_json::from_str(fixture).unwrap();
+        (v["code"].as_str().map(str::to_owned), v["data"].clone())
+    };
+    let (code, d) = reply(REAL_MOVE_NOT_DELIVERED);
+    let nd = parse_not_delivered(code.as_deref(), &d).unwrap();
+    assert!(nd.is_mouse_move() && !nd.is_mouse_up());
+    let (code, d) = reply(REAL_UP_NOT_DELIVERED);
+    let nd = parse_not_delivered(code.as_deref(), &d).unwrap();
+    assert!(nd.is_mouse_up() && !nd.is_mouse_move());
+    // Escape is not delivered either, but it is neither a move nor a release.
+    let (code, d) = reply(REAL_ESCAPE_NOT_DELIVERED);
+    let nd = parse_not_delivered(code.as_deref(), &d).unwrap();
+    assert_eq!(nd.missing, ["keydown"]);
+    assert!(!nd.is_mouse_move() && !nd.is_mouse_up());
+    // Another code, or a `missing` that is not a list of strings, is a plain failure.
+    assert!(parse_not_delivered(Some("command_failed"), &d).is_none());
+    assert!(parse_not_delivered(None, &d).is_none());
+    for bad in [
+        json!(null),
+        json!({}),
+        json!({"missing": "mousemove"}),
+        json!({"missing": [1]}),
+    ] {
+        assert!(
+            parse_not_delivered(Some("input_not_delivered"), &bad).is_none(),
+            "{bad}"
+        );
+    }
+    // More than the move is not "exactly the move".
+    let more = parse_not_delivered(
+        Some("input_not_delivered"),
+        &json!({"missing": ["mousemove", "mouseup|pointerup"]}),
+    )
+    .unwrap();
+    assert!(!more.is_mouse_move() && !more.is_mouse_up());
+    // Other real failures are not this code.
+    let (code, d) = reply(REAL_BAD_BUTTON);
+    assert_eq!(code.as_deref(), Some("command_failed"));
+    assert!(parse_not_delivered(code.as_deref(), &d).is_none());
 }
 
 // ---- scripts ----
@@ -716,7 +864,9 @@ fn only_a_legal_point_script_is_a_gate_script() {
     for fixed in FIXED_GATE_SCRIPTS {
         assert!(is_pointer_gate_script(fixed));
     }
-    assert_eq!(FIXED_GATE_SCRIPTS.len(), 3);
+    assert_eq!(FIXED_GATE_SCRIPTS.len(), 5);
+    assert!(FIXED_GATE_SCRIPTS.contains(&DRAG_RECORDER_SCRIPT));
+    assert!(FIXED_GATE_SCRIPTS.contains(&DRAG_EVENTS_SCRIPT));
 }
 
 #[test]
@@ -1285,4 +1435,255 @@ fn a_point_reply_without_the_editable_and_file_fields_is_not_read() {
         .replace("\"ce\":false,", "");
     v["data"]["result"] = json!(result);
     assert_eq!(parse_point(&v).unwrap_err(), Unresolved::NoReply);
+}
+
+// ---- the real recordings ----
+
+fn real_point(fixture: &str) -> PointInfo {
+    point(fixture)
+}
+
+#[test]
+fn the_real_probe_set_calibrates_to_identity_even_at_dpr_two() {
+    let set = parse_probes(&data(REAL_PROBE_SET)).unwrap();
+    assert_eq!(set.probes.len(), 3);
+    assert_eq!(set.view.dpr, 2.0);
+    assert_eq!(set.outer, Some((1747.0, 1130.0)));
+    let mut io = FakeIo::new(Conv::Css, set);
+    let c = calibrate(&mut io).unwrap();
+    assert_eq!(c.kind, MapKind::Identity);
+    assert_eq!(io.moves[0], dp(330.0, 30.0));
+}
+
+#[test]
+fn the_real_hover_matches_the_first_real_probe_exactly() {
+    let set = parse_probes(&data(REAL_PROBE_SET)).unwrap();
+    let hover = parse_hover(&data(REAL_HOVER)).unwrap();
+    assert_eq!(hover, set.probes[0].path);
+    assert!(hover_matches(&set.probes[0].path, Some(&hover)));
+    assert!(!hover_matches(&set.probes[1].path, Some(&hover)));
+}
+
+#[test]
+fn a_real_background_image_div_is_an_interactive_div_with_no_flags() {
+    let info = real_point(REAL_BGDIV);
+    let r = classify_resolution(&info, None).unwrap();
+    assert_eq!(r.top.tag, "DIV");
+    assert_eq!(r.top.cursor.as_deref(), Some("pointer"));
+    assert_eq!(r.effective().path, r.top.path);
+    assert_eq!(info.flags, PointFlags::default());
+}
+
+#[test]
+fn a_real_closed_shadow_host_is_blind() {
+    let info = real_point(REAL_SHADOW);
+    assert_eq!(info.top.as_ref().unwrap().tag, "DELETE-WIDGET");
+    assert!(info.flags.shadow);
+    assert_eq!(
+        classify_resolution(&info, None).unwrap_err(),
+        Unresolved::Shadow
+    );
+}
+
+#[test]
+fn a_real_same_origin_iframe_is_blind() {
+    let info = real_point(REAL_IFRAME);
+    assert!(info.flags.iframe);
+    assert_eq!(
+        classify_resolution(&info, None).unwrap_err(),
+        Unresolved::Frame
+    );
+}
+
+#[test]
+fn a_real_transparent_overlay_over_a_button_is_covered_and_blind() {
+    let info = real_point(REAL_OVERLAY);
+    assert!(info.flags.covered);
+    assert_eq!(info.top.as_ref().unwrap().tag, "DIV");
+    assert_eq!(info.interactive.as_ref().unwrap().tag, "BUTTON");
+    assert!(classify_resolution(&info, None).is_err());
+}
+
+#[test]
+fn a_real_contenteditable_is_editable() {
+    let info = real_point(REAL_EDITABLE);
+    assert!(info.top.as_ref().unwrap().editable);
+    assert!(classify_resolution(&info, None).unwrap().top.editable);
+}
+
+#[test]
+fn the_real_clickable_candidates_are_read() {
+    let cands = parse_clickable(&data(REAL_CLICKABLE)).unwrap();
+    assert_eq!(cands.len(), 4);
+    assert_eq!(cands[0].centre, CssPoint { x: 70.0, y: 60.0 });
+    assert_eq!(cands[0].path, "html:1>body:2>div:1#t1");
+}
+
+#[test]
+fn the_real_box_reply_is_read_and_the_unknown_ref_failure_is_not_a_box() {
+    let rect = parse_box(&data(REAL_BOX)).unwrap();
+    assert_eq!(
+        rect,
+        Rect {
+            x: 20.0,
+            y: 20.0,
+            w: 100.0,
+            h: 80.0
+        }
+    );
+    assert_eq!(rect.centre(), CssPoint { x: 70.0, y: 60.0 });
+    let failure: Value = serde_json::from_str(REAL_BOX_UNKNOWN).unwrap();
+    assert_eq!(failure["success"], false);
+    assert_eq!(failure["code"], "unknown_ref");
+    assert!(parse_box(&failure["data"]).is_err());
+    // A box under another key is not read any more (the real reply has none).
+    assert!(parse_box(&json!({"box": {"x": 1, "y": 1, "width": 5, "height": 5}})).is_err());
+    assert!(parse_box(&json!({"x": 1, "y": 1, "width": 0, "height": 5})).is_err());
+    assert!(parse_box(&json!({"x": "1", "y": 1, "width": 5, "height": 5})).is_err());
+}
+
+#[test]
+fn during_a_real_native_drag_hover_stays_on_html() {
+    // So the `:hover` check can never confirm an HTML5 drop; the drag events do.
+    assert_eq!(
+        parse_hover(&data(REAL_DRAG_HOVER)).as_deref(),
+        Some("html:1")
+    );
+}
+
+// ---- the drag recorder ----
+
+fn drag_reply(events: &[(u64, &str, &str, f64, f64)]) -> Value {
+    let ev: Vec<Value> = events
+        .iter()
+        .map(|(n, t, p, x, y)| json!({"n": n, "t": t, "p": p, "x": x, "y": y}))
+        .collect();
+    reply_of(&json!({"seq": events.last().map_or(0, |e| e.0), "ev": ev}))
+}
+
+const ZONE: &str = "html:1>body:2>div:3#zone";
+
+#[test]
+fn the_recorder_baseline_and_events_are_read_strictly() {
+    assert_eq!(parse_drag_baseline(&reply_of(&json!({"seq": 7}))), Some(7));
+    for bad in [
+        eval_reply("null"),
+        eval_reply("{}"),
+        eval_reply("{\"seq\":-1}"),
+        eval_reply("{\"seq\":\"1\"}"),
+        json!({}),
+    ] {
+        assert_eq!(parse_drag_baseline(&bad), None, "{bad}");
+    }
+    let ok = drag_reply(&[
+        (1, "dragstart", "a", 1.0, 2.0),
+        (2, "dragenter", ZONE, 3.0, 4.0),
+    ]);
+    let events = parse_drag_events(&ok).unwrap();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[1].kind, "dragenter");
+    assert_eq!(events[1].path, ZONE);
+    assert!(parse_drag_events(&drag_reply(&[])).unwrap().is_empty());
+    for bad in [
+        eval_reply("null"),
+        eval_reply("{\"seq\":1}"),
+        eval_reply("{\"seq\":1,\"ev\":[{\"n\":1,\"t\":\"click\",\"p\":\"a\",\"x\":1,\"y\":1}]}"),
+        eval_reply("{\"seq\":1,\"ev\":[{\"n\":1,\"t\":\"drop\",\"p\":1,\"x\":1,\"y\":1}]}"),
+        eval_reply("{\"seq\":1,\"ev\":[{\"n\":1,\"t\":\"drop\",\"p\":\"a\",\"x\":\"1\",\"y\":1}]}"),
+        // Sequence numbers must increase.
+        drag_reply(&[(2, "drop", "a", 1.0, 1.0), (2, "dragend", "a", 1.0, 1.0)]),
+        json!({}),
+    ] {
+        assert!(parse_drag_events(&bad).is_none(), "{bad}");
+    }
+}
+
+#[test]
+fn a_drop_is_confirmed_only_by_the_newest_event_at_exactly_the_point_on_exactly_the_element() {
+    let at = CssPoint { x: 400.0, y: 380.0 };
+    let ev = |list: &[(u64, &str, &str, f64, f64)]| parse_drag_events(&drag_reply(list)).unwrap();
+    let good = ev(&[
+        (1, "dragstart", "src", 90.0, 300.0),
+        (2, "dragenter", ZONE, 400.0, 380.0),
+        (3, "dragover", ZONE, 400.0, 380.0),
+    ]);
+    assert!(drop_confirmed(&good, 0, ZONE, at));
+    assert!(drag_started(&good, 0));
+    assert!(
+        !drag_started(&good, 1),
+        "a dragstart before the press does not count"
+    );
+    // dragenter alone is accepted too (the page's dragover can lag).
+    let enter = ev(&[
+        (1, "dragstart", "src", 1.0, 1.0),
+        (2, "dragenter", ZONE, 400.0, 380.0),
+    ]);
+    assert!(drop_confirmed(&enter, 0, ZONE, at));
+    // Rounded to whole pixels.
+    assert!(drop_confirmed(
+        &good,
+        0,
+        ZONE,
+        CssPoint { x: 400.4, y: 379.6 }
+    ));
+    for (why, list) in [
+        (
+            "child",
+            ev(&[(1, "dragover", "html:1>body:2>div:3#zone>p:1", 400.0, 380.0)]),
+        ),
+        (
+            "parent",
+            ev(&[(1, "dragover", "html:1>body:2", 400.0, 380.0)]),
+        ),
+        (
+            "other element",
+            ev(&[(1, "dragover", "html:1>body:2>div:4", 400.0, 380.0)]),
+        ),
+        ("x differs", ev(&[(1, "dragover", ZONE, 401.0, 380.0)])),
+        ("y differs", ev(&[(1, "dragover", ZONE, 400.0, 379.0)])),
+        (
+            "newest is a drop",
+            ev(&[
+                (1, "dragover", ZONE, 400.0, 380.0),
+                (2, "drop", ZONE, 400.0, 380.0),
+            ]),
+        ),
+        (
+            "newest is dragstart",
+            ev(&[(1, "dragstart", ZONE, 400.0, 380.0)]),
+        ),
+        (
+            "newest is elsewhere",
+            ev(&[
+                (1, "dragover", ZONE, 400.0, 380.0),
+                (2, "dragenter", "x", 5.0, 5.0),
+            ]),
+        ),
+        ("empty", ev(&[])),
+    ] {
+        assert!(!drop_confirmed(&list, 0, ZONE, at), "{why}");
+    }
+    // Events from before the press are not the newest event of this drag.
+    assert!(!drop_confirmed(&good, 3, ZONE, at));
+    assert!(!drop_confirmed(&good, 0, "", at));
+}
+
+#[test]
+fn the_drag_end_and_the_drop_are_told_apart() {
+    let ev = |list: &[(u64, &str, &str, f64, f64)]| parse_drag_events(&drag_reply(list)).unwrap();
+    let dropped = ev(&[(1, "drop", ZONE, 1.0, 1.0), (2, "dragend", "src", 1.0, 1.0)]);
+    assert!(drag_ended(&dropped, 0) && drag_dropped(&dropped, 0));
+    let ended = ev(&[(1, "dragend", "src", 1.0, 1.0)]);
+    assert!(drag_ended(&ended, 0) && !drag_dropped(&ended, 0));
+    assert!(!drag_ended(&dropped, 2) && !drag_dropped(&dropped, 2));
+    assert!(!drag_ended(&ev(&[(1, "dragover", ZONE, 1.0, 1.0)]), 0));
+}
+
+#[test]
+fn the_real_page_log_shows_a_drop_that_ardia_reported_as_not_delivered() {
+    // The release of the second drag answered `input_not_delivered` (see REAL_UP_NOT_DELIVERED),
+    // yet the page logged `drop` and `dragend`: why the drag recorder, not the reply, decides.
+    let log = data(REAL_DRAG_LOG)["result"].as_str().unwrap().to_owned();
+    assert!(log.contains("drop on HTML data=Item B\ndragend dropEffect=copy"));
+    assert!(log.contains("dragstart i1") && log.contains("dragstart i2"));
 }

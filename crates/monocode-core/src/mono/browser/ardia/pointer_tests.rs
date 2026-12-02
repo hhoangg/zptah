@@ -5,7 +5,8 @@
 use super::act_tests::{act_with, Act, LOGIN_URL};
 use super::fake_page::{Convention, FailKind, PEl, PointFake};
 use super::pointer::scripts::{
-    is_pointer_gate_script, CLICKABLE_SCRIPT, HOVER_SCRIPT, PROBE_SCRIPT,
+    is_pointer_gate_script, CLICKABLE_SCRIPT, DRAG_EVENTS_SCRIPT, DRAG_RECORDER_SCRIPT,
+    HOVER_SCRIPT, PROBE_SCRIPT,
 };
 use super::tests::no_limits;
 use super::upstream::{tool_definitions, POINTER_TOOLS};
@@ -297,8 +298,13 @@ fn a_double_click_and_a_right_click_press_the_right_buttons() {
         json!({"action": "double_click", "x": 330, "y": 220}),
     );
     assert!(!error, "{text}");
-    let downs = log(&a).iter().filter(|l| *l == "mouse down left").count();
-    assert_eq!(downs, 2);
+    // Measured: two down/up pairs are not a double click; one `mouse dblclick` is.
+    assert_eq!(
+        log(&a).last().map(String::as_str),
+        Some("mouse dblclick 330 220 left")
+    );
+    assert_eq!(presses(&a), 0, "{:?}", log(&a));
+    assert_eq!(a.r.runner.lock().pt.dblclicks, vec![ADD.to_owned()]);
     let (error, text) = a.call(
         "browser_mouse",
         json!({"action": "right_click", "x": 330, "y": 220}),
@@ -801,13 +807,16 @@ fn a_drop_target_that_changes_with_the_button_down_cancels_the_drag() {
         json!({"from": {"x": 750, "y": 130}, "to": {"x": 800, "y": 350}}),
     );
     assert!(
-        error && text == "the element changed, take a new snapshot",
+        error
+            && text.starts_with("the element changed, take a new snapshot. The mouse button was released at (130, 110)")
+            && text.contains("may have been dropped there"),
         "{text}"
     );
+    assert!(!text.contains("cancel"), "{text}");
     let st = a.r.runner.lock();
     assert!(
         st.act_sent.iter().any(|c| c == &["press", "Escape"]),
-        "Escape cancels the drag: {:?}",
+        "Escape is tried first: {:?}",
         st.act_sent
     );
     assert!(st.pt.clicks.is_empty());
@@ -1000,4 +1009,370 @@ fn the_blind_card_count_resets_only_when_the_user_speaks() {
     a.up.run_started_by(0, "go on", true);
     let (error, text) = click(&a, 850.0, 150.0);
     assert!(!error, "{text}");
+}
+
+// ---- A native HTML5 drag (measured on Ardia 0.7.0) ----
+
+/// The probe the calibration keeps as the neutral point (its centre is (130, 110)).
+const NEUTRAL: &str = "html:1>body:2>p:1";
+
+/// The drag page with a draggable source: a press and a move on it start a native drag.
+fn html5_page() -> Vec<PEl> {
+    vec![
+        PEl::new(LI, "LI", [700.0, 100.0, 100.0, 60.0])
+            .text("Card A")
+            .interactive()
+            .draggable(),
+        PEl::new(UL, "UL", [700.0, 300.0, 200.0, 100.0]).text("Done list"),
+    ]
+}
+
+fn html5_act() -> Act {
+    let mut els = vec![add()];
+    els.extend(html5_page());
+    let a = pa(BrowserLevel::Act, els);
+    calibrated(&a);
+    a
+}
+
+fn drag(a: &Act) -> (bool, String) {
+    a.call(
+        "browser_drag",
+        json!({"from": {"x": 750, "y": 130}, "to": {"x": 800, "y": 350}}),
+    )
+}
+
+/// What the fake page's drop zone was told, after the press.
+fn events_of(a: &Act) -> Vec<String> {
+    a.r.runner
+        .lock()
+        .pt
+        .drag_events
+        .iter()
+        .map(|e| format!("{} {} {},{}", e.kind, e.path, e.x, e.y))
+        .collect()
+}
+
+fn released_at_neutral_and_not_at_the_drop_zone(a: &Act, text: &str) {
+    assert!(
+        text.contains("The mouse button was released at (130, 110)")
+            && text.contains("may have been dropped there"),
+        "{text}"
+    );
+    assert!(!text.contains("cancel"), "never claims a cancel: {text}");
+    let st = a.r.runner.lock();
+    assert!(
+        st.pt.drops.iter().all(|(_, to)| to.as_deref() != Some(UL)),
+        "released away from the drop zone: {:?}",
+        st.pt.drops
+    );
+    assert!(
+        st.act_sent.iter().any(|c| c == &["press", "Escape"]),
+        "{:?}",
+        st.act_sent
+    );
+    let n = st.pt.log.len();
+    assert_eq!(st.pt.log[n - 2], "mouse move 130 110", "{:?}", st.pt.log);
+    assert_eq!(st.pt.log[n - 1], "mouse up left", "{:?}", st.pt.log);
+}
+
+#[test]
+fn an_html5_drag_succeeds_when_the_recorded_events_confirm_the_drop_point() {
+    let a = html5_act();
+    let (error, text) = drag(&a);
+    assert!(!error, "{text}");
+    assert!(text.contains("The page received the drop."), "{text}");
+    let st = a.r.runner.lock();
+    assert_eq!(
+        st.pt.drops,
+        vec![(Some(LI.to_owned()), Some(UL.to_owned()))],
+        "dropped on the classified element"
+    );
+    // The final point is sent twice (the page's `dragover` can lag one move).
+    let at_drop = st
+        .pt
+        .log
+        .iter()
+        .filter(|l| *l == "mouse move 800 350")
+        .count();
+    assert!(at_drop >= 2, "{:?}", st.pt.log);
+    assert!(st.pt.gate_evals.iter().any(|s| s == DRAG_RECORDER_SCRIPT));
+    assert!(st.pt.gate_evals.iter().any(|s| s == DRAG_EVENTS_SCRIPT));
+    assert!(
+        !st.act_sent.iter().any(|c| c == &["press", "Escape"]),
+        "no cancel was needed"
+    );
+    drop(st);
+    let events = events_of(&a);
+    assert!(
+        events.iter().any(|e| e == &format!("drop {UL} 800,350")),
+        "{events:?}"
+    );
+    assert_eq!(a.rows_of("browser_drag").len(), 1);
+}
+
+#[test]
+fn an_html5_drag_is_checked_by_events_not_by_hover() {
+    // Measured: `:hover` stays `html:1` during a native drag, so a hover check can never pass; the
+    // fake page models it, and the drag still succeeds because the events confirm the drop.
+    let a = html5_act();
+    a.r.runner.lock().pt.mouse_hook = Some((
+        "up".into(),
+        Box::new(|st| {
+            assert!(
+                st.pt.drag_active,
+                "the native drag is running at the release"
+            )
+        }),
+    ));
+    let (error, text) = drag(&a);
+    assert!(!error, "{text}");
+}
+
+#[test]
+fn an_html5_drag_whose_newest_event_is_a_child_or_a_parent_is_cancelled_without_a_drop_claim() {
+    for (why, path) in [
+        ("child", format!("{UL}>li:1")),
+        ("parent", "html:1>body:2".to_owned()),
+        ("sibling", "html:1>body:2>div:9".to_owned()),
+    ] {
+        let a = html5_act();
+        a.r.runner.lock().pt.event_path_override = Some(path);
+        let (error, text) = drag(&a);
+        assert!(
+            error && text.starts_with("the element changed"),
+            "{why}: {text}"
+        );
+        released_at_neutral_and_not_at_the_drop_zone(&a, &text);
+        assert!(!text.contains("received the drop"), "{why}: {text}");
+    }
+}
+
+#[test]
+fn an_html5_drag_whose_event_coordinates_differ_is_cancelled() {
+    let a = html5_act();
+    a.r.runner.lock().pt.event_offset = (1.0, 0.0);
+    let (error, text) = drag(&a);
+    assert!(error && text.starts_with("the element changed"), "{text}");
+    released_at_neutral_and_not_at_the_drop_zone(&a, &text);
+}
+
+#[test]
+fn an_html5_drag_with_no_readable_events_is_cancelled() {
+    let a = html5_act();
+    a.r.runner.lock().pt.events_null = true;
+    let (error, text) = drag(&a);
+    assert!(error && text.starts_with("the element changed"), "{text}");
+    released_at_neutral_and_not_at_the_drop_zone(&a, &text);
+}
+
+#[test]
+fn a_recorder_that_cannot_be_installed_stops_the_drag_before_the_press() {
+    let a = html5_act();
+    a.r.runner.lock().pt.recorder_fails = true;
+    let (error, text) = drag(&a);
+    assert!(error && text.starts_with("the element changed"), "{text}");
+    assert_eq!(presses(&a), 0, "{:?}", log(&a));
+    assert!(!text.contains("released at"), "nothing was pressed: {text}");
+    let st = a.r.runner.lock();
+    assert!(st.pt.drops.is_empty() && st.pt.clicks.is_empty());
+}
+
+#[test]
+fn escape_that_ardia_did_not_deliver_does_not_stop_the_release_sequence() {
+    // Escape answers `input_not_delivered` and (measured) usually cancels nothing: the move to the
+    // neutral point and the release still go out, and the release may drop there.
+    let a = html5_act();
+    a.r.runner.lock().pt.event_offset = (1.0, 0.0);
+    let (error, text) = drag(&a);
+    assert!(error, "{text}");
+    {
+        let st = a.r.runner.lock();
+        assert!(st.pt.drag_events.iter().any(|e| e.kind == "drop"));
+        assert!(
+            st.pt
+                .drops
+                .iter()
+                .any(|(_, to)| to.as_deref() == Some(NEUTRAL)),
+            "the release at the neutral point dropped there: {:?}",
+            st.pt.drops
+        );
+    }
+    released_at_neutral_and_not_at_the_drop_zone(&a, &text);
+    // When Escape does cancel, the text still does not claim it.
+    let b = html5_act();
+    {
+        let mut st = b.r.runner.lock();
+        st.pt.event_offset = (1.0, 0.0);
+        st.pt.escape_cancels = true;
+    }
+    let (error, text) = drag(&b);
+    assert!(error, "{text}");
+    assert!(
+        text.contains("The mouse button was released at (130, 110)") && !text.contains("cancel"),
+        "{text}"
+    );
+    assert!(b.r.runner.lock().pt.drops.is_empty());
+}
+
+#[test]
+fn a_stop_during_an_html5_drag_says_where_the_button_was_released() {
+    let a = html5_act();
+    let text = stop_while_hanging(
+        &a,
+        "mouse up",
+        "browser_drag",
+        json!({"from": {"x": 750, "y": 130}, "to": {"x": 800, "y": 350}}),
+    );
+    assert!(text.contains("stopped the browser"), "{text}");
+    assert!(
+        text.contains("The mouse button was released at (130, 110)")
+            && text.contains("may have been dropped there")
+            && !text.contains("cancel"),
+        "{text}"
+    );
+}
+
+#[test]
+fn an_html5_release_that_ardia_did_not_deliver_needs_a_drop_or_end_event() {
+    let a = html5_act();
+    a.r.runner.lock().pt.silent_drop = true;
+    let (error, text) = drag(&a);
+    assert!(error, "{text}");
+    assert!(
+        text.contains("released at the drop point (800, 350)")
+            && text.contains("cannot tell whether the drop happened")
+            && text.contains("recorded no drop or end"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("received the drop") && !text.contains("cancel"),
+        "{text}"
+    );
+    // The button was already released at the drop point: no second release at the neutral point.
+    let st = a.r.runner.lock();
+    assert!(
+        !st.act_sent.iter().any(|c| c == &["press", "Escape"]),
+        "{:?}",
+        st.act_sent
+    );
+    assert_eq!(
+        st.pt.log.iter().filter(|l| *l == "mouse up left").count(),
+        1,
+        "{:?}",
+        st.pt.log
+    );
+    assert_eq!(st.pt.log.last().map(String::as_str), Some("mouse up left"));
+}
+
+#[test]
+fn a_move_that_ardia_did_not_deliver_without_a_native_drag_is_a_failure() {
+    // The same `input_not_delivered` that a native drag gets is a failure when no `dragstart` came.
+    let a = pa(BrowserLevel::Act, page_with(vec![]));
+    calibrated(&a);
+    a.r.runner.lock().pt.mouse_hook = Some((
+        "down".into(),
+        Box::new(|st| st.pt.not_delivered_next = Some("move".into())),
+    ));
+    let (error, text) = drag(&a);
+    assert!(error && text.starts_with("the element changed"), "{text}");
+    assert!(
+        text.contains("The mouse button was released at (130, 110)"),
+        "{text}"
+    );
+    let st = a.r.runner.lock();
+    assert!(st.pt.drops.iter().all(|(_, to)| to.as_deref() != Some(UL)));
+}
+
+#[test]
+fn a_not_delivered_press_of_a_plain_click_is_a_failure() {
+    let a = act_page();
+    click(&a, 330.0, 220.0);
+    a.r.runner.lock().pt.not_delivered_next = Some("up".into());
+    let (error, text) = click(&a, 330.0, 220.0);
+    assert!(error, "{text}");
+    assert_eq!(a.rows_of("browser_mouse").len(), 2);
+}
+
+#[test]
+fn a_pointer_drag_without_a_native_drag_still_verifies_the_drop_with_hover() {
+    let a = pa(BrowserLevel::Act, page_with(vec![]));
+    calibrated(&a);
+    // The page puts something else under the pointer once the button is down.
+    a.r.runner.lock().pt.mouse_hook = Some((
+        "down".into(),
+        Box::new(|st| st.pt.hover_override = Some(Some("html:1>body:2".into()))),
+    ));
+    let (error, text) = drag(&a);
+    assert!(error && text.starts_with("the element changed"), "{text}");
+    released_at_neutral_and_not_at_the_drop_zone(&a, &text);
+}
+
+#[test]
+fn a_double_click_that_ardia_did_not_deliver_may_have_happened_and_is_not_repeated() {
+    let a = act_page();
+    click(&a, 330.0, 220.0);
+    a.r.runner.lock().pt.not_delivered_next = Some("dblclick".into());
+    let (error, text) = a.call(
+        "browser_mouse",
+        json!({"action": "double_click", "x": 330, "y": 220}),
+    );
+    assert!(error, "{text}");
+    assert!(
+        text.contains("may or may not have happened") && text.contains("NOT repeated"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("Nothing was clicked") && !text.contains("Not done"),
+        "{text}"
+    );
+    let dbl = log(&a)
+        .iter()
+        .filter(|l| l.starts_with("mouse dblclick"))
+        .count();
+    assert_eq!(dbl, 1);
+    // Another refusal of the same command (an unknown command) still means nothing was done.
+    let b = act_page();
+    click(&b, 330.0, 220.0);
+    b.r.runner.lock().pt.fail_mouse = Some(("dblclick".into(), FailKind::Garbage));
+    let (error, _) = b.call(
+        "browser_mouse",
+        json!({"action": "double_click", "x": 330, "y": 220}),
+    );
+    assert!(error);
+}
+
+#[test]
+fn a_down_that_ardia_did_not_deliver_may_have_pressed_so_the_button_is_released_away() {
+    let a = act_page();
+    click(&a, 330.0, 220.0);
+    a.r.runner.lock().pt.not_delivered_next = Some("down".into());
+    let (error, text) = click(&a, 330.0, 220.0);
+    assert!(error, "{text}");
+    assert!(text.contains("may or may not have happened"), "{text}");
+    assert!(
+        text.contains("The mouse button was released at (130, 110)"),
+        "{text}"
+    );
+    let st = a.r.runner.lock();
+    assert!(st.act_sent.iter().any(|c| c == &["press", "Escape"]));
+    let n = st.pt.log.len();
+    assert_eq!(st.pt.log[n - 2], "mouse move 130 110", "{:?}", st.pt.log);
+    assert_eq!(st.pt.log[n - 1], "mouse up left");
+}
+
+#[test]
+fn an_html5_release_whose_events_cannot_be_read_afterwards_is_unknown() {
+    let a = html5_act();
+    a.r.runner.lock().pt.mouse_hook = Some(("up".into(), Box::new(|st| st.pt.events_null = true)));
+    let (error, text) = drag(&a);
+    assert!(error, "{text}");
+    assert!(
+        text.contains("released at the drop point (800, 350)")
+            && text.contains("could not be read")
+            && !text.contains("recorded no drop"),
+        "{text}"
+    );
+    let st = a.r.runner.lock();
+    assert!(!st.act_sent.iter().any(|c| c == &["press", "Escape"]));
 }

@@ -858,7 +858,7 @@ impl ArdiaUpstream {
         };
         let data = match sent {
             Ok(data) => data,
-            Err(Failure::Refused { code, message }) => {
+            Err(Failure::Refused { code, message, .. }) => {
                 // Refused: usually nothing ran, but a flow can stop midway, so the page is
                 // looked at all the same.
                 let effects = self.watch_after(id, &tab, watch);
@@ -1413,7 +1413,7 @@ impl ArdiaUpstream {
                     data["params"].as_array().map_or(0, Vec::len),
                 ))
             }
-            Err(Failure::Refused { code, message }) => {
+            Err(Failure::Refused { code, message, .. }) => {
                 row(
                     &format!("{summary}; refused"),
                     approved,
