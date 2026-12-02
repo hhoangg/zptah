@@ -401,7 +401,56 @@ const FIND_BY_NAME: [&str; 7] = [
     "name",
 ];
 
-fn kind_of(command: &[String], action_type: &str) -> StepKind {
+/// Every command word `kind_of` knows as the head of a step (the arms of its `match` on the first
+/// word). The registry test (`commands_tests`) iterates it: each word must be a registry name or
+/// alias, or be listed as a flow verb that has no tool yet. Keep it in step with `kind_of`.
+#[cfg(test)]
+pub(in crate::mono::browser::ardia) const KIND_HEADS: &[&str] = &[
+    "open",
+    "goto",
+    "navigate",
+    "visit",
+    "find",
+    "click",
+    "dblclick",
+    "check",
+    "uncheck",
+    "hover",
+    "fill",
+    "type",
+    "select",
+    "press",
+    "key",
+    "scroll",
+    "scrollintoview",
+    "scrollinto",
+    "wait",
+    "back",
+    "forward",
+    "reload",
+    "refresh",
+    "snapshot",
+    "snap",
+    "read",
+    "get",
+    "screenshot",
+    "console",
+    "errors",
+    "text",
+    "fill-otp",
+    "upload",
+    "eval",
+    "evaluate",
+    "js",
+    "script",
+    "addinitscript",
+    "removeinitscript",
+    "cdp",
+    "batch",
+    "pushstate",
+];
+
+pub(in crate::mono::browser::ardia) fn kind_of(command: &[String], action_type: &str) -> StepKind {
     let word = |i: usize| command.get(i).map(|w| w.to_lowercase()).unwrap_or_default();
     let from_verb = |verb: &str, at: usize| -> StepKind {
         match verb {

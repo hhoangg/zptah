@@ -8,7 +8,9 @@ use crate::shell::monos::MonoSession;
 use crate::visuals::calendar::levels;
 use chrono::{DateTime, Local};
 use monocode_core::mobile::policy::Code;
+use monocode_core::mono::browser;
 use monocode_core::mono::files;
+use monocode_core::mono::heartbeat;
 use monocode_core::mono::provider_files::{self, MonoProviderFiles};
 use monocode_core::project_appearance::MASCOTS;
 use monocode_core::time::{now_ms, relative};
@@ -120,6 +122,11 @@ impl Monos {
         };
         let mut documents = mono.documents.clone();
         documents.sort_by_key(|d| std::cmp::Reverse(d.updated_at.max(d.created_at)));
+        // Read only: the setting and the latest audit rows, as `browser::status` filters them.
+        let audit = self
+            .browser_store()
+            .map(|store| store.recent(id, browser::status::MAX_ACTIVITY))
+            .unwrap_or_default();
 
         Ok(json!({
             "status": status,
@@ -166,6 +173,10 @@ impl Monos {
                 "summary": d.summary,
                 "updatedAt": d.updated_at.max(d.created_at),
             })).collect::<Vec<_>>(),
+            "heartbeatMinutes": mono.heartbeat_minutes,
+            "heartbeatIntervals": heartbeat::INTERVALS,
+            "acceptPeerMessages": mono.accept_peer_messages,
+            "browser": browser::status::remote_status(mono.browser.as_ref(), &audit),
             "colors": monocode_core::mono::COLORS_MONO.iter().map(|c| format!("#{c:06x}")).collect::<Vec<_>>(),
             "mascots": MASCOTS,
         }))
@@ -315,13 +326,38 @@ impl Monos {
 
     /// The name, mascot and colour from the phone, kept as the desktop's
     /// editor keeps them: a name of at most 40 characters (empty falls back
-    /// to the mascot's), a known mascot, a colour as `#rrggbb`.
+    /// to the mascot's), a known mascot, a colour as `#rrggbb`. Also the
+    /// heartbeat (off or one of the desktop's intervals) and whether other
+    /// Monos may message it; their values are checked before anything is
+    /// written, and they are written last.
     pub(crate) fn mobile_update(
         &mut self,
         id: &str,
         params: &Value,
         cx: &mut Context<Self>,
     ) -> Result<Value, String> {
+        const INVALID: &str = "Invalid mobile parameters";
+        let heartbeat = match params.get("heartbeatMinutes") {
+            Some(value) => Some(heartbeat::remote_minutes(value).ok_or(INVALID)?),
+            None => None,
+        };
+        let peer_messages = match params.get("acceptPeerMessages") {
+            Some(value) => Some(value.as_bool().ok_or(INVALID)?),
+            None => None,
+        };
+        if let Some(account) = params["subsessions"]["account"].as_str() {
+            // The accounts the desktop lists, for any provider. Without the accounts center
+            // (nothing loaded) no account can be named.
+            let known = crate::accounts::get(cx).is_some_and(|center| {
+                let book = &center.read(cx).book;
+                Kind::ALL
+                    .iter()
+                    .any(|kind| book.list(*kind).iter().any(|a| a.id == account))
+            });
+            if !known {
+                return Err("Unknown account".into());
+            }
+        }
         let mono = self
             .roster
             .get_mut(id)
@@ -373,6 +409,13 @@ impl Monos {
         if let Some(paths) = params["removePaths"].as_array() {
             mono.projects
                 .retain(|p| !paths.iter().any(|r| r.as_str() == Some(p.as_str())));
+        }
+        // Last, so an update refused above (a mascot, a colour, a model) leaves them as they were.
+        if let Some(minutes) = heartbeat {
+            mono.heartbeat_minutes = minutes;
+        }
+        if let Some(on) = peer_messages {
+            mono.accept_peer_messages = on;
         }
         mono.normalize();
         self.configure_chat(id, cx);

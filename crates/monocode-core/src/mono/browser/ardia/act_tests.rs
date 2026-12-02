@@ -302,17 +302,25 @@ fn the_gate_lists_the_act_tools_only_at_the_act_level() {
     for tool in ["browser_request_approval", "browser_declare_intent"] {
         assert!(at_act.iter().any(|n| n == tool), "{tool}");
     }
-    assert_eq!(at_act.len(), TOOLS.len() + ACT_TOOLS.len() + 2);
+    for tool in POINTER_TOOLS {
+        assert!(at_act.iter().any(|n| n == tool), "{tool}");
+    }
+    assert_eq!(
+        at_act.len(),
+        TOOLS.len() + ACT_TOOLS.len() + POINTER_TOOLS.len() + 2
+    );
     assert!(
         !at_act.iter().any(|n| n.contains("otp")),
         "fill-otp is never exposed"
     );
     let at_read = list(BrowserLevel::ReadOnly);
     assert_eq!(at_read, TOOLS.map(String::from));
+    assert!(!at_read.iter().any(|n| POINTER_TOOLS.contains(&n.as_str())));
     // The harness disables the same tools by name.
     let disabled = BrowserLevel::ReadOnly.disabled_tools_ardia();
     for tool in ACT_TOOLS
         .iter()
+        .chain(POINTER_TOOLS.iter())
         .chain(["browser_request_approval", "browser_declare_intent"].iter())
     {
         assert!(disabled.contains(tool), "{tool}");

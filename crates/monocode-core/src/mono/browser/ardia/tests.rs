@@ -135,6 +135,8 @@ pub(super) struct State {
     pub focus_fails: bool,
     /// Every script `eval` was sent.
     pub evals: Vec<String>,
+    /// The page of the pointer tools: elements by position, the coordinate convention, knobs.
+    pub pt: super::fake_page::PointFake,
     /// Runs once, when the next command of this name reaches the fake (before its answer).
     pub on_cmd: Option<CmdHook>,
     /// The Ardia profile of the user's own tab (`None`: the Mono's).
@@ -247,7 +249,25 @@ impl FakeRunner {
         self.lock().calls.iter().map(|c| c.join(" ")).collect()
     }
     pub fn count(&self, needle: &str) -> usize {
-        self.calls().iter().filter(|c| c.contains(needle)).count()
+        // An `eval` carries a whole script after `--` (the gate's fixed scripts mention `onclick`,
+        // `background` ...): only its command words are matched, never the script text.
+        self.lock()
+            .calls
+            .iter()
+            .filter(|c| {
+                let words: Vec<&String> = if c.iter().any(|w| w == "eval") {
+                    c.iter().take_while(|w| *w != "--").collect()
+                } else {
+                    c.iter().collect()
+                };
+                words
+                    .iter()
+                    .map(|w| w.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .contains(needle)
+            })
+            .count()
     }
 }
 fn ok(text: String) -> Result<Output, RunFailure> {
@@ -1690,6 +1710,7 @@ fn only_read_tools_are_offered_and_listed() {
     let expected: Vec<String> = TOOLS
         .iter()
         .chain(&ACT_TOOLS)
+        .chain(&POINTER_TOOLS)
         .filter(|t| **t != "browser_upload")
         .map(|t| t.to_string())
         .collect();
@@ -1805,7 +1826,8 @@ fn a_launch_runs_the_static_checks_only_and_wires_both_harnesses() {
     // gate-only tools (approval request, declared intent).
     assert_eq!(
         listed["result"]["tools"].as_array().unwrap().len(),
-        TOOLS.len() + ACT_TOOLS.len() + 2 - usize::from(!crate::mono::browser::uploads_available())
+        TOOLS.len() + ACT_TOOLS.len() + POINTER_TOOLS.len() + 2
+            - usize::from(!crate::mono::browser::uploads_available())
     );
     assert!(!runtime.claude_disallowed().contains("browser_click"));
 }

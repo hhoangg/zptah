@@ -500,6 +500,167 @@ describe("edit (F-78)", () => {
   });
 });
 
+describe("edit: heartbeat, messages from other Monos, browser and account", () => {
+  const BROWSER = {
+    enabled: true,
+    profile: "Work",
+    trust: "full-auto",
+    trustLabel: "Full auto",
+    blockedOrigins: ["https://bank.example"],
+    allowedOrigins: ["https://a.example", "https://b.example"],
+    blockedCount: 1,
+    allowedCount: 2,
+    activity: [{ at: NOW - 60_000, tool: "browser_click", summary: "click Buy", site: "https://a.example" }],
+  };
+  // A desktop that keeps what `mono.update` set, as the real one does, so the read-back can be checked.
+  function withSettings(initial: Record<string, unknown> = {}) {
+    const state: Record<string, unknown> = { heartbeatMinutes: 30, heartbeatIntervals: [15, 30, 60, 120], acceptPeerMessages: true, browser: BROWSER, ...initial };
+    handlers["mono.profile"] = (p: never) => {
+      calls.push({ method: "mono.profile", params: p as Record<string, unknown> });
+      return { ...PROFILE, ...state };
+    };
+    handlers["mono.update"] = (p: never, c: never) => {
+      calls.push({ method: "mono.update", params: p as Record<string, unknown> });
+      const change = p as { heartbeatMinutes?: number; acceptPeerMessages?: boolean };
+      if (change.heartbeatMinutes !== undefined) state.heartbeatMinutes = change.heartbeatMinutes;
+      if (change.acceptPeerMessages !== undefined) state.acceptPeerMessages = change.acceptPeerMessages;
+      return (original as unknown as Record<string, (p: never, c: never) => unknown>)["mono.update"]!(p, c);
+    };
+    return state;
+  }
+
+  it("shows the current heartbeat and saves another interval or off", async () => {
+    const user = userEvent.setup();
+    withSettings({ heartbeatMinutes: 60 });
+    mount(`/monos/${MONO}/profile/edit`);
+    const group = await screen.findByRole("radiogroup", { name: "Heartbeat" });
+    const radios = within(group).getAllByRole("radio");
+    expect(radios.map((radio) => radio.textContent)).toEqual(["Off", "15m", "30m", "1h", "2h"]);
+    expect(within(group).getByRole("radio", { name: "Heartbeat after 1h quiet" })).toHaveAttribute("aria-checked", "true");
+    await user.click(within(group).getByRole("radio", { name: "Heartbeat after 15m quiet" }));
+    await waitFor(() => expect(called("mono.update").map((call) => call.params)).toEqual([{ monoId: MONO, heartbeatMinutes: 15 }]));
+    await waitFor(() => expect(within(group).getByRole("radio", { name: "Heartbeat after 15m quiet" })).toHaveAttribute("aria-checked", "true"));
+    await user.click(within(group).getByRole("radio", { name: "Heartbeat off" }));
+    await waitFor(() => expect(called("mono.update").at(-1)?.params).toEqual({ monoId: MONO, heartbeatMinutes: 0 }));
+    await waitFor(() => expect(within(group).getByRole("radio", { name: "Heartbeat off" })).toHaveAttribute("aria-checked", "true"));
+  });
+
+  it("offers only the intervals the protocol allows, whatever the desktop lists", async () => {
+    withSettings({ heartbeatIntervals: [15, 45, 1000, 120] });
+    mount(`/monos/${MONO}/profile/edit`);
+    const group = await screen.findByRole("radiogroup", { name: "Heartbeat" });
+    expect(within(group).getAllByRole("radio").map((radio) => radio.textContent)).toEqual(["Off", "15m", "2h"]);
+  });
+
+  it("goes back to the saved heartbeat when the desktop refuses the change", async () => {
+    const user = userEvent.setup();
+    withSettings({ heartbeatMinutes: 30 });
+    handlers["mono.update"] = (p: never) => {
+      calls.push({ method: "mono.update", params: p as Record<string, unknown> });
+      throw new FixtureError("Could not reach the desktop");
+    };
+    mount(`/monos/${MONO}/profile/edit`);
+    const group = await screen.findByRole("radiogroup", { name: "Heartbeat" });
+    await user.click(within(group).getByRole("radio", { name: "Heartbeat after 2h quiet" }));
+    expect(await screen.findByText(/Could not reach the desktop|Could not save/)).toBeInTheDocument();
+    expect(within(group).getByRole("radio", { name: "Heartbeat after 30m quiet" })).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("toggles messages from other Monos with the desktop's explanation", async () => {
+    const user = userEvent.setup();
+    withSettings({ acceptPeerMessages: true });
+    mount(`/monos/${MONO}/profile/edit`);
+    const toggle = await screen.findByRole("switch", { name: "Messages from other Monos" });
+    expect(toggle).toBeChecked();
+    expect(screen.getByText(/Other Monos can hand it a task with monos\.send\. It works on them only in its own projects, ranks them below your instructions, and they show in its chat\./)).toBeInTheDocument();
+    await user.click(toggle);
+    await waitFor(() => expect(called("mono.update").map((call) => call.params)).toEqual([{ monoId: MONO, acceptPeerMessages: false }]));
+    await waitFor(() => expect(toggle).not.toBeChecked());
+  });
+
+  it("puts the peer switch back when the save fails", async () => {
+    const user = userEvent.setup();
+    withSettings({ acceptPeerMessages: true });
+    handlers["mono.update"] = (p: never) => {
+      calls.push({ method: "mono.update", params: p as Record<string, unknown> });
+      throw new FixtureError("nope");
+    };
+    mount(`/monos/${MONO}/profile/edit`);
+    const toggle = await screen.findByRole("switch", { name: "Messages from other Monos" });
+    await user.click(toggle);
+    await waitFor(() => expect(called("mono.update")).toHaveLength(1));
+    await waitFor(() => expect(toggle).toBeChecked());
+  });
+
+  it("shows the browser read only, with its trust, sites and recent activity, and nothing to change", async () => {
+    const user = userEvent.setup();
+    withSettings();
+    mount(`/monos/${MONO}/profile/edit`);
+    const status = await screen.findByTestId("mono-browser-status");
+    expect(within(status).getByText("Work")).toBeInTheDocument();
+    expect(within(status).getByText("Full auto")).toBeInTheDocument();
+    expect(within(status).getByText("https://bank.example")).toBeInTheDocument();
+    expect(within(status).getByText("https://b.example")).toBeInTheDocument();
+    const section = status.closest("section")!;
+    expect(within(section).getByText(/browser_click\s+click Buy\s+https:\/\/a\.example/)).toBeInTheDocument();
+    expect(screen.getByText("Change these on the computer.")).toBeInTheDocument();
+    // No control inside the browser group, and clicking around it sends nothing.
+    expect(within(section).queryAllByRole("button")).toEqual([]);
+    expect(within(section).queryAllByRole("switch")).toEqual([]);
+    expect(within(section).queryAllByRole("radio")).toEqual([]);
+    expect(within(section).queryAllByRole("textbox")).toEqual([]);
+    await user.click(status);
+    expect(called("mono.update")).toEqual([]);
+  });
+
+  it("says the browser is off, and lists no activity, when it is not set up", async () => {
+    withSettings({ browser: { ...BROWSER, enabled: false, profile: null, activity: [] } });
+    mount(`/monos/${MONO}/profile/edit`);
+    const status = await screen.findByTestId("mono-browser-status");
+    expect(within(status).getByText("Off")).toBeInTheDocument();
+    expect(screen.queryByText("Recent activity")).toBeNull();
+    expect(screen.getByText("Change these on the computer.")).toBeInTheDocument();
+  });
+
+  it("shows none of the three groups on a desktop that does not send them", async () => {
+    handlers["mono.profile"] = (p: never) => {
+      calls.push({ method: "mono.profile", params: p as Record<string, unknown> });
+      return PROFILE;
+    };
+    mount(`/monos/${MONO}/profile/edit`);
+    await screen.findByRole("textbox", { name: "Name" });
+    await waitFor(() => expect(called("mono.profile").length).toBeGreaterThan(0));
+    expect(screen.queryByRole("radiogroup", { name: "Heartbeat" })).toBeNull();
+    expect(screen.queryByRole("switch", { name: "Messages from other Monos" })).toBeNull();
+    expect(screen.queryByTestId("mono-browser-status")).toBeNull();
+  });
+
+  it("sets an account for the sessions it starts from the desktop's list, by id", async () => {
+    const user = userEvent.setup();
+    mount(`/monos/${MONO}/profile/edit`);
+    await user.click(await screen.findByRole("button", { name: "Choose a model for sessions it starts" }));
+    await user.click(await screen.findByRole("button", { name: /^Account:/ }));
+    await user.click(await screen.findByRole("radio", { name: "Example account" }));
+    await waitFor(() => expect(called("mono.update")).toHaveLength(1));
+    expect(called("mono.update")[0]?.params).toEqual({ monoId: MONO, subsessions: { harness: "claude", model: "example-model-1", account: "example-account" } });
+    // An id and nothing else: no label, token or email travels with it.
+    expect(JSON.stringify(called("mono.update")[0]?.params)).not.toMatch(/Example account|@|token/i);
+  });
+
+  it("keeps the account shown and drops it when another provider's model is picked", async () => {
+    const user = userEvent.setup();
+    mount(`/monos/${MONO}/profile/edit`, {
+      seed: (desktop) => void ((desktop.world.monos() as unknown as Array<Record<string, unknown>>)[0]!.subsessions = { harness: "claude", model: "example-model-1", account: "example-account" }),
+    });
+    await user.click(await screen.findByRole("button", { name: /^Sessions it starts: Example Model One/ }));
+    expect(await screen.findByRole("button", { name: "Account: Example account" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Codex/ }));
+    await user.click(await screen.findByRole("button", { name: /Example Model Two/ }));
+    await waitFor(() => expect(called("mono.update")).toHaveLength(1));
+    expect(called("mono.update")[0]?.params).toEqual({ monoId: MONO, subsessions: { harness: "codex", model: "example-model-2" } });
+  });
+});
+
 describe("create Mono (F-75)", () => {
   it("creates with mono.create then mono.update and opens the chat", async () => {
     const user = userEvent.setup();
