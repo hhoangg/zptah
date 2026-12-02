@@ -490,7 +490,11 @@ fn point_clicks_say_covered_double_and_right() {
         .contains("bấm chuột phải"));
     for lang in [Lang::En, Lang::Vi] {
         let covered = card(lang, &at(target(true, false, false)));
-        assert!(covered.lines.iter().any(|l| l.contains("(1, 2)")), "{:?}", covered.lines);
+        assert!(
+            covered.lines.iter().any(|l| l.contains("(1, 2)")),
+            "{:?}",
+            covered.lines
+        );
         let plain = card(lang, &at(target(false, false, false)));
         assert!(plain.lines.is_empty(), "{:?}", plain.lines);
     }
@@ -502,7 +506,10 @@ fn an_unresolved_point_click_says_zptah_could_not_tell_and_names_the_frame() {
         ActionDesc::PointClick {
             x: 412,
             y: 318,
-            target: unresolved("it is inside another site's frame", Some("https://pay.other.example")),
+            target: unresolved(
+                "it is inside another site's frame",
+                Some("https://pay.other.example"),
+            ),
         },
         &[Category::BlindPointer],
     );
@@ -514,10 +521,20 @@ fn an_unresolved_point_click_says_zptah_could_not_tell_and_names_the_frame() {
                 .to_owned()
         ]
     );
-    assert_eq!(en.headline, "Mira wants to click at (412, 318) on shop.example.");
-    assert!(en.allow_conversation.is_none(), "blind_pointer is never granted");
+    assert_eq!(
+        en.headline,
+        "Mira wants to click at (412, 318) on shop.example."
+    );
+    assert!(
+        en.allow_conversation.is_none(),
+        "blind_pointer is never granted"
+    );
     let vi = card(Lang::Vi, &f);
-    assert!(vi.lines[0].starts_with("zptah không biết có gì tại (412, 318): "), "{:?}", vi.lines);
+    assert!(
+        vi.lines[0].starts_with("zptah không biết có gì tại (412, 318): "),
+        "{:?}",
+        vi.lines
+    );
     assert!(vi.lines[0].contains("https://pay.other.example"));
     // No frame: no frame text.
     let plain = facts(
@@ -575,8 +592,16 @@ fn page_text_in_pointer_cards_is_cleaned() {
         &[],
     );
     let text = card(Lang::En, &f);
-    assert!(!text.headline.contains('\n') && !text.headline.contains('\u{0}'), "{}", text.headline);
-    assert!(text.headline.contains("bu tton \"Del ete 'now'"), "{}", text.headline);
+    assert!(
+        !text.headline.contains('\n') && !text.headline.contains('\u{0}'),
+        "{}",
+        text.headline
+    );
+    assert!(
+        text.headline.contains("bu tton \"Del ete 'now'"),
+        "{}",
+        text.headline
+    );
     assert!(text.headline.chars().count() < 200, "{}", text.headline);
     let f = facts(
         ActionDesc::PointClick {
@@ -587,7 +612,10 @@ fn page_text_in_pointer_cards_is_cleaned() {
         &[Category::BlindPointer],
     );
     let text = card(Lang::En, &f);
-    assert!(text.lines.iter().all(|l| !l.contains('\n') && !l.contains('\u{0}')));
+    assert!(text
+        .lines
+        .iter()
+        .all(|l| !l.contains('\n') && !l.contains('\u{0}')));
     assert!(text.lines[0].chars().count() < 400, "{}", text.lines[0]);
 }
 
@@ -606,8 +634,14 @@ fn the_four_new_categories_have_a_sentence_in_both_languages_and_no_em_dash() {
             // As a second category it adds a line too.
             let second = card(lang, &facts(ActionDesc::Other, &[Category::Payment, c]));
             assert_eq!(second.lines.len(), 2, "{c:?} {lang:?}: {:?}", second.lines);
-            for text in std::iter::once(&alone.headline).chain(&alone.lines).chain(&second.lines) {
-                assert!(!text.contains('\u{2014}') && !text.contains('\u{2013}'), "{text}");
+            for text in std::iter::once(&alone.headline)
+                .chain(&alone.lines)
+                .chain(&second.lines)
+            {
+                assert!(
+                    !text.contains('\u{2014}') && !text.contains('\u{2013}'),
+                    "{text}"
+                );
             }
         }
     }

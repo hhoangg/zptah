@@ -141,7 +141,10 @@ pub enum ActionDesc {
         target: PointTarget,
     },
     /// A drag from one point to another, in CSS pixels.
-    Drag { from: PointEnd, to: PointEnd },
+    Drag {
+        from: PointEnd,
+        to: PointEnd,
+    },
 }
 
 /// What the gate found under a point.
@@ -485,7 +488,8 @@ fn unresolved_line(lang: Lang, x: i64, y: i64, why: &str, frame: Option<&str>) -
 /// The lines only a pointer card has: what could not be told, and a covered element.
 fn point_lines(lang: Lang, facts: &CardFacts) -> Vec<String> {
     let mut lines = Vec::new();
-    let mut one = |x: i64, y: i64, target: &PointTarget| match target {
+    let mut one = |x: i64, y: i64, target: &PointTarget| {
+        match target {
         PointTarget::Unresolved { why, frame_origin } => {
             lines.push(unresolved_line(lang, x, y, why, frame_origin.as_deref()));
         }
@@ -494,6 +498,7 @@ fn point_lines(lang: Lang, facts: &CardFacts) -> Vec<String> {
             Lang::Vi => format!("Một phần tử khác nằm đè lên điểm ({x}, {y}), nên thao tác này có thể trúng thứ khác."),
         }),
         PointTarget::Resolved { .. } => {}
+    }
     };
     match &facts.action {
         ActionDesc::PointClick { x, y, target } => one(*x, *y, target),

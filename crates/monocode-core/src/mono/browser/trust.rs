@@ -24,18 +24,20 @@ use super::copy::{ActionDesc, CardFacts};
 use super::risk::decide::{
     decide, effective, is_risky_act, never_granted, Decision, DecisionInput,
 };
+use super::risk::signals::SiteCategory;
 use super::risk::signals::{
     domains_in_text, element_classification, gate_categories, host_of, names_site_by_bare_name,
     registrable_domain_of, ActionKind, ElementSignals, FormSignals, TaskContext,
 };
-use super::risk::signals::SiteCategory;
 use super::risk::Category;
 use super::soul_rules::{ActionFacts, FactKind, Parsed};
 use super::ALWAYS_BLOCKED_TOOLS;
 use grants::GrantBook;
-use session_grants::{offers_session, RunOrigin, SessionContext, SessionGrants, SessionKey, SessionOffer};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
+use session_grants::{
+    offers_session, RunOrigin, SessionContext, SessionGrants, SessionKey, SessionOffer,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 // ---- Levels ----

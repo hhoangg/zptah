@@ -249,7 +249,25 @@ impl FakeRunner {
         self.lock().calls.iter().map(|c| c.join(" ")).collect()
     }
     pub fn count(&self, needle: &str) -> usize {
-        self.calls().iter().filter(|c| c.contains(needle)).count()
+        // An `eval` carries a whole script after `--` (the gate's fixed scripts mention `onclick`,
+        // `background` ...): only its command words are matched, never the script text.
+        self.lock()
+            .calls
+            .iter()
+            .filter(|c| {
+                let words: Vec<&String> = if c.iter().any(|w| w == "eval") {
+                    c.iter().take_while(|w| *w != "--").collect()
+                } else {
+                    c.iter().collect()
+                };
+                words
+                    .iter()
+                    .map(|w| w.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .contains(needle)
+            })
+            .count()
     }
 }
 fn ok(text: String) -> Result<Output, RunFailure> {

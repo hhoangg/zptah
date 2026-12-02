@@ -198,7 +198,13 @@ const fn pointer_row(name: &'static str, classifier: &'static str) -> ToolRow {
 /// pointer tools, then the gate's own approval tool.
 pub const ROWS: &[ToolRow] = &[
     // ---- the read group (`upstream::TOOLS`) ----
-    read_row("browser_open", &["open"], Class::Navigate, "browser_navigate", ReadTool::Open),
+    read_row(
+        "browser_open",
+        &["open"],
+        Class::Navigate,
+        "browser_navigate",
+        ReadTool::Open,
+    ),
     read_row(
         "browser_navigate",
         &["goto", "navigate", "visit"],
@@ -206,7 +212,13 @@ pub const ROWS: &[ToolRow] = &[
         "browser_navigate",
         ReadTool::Navigate,
     ),
-    read_row("browser_back", &["back"], Class::Navigate, "browser_navigate_back", ReadTool::Back),
+    read_row(
+        "browser_back",
+        &["back"],
+        Class::Navigate,
+        "browser_navigate_back",
+        ReadTool::Back,
+    ),
     read_row(
         "browser_forward",
         &["forward"],
@@ -228,7 +240,13 @@ pub const ROWS: &[ToolRow] = &[
         "browser_snapshot",
         ReadTool::Snapshot,
     ),
-    read_row("browser_read", &["read", "text"], Class::Read, "browser_read", ReadTool::Read),
+    read_row(
+        "browser_read",
+        &["read", "text"],
+        Class::Read,
+        "browser_read",
+        ReadTool::Read,
+    ),
     read_row(
         "browser_screenshot",
         &["screenshot"],
@@ -238,9 +256,27 @@ pub const ROWS: &[ToolRow] = &[
     ),
     // `browser_tabs` keeps today's behavior exactly: it runs at every level and may be repeated,
     // and `Policy::evaluate` still denies `adopt_active` at ReadOnly (an action, not a tool, rule).
-    read_row("browser_tabs", &[], Class::OwnTab, "browser_tabs", ReadTool::Tabs),
-    read_row("browser_console", &["console"], Class::Read, "browser_snapshot", ReadTool::Console),
-    read_row("browser_errors", &["errors"], Class::Read, "browser_snapshot", ReadTool::Errors),
+    read_row(
+        "browser_tabs",
+        &[],
+        Class::OwnTab,
+        "browser_tabs",
+        ReadTool::Tabs,
+    ),
+    read_row(
+        "browser_console",
+        &["console"],
+        Class::Read,
+        "browser_snapshot",
+        ReadTool::Console,
+    ),
+    read_row(
+        "browser_errors",
+        &["errors"],
+        Class::Read,
+        "browser_snapshot",
+        ReadTool::Errors,
+    ),
     read_row(
         "browser_scroll",
         &["scroll", "scrollintoview", "scrollinto"],
@@ -248,17 +284,44 @@ pub const ROWS: &[ToolRow] = &[
         "browser_mouse_wheel",
         ReadTool::Scroll,
     ),
-    read_row("flow_list", &[], Class::Read, "browser_snapshot", ReadTool::FlowList),
-    read_row("flow_show", &[], Class::Read, "browser_snapshot", ReadTool::FlowShow),
+    read_row(
+        "flow_list",
+        &[],
+        Class::Read,
+        "browser_snapshot",
+        ReadTool::FlowList,
+    ),
+    read_row(
+        "flow_show",
+        &[],
+        Class::Read,
+        "browser_snapshot",
+        ReadTool::FlowShow,
+    ),
     // ---- the act group (`upstream::ACT_TOOLS`) ----
     // `browser_click` and `browser_hover` stay `Class::Act` here. They will also take a `g` ref
     // or a point; the pointer path decides that at call time, from the arguments.
-    act_row("browser_click", &["click", "dblclick"], "browser_click", true),
+    act_row(
+        "browser_click",
+        &["click", "dblclick"],
+        "browser_click",
+        true,
+    ),
     act_row("browser_type", &["type"], "browser_type", true),
     act_row("browser_fill", &["fill"], "browser_type", true),
-    act_row("browser_press", &["press", "key"], "browser_press_key", true),
+    act_row(
+        "browser_press",
+        &["press", "key"],
+        "browser_press_key",
+        true,
+    ),
     act_row("browser_select", &["select"], "browser_select_option", true),
-    act_row("browser_check", &["check", "uncheck"], "browser_click", true),
+    act_row(
+        "browser_check",
+        &["check", "uncheck"],
+        "browser_click",
+        true,
+    ),
     act_row("browser_hover", &["hover"], "browser_hover", true),
     ToolRow {
         name: "browser_upload",

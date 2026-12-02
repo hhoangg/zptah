@@ -659,7 +659,9 @@ fn the_levels_have_clear_names_ids_and_distinct_explanations() {
     let [one, two, three] = BrowserLevel::ALL;
     assert_eq!(one.label(), "Read only");
     assert_eq!(two.label(), "Act for me");
-    assert!(one.explanation().contains("cannot click, type or submit"));
+    assert!(one
+        .explanation()
+        .contains("cannot click, drag, type or submit"));
     for needle in ["payments", "deletions", "sending, posting"] {
         assert!(two.explanation().contains(needle), "{needle}");
     }

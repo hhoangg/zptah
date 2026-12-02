@@ -987,7 +987,13 @@ fn the_four_new_categories_parse_and_old_ids_still_do() {
         };
         assert_eq!(decide(&input), Decision::Ask(vec![c]), "{id}");
     }
-    for id in ["payment", "unclear", "injection", "unrelated_domain", "soul_rule"] {
+    for id in [
+        "payment",
+        "unclear",
+        "injection",
+        "unrelated_domain",
+        "soul_rule",
+    ] {
         assert!(Category::parse(id).is_some(), "{id}");
     }
     assert_eq!(Category::parse("nope"), None);

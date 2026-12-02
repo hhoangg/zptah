@@ -48,8 +48,12 @@ impl Rect {
     }
     /// The empty space between two boxes along their larger axis gap (0 when they overlap).
     pub fn gap(&self, other: &Rect) -> f64 {
-        let dx = (self.x - other.right()).max(other.x - self.right()).max(0.0);
-        let dy = (self.y - other.bottom()).max(other.y - self.bottom()).max(0.0);
+        let dx = (self.x - other.right())
+            .max(other.x - self.right())
+            .max(0.0);
+        let dy = (self.y - other.bottom())
+            .max(other.y - self.bottom())
+            .max(0.0);
         dx.max(dy)
     }
     /// The rect rounded to whole pixels, for the identity comparison.

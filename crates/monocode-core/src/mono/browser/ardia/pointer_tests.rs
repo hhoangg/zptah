@@ -182,6 +182,7 @@ fn a_covering_unnamed_layer_over_a_control_is_blind() {
 #[test]
 fn a_page_the_mono_never_looked_at_refuses_coordinates() {
     let a = act_with(BrowserLevel::Act, no_limits());
+    a.r.runner.lock().pt = PointFake::with(page());
     a.set_page(super::act_tests::login_page());
     a.up.note_user_domain(0, LOGIN_URL);
     let (error, text) = a.call("browser_open", json!({"url": LOGIN_URL}));

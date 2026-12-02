@@ -12,8 +12,8 @@
 //! cards for the attention badge.
 
 use super::super::copy::{self, CardFacts, CardText, Lang};
-use super::session_grants::SessionOffer;
 use super::super::risk::Category;
+use super::session_grants::SessionOffer;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};

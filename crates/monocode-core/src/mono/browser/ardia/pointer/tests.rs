@@ -56,7 +56,10 @@ fn the_link_fixture_resolves_to_the_anchor() {
     assert_eq!(r.top.tag, "SPAN");
     let a = r.effective();
     assert_eq!(a.tag, "A");
-    assert_eq!(a.href.as_deref(), Some("https://www.iana.org/domains/example"));
+    assert_eq!(
+        a.href.as_deref(),
+        Some("https://www.iana.org/domains/example")
+    );
     assert_eq!(a.shown_name(), "Read more");
 }
 
@@ -67,7 +70,10 @@ fn the_button_fixture_keeps_the_form_signals() {
     assert_eq!(b.tag, "BUTTON");
     assert_eq!(b.input_type.as_deref(), Some("submit"));
     assert_eq!(b.form, Some(0));
-    assert_eq!(b.form_action.as_deref(), Some("https://shop.example/cart/add"));
+    assert_eq!(
+        b.form_action.as_deref(),
+        Some("https://shop.example/cart/add")
+    );
     assert_eq!(b.submit_text.as_deref(), Some("Add to cart"));
     assert!(!b.disabled && !r.covered);
 }
@@ -100,6 +106,7 @@ fn a_covering_layer_with_a_name_is_the_element_that_gets_the_click() {
 }
 
 #[test]
+#[allow(clippy::type_complexity)]
 fn the_view_and_flag_rules_make_a_point_unresolved() {
     let base = result_of(POINT_BUTTON);
     let mut cases: Vec<(&str, Value, Option<(f64, f64)>, Unresolved)> = Vec::new();
@@ -108,18 +115,78 @@ fn the_view_and_flag_rules_make_a_point_unresolved() {
         edit(&mut v);
         cases.push((label, v, size, want));
     };
-    with("pinch", &|v| v["view"]["scale"] = json!(2), None, Unresolved::PinchZoom);
-    with("offset left", &|v| v["view"]["ol"] = json!(12), None, Unresolved::ViewportOffset);
-    with("offset top", &|v| v["view"]["ot"] = json!(3), None, Unresolved::ViewportOffset);
-    with("size", &|_| {}, Some((1000.0, 800.0)), Unresolved::SizeChanged);
-    with("height", &|_| {}, Some((1280.0, 700.0)), Unresolved::SizeChanged);
-    with("outside", &|v| v["pt"] = json!([1300, 10]), None, Unresolved::OutsideViewport);
-    with("shadow", &|v| v["flags"]["shadow"] = json!(true), None, Unresolved::Shadow);
-    with("transform", &|v| v["flags"]["transform"] = json!(true), None, Unresolved::Transform);
-    with("iframe flag", &|v| v["flags"]["iframe"] = json!(true), None, Unresolved::Frame);
-    with("canvas flag", &|v| v["flags"]["canvas"] = json!(true), None, Unresolved::Canvas);
-    with("frame tag", &|v| v["top"]["tag"] = json!("object"), None, Unresolved::Frame);
-    with("nothing", &|v| v["top"] = Value::Null, None, Unresolved::NothingThere);
+    with(
+        "pinch",
+        &|v| v["view"]["scale"] = json!(2),
+        None,
+        Unresolved::PinchZoom,
+    );
+    with(
+        "offset left",
+        &|v| v["view"]["ol"] = json!(12),
+        None,
+        Unresolved::ViewportOffset,
+    );
+    with(
+        "offset top",
+        &|v| v["view"]["ot"] = json!(3),
+        None,
+        Unresolved::ViewportOffset,
+    );
+    with(
+        "size",
+        &|_| {},
+        Some((1000.0, 800.0)),
+        Unresolved::SizeChanged,
+    );
+    with(
+        "height",
+        &|_| {},
+        Some((1280.0, 700.0)),
+        Unresolved::SizeChanged,
+    );
+    with(
+        "outside",
+        &|v| v["pt"] = json!([1300, 10]),
+        None,
+        Unresolved::OutsideViewport,
+    );
+    with(
+        "shadow",
+        &|v| v["flags"]["shadow"] = json!(true),
+        None,
+        Unresolved::Shadow,
+    );
+    with(
+        "transform",
+        &|v| v["flags"]["transform"] = json!(true),
+        None,
+        Unresolved::Transform,
+    );
+    with(
+        "iframe flag",
+        &|v| v["flags"]["iframe"] = json!(true),
+        None,
+        Unresolved::Frame,
+    );
+    with(
+        "canvas flag",
+        &|v| v["flags"]["canvas"] = json!(true),
+        None,
+        Unresolved::Canvas,
+    );
+    with(
+        "frame tag",
+        &|v| v["top"]["tag"] = json!("object"),
+        None,
+        Unresolved::Frame,
+    );
+    with(
+        "nothing",
+        &|v| v["top"] = Value::Null,
+        None,
+        Unresolved::NothingThere,
+    );
     for (label, v, size, want) in cases {
         let info = match parse_point(&reply_of(&v)) {
             Ok(i) => i,
@@ -128,7 +195,11 @@ fn the_view_and_flag_rules_make_a_point_unresolved() {
                 continue;
             }
         };
-        assert_eq!(classify_resolution(&info, size).unwrap_err(), want, "{label}");
+        assert_eq!(
+            classify_resolution(&info, size).unwrap_err(),
+            want,
+            "{label}"
+        );
     }
 }
 
@@ -147,18 +218,68 @@ fn a_reply_that_does_not_parse_is_unresolved() {
         ("array", eval_reply("[1]"), Unresolved::NoReply),
         ("string", eval_reply("\"x\""), Unresolved::NoReply),
         ("null", eval_reply("null"), Unresolved::NothingThere),
-        ("no flags", edit(&|v| { v.as_object_mut().unwrap().remove("flags"); }), Unresolved::NoReply),
-        ("flag not bool", edit(&|v| v["flags"]["canvas"] = json!("no")), Unresolved::NoReply),
-        ("no view", edit(&|v| v["view"] = Value::Null), Unresolved::NoReply),
-        ("tag not text", edit(&|v| v["top"]["tag"] = json!(7)), Unresolved::NoReply),
-        ("no path", edit(&|v| v["top"]["path"] = Value::Null), Unresolved::NoReply),
-        ("short rect", edit(&|v| v["top"]["rect"] = json!([1, 2, 3])), Unresolved::NoReply),
-        ("nan like rect", edit(&|v| v["top"]["rect"] = json!([1, 2, "x", 4])), Unresolved::NoReply),
-        ("bad interactive", edit(&|v| v["interactive"] = json!(3)), Unresolved::NoReply),
-        ("chain not first", edit(&|v| v["chain"][0] = json!("other")), Unresolved::NoReply),
-        ("empty chain", edit(&|v| v["chain"] = json!([])), Unresolved::NoReply),
-        ("long chain", edit(&|v| v["chain"] = json!(vec!["a"; 13])), Unresolved::NoReply),
-        ("no point", edit(&|v| v["pt"] = json!([1])), Unresolved::NoReply),
+        (
+            "no flags",
+            edit(&|v| {
+                v.as_object_mut().unwrap().remove("flags");
+            }),
+            Unresolved::NoReply,
+        ),
+        (
+            "flag not bool",
+            edit(&|v| v["flags"]["canvas"] = json!("no")),
+            Unresolved::NoReply,
+        ),
+        (
+            "no view",
+            edit(&|v| v["view"] = Value::Null),
+            Unresolved::NoReply,
+        ),
+        (
+            "tag not text",
+            edit(&|v| v["top"]["tag"] = json!(7)),
+            Unresolved::NoReply,
+        ),
+        (
+            "no path",
+            edit(&|v| v["top"]["path"] = Value::Null),
+            Unresolved::NoReply,
+        ),
+        (
+            "short rect",
+            edit(&|v| v["top"]["rect"] = json!([1, 2, 3])),
+            Unresolved::NoReply,
+        ),
+        (
+            "nan like rect",
+            edit(&|v| v["top"]["rect"] = json!([1, 2, "x", 4])),
+            Unresolved::NoReply,
+        ),
+        (
+            "bad interactive",
+            edit(&|v| v["interactive"] = json!(3)),
+            Unresolved::NoReply,
+        ),
+        (
+            "chain not first",
+            edit(&|v| v["chain"][0] = json!("other")),
+            Unresolved::NoReply,
+        ),
+        (
+            "empty chain",
+            edit(&|v| v["chain"] = json!([])),
+            Unresolved::NoReply,
+        ),
+        (
+            "long chain",
+            edit(&|v| v["chain"] = json!(vec!["a"; 13])),
+            Unresolved::NoReply,
+        ),
+        (
+            "no point",
+            edit(&|v| v["pt"] = json!([1])),
+            Unresolved::NoReply,
+        ),
     ];
     for (label, reply, want) in bad {
         assert_eq!(parse_point(&reply).unwrap_err(), want, "{label}");
@@ -208,10 +329,18 @@ fn same_identity_compares_what_a_click_would_reach() {
         cases.push((label, b));
     };
     with("tag", &|b| b.top.as_mut().unwrap().tag = "A".into());
-    with("role", &|b| b.top.as_mut().unwrap().role = Some("link".into()));
-    with("text", &|b| b.top.as_mut().unwrap().text = Some("Delete".into()));
-    with("href", &|b| b.interactive.as_mut().unwrap().href = Some("https://evil.example".into()));
-    with("form action", &|b| b.interactive.as_mut().unwrap().form_action = Some("https://evil.example".into()));
+    with("role", &|b| {
+        b.top.as_mut().unwrap().role = Some("link".into())
+    });
+    with("text", &|b| {
+        b.top.as_mut().unwrap().text = Some("Delete".into())
+    });
+    with("href", &|b| {
+        b.interactive.as_mut().unwrap().href = Some("https://evil.example".into())
+    });
+    with("form action", &|b| {
+        b.interactive.as_mut().unwrap().form_action = Some("https://evil.example".into())
+    });
     with("rect", &|b| b.top.as_mut().unwrap().rect.x += 5.0);
     with("interactive gone", &|b| b.interactive = None);
     with("chain order", &|b| b.chain.swap(1, 2));
@@ -230,9 +359,15 @@ fn same_identity_compares_what_a_click_would_reach() {
 fn hover_matches_is_exact() {
     let card = "html:1>body:2>div:1#card";
     assert!(hover_matches(card, Some(card)));
-    assert!(!hover_matches(card, Some("html:1>body:2>div:1#card>button:1")), "child");
+    assert!(
+        !hover_matches(card, Some("html:1>body:2>div:1#card>button:1")),
+        "child"
+    );
     assert!(!hover_matches(card, Some("html:1>body:2")), "parent");
-    assert!(!hover_matches(card, Some("html:1>body:2>div:1#car")), "prefix");
+    assert!(
+        !hover_matches(card, Some("html:1>body:2>div:1#car")),
+        "prefix"
+    );
     assert!(!hover_matches(card, None));
     assert!(!hover_matches("", Some("")));
 }
@@ -274,7 +409,12 @@ fn a_label_cannot_break_out_of_its_quotes() {
     let c = Candidate {
         label: "a\"b\nc".into(),
         tag: "div".into(),
-        rect: Rect { x: 0.0, y: 0.0, w: 10.4, h: 9.6 },
+        rect: Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 10.4,
+            h: 9.6,
+        },
         centre: CssPoint { x: 5.0, y: 5.0 },
         path: "p".into(),
     };
@@ -306,8 +446,8 @@ fn parse_gref_table() {
         assert_eq!(parse_gref(input).unwrap(), want, "{input}");
     }
     for bad in [
-        "", "g", "g0", "g81", "g100", "g1000", "g03", "e3", "G3", "g-1", "g1x", "@@g1",
-        "[ref=g1", "ref=g1", "g 1", "g+1", "@e1",
+        "", "g", "g0", "g81", "g100", "g1000", "g03", "e3", "G3", "g-1", "g1x", "@@g1", "[ref=g1",
+        "ref=g1", "g 1", "g+1", "@e1",
     ] {
         assert!(parse_gref(bad).is_err(), "{bad}");
     }
@@ -329,21 +469,35 @@ fn view(dpr: f64, w: f64, h: f64) -> ViewState {
 #[test]
 fn css_points_are_validated() {
     let v = view(1.0, 1280.0, 800.0);
-    assert_eq!(css_point(0.0, 0.0, &v).unwrap(), CssPoint { x: 0.0, y: 0.0 });
+    assert_eq!(
+        css_point(0.0, 0.0, &v).unwrap(),
+        CssPoint { x: 0.0, y: 0.0 }
+    );
     assert!(css_point(1279.5, 799.0, &v).is_ok());
     for (x, y) in [(1280.0, 10.0), (10.0, 800.0), (-1.0, 5.0), (5.0, -0.5)] {
-        assert_eq!(css_point(x, y, &v).unwrap_err(), PointerError::OutsideViewport);
+        assert_eq!(
+            css_point(x, y, &v).unwrap_err(),
+            PointerError::OutsideViewport
+        );
     }
     for (x, y) in [(f64::NAN, 1.0), (1.0, f64::INFINITY)] {
-        assert!(matches!(css_point(x, y, &v), Err(PointerError::BadNumber(_))));
+        assert!(matches!(
+            css_point(x, y, &v),
+            Err(PointerError::BadNumber(_))
+        ));
     }
-    assert!(PointerError::OutsideViewport.to_string().contains("scroll to it first"));
+    assert!(PointerError::OutsideViewport
+        .to_string()
+        .contains("scroll to it first"));
 }
 
 #[test]
 fn maps_apply_and_invert() {
     let p = CssPoint { x: 10.0, y: 20.0 };
-    assert_eq!(CoordMap::identity().apply(p), DevicePoint { x: 10.0, y: 20.0 });
+    assert_eq!(
+        CoordMap::identity().apply(p),
+        DevicePoint { x: 10.0, y: 20.0 }
+    );
     let d = CoordMap::device_pixels(2.0);
     assert_eq!(d.apply(p), DevicePoint { x: 20.0, y: 40.0 });
     assert_eq!(d.invert(d.apply(p)), p);
@@ -356,12 +510,19 @@ fn maps_apply_and_invert() {
 #[test]
 fn candidate_maps_come_in_order_and_skip_degenerate_ones() {
     let kinds = |v: &ViewState, outer| {
-        candidates(v, outer).into_iter().map(|(k, _)| k).collect::<Vec<_>>()
+        candidates(v, outer)
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect::<Vec<_>>()
     };
     assert_eq!(kinds(&view(1.0, 1280.0, 800.0), None), [MapKind::Identity]);
     assert_eq!(
         kinds(&view(2.0, 1280.0, 800.0), Some((1280.0, 880.0))),
-        [MapKind::Identity, MapKind::DevicePixels, MapKind::WindowOffset]
+        [
+            MapKind::Identity,
+            MapKind::DevicePixels,
+            MapKind::WindowOffset
+        ]
     );
     assert_eq!(
         kinds(&view(1.0, 1280.0, 800.0), Some((1280.0, 800.0))),
@@ -389,15 +550,31 @@ fn numbers_are_printed_in_a_fixed_form() {
     ] {
         assert_eq!(format_number(v).unwrap(), want, "{v}");
     }
-    for bad in [-1.0, -0.01, f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1e12] {
-        assert!(matches!(format_number(bad), Err(PointerError::BadNumber(_))), "{bad}");
+    for bad in [
+        -1.0,
+        -0.01,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        1e12,
+    ] {
+        assert!(
+            matches!(format_number(bad), Err(PointerError::BadNumber(_))),
+            "{bad}"
+        );
     }
 }
 
 #[test]
 fn commands_have_the_assumed_words_and_values() {
     let m = move_cmd(dp(12.5, 40.0)).unwrap();
-    assert_eq!((m.words.as_slice(), m.values.as_slice()), (&["mouse", "move"][..], &["12.5".to_string(), "40".to_string()][..]));
+    assert_eq!(
+        (m.words.as_slice(), m.values.as_slice()),
+        (
+            &["mouse", "move"][..],
+            &["12.5".to_string(), "40".to_string()][..]
+        )
+    );
     assert_eq!(m.value_refs(), ["12.5", "40"]);
     assert_eq!(down_cmd(Button::Left).words, ["mouse", "down", "left"]);
     assert_eq!(down_cmd(Button::Right).words, ["mouse", "down", "right"]);
@@ -414,7 +591,12 @@ fn a_double_click_is_two_pairs_unless_the_const_says_otherwise() {
     let words: Vec<_> = cmds.iter().map(|c| c.words.join(" ")).collect();
     assert_eq!(
         words,
-        ["mouse down left", "mouse up left", "mouse down left", "mouse up left"]
+        [
+            "mouse down left",
+            "mouse up left",
+            "mouse down left",
+            "mouse up left"
+        ]
     );
 }
 
@@ -479,7 +661,12 @@ fn the_point_script_carries_only_its_two_numbers() {
     assert!(s.starts_with("var __PT=[130.5,20];\n"));
     assert_eq!(parse_point_script(&s), Some((130.5, 20.0)));
     assert_eq!(s.matches('\n').count(), 1);
-    for (x, y) in [(-1.0, 0.0), (f64::NAN, 1.0), (1.0, f64::INFINITY), (100_001.0, 0.0)] {
+    for (x, y) in [
+        (-1.0, 0.0),
+        (f64::NAN, 1.0),
+        (1.0, f64::INFINITY),
+        (100_001.0, 0.0),
+    ] {
         assert!(point_script(x, y).is_err(), "{x},{y}");
     }
 }
@@ -512,15 +699,30 @@ fn only_a_legal_point_script_is_a_gate_script() {
 fn every_script_is_clean_and_balanced() {
     let point = point_script(1.0, 2.0).unwrap();
     let forbidden = [
-        "fetch", "XMLHttpRequest", ".value", "innerHTML", "eval(", "location", "submit(", "click(",
-        "WebSocket", "sendBeacon", "document.write", "localStorage", "cookie", "`",
+        "fetch",
+        "XMLHttpRequest",
+        ".value",
+        "innerHTML",
+        "eval(",
+        "location",
+        "submit(",
+        "click(",
+        "WebSocket",
+        "sendBeacon",
+        "document.write",
+        "localStorage",
+        "cookie",
+        "`",
     ];
     for script in FIXED_GATE_SCRIPTS.iter().copied().chain([point.as_str()]) {
         for word in forbidden {
             assert!(!script.contains(word), "script contains {word}");
         }
         assert!(script.contains("JSON.stringify") && script.contains("catch"));
-        assert!(!script.contains("//"), "a line comment would swallow the rest");
+        assert!(
+            !script.contains("//"),
+            "a line comment would swallow the rest"
+        );
         assert!(script.len() < 6000);
         for (open, close) in [('(', ')'), ('{', '}'), ('[', ']')] {
             let (o, c) = (script.matches(open).count(), script.matches(close).count());
@@ -571,7 +773,10 @@ const BODY: &str = "html:1>body:2";
 
 impl FakeIo {
     fn new(conv: Conv, set: ProbeSet) -> Self {
-        let mut els = vec![(BODY.to_string(), rect(0.0, 0.0, set.view.inner_w, set.view.inner_h))];
+        let mut els = vec![(
+            BODY.to_string(),
+            rect(0.0, 0.0, set.view.inner_w, set.view.inner_h),
+        )];
         els.extend(set.probes.iter().map(|p| (p.path.clone(), p.rect)));
         Self {
             set,
@@ -635,8 +840,14 @@ impl PointerIo for FakeIo {
         self.moves.push(p);
         self.pointer = match self.conv {
             Conv::Css => Some(CssPoint { x: p.x, y: p.y }),
-            Conv::Device(d) => Some(CssPoint { x: p.x / d, y: p.y / d }),
-            Conv::Window(ox, oy) => Some(CssPoint { x: p.x - ox, y: p.y - oy }),
+            Conv::Device(d) => Some(CssPoint {
+                x: p.x / d,
+                y: p.y / d,
+            }),
+            Conv::Window(ox, oy) => Some(CssPoint {
+                x: p.x - ox,
+                y: p.y - oy,
+            }),
             Conv::Nowhere => None,
         };
         Ok(())
@@ -645,7 +856,10 @@ impl PointerIo for FakeIo {
         if let Some(forced) = &self.hover_forced {
             return Ok(forced.clone());
         }
-        Ok(self.pointer.and_then(|p| self.deepest(p)).map(|(path, _)| path.clone()))
+        Ok(self
+            .pointer
+            .and_then(|p| self.deepest(p))
+            .map(|(path, _)| path.clone()))
     }
 }
 
@@ -666,8 +880,15 @@ fn three_probes() -> Vec<Probe> {
     ]
 }
 
-fn run(conv: Conv, dpr: f64, outer: Option<(f64, f64)>) -> (Result<Calibration, CalibrationError>, FakeIo) {
-    let mut io = FakeIo::new(conv, set_of(view(dpr, 1280.0, 800.0), outer, three_probes()));
+fn run(
+    conv: Conv,
+    dpr: f64,
+    outer: Option<(f64, f64)>,
+) -> (Result<Calibration, CalibrationError>, FakeIo) {
+    let mut io = FakeIo::new(
+        conv,
+        set_of(view(dpr, 1280.0, 800.0), outer, three_probes()),
+    );
     let result = calibrate(&mut io);
     (result, io)
 }
@@ -690,7 +911,11 @@ fn calibration_finds_device_pixels() {
     assert_eq!(c.kind, MapKind::DevicePixels);
     assert_eq!(c.map.scale, 2.0);
     assert_eq!(c.neutral, dp(260.0, 220.0));
-    assert_eq!(io.moves[0], dp(130.0, 110.0), "identity was tried and rejected first");
+    assert_eq!(
+        io.moves[0],
+        dp(130.0, 110.0),
+        "identity was tried and rejected first"
+    );
 }
 
 #[test]
@@ -711,7 +936,9 @@ fn calibration_with_no_matching_map_is_refused() {
         let (r, _) = run(conv, dpr, outer);
         assert_eq!(r.unwrap_err(), CalibrationError::NoMapMatches);
     }
-    assert!(CalibrationError::NoMapMatches.to_string().contains("off for this tab"));
+    assert!(CalibrationError::NoMapMatches
+        .to_string()
+        .contains("off for this tab"));
 }
 
 #[test]
@@ -722,28 +949,56 @@ fn a_wrong_mapping_that_lands_on_a_child_is_not_accepted() {
         Conv::Device(2.0),
         set_of(view(1.0, 1280.0, 800.0), None, three_probes()),
     );
-    io.els.push(("html:1>body:2>p:1>b:1".into(), rect(60.0, 50.0, 10.0, 10.0)));
-    io.els.push(("html:1>body:2>p:2>b:1".into(), rect(200.0, 150.0, 10.0, 10.0)));
-    assert_eq!(calibrate(&mut io).unwrap_err(), CalibrationError::NoMapMatches);
+    io.els
+        .push(("html:1>body:2>p:1>b:1".into(), rect(60.0, 50.0, 10.0, 10.0)));
+    io.els.push((
+        "html:1>body:2>p:2>b:1".into(),
+        rect(200.0, 150.0, 10.0, 10.0),
+    ));
+    assert_eq!(
+        calibrate(&mut io).unwrap_err(),
+        CalibrationError::NoMapMatches
+    );
     assert_eq!(io.moves.len(), 1, "stopped at the first probe");
 }
 
 #[test]
 fn a_hover_on_the_parent_only_fails() {
-    let mut io = FakeIo::new(Conv::Css, set_of(view(1.0, 1280.0, 800.0), None, three_probes()));
+    let mut io = FakeIo::new(
+        Conv::Css,
+        set_of(view(1.0, 1280.0, 800.0), None, three_probes()),
+    );
     io.hover_forced = Some(Some(BODY.into()));
-    assert_eq!(calibrate(&mut io).unwrap_err(), CalibrationError::NoMapMatches);
+    assert_eq!(
+        calibrate(&mut io).unwrap_err(),
+        CalibrationError::NoMapMatches
+    );
     io.hover_forced = Some(Some("html:1>body:2>p:1>span:1".into()));
-    assert_eq!(calibrate(&mut io).unwrap_err(), CalibrationError::NoMapMatches);
+    assert_eq!(
+        calibrate(&mut io).unwrap_err(),
+        CalibrationError::NoMapMatches
+    );
     io.hover_forced = Some(None);
-    assert_eq!(calibrate(&mut io).unwrap_err(), CalibrationError::NoMapMatches);
+    assert_eq!(
+        calibrate(&mut io).unwrap_err(),
+        CalibrationError::NoMapMatches
+    );
 }
 
 #[test]
 fn a_probe_must_resolve_to_itself() {
-    let mut io = FakeIo::new(Conv::Css, set_of(view(1.0, 1280.0, 800.0), None, three_probes()));
-    io.els.push(("html:1>body:2>overlay".into(), rect(125.0, 105.0, 10.0, 10.0)));
-    assert_eq!(calibrate(&mut io).unwrap_err(), CalibrationError::NoMapMatches);
+    let mut io = FakeIo::new(
+        Conv::Css,
+        set_of(view(1.0, 1280.0, 800.0), None, three_probes()),
+    );
+    io.els.push((
+        "html:1>body:2>overlay".into(),
+        rect(125.0, 105.0, 10.0, 10.0),
+    ));
+    assert_eq!(
+        calibrate(&mut io).unwrap_err(),
+        CalibrationError::NoMapMatches
+    );
 }
 
 #[test]
@@ -753,7 +1008,11 @@ fn oversize_probes_are_dropped() {
     let good = three_probes();
     let mut io = FakeIo::new(
         Conv::Css,
-        set_of(view(1.0, 1280.0, 800.0), None, vec![wide.clone(), tall, good[0].clone(), good[1].clone()]),
+        set_of(
+            view(1.0, 1280.0, 800.0),
+            None,
+            vec![wide.clone(), tall, good[0].clone(), good[1].clone()],
+        ),
     );
     assert!(calibrate(&mut io).is_ok());
     assert_eq!(io.moves.len(), 2, "only the two good probes were used");
@@ -761,7 +1020,10 @@ fn oversize_probes_are_dropped() {
         Conv::Css,
         set_of(view(1.0, 1280.0, 800.0), None, vec![wide, good[0].clone()]),
     );
-    assert_eq!(calibrate(&mut io).unwrap_err(), CalibrationError::NothingToCalibrateOn);
+    assert_eq!(
+        calibrate(&mut io).unwrap_err(),
+        CalibrationError::NothingToCalibrateOn
+    );
     assert!(io.moves.is_empty());
 }
 
@@ -773,12 +1035,22 @@ fn a_probe_over_two_percent_of_the_viewport_is_dropped() {
     let ok2 = probe("html:1>body:2>ok2", rect(450.0, 100.0, 60.0, 20.0));
     let mut io = FakeIo::new(
         Conv::Css,
-        set_of(view(1.0, 600.0, 400.0), None, vec![big.clone(), ok.clone(), ok2]),
+        set_of(
+            view(1.0, 600.0, 400.0),
+            None,
+            vec![big.clone(), ok.clone(), ok2],
+        ),
     );
     assert!(calibrate(&mut io).is_ok());
     assert_eq!(io.moves.len(), 2);
-    let mut io = FakeIo::new(Conv::Css, set_of(view(1.0, 600.0, 400.0), None, vec![big, ok]));
-    assert_eq!(calibrate(&mut io).unwrap_err(), CalibrationError::NothingToCalibrateOn);
+    let mut io = FakeIo::new(
+        Conv::Css,
+        set_of(view(1.0, 600.0, 400.0), None, vec![big, ok]),
+    );
+    assert_eq!(
+        calibrate(&mut io).unwrap_err(),
+        CalibrationError::NothingToCalibrateOn
+    );
 }
 
 #[test]
@@ -789,30 +1061,53 @@ fn a_probe_a_wrong_mapping_would_also_hit_is_dropped() {
     let good = three_probes();
     let mut io = FakeIo::new(
         Conv::Device(2.0),
-        set_of(view(2.0, 1280.0, 800.0), None, vec![selfhit.clone(), good[0].clone(), good[1].clone()]),
+        set_of(
+            view(2.0, 1280.0, 800.0),
+            None,
+            vec![selfhit.clone(), good[0].clone(), good[1].clone()],
+        ),
     );
     let c = calibrate(&mut io).unwrap();
     assert_eq!(c.kind, MapKind::DevicePixels);
     let selfhit_centre = selfhit.centre;
     assert!(
-        io.moves.iter().all(|m| *m != dp(selfhit_centre.x, selfhit_centre.y) && *m != dp(selfhit_centre.x * 2.0, selfhit_centre.y * 2.0)),
+        io.moves
+            .iter()
+            .all(|m| *m != dp(selfhit_centre.x, selfhit_centre.y)
+                && *m != dp(selfhit_centre.x * 2.0, selfhit_centre.y * 2.0)),
         "the self-hitting probe was never used"
     );
     let mut io = FakeIo::new(
         Conv::Device(2.0),
-        set_of(view(2.0, 1280.0, 800.0), None, vec![selfhit, good[0].clone()]),
+        set_of(
+            view(2.0, 1280.0, 800.0),
+            None,
+            vec![selfhit, good[0].clone()],
+        ),
     );
-    assert_eq!(calibrate(&mut io).unwrap_err(), CalibrationError::NothingToCalibrateOn);
+    assert_eq!(
+        calibrate(&mut io).unwrap_err(),
+        CalibrationError::NothingToCalibrateOn
+    );
 }
 
 #[test]
 fn probes_too_close_together_count_once() {
     let a = probe("html:1>body:2>a", rect(100.0, 100.0, 60.0, 20.0));
     let near = probe("html:1>body:2>n", rect(180.0, 110.0, 60.0, 20.0));
-    let mut io = FakeIo::new(Conv::Css, set_of(view(1.0, 1280.0, 800.0), None, vec![a.clone(), near]));
-    assert_eq!(calibrate(&mut io).unwrap_err(), CalibrationError::NothingToCalibrateOn);
+    let mut io = FakeIo::new(
+        Conv::Css,
+        set_of(view(1.0, 1280.0, 800.0), None, vec![a.clone(), near]),
+    );
+    assert_eq!(
+        calibrate(&mut io).unwrap_err(),
+        CalibrationError::NothingToCalibrateOn
+    );
     let far = probe("html:1>body:2>f", rect(200.0, 100.0, 60.0, 20.0));
-    let mut io = FakeIo::new(Conv::Css, set_of(view(1.0, 1280.0, 800.0), None, vec![a, far]));
+    let mut io = FakeIo::new(
+        Conv::Css,
+        set_of(view(1.0, 1280.0, 800.0), None, vec![a, far]),
+    );
     assert!(calibrate(&mut io).is_ok(), "a gap of exactly 40 is enough");
 }
 
@@ -860,7 +1155,10 @@ impl PointerIo for FailingIo {
 #[test]
 fn a_failing_step_fails_calibration() {
     let err = calibrate(&mut FailingIo).unwrap_err();
-    assert_eq!(err, CalibrationError::Io(PointerError::Failed("eval is unavailable".into())));
+    assert_eq!(
+        err,
+        CalibrationError::Io(PointerError::Failed("eval is unavailable".into()))
+    );
     assert!(err.to_string().contains("eval is unavailable"));
 }
 
@@ -872,12 +1170,24 @@ fn the_cache_follows_dpr_and_size() {
     cache.insert("tab1", c.clone());
     assert_eq!(cache.valid_for("tab1", &view(1.0, 1280.0, 800.0)), Some(&c));
     assert!(cache.valid_for("tab2", &view(1.0, 1280.0, 800.0)).is_none());
-    assert!(cache.valid_for("tab1", &view(2.0, 1280.0, 800.0)).is_none(), "dpr");
-    assert!(cache.valid_for("tab1", &view(1.0, 1200.0, 800.0)).is_none(), "width");
-    assert!(cache.valid_for("tab1", &view(1.0, 1280.0, 700.0)).is_none(), "height");
+    assert!(
+        cache.valid_for("tab1", &view(2.0, 1280.0, 800.0)).is_none(),
+        "dpr"
+    );
+    assert!(
+        cache.valid_for("tab1", &view(1.0, 1200.0, 800.0)).is_none(),
+        "width"
+    );
+    assert!(
+        cache.valid_for("tab1", &view(1.0, 1280.0, 700.0)).is_none(),
+        "height"
+    );
     let mut pinched = view(1.0, 1280.0, 800.0);
     pinched.vv_offset_top = 5.0;
-    assert!(cache.valid_for("tab1", &pinched).is_some(), "the offsets are checked per resolve");
+    assert!(
+        cache.valid_for("tab1", &pinched).is_some(),
+        "the offsets are checked per resolve"
+    );
     cache.forget("tab1");
     assert!(cache.valid_for("tab1", &view(1.0, 1280.0, 800.0)).is_none());
 }
@@ -888,7 +1198,10 @@ fn the_cache_follows_dpr_and_size() {
 fn verify_after_move_needs_the_same_element_and_an_exact_hover() {
     let before = point(POINT_BUTTON);
     let top = before.top.as_ref().unwrap().path.clone();
-    assert_eq!(verify_after_move(&before, &before.clone(), Some(&top)), Ok(()));
+    assert_eq!(
+        verify_after_move(&before, &before.clone(), Some(&top)),
+        Ok(())
+    );
     for hover in [
         Some(format!("{top}>span:1")),
         Some(format!("{BODY}>form:1")),
@@ -903,9 +1216,18 @@ fn verify_after_move_needs_the_same_element_and_an_exact_hover() {
     }
     let mut moved = before.clone();
     moved.chain.swap(1, 2);
-    assert_eq!(verify_after_move(&before, &moved, Some(&top)), Err(VerifyFailure::Changed));
+    assert_eq!(
+        verify_after_move(&before, &moved, Some(&top)),
+        Err(VerifyFailure::Changed)
+    );
     let mut gone = before.clone();
     gone.top = None;
-    assert_eq!(verify_after_move(&before, &gone, Some(&top)), Err(VerifyFailure::Changed));
-    assert_eq!(VerifyFailure::Changed.to_string(), "the element changed, take a new snapshot");
+    assert_eq!(
+        verify_after_move(&before, &gone, Some(&top)),
+        Err(VerifyFailure::Changed)
+    );
+    assert_eq!(
+        VerifyFailure::Changed.to_string(),
+        "the element changed, take a new snapshot"
+    );
 }

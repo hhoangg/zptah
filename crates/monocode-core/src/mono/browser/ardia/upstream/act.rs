@@ -880,9 +880,17 @@ impl ArdiaUpstream {
         // account security, the user's own tab, ...; see `answers_itself`): no card is posted, and the
         // caller records the step as `full_auto` in the audit. This is the one place every card
         // passes (acts, uploads, flows, tabs, the Mono's own approval request).
+        // The Mono's own approval request is judged `Tier::Always` by the tier table, but at Full
+        // auto the level has always answered it (the level explanation says so): phase 1 keeps
+        // that. Every other always-ask card (upload, flow save, tab takeover) is never answered.
+        let tier = if tool == APPROVAL_TOOL {
+            Tier::Act
+        } else {
+            ev.tier
+        };
         if self
             .level_now(act)
-            .answers_itself(&ev.categories, &facts, ev.tier)
+            .answers_itself(&ev.categories, &facts, tier)
         {
             return Ok((Answer::AutoAllowed, String::new()));
         }

@@ -178,9 +178,7 @@ impl CalibrationCache {
     /// what it was measured for (spec 6.0, "again whenever ...").
     pub fn valid_for(&self, tab: &str, view: &ViewState) -> Option<&Calibration> {
         let c = self.by_tab.get(tab)?;
-        (c.view.dpr == view.dpr
-            && c.view.inner_w == view.inner_w
-            && c.view.inner_h == view.inner_h)
+        (c.view.dpr == view.dpr && c.view.inner_w == view.inner_w && c.view.inner_h == view.inner_h)
             .then_some(c)
     }
 }

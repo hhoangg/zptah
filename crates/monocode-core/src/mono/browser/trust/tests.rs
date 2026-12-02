@@ -1437,22 +1437,26 @@ fn the_full_auto_copy_no_longer_says_uploads_run_unasked() {
         assert!(text.to_lowercase().contains("uploading"), "{text}");
         assert!(!text.contains('\u{2014}') && !text.contains('\u{2013}'));
     }
-    assert!(BrowserLevel::Act.explanation().contains("at points of the page"));
+    assert!(BrowserLevel::Act
+        .explanation()
+        .contains("at points of the page"));
     assert!(BrowserLevel::ReadOnly.explanation().contains("drag"));
 }
 
 // ---- session grants (spec 5.1, phase 1: blind_pointer) -------------------------------------------
 
 mod session {
-    use super::super::approval::{offers_conversation, ApprovalQueue, Outcome, Request, UserAnswer};
+    use super::super::approval::{
+        offers_conversation, ApprovalQueue, Outcome, Request, UserAnswer,
+    };
     use super::super::session_grants::{
         offers_session, FrameKind, RunOrigin, SessionClass, SessionContext, SessionKey,
         SessionOffer,
     };
     use super::*;
     use crate::mono::browser::copy::{ActionDesc, CardFacts, Lang};
-    use crate::mono::browser::risk::signals::SiteCategory;
     use crate::mono::browser::risk::decide::{full_auto_asks, never_granted};
+    use crate::mono::browser::risk::signals::SiteCategory;
     use std::time::Duration;
 
     const NEW: [Category; 4] = [
@@ -1475,7 +1479,11 @@ mod session {
     }
 
     fn key() -> SessionKey {
-        SessionKey::blind_pointer("shop.example", "https://pay.other.example", FrameKind::Iframe)
+        SessionKey::blind_pointer(
+            "shop.example",
+            "https://pay.other.example",
+            FrameKind::Iframe,
+        )
     }
 
     fn local_state() -> TrustState {
@@ -1491,7 +1499,10 @@ mod session {
             assert!(full_auto_asks(c), "{c:?}");
             assert!(approval_required(BrowserLevel::FullAuto, c), "{c:?}");
             assert!(!offers_conversation(&[c], false), "{c:?}");
-            assert!(!crate::mono::browser::risk::decide::is_risky_act(c), "{c:?}");
+            assert!(
+                !crate::mono::browser::risk::decide::is_risky_act(c),
+                "{c:?}"
+            );
             assert_eq!(Category::parse(c.as_str()), Some(c));
         }
     }
@@ -1511,10 +1522,17 @@ mod session {
             Category::SoulRule,
             Category::SensitiveSite,
         ] {
-            assert!(!offers_session(class, &blind_eval(&[blocker]), &clean), "{blocker:?}");
+            assert!(
+                !offers_session(class, &blind_eval(&[blocker]), &clean),
+                "{blocker:?}"
+            );
         }
         // A category that is not on the list does not block.
-        assert!(offers_session(class, &blind_eval(&[Category::Unclear]), &clean));
+        assert!(offers_session(
+            class,
+            &blind_eval(&[Category::Unclear]),
+            &clean
+        ));
         // Condition 2: site kind.
         for kind in [
             SiteCategory::Banking,
@@ -1586,10 +1604,16 @@ mod session {
         assert!(s.session_grant_covers(&key(), &ev, None));
         let other_frame =
             SessionKey::blind_pointer("shop.example", "https://x.other.example", FrameKind::Iframe);
-        let other_kind =
-            SessionKey::blind_pointer("shop.example", "https://pay.other.example", FrameKind::Canvas);
-        let other_site =
-            SessionKey::blind_pointer("other.example", "https://pay.other.example", FrameKind::Iframe);
+        let other_kind = SessionKey::blind_pointer(
+            "shop.example",
+            "https://pay.other.example",
+            FrameKind::Canvas,
+        );
+        let other_site = SessionKey::blind_pointer(
+            "other.example",
+            "https://pay.other.example",
+            FrameKind::Iframe,
+        );
         for k in [other_frame, other_kind, other_site] {
             assert!(!s.session_grant_covers(&k, &ev, None), "{k:?}");
         }
@@ -1599,7 +1623,11 @@ mod session {
     #[test]
     fn a_grant_is_not_honored_after_an_injection_or_a_foreign_read() {
         let ev = blind_eval(&[]);
-        let offer = SessionOffer::blind_pointer("shop.example", "https://pay.other.example", FrameKind::Iframe);
+        let offer = SessionOffer::blind_pointer(
+            "shop.example",
+            "https://pay.other.example",
+            FrameKind::Iframe,
+        );
         let granted = || {
             let mut s = local_state();
             s.commit_with_session(&ev, Answer::AllowedSession, Some(&offer));
@@ -1625,7 +1653,11 @@ mod session {
     #[test]
     fn the_set_is_empty_after_the_conversation_ends_stop_and_take_back() {
         let ev = blind_eval(&[]);
-        let offer = SessionOffer::blind_pointer("shop.example", "https://pay.other.example", FrameKind::Iframe);
+        let offer = SessionOffer::blind_pointer(
+            "shop.example",
+            "https://pay.other.example",
+            FrameKind::Iframe,
+        );
         let granted = || {
             let mut s = local_state();
             s.commit_with_session(&ev, Answer::AllowedSession, Some(&offer));
@@ -1654,7 +1686,11 @@ mod session {
         let mut s = TrustState::new(GrantBook::stored(f.secrets.clone(), "mono-a", 7));
         s.begin_run_origin("click it", RunOrigin::Local);
         let ev = blind_eval(&[]);
-        let offer = SessionOffer::blind_pointer("shop.example", "https://pay.other.example", FrameKind::Iframe);
+        let offer = SessionOffer::blind_pointer(
+            "shop.example",
+            "https://pay.other.example",
+            FrameKind::Iframe,
+        );
         let granted = s.commit_with_session(&ev, Answer::AllowedSession, Some(&offer));
         assert!(granted.is_empty());
         assert!(s.session_grant_covers(&key(), &ev, None));
@@ -1671,7 +1707,11 @@ mod session {
         let mut s = state();
         s.begin_run("click it");
         let ev = blind_eval(&[]);
-        let offer = SessionOffer::blind_pointer("shop.example", "https://pay.other.example", FrameKind::Iframe);
+        let offer = SessionOffer::blind_pointer(
+            "shop.example",
+            "https://pay.other.example",
+            FrameKind::Iframe,
+        );
         s.commit_with_session(&ev, Answer::AllowedSession, Some(&offer));
         assert!(s.session_grants().is_empty());
     }
@@ -1688,14 +1728,29 @@ mod session {
         action.ext.insert(Category::BlindPointer);
         let ev = s.evaluate(&full, &action);
         assert!(matches!(ev.decision, Decision::Ask(_)), "{ev:?}");
-        let facts = CardFacts::new("Mono", "shop.example", ActionDesc::Other, vec![Category::BlindPointer]);
+        let facts = CardFacts::new(
+            "Mono",
+            "shop.example",
+            ActionDesc::Other,
+            vec![Category::BlindPointer],
+        );
         assert!(!BrowserLevel::FullAuto.answers_itself(&ev.categories, &facts, ev.tier));
         assert!(s.offers_session_for(&key(), &ev, None));
-        assert!(!s.session_grant_covers(&key(), &ev, None), "first time: ask");
-        let offer = SessionOffer::blind_pointer("shop.example", "https://pay.other.example", FrameKind::Iframe);
+        assert!(
+            !s.session_grant_covers(&key(), &ev, None),
+            "first time: ask"
+        );
+        let offer = SessionOffer::blind_pointer(
+            "shop.example",
+            "https://pay.other.example",
+            FrameKind::Iframe,
+        );
         s.commit_with_session(&ev, Answer::AllowedSession, Some(&offer));
         let again = s.evaluate(&full, &action);
-        assert!(s.session_grant_covers(&key(), &again, None), "second time: covered");
+        assert!(
+            s.session_grant_covers(&key(), &again, None),
+            "second time: covered"
+        );
         // The conversation grant button is still never offered.
         assert!(!offers_conversation(&[Category::BlindPointer], false));
     }
@@ -1708,7 +1763,10 @@ mod session {
         assert!(!s.has_foreign_reads("shop.example"));
         s.note_read("https://news.example/a", "something read elsewhere");
         assert!(s.has_foreign_reads("shop.example"));
-        assert!(s.has_foreign_reads(""), "an unknown site counts every read as foreign");
+        assert!(
+            s.has_foreign_reads(""),
+            "an unknown site counts every read as foreign"
+        );
         s.begin_run("next");
         assert!(!s.has_foreign_reads("shop.example"));
         s.note_read("https://news.example/a", "something read elsewhere");
@@ -1718,13 +1776,18 @@ mod session {
 
     #[test]
     fn the_session_label_names_the_scope_in_both_languages() {
-        let offer = SessionOffer::blind_pointer("shop.example", "https://pay.other.example", FrameKind::Iframe);
+        let offer = SessionOffer::blind_pointer(
+            "shop.example",
+            "https://pay.other.example",
+            FrameKind::Iframe,
+        );
         assert_eq!(
             offer.label(Lang::En),
             "Always allow clicks inside this frame of shop.example in this session"
         );
         assert!(offer.label(Lang::Vi).contains("shop.example"));
-        let canvas = SessionOffer::blind_pointer("shop.example", "https://shop.example", FrameKind::Canvas);
+        let canvas =
+            SessionOffer::blind_pointer("shop.example", "https://shop.example", FrameKind::Canvas);
         assert!(canvas.label(Lang::En).contains("canvas"));
     }
 
@@ -1738,14 +1801,24 @@ mod session {
                 session_id: 1,
                 tool: "browser_mouse".into(),
                 tab: None,
-                facts: CardFacts::new("Mira", "shop.example", ActionDesc::Hover, vec![Category::BlindPointer]),
+                facts: CardFacts::new(
+                    "Mira",
+                    "shop.example",
+                    ActionDesc::Hover,
+                    vec![Category::BlindPointer],
+                ),
                 screenshot: None,
                 offer_conversation: false,
                 offer_session: offer,
             };
             let q = queue.clone();
             let handle = std::thread::spawn(move || {
-                q.ask(request, Duration::from_secs(5), Duration::from_millis(10), || {})
+                q.ask(
+                    request,
+                    Duration::from_secs(5),
+                    Duration::from_millis(10),
+                    || {},
+                )
             });
             let card = loop {
                 if let Some(c) = queue.pending().into_iter().next() {
@@ -1757,8 +1830,12 @@ mod session {
             handle.join().unwrap().1
         };
         assert_eq!(make(None), Outcome::Answered(UserAnswer::AllowOnce));
-        let offer = SessionOffer::blind_pointer("shop.example", "https://a.example", FrameKind::Iframe);
-        assert_eq!(make(Some(offer)), Outcome::Answered(UserAnswer::AllowSession));
+        let offer =
+            SessionOffer::blind_pointer("shop.example", "https://a.example", FrameKind::Iframe);
+        assert_eq!(
+            make(Some(offer)),
+            Outcome::Answered(UserAnswer::AllowSession)
+        );
     }
 
     #[test]
@@ -1768,9 +1845,15 @@ mod session {
             AuditDecision::for_answer(Answer::AllowedSession, false),
             AuditDecision::AskedAllowedSession
         );
-        assert_eq!(AuditDecision::AskedAllowedSession.as_str(), "asked_allowed_session");
+        assert_eq!(
+            AuditDecision::AskedAllowedSession.as_str(),
+            "asked_allowed_session"
+        );
         assert_eq!(AuditDecision::SessionGrant.as_str(), "session_grant");
-        assert_ne!(AuditDecision::SessionGrant.as_str(), AuditDecision::FullAuto.as_str());
+        assert_ne!(
+            AuditDecision::SessionGrant.as_str(),
+            AuditDecision::FullAuto.as_str()
+        );
         assert_eq!(Tier::Always.letter(), "K");
     }
 }
@@ -1789,11 +1872,17 @@ fn a_pointer_row_keeps_what_it_hit_and_the_command_in_the_summary_suffix() {
     assert!(stored.starts_with("click Next [resolved: "), "{stored}");
     let parsed = StoredSummary::parse(&stored);
     assert_eq!(parsed.body, "click Next");
-    assert_eq!(parsed.resolved.as_deref(), Some("link \"Pricing\" at (412, 318)"));
+    assert_eq!(
+        parsed.resolved.as_deref(),
+        Some("link \"Pricing\" at (412, 318)")
+    );
     assert_eq!(parsed.command.as_deref(), Some("pointer/mouse click"));
     // An old row (no suffix) reads with neither part.
     let old = StoredSummary::parse("click Next");
-    assert_eq!((old.body.as_str(), old.resolved, old.command), ("click Next", None, None));
+    assert_eq!(
+        (old.body.as_str(), old.resolved, old.command),
+        ("click Next", None, None)
+    );
     // The free text is cut before the suffix, never the other way round, and brackets in page
     // text cannot fake a suffix.
     let mut long = row(2_000, None).with_resolved("button \"A]B [x\" at (1, 2)");
@@ -1801,7 +1890,10 @@ fn a_pointer_row_keeps_what_it_hit_and_the_command_in_the_summary_suffix() {
     let stored = long.stored_summary();
     assert!(stored.chars().count() <= 1200);
     let parsed = StoredSummary::parse(&stored);
-    assert_eq!(parsed.resolved.as_deref(), Some("button \"A)B (x\" at (1, 2)"));
+    assert_eq!(
+        parsed.resolved.as_deref(),
+        Some("button \"A)B (x\" at (1, 2)")
+    );
     // The row writes and reads through the store.
     f.secrets.record_decision("mono-a", &long).unwrap();
     assert_eq!(f.secrets.recent_decisions("mono-a", 10).len(), 2);

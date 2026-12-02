@@ -268,7 +268,11 @@ fn point_info_of(v: &Value) -> Result<PointInfo, ()> {
         .filter(|a| !a.is_empty() && a.len() <= MAX_CHAIN)
         .ok_or(())?
         .iter()
-        .map(|p| p.as_str().map(|s| clean(s, MAX_PATH)).filter(|s| !s.is_empty()))
+        .map(|p| {
+            p.as_str()
+                .map(|s| clean(s, MAX_PATH))
+                .filter(|s| !s.is_empty())
+        })
         .collect::<Option<_>>()
         .ok_or(())?;
     let top = optional_element(&v["top"])?;
@@ -526,7 +530,12 @@ pub fn parse_gref(text: &str) -> Result<String, String> {
         .and_then(|r| r.strip_suffix(']'))
         .or_else(|| t.strip_prefix('@'))
         .unwrap_or(t);
-    let bad = || format!("`{}` is not a g ref (use g1 to g{MAX_CANDIDATES})", clean(text, 40));
+    let bad = || {
+        format!(
+            "`{}` is not a g ref (use g1 to g{MAX_CANDIDATES})",
+            clean(text, 40)
+        )
+    };
     let digits = t.strip_prefix('g').ok_or_else(bad)?;
     if digits.is_empty()
         || digits.len() > 3

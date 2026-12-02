@@ -112,7 +112,11 @@ fn existing_tools_behave_as_before_at_every_level() {
             assert_eq!(adopt == Verdict::Allow, level != BrowserLevel::ReadOnly);
             for action in ["list", "new", "select", "close"] {
                 let args = json!({"action": action, "url": "https://example.com/"});
-                assert_eq!(p.evaluate("browser_tabs", &args), Verdict::Allow, "{action}");
+                assert_eq!(
+                    p.evaluate("browser_tabs", &args),
+                    Verdict::Allow,
+                    "{action}"
+                );
             }
             for tool in ALWAYS_BLOCKED_TOOLS {
                 assert!(matches!(p.evaluate(tool, &json!({})), Verdict::Deny(_)));
@@ -148,7 +152,10 @@ fn disabled_tools_are_the_old_lists_plus_the_pointer_tools() {
             act.push("browser_upload");
         }
         assert_eq!(BrowserLevel::Act.disabled_tools_ardia_for(uploads), act);
-        assert_eq!(BrowserLevel::FullAuto.disabled_tools_ardia_for(uploads), act);
+        assert_eq!(
+            BrowserLevel::FullAuto.disabled_tools_ardia_for(uploads),
+            act
+        );
         let mut read_only = act.clone();
         read_only.extend(OLD_ACT);
         read_only.extend(POINTER);
@@ -177,7 +184,10 @@ fn pointer_tools_are_act_level_tools() {
             ));
             assert!(!policy(BrowserLevel::ReadOnly, uploads).offers(tool));
             for level in [BrowserLevel::Act, BrowserLevel::FullAuto] {
-                assert_eq!(policy(level, uploads).evaluate(tool, &json!({})), Verdict::Allow);
+                assert_eq!(
+                    policy(level, uploads).evaluate(tool, &json!({})),
+                    Verdict::Allow
+                );
                 assert!(policy(level, uploads).offers(tool));
             }
         }
@@ -324,8 +334,14 @@ fn every_classifier_name_is_known_to_the_tier_table() {
     assert_eq!(commands::classifier_name("browser_mouse"), "browser_click");
     assert_eq!(commands::classifier_name("browser_drag"), "browser_drag");
     assert_eq!(commands::classifier_name("browser_check"), "browser_click");
-    assert_eq!(commands::classifier_name("browser_press"), "browser_press_key");
-    assert_eq!(commands::classifier_name("browser_unheard_of"), APPROVAL_TOOL);
+    assert_eq!(
+        commands::classifier_name("browser_press"),
+        "browser_press_key"
+    );
+    assert_eq!(
+        commands::classifier_name("browser_unheard_of"),
+        APPROVAL_TOOL
+    );
 }
 
 #[test]
@@ -339,7 +355,11 @@ fn tab_action_tiers_are_unchanged() {
         ("release", Tier::Act),
         ("adopt_active", Tier::Refused),
     ] {
-        assert_eq!(tier_of("browser_tabs", &json!({"action": action})), tier, "{action}");
+        assert_eq!(
+            tier_of("browser_tabs", &json!({"action": action})),
+            tier,
+            "{action}"
+        );
     }
 }
 
