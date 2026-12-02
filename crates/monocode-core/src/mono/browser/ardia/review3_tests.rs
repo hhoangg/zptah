@@ -758,9 +758,21 @@ fn full_auto_still_asks_before_taking_over_the_users_own_tab() {
     let b = act_with(BrowserLevel::FullAuto, no_limits());
     b.on_login();
     with_user_tab(&b, "https://docs.example/page");
+    b.answer(Some(UserAnswer::Deny));
     let (error, text) = b.call("browser_tabs", json!({"action": "adopt_active"}));
-    assert!(!error, "{text}");
+    assert!(error && text.contains("Denied"), "{text}");
     assert_eq!(b.cards().len(), 1, "{:?}", b.cards());
+    assert!(matches!(
+        b.cards()[0].facts.action,
+        ActionDesc::TabTransfer { .. }
+    ));
+    assert_eq!(
+        b.rows_of("browser_tabs").last().unwrap().decision,
+        "asked_denied"
+    );
+    // The denial blocked it: the tab was not handed over.
+    let (_, listed) = b.call("browser_tabs", json!({"action": "list"}));
+    assert!(!listed.contains("docs.example"), "{listed}");
 }
 
 #[test]

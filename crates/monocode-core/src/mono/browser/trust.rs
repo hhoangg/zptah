@@ -111,23 +111,33 @@ impl BrowserLevel {
         match self {
             Self::ReadOnly => "Looks only: opens pages, reads them, takes screenshots, reads the console and scrolls. It cannot click, type or submit.",
             Self::Act => "Reads, clicks, types, fills forms and uploads files on its own, and asks you first only before risky steps such as payments, deletions, sending, posting and account changes. It never types passwords or one-time codes, and an upload always asks.",
-            Self::FullAuto => "Does everything Act for me does, and approves risky steps itself: sending, posting, uploading, downloading and deleting run without asking you. A payment, a card number, a banking or payment site, a change to a password, two-step verification or account recovery, taking over your own open browser tab, a browser rule you wrote to be asked, and any step a web page seems to be steering (a suspected prompt injection, or data taken from another site) still ask you, every time, and it still never types passwords or one-time codes. Every step it approves is written to the activity log.",
+            Self::FullAuto => "Does everything Act for me does, and approves risky steps itself: sending, posting, uploading, downloading and deleting run without asking you. A payment, a card number, a banking or payment site, a change to a password, two-step verification or account recovery, taking over your own open browser tab, sending a form again by reloading or going back to the page a form answered, saving a flow, a browser rule you wrote to be asked, and any step a web page seems to be steering (a suspected prompt injection, or data taken from another site) still ask you, every time, and it still never types passwords or one-time codes. Every step it approves is written to the activity log.",
         }
     }
 
     /// The warning shown with [`Self::FullAuto`] and before choosing it.
-    pub const FULL_AUTO_WARNING: &'static str = "Text on a web page can trick a Mono into acting (prompt injection). At Full auto it does not ask you first before ordinary sending, posting, uploading or deleting. Payments, banking sites, password, two-step verification and recovery changes, taking over your own open tab, and steps that look page-steered (a suspected prompt injection, or data taken from another site) still ask, but a trick zptah does not recognise could still make it send, post or delete because a page told it to. Use it only with a browser profile kept for this Mono, without your personal or work accounts.";
+    pub const FULL_AUTO_WARNING: &'static str = "Text on a web page can trick a Mono into acting (prompt injection). At Full auto it does not ask you first before ordinary sending, posting, uploading or deleting. Payments, banking sites, password, two-step verification and recovery changes, taking over your own open tab, sending a form again (reload or back onto the answer of a form), saving a flow, and steps that look page-steered (a suspected prompt injection, or data taken from another site) still ask, but a trick zptah does not recognise could still make it send, post or delete because a page told it to. Use it only with a browser profile kept for this Mono, without your personal or work accounts.";
 
     /// Whether a card about these categories is answered by the level itself, with no one asked:
     /// at [`Self::FullAuto`] every card except one about money, a change to the account's
     /// security, a rule of the user or a step the page is steering
     /// ([`super::risk::decide::full_auto_asks`]), one on a banking or payment site (whatever
     /// categories the caller found: some cards are built by hand, without the classifier), and
-    /// the one about taking over the user's own open tab, which is outside the Mono's profile.
+    /// the one about taking over the user's own open tab, which is outside the Mono's profile,
+    /// the one about sending a form again (a reload, back or forward onto the answer of a POST
+    /// is only ever asked about for that, and a POST is not safe to repeat), and the one about
+    /// saving a flow, which writes into the store the user shares.
     pub fn answers_itself(self, categories: &BTreeSet<Category>, facts: &CardFacts) -> bool {
         self == Self::FullAuto
             && facts.site_kind.is_none()
-            && !matches!(facts.action, ActionDesc::TabTransfer { .. })
+            && !matches!(
+                facts.action,
+                ActionDesc::TabTransfer { .. }
+                    | ActionDesc::Reload
+                    | ActionDesc::GoBack
+                    | ActionDesc::GoForward
+                    | ActionDesc::FlowSave { .. }
+            )
             && !categories
                 .iter()
                 .any(|c| super::risk::decide::full_auto_asks(*c))

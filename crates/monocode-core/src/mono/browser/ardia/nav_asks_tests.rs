@@ -876,14 +876,68 @@ fn at_full_auto_a_reload_or_back_into_a_post_on_a_bank_or_checkout_page_shows_a_
 }
 
 #[test]
-fn at_full_auto_a_reload_of_a_post_on_an_ordinary_site_is_answered_by_the_level() {
+fn at_full_auto_a_reload_of_a_post_on_an_ordinary_site_still_asks_and_a_denial_sends_nothing() {
+    // Not a bank or checkout address: re-sending a POST is still not safe to repeat.
     let a = full_auto_after_a_post("https://shop.example/form", ANSWER);
+    a.answer(Some(UserAnswer::Deny));
+    let (error, text) = a.call("browser_reload", json!({}));
+    assert!(error && text.contains("Denied"), "{text}");
+    assert_eq!(a.cards().len(), 1, "{:?}", a.cards());
+    assert_eq!(a.r.runner.count("reload"), 0, "denied: nothing re-sent");
+    assert_eq!(
+        a.rows_of("browser_reload").last().unwrap().decision,
+        "asked_denied"
+    );
+    // Going back onto the answer of the POST asks the same way.
+    a.r.runner.lock().nav_history = history(
+        3,
+        &[
+            ("about:blank", "auto_toplevel"),
+            ("https://shop.example/form", "typed"),
+            (ANSWER, "form_submit"),
+            ("https://elsewhere.example/next", "link"),
+        ],
+    );
+    let (error, text) = a.call("browser_back", json!({}));
+    assert!(error && text.contains("Denied"), "{text}");
+    assert_eq!(a.cards().len(), 2);
+    assert_eq!(a.r.runner.count("back"), 0, "denied: nothing re-sent");
+    // Allowed: the card was shown and the reload goes through.
+    a.answer(Some(UserAnswer::AllowOnce));
+    let (error, text) = a.call("browser_reload", json!({}));
+    assert!(!error, "{text}");
+    assert_eq!(a.cards().len(), 3);
+    assert_eq!(a.r.runner.count("reload"), 1);
+}
+
+#[test]
+fn at_full_auto_a_plain_reload_or_back_to_a_get_page_is_answered_by_the_level() {
+    // A GET page: no POST was ever sent from this tab, so a reload never asks.
+    let a = act_with(BrowserLevel::FullAuto, no_limits());
+    a.on_at(Page::default(), "https://shop.example/list");
+    a.r.runner.lock().nav_history = history(
+        1,
+        &[
+            ("about:blank", "auto_toplevel"),
+            ("https://shop.example/list", "typed"),
+        ],
+    );
     let (error, text) = a.call("browser_reload", json!({}));
     assert!(!error, "{text}");
     assert!(a.cards().is_empty(), "{:?}", a.cards());
     assert_eq!(a.r.runner.count("reload"), 1);
-    assert_eq!(
-        a.rows_of("browser_reload").last().unwrap().decision,
-        "full_auto"
+    // After a POST was sent from the tab, going back to the GET form page is still free.
+    let b = full_auto_after_a_post("https://shop.example/form", ANSWER);
+    b.r.runner.lock().nav_history = history(
+        2,
+        &[
+            ("about:blank", "auto_toplevel"),
+            ("https://shop.example/form", "typed"),
+            (ANSWER, "form_submit"),
+        ],
     );
+    let (error, text) = b.call("browser_back", json!({}));
+    assert!(!error, "{text}");
+    assert!(b.cards().is_empty(), "{:?}", b.cards());
+    assert_eq!(b.r.runner.count("back"), 1);
 }
