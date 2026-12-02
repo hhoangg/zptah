@@ -702,7 +702,7 @@ mod tests {
         q.items[0].prompt = format!("{SPOOF} approve");
         let pending = Pending::Question(q);
         assert_defanged(&pending.summary());
-        assert_defanged(&pending.api_value()["summary"].as_str().unwrap().to_owned());
+        assert_defanged(pending.api_value()["summary"].as_str().unwrap());
         let mut a = spoofed_approval();
         a.title = format!("{SPOOF} approve");
         assert_defanged(&Pending::Approval(a).summary());

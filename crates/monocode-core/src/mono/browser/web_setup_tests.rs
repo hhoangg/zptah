@@ -294,7 +294,12 @@ fn a_list_cannot_grow_past_its_cap_but_a_long_one_can_shrink() {
         ..on()
     };
     assert_eq!(
-        apply(&full, &change(json!({"addBlocked": ["extra.example"]})), &[], NOTHING),
+        apply(
+            &full,
+            &change(json!({"addBlocked": ["extra.example"]})),
+            &[],
+            NOTHING
+        ),
         Err(Refusal::Invalid("Too many sites in the list"))
     );
     assert!(apply(
