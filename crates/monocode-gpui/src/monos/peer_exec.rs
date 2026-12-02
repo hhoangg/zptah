@@ -8,21 +8,30 @@
 //! header, the source line and a fresh local proposal id; the Mono sends it with
 //! `sessions.send {proposalId}`, which `chief_check_bound` checks (and admits the peer again).
 use super::Monos;
-use crate::runtime::locked;
+use crate::runtime::{Database, locked};
 use gpui::{App, Context, Global};
 use monocode_core::mobile::{
-    audit::{self, PeerEvent, PeerRecord},
+    audit::{self, PeerEvent, PeerRecord, PeerSessionRecord},
     host::Device,
     peer_access::PeerDenylist,
-    peer_link::executor::{self, ExecutorData, SendContext, SendDecision, SourceMono},
-    peer_wire::{CommandSend, ProjectRef, Refusal, SendReply},
-    policy::PeerFlags,
+    peer_link::executor::{
+        self, ExecutorData, SendContext, SendDecision, SourceExchange, SourceMono,
+    },
+    peer_push::PushLimiter,
+    peer_wire::{
+        CommandNotice, CommandSend, ProjectRef, PushStatus, ReadSessionRequest, Refusal, SendReply,
+    },
+    policy::{Denial, PeerFlags},
     web_link::attached_host,
 };
 use monocode_core::mono::{
     self,
     peer_commands::{self, RevokeSweep},
 };
+use serde_json::Value;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 /// What the peer admission reads: the toggles, the confirmed peer rows and the deny list. The
 /// app reads them from the mobile host; a test installs a [`PeerAccessOverride`].
@@ -342,5 +351,254 @@ impl Monos {
             );
         }
         ended
+    }
+}
+
+// ---- peer.readSession ----
+
+/// The last `limit` exchanges of a local session, raw text, oldest first. A session of a remote
+/// project is never loaded here (that would reach over the network on the UI thread): it reads
+/// as having no text.
+pub(crate) fn session_exchanges(
+    store: &Database,
+    session: i64,
+    limit: usize,
+) -> Option<Vec<SourceExchange>> {
+    let db = locked(store).ok()?;
+    if db.remote_session(session).ok()?.is_some() {
+        return None;
+    }
+    let transcript = db.load(session).ok()?;
+    Some(
+        super::chief::last_exchanges(&transcript.rows, limit)
+            .into_iter()
+            .map(|(user, assistant)| SourceExchange { user, assistant })
+            .collect(),
+    )
+}
+
+/// Answers `peer.readSession` for the peer behind `row`: the core decides (grant, selection,
+/// cleaning) and this writes the audit line, ids only, for every call, allowed or refused.
+pub(crate) fn peer_read_session(
+    data: &dyn ExecutorData,
+    row: &Device,
+    flags: &PeerFlags,
+    params: &Value,
+) -> Result<monocode_core::mobile::peer_wire::ReadSessionResult, Denial> {
+    let peer_id = row.server_device_id.clone().unwrap_or_default();
+    let request: Option<ReadSessionRequest> = serde_json::from_value(params.clone()).ok();
+    let session_id = request.as_ref().map(|r| r.session_id);
+    let result = match &request {
+        Some(request) => executor::read_session(data, row, flags, request),
+        None => Err(Denial {
+            code: monocode_core::mobile::policy::Code::Unsupported,
+            error: "Invalid peer request".into(),
+        }),
+    };
+    let (event, reason) = match &result {
+        Ok(_) => (PeerEvent::ReadSession, None),
+        Err(denial) => (PeerEvent::ReadSessionRefused, Some(denial.code.as_str())),
+    };
+    audit::record_peer_session_event(&PeerSessionRecord {
+        event,
+        peer_id: &peer_id,
+        fingerprint: &row.fingerprint,
+        session_id,
+        proposal_id: None,
+        reason,
+    });
+    result
+}
+
+// ---- Pushes to the peers ----
+
+/// What this desktop, as an executor, has pushed to its peers. Memory only.
+#[derive(Default)]
+pub(crate) struct PeerPushState {
+    limiter: PushLimiter,
+    /// The busy flag of each session at the last look; a push goes out only when it changes.
+    busy: HashMap<i64, bool>,
+    /// The server peer ids the limiter holds state for.
+    known: HashSet<String>,
+    /// The last notice pushed for each local command, so one state is told once.
+    notices: HashMap<String, CommandNotice>,
+}
+
+/// Tests install this to see what would be pushed: (server peer id, envelope).
+#[derive(Clone, Default)]
+pub(crate) struct PeerPushLog(pub Rc<RefCell<Vec<(String, Value)>>>);
+impl Global for PeerPushLog {}
+
+fn push_out(peer_id: &str, envelope: Value, cx: &App) {
+    if let Some(log) = cx.try_global::<PeerPushLog>() {
+        log.0.borrow_mut().push((peer_id.to_owned(), envelope));
+        return;
+    }
+    if let Some(host) = attached_host() {
+        host.peer_push(Some(peer_id), envelope);
+    }
+}
+
+impl PeerAccess {
+    /// Whether any peer may be pushed to at all.
+    pub(crate) fn has_pushable(&self) -> bool {
+        !self.pushable_ids().is_empty()
+    }
+
+    /// The server peer ids that may be pushed to at all: a confirmed peer row, off the deny
+    /// list, while the feature is on.
+    fn pushable_ids(&self) -> HashSet<String> {
+        if !self.flags.enabled {
+            return HashSet::new();
+        }
+        self.rows
+            .iter()
+            .filter(|row| row.kind == monocode_core::mobile::DeviceKind::Peer)
+            .filter(|row| !self.deny.contains(&row.fingerprint))
+            .filter_map(|row| row.server_device_id.clone())
+            .collect()
+    }
+}
+
+impl Monos {
+    /// A session of this desktop flipped busy or idle: tells the confirmed peers that see it
+    /// (`executor::push_targets`: selection, confirmed, not denied, feature on), at most once per
+    /// change and within the per-peer cap (`PushLimiter`). The first look at a session only
+    /// records its state. A peer that is no longer served is forgotten, so a peer that comes
+    /// back is told afresh.
+    pub(crate) fn peer_push_flips(
+        &mut self,
+        data: &dyn ExecutorData,
+        now_ms: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(access) = current(cx) else {
+            return;
+        };
+        let pushable = access.pushable_ids();
+        let gone: Vec<String> = self
+            .peer_push
+            .known
+            .iter()
+            .filter(|id| !pushable.contains(*id))
+            .cloned()
+            .collect();
+        for id in gone {
+            self.peer_push.limiter.forget_peer(&id);
+            self.peer_push.known.remove(&id);
+        }
+        let mut next: HashMap<i64, bool> = HashMap::new();
+        let mut flips: Vec<(i64, bool)> = Vec::new();
+        for session in data.sessions() {
+            if let Some(before) = self.peer_push.busy.get(&session.id)
+                && *before != session.busy
+            {
+                flips.push((session.id, session.busy));
+            }
+            next.insert(session.id, session.busy);
+        }
+        self.peer_push.busy = next;
+        for (session, busy) in flips {
+            for peer in
+                executor::push_targets(data, &access.rows, &access.flags, &access.deny, session)
+            {
+                if !self
+                    .peer_push
+                    .limiter
+                    .offer_status(&peer, session, busy, now_ms)
+                {
+                    continue;
+                }
+                self.peer_push.known.insert(peer.clone());
+                let envelope = PushStatus {
+                    session_id: session,
+                    busy,
+                }
+                .envelope();
+                push_out(&peer, envelope, cx);
+            }
+        }
+    }
+
+    /// A command accepted from a primary changed state: tells that primary (and only it) with a
+    /// `peer.command.notice`, once per state, when the peer is still served. Best effort: the
+    /// primary also asks `peer.command.status`, which stays the truth.
+    pub(crate) fn peer_push_notice(&mut self, local_id: &str, cx: &mut Context<Self>) {
+        let Some((peer, notice)) = self
+            .roster
+            .peer_commands
+            .iter()
+            .find(|c| c.proposal.id == local_id)
+            .and_then(|c| {
+                CommandNotice::from_state(&c.remote_id, &c.proposal.state)
+                    .map(|notice| (c.peer_id.clone(), notice))
+            })
+        else {
+            return;
+        };
+        if self.peer_push.notices.get(local_id) == Some(&notice) {
+            return;
+        }
+        if self.peer_push.notices.len() >= 512 {
+            self.peer_push.notices.clear();
+        }
+        self.peer_push
+            .notices
+            .insert(local_id.to_owned(), notice.clone());
+        let Some(access) = current(cx) else {
+            return;
+        };
+        if !access
+            .pushable_ids()
+            .iter()
+            .any(|id| id.eq_ignore_ascii_case(&peer))
+        {
+            self.peer_push.limiter.forget_peer(&peer);
+            self.peer_push.known.remove(&peer);
+            return;
+        }
+        if !self.peer_push.limiter.offer_notice(&peer, self.peer_now()) {
+            return;
+        }
+        self.peer_push.known.insert(peer.clone());
+        push_out(&peer, notice.envelope(), cx);
+    }
+}
+
+/// The names of the primary desktops, by server peer id, for the lists that show where a
+/// command came from. Read once, so a list does not query the host per row.
+pub(crate) struct SourceNames(Vec<(String, String)>);
+
+impl SourceNames {
+    /// The name of the peer row with this id, or a plain fallback for one that is gone.
+    pub(crate) fn name_of(&self, peer_id: &str) -> String {
+        self.0
+            .iter()
+            .find(|(id, _)| id.eq_ignore_ascii_case(peer_id))
+            .map(|(_, name)| name.clone())
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| "Another desktop".into())
+    }
+}
+
+impl Monos {
+    /// The names of the confirmed peer rows now (a revoked row falls back to a plain label).
+    pub(crate) fn peer_source_names(&self, cx: &App) -> SourceNames {
+        SourceNames(
+            current(cx)
+                .map(|access| {
+                    access
+                        .rows
+                        .iter()
+                        .filter_map(|row| {
+                            Some((
+                                row.server_device_id.clone()?,
+                                monocode_core::mobile::web_link::session::clean_name(&row.name),
+                            ))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        )
     }
 }

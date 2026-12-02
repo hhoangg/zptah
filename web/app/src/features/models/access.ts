@@ -26,6 +26,12 @@ export const FULL_ACCESS_DISPLAY = {
   hint: "This browser cannot turn full access on or off.",
 } as const;
 
+/**
+ * Shown under the modes this browser may pick. Full access is deliberately not one of them: the desktop refuses
+ * it from every remote device, whatever its permission (`remote_access` in mobile_host.rs, H-03).
+ */
+export const FULL_ACCESS_OFFER_NOTE = "Full access can be set on the computer.";
+
 export function isFullAccess(mode: RuntimeMode | string | undefined): boolean {
   return mode === "full-access";
 }

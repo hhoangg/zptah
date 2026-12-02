@@ -144,6 +144,29 @@ pub(crate) enum LinkCommand {
     ResendAll,
     /// Fetch the server's grants again (a report was answered "gone").
     SyncGrants,
+    /// Send an unsolicited push envelope (`type: "push"`, no `rid`) to the ready sessions of
+    /// kind `Peer`: those of the peer with this server peer id, or all of them for `None`.
+    /// Only a session whose row is still confirmed, not denied and enabled gets it.
+    PeerPush {
+        peer_id: Option<String>,
+        envelope: Box<serde_json::Value>,
+    },
+}
+
+/// Which peer desktops have a socket in the room right now (the relay's `peer` control event),
+/// with a counter the app can wait on.
+struct PeerPresence {
+    online: Mutex<std::collections::BTreeSet<String>>,
+    changed: tokio::sync::watch::Sender<u64>,
+}
+
+impl Default for PeerPresence {
+    fn default() -> Self {
+        Self {
+            online: Mutex::default(),
+            changed: tokio::sync::watch::channel(0).0,
+        }
+    }
 }
 
 /// The identity facts Settings shows, cached so a refresh reads no database.
@@ -193,6 +216,8 @@ struct Shared {
     sync: grants::SyncGate,
     /// What each connected web tab shows (memory only).
     presence: Mutex<presence::PresenceTable>,
+    /// Which peer desktops are joined to the room (memory only, a hint, never authorization).
+    peer_presence: PeerPresence,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -271,6 +296,7 @@ impl WebLink {
         *lock(&self.shared.pairing) = None;
         lock(&self.shared.live).clear();
         lock(&self.shared.presence).clear();
+        self.peer_presence_clear();
         lock(&self.shared.requests).clear();
         lock(&self.shared.access_changes).clear();
         lock(&self.shared.hidden).clear();
@@ -343,6 +369,50 @@ impl WebLink {
     pub(crate) fn live_clear(&self) {
         lock(&self.shared.live).clear();
         lock(&self.shared.presence).clear();
+        // Without the relay connection the joined peers are not known any more.
+        self.peer_presence_clear();
+    }
+
+    /// Records that the peer with this relay device id joined (`true`) or left the room.
+    /// Notifies the listeners only when it changed. The id is kept lowercase.
+    pub(crate) fn peer_presence_set(&self, peer_id: &str, online: bool) {
+        let id = peer_id.to_ascii_lowercase();
+        let changed = {
+            let mut set = lock(&self.shared.peer_presence.online);
+            if online {
+                set.insert(id)
+            } else {
+                set.remove(&id)
+            }
+        };
+        if changed {
+            self.shared.peer_presence.changed.send_modify(|n| *n += 1);
+        }
+    }
+
+    pub(crate) fn peer_presence_clear(&self) {
+        let had = {
+            let mut set = lock(&self.shared.peer_presence.online);
+            let had = !set.is_empty();
+            set.clear();
+            had
+        };
+        if had {
+            self.shared.peer_presence.changed.send_modify(|n| *n += 1);
+        }
+    }
+
+    /// The relay device ids (lowercase) of the peers joined to the room, sorted.
+    pub(crate) fn peers_online(&self) -> Vec<String> {
+        lock(&self.shared.peer_presence.online)
+            .iter()
+            .cloned()
+            .collect()
+    }
+
+    /// A receiver whose value changes whenever a peer joins or leaves.
+    pub(crate) fn subscribe_peer_presence(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.shared.peer_presence.changed.subscribe()
     }
 
     /// A fresh command channel for a running relay loop; the earlier one, if

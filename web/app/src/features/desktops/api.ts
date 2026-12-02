@@ -13,6 +13,7 @@ import {
   GrantsResponse,
   HealthResponse,
   LinkPeerBody,
+  MovePeerBody,
   LinkPeerResponse,
   MonoResetTicketBody,
   MonoResetTicketResponse,
@@ -61,6 +62,7 @@ export const desktopEndpoints = {
   putGrant: endpoint("PUT", "/api/desktops/:id/grants/:deviceId", GrantResponse, PutGrantBody),
   peers: endpoint("GET", "/api/desktops/:id/peers", PeersResponse),
   linkPeer: endpoint("POST", "/api/desktops/:id/peers", LinkPeerResponse, LinkPeerBody),
+  movePeer: endpoint("POST", "/api/desktops/:id/peers/:peerId/move", LinkPeerResponse, MovePeerBody),
   putPeer: endpoint("PUT", "/api/desktops/:id/peers/:peerId", PeerResponse, PutPeerBody),
   selectionTicket: endpoint("POST", "/api/desktops/:id/grants/:deviceId/selection-ticket", SelectionTicketResponse),
   monoResetTicket: endpoint("POST", "/api/desktops/:id/grants/:deviceId/mono-reset-ticket", MonoResetTicketResponse, MonoResetTicketBody),
@@ -295,6 +297,17 @@ export async function linkPeer(queryClient: QueryClient, executorId: string, pri
   const linked = await withFreshAuth(() => apiFetch(desktopEndpoints.linkPeer, { params: { id: executorId }, body: { primaryDesktopId } }));
   await queryClient.invalidateQueries({ queryKey: desktopKeys.peers(executorId) });
   return linked;
+}
+
+/**
+ * Moves the executor's live link to another primary (fresh route): the old link is revoked and a new pending one is
+ * created in one step, so nothing is carried over and the executor confirms it again. The answer carries a new claim
+ * ticket, shown once like a link's. It is never stored or logged here.
+ */
+export async function movePeer(queryClient: QueryClient, executorId: string, peerId: string, primaryDesktopId: string): Promise<LinkedPeer> {
+  const moved = await withFreshAuth(() => apiFetch(desktopEndpoints.movePeer, { params: { id: executorId, peerId }, body: { primaryDesktopId } }));
+  await queryClient.invalidateQueries({ queryKey: desktopKeys.peers(executorId) });
+  return moved;
 }
 
 /** Revokes one peer link (fresh route): its token is revoked and its socket closed at once. */

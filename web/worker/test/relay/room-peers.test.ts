@@ -25,8 +25,8 @@ describe("a peer socket", () => {
     const desktop = await connectDesktop(f);
     const peer = await connectPeer(f.desktopId, f.peerToken);
     await peer.until(() => peer.ctrl().length === 1);
-    // The desktop learns of the peer like it learns of a device.
-    await desktop.until(() => desktop.ctrl().some((c) => (c as { event?: string; id?: string }).event === "joined" && (c as { id?: string }).id === f.peerId));
+    // The desktop learns of the peer through a peer event.
+    await desktop.until(() => desktop.ctrl().some((c) => (c as { t?: string; event?: string; id?: string }).t === "peer" && (c as { event?: string }).event === "joined" && (c as { id?: string }).id === f.peerId));
 
     peer.send(hs1(f.peerId, PEER_CHANNEL, 8));
     await desktop.until(() => desktop.ofType(FrameType.HS1).length === 1);
@@ -149,6 +149,57 @@ describe("a peer socket", () => {
     await desktop.until(() => desktop.ofType(FrameType.BYE).length === 1);
     expect(desktop.ofType(FrameType.BYE)[0]).toMatchObject({ deviceId: f.peerId, channel: PEER_CHANNEL });
     await desktop.until(() => desktop.ctrl().some((c) => (c as { event?: string }).event === "left"));
+    await closeAll(desktop);
+  });
+});
+
+describe("peer CTRL events to the desktop", () => {
+  type Ev = { t?: string; id?: string; event?: string };
+  const events = (desktop: Sock): Ev[] => desktop.ctrl().map((c) => c as Ev);
+
+  it("sends peer joined on connect and peer left on close, never a device event for a peer", async () => {
+    const f = await seedPeerRoom();
+    const desktop = await connectDesktop(f);
+    const peer = await connectPeer(f.desktopId, f.peerToken);
+    await desktop.until(() => events(desktop).some((e) => e.t === "peer" && e.id === f.peerId && e.event === "joined"));
+    peer.ws.close(1000);
+    await desktop.until(() => events(desktop).some((e) => e.t === "peer" && e.id === f.peerId && e.event === "left"));
+    expect(events(desktop).filter((e) => e.t === "device")).toEqual([]);
+    await closeAll(desktop);
+  });
+
+  it("replays a peer already in the room when the desktop socket attaches", async () => {
+    const f = await seedPeerRoom();
+    const first = await connectDesktop(f);
+    const peer = await connectPeer(f.desktopId, f.peerToken);
+    await first.until(() => events(first).some((e) => e.t === "peer" && e.event === "joined"));
+    const second = await connectDesktop(f);
+    await second.until(() => events(second).some((e) => e.t === "peer" && e.id === f.peerId && e.event === "joined"));
+    peer.ws.close(1000);
+    await closeAll(first);
+    await closeAll(second);
+  });
+
+  it("sends peer left when the peer is revoked", async () => {
+    const f = await seedPeerRoom();
+    const desktop = await connectDesktop(f);
+    const peer = await connectPeer(f.desktopId, f.peerToken);
+    await desktop.until(() => events(desktop).some((e) => e.t === "peer" && e.event === "joined"));
+    await roomStub(f.desktopId).revoke({ deviceId: f.peerId }, 4003);
+    expect(await peer.closed(1000)).toBe(4003);
+    await desktop.until(() => events(desktop).some((e) => e.t === "peer" && e.id === f.peerId && e.event === "left"));
+    expect(events(desktop).filter((e) => e.t === "device")).toEqual([]);
+    await closeAll(desktop);
+  });
+
+  it("still sends the device event for a browser and no peer event", async () => {
+    const f = await seedPeerRoom();
+    const desktop = await connectDesktop(f);
+    const browser = await connectDevice(f, f.deviceId);
+    await desktop.until(() => events(desktop).some((e) => e.t === "device" && e.id === f.deviceId && e.event === "joined"));
+    browser.ws.close(1000);
+    await desktop.until(() => events(desktop).some((e) => e.t === "device" && e.id === f.deviceId && e.event === "left"));
+    expect(events(desktop).filter((e) => e.t === "peer")).toEqual([]);
     await closeAll(desktop);
   });
 });

@@ -390,10 +390,37 @@ device may call **only** these; every other method, including every `chief.*`, a
 | `peer.hello` | read | `{proto, name}` (in the HS1 payload, as `session.rs:406`) | `{proto, desktopId, name, version}` |
 | `peer.roster` | read | `{}` | `{monos:[{monoId, name, status, projects:[{id,name}], canCommand}]}` limited to the selection |
 | `peer.status` | read | `{monoId?, project?, limit?}` | `{rows:[{sessionId, title, project, branch, busy, updatedAt, owners:[monoId]}], cut}` |
-| `peer.readSession` (phase 2, not in the MVP) | read | `{sessionId}` (only if the grant has `readSessions`) | last 3 exchanges, 4000 chars each |
+| `peer.readSession` (phase 2) | read | `{sessionId}` (only if the grant has `readSessions`) | `{sessionId, title, project, exchanges:[{user, assistant}]}`: last 3 exchanges, 4000 chars each, sanitized (one line per text) |
 | `peer.command.send` | control | `{proposalId, monoId, sessionId, instruction, createdAt}` | `{state:"queuedAtMono"}` or `{refused:reason}` |
 | `peer.command.status` | read | `{proposalId}` | `{state, reason?}` |
-| `peer.status.push` (phase 2) | executor to primary | `{sessionId, state}` | none |
+| `peer.status.push` (phase 2) | executor to primary, unsolicited | `{sessionId, state: "busy"\|"idle"}` | none |
+| `peer.command.notice` (phase 2) | executor to primary, unsolicited | `{proposalId, state, reason?}` | none |
+
+Phase 2 push design. A push is an envelope `{type:"push", method, params}` with no `rid`, sent over the
+same Noise transport to the ready (confirmed) Peer sessions only. It is **not** a `PEER_METHODS`
+entry (a primary cannot call it) and it is best effort: the primary applies a notice only to a
+non-terminal proposal of that executor and treats a status push as a hint with an age; a malformed
+or unknown push is dropped and never ends the link. `peer.command.status` stays the truth. The
+executor sends a status push only when a session inside the peer's selection flips busy or idle
+(coalesced, at most 20 per 10 s per peer, 256 tracked sessions per peer) and a notice only to the
+peer that sent the command (at most 40 per 10 s). The delivery notice is optional for the primary
+(nothing depends on it). Deviation from the first sketch: `state` of the status push is `busy` or
+`idle`, because a richer state would duplicate `peer.status` rows.
+
+`peer.readSession` is allowed for `read` and `control` peers alike when the row has `readSessions`.
+The grant reaches the primary as `capabilities: ["readSessions"]` in the executor's `state:
+confirmed` message (never from the server), so the primary refuses a remote `chief.readSession`
+without a round trip when the link lacks it. A session outside the selection and an unknown session
+give the same denial (no existence leak). Spec deviation: the 4000 char text is flattened to one
+line by the shared sanitizer.
+
+Further phase 2 deviations. (1) The executor detects busy flips on its 3 s housekeeping tick, not on the
+flip itself, so a push may lag by up to about 3 s. (2) "Allow session reads" is set in the Change
+dialog after a peer is confirmed, not in the first confirm dialog, so the first grant is always
+read-status only. (3) The executor's Chief lists `Roster.peer_commands` in its history and in
+`chief.commands` read only, marked with the source machine, outside `MAX_OPEN` and `MAX_HISTORY`;
+the Chief cannot cancel or edit them. (4) A status push dropped by the rate cap is not re-sent;
+`peer.status` is the truth.
 
 Limits: `instruction` at most `INSTRUCTION_MAX` (8000 chars, `chief.rs:39`); `proposalId` must pass
 `valid_proposal_id`. In the MVP the executor never sends file
@@ -513,8 +540,11 @@ ticket that exists only for 10 minutes after a fresh-passkey link.
   `expiresAt`; its lifetime ends with its token (revocation closes it).
 - `revoke` (`RevokeTarget`, `DesktopRoom.ts:24`) already takes a `deviceId`; the peer id goes in that
   field, with the same 30 day revocation list (`DesktopRoom.ts:49-53`).
-- Presence CTRL `{t:"device", ...}` messages (`frame.ts:158-162`) are unchanged. A peer-specific CTRL
-  event is not needed in the MVP: the executor learns of a peer from its HS1. It is a phase 2 item.
+- Presence CTRL `{t:"device", ...}` messages (`frame.ts:158-162`) are unchanged for browsers. Phase 2 adds
+  `{t:"peer", id, event:"joined"|"left"}` to the desktop socket for peer sockets, **instead of** the
+  `device` event phase 1 sent for them. It is a presence hint for Settings (online/offline), never an
+  authorization input. When a desktop socket attaches, the room replays `joined` for the peers already
+  in the room, so a relay reconnect does not leave them shown offline.
 - The executor still has exactly one desktop socket (`ROOM_QUOTAS.desktopSockets`), unchanged.
 
 ### Audit (server)
@@ -635,7 +665,7 @@ trust root.
   (`web/protocol/src/chief.ts:13-16`) is a `looseObject`, so a `desktopId` on a route does not break
   an older web client; the web client shows remote proposals read only, with "Confirm on the primary
   desktop".
-- Phase 4 adds a read-only machines page (roster and status via the primary).
+- Phase 4 adds a read-only machines page (roster and status via the primary, method `chief.machines`) and a Move action on the Linked desktops card (see the phased plan).
 
 ## Security model
 
@@ -825,8 +855,33 @@ revoke mid-flight, executor offline).
    a peer CTRL event, status push (`peer.status.push`), optional delivery notice, the executor's
    Chief history of remote commands.
 3. **Phase 3.** Offline queue on the primary, with expiry and one extra confirmation when the
-   executor returns (needs its own design: a queued command is a time-delayed click).
+   executor returns (a queued command is a time-delayed click). Designed in "Phase 3 design
+   addendum: offline queue" at the end of this file.
 4. **Phase 4.** Change of primary (move the link and re-confirm), web UI for machines (read only).
+   Design, as built:
+   - **Move** is one atomic server route, `POST /api/desktops/:executorId/peers/:peerId/move
+     {primaryDesktopId}` (fresh passkey, `web/worker/src/modules/peers/move.ts`). In one D1 batch it
+     revokes the old link and its peer tokens, replaces any earlier row of the new pair and creates a
+     new `pending` link with a new peer id and a claim ticket. If the insert does not happen, the old
+     link is untouched. Nothing is inherited: `permission` and `requested_permission` are null, the
+     executor shows the new primary's fingerprint and the owner picks the permission and the
+     selection again (the selection is required, so Confirm stays disabled until then). The server
+     writes one audit event, `peer.move` (ids only), instead of `peer.link` plus `peer.revoke`.
+     No D1 migration. The old primary sees the row `revoked` (pin and sealed token dropped, open
+     unsent remote proposals become `Refused("revoked")`); the new primary pastes the new ticket.
+   - **Deviation from Mitigation 8 for a move:** a server side revoke (which is what a move looks like
+     on the executor) does not put the old fingerprint on the local deny list, because that would
+     auto-revoke any primary that is unpaired and paired again. Moving the link back (A, B, A) gives
+     a fresh `pending` row that needs a full confirmation. Only a revoke or deny made on the executor
+     itself needs "Allow again". The web dialog says so.
+   - **Machines page (read only):** new read method `chief.machines {}` (Class::Read, same
+     `chief_visible` gate as `chief.profile`, never reachable by a Peer). It answers from the primary's
+     cache only (roster snapshots, last status rows, link state), with the age of each, capped (8
+     machines, 64 Monos, 150 rows and the byte cap per machine), cleaned again, not fenced (it is for
+     the owner's eyes, not a model). Web: `/d/:desktopId/monos/chief/machines`, linked from the Chief
+     profile; a desktop without the method shows "This desktop does not list other machines yet".
+     No control on the page changes anything. Data flow note for P-4: status rows the executor
+     granted to the primary now also reach the owner's browsers that may see the Chief.
 5. **Phase 5.** Start sessions and create Monos on an executor, under a separate permission
    (`peer.start`, mirroring `chief.proposeStart`), own review.
 6. **Phase 6, only if wanted.** Remote direct send to unowned sessions.
@@ -853,3 +908,116 @@ revoke mid-flight, executor offline).
 3. Is the 10 minute clock window acceptable, or should the executor use a server-issued nonce instead
    (more round trips, no clock dependence)?
 4. Maximum number of executors per primary in the MVP (the spec assumes 3 per overview call and no hard cap on links).
+
+## Phase 3 design addendum: offline queue
+
+Status: design for phase 3, reviewed on its own. It changes decision 5 and mitigation 9 only for a
+link the owner opted in; everything else in this spec holds. Line references are to the phase 1
+branch (`feat/multi-desktop-chief-phase1`).
+
+### Summary
+
+At Send, an executor that is offline normally gives `refused("offline")` and nothing is kept
+(mitigation 9). With the new per-executor switch **"Queue commands while this desktop is offline"**
+(off by default), the primary instead keeps the command on its own card as `QueuedOffline`. **Nothing
+is written to any link and nothing exists on the executor** while it waits. When the executor is
+back, the card becomes `AwaitingReconfirm` and shows everything again, freshly drawn, with a button
+**"Confirm and send now"**. Only that second click sends `peer.command.send`, with a new `createdAt`.
+The first click is a request to queue, not a confirmation to send. A queued command never runs
+without the second, fresh click.
+
+### Decisions
+
+1. **Executor and wire are unchanged.** The executor sees an ordinary `peer.command.send` made at the
+   time of the second click, with `createdAt` set then. Its policy re-check, clock window,
+   idempotency, rate cap and revoke sweep all apply as before, so the executor needs no change and
+   cannot be tricked by a queue it never sees. The queue lives only in the primary's
+   `Roster.chief.proposals`.
+2. **Opt-in per link, default off.** `ExecutorLink.queue_offline` (`peer-links` setting, a new
+   `#[serde(default)]` field an old build ignores). The switch is in Settings > Chief > Desktops. It
+   is not reachable by the model (`chief_call` has no action for it), by the web app, or by any
+   `peer.*` or mobile method.
+3. **Two new primary-only states, both non-terminal and never used on an executor.**
+   `QueuedOffline` (waiting for the executor to return) and `AwaitingReconfirm` (executor back, card
+   waiting for the second click). `is_open()` stays "AwaitingOwner only", so Edit and the old Send
+   button never apply to them, and a queued command cannot be edited (cancel and ask again; the
+   confirmed text stays verbatim). `Cancel` is allowed from both. A queued proposal does not count
+   toward `MAX_OPEN` but has its own caps (see Limits).
+4. **A queue record on the proposal.** `Proposal.queue: Option<QueueInfo>` with `queued_at`,
+   `expires_at`, `peer_id` (the `desktop_peers` row the link used) and `executor_key` (the pinned key,
+   base64url). It is `#[serde(default, skip_serializing_if = "Option::is_none")]`, so an old roster
+   loads unchanged. An older build cannot parse the new state strings and fails to load the whole
+   `mono-roster` document (as it already would for `QueuedAtPeer` and `Unknown` of phase 1), so
+   downgrading past this phase needs the queue empty. The link switch lives in `peer-links`, which
+   an old build ignores.
+
+### Threats and how the design answers them
+
+| # | Threat | Answer |
+|---|---|---|
+| Q-1 | **Stale command executed later.** The owner clicked Send hours ago, the world changed, the command now does harm. | The first click sends nothing. The second click is a new decision on a freshly drawn card: machine, Mono, session (id, title, project, branch as they were when proposed, the executor has no fresher feed in phase 1), the **full text**, the time it was queued and when it expires. The second click cannot be skipped, batched or made by the model. |
+| Q-2 | **Expiry.** A command that waits forever. | `expires_at = queued_at + QUEUE_TTL_MS` (60 minutes). Checked on every tick, at load and again at the second click. An expired command becomes `Refused("expired")`, terminal, and is never sent. Expiry is checked before every other check at the click. |
+| Q-3 | **Re-confirmation is a rubber stamp.** The owner double-clicks the first Send and hits the second button by accident, or the card changes under the cursor. | The second button exists only in `AwaitingReconfirm`, sits left of the spacer beside Cancel, away from where Send was, and is not drawn as the primary button and has no keybinding or default focus. No OS notification, tray item or web or mobile surface can reconfirm. The manager remembers the **digest** and the time of the card as last drawn (`peer.queue_shown`). A click is accepted only when the current digest equals the drawn digest (machine, executor key, Mono id and name, session id, title, project, branch, text, `queued_at`) and the card was visible for at least `RECONFIRM_MIN_VISIBLE_MS` (1 second). Otherwise the click is refused with "The card changed, check it again" and the card is redrawn. Only the desktop card path records "shown", and only while the Chief's chat exists; opening the Chief panel restarts the visible clock; the web and mobile renders never record it. Residual: the check cannot know that the window is in front; the minimum visible time and the digest bound a blind click, not an inattentive one. |
+| Q-4 | **Ordering.** Two queued commands for one session run in the wrong order, or all at once. | While a command for an (executor, session) is queued, no second one can be proposed for that session, and the first-click Send of an already open proposal for it is refused ("an earlier command is queued"), so a direct Send can never run before a queued command. As defense in depth the core also offers only the oldest queued command of a session, and nothing while an earlier one for that session is `QueuedAtPeer` or `Unknown` (answer missing). There is no "send all": each command needs its own click. |
+| Q-5 | **Idempotency / double send.** A second click, a retry, or a restart sends the same command twice. | The second click moves `AwaitingReconfirm -> QueuedAtPeer`, and the proposal is stored in memory **before** the write (phase 1 stores after it); the save is asynchronous, so a crash inside that short window can reload `AwaitingReconfirm` and offer the command once more, which still needs a click and the executor dedupes the proposal id; a quit after the save loads it as `Unknown` and `peer.command.status` decides. A second click finds another state and is refused. The proposal id is the same one that was queued, the executor dedupes `(peerId, proposalId)` as in phase 1, and a lost answer goes to `Unknown` and `peer.command.status`, never a resend. A write that fails with nothing written returns the card to `QueuedOffline` unconfirmed (never sent); a request the link cannot carry at all (`invalid`) ends it. |
+| Q-6 | **Revoke while queued.** The owner revokes the pairing, or the executor does, while commands wait. | The primary drops every queued command of that link when it sees the link `Revoked` or removed (`revoked`), switched off or its queue switch turned off (`changed`), reset to `Pending` or the key blocked, a different `peer_id` or a different pinned key (`relinked`). Checked on every tick and at the second click, so an offline revoke is applied when the link comes back and again before any send. Nothing was on the executor, so there is nothing to sweep there; if a revoke slips past, the executor refuses the fresh send (`revoked`, `notAccepting`, `readOnly`) as in phase 1. |
+| Q-7 | **Primary restart.** The queue survives a quit, then fires at login. | The queue is stored with the proposal. On load `AwaitingReconfirm` becomes `QueuedOffline` (a card is re-drawn after a fresh roster, never kept from before the quit), expiry is applied, and any queued command still within its TTL waits for the second click. Nothing is sent on load or on reconnect. With the Chief turned off the queue does nothing: no offer is made, an offer already made is withdrawn, the second click is refused and Send does not queue. |
+| Q-8 | **Executor returns with a different roster, key or permission.** The Mono is gone, owns different sessions, has no `canCommand`, or the machine is a different one. | A command leaves `QueuedOffline` only after a **fresh** roster: one answered during the current connection (an in-memory flag of the hub, cleared whenever the link leaves `Connected`; a stored snapshot or one from an earlier connection never counts). Then the app re-runs the same routing as at propose: the same Mono must still be an owner of the session, `canCommand` must be true, the permission must be `control`, and the link's `peer_id` and pinned key must equal the queued ones. Any failure drops the command to a `Refused` reason (`changed`, `readOnly`, `relinked`) and it is not offered for confirmation. Deviation: the session's title, project and branch are not re-read (the roster carries ids only and a status read needs a Chief call); the card shows the values stored at propose time and the executor re-checks the session against its selection on send (`notSelected`, `unknownSession`). The same checks run again at the second click. |
+| Q-9 | **Clock skew and clock jumps.** A wrong clock extends or shortens the TTL, or backdates a command. | Queue time and expiry use only the primary's wall clock, read twice on the same machine; the executor's clock is never involved in the TTL. A clock that moved back by more than `QUEUE_SKEW_TOLERANCE_MS` (60 seconds) before `queued_at`, or behind the latest time a queue pass already saw in this run, makes the command `Refused("clock")` (fail closed), so a rollback cannot stretch a deadline. The high-water time is in memory only; after a restart the check against `queued_at` remains. A suspended machine ages normally because the wall clock advances. The executor's own clock window applies to the fresh `createdAt` unchanged. |
+| Q-10 | **Queue as a flood or hidden backlog.** | At most `QUEUE_MAX_PER_EXECUTOR` (3) and `QUEUE_MAX_TOTAL` (5) queued commands. A new Send that would exceed the cap is refused with an error on the card, nothing stored and the card stays open. |
+| Q-12 | **Owner away when the card turns `AwaitingReconfirm`.** | Nothing happens until a click; there is no notification action. The TTL ends the card. |
+| Q-13 | **The executor fakes its roster to trigger an offer.** | It only makes the card ask for a click; the executor still re-checks everything on send. |
+| Q-14 | **Chief turned off and on within the TTL.** | Proposals are the Chief's records; the same expiry, link and click rules apply to whatever is loaded. |
+| Q-11 | **Only the desktop can confirm.** | The web Send path keeps refusing remote proposals (`needs_desktop`); the second click is only the desktop card button (`ChiefClick::Reconfirm`). No mobile or web method, no `chief.*` action, can queue, promote or reconfirm. A test checks that no `METHODS` or `PEER_METHODS` entry names a queue or reconfirm method, and that the Chief refuses `chief.reconfirm`, `chief.queue` and `peer.command.send`. |
+
+### Flow
+
+1. The Chief proposes as in P3. The card shows Send/Edit/Cancel.
+2. Send while the executor is `Offline` or `Connecting`, queueing on for that link, the last roster
+   snapshot still showing the same Mono as an owner with `canCommand`, and caps free:
+   `AwaitingOwner -> QueuedOffline`, `confirmed_at` stays `None`, `queue` is set, audit
+   `peer_command_queued`. The chip reads "Queued, waiting for <machine>" and the card note gives
+   the queued time and the expiry time (absolute local times). Send while the link is `Pending`,
+   `Revoked`, switched off or has no snapshot is refused as in phase 1. Send while `Connected` is the
+   phase 1 path, unchanged.
+3. The tick (`peer_queue_tick`) runs expiry and link checks for all queued commands. When the link
+   is `Connected` with a fresh roster and the checks of Q-8 pass, and the command is the oldest of
+   its session (Q-4): `QueuedOffline -> AwaitingReconfirm`. If the link drops before the click,
+   `AwaitingReconfirm -> QueuedOffline`.
+4. The second click (`chief_reconfirm`) re-runs expiry, the link and roster checks, the digest and
+   visibility check (Q-3), then `AwaitingReconfirm -> QueuedAtPeer` with `confirmed_at = now`,
+   audit `peer_command_reconfirmed`, and writes `peer.command.send` with `createdAt = now`. From here
+   the phase 1 states apply.
+5. Every drop (expiry, revoke, change, clock, cancel) is a terminal state with a reason, shown on the
+   card, audited as `peer_queue_dropped` with the reason (`cancelled` for the owner's Cancel), and recorded in `commands.jsonl`.
+
+### Limits and constants
+
+`QUEUE_TTL_MS = 60 * 60_000`, `QUEUE_MAX_PER_EXECUTOR = 3`, `QUEUE_MAX_TOTAL = 5`,
+`QUEUE_SKEW_TOLERANCE_MS = 60_000`, `RECONFIRM_MIN_VISIBLE_MS = 1_000`. All in
+`mono/peer_queue.rs`; none is user configurable in phase 3.
+
+### Deviations from the spec above
+
+- Mitigation 9 ("offline means refuse, no queue") and the Failure modes row "Executor offline" hold
+  only while `queue_offline` is off, which is the default and the only state on upgrade.
+- Decision 5 ("no queue in the MVP") is the MVP rule; phase 3 adds this queue, on the primary only.
+- Primary quits: phase 1 says open remote proposals stay `awaitingOwner`; a queued one stays
+  `QueuedOffline` (never `awaitingOwner`, never sent without the second click).
+
+### Test plan (phase 3)
+
+Core (`mono/peer_queue/tests.rs`, injected `now`): every transition and its refusals; expiry
+boundary (exactly at, one before); clock backwards beyond and within the tolerance; FIFO per session
+across cancel and expiry; caps; digest changes with each field; `fix_interrupted` turns
+`AwaitingReconfirm` into `QueuedOffline`; serde round trip with and without `queue`; old roster loads.
+Policy: no `METHODS`, `PEER_METHODS` or Chief allow list entry can queue or reconfirm.
+GPUI (`monos/peer_queue_tests.rs`, fake link, fixed clock): Send offline with the switch off is
+`refused("offline")`; with it on is `QueuedOffline` and the fake link records **no write**; the
+executor returning promotes only after a fresh roster; no write happens on return; the second click
+writes once with `createdAt` of the click; a changed digest, a too early click, an expired command, a
+changed Mono, a lost `control`, a changed peer id or key, a revoked link and a second click are each
+refused with no write; FIFO per session; cancel from both states; offline again before the click
+returns to `QueuedOffline`; restart (rebuilt manager) keeps `QueuedOffline` and resets
+`AwaitingReconfirm`; the web Send path and `chief_confirm` on a queued card refuse; queue caps.
+Web: `stateText` for the two new states.

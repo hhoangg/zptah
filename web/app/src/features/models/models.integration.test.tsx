@@ -11,7 +11,9 @@ import type { UsageLimit } from "@monoptah/protocol";
 import { SessionConfigureParamsSchema } from "@monoptah/protocol";
 import { makeCatalog } from "./fixtures";
 
+// `session.configure` goes through `mutateAsync`; `mutate` records those calls, and `configureResult` is what the desktop answers.
 const mutate = vi.fn();
+let configureResult: (recorded: unknown) => Promise<unknown> = () => Promise.resolve({});
 const mutateAsync = vi.fn(async () => ({}));
 const queryState: { data: unknown; isError: boolean; isPending: boolean; error: null; refetch: () => void } = { data: undefined, isError: false, isPending: false, error: null, refetch: () => refetch() };
 const queryParams: Array<[string, unknown]> = [];
@@ -24,7 +26,7 @@ vi.mock("@/data", async (importOriginal) => ({
     queryParams.push([method, params]);
     return method === "models.list" ? queryState : { data: { accounts: {} }, isError: false, isPending: false, error: null };
   },
-  useLinkMutation: (method: string) => ({ mutate: (params: unknown, options?: unknown) => mutate(method, params, options), mutateAsync: (params: unknown) => (mutateAsync as (m: string, p: unknown) => Promise<unknown>)(method, params), isPending: false, error: null }),
+  useLinkMutation: (method: string) => ({ mutate: (params: unknown, options?: unknown) => mutate(method, params, options), mutateAsync: (params: unknown) => (method === "session.configure" ? configureResult(mutate(method, params, undefined)) : (mutateAsync as (m: string, p: unknown) => Promise<unknown>)(method, params)), isPending: false, error: null }),
 }));
 vi.mock("@/link", async (importOriginal) => ({
   ...(await importOriginal<typeof LinkModule>()),
@@ -37,7 +39,7 @@ import { getPersistAdapter, MemoryPersistAdapter, registerPersistAdapter } from 
 import { clearSlots, getSlot } from "@/ui/slots";
 import { startingSelection, loadDefaultModels, parseDefaultModels, saveDefaultModels, EMPTY_DEFAULTS } from "./defaultModel";
 import { DefaultModelSection } from "./DefaultModelSection";
-import { CONFIGURE_DEBOUNCE_MS, useSessionConfigure, useUsageLimitActions } from "./hooks";
+import { CONFIGURE_DEBOUNCE_MS, SAVED_NOTICE_MS, useSessionConfigure, useUsageLimitActions } from "./hooks";
 import { ModelControls } from "./ModelControls";
 import { currentSelection } from "./modelSettings";
 
@@ -56,6 +58,7 @@ beforeAll(() => {
 beforeEach(() => {
   mutate.mockClear();
   mutateAsync.mockClear();
+  configureResult = () => Promise.resolve({});
   refetch.mockClear();
   linkStatus.value = "ready";
   queryParams.length = 0;
@@ -188,7 +191,7 @@ describe("ModelControls account intent", () => {
 });
 
 describe("useSessionConfigure", () => {
-  it("keeps an account pick through a later change in the same debounce, and refreshes the catalog", () => {
+  it("keeps an account pick through a later change in the same debounce, and refreshes the catalog", async () => {
     vi.useFakeTimers();
     try {
       const client = new QueryClient();
@@ -203,10 +206,9 @@ describe("useSessionConfigure", () => {
         vi.advanceTimersByTime(CONFIGURE_DEBOUNCE_MS);
       });
       expect(mutate).toHaveBeenCalledTimes(1);
-      const [, params, options] = mutate.mock.calls[0]! as [string, unknown, { onSuccess: () => void }];
+      const [, params] = mutate.mock.calls[0]! as [string, unknown];
       expect(params).toMatchObject({ modelSettings: { effort: "high" }, providerAccountId: "work", switchAccount: true });
-      expect(invalidate).not.toHaveBeenCalled();
-      options.onSuccess();
+      await act(async () => {});
       expect(invalidate).toHaveBeenCalledWith({ queryKey: ["link", "dk1", "models.list"] });
       // The pick was sent: the next change is a plain one again.
       act(() => {
@@ -214,6 +216,81 @@ describe("useSessionConfigure", () => {
         vi.advanceTimersByTime(CONFIGURE_DEBOUNCE_MS);
       });
       expect("switchAccount" in (mutate.mock.calls[1]![1] as object)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("writes the pick into the cached catalog at once and reads the desktop's answer back when it fails", async () => {
+    const client = new QueryClient();
+    const key = ["link", "dk1", "models.list", { conversationId: "c1" }];
+    const other = ["link", "dk1", "models.list", { conversationId: "c2" }];
+    client.setQueryData(key, makeCatalog());
+    client.setQueryData(other, makeCatalog());
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    configureResult = () => Promise.reject(new Error("The desktop refused"));
+    const failures: string[] = [];
+    vi.useFakeTimers();
+    try {
+      const { result } = renderHook(() => useSessionConfigure("c1", (message) => failures.push(message)), {
+        wrapper: ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+      });
+      act(() => result.current.configure({ harness: "claude", model: "sonnet", modelSettings: { effort: "high" } }));
+      // Before anything is sent the cache already holds the pick, for this session only.
+      expect(client.getQueryData<ReturnType<typeof makeCatalog>>(key)?.current).toMatchObject({ model: "sonnet", modelSettings: { effort: "high" } });
+      expect(client.getQueryData<ReturnType<typeof makeCatalog>>(other)?.current.model).toBe("opus");
+      expect(result.current.status).toBe("saving");
+      act(() => {
+        vi.advanceTimersByTime(CONFIGURE_DEBOUNCE_MS);
+      });
+      await act(async () => {});
+      expect(failures).toEqual(["The desktop refused"]);
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ["link", "dk1", "models.list"] });
+      expect(result.current.status).toBe("idle");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("is saving until the desktop answers, then Saved for a moment", async () => {
+    vi.useFakeTimers();
+    try {
+      let answer: () => void = () => {};
+      configureResult = () => new Promise((resolve) => (answer = () => resolve({})));
+      const { result } = renderHook(() => useSessionConfigure("c1"), { wrapper: wrap });
+      expect(result.current.status).toBe("idle");
+      act(() => result.current.configure({ harness: "claude", model: "sonnet", modelSettings: {} }));
+      expect(result.current.status).toBe("saving");
+      act(() => {
+        vi.advanceTimersByTime(CONFIGURE_DEBOUNCE_MS);
+      });
+      expect(result.current.status).toBe("saving");
+      await act(async () => answer());
+      expect(result.current.status).toBe("saved");
+      act(() => {
+        vi.advanceTimersByTime(SAVED_NOTICE_MS);
+      });
+      expect(result.current.status).toBe("idle");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("still sends, and refreshes the catalog, when the screen unmounts before the debounce ends", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new QueryClient();
+      const invalidate = vi.spyOn(client, "invalidateQueries");
+      const { result, unmount } = renderHook(() => useSessionConfigure("c1"), {
+        wrapper: ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+      });
+      act(() => result.current.configure({ harness: "claude", model: "sonnet", modelSettings: {} }));
+      unmount();
+      expect(mutate).toHaveBeenCalledTimes(1);
+      expect(mutate.mock.calls[0]![1]).toMatchObject({ conversationId: "c1", model: "sonnet" });
+      // The old code relied on `mutate`'s per-call onSuccess, which React Query drops after unmount.
+      await act(async () => {});
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ["link", "dk1", "models.list"] });
     } finally {
       vi.useRealTimers();
     }

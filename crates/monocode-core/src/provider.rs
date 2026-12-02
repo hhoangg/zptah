@@ -28,6 +28,8 @@ mod compaction;
 pub(crate) mod devin;
 mod discovery;
 mod follow_up;
+mod goal;
+pub use goal::runs_goal;
 mod intake;
 mod kind;
 mod lifecycle;
@@ -74,6 +76,8 @@ mod questions;
 mod rewind;
 mod tasks;
 pub use rewind::{rewind_last_turn, supports_rewind, RewindError};
+#[cfg(test)]
+mod goal_tests;
 #[cfg(all(test, unix))]
 mod text_tests;
 #[cfg(all(test, unix))]
@@ -209,6 +213,8 @@ pub enum Event {
     /// What the turn still waits on after the provider yielded; empty clears it.
     Background(Vec<BackgroundTask>),
     UsageLimited(crate::usage::Limit),
+    /// How the run ended for the session's goal (`/goal`): met, not met or unconfirmed.
+    Goal(crate::goal::Outcome),
     Interjection {
         text: String,
         custom_type: String,
@@ -373,6 +379,20 @@ struct Protocol {
     previous_turn: Option<String>,
     interrupt_id: Option<String>,
     claude_prompt_sent: bool,
+    /// The run still has to write `/goal` before its prompt.
+    goal_set_pending: bool,
+    /// The goal is running and this run counts its turns and reads its outcome.
+    goal_active: bool,
+    goal_turns: u32,
+    goal_last_message: Option<String>,
+    /// Claude reported the goal unmet (`active_goal` with a value) or met (`active_goal` null).
+    goal_seen: bool,
+    goal_cleared: bool,
+    goal_last_reason: Option<String>,
+    /// Claude's own notice that the goal was cleared by an error or paused.
+    goal_note: Option<String>,
+    /// The run ended at the turn limit: its process is not reused.
+    goal_stopped: bool,
     claude_result_seen: bool,
     /// Steers written to stdin that the CLI has not replayed back yet. It takes
     /// one at the next tool boundary, or else runs it after the current request
@@ -410,7 +430,21 @@ struct Protocol {
 }
 impl Protocol {
     fn new(request: Request) -> Self {
+        let goal_run = goal::runs_goal(
+            request.kind,
+            request.provider_id.as_deref(),
+            &request.settings,
+        );
         Self {
+            goal_set_pending: goal_run,
+            goal_active: goal_run,
+            goal_turns: 0,
+            goal_last_message: None,
+            goal_seen: false,
+            goal_cleared: false,
+            goal_last_reason: None,
+            goal_note: None,
+            goal_stopped: false,
             request,
             initialized: false,
             compact: false,
@@ -593,6 +627,9 @@ impl Protocol {
             {
                 self.compaction(None, ToolState::Completed, &mut events);
             }
+        }
+        if self.goal_observe(&v, &mut events, stdin) {
+            return Ok(events);
         }
         if let Some(commands) = self.command_updates(&v) {
             events.push(Event::Commands(commands));
@@ -1115,6 +1152,7 @@ impl Protocol {
                             && self.activities.claude_pending.is_empty()
                             && self.claude_resume_at.is_none()
                         {
+                            events.extend(self.goal_finish());
                             events.push(Event::Done);
                             self.done = true;
                         } else if self.claude_unstarted_steers.is_empty() {

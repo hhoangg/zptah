@@ -24,7 +24,7 @@ fn note_text(note: &str) -> String {
 
 /// The machine and the Mono of a proposal routed through another desktop, as the owner reads
 /// them: from the stored link and its last roster snapshot, cleaned, never from model text.
-fn remote_names(proposal: &Proposal, hub: &PeerHub) -> Option<(String, String)> {
+pub(super) fn remote_names(proposal: &Proposal, hub: &PeerHub) -> Option<(String, String)> {
     let Route::ViaMono {
         mono_id,
         desktop_id: Some(desktop),
@@ -74,11 +74,39 @@ fn chip(proposal: &Proposal, roster: &Roster, hub: &PeerHub) -> (String, ChiefTo
         {
             ("Offline, not sent".into(), ChiefTone::Bad)
         }
+        ProposalState::Refused(reason)
+            if proposal.queue.is_some()
+                && proposal.confirmed_at.is_none()
+                && proposal.route.remote_desktop().is_some() =>
+        {
+            (
+                format!("Queued command dropped, not sent: {reason}"),
+                ChiefTone::Bad,
+            )
+        }
+        // The link ended for good (moved to another primary, revoked, unlinked): nothing was sent.
+        ProposalState::Refused(reason)
+            if reason == "revoked" && proposal.route.remote_desktop().is_some() =>
+        {
+            ("Desktop link revoked, not sent".into(), ChiefTone::Bad)
+        }
         ProposalState::Refused(reason) => (format!("Refused: {reason}"), ChiefTone::Bad),
         ProposalState::NotAttempted => ("Not sent".into(), ChiefTone::Quiet),
         ProposalState::Failed(reason) => (format!("Failed: {reason}"), ChiefTone::Bad),
         ProposalState::Cancelled => ("Cancelled".into(), ChiefTone::Quiet),
         ProposalState::QueuedAtPeer => ("Waiting for the executor".into(), ChiefTone::Wait),
+        ProposalState::QueuedOffline => {
+            let machine =
+                remote_names(proposal, hub).map_or_else(|| "the desktop".to_owned(), |(m, _)| m);
+            (
+                format!("Queued, not sent. Waiting for {machine}"),
+                ChiefTone::Wait,
+            )
+        }
+        ProposalState::AwaitingReconfirm => (
+            "Desktop is back. Confirm again to send".into(),
+            ChiefTone::Wait,
+        ),
         ProposalState::Unknown => (
             "No answer yet, checking with the other desktop".into(),
             ChiefTone::Wait,
@@ -215,6 +243,7 @@ impl Monos {
         let result = match click {
             ChiefClick::Send => self.chief_confirm(id, Surface::Desktop, None, cx),
             ChiefClick::Cancel => self.chief_cancel(id, cx),
+            ChiefClick::Reconfirm => self.chief_reconfirm(id, cx),
             ChiefClick::Edit => {
                 let text = self
                     .chief_proposals()
@@ -291,13 +320,15 @@ impl Monos {
         let mut relays = full.clone();
         if enabled {
             for proposal in self.chief_proposals().to_vec() {
+                let (queue_notes, reconfirm) =
+                    self.peer_queue_card(&proposal, self.peer_now(), self.chief_chat.is_some());
                 let notes = if proposal.is_open() {
                     self.chief_card_notes(&proposal, cx)
                         .into_iter()
                         .map(note_text)
                         .collect()
                 } else {
-                    Vec::new()
+                    queue_notes
                 };
                 let (state, tone) = chip(&proposal, &self.roster, &self.peer.hub);
                 let card = ChiefCard {
@@ -309,6 +340,8 @@ impl Monos {
                     state,
                     tone,
                     open: proposal.is_open(),
+                    queued: proposal.is_queued(),
+                    reconfirm,
                     error: self.chief_card_errors.get(&proposal.id).cloned(),
                     editor: self
                         .chief_editors
@@ -325,6 +358,8 @@ impl Monos {
                             state: String::new(),
                             tone: ChiefTone::Quiet,
                             open: false,
+                            queued: false,
+                            reconfirm: false,
                             error: None,
                             editor: None,
                             ..card.clone()
@@ -352,7 +387,10 @@ impl Monos {
     /// The panel on the Chief, from the tray and the "Ask Chief" shortcut. Nothing opens while
     /// the Chief is off.
     pub(crate) fn open_chief_panel(&mut self, cx: &mut Context<Self>) {
+        // A card shown while the panel was closed was not seen: its clock starts again.
+        self.peer.queue_shown.clear();
         self.open_floating(CHIEF_ID.into(), cx);
+        self.chief_sync_cards(cx);
     }
 
     // ---- The rail ----

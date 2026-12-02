@@ -48,6 +48,8 @@ pub(crate) struct Update {
     pub(crate) context: Option<monocode_core::context::Usage>,
     pub(crate) metrics: Option<monocode_core::agent::TurnMetrics>,
     pub(crate) usage_limit: Option<monocode_core::usage::Limit>,
+    /// How the run ended for the session's goal, when it ran one.
+    pub(crate) goal: Option<monocode_core::goal::Outcome>,
     /// The tasks a yielded turn still waits on, when that changed.
     pub(crate) background: Option<Vec<provider::BackgroundTask>>,
     pub(crate) approvals: Vec<Approval>,
@@ -210,6 +212,8 @@ fn run_turn_using(
         .and_then(|s| s.context_usage(summary.id).ok().flatten())
         .unwrap_or_default();
     let mut usage_limit = None;
+    let mut goal_event = None;
+    let mut goal_run = false;
     let result = (|| {
         if let Some(reason) = locked(&store)?.edit_recovery_reason(summary.id)? {
             return Err(reason);
@@ -308,6 +312,7 @@ fn run_turn_using(
                 context: None,
                 metrics: None,
                 usage_limit: None,
+                goal: None,
                 background: None,
                 approvals: Vec::new(),
                 approvals_resolved: Vec::new(),
@@ -363,6 +368,7 @@ fn run_turn_using(
                     context: None,
                     metrics: None,
                     usage_limit: None,
+                    goal: None,
                     background: None,
                     approvals: Vec::new(),
                     approvals_resolved: Vec::new(),
@@ -411,6 +417,7 @@ fn run_turn_using(
                     context: None,
                     metrics: None,
                     usage_limit: None,
+                    goal: None,
                     background: None,
                     approvals: Vec::new(),
                     approvals_resolved: Vec::new(),
@@ -471,6 +478,7 @@ fn run_turn_using(
                     context: None,
                     metrics: None,
                     usage_limit: None,
+                    goal: None,
                     background: None,
                     approvals: Vec::new(),
                     approvals_resolved: Vec::new(),
@@ -711,6 +719,7 @@ fn run_turn_using(
                 prompt = discovery.prepend(prompt);
             }
         }
+        goal_run = provider::runs_goal(kind, provider_id.as_deref(), &settings);
         let request = Request {
             kind,
             binary,
@@ -977,6 +986,7 @@ fn run_turn_using(
                         Event::Status(text) => status = text,
                         Event::Background(tasks) => background = Some(tasks),
                         Event::UsageLimited(limit) => usage_limit = Some(limit),
+                        Event::Goal(outcome) => goal_event = Some(outcome),
                         Event::Done => {
                             status = "Ready".into();
                             boundary = true;
@@ -1018,6 +1028,7 @@ fn run_turn_using(
                             context: context_changed.then_some(context),
                             metrics,
                             usage_limit: None,
+                            goal: None,
                             background,
                             approvals,
                             approvals_resolved,
@@ -1059,6 +1070,13 @@ fn run_turn_using(
     })();
     let cancelled =
         cancel.load(Ordering::Relaxed) || result.as_ref().is_err_and(|error| error == "Stopped");
+    // A goal run that ended without Claude's word on it: the user stopped it or it failed.
+    let goal = monocode_core::goal::settle(
+        goal_event,
+        goal_run,
+        cancelled,
+        result.as_ref().err().map(String::as_str),
+    );
     let handoff = prepared_handoff.map(|mut ready| {
         if handoff_accepted {
             None
@@ -1210,6 +1228,7 @@ fn run_turn_using(
         context: None,
         metrics: None,
         usage_limit: if cancelled { None } else { usage_limit },
+        goal,
         background: None,
         approvals: Vec::new(),
         approvals_resolved: Vec::new(),

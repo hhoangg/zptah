@@ -456,7 +456,7 @@ fn the_card_and_the_history_row_say_new_session_and_the_project(cx: &mut TestApp
     assert_eq!(card.state, "Waiting for your Send");
     let rows = cx.update(|cx| {
         let m = w.manager.read(cx);
-        super::chief_history::history_rows(m.chief_proposals(), &m.roster)
+        super::chief_history::history_rows(m.chief_proposals(), &m.roster, &|_| String::new())
     });
     assert_eq!(
         rows[0].session,

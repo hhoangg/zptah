@@ -87,8 +87,9 @@ fn tag(event: &SettingsEvent) -> Option<String> {
             projects,
             monos,
             accept_commands,
+            read_sessions,
         } => format!(
-            "peer-access:{device_id}:{permission:?}:{projects:?}:{monos:?}:{accept_commands}"
+            "peer-access:{device_id}:{permission:?}:{projects:?}:{monos:?}:{accept_commands}:{read_sessions}"
         ),
         SettingsEvent::PeerDeny(fp) => format!("peer-deny:{fp}"),
         SettingsEvent::PeerRevoke(id) => format!("peer-revoke:{id}"),
@@ -236,6 +237,7 @@ fn device(id: &str, permission: Permission) -> Device {
         created_at: Some(1),
         last_seen: Some(2),
         accept_commands: false,
+        read_sessions: false,
     }
 }
 

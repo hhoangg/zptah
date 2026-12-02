@@ -603,6 +603,7 @@ impl Shell {
         // The web terminal runs its shells on the same pseudo-terminals as the dock.
         host.set_shell_spawner(std::sync::Arc::new(crate::terminal::WebShellSpawner));
         web_link::start(&host);
+        self.watch_peer_presence(&host, cx);
         self.mobile.host = Some(host);
         // Close the link and release the router mapping with the app.
         cx.on_app_quit(|this, _| {
@@ -1426,7 +1427,9 @@ impl Shell {
                 self.mobile_mono(request, cx)
             }
             "mono.file" | "mono.saveFile" => self.mobile_mono_file(request, cx),
-            "chief.profile" | "chief.proposals" => self.mobile_chief_read(request, cx),
+            "chief.profile" | "chief.proposals" | "chief.machines" => {
+                self.mobile_chief_read(request, cx)
+            }
             "chief.update" => self.mobile_chief_update(request, cx),
             "mono.emoji" => self.mobile_mono_emoji(request, cx),
             "mono.browserApprovals" | "mono.answerBrowserApproval" => {

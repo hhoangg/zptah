@@ -17,7 +17,8 @@ use monocode_core::mobile::{
         store::{ExecutorLink, PeerLinks},
     },
     peer_wire::{
-        self, CommandSend, CommandStatusRequest, ExecutorSnapshot, RosterResult, StatusRequest,
+        self, CommandNotice, CommandSend, CommandStatusRequest, ExecutorSnapshot, Push,
+        ReadSessionRequest, RosterResult, StatusRequest,
     },
     policy::Permission,
     web_link::attached_host,
@@ -62,7 +63,11 @@ enum Call {
     Send { proposal: String },
     Status { proposal: String },
     Read { op: u64 },
+    ReadSession { op: u64 },
 }
+
+/// The most sessions whose busy flag is remembered per executor.
+const BUSY_MAX: usize = 512;
 
 /// What the hub reports after a poll or a call.
 #[derive(Debug, PartialEq)]
@@ -93,6 +98,18 @@ pub(crate) enum HubEvent {
         op: u64,
         result: CallResult,
     },
+    /// The answer to a `peer.readSession` read.
+    SessionRead {
+        desktop: String,
+        op: u64,
+        result: CallResult,
+    },
+    /// A delivery notice the executor pushed. Best effort: the app applies it to the matching
+    /// proposal only when that is still waiting and belongs to this executor.
+    Notice {
+        desktop: String,
+        notice: CommandNotice,
+    },
 }
 
 struct Entry {
@@ -109,10 +126,16 @@ pub(crate) struct PeerHub {
     calls: HashMap<(String, CallId), Call>,
     states: HashMap<String, (LinkState, Option<String>)>,
     seen: HashMap<String, u64>,
+    /// Links whose roster was answered during the current connection (cleared when the link
+    /// leaves `Connected`). A roster kept from before, or from a stored snapshot, never counts.
+    roster_fresh: std::collections::HashSet<String>,
     /// Why a link could not be opened, by executor.
     open_errors: HashMap<String, String>,
     /// The last `peer.status` answer of each executor with the time it came.
     pub(crate) last_status: HashMap<String, (u64, peer_wire::StatusResult)>,
+    /// What each executor last pushed about a session: (busy, when it came). Memory only; a hint
+    /// that is shown with its age, never the truth.
+    busy: HashMap<String, HashMap<i64, (bool, u64)>>,
 }
 
 impl PeerHub {
@@ -125,8 +148,10 @@ impl PeerHub {
             calls: HashMap::new(),
             states: HashMap::new(),
             seen: HashMap::new(),
+            roster_fresh: std::collections::HashSet::new(),
             open_errors: HashMap::new(),
             last_status: HashMap::new(),
+            busy: HashMap::new(),
         }
     }
 
@@ -176,6 +201,51 @@ impl PeerHub {
     /// The permission the executor gave this primary, while the link is up.
     pub(crate) fn permission_of(&self, desktop: &str) -> Option<Permission> {
         self.conns.get(desktop).and_then(|e| e.conn.permission())
+    }
+
+    /// Whether `peer.readSession` is allowed on the link to `desktop` right now: connected, and
+    /// the executor's last `confirmed` state carried `readSessions`.
+    pub(crate) fn can_read_sessions(&self, desktop: &str) -> bool {
+        self.is_connected(desktop)
+            && self
+                .conns
+                .get(desktop)
+                .is_some_and(|e| e.conn.can_read_sessions())
+    }
+
+    /// Every pushed busy flag of `desktop`, by session.
+    pub(crate) fn pushed_busy_all(&self, desktop: &str) -> Vec<(i64, bool, u64)> {
+        let mut all: Vec<(i64, bool, u64)> = self
+            .busy
+            .get(desktop)
+            .map(|map| {
+                map.iter()
+                    .map(|(id, (busy, at))| (*id, *busy, *at))
+                    .collect()
+            })
+            .unwrap_or_default();
+        all.sort_by_key(|(id, _, _)| *id);
+        all
+    }
+
+    /// Whether `session` is one this executor told us about: a session of a Mono of its last
+    /// roster, or a row of its last `peer.status`. A push about anything else is ignored.
+    fn knows_session(&self, desktop: &str, session: i64) -> bool {
+        let in_roster = self
+            .links
+            .get(desktop)
+            .and_then(|link| link.snapshot.as_ref())
+            .is_some_and(|s| s.monos.iter().any(|m| m.session_ids.contains(&session)));
+        in_roster
+            || self
+                .last_status
+                .get(desktop)
+                .is_some_and(|(_, rows)| rows.rows.iter().any(|row| row.session_id == session))
+    }
+
+    /// Whether the roster of `desktop` was answered during the current connection.
+    pub(crate) fn roster_is_fresh(&self, desktop: &str) -> bool {
+        self.is_connected(desktop) && self.roster_fresh.contains(desktop)
     }
 
     /// When the executor was last connected (or answered), in the caller's clock.
@@ -270,6 +340,9 @@ impl PeerHub {
         }
         self.calls.retain(|(id, _), _| id != desktop);
         self.states.remove(desktop);
+        // A pushed flag says nothing once the link is gone.
+        self.busy.remove(desktop);
+        self.roster_fresh.remove(desktop);
     }
 
     /// Removes a link for good (Unlink): stops it and drops its stored entry.
@@ -279,6 +352,7 @@ impl PeerHub {
         self.links.remove(desktop);
         self.seen.remove(desktop);
         self.last_status.remove(desktop);
+        self.busy.remove(desktop);
         self.open_errors.remove(desktop);
         out.push(HubEvent::Changed);
         out
@@ -308,10 +382,20 @@ impl PeerHub {
         while let Some(event) = queue.pop_front() {
             match event {
                 LinkEvent::State(state, reason) => {
+                    let was_connected = self
+                        .states
+                        .get(desktop)
+                        .is_some_and(|(before, _)| *before == LinkState::Connected);
+                    if state != LinkState::Connected || !was_connected {
+                        self.roster_fresh.remove(desktop);
+                    }
                     self.states
                         .insert(desktop.to_owned(), (state, reason.clone()));
                     if state == LinkState::Connected {
                         self.seen.insert(desktop.to_owned(), now);
+                    } else {
+                        // A flag pushed on an earlier connection is not shown as current.
+                        self.busy.remove(desktop);
                     }
                     if state == LinkState::Revoked
                         && let Some(link) = self.links.get_mut(desktop)
@@ -331,7 +415,26 @@ impl PeerHub {
                         queue.extend(more);
                     }
                 }
-                LinkEvent::Permission(_) => {}
+                LinkEvent::Permission(_) | LinkEvent::Capabilities(_) => {}
+                LinkEvent::Push(push) => match push {
+                    Push::Status(status) => {
+                        if self.knows_session(desktop, status.session_id) {
+                            let map = self.busy.entry(desktop.to_owned()).or_default();
+                            if map.len() >= BUSY_MAX
+                                && !map.contains_key(&status.session_id)
+                                && let Some(oldest) =
+                                    map.iter().min_by_key(|(_, (_, at))| *at).map(|(id, _)| *id)
+                            {
+                                map.remove(&oldest);
+                            }
+                            map.insert(status.session_id, (status.busy, now));
+                        }
+                    }
+                    Push::Notice(notice) => out.push(HubEvent::Notice {
+                        desktop: desktop.to_owned(),
+                        notice,
+                    }),
+                },
                 LinkEvent::Answer { id, result } => {
                     let Some(call) = self.calls.remove(&(desktop.to_owned(), id)) else {
                         continue;
@@ -345,6 +448,7 @@ impl PeerHub {
                                 _ => None,
                             };
                             if let Some(roster) = roster {
+                                self.roster_fresh.insert(desktop.to_owned());
                                 self.links
                                     .set_snapshot(desktop, ExecutorSnapshot::new(now, roster));
                                 out.push(HubEvent::Changed);
@@ -359,6 +463,11 @@ impl PeerHub {
                             desktop: desktop.to_owned(),
                             proposal,
                             state: status_state(&result),
+                        }),
+                        Call::ReadSession { op } => out.push(HubEvent::SessionRead {
+                            desktop: desktop.to_owned(),
+                            op,
+                            result,
                         }),
                         Call::Read { op } => {
                             if let CallResult::Ok(value) = &result
@@ -475,6 +584,27 @@ impl PeerHub {
     ) -> Result<Vec<HubEvent>, CallError> {
         let params = serde_json::to_value(request).unwrap_or(Value::Null);
         self.requested(desktop, peer_wire::STATUS, params, Call::Read { op }, now)
+    }
+
+    /// Asks the executor for the last exchanges of `session` for read number `op`.
+    pub(crate) fn read_session(
+        &mut self,
+        desktop: &str,
+        session: i64,
+        op: u64,
+        now: u64,
+    ) -> Result<Vec<HubEvent>, CallError> {
+        let params = serde_json::to_value(ReadSessionRequest {
+            session_id: session,
+        })
+        .unwrap_or(Value::Null);
+        self.requested(
+            desktop,
+            peer_wire::READ_SESSION,
+            params,
+            Call::ReadSession { op },
+            now,
+        )
     }
 
     /// Whether a roster call of `desktop` is already out.

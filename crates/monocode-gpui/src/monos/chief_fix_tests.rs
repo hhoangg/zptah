@@ -162,7 +162,8 @@ fn the_text_a_bound_send_carried_is_kept_and_shown_when_it_differs(cx: &mut Test
     assert!(log.contains("Context first."), "{log}");
     cx.update(|cx| {
         let m = w.manager.read(cx);
-        let rows = super::chief_history::history_rows(m.chief_proposals(), &m.roster);
+        let rows =
+            super::chief_history::history_rows(m.chief_proposals(), &m.roster, &|_| String::new());
         assert_eq!(rows[0].sent_text.as_deref(), Some(prompt.as_str()));
     });
     // A send that adds nothing shows no extra text.

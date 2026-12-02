@@ -337,6 +337,152 @@ describe("edit (F-78)", () => {
     expect(screen.getByRole("radio", { name: "robot" })).toHaveAttribute("aria-checked", "true");
   });
 
+  it("saves a name typed just before Back, and the reopened screen shows it", async () => {
+    const user = userEvent.setup();
+    // A desktop that keeps the name it was given.
+    let name: string | undefined;
+    const list = handlers["workspace.list"]!;
+    handlers["workspace.list"] = (p: never, c: never) => {
+      const result = list(p, c) as { monos: Array<{ id: string; name: string }> };
+      return name ? { ...result, monos: result.monos.map((mono) => (mono.id === MONO ? { ...mono, name } : mono)) } : result;
+    };
+    const update = handlers["mono.update"]!;
+    handlers["mono.update"] = (p: never, c: never) => {
+      name = (p as { name?: string }).name ?? name;
+      return update(p, c);
+    };
+    const { router } = mount(`/monos/${MONO}/profile/edit`);
+    const field = await screen.findByRole("textbox", { name: "Name" });
+    await user.clear(field);
+    await user.type(field, "Renamed");
+    await user.click(await screen.findByRole("link", { name: "Back" }));
+    await screen.findByRole("heading", { level: 1, name: "Profile" });
+    await waitFor(() => expect(called("mono.update")).toHaveLength(1));
+    await act(async () => {
+      await router.navigate({ to: "/d/$desktopId/monos/$monoId/profile/edit", params: { desktopId: DESKTOP_ID, monoId: MONO } });
+    });
+    expect(await screen.findByRole("textbox", { name: "Name" })).toHaveValue("Renamed");
+  });
+
+  describe("the Mono's model", () => {
+    // A desktop that remembers what `session.configure` set, as the real one does, so reopening can be checked.
+    const catalogOf = (model: string, effort: string) => ({
+      harnesses: [
+        { id: "claude", label: "Claude" },
+        { id: "codex", label: "Codex" },
+      ],
+      models: [
+        { id: "example-model-1", harness: "claude", name: "Example Model One", provider: "example", settings: [] },
+        {
+          id: "example-model-2",
+          harness: "codex",
+          name: "Example Model Two",
+          provider: "example",
+          settings: [{ id: "effort", label: "Effort", kind: "select", value: "medium", options: [{ value: "low", label: "Low" }, { value: "medium", label: "Medium" }, { value: "high", label: "High" }] }],
+        },
+      ],
+      runtimeModes: [
+        { id: "supervised", label: "Supervised", hint: "Ask" },
+        { id: "auto", label: "Auto", hint: "Run" },
+      ],
+      accounts: [{ id: "example-account", provider: "claude", label: "Example account", isDefault: true }],
+      current: { harness: model === "example-model-1" ? "claude" : "codex", model, modelSettings: model === "example-model-2" ? { effort } : {}, runtimeMode: "supervised" },
+    });
+    let saved: { model: string; effort: string };
+    let narrow: typeof window.matchMedia;
+    beforeEach(() => {
+      narrow = window.matchMedia;
+      // A centered dialog (640px and wider): the bottom sheet of a phone animates with timers jsdom never ends.
+      window.matchMedia = ((query: string) => ({ matches: query.includes("min-width"), media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as never;
+      saved = { model: "example-model-1", effort: "medium" };
+      handlers["models.list"] = () => catalogOf(saved.model, saved.effort);
+      handlers["session.configure"] = (p: never) => {
+        const params = p as { conversationId: string; model?: string; modelSettings?: { effort?: string } };
+        calls.push({ method: "session.configure", params: params as unknown as Record<string, unknown> });
+        if (params.model) saved = { model: params.model, effort: params.modelSettings?.effort ?? saved.effort };
+        return { conversationId: params.conversationId, accepted: true };
+      };
+    });
+
+    afterEach(() => {
+      window.matchMedia = narrow;
+    });
+
+    const pickSecondModel = async (user: ReturnType<typeof userEvent.setup>) => {
+      await user.click(await screen.findByRole("button", { name: "Model: Example Model One" }));
+      await user.click(await screen.findByRole("button", { name: /^Codex/ }));
+      await user.click(await screen.findByRole("button", { name: /Example Model Two/ }));
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    };
+
+    it("sends a model pick made just before Back, and the reopened screen shows it", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+        const { router } = mount(`/monos/${MONO}/profile/edit`);
+        await pickSecondModel(user);
+        // Back at once: nowhere near the debounce.
+        expect(called("session.configure")).toHaveLength(0);
+        await user.click(await screen.findByRole("link", { name: "Back" }));
+        await screen.findByRole("heading", { level: 1, name: "Profile" });
+        await waitFor(() => expect(called("session.configure")).toHaveLength(1));
+        expect(called("session.configure")[0]?.params).toMatchObject({ conversationId: `mono:${MONO}`, harness: "codex", model: "example-model-2" });
+        await act(async () => {
+          await router.navigate({ to: "/d/$desktopId/monos/$monoId/profile/edit", params: { desktopId: DESKTOP_ID, monoId: MONO } });
+        });
+        expect(await screen.findByRole("button", { name: /^Model: Example Model Two/ })).toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "Model: Example Model One" })).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("shows the picked model at once on reopening, before the desktop has answered", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+        let answer: () => void = () => {};
+        const gate = new Promise<void>((resolve) => (answer = resolve));
+        const configure = handlers["session.configure"]!;
+        handlers["session.configure"] = async (p: never, c: never) => {
+          await gate;
+          return configure(p, c);
+        };
+        const { router } = mount(`/monos/${MONO}/profile/edit`);
+        await pickSecondModel(user);
+        await user.click(await screen.findByRole("link", { name: "Back" }));
+        await screen.findByRole("heading", { level: 1, name: "Profile" });
+        await act(async () => {
+          await router.navigate({ to: "/d/$desktopId/monos/$monoId/profile/edit", params: { desktopId: DESKTOP_ID, monoId: MONO } });
+        });
+        expect(await screen.findByRole("button", { name: /^Model: Example Model Two/ })).toBeInTheDocument();
+        await act(async () => answer());
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("says Saving and then Saved while a model pick goes to the desktop", async () => {
+      const user = userEvent.setup();
+      mount(`/monos/${MONO}/profile/edit`);
+      await pickSecondModel(user);
+      expect(await screen.findByText("Saving…")).toBeInTheDocument();
+      expect(await screen.findByText("Saved")).toBeInTheDocument();
+      expect(called("session.configure")).toHaveLength(1);
+    });
+
+    it("offers no Full access, and says it is set on the computer", async () => {
+      const user = userEvent.setup();
+      mount(`/monos/${MONO}/profile/edit`);
+      await user.click(await screen.findByRole("button", { name: "Access: Supervised" }));
+      const menu = await screen.findByRole("menu");
+      expect(within(menu).getAllByRole("menuitemradio")).toHaveLength(3);
+      expect(within(menu).queryByRole("menuitemradio", { name: /Full access/ })).toBeNull();
+      expect(within(menu).getByText("Full access can be set on the computer.")).toBeInTheDocument();
+    });
+  });
+
   it("keeps the chat colour on this device only", async () => {
     const user = userEvent.setup();
     mount(`/monos/${MONO}/profile/edit`);

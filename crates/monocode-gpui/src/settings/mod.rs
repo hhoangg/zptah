@@ -242,6 +242,8 @@ pub(crate) enum SettingsEvent {
         projects: Vec<String>,
         monos: Vec<String>,
         accept_commands: bool,
+        /// "Allow session reads": the peer may read the last exchanges of the sessions it sees.
+        read_sessions: bool,
     },
     /// Refuse a waiting desktop, by key fingerprint.
     PeerDeny(String),

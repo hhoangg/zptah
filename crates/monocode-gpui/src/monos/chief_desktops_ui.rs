@@ -2,7 +2,8 @@
 //! primary, with their state and when they were last seen, Unlink, and "Link a desktop", where
 //! the owner pastes the claim ticket the web app showed once. There is no Send switch here: a
 //! command for another desktop is only ever sent by a click on its card on this desktop.
-//! Dialogs use the shared modal.
+//! Dialogs use the shared modal. "Queue offline" lets a Send while a desktop is offline wait in a
+//! queue; a queued command is sent only after a second click when the desktop is back.
 use super::chief_settings::ChiefSettings;
 use super::panels::{button, card, heading};
 use super::peer_primary::DesktopRow;
@@ -169,6 +170,19 @@ impl ChiefSettings {
                                             .child(format!("{}, {seen}", state_text(&row))),
                                     ),
                             )
+                            .child({
+                                let (queue_id, on) = (row.id.clone(), row.queue_offline);
+                                button(
+                                    ("chief-desktop-queue", ix),
+                                    if on { "Queue offline: on" } else { "Queue offline: off" },
+                                )
+                                .debug_selector(move || format!("chief-desktop-queue-{ix}"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.monos.update(cx, |monos, cx| {
+                                        monos.peer_set_queue_offline(&queue_id, !on, cx)
+                                    });
+                                }))
+                            })
                             .child(
                                 button(("chief-desktop-unlink", ix), "Unlink")
                                     .debug_selector(move || format!("chief-desktop-unlink-{ix}"))

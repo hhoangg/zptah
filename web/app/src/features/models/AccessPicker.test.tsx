@@ -3,7 +3,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { AccessPicker } from "./AccessPicker";
-import { ACCESS_MODES, DEFAULT_ACCESS, FULL_ACCESS_DISPLAY, accessMode, sendableAccess } from "./access";
+import { ACCESS_MODES, DEFAULT_ACCESS, FULL_ACCESS_DISPLAY, FULL_ACCESS_OFFER_NOTE, accessMode, sendableAccess } from "./access";
 
 beforeAll(() => {
   // Radix menus use pointer capture and scrollIntoView, which jsdom lacks.
@@ -44,6 +44,8 @@ describe("AccessPicker", () => {
     ]);
     expect(items[0]).toHaveAttribute("aria-checked", "true");
     expect(within(menu).queryByText(/^Full access$/)).toBeNull();
+    // Hidden on purpose (the desktop refuses it from every remote device): the menu says where to set it.
+    expect(within(menu).getByText(FULL_ACCESS_OFFER_NOTE)).toBeInTheDocument();
     await user.click(items[1]!);
     expect(onChange).toHaveBeenCalledWith("auto-accept-edits");
   });
