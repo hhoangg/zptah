@@ -20,6 +20,7 @@ use super::super::defense;
 use super::super::gate::origins::{load_failed, refusal_text as tabs_origin_refusal};
 use super::super::gate::{audit_url, Origins, Policy, RunContext, Upstream};
 use super::budget;
+use super::commands::{self, Handler, ReadTool};
 use super::controller::{controller, Controller, Readiness};
 use super::runner::{plain_value, web_url, CancelToken, Failure, BROWSE_TIMEOUT};
 use crate::mono::browser::gate::{ActConfig, APPROVAL_TOOL};
@@ -41,6 +42,7 @@ mod focus;
 mod fresh;
 mod judge;
 mod page;
+mod pointer;
 mod popups;
 mod read;
 pub(super) mod uploads;
@@ -134,7 +136,7 @@ impl std::fmt::Debug for Config {
 /// decides it: the tools that read or move the view may, the act tools and the approval request
 /// never (see `call_tool`).
 fn may_repeat(tool: &str) -> bool {
-    TOOLS.contains(&tool)
+    commands::may_repeat(tool)
 }
 
 /// Counts a tool call as running for as long as it lives.
@@ -590,39 +592,38 @@ impl ArdiaUpstream {
         }
     }
 
+    /// Runs a tool by its registry row: one exhaustive `match`, so a row without an arm and an arm
+    /// without a row do not compile. The approval request, `flow_run`, `flow_save`, the element
+    /// actions and the pointer tools return before the live checks (as they always did).
     fn dispatch(&self, id: i64, name: &str, args: &Value) -> Result<String, String> {
-        if name == APPROVAL_TOOL {
-            return self.request_approval(id, args);
-        }
-        match name {
-            "flow_run" => return self.flow_run(id, args),
-            "flow_save" => return self.flow_save(id, args),
-            _ => {}
-        }
-        if ACT_TOOLS.contains(&name) {
-            return self.act_tool(id, name, args);
-        }
-        if !TOOLS.contains(&name) {
+        let Some(row) = commands::row(name) else {
             return Err(format!("{name} is not an available browser tool."));
-        }
+        };
+        let tool = match row.handler {
+            Handler::Approval => return self.request_approval(id, args),
+            Handler::FlowRun => return self.flow_run(id, args),
+            Handler::FlowSave => return self.flow_save(id, args),
+            Handler::Act => return self.act_tool(id, name, args),
+            Handler::Pointer => return self.pointer_tool(id, name, args),
+            Handler::Read(tool) => tool,
+        };
         self.ready(id)?;
         let url = args["url"].as_str().unwrap_or("").trim();
-        let text = match name {
-            "browser_open" => self.open(id, url)?,
-            "browser_navigate" => self.navigate(id, url)?,
-            "browser_back" => self.history(id, "back")?,
-            "browser_forward" => self.history(id, "forward")?,
-            "browser_reload" => self.history(id, "reload")?,
-            "browser_snapshot" => self.snapshot(id, args)?,
-            "browser_read" => self.read(id, args)?,
-            "browser_screenshot" => self.screenshot(id)?,
-            "browser_tabs" => self.tabs(id, args)?,
-            "browser_console" => self.console(id, "console")?,
-            "browser_errors" => self.console(id, "errors")?,
-            "browser_scroll" => self.scroll(id, args)?,
-            "flow_list" => self.flow_list(id)?,
-            "flow_show" => self.flow_show(id, args)?,
-            _ => unreachable!("checked against TOOLS"),
+        let text = match tool {
+            ReadTool::Open => self.open(id, url)?,
+            ReadTool::Navigate => self.navigate(id, url)?,
+            ReadTool::Back => self.history(id, "back")?,
+            ReadTool::Forward => self.history(id, "forward")?,
+            ReadTool::Reload => self.history(id, "reload")?,
+            ReadTool::Snapshot => self.snapshot(id, args)?,
+            ReadTool::Read => self.read(id, args)?,
+            ReadTool::Screenshot => self.screenshot(id)?,
+            ReadTool::Tabs => self.tabs(id, args)?,
+            ReadTool::Console => self.console(id, "console")?,
+            ReadTool::Errors => self.console(id, "errors")?,
+            ReadTool::Scroll => self.scroll(id, args)?,
+            ReadTool::FlowList => self.flow_list(id)?,
+            ReadTool::FlowShow => self.flow_show(id, args)?,
         };
         Ok(text)
     }
@@ -1617,7 +1618,7 @@ fn header(url: &str, title: &str) -> String {
 
 /// The tools this upstream lists. `uploads`: there is a private folder for the copies of uploaded
 /// files; without one `browser_upload` is not offered at all.
-fn tool_definitions(uploads: bool) -> Vec<Value> {
+pub(super) fn tool_definitions(uploads: bool) -> Vec<Value> {
     let object = |properties: Value, required: Value| json!({"type": "object", "properties": properties, "required": required, "additionalProperties": false});
     let tool = |name: &str, title: &str, description: &str, schema: Value| json!({"name": name, "title": title, "description": description, "inputSchema": schema, "annotations": {"readOnlyHint": true}});
     let act = |name: &str, title: &str, description: &str, schema: Value| json!({"name": name, "title": title, "description": description, "inputSchema": schema, "annotations": {"readOnlyHint": false, "destructiveHint": false}});

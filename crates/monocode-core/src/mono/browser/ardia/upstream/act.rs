@@ -68,15 +68,7 @@ pub(super) const NEVER_SEEN: &str = "That ref was not in any snapshot you took o
 /// The tool name the shared classifier knows (its tier table, the soul rules and the deny list
 /// use the extension backend's names). The audit and the Mono keep the Ardia names.
 pub(super) fn classifier_name(tool: &str) -> &'static str {
-    match tool {
-        "browser_click" | "browser_check" => "browser_click",
-        "browser_type" | "browser_fill" => "browser_type",
-        "browser_press" => "browser_press_key",
-        "browser_select" => "browser_select_option",
-        "browser_hover" => "browser_hover",
-        "browser_upload" => "browser_file_upload",
-        _ => APPROVAL_TOOL,
-    }
+    crate::mono::browser::ardia::commands::classifier_name(tool)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -360,6 +352,9 @@ impl ArdiaUpstream {
             actor: "user_stop".into(),
             input: None,
             profile: None,
+            resolved: None,
+            command: None,
+            command_class: None,
         });
     }
 
@@ -419,6 +414,9 @@ impl ArdiaUpstream {
             actor: "mono".into(),
             input: None,
             profile: None,
+            resolved: None,
+            command: None,
+            command_class: None,
         });
     }
 
@@ -872,7 +870,7 @@ impl ArdiaUpstream {
         // account security, the user's own tab, ...; see `answers_itself`): no card is posted, and the
         // caller records the step as `full_auto` in the audit. This is the one place every card
         // passes (acts, uploads, flows, tabs, the Mono's own approval request).
-        if self.level_now(act).answers_itself(&ev.categories, &facts) {
+        if self.level_now(act).answers_itself(&ev.categories, &facts, ev.tier) {
             return Ok((Answer::AutoAllowed, String::new()));
         }
         // A card was shown in this call: a call that lost Ardia is not repeated (see `call_tool`).
@@ -886,6 +884,7 @@ impl ArdiaUpstream {
             facts,
             screenshot: None,
             offer_conversation: offers_conversation(&categories, ev.tier == Tier::Always),
+            offer_session: None,
         };
         // All the cards of one call share one wait (`approval_timeout`): a call that shows
         // several must still end before the harness gives up.
@@ -920,6 +919,7 @@ impl ArdiaUpstream {
             }
             Outcome::Answered(UserAnswer::AllowOnce) => Ok((Answer::AllowedOnce, card)),
             Outcome::Answered(UserAnswer::AllowConversation) => Ok((Answer::AllowedTask, card)),
+            Outcome::Answered(UserAnswer::AllowSession) => Ok((Answer::AllowedSession, card)),
             Outcome::Answered(UserAnswer::Deny) => Err((
                 "Denied by the user. Do not do this action, and do not try another way to do it."
                     .into(),

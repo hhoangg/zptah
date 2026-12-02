@@ -56,6 +56,10 @@ pub fn never_granted(c: Category) -> bool {
             | Category::Tainted
             | Category::Unclear
             | Category::SoulRule
+            | Category::PowerTool
+            | Category::UserBrowser
+            | Category::UnknownCommand
+            | Category::BlindPointer
     )
 }
 
@@ -75,12 +79,22 @@ pub fn full_auto_asks(c: Category) -> bool {
             | Category::SoulRule
             | Category::Injection
             | Category::Tainted
+            | Category::PowerTool
+            | Category::UserBrowser
+            | Category::UnknownCommand
+            | Category::BlindPointer
     )
 }
 
 /// Whether a category is a risky act in itself (money, deleting, sending, posting, sharing,
 /// uploading, credentials, account security, a rule of the user). The warnings that follow the
 /// act around (taint, injection) and the gaps in what could be read (unclear) are not.
+///
+/// `PowerTool`, `UserBrowser`, `UnknownCommand` and `BlindPointer` are deliberately not risky acts
+/// here: they come from tools that are `Tier::Always` (or from a pointer the gate could not
+/// resolve), which ask by themselves. Keeping them out means a Mono that lists one in
+/// `declared_risk` (which only adds categories) does not make taint or injection fire on an
+/// otherwise harmless step, and it cannot turn a plain click into a risky act by naming them.
 pub fn is_risky_act(c: Category) -> bool {
     matches!(
         c,

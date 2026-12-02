@@ -18,6 +18,7 @@ pub mod audit;
 pub mod grants;
 pub mod remote;
 pub mod rules;
+pub mod session_grants;
 
 use super::copy::{ActionDesc, CardFacts};
 use super::risk::decide::{
@@ -27,10 +28,12 @@ use super::risk::signals::{
     domains_in_text, element_classification, gate_categories, host_of, names_site_by_bare_name,
     registrable_domain_of, ActionKind, ElementSignals, FormSignals, TaskContext,
 };
+use super::risk::signals::SiteCategory;
 use super::risk::Category;
 use super::soul_rules::{ActionFacts, FactKind, Parsed};
 use super::ALWAYS_BLOCKED_TOOLS;
 use grants::GrantBook;
+use session_grants::{offers_session, RunOrigin, SessionContext, SessionGrants, SessionKey, SessionOffer};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -109,14 +112,14 @@ impl BrowserLevel {
     /// The short explanation shown under the level.
     pub fn explanation(self) -> &'static str {
         match self {
-            Self::ReadOnly => "Looks only: opens pages, reads them, takes screenshots, reads the console and scrolls. It cannot click, type or submit.",
-            Self::Act => "Reads, clicks, types, fills forms and uploads files on its own, and asks you first only before risky steps such as payments, deletions, sending, posting and account changes. It never types passwords or one-time codes, and an upload always asks.",
-            Self::FullAuto => "Does everything Act for me does, and approves risky steps itself: sending, posting, uploading, downloading and deleting run without asking you. A payment, a card number, a banking or payment site, a change to a password, two-step verification or account recovery, taking over your own open browser tab, sending a form again by reloading or going back to the page a form answered, saving a flow, a browser rule you wrote to be asked, and any step a web page seems to be steering (a suspected prompt injection, or data taken from another site) still ask you, every time, and it still never types passwords or one-time codes. Every step it approves is written to the activity log.",
+            Self::ReadOnly => "Looks only: opens pages, reads them, takes screenshots, reads the console and scrolls. It cannot click, drag, type or submit, including clicking at a point of the page.",
+            Self::Act => "Reads, clicks, types, fills forms on its own, and asks you first only before risky steps such as payments, deletions, sending, posting and account changes. It also clicks and drags at points of the page and clicks elements that have no role; when it cannot tell what is at a point, it asks. It never types passwords or one-time codes, and an upload always asks.",
+            Self::FullAuto => "Does everything Act for me does, and approves risky steps itself: sending, posting, downloading and deleting run without asking you. A payment, a card number, a banking or payment site, a change to a password, two-step verification or account recovery, uploading a file, taking over your own open browser tab, sending a form again by reloading or going back to the page a form answered, saving a flow, a click or drag at a point where zptah cannot tell what is there (a blind pointer), a browser rule you wrote to be asked, and any step a web page seems to be steering (a suspected prompt injection, or data taken from another site) still ask you, every time, and it still never types passwords or one-time codes. Every step it approves is written to the activity log.",
         }
     }
 
     /// The warning shown with [`Self::FullAuto`] and before choosing it.
-    pub const FULL_AUTO_WARNING: &'static str = "Text on a web page can trick a Mono into acting (prompt injection). At Full auto it does not ask you first before ordinary sending, posting, uploading or deleting. Payments, banking sites, password, two-step verification and recovery changes, taking over your own open tab, sending a form again (reload or back onto the answer of a form), saving a flow, and steps that look page-steered (a suspected prompt injection, or data taken from another site) still ask, but a trick zptah does not recognise could still make it send, post or delete because a page told it to. Use it only with a browser profile kept for this Mono, without your personal or work accounts.";
+    pub const FULL_AUTO_WARNING: &'static str = "Text on a web page can trick a Mono into acting (prompt injection). At Full auto it does not ask you first before ordinary sending, posting or deleting. Payments, banking sites, uploading files, password, two-step verification and recovery changes, taking over your own open tab, sending a form again (reload or back onto the answer of a form), saving a flow, clicks at a point where zptah cannot tell what is there (blind pointer), and steps that look page-steered (a suspected prompt injection, or data taken from another site) still ask, but a trick zptah does not recognise could still make it send, post or delete because a page told it to. Use it only with a browser profile kept for this Mono, without your personal or work accounts.";
 
     /// Whether a card about these categories is answered by the level itself, with no one asked:
     /// at [`Self::FullAuto`] every card except one about money, a change to the account's
@@ -127,8 +130,18 @@ impl BrowserLevel {
     /// the one about sending a form again (a reload, back or forward onto the answer of a POST
     /// is only ever asked about for that, and a POST is not safe to repeat), and the one about
     /// saving a flow, which writes into the store the user shares.
-    pub fn answers_itself(self, categories: &BTreeSet<Category>, facts: &CardFacts) -> bool {
+    ///
+    /// A [`Tier::Always`] evaluation is never answered by a level (spec 5, "Always ask is
+    /// `Tier::Always`"): this holds at every level and whatever categories or card it has, so an
+    /// upload or a flow save asks at Full auto, and a card built without categories still asks.
+    pub fn answers_itself(
+        self,
+        categories: &BTreeSet<Category>,
+        facts: &CardFacts,
+        tier: Tier,
+    ) -> bool {
         self == Self::FullAuto
+            && tier != Tier::Always
             && facts.site_kind.is_none()
             && !matches!(
                 facts.action,
@@ -159,11 +172,10 @@ impl BrowserLevel {
     pub fn disabled_tools_ardia_for(self, uploads: bool) -> Vec<&'static str> {
         let mut tools = ALWAYS_BLOCKED_TOOLS.to_vec();
         if !uploads {
-            tools.push("browser_upload");
+            tools.extend(super::ardia::commands::upload_tools());
         }
         if self == Self::ReadOnly {
-            tools.extend(super::ardia::upstream::ACT_TOOLS);
-            tools.push(super::gate::APPROVAL_TOOL);
+            tools.extend(super::ardia::commands::denied_at_read_only());
             tools.push(super::defense::DECLARE_TOOL);
         }
         tools
@@ -373,6 +385,9 @@ pub enum Answer {
     AutoAllowed,
     /// "Allow in this conversation".
     AllowedTask,
+    /// "Always allow in this session": allowed now, and the offer's key is remembered in memory
+    /// ([`TrustState::commit_with_session`]). Never touches the grant book.
+    AllowedSession,
     Denied,
     Timeout,
 }
@@ -394,6 +409,13 @@ pub struct TrustState {
     /// The grant book read once, for a check that evaluates many actions in a row (a flow).
     /// While it is held, [`TrustState::evaluate`] uses it instead of reading the book again.
     grant_snapshot: Option<BTreeMap<String, BTreeSet<Category>>>,
+    /// "Always allow in this session" grants. Memory only, never stored, never shared.
+    session_grants: SessionGrants,
+    /// Where the current run came from. `None` until [`TrustState::begin_run_origin`] sets it:
+    /// an unset origin is not the user's own turn (the session box is not offered).
+    run_origin: Option<RunOrigin>,
+    /// The message that started the current run had text (an empty one is not typed by the user).
+    run_has_message: bool,
 }
 
 impl TrustState {
@@ -406,6 +428,9 @@ impl TrustState {
             read_tokens: BTreeMap::new(),
             injection: false,
             grant_snapshot: None,
+            session_grants: SessionGrants::default(),
+            run_origin: None,
+            run_has_message: false,
         }
     }
 
@@ -428,14 +453,83 @@ impl TrustState {
     /// A new run of the conversation starts with the user's message. Task domains, user
     /// references and named recipients last for the whole conversation (decision 3); the taint and
     /// injection flag are per run. Grants are not touched: they last across runs.
+    ///
+    /// This never marks the run as the user's own: the origin resets to unknown, so the session
+    /// box of spec 5.1 is not offered and no session grant is honored until the code that starts
+    /// the run calls [`TrustState::begin_run_origin`] (fail closed).
     pub fn begin_run(&mut self, user_message: &str) {
         self.read_tokens.clear();
         self.injection = false;
+        self.run_origin = None;
+        self.run_has_message = !user_message.trim().is_empty();
         // A run that was not started by a message the user typed (an automation, another Mono)
         // brings no words of the user's own.
         if !user_message.trim().is_empty() {
             self.note_user_message(user_message);
         }
+    }
+
+    /// [`TrustState::begin_run`], and records where the run came from. A run counts as the local
+    /// user's own turn (spec 5.1, condition 4) only when `origin` is [`RunOrigin::Local`] and the
+    /// message has text.
+    pub fn begin_run_origin(&mut self, user_message: &str, origin: RunOrigin) {
+        self.begin_run(user_message);
+        self.run_origin = Some(origin);
+    }
+
+    /// Whether the current run is the local user's own turn. False until the run origin is set.
+    pub fn run_is_local(&self) -> bool {
+        self.run_origin == Some(RunOrigin::Local) && self.run_has_message
+    }
+
+    /// Whether this run read a page of a domain other than `site` (the tab's registrable domain):
+    /// a `read_tokens` entry that came from elsewhere. Computed on demand, never cached; it resets
+    /// with `read_tokens` in [`TrustState::begin_run`] and [`TrustState::end_conversation`]. An
+    /// empty `site` counts every read as foreign.
+    pub fn has_foreign_reads(&self, site: &str) -> bool {
+        self.read_tokens.values().any(|from| from != site)
+    }
+
+    /// The facts [`offers_session`] reads, computed now.
+    pub fn session_context(&self, site: &str, site_kind: Option<SiteCategory>) -> SessionContext {
+        SessionContext {
+            injection_flagged: self.injection,
+            foreign_read: self.has_foreign_reads(site),
+            run_origin_local: self.run_is_local(),
+            site_kind,
+        }
+    }
+
+    /// Whether a card of this evaluation carries "Always allow in this session" for `key`.
+    pub fn offers_session_for(
+        &self,
+        key: &SessionKey,
+        ev: &Evaluation,
+        site_kind: Option<SiteCategory>,
+    ) -> bool {
+        offers_session(key.class, ev, &self.session_context(&key.site, site_kind))
+    }
+
+    /// Whether a live session grant answers this call: the key is held and conditions 2 to 4 of
+    /// spec 5.1 hold now (a grant is ignored while an injection is flagged or a foreign read
+    /// exists). The caller must have run the address checks first and records a hit as
+    /// `AuditDecision::SessionGrant`.
+    pub fn session_grant_covers(
+        &self,
+        key: &SessionKey,
+        ev: &Evaluation,
+        site_kind: Option<SiteCategory>,
+    ) -> bool {
+        self.session_grants.contains(key) && self.offers_session_for(key, ev, site_kind)
+    }
+
+    pub fn session_grants(&self) -> &SessionGrants {
+        &self.session_grants
+    }
+
+    /// Ends every session grant (Stop calls this).
+    pub fn clear_session_grants(&mut self) {
+        self.session_grants.clear();
     }
 
     /// A message the user typed: its domains become task domains.
@@ -735,6 +829,27 @@ impl TrustState {
     /// Applies the user's answer to an evaluation: "Allow in this conversation" records a grant (never for payment or credential entry, never for a tier K tool). Returns
     /// the categories granted.
     pub fn commit(&mut self, evaluation: &Evaluation, answer: Answer) -> BTreeSet<Category> {
+        self.commit_with_session(evaluation, answer, None)
+    }
+
+    /// [`TrustState::commit`] for a card that may have carried the session box: `Answer::AllowedSession`
+    /// records `offer`'s key in the session grants and nothing else (never the grant book, never
+    /// the store). With no offer, or when the conditions of spec 5.1 no longer hold, it records
+    /// nothing and the answer acts as "allow once".
+    pub fn commit_with_session(
+        &mut self,
+        evaluation: &Evaluation,
+        answer: Answer,
+        offer: Option<&SessionOffer>,
+    ) -> BTreeSet<Category> {
+        if answer == Answer::AllowedSession {
+            if let Some(offer) = offer {
+                if self.offers_session_for(&offer.key, evaluation, None) {
+                    self.session_grants.grant(offer.key.clone());
+                }
+            }
+            return BTreeSet::new();
+        }
         if !matches!(answer, Answer::AllowedOnce | Answer::AllowedTask) {
             return BTreeSet::new();
         }
@@ -754,12 +869,16 @@ impl TrustState {
     /// it end in every conversation.
     pub fn take_back(&mut self, site: &str) {
         self.grants.end_site_everywhere(site);
+        self.session_grants.clear();
     }
 
     /// The conversation closed or was cleared: every grant of it ends, and so does the memory of
     /// what the user approved.
     pub fn end_conversation(&mut self) {
         self.grants.end_conversation();
+        self.session_grants.clear();
+        self.run_origin = None;
+        self.run_has_message = false;
         self.task_domains.clear();
         self.user_messages.clear();
         self.user_message_ms.clear();

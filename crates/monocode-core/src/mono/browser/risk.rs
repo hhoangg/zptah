@@ -40,12 +40,26 @@ pub enum Category {
     /// The gate could not read enough of the page to tell what the action does (an Ardia
     /// backend category: the signals were incomplete). Always asks, never granted.
     Unclear,
+    /// A tool that runs code or changes how the browser behaves (eval, cdp, route, resize,
+    /// Ardia administration). Always asks, never granted. Not a risky act in itself
+    /// ([`decide::is_risky_act`]): the tool is `Tier::Always`, so it asks whatever the classifier
+    /// finds.
+    PowerTool,
+    /// Anything that reaches a tab, window or data the user owns (user tabs, history, bookmarks,
+    /// a chord that acts on the browser itself). Always asks, never granted.
+    UserBrowser,
+    /// A `browser` command zptah does not know. Always asks, never granted.
+    UnknownCommand,
+    /// A click or drag at coordinates where the gate could not tell what is under the point.
+    /// Always asks, never granted by the conversation grant (only the narrow session grant of
+    /// `trust::session_grants` can cover repeats).
+    BlindPointer,
 }
 
 impl Category {
     /// The category with this id (`payment`, `send_unnamed`, ...), as the agent declares it.
     pub fn parse(id: &str) -> Option<Category> {
-        const ALL: [Category; 15] = [
+        const ALL: [Category; 19] = [
             Category::Payment,
             Category::Destructive,
             Category::AccountSecurity,
@@ -61,6 +75,10 @@ impl Category {
             Category::Tainted,
             Category::Injection,
             Category::Unclear,
+            Category::PowerTool,
+            Category::UserBrowser,
+            Category::UnknownCommand,
+            Category::BlindPointer,
         ];
         ALL.into_iter().find(|c| c.as_str() == id.trim())
     }
@@ -82,6 +100,10 @@ impl Category {
             Category::Tainted => "tainted",
             Category::Injection => "injection",
             Category::Unclear => "unclear",
+            Category::PowerTool => "power_tool",
+            Category::UserBrowser => "user_browser",
+            Category::UnknownCommand => "unknown_command",
+            Category::BlindPointer => "blind_pointer",
         }
     }
 }
