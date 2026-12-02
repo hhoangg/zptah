@@ -306,6 +306,41 @@ fn the_prompt_block_says_browsing_never_needs_approval_and_risky_acts_ask() {
     ] {
         assert!(act.contains(needle), "{needle}");
     }
+    // Full auto has its own rule: the Act wording (uploads always asked, zptah asks before sending
+    // or posting) must not reach it, and it names what still asks.
+    for uploads in [true, false] {
+        let auto = prompt_block_for(&at(BrowserLevel::FullAuto), true, uploads);
+        for needle in [
+            "always asked",
+            "asks the user itself before risky steps",
+            "sending, posting and account changes;",
+            "including sending, posting, uploading, deleting and account changes",
+            "Only risky acts ask",
+            "asks the user, and a flow",
+        ] {
+            assert!(
+                !auto.contains(needle),
+                "uploads={uploads}: {needle}\n{auto}"
+            );
+        }
+        for needle in [
+            "Full auto:",
+            "runs it on its own",
+            "page text (a suspected prompt injection",
+            "a banking or payment site",
+            "only before a payment",
+            "changing a password, two-step verification or account recovery",
+            "taking over the user's own open tab",
+            "`adopt_active` asks the user, even at Full auto",
+        ] {
+            assert!(auto.contains(needle), "uploads={uploads}: {needle}\n{auto}");
+        }
+        assert_eq!(auto.contains("`browser_upload`"), uploads);
+    }
+    let act = prompt_block_for(&at(BrowserLevel::Act), true, true);
+    assert!(
+        act.contains("always asked") && act.contains("asks the user itself before risky steps")
+    );
 }
 
 #[test]
@@ -355,7 +390,13 @@ fn the_prompt_block_carries_the_safety_rules_only_when_the_browser_is_active() {
         // The approval tool exists only at the act level, and only there is the Mono told about it.
         assert_eq!(
             text.contains("browser_request_approval"),
-            trust == BrowserLevel::Act,
+            trust.acts(),
+            "{trust:?}"
+        );
+        // Only Full auto tells the Mono it approves risky steps itself, and that money still asks.
+        assert_eq!(
+            text.contains("Full auto:"),
+            trust == BrowserLevel::FullAuto,
             "{trust:?}"
         );
     }
@@ -585,7 +626,7 @@ fn the_levels_have_clear_names_ids_and_distinct_explanations() {
     ] {
         assert_eq!(BrowserLevel::from_id(old), Some(BrowserLevel::Act), "{old}");
     }
-    let [one, two] = BrowserLevel::ALL;
+    let [one, two, three] = BrowserLevel::ALL;
     assert_eq!(one.label(), "Read only");
     assert_eq!(two.label(), "Act for me");
     assert!(one.explanation().contains("cannot click, type or submit"));
@@ -596,6 +637,30 @@ fn the_levels_have_clear_names_ids_and_distinct_explanations() {
     // Serialized names are stable.
     assert_eq!(serde_json::to_string(&one).unwrap(), "\"readOnly\"");
     assert_eq!(serde_json::to_string(&two).unwrap(), "\"act\"");
+    assert_eq!(serde_json::to_string(&three).unwrap(), "\"fullAuto\"");
+    assert_eq!(three.label(), "Full auto");
+    for needle in [
+        "A payment, a card number, a banking or payment site",
+        "a change to a password, two-step verification or account recovery",
+        "taking over your own open browser tab",
+        "a browser rule you wrote to be asked",
+        "a suspected prompt injection, or data taken from another site",
+        "still ask you, every time",
+    ] {
+        assert!(three.explanation().contains(needle), "{needle}");
+    }
+    assert!(BrowserLevel::FULL_AUTO_WARNING.contains("prompt injection"));
+    assert!(BrowserLevel::FULL_AUTO_WARNING.contains("still ask"));
+    for needle in [
+        "two-step verification",
+        "your own open tab",
+        "banking sites",
+    ] {
+        assert!(BrowserLevel::FULL_AUTO_WARNING.contains(needle), "{needle}");
+    }
+    assert!(BrowserLevel::FULL_AUTO_WARNING.contains("browser profile kept for this Mono"));
+    // Off by default, and a roster without it keeps Act for me.
+    assert_ne!(BrowserLevel::default(), BrowserLevel::FullAuto);
 }
 
 #[test]

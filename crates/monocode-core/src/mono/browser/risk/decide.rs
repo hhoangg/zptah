@@ -59,6 +59,25 @@ pub fn never_granted(c: Category) -> bool {
     )
 }
 
+/// Categories that still ask at the Full auto level: money (a payment, a card number typed into a
+/// field, which the classifier files as credential entry, and an act on a banking or payment
+/// site), a change to the account's security (password, two-step verification, recovery), a rule
+/// the user wrote to be asked, and a step the page itself is steering: a prompt injection was
+/// found, or the step would carry data read on another site (taint). Those two are the signs that
+/// page text, not the user, asked for the act, so the level never answers them.
+pub fn full_auto_asks(c: Category) -> bool {
+    matches!(
+        c,
+        Category::Payment
+            | Category::CredentialEntry
+            | Category::SensitiveSite
+            | Category::AccountSecurity
+            | Category::SoulRule
+            | Category::Injection
+            | Category::Tainted
+    )
+}
+
 /// Whether a category is a risky act in itself (money, deleting, sending, posting, sharing,
 /// uploading, credentials, account security, a rule of the user). The warnings that follow the
 /// act around (taint, injection) and the gaps in what could be read (unclear) are not.

@@ -66,6 +66,8 @@ pub(crate) fn migrate_audit_columns(conn: &Connection) -> rusqlite::Result<()> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuditDecision {
     Auto,
+    /// A risky step that would have asked, approved by the Full auto level with no one asked.
+    FullAuto,
     AskedAllowedOnce,
     AskedAllowedTask,
     AskedDenied,
@@ -76,9 +78,21 @@ pub enum AuditDecision {
 }
 
 impl AuditDecision {
+    /// How an answered card is recorded: `granted` is whether "Allow in this conversation"
+    /// recorded a grant.
+    pub fn for_answer(answer: super::Answer, granted: bool) -> Self {
+        match answer {
+            super::Answer::AutoAllowed => Self::FullAuto,
+            super::Answer::AllowedTask if granted => Self::AskedAllowedTask,
+            super::Answer::Denied => Self::AskedDenied,
+            super::Answer::Timeout => Self::AskedTimeout,
+            _ => Self::AskedAllowedOnce,
+        }
+    }
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Auto => "auto",
+            Self::FullAuto => "full_auto",
             Self::AskedAllowedOnce => "asked_allowed_once",
             Self::AskedAllowedTask => "asked_allowed_task",
             Self::AskedDenied => "asked_denied",

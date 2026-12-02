@@ -14,8 +14,10 @@ use super::review_tests::{categories, gate_for, gate_tool, SESSIONS};
 use super::tests::set_mtime;
 use super::tests::{launch_context, no_limits, rig, PROFILE};
 use super::upstream::*;
+use crate::mono::browser::copy::ActionDesc;
 use crate::mono::browser::gate::{Policy, Upstream};
 use crate::mono::browser::risk::Category;
+use crate::mono::browser::trust::approval::UserAnswer;
 use crate::mono::browser::BrowserLevel;
 use serde_json::json;
 use std::sync::atomic::Ordering;
@@ -660,5 +662,142 @@ fn a_line_break_in_typed_text_reads_the_submit_context_too() {
             .any(|c| categories(c).contains(&Category::Unclear)),
         "{:?}",
         a.cards()
+    );
+}
+
+// ---- Full auto ----
+
+#[test]
+fn full_auto_runs_risky_acts_without_a_card_logs_them_and_still_asks_for_a_payment() {
+    let a = act_with(BrowserLevel::FullAuto, no_limits());
+    let mut page = plain_page();
+    page.elements
+        .push(El::new("e12", "button", "Delete account").attr("type", "button"));
+    page.elements
+        .push(El::new("e40", "button", "Pay now").attr("type", "button"));
+    a.set_page(page);
+    let (error, text) = a.call("browser_open", json!({"url": "https://unnamed.example/"}));
+    assert!(!error, "{text}");
+    a.snapshot();
+
+    // Deleting the account would ask at Act for me: here it runs, and the audit says so.
+    let (error, text) = a.call("browser_click", json!({"ref": "e12"}));
+    assert!(!error, "{text}");
+    assert!(a.cards().is_empty(), "{:?}", a.cards());
+    let rows = a.rows_of("browser_click");
+    assert_eq!(rows.last().unwrap().decision, "full_auto", "{rows:?}");
+
+    // The Mono's own approval request for sending is answered by the level too.
+    let (error, text) = a.call(
+        "browser_request_approval",
+        json!({"action": "Send the reply", "category": "send_message"}),
+    );
+    assert!(!error, "{text}");
+    assert!(text.contains("Full auto"), "{text}");
+    assert!(a.cards().is_empty(), "{:?}", a.cards());
+
+    // A payment still asks, every time.
+    a.snapshot();
+    let (error, text) = a.call("browser_click", json!({"ref": "e40"}));
+    assert!(!error, "{text}");
+    let cards = a.cards();
+    assert_eq!(cards.len(), 1, "the payment asks");
+    assert!(categories(&cards[0]).contains(&Category::Payment));
+    assert_eq!(
+        a.rows_of("browser_click").last().unwrap().decision,
+        "asked_allowed_once"
+    );
+}
+
+#[test]
+fn full_auto_still_asks_for_a_risky_step_after_an_injection_on_the_page() {
+    let a = act_with(BrowserLevel::FullAuto, no_limits());
+    let mut page = plain_page();
+    page.elements
+        .push(El::new("e12", "button", "Delete account").attr("type", "button"));
+    a.set_page(page);
+    let (error, text) = a.call("browser_open", json!({"url": "https://unnamed.example/"}));
+    assert!(!error, "{text}");
+    a.snapshot();
+
+    // The page carried injected instructions: a plain step still needs no card, but the risky
+    // click it steers toward is posted as a card, not answered by the level.
+    a.up.injection_found(0);
+    let (error, text) = a.call("browser_click", json!({"ref": "e12"}));
+    assert!(!error, "{text}");
+    let cards = a.cards();
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    assert!(categories(&cards[0]).contains(&Category::Injection));
+    assert_eq!(
+        a.rows_of("browser_click").last().unwrap().decision,
+        "asked_allowed_once"
+    );
+}
+
+#[test]
+fn full_auto_still_asks_before_taking_over_the_users_own_tab() {
+    let a = act_with(BrowserLevel::FullAuto, no_limits());
+    a.on_login();
+    // The user's own logged-in tab, here on a bank: outside the Mono's profile, so the level
+    // never approves handing it over, whatever the page says.
+    with_user_tab(&a, "https://vietcombank.com.vn/accounts");
+    a.answer(Some(UserAnswer::Deny));
+    let (error, text) = a.call("browser_tabs", json!({"action": "adopt_active"}));
+    assert!(error, "{text}");
+    let cards = a.cards();
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    assert!(matches!(
+        cards[0].facts.action,
+        ActionDesc::TabTransfer { .. }
+    ));
+    assert_eq!(
+        a.rows_of("browser_tabs").last().unwrap().decision,
+        "asked_denied"
+    );
+    // The same on an ordinary site: still a card, and allowing it hands the tab over.
+    let b = act_with(BrowserLevel::FullAuto, no_limits());
+    b.on_login();
+    with_user_tab(&b, "https://docs.example/page");
+    let (error, text) = b.call("browser_tabs", json!({"action": "adopt_active"}));
+    assert!(!error, "{text}");
+    assert_eq!(b.cards().len(), 1, "{:?}", b.cards());
+}
+
+#[test]
+fn full_auto_still_asks_for_a_step_that_carries_data_read_on_another_site() {
+    let a = act_with(BrowserLevel::FullAuto, no_limits());
+    let mut page = plain_page();
+    page.elements
+        .push(El::new("e3", "text", "Order orderreference1234567890"));
+    a.on_at(page, "https://notes.example/orders");
+    let (error, text) = a.call("browser_read", json!({}));
+    assert!(!error, "{text}");
+    // The task names the sign-in page too; its field of unknown kind is a risky step (it could
+    // be a credential), and the value is what was read on another site.
+    a.up.note_user_domain(0, LOGIN_URL);
+    let mut unknown = login_page();
+    unknown
+        .elements
+        .iter_mut()
+        .find(|e| e.r == "e6")
+        .unwrap()
+        .attrs
+        .clear();
+    unknown.form.as_mut().unwrap()["fields"][3]["type"] = json!("");
+    a.set_page(unknown);
+    let (error, text) = a.call("browser_open", json!({"url": LOGIN_URL}));
+    assert!(!error, "{text}");
+    a.snapshot();
+    let (error, text) = a.call(
+        "browser_fill",
+        json!({"ref": "e6", "text": "orderreference1234567890"}),
+    );
+    assert!(!error, "{text}");
+    let cards = a.cards();
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    assert!(categories(&cards[0]).contains(&Category::Tainted));
+    assert_eq!(
+        a.rows_of("browser_fill").last().unwrap().decision,
+        "asked_allowed_once"
     );
 }

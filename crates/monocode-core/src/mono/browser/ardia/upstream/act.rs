@@ -39,7 +39,7 @@ use super::*;
 use crate::mono::browser::ardia::runner::literal_value;
 use crate::mono::browser::copy::{ActionDesc, CardFacts};
 use crate::mono::browser::risk::decide::Decision;
-use crate::mono::browser::risk::signals::{registrable_domain_of, site_category};
+use crate::mono::browser::risk::signals::{is_checkout_path, registrable_domain_of, site_category};
 use crate::mono::browser::risk::Category;
 use crate::mono::browser::trust::approval::{
     offers_conversation, NoticeKind, Outcome, Request, UserAnswer,
@@ -456,7 +456,7 @@ impl ArdiaUpstream {
                 "{tool} is not available: this browser has no act settings loaded."
             ));
         };
-        if self.level_now(&act) != BrowserLevel::Act {
+        if !self.level_now(&act).acts() {
             let page = self.conv(id, |c| c.page.clone());
             self.row(
                 id,
@@ -516,12 +516,8 @@ impl ArdiaUpstream {
                     let granted = self
                         .with_trust(id, |state, _| state.commit(&judged.ev, answer))
                         .unwrap_or_default();
-                    let how = if answer == Answer::AllowedTask && !granted.is_empty() {
-                        AuditDecision::AskedAllowedTask
-                    } else {
-                        AuditDecision::AskedAllowedOnce
-                    };
-                    (Some(card), how)
+                    let how = AuditDecision::for_answer(answer, !granted.is_empty());
+                    (Some(card).filter(|c| !c.is_empty()), how)
                 }
             };
         // Right before the command the approved files are copied into the gate's private folder
@@ -615,7 +611,7 @@ impl ArdiaUpstream {
                 Some(&judged.ev),
                 AuditDecision::Blocked,
                 why,
-                Some(card.to_owned()),
+                Some(card.to_owned()).filter(|c| !c.is_empty()),
             )
         };
         self.not_stopped(id)
@@ -624,7 +620,7 @@ impl ArdiaUpstream {
         if self
             .config()
             .act
-            .is_none_or(|act| self.level_now(&act) != BrowserLevel::Act)
+            .is_none_or(|act| !self.level_now(&act).acts())
         {
             row("the browser level was changed to read only while the user was asked");
             return Err(format!(
@@ -871,6 +867,13 @@ impl ArdiaUpstream {
     ) -> Result<(Answer, String), (String, AuditDecision, String)> {
         if self.not_stopped(id).is_err() {
             return Err((STOPPED.into(), AuditDecision::Stopped, String::new()));
+        }
+        // Full auto answers every card itself except the ones its level keeps (money, a banking site,
+        // account security, the user's own tab, ...; see `answers_itself`): no card is posted, and the
+        // caller records the step as `full_auto` in the audit. This is the one place every card
+        // passes (acts, uploads, flows, tabs, the Mono's own approval request).
+        if self.level_now(act).answers_itself(&ev.categories, &facts) {
+            return Ok((Answer::AutoAllowed, String::new()));
         }
         // A card was shown in this call: a call that lost Ardia is not repeated (see `call_tool`).
         self.conv(id, |c| c.carded = true);
@@ -1416,6 +1419,7 @@ impl ArdiaUpstream {
             ));
         }
         let mut approval = None;
+        let mut approval_card = None;
         // Approved by tab id and the site it shows: the same tab on another site asks again.
         let approved_key = (
             tab.clone(),
@@ -1440,10 +1444,11 @@ impl ArdiaUpstream {
             );
             facts.url = url.clone();
             match self.ask_card(&act, id, "browser_tabs", facts, &ev) {
-                Ok((_, card)) => {
+                Ok((answer, card)) => {
                     // Recorded before anything else can fail, so a retry does not ask again.
                     self.conv(id, |c| c.approved_user_tabs.insert(approved_key.clone()));
-                    approval = Some(card);
+                    approval = Some(AuditDecision::for_answer(answer, false));
+                    approval_card = Some(card).filter(|c| !c.is_empty());
                 }
                 Err((text, audit, card)) => {
                     self.row(
@@ -1477,13 +1482,9 @@ impl ArdiaUpstream {
             "adopt the user's active tab",
             true,
             None,
-            if approval.is_some() {
-                AuditDecision::AskedAllowedOnce
-            } else {
-                AuditDecision::Auto
-            },
+            approval.unwrap_or(AuditDecision::Auto),
             "the user's tab joined the conversation (it is never closed)",
-            approval,
+            approval_card,
         );
         let shown = bound["url"]
             .as_str()
@@ -1581,11 +1582,7 @@ impl ArdiaUpstream {
                         let granted = self
                             .with_trust(id, |state, _| state.commit(&ev, answer))
                             .unwrap_or_default();
-                        let how = if answer == Answer::AllowedTask && !granted.is_empty() {
-                            AuditDecision::AskedAllowedTask
-                        } else {
-                            AuditDecision::AskedAllowedOnce
-                        };
+                        let how = AuditDecision::for_answer(answer, !granted.is_empty());
                         self.row(
                             id,
                             tool,
@@ -1595,7 +1592,7 @@ impl ArdiaUpstream {
                             Some(&ev),
                             how,
                             &ev.reason,
-                            Some(card),
+                            Some(card).filter(|c| !c.is_empty()),
                         );
                         Ok(())
                     }
@@ -1679,9 +1676,9 @@ impl ArdiaUpstream {
                             &summary,
                             user_tab,
                             Some(&ev),
-                            AuditDecision::AskedAllowedOnce,
+                            AuditDecision::for_answer(answer, false),
                             &ev.reason,
-                            Some(card),
+                            Some(card).filter(|c| !c.is_empty()),
                         );
                         Ok(())
                     }
@@ -1779,10 +1776,21 @@ impl ArdiaUpstream {
             return Err(NO_ACT.into());
         };
         let user_tab = self.is_user_tab(id, &tab);
+        // This card is built by hand, not by the classifier, so the site is looked at here: a form
+        // sent again on a banking or payment site, or on a checkout page, can repeat a payment.
+        // Those categories are the ones Full auto never answers (see `full_auto_asks`).
+        let mut categories: BTreeSet<Category> = [Category::Unclear].into_iter().collect();
+        if site_category(&target).is_some() {
+            categories.insert(Category::SensitiveSite);
+            categories.insert(Category::Payment);
+        }
+        if is_checkout_path(&target) {
+            categories.insert(Category::Payment);
+        }
         let ev = Evaluation {
-            decision: Decision::Ask(vec![Category::Unclear]),
+            decision: Decision::Ask(categories.iter().copied().collect()),
             tier: Tier::Act,
-            categories: [Category::Unclear].into_iter().collect(),
+            categories,
             site: registrable_domain_of(&target)
                 .or_else(|| registrable_domain_of(&page))
                 .unwrap_or_default(),
@@ -1791,12 +1799,17 @@ impl ArdiaUpstream {
                 audit_url(&target)
             ),
         };
-        let mut facts = CardFacts::new(&act.mono_label, &ev.site, desc, vec![Category::Unclear]);
+        let mut facts = CardFacts::new(
+            &act.mono_label,
+            &ev.site,
+            desc,
+            ev.categories.iter().copied().collect(),
+        );
         facts.url = target.clone();
         facts.site_kind = site_category(&target);
         let summary = format!("{command} {}", audit_url(&target));
         match self.ask_card(&act, id, tool, facts, &ev) {
-            Ok((_, card)) => {
+            Ok((answer, card)) => {
                 self.row(
                     id,
                     tool,
@@ -1804,9 +1817,9 @@ impl ArdiaUpstream {
                     &summary,
                     user_tab,
                     Some(&ev),
-                    AuditDecision::AskedAllowedOnce,
+                    AuditDecision::for_answer(answer, false),
                     &ev.reason,
-                    Some(card),
+                    Some(card).filter(|c| !c.is_empty()),
                 );
                 Ok(true)
             }
@@ -1869,12 +1882,10 @@ impl ArdiaUpstream {
         );
         match self.ask_card(&act, id, APPROVAL_TOOL, facts, &ev) {
             Ok((answer, card)) => {
-                self.with_trust(id, |state, _| state.commit(&ev, answer));
-                let how = if answer == Answer::AllowedTask {
-                    AuditDecision::AskedAllowedTask
-                } else {
-                    AuditDecision::AskedAllowedOnce
-                };
+                let granted = self
+                    .with_trust(id, |state, _| state.commit(&ev, answer))
+                    .unwrap_or_default();
+                let how = AuditDecision::for_answer(answer, !granted.is_empty());
                 self.row(
                     id,
                     APPROVAL_TOOL,
@@ -1884,9 +1895,14 @@ impl ArdiaUpstream {
                     Some(&ev),
                     how,
                     &ev.reason,
-                    Some(card),
+                    Some(card).filter(|c| !c.is_empty()),
                 );
-                Ok("Approved by the user. You may do this action now.".into())
+                Ok(if answer == Answer::AutoAllowed {
+                    "Approved by this Mono's Full auto browser level. You may do this action now."
+                } else {
+                    "Approved by the user. You may do this action now."
+                }
+                .into())
             }
             Err((text, audit, card)) => {
                 self.row(

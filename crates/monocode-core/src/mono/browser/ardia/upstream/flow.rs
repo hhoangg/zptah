@@ -36,7 +36,7 @@ use crate::mono::browser::risk::decide::{never_granted, Decision};
 use crate::mono::browser::risk::signals::{registrable_domain_of, site_category};
 use crate::mono::browser::risk::Category;
 use crate::mono::browser::trust::audit::AuditDecision;
-use crate::mono::browser::trust::{Answer, BrowserLevel, Evaluation, Tier};
+use crate::mono::browser::trust::{Answer, Evaluation, Tier};
 use std::collections::BTreeMap;
 
 /// The longest a flow may run.
@@ -785,11 +785,7 @@ impl ArdiaUpstream {
                     blocked("stopped while the user was asked");
                     return Err(stopped);
                 }
-                if self
-                    .config()
-                    .act
-                    .is_none_or(|a| self.level_now(&a) != BrowserLevel::Act)
-                {
+                if self.config().act.is_none_or(|a| !self.level_now(&a).acts()) {
                     blocked("the browser level was changed to read only while the user was asked");
                     return Err("flow_run is not available any more: the browser level was changed to read only while the user was asked, so nothing was done.".into());
                 }
@@ -807,12 +803,8 @@ impl ArdiaUpstream {
                     Default::default()
                 };
                 Ok(Approval {
-                    decision: if !granted.is_empty() {
-                        AuditDecision::AskedAllowedTask
-                    } else {
-                        AuditDecision::AskedAllowedOnce
-                    },
-                    card: Some(card),
+                    decision: AuditDecision::for_answer(answer, !granted.is_empty()),
+                    card: Some(card).filter(|c| !c.is_empty()),
                 })
             }
         }
@@ -1359,8 +1351,8 @@ impl ArdiaUpstream {
             .filter(|p| !p.is_empty())
             .map(str::to_owned);
         let summary = format!("save flow {name} ({count} step(s))");
-        let card = match self.ask_card(&act, id, "flow_save", facts, &ev) {
-            Ok((_, card)) => card,
+        let (answer, card) = match self.ask_card(&act, id, "flow_save", facts, &ev) {
+            Ok(answered) => answered,
             Err((text, audit, card)) => {
                 self.flow_row(
                     id,
@@ -1379,11 +1371,7 @@ impl ArdiaUpstream {
             fail_row("stopped while the user was asked");
             return Err(stopped);
         }
-        if self
-            .config()
-            .act
-            .is_none_or(|a| self.level_now(&a) != BrowserLevel::Act)
-        {
+        if self.config().act.is_none_or(|a| !self.level_now(&a).acts()) {
             fail_row("the browser level was changed to read only while the user was asked");
             return Err("flow_save is not available any more: the browser level was changed to read only while the user was asked, so nothing was saved.".into());
         }
@@ -1403,16 +1391,13 @@ impl ArdiaUpstream {
                 text,
                 decision,
                 reason,
-                Some(card.clone()),
+                Some(card.clone()).filter(|c| !c.is_empty()),
             );
         };
+        let approved = AuditDecision::for_answer(answer, false);
         match self.flow_browse(id, &cmd, &[name.as_str()], BROWSE_TIMEOUT) {
             Ok(data) => {
-                row(
-                    &summary,
-                    AuditDecision::AskedAllowedOnce,
-                    "the user approved the save",
-                );
+                row(&summary, approved, "the user approved the save");
                 let saved = &data["flow"];
                 Ok(format!(
                     "### Result\nSaved the flow \"{}\" for {} ({}, {} parameter(s)). It is in Ardia's flow store, shared with the user.\n",
@@ -1431,7 +1416,7 @@ impl ArdiaUpstream {
             Err(Failure::Refused { code, message }) => {
                 row(
                     &format!("{summary}; refused"),
-                    AuditDecision::AskedAllowedOnce,
+                    approved,
                     &format!(
                         "Ardia refused the save: {}",
                         code.as_deref().unwrap_or("failed")
