@@ -590,7 +590,7 @@ their end value), no blink; badges draw statically. This follows `pulse::request
 One `WindowKind::PopUp` window, `titlebar: None`, `is_resizable: false`, `is_minimizable: false`,
 `window_background: Transparent` (not `window_backdrop`, 3.1), `display_id` of the resolved display,
 app id `app.zptah.desktop.agent-dock`. After opening, `configure` applies what
-`traffic_lights::floating_panel` does (then sets level 24 instead of 25, `CanJoinAllSpaces | FullScreenAuxiliary |
+`traffic_lights::floating_panel` does (level 25, `CanJoinAllSpaces | FullScreenAuxiliary |
 IgnoresCycle`, hidden window buttons, `traffic_lights.rs:117-143`) plus: no shadow, the level set to 24 instead of 25 (C7), the pointer policy of 10.3, and
 **never key** (C9). The dock has no text control, so it never needs key. Every GPUI window on macOS
 answers `canBecomeKeyWindow` with `YES` (`V/gpui-pre-macos/src/window.rs:438-441`), so this needs a
