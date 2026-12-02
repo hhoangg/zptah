@@ -501,6 +501,7 @@ describe("edit (F-78)", () => {
 });
 
 describe("edit: heartbeat, messages from other Monos, browser and account", () => {
+  const NO_BROWSER_SETUP = { capabilities: KNOWN_CAPABILITIES.filter((name) => name !== "monoBrowser" && name !== "monoBrowserSetup") };
   const BROWSER = {
     enabled: true,
     profile: "Work",
@@ -595,7 +596,7 @@ describe("edit: heartbeat, messages from other Monos, browser and account", () =
   it("shows the browser read only, with its trust, sites and recent activity, and nothing to change", async () => {
     const user = userEvent.setup();
     withSettings();
-    mount(`/monos/${MONO}/profile/edit`);
+    mount(`/monos/${MONO}/profile/edit`, NO_BROWSER_SETUP);
     const status = await screen.findByTestId("mono-browser-status");
     expect(within(status).getByText("Work")).toBeInTheDocument();
     expect(within(status).getByText("Full auto")).toBeInTheDocument();
@@ -604,6 +605,8 @@ describe("edit: heartbeat, messages from other Monos, browser and account", () =
     const section = status.closest("section")!;
     expect(within(section).getByText(/browser_click\s+click Buy\s+https:\/\/a\.example/)).toBeInTheDocument();
     expect(screen.getByText("Change these on the computer.")).toBeInTheDocument();
+    expect(screen.getAllByRole("heading", { name: "Browser" })).toHaveLength(1);
+    expect(screen.queryByTestId("mono-browser-setup")).toBeNull();
     // No control inside the browser group, and clicking around it sends nothing.
     expect(within(section).queryAllByRole("button")).toEqual([]);
     expect(within(section).queryAllByRole("switch")).toEqual([]);
@@ -613,9 +616,20 @@ describe("edit: heartbeat, messages from other Monos, browser and account", () =
     expect(called("mono.update")).toEqual([]);
   });
 
+  it("with browser setup offered, renders one Browser section: the controls plus the recent activity, no read-only status", async () => {
+    withSettings();
+    mount(`/monos/${MONO}/profile/edit`);
+    const setup = await screen.findByTestId("mono-browser-setup");
+    await within(setup).findByRole("switch", { name: "Use the browser" });
+    expect(screen.getAllByRole("heading", { name: "Browser" })).toHaveLength(1);
+    expect(screen.queryByTestId("mono-browser-status")).toBeNull();
+    expect(screen.queryByText("Change these on the computer.")).toBeNull();
+    expect(within(setup.closest("section")!).getByText(/browser_click\s+click Buy\s+https:\/\/a\.example/)).toBeInTheDocument();
+  });
+
   it("says the browser is off, and lists no activity, when it is not set up", async () => {
     withSettings({ browser: { ...BROWSER, enabled: false, profile: null, activity: [] } });
-    mount(`/monos/${MONO}/profile/edit`);
+    mount(`/monos/${MONO}/profile/edit`, NO_BROWSER_SETUP);
     const status = await screen.findByTestId("mono-browser-status");
     expect(within(status).getByText("Off")).toBeInTheDocument();
     expect(screen.queryByText("Recent activity")).toBeNull();
