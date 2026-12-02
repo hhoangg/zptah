@@ -986,3 +986,23 @@ fn the_help_and_the_rules_guide_monos_to_give_delegated_work_a_goal() {
         .as_str()
         .is_some_and(|d| d.contains("sessions.start goal:")));
 }
+
+#[test]
+fn the_rules_and_help_say_when_to_answer_a_session_and_when_to_ask() {
+    let mut roster = Roster::default();
+    let mono = roster.create(vec!["/p".into()]).clone();
+    let rules = instructions(&mono, std::path::Path::new("/bin/app"));
+    assert!(rules.contains(needs_input::RULE));
+    assert!(bridge::HELP.contains(needs_input::RULE));
+    assert!(bridge::HELP.contains("sessions.answer {sessionId"));
+    assert!(bridge::HELP.contains("waitingForInput"));
+    for needle in [
+        "sessions.answer",
+        "force push",
+        "Never approve a permission prompt that widens access",
+        "recommended option",
+        "Ask the user",
+    ] {
+        assert!(needs_input::RULE.contains(needle), "rule lacks {needle}");
+    }
+}

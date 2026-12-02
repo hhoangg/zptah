@@ -396,6 +396,7 @@ pub fn app_activity(action: &str, running: bool) -> (&'static str, &'static str)
         "sessions.start" => ("Starting", "Started", "a session"),
         "sessions.send" | "sessions.draft" => ("Messaging", "Messaged", "a session"),
         "sessions.list" | "sessions.read" => ("Checking", "Checked", "sessions"),
+        "sessions.answer" => ("Answering", "Answered", "a session"),
         "sessions.stop" | "sessions.archive" | "sessions.delete" => {
             ("Updating", "Updated", "a session")
         }
