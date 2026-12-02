@@ -2,17 +2,18 @@
 // and no controls) and only when the desktop advertises `monoTools`. Everything goes through `mono.update`:
 // the name saves 600 ms after typing stops (or when the page closes), mascot and colour save at once, projects
 // are added and removed one by one (only projects this device may see are listed), and "Sessions it starts" is
-// the model for sessions the Mono launches. The Mono's own model is `session.configure` on its conversation
+// the model and account for sessions the Mono launches. The heartbeat, the peer-message switch and a read-only look at
+// the browser come from `mono.profile` (MonoRemoteSettings). The Mono's own model is `session.configure` on its conversation
 // (the model controls). The chat colour is phone-local: kept in this browser, never sent to the desktop.
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import type { ModelCatalog, ParamsOf } from "@monoptah/protocol";
-import { catalogKey, useCatalog, useLinkMutation } from "@/data";
+import { catalogKey, linkKey, useCatalog, useLinkMutation } from "@/data";
 import { useMonoTools } from "@/features/sessions/workspaceFilter";
 import { ModelControls } from "@/features/models/ModelControls";
 import { ModelPicker, summarizeSelection } from "@/features/models/ModelPicker";
-import { useModelCatalog } from "@/features/models/hooks";
+import { useAccountUsage, useModelCatalog } from "@/features/models/hooks";
 import { modelEffortSetting, type ModelSelection, type ModelSelectionInput } from "@/features/models/modelSettings";
 import { useReadOnly } from "@/features/sessions/WorkspaceFrame";
 import { safeHexColor } from "@/lib/color";
@@ -30,6 +31,7 @@ import { setMonoAccent, useMonoAccent } from "./monoAccent";
 import { MONO_MASCOT_NAMES, MONO_NAME_MAX, MONO_SWATCHES, MONO_SWATCH_NAMES } from "./monoLook";
 import { MonoMascot } from "./MonoMascot";
 import { BACK_LINK_CLASS, BackIcon, Group, MonoPage } from "./MonoPage";
+import { MonoRemoteSettings } from "./MonoRemoteSettings";
 import { RadioGroup, radioTabIndex } from "./RadioGroup";
 
 export const NAME_AUTOSAVE_MS = 600;
@@ -81,6 +83,8 @@ function Editor({ desktopId, monoId, mono, projects }: { desktopId: string; mono
       () => {
         hooks.onOk?.();
         void queryClient.invalidateQueries({ queryKey: catalogKey(desktopId) });
+        // The heartbeat, the peer switch and the browser block are read from the profile.
+        void queryClient.invalidateQueries({ queryKey: linkKey(desktopId, "mono.profile", { monoId }) });
         hooks.onSettled?.();
       },
       (failure: unknown) => {
@@ -174,6 +178,8 @@ function Editor({ desktopId, monoId, mono, projects }: { desktopId: string; mono
 
       <SubsessionsGroup monoId={monoId} monoName={mono.name} subsessions={mono.subsessions ?? null} onSave={(subsessions) => save({ subsessions })} />
 
+      <MonoRemoteSettings monoId={monoId} save={(change, hooks) => save(change, hooks)} />
+
       <Group title="Mascot">
         <RadioGroup aria-label="Mascot" className="grid grid-cols-5 gap-2 p-1.5">
           {MONO_MASCOT_NAMES.map((option, index) => (
@@ -261,20 +267,34 @@ function SubsessionsGroup({
   const [open, setOpen] = useState(false);
   const data: ModelCatalog | undefined = catalog.data;
   const inherited = !subsessions;
+  const usage = useAccountUsage(subsessions?.harness ?? data?.current.harness);
   const value = ((): ModelSelectionInput | null => {
     if (!data) return null;
     const harness = subsessions?.harness ?? data.current.harness;
     const model = subsessions?.model ?? data.current.model;
     const entry = data.models.find((candidate) => candidate.id === model);
     const effortId = modelEffortSetting(entry)?.id;
-    return { harness, model, modelSettings: effortId && subsessions?.effort ? { [effortId]: subsessions.effort } : data.current.modelSettings, runtimeMode: data.current.runtimeMode };
+    // The account is the one set for these sessions (an id of the desktop's list); the picker shows the provider's accounts.
+    return {
+      harness,
+      model,
+      modelSettings: effortId && subsessions?.effort ? { [effortId]: subsessions.effort } : data.current.modelSettings,
+      runtimeMode: data.current.runtimeMode,
+      ...(subsessions?.account ? { providerAccountId: subsessions.account } : {}),
+    };
   })();
   const summary = data && value && !inherited ? summarizeSelection(data, value) : null;
   const pick = (selection: ModelSelection) => {
     const entry = data?.models.find((candidate) => candidate.id === selection.model);
     const effortId = modelEffortSetting(entry)?.id;
     const effort = effortId ? selection.modelSettings[effortId] : undefined;
-    onSave({ harness: selection.harness as NonNullable<NonNullable<Update["subsessions"]>["harness"]>, model: selection.model, ...(effort ? { effort } : {}) });
+    // An account belongs to one provider: the picker drops it when another provider's model is picked.
+    onSave({
+      harness: selection.harness as NonNullable<NonNullable<Update["subsessions"]>["harness"]>,
+      model: selection.model,
+      ...(effort ? { effort } : {}),
+      ...(selection.providerAccountId ? { account: selection.providerAccountId } : {}),
+    });
   };
   const row = "flex min-h-11 w-full items-center gap-3 rounded-row px-2 text-left hover:bg-selection disabled:opacity-50";
   return (
@@ -300,7 +320,7 @@ function SubsessionsGroup({
         </button>
       </Group>
       <p className="-mt-2 px-1 text-meta text-muted-text">The model and effort for sessions it starts without naming one.</p>
-      {data && value ? <ModelPicker open={open} onOpenChange={setOpen} catalog={data} value={value} onChange={pick} showAccess={false} /> : null}
+      {data && value ? <ModelPicker open={open} onOpenChange={setOpen} catalog={data} value={value} onChange={pick} showAccess={false} usage={usage} /> : null}
     </>
   );
 }

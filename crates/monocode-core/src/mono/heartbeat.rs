@@ -8,6 +8,16 @@ use std::path::Path;
 
 pub const DEFAULT_MINUTES: u32 = 30;
 pub const INTERVALS: [u32; 4] = [15, 30, 60, 120];
+
+/// `minutes` as a remote device may set it: zero (off) or one of the [`INTERVALS`] the desktop's
+/// own settings offer. Nothing else is taken, so a device can neither flood a Mono with wake-ups
+/// nor invent a value the desktop cannot show.
+pub fn remote_minutes(value: &serde_json::Value) -> Option<u32> {
+    value
+        .as_u64()
+        .and_then(|minutes| u32::try_from(minutes).ok())
+        .filter(|minutes| *minutes == 0 || INTERVALS.contains(minutes))
+}
 /// Running habits use the same runner; this id never names a stored habit.
 pub const RUN_ID: &str = "heartbeat";
 /// A session is worth raising once it has been left alone this long.
@@ -487,6 +497,28 @@ fn age(ms: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_remote_device_may_set_off_or_an_interval_the_desktop_offers() {
+        use serde_json::json;
+        assert_eq!(remote_minutes(&json!(0)), Some(0));
+        for minutes in INTERVALS {
+            assert_eq!(remote_minutes(&json!(minutes)), Some(minutes));
+        }
+        for bad in [
+            json!(1),
+            json!(45),
+            json!(121),
+            json!(-15),
+            json!(15.5),
+            json!("15"),
+            json!(null),
+            json!(true),
+            json!(4_294_967_311u64),
+        ] {
+            assert_eq!(remote_minutes(&bad), None, "{bad}");
+        }
+    }
 
     fn session(id: i64, cwd: &str, updated_at: u64) -> Session {
         Session {
