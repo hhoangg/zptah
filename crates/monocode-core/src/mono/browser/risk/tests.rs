@@ -957,3 +957,44 @@ fn signing_a_contract_asks_in_any_spelling_and_a_terms_checkbox_does_not() {
     };
     assert!(cats(ActionKind::Click, &cb, &f, &t).is_empty());
 }
+
+// ---- the four categories of the full gate (spec 5) ------------------------------------------------
+
+#[test]
+fn the_four_new_categories_parse_and_old_ids_still_do() {
+    use super::decide::{full_auto_asks, is_risky_act, never_granted};
+    for (id, c) in [
+        ("power_tool", Category::PowerTool),
+        ("user_browser", Category::UserBrowser),
+        ("unknown_command", Category::UnknownCommand),
+        ("blind_pointer", Category::BlindPointer),
+    ] {
+        assert_eq!(Category::parse(id), Some(c));
+        assert_eq!(c.as_str(), id);
+        assert!(never_granted(c) && full_auto_asks(c), "{id}");
+        assert!(!is_risky_act(c), "{id}");
+        // They ask at Act and Full auto, and a grant never covers them.
+        let (gate, empty) = (set(&[c]), BTreeSet::new());
+        let input = DecisionInput {
+            blocked: None,
+            read_only_level: false,
+            tool_read_ok: true,
+            gate: &gate,
+            declared: &empty,
+            ext: &empty,
+            soul: &empty,
+            grants: &gate,
+        };
+        assert_eq!(decide(&input), Decision::Ask(vec![c]), "{id}");
+    }
+    for id in [
+        "payment",
+        "unclear",
+        "injection",
+        "unrelated_domain",
+        "soul_rule",
+    ] {
+        assert!(Category::parse(id).is_some(), "{id}");
+    }
+    assert_eq!(Category::parse("nope"), None);
+}

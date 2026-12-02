@@ -173,7 +173,7 @@ impl Upstream for FakeUpstream {
                 ))
             }
             "tools/list" => ok(
-                json!({"tools": crate::mono::browser::ardia::upstream::TOOLS.iter().chain(crate::mono::browser::ardia::upstream::ACT_TOOLS.iter()).map(|name| json!({
+                json!({"tools": crate::mono::browser::ardia::upstream::TOOLS.iter().chain(crate::mono::browser::ardia::upstream::ACT_TOOLS.iter()).chain(crate::mono::browser::ardia::upstream::POINTER_TOOLS.iter()).map(|name| json!({
                 "name": name,
                 "description": format!("{name} does a thing."),
                 "inputSchema": {"type": "object", "properties": {"x": {"type": "string"}}, "required": ["x"]},
@@ -315,6 +315,9 @@ fn the_gate_lists_the_tools_of_the_level_and_adds_the_approval_tool_above_level_
             assert!(!listed.contains(&tool.to_owned()), "{tool}");
         }
         assert!(listed.contains(&"browser_click".to_owned()));
+        for tool in ardia::upstream::POINTER_TOOLS {
+            assert!(listed.contains(&tool.to_owned()), "{tool}");
+        }
         // There is no code tool: nothing the Mono can ask runs script in a page.
         assert!(!listed
             .iter()
@@ -1110,6 +1113,7 @@ fn open_card(held: &Held) -> std::thread::JoinHandle<()> {
             ),
             screenshot: None,
             offer_conversation: true,
+            offer_session: None,
         };
         let _ = queue.ask(
             request,

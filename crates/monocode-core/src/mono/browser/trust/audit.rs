@@ -70,6 +70,11 @@ pub enum AuditDecision {
     FullAuto,
     AskedAllowedOnce,
     AskedAllowedTask,
+    /// The user ticked "Always allow in this session" on the card (spec 5.1).
+    AskedAllowedSession,
+    /// A live session grant answered the call, no card shown (tier letter `K`). Never
+    /// `FullAuto`.
+    SessionGrant,
     AskedDenied,
     AskedTimeout,
     Blocked,
@@ -84,6 +89,7 @@ impl AuditDecision {
         match answer {
             super::Answer::AutoAllowed => Self::FullAuto,
             super::Answer::AllowedTask if granted => Self::AskedAllowedTask,
+            super::Answer::AllowedSession => Self::AskedAllowedSession,
             super::Answer::Denied => Self::AskedDenied,
             super::Answer::Timeout => Self::AskedTimeout,
             _ => Self::AskedAllowedOnce,
@@ -95,6 +101,8 @@ impl AuditDecision {
             Self::FullAuto => "full_auto",
             Self::AskedAllowedOnce => "asked_allowed_once",
             Self::AskedAllowedTask => "asked_allowed_task",
+            Self::AskedAllowedSession => "asked_allowed_session",
+            Self::SessionGrant => "session_grant",
             Self::AskedDenied => "asked_denied",
             Self::AskedTimeout => "asked_timeout",
             Self::Blocked => "blocked",
@@ -127,6 +135,116 @@ pub struct DecisionAudit {
     /// How the action was made (rows of the extension era say `content` or `debugger`).
     pub input: Option<String>,
     pub profile: Option<String>,
+    /// For a pointer action: the element the point hit and the point in CSS px, for example
+    /// `link "Pricing" at (412, 318)`. Kept as a suffix of the stored `summary` (see
+    /// [`DecisionAudit::stored_summary`]): the table has no column for it and this change adds no
+    /// migration.
+    pub resolved: Option<String>,
+    /// The tool or command word of the call (`mouse`, `drag`, an unknown command), when it is
+    /// worth recording apart from `tool`. Stored like `resolved`.
+    pub command: Option<String>,
+    /// The class of `command` (`pointer`, `unknown`, ...).
+    pub command_class: Option<String>,
+}
+
+/// The marker of the `resolved` suffix of a stored summary.
+const RESOLVED_MARK: &str = " [resolved: ";
+/// The marker of the `command` suffix of a stored summary.
+const COMMAND_MARK: &str = " [command: ";
+const SUFFIX_MAX: usize = 240;
+const SUMMARY_MAX: usize = 1200;
+
+/// Text safe to put between the markers: no brackets or line breaks, clipped.
+fn suffix_text(text: &str) -> String {
+    let flat: String = text
+        .chars()
+        .map(|c| match c {
+            '[' => '(',
+            ']' => ')',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect();
+    flat.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(SUFFIX_MAX)
+        .collect()
+}
+
+/// A stored summary split back into its parts (the Activity view).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredSummary {
+    pub body: String,
+    pub resolved: Option<String>,
+    /// `class/command` as written by [`DecisionAudit::stored_summary`].
+    pub command: Option<String>,
+}
+
+impl StoredSummary {
+    /// Reads a stored summary. A row written before the suffix existed has neither part.
+    pub fn parse(stored: &str) -> Self {
+        let mut body = stored;
+        let mut command = None;
+        let mut resolved = None;
+        if let Some(rest) = body.strip_suffix(']') {
+            if let Some(at) = rest.rfind(COMMAND_MARK) {
+                command = Some(rest[at + COMMAND_MARK.len()..].to_owned());
+                body = &rest[..at];
+            }
+        }
+        if let Some(rest) = body.strip_suffix(']') {
+            if let Some(at) = rest.rfind(RESOLVED_MARK) {
+                resolved = Some(rest[at + RESOLVED_MARK.len()..].to_owned());
+                body = &rest[..at];
+            }
+        }
+        Self {
+            body: body.to_owned(),
+            resolved,
+            command,
+        }
+    }
+}
+
+impl DecisionAudit {
+    /// Sets `resolved` (what a pointer action hit, and the point in CSS px).
+    pub fn with_resolved(mut self, resolved: impl Into<String>) -> Self {
+        self.resolved = Some(resolved.into());
+        self
+    }
+
+    /// Sets `command` and its class.
+    pub fn with_command(mut self, command: impl Into<String>, class: impl Into<String>) -> Self {
+        self.command = Some(command.into());
+        self.command_class = Some(class.into());
+        self
+    }
+
+    /// The summary as the table keeps it: the free text (cut first, never the suffix) followed by
+    /// ` [resolved: ...]` and ` [command: class/word]` when set. [`StoredSummary::parse`] reads it.
+    pub fn stored_summary(&self) -> String {
+        let mut suffix = String::new();
+        if let Some(resolved) = self.resolved.as_deref().map(suffix_text) {
+            suffix.push_str(&format!("{RESOLVED_MARK}{resolved}]"));
+        }
+        if let Some(command) = self.command.as_deref().map(suffix_text) {
+            let class = self
+                .command_class
+                .as_deref()
+                .map(suffix_text)
+                .filter(|c| !c.is_empty());
+            match class {
+                Some(class) => suffix.push_str(&format!("{COMMAND_MARK}{class}/{command}]")),
+                None => suffix.push_str(&format!("{COMMAND_MARK}{command}]")),
+            }
+        }
+        let room = SUMMARY_MAX.saturating_sub(suffix.chars().count());
+        let mut out: String = self.summary.chars().take(room).collect();
+        out.push_str(&suffix);
+        out
+    }
 }
 
 /// "typed 14 chars into Email": the only record of a typed value.
@@ -215,8 +333,8 @@ impl MonoBrowserStore {
                 row.tool,
                 row.url,
                 // Long enough for the list of requests an action caused (the free text is cut
-                // before it, never the list).
-                row.summary.chars().take(1200).collect::<String>(),
+                // before it, never the list, nor the `resolved` and `command` suffix).
+                row.stored_summary(),
                 row.tab_id,
                 row.tab_owner,
                 row.tier,

@@ -79,6 +79,7 @@ fn request(mono: &str, offer: bool) -> Request {
         facts,
         screenshot: None,
         offer_conversation: offer,
+        offer_session: None,
     }
 }
 

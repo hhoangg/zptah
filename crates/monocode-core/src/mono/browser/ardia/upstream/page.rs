@@ -320,6 +320,30 @@ mod tests {
         assert!(!fake.found, "{fake:?}");
     }
 
+    /// Recorded 2026-12-02 on Ardia 0.7.0: role-less clickable elements are listed as `generic`
+    /// with a `clickable [..]` suffix after the ref.
+    const CLICKABLE_REAL: &str = include_str!("../fixtures/browse_snapshot_clickable_real.json");
+
+    #[test]
+    fn a_real_clickable_suffix_after_the_ref_does_not_break_the_line() {
+        let (text, data) = snapshot_of(CLICKABLE_REAL);
+        assert!(text.contains("- generic [ref=e1] clickable [cursor:pointer]"));
+        assert!(text.contains("- generic [ref=e6] clickable [contenteditable]"));
+        // The role-less elements are found by their ref, role and (empty) name.
+        for r in ["e1", "e2", "e6"] {
+            let ctx = context_of(&text, r, "generic", "");
+            assert!(ctx.found && !ctx.mismatch && !ctx.in_dialog, "{r}: {ctx:?}");
+            // A wrong role or a name that is not there is still a mismatch.
+            assert!(context_of(&text, r, "button", "").mismatch, "{r}");
+            assert!(context_of(&text, r, "generic", "Save").mismatch, "{r}");
+        }
+        // The neighbours with a role and a name are unaffected by the suffix lines around them.
+        let save = context_of(&text, "e3", "button", "Save");
+        assert!(save.found && !save.mismatch, "{save:?}");
+        assert_eq!(data["refs"]["e1"]["role"], "generic");
+        assert_eq!(data["refs"]["e1"]["name"], "");
+    }
+
     #[test]
     fn a_ref_on_two_lines_or_with_another_role_or_name_is_a_mismatch() {
         let twice = "- button \"Pay\" [ref=e2]\n- button \"Cancel\" [ref=e2]\n";

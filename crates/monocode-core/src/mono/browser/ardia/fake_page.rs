@@ -15,6 +15,12 @@
 //!
 //! Not measured against a real Ardia (marked where used): the reply of `hover` on success (the
 //! key that names the act is a guess: the gate does not read it).
+//!
+//! The pointer replies are the ones measured on Ardia 0.7.0 (2026-12-02): `moved`, `down` and `up`
+//! acknowledgements, the `dblclick` reply, and for a native HTML5 drag (a `draggable` element)
+//! `input_not_delivered` for the moves, the release and `Escape`, with the trusted drag events a
+//! recorder would have seen (a move to a new element gives `dragenter`, a second move to the same
+//! point gives `dragover`, `:hover` stays on `html:1`).
 use super::runner::{Output, RunFailure};
 use super::tests::{json_of, State};
 use serde_json::{json, Value};
@@ -203,6 +209,15 @@ impl State {
                 }))
             }
             (["eval"], _) => panic!("an eval without --isolated: the page's own world can lie"),
+            (["eval", "--isolated"], [script]) if *script != super::upstream::FOCUS_SCRIPT => {
+                assert!(
+                    super::pointer::scripts::is_pointer_gate_script(script),
+                    "the only evals the gate sends are its own fixed scripts (the focus script and the pointer set)"
+                );
+                Some(self.pointer_eval(script))
+            }
+            (["mouse", sub, rest @ ..], values) => Some(self.mouse(sub, rest, values)),
+            (["get", "box"], [target]) => Some(self.get_box(target)),
             (["eval", "--isolated"], [script]) => {
                 self.evals.push(script.to_string());
                 assert_eq!(
@@ -312,6 +327,9 @@ impl State {
             }
             (["press"], [key]) => {
                 self.act_sent.push(vec!["press".into(), key.to_string()]);
+                if *key == "Escape" && self.pt.drag_active {
+                    return Some(self.pt.escape_in_drag());
+                }
                 Some(self.press(key, None))
             }
             (["press"], [target, key]) => {
@@ -528,6 +546,730 @@ impl State {
                     d["in"] = json!(target);
                 }
             }),
+        }
+    }
+}
+
+// ---- the pointer tools (`browser_mouse`, `browser_drag`, g refs) ----
+
+/// How the fake `mouse` command reads its numbers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Convention {
+    /// CSS pixels of the viewport.
+    Css,
+    /// Device pixels: CSS times this factor.
+    Device(f64),
+    /// Window coordinates: CSS plus this offset (set `PointFake::outer` to match).
+    Offset(f64, f64),
+}
+
+impl Convention {
+    fn to_css(self, x: f64, y: f64) -> (f64, f64) {
+        match self {
+            Self::Css => (x, y),
+            Self::Device(k) => (x / k, y / k),
+            Self::Offset(ox, oy) => (x - ox, y - oy),
+        }
+    }
+}
+
+/// One element of the pointer page: a box, a stacking order, a parent and what the point script
+/// reports about it.
+#[derive(Clone, Debug)]
+pub(super) struct PEl {
+    pub path: String,
+    pub parent: Option<String>,
+    pub tag: String,
+    pub role: Option<String>,
+    pub label: Option<String>,
+    pub text: Option<String>,
+    /// `[x, y, w, h]` in CSS px.
+    pub rect: [f64; 4],
+    pub z: i32,
+    /// The element is what the page script calls interactive (button, link, role, onclick...).
+    pub interactive: bool,
+    pub frame: bool,
+    pub shadow: bool,
+    pub canvas: bool,
+    pub transform: bool,
+    /// `type`, `ac`, `name`, `href`, `target`, `fa`, `sb`, `cursor`.
+    pub attrs: HashMap<String, String>,
+    pub form: Option<usize>,
+    pub disabled: bool,
+    /// `contenteditable` (what `isContentEditable` answers).
+    pub editable: bool,
+    /// The element is, holds or sits beside a `type=file` input.
+    pub file_zone: bool,
+    /// A plain leaf the calibration may use.
+    pub probe: bool,
+    /// The element has `draggable=true`: a press and a move on it start a native HTML5 drag.
+    pub draggable: bool,
+}
+
+impl PEl {
+    pub fn new(path: &str, tag: &str, rect: [f64; 4]) -> Self {
+        Self {
+            path: path.into(),
+            parent: None,
+            tag: tag.into(),
+            role: None,
+            label: None,
+            text: None,
+            rect,
+            z: 1,
+            interactive: false,
+            frame: false,
+            shadow: false,
+            canvas: false,
+            transform: false,
+            attrs: HashMap::new(),
+            form: None,
+            disabled: false,
+            editable: false,
+            file_zone: false,
+            probe: false,
+            draggable: false,
+        }
+    }
+    /// A `button` with text, interactive.
+    pub fn button(path: &str, text: &str, rect: [f64; 4]) -> Self {
+        let mut e = Self::new(path, "BUTTON", rect);
+        e.text = Some(text.into());
+        e.interactive = true;
+        e
+    }
+    /// A plain probe leaf.
+    pub fn probe(path: &str, rect: [f64; 4]) -> Self {
+        let mut e = Self::new(path, "P", rect);
+        e.probe = true;
+        e
+    }
+    pub fn parent(mut self, path: &str) -> Self {
+        self.parent = Some(path.into());
+        self
+    }
+    pub fn z(mut self, z: i32) -> Self {
+        self.z = z;
+        self
+    }
+    pub fn text(mut self, text: &str) -> Self {
+        self.text = Some(text.into());
+        self
+    }
+    pub fn attr(mut self, key: &str, value: &str) -> Self {
+        self.attrs.insert(key.into(), value.into());
+        self
+    }
+    pub fn editable(mut self) -> Self {
+        self.editable = true;
+        self
+    }
+    pub fn file_zone(mut self) -> Self {
+        self.file_zone = true;
+        self
+    }
+    pub fn interactive(mut self) -> Self {
+        self.interactive = true;
+        self
+    }
+    pub fn draggable(mut self) -> Self {
+        self.draggable = true;
+        self
+    }
+    fn contains(&self, x: f64, y: f64) -> bool {
+        let [rx, ry, w, h] = self.rect;
+        x >= rx && x < rx + w && y >= ry && y < ry + h
+    }
+}
+
+/// The two probe leaves every pointer page has (far apart, small, plain).
+pub(super) fn probe_pair() -> Vec<PEl> {
+    vec![
+        PEl::probe("html:1>body:2>p:1", [100.0, 100.0, 60.0, 20.0]),
+        PEl::probe("html:1>body:2>p:2", [400.0, 300.0, 60.0, 20.0]),
+    ]
+}
+
+/// What the fake page answers to the pointer scripts and the `mouse` command.
+///
+/// Counting rule for `point_hooks`: every `POINT_SCRIPT` the fake answers counts (the calibration
+/// of a tab asks two per probe pass). A test that wants a hook on "the second resolve of a click"
+/// first makes one harmless call so the tab is calibrated, then sets `point_calls` to 0 and arms
+/// the hooks: 1 is the first resolve of the call, 2 the one after the card, 3 the one after the
+/// move.
+pub(super) struct PointFake {
+    pub els: Vec<PEl>,
+    pub convention: Convention,
+    /// `(innerWidth, innerHeight)`.
+    pub view: (f64, f64),
+    pub dpr: f64,
+    /// `visualViewport.scale`.
+    pub pinch: f64,
+    /// `(outerWidth, outerHeight)`.
+    pub outer: (f64, f64),
+    /// What the clickable script lists: `(label, tag, [x, y, w, h], path)`.
+    pub clickable: Vec<(String, String, [f64; 4], String)>,
+    pub clickable_fails: bool,
+    /// Every pointer script is refused.
+    pub fails: bool,
+    /// What the hover script answers instead of the element under the pointer.
+    pub hover_override: Option<Option<String>>,
+    /// `get box` answers by ref (`e3`).
+    pub boxes: HashMap<String, [f64; 4]>,
+    /// Where the pointer is (CSS px).
+    pub cursor: (f64, f64),
+    /// The path under the pointer when a button went down.
+    pub down_at: Option<Option<String>>,
+    /// Every `mouse` command that arrived: its words and values.
+    pub log: Vec<String>,
+    /// `(path, button)` of each click that completed.
+    pub clicks: Vec<(String, String)>,
+    /// `(from path, to path)` of each drop that completed.
+    pub drops: Vec<(Option<String>, Option<String>)>,
+    pub point_calls: usize,
+    /// Every pointer script the gate sent.
+    pub gate_evals: Vec<String>,
+    pub point_hooks: HashMap<usize, CloseHookFake>,
+    /// Runs when the first `mouse <sub>` arrives (`("up", hook)`).
+    pub mouse_hook: Option<(String, CloseHookFake)>,
+    /// The next `mouse <sub>` fails like this.
+    pub fail_mouse: Option<(String, FailKind)>,
+    /// The next `mouse <sub>` answers `input_not_delivered` (and is not otherwise run).
+    pub not_delivered_next: Option<String>,
+    /// The path under the pointer for each `mouse dblclick` that arrived.
+    pub dblclicks: Vec<String>,
+    // ---- a native HTML5 drag (a `draggable` element) ----
+    /// The draggable element the button went down on.
+    pub drag_src: Option<String>,
+    /// The page started a native drag (`dragstart` was fired).
+    pub drag_active: bool,
+    /// The element the drag is over.
+    pub drag_target: Option<String>,
+    /// The drag recorder is installed (`DRAG_RECORDER_SCRIPT` ran).
+    pub recorder_on: bool,
+    /// The events the recorder holds, with their sequence numbers.
+    pub drag_events: Vec<DragRec>,
+    pub drag_seq: u64,
+    /// The latest `dragstart`, kept outside the rolling buffer like the real recorder does.
+    pub drag_start: Option<DragRec>,
+    /// `DRAG_RECORDER_SCRIPT` answers `null`.
+    pub recorder_fails: bool,
+    /// `DRAG_EVENTS_SCRIPT` answers `null`.
+    pub events_null: bool,
+    /// Every drag event is reported on this path instead of its real target (a child or a parent).
+    pub event_path_override: Option<String>,
+    /// Added to the `clientX`, `clientY` of every drag event.
+    pub event_offset: (f64, f64),
+    /// `Escape` cancels the drag (it does not, most of the time).
+    pub escape_cancels: bool,
+    /// The drop is not reported to the page (no `drop`, no `dragend`).
+    pub silent_drop: bool,
+}
+
+/// One drag event of the fake recorder.
+#[derive(Clone, Debug)]
+pub(super) struct DragRec {
+    pub n: u64,
+    pub kind: String,
+    pub path: String,
+    pub x: f64,
+    pub y: f64,
+}
+
+/// The reply of Ardia to a command whose events the page did not get (measured: also during a
+/// native drag, although the page did get them).
+fn not_delivered(sent: &str, missing: &str) -> Result<Output, RunFailure> {
+    refused(
+        &json!({
+            "success": false,
+            "data": {"missing": [missing]},
+            "error": format!("The {sent} was sent, but the page received none of its {missing} events."),
+            "code": "input_not_delivered",
+        })
+        .to_string(),
+    )
+}
+
+pub(super) type CloseHookFake = Box<dyn FnOnce(&mut State) + Send>;
+
+impl Default for PointFake {
+    fn default() -> Self {
+        Self {
+            els: Vec::new(),
+            convention: Convention::Css,
+            view: (1280.0, 800.0),
+            dpr: 1.0,
+            pinch: 1.0,
+            outer: (1280.0, 880.0),
+            clickable: Vec::new(),
+            clickable_fails: false,
+            fails: false,
+            hover_override: None,
+            boxes: HashMap::new(),
+            cursor: (0.0, 0.0),
+            down_at: None,
+            log: Vec::new(),
+            clicks: Vec::new(),
+            drops: Vec::new(),
+            point_calls: 0,
+            gate_evals: Vec::new(),
+            point_hooks: HashMap::new(),
+            mouse_hook: None,
+            fail_mouse: None,
+            not_delivered_next: None,
+            dblclicks: Vec::new(),
+            drag_src: None,
+            drag_active: false,
+            drag_target: None,
+            recorder_on: false,
+            drag_events: Vec::new(),
+            drag_seq: 0,
+            drag_start: None,
+            recorder_fails: false,
+            events_null: false,
+            event_path_override: None,
+            event_offset: (0.0, 0.0),
+            escape_cancels: false,
+            silent_drop: false,
+        }
+    }
+}
+
+impl PointFake {
+    /// A page with the two probes and these elements.
+    pub fn with(els: Vec<PEl>) -> Self {
+        let mut all = probe_pair();
+        all.extend(els);
+        Self {
+            els: all,
+            ..Self::default()
+        }
+    }
+
+    fn top_at(&self, x: f64, y: f64) -> Option<&PEl> {
+        self.els.iter().filter(|e| e.contains(x, y)).fold(
+            None,
+            |best: Option<&PEl>, e| match best {
+                Some(b) if b.z > e.z => Some(b),
+                _ => Some(e),
+            },
+        )
+    }
+
+    fn by_path(&self, path: &str) -> Option<&PEl> {
+        self.els.iter().find(|e| e.path == path)
+    }
+
+    fn view_json(&self) -> Value {
+        json!({"dpr": self.dpr, "scale": self.pinch, "ol": 0, "ot": 0, "iw": self.view.0, "ih": self.view.1})
+    }
+
+    fn el_json(e: &PEl) -> Value {
+        let attr = |k: &str| e.attrs.get(k).map(String::as_str);
+        json!({
+            "tag": e.tag.to_uppercase(), "role": e.role, "label": e.label, "text": e.text,
+            "type": attr("type"), "ac": attr("ac"), "name": attr("name"), "href": attr("href"),
+            "target": attr("target"), "fi": e.form, "fa": attr("fa"), "sb": attr("sb"),
+            "disabled": e.disabled, "ce": e.editable, "fl": e.file_zone, "pe": "auto", "cursor": attr("cursor").unwrap_or("auto"),
+            "rect": e.rect, "path": e.path,
+        })
+    }
+
+    fn is_ancestor(&self, maybe: &PEl, of: &PEl) -> bool {
+        let mut cur = of.parent.clone();
+        while let Some(p) = cur {
+            if p == maybe.path {
+                return true;
+            }
+            cur = self.by_path(&p).and_then(|e| e.parent.clone());
+        }
+        false
+    }
+
+    fn point_json(&self, x: f64, y: f64) -> String {
+        let mut hits: Vec<&PEl> = self.els.iter().filter(|e| e.contains(x, y)).collect();
+        hits.sort_by_key(|e| std::cmp::Reverse(e.z));
+        let Some(top) = hits.first().copied() else {
+            return "null".into();
+        };
+        let mut interactive: Option<&PEl> = None;
+        let mut cur = Some(top);
+        while let Some(e) = cur {
+            if e.interactive {
+                interactive = Some(e);
+                break;
+            }
+            cur = e.parent.as_deref().and_then(|p| self.by_path(p));
+        }
+        let mut covered = false;
+        if interactive.is_none() {
+            for k in hits.iter().skip(1) {
+                if k.interactive && !self.is_ancestor(k, top) {
+                    interactive = Some(k);
+                    covered = true;
+                    break;
+                }
+            }
+        }
+        let mut chain: Vec<String> = hits.iter().map(|e| e.path.clone()).collect();
+        chain.push("html:1>body:2".into());
+        chain.push("html:1".into());
+        chain.truncate(12);
+        json!({
+            "pt": [x, y],
+            "view": self.view_json(),
+            "top": Self::el_json(top),
+            "interactive": interactive.map(Self::el_json),
+            "chain": chain,
+            "flags": {"iframe": top.frame, "shadow": Self::shadow_suspect(top, interactive, covered), "canvas": top.canvas, "covered": covered, "transform": top.transform},
+        })
+        .to_string()
+    }
+
+    /// What the point script's `shadow` flag says: an element that reports a shadow root, a custom
+    /// element tag (a closed root hides itself), or a nameless leaf with no interactive ancestor.
+    fn shadow_suspect(top: &PEl, interactive: Option<&PEl>, covered: bool) -> bool {
+        let custom = |e: &PEl| e.tag.contains('-');
+        let nameless_leaf = (interactive.is_none() || covered)
+            && top.text.is_none()
+            && top.label.is_none()
+            && !top.frame
+            && !top.canvas
+            && !matches!(
+                top.tag.to_uppercase().as_str(),
+                "IMG"
+                    | "INPUT"
+                    | "SELECT"
+                    | "TEXTAREA"
+                    | "HR"
+                    | "BR"
+                    | "SVG"
+                    | "VIDEO"
+                    | "AUDIO"
+                    | "CANVAS"
+                    | "PROGRESS"
+                    | "METER"
+                    | "HTML"
+                    | "BODY"
+            )
+            && top.rect[2] >= 4.0
+            && top.rect[3] >= 4.0;
+        top.shadow || custom(top) || interactive.is_some_and(custom) || nameless_leaf
+    }
+
+    fn probe_json(&self) -> String {
+        let probes: Vec<Value> = self
+            .els
+            .iter()
+            .filter(|e| e.probe)
+            .map(|e| {
+                let [x, y, w, h] = e.rect;
+                json!({"path": e.path, "rect": e.rect, "c": [x + w / 2.0, y + h / 2.0]})
+            })
+            .collect();
+        json!({"probes": probes, "win": {"sx": 0, "sy": 0, "ow": self.outer.0, "oh": self.outer.1}, "view": self.view_json()})
+            .to_string()
+    }
+
+    fn clickable_json(&self) -> String {
+        let list: Vec<Value> = self
+            .clickable
+            .iter()
+            .map(|(label, tag, rect, path)| {
+                let [x, y, w, h] = *rect;
+                json!({"tag": tag, "label": label, "rect": rect, "c": [(x + w / 2.0).round(), (y + h / 2.0).round()], "path": path})
+            })
+            .collect();
+        Value::Array(list).to_string()
+    }
+
+    /// Records a trusted drag event, when the recorder is installed.
+    fn record(&mut self, kind: &str, path: String) {
+        if !self.recorder_on {
+            return;
+        }
+        self.drag_seq += 1;
+        let path = self.event_path_override.clone().unwrap_or(path);
+        let rec = DragRec {
+            n: self.drag_seq,
+            kind: kind.to_owned(),
+            path,
+            x: (self.cursor.0 + self.event_offset.0).round(),
+            y: (self.cursor.1 + self.event_offset.1).round(),
+        };
+        if kind == "dragstart" {
+            self.drag_start = Some(rec.clone());
+        }
+        self.drag_events.push(rec);
+        if self.drag_events.len() > 30 {
+            self.drag_events.remove(0);
+        }
+    }
+
+    /// A move while a draggable element is pressed: the first one starts the native drag, each
+    /// one is `dragenter` on a new element and `dragover` on the same one.
+    fn drag_move(&mut self) {
+        let Some(src) = self.drag_src.clone() else {
+            return;
+        };
+        if !self.drag_active {
+            self.drag_active = true;
+            self.record("dragstart", src);
+        }
+        let target = self
+            .top_at(self.cursor.0, self.cursor.1)
+            .map(|e| e.path.clone());
+        if let Some(target) = target {
+            let kind = if self.drag_target.as_ref() == Some(&target) {
+                "dragover"
+            } else {
+                "dragenter"
+            };
+            self.drag_target = Some(target.clone());
+            self.record(kind, target);
+        }
+    }
+
+    /// The release of a native drag: the page gets `drop` and `dragend`.
+    fn drag_release(&mut self) {
+        let src = self.drag_src.take().unwrap_or_default();
+        let target = self
+            .top_at(self.cursor.0, self.cursor.1)
+            .map(|e| e.path.clone());
+        if !self.silent_drop {
+            if let Some(t) = target.clone() {
+                self.record("drop", t);
+            }
+            self.record("dragend", src.clone());
+        }
+        self.drops.push((Some(src), target));
+        self.drag_active = false;
+        self.drag_target = None;
+    }
+
+    /// `press Escape` during a native drag: Ardia says the page got no `keydown`; the drag
+    /// is cancelled only when `escape_cancels` says so.
+    fn escape_in_drag(&mut self) -> Result<Output, RunFailure> {
+        if self.escape_cancels {
+            let src = self.drag_src.take().unwrap_or_default();
+            self.record("dragend", src);
+            self.drag_active = false;
+            self.drag_target = None;
+            self.down_at = None;
+        }
+        not_delivered("key press", "keydown")
+    }
+
+    fn events_json(&self) -> String {
+        if !self.recorder_on || self.events_null {
+            return "null".into();
+        }
+        let ev: Vec<Value> = self
+            .drag_events
+            .iter()
+            .map(|e| json!({"n": e.n, "t": e.kind, "p": e.path, "x": e.x, "y": e.y}))
+            .collect();
+        let start = self
+            .drag_start
+            .as_ref()
+            .map(|e| json!({"n": e.n, "t": e.kind, "p": e.path, "x": e.x, "y": e.y}));
+        json!({"seq": self.drag_seq, "ev": ev, "start": start}).to_string()
+    }
+
+    fn hover_json(&self) -> String {
+        // Measured: during a native drag the deepest `:hover` element stays `html`.
+        if self.drag_active {
+            return json!("html:1").to_string();
+        }
+        let path = match &self.hover_override {
+            Some(over) => over.clone(),
+            None => self
+                .top_at(self.cursor.0, self.cursor.1)
+                .map(|e| e.path.clone()),
+        };
+        json!(path).to_string()
+    }
+}
+
+impl State {
+    fn pointer_eval(&mut self, script: &str) -> Result<Output, RunFailure> {
+        use super::pointer::scripts::{
+            parse_point_script, CLICKABLE_SCRIPT, DRAG_EVENTS_SCRIPT, DRAG_RECORDER_SCRIPT,
+            HOVER_SCRIPT, PROBE_SCRIPT,
+        };
+        self.pt.gate_evals.push(script.to_string());
+        if self.pt.fails {
+            return refused(
+                r#"{"success":false,"data":null,"error":"eval is unavailable","code":"command_failed"}"#,
+            );
+        }
+        let result = if let Some((x, y)) = parse_point_script(script) {
+            self.pt.point_calls += 1;
+            let n = self.pt.point_calls;
+            if let Some(hook) = self.pt.point_hooks.remove(&n) {
+                hook(self);
+            }
+            self.pt.point_json(x, y)
+        } else if script == PROBE_SCRIPT {
+            self.pt.probe_json()
+        } else if script == CLICKABLE_SCRIPT {
+            if self.pt.clickable_fails {
+                return refused(
+                    r#"{"success":false,"data":null,"error":"eval is unavailable","code":"command_failed"}"#,
+                );
+            }
+            self.pt.clickable_json()
+        } else if script == HOVER_SCRIPT {
+            self.pt.hover_json()
+        } else if script == DRAG_RECORDER_SCRIPT {
+            if self.pt.recorder_fails {
+                "null".into()
+            } else {
+                self.pt.recorder_on = true;
+                json!({"seq": self.pt.drag_seq}).to_string()
+            }
+        } else if script == DRAG_EVENTS_SCRIPT {
+            self.pt.events_json()
+        } else {
+            unreachable!("checked by is_pointer_gate_script")
+        };
+        ok(
+            json!({"success": true, "data": {"origin": "https://shop.example", "result": result}, "error": null}),
+        )
+    }
+
+    fn mouse(&mut self, sub: &str, rest: &[&str], values: &[&str]) -> Result<Output, RunFailure> {
+        let mut words = vec!["mouse".to_owned(), sub.to_owned()];
+        words.extend(rest.iter().map(|s| s.to_string()));
+        words.extend(values.iter().map(|s| s.to_string()));
+        self.act_sent.push(words.clone());
+        self.pt.log.push(words.join(" "));
+        if self.pt.not_delivered_next.as_deref() == Some(sub) {
+            self.pt.not_delivered_next = None;
+            return match sub {
+                "up" => not_delivered("mouse up", "mouseup|pointerup"),
+                "down" => not_delivered("mouse down", "mousedown|pointerdown"),
+                "dblclick" => not_delivered("mouse dblclick", "dblclick"),
+                _ => not_delivered("mouse move", "mousemove"),
+            };
+        }
+        if self
+            .pt
+            .fail_mouse
+            .as_ref()
+            .is_some_and(|(name, _)| name == sub)
+        {
+            let (_, kind) = self.pt.fail_mouse.take().unwrap();
+            return match kind {
+                FailKind::Gone => {
+                    self.up = false;
+                    Ok(Output {
+                        code: 2,
+                        stdout: DAEMON_GONE.into(),
+                        stderr: String::new(),
+                    })
+                }
+                FailKind::Timeout => Err(RunFailure::TimedOut),
+                FailKind::Garbage => Ok(Output {
+                    code: 0,
+                    stdout: "not json at all".into(),
+                    stderr: String::new(),
+                }),
+            };
+        }
+        if self
+            .pt
+            .mouse_hook
+            .as_ref()
+            .is_some_and(|(name, _)| name == sub)
+        {
+            if let Some((_, hook)) = self.pt.mouse_hook.take() {
+                hook(self);
+            }
+        }
+        match sub {
+            "move" => {
+                let num = |i: usize| values.get(i).and_then(|v| v.parse::<f64>().ok());
+                let (Some(x), Some(y)) = (num(0), num(1)) else {
+                    return refused(
+                        r#"{"success":false,"data":null,"error":"mouse move needs x and y","code":"command_failed"}"#,
+                    );
+                };
+                self.pt.cursor = self.pt.convention.to_css(x, y);
+                if self.pt.drag_src.is_some() {
+                    self.pt.drag_move();
+                    // Measured: Ardia says the page got none of the moves of a native drag.
+                    return not_delivered("mouse move", "mousemove");
+                }
+                ok(json!({"success": true, "data": {"moved": true}, "error": null}))
+            }
+            "down" => {
+                let under = self
+                    .pt
+                    .top_at(self.pt.cursor.0, self.pt.cursor.1)
+                    .map(|e| (e.path.clone(), e.draggable));
+                self.pt.drag_src = under
+                    .as_ref()
+                    .and_then(|(path, draggable)| draggable.then(|| path.clone()));
+                self.pt.down_at = Some(under.map(|(path, _)| path));
+                ok(json!({"success": true, "data": {"down": true}, "error": null}))
+            }
+            "up" => {
+                if self.pt.drag_active {
+                    self.pt.down_at = None;
+                    self.pt.drag_release();
+                    return not_delivered("mouse up", "mouseup|pointerup");
+                }
+                self.pt.drag_src = None;
+                if let Some(from) = self.pt.down_at.take() {
+                    let to = self
+                        .pt
+                        .top_at(self.pt.cursor.0, self.pt.cursor.1)
+                        .map(|e| e.path.clone());
+                    if from == to {
+                        if let Some(path) = to {
+                            self.pt
+                                .clicks
+                                .push((path, rest.first().copied().unwrap_or("left").to_owned()));
+                        }
+                    } else {
+                        self.pt.drops.push((from, to));
+                    }
+                }
+                ok(json!({"success": true, "data": {"up": true}, "error": null}))
+            }
+            "dblclick" => {
+                let num = |i: usize| values.get(i).and_then(|v| v.parse::<f64>().ok());
+                let (Some(x), Some(y)) = (num(0), num(1)) else {
+                    return refused(
+                        r#"{"success":false,"data":null,"error":"mouse dblclick needs x and y","code":"command_failed"}"#,
+                    );
+                };
+                self.pt.cursor = self.pt.convention.to_css(x, y);
+                if let Some(e) = self.pt.top_at(self.pt.cursor.0, self.pt.cursor.1) {
+                    let path = e.path.clone();
+                    self.pt.dblclicks.push(path);
+                }
+                ok(json!({"success": true, "data": {
+                    "clicked": [x, y], "button": values.get(2).copied().unwrap_or("left"), "count": 2,
+                    "changes": {"document": "same", "url": null, "title": null, "added": [], "removed": [], "changed": [], "network": [], "back": [], "rerendered": []},
+                }, "error": null}))
+            }
+            _ => refused(
+                r#"{"success":false,"data":null,"error":"unknown mouse command","code":"unknown_command"}"#,
+            ),
+        }
+    }
+
+    fn get_box(&mut self, target: &str) -> Result<Output, RunFailure> {
+        let r = target.trim_start_matches('@');
+        match self.pt.boxes.get(r) {
+            Some([x, y, w, h]) => ok(
+                json!({"success": true, "data": {"x": x, "y": y, "width": w, "height": h}, "error": null}),
+            ),
+            None => refused(
+                r#"{"success":false,"data":null,"error":"Unknown ref: e999","code":"unknown_ref","remedy":"ardia browse snapshot -i"}"#,
+            ),
         }
     }
 }

@@ -219,15 +219,16 @@ impl Policy {
         if ALWAYS_BLOCKED_TOOLS.contains(&tool) {
             return Verdict::Deny(format!("{tool} is never available in this browser."));
         }
-        let acts = ardia::upstream::ACT_TOOLS.contains(&tool) || tool == APPROVAL_TOOL;
-        if !acts && !ardia::upstream::TOOLS.contains(&tool) {
+        let Some(row) = ardia::commands::row(tool) else {
             return Verdict::Deny(format!("{tool} is not an available browser tool."));
-        }
-        if tool == "browser_upload" && !self.uploads {
-            return Verdict::Deny("browser_upload is not available on this system: there is no private folder for the copies of uploaded files.".into());
+        };
+        if row.needs_uploads && !self.uploads {
+            return Verdict::Deny(format!("{tool} is not available on this system: there is no private folder for the copies of uploaded files."));
         }
         let adopts = tool == "browser_tabs" && args["action"] == "adopt_active";
-        if (acts || adopts) && self.trust == BrowserLevel::ReadOnly {
+        if row.rule(self.trust) == ardia::commands::LevelRule::Deny
+            || (adopts && self.trust == BrowserLevel::ReadOnly)
+        {
             return Verdict::Deny(format!(
                 "{tool} is not available: this Mono can only read the browser. Tell the user what to do, or that the browser level must be raised."
             ));
@@ -240,10 +241,7 @@ impl Policy {
 
     /// Whether the gate lists `tool` to the agent.
     pub fn offers(&self, tool: &str) -> bool {
-        ardia::upstream::TOOLS.contains(&tool)
-            || (self.trust != BrowserLevel::ReadOnly
-                && ardia::upstream::ACT_TOOLS.contains(&tool)
-                && (self.uploads || tool != "browser_upload"))
+        ardia::commands::offered(tool, self.trust, self.uploads)
     }
 }
 

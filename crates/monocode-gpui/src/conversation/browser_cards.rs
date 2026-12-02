@@ -677,6 +677,7 @@ mod tests {
             facts,
             screenshot: None,
             offer_conversation: offer,
+            offer_session: None,
         };
         std::thread::spawn(move || queue.ask(request, timeout, Duration::from_millis(10), || {}))
     }

@@ -154,8 +154,11 @@ fn read_only_disables_the_act_tools_and_the_shell_route_for_both_harnesses() {
     for tool in ardia::upstream::TOOLS {
         assert!(!disabled.contains(&tool.to_owned()), "{tool} must stay on");
     }
-    for tool in ardia::upstream::ACT_TOOLS {
-        assert!(disabled.contains(&tool.to_owned()), "{tool} must be off");
+    for tool in ardia::upstream::ACT_TOOLS
+        .iter()
+        .chain(&ardia::upstream::POINTER_TOOLS)
+    {
+        assert!(disabled.contains(&tool.to_string()), "{tool} must be off");
     }
     for tool in ALWAYS_BLOCKED_TOOLS {
         assert!(disabled.contains(&tool.to_owned()), "{tool} must be off");
@@ -195,6 +198,7 @@ fn act_disables_only_the_always_blocked_tools_for_both_harnesses() {
     for tool in ardia::upstream::ACT_TOOLS
         .iter()
         .filter(|tool| **tool != "browser_upload")
+        .chain(&ardia::upstream::POINTER_TOOLS)
         .chain(&ardia::upstream::TOOLS)
     {
         assert!(!disabled.contains(&(*tool).to_owned()), "{tool}");
@@ -343,6 +347,30 @@ fn the_prompt_block_says_browsing_never_needs_approval_and_risky_acts_ask() {
     assert!(
         act.contains("always asked") && act.contains("asks the user itself before risky steps")
     );
+}
+
+#[test]
+fn the_prompt_names_the_pointer_tools_and_their_rules_at_act_and_full_auto_only() {
+    for level in [BrowserLevel::Act, BrowserLevel::FullAuto] {
+        let text = prompt_block_for(&at(level), true, true);
+        for needle in [
+            "`browser_mouse`",
+            "`browser_drag`",
+            "`browser_hover` at x and y",
+            "CSS pixels of the viewport",
+            "Take a `browser_screenshot` first",
+            "Clickable (no role)",
+            "`gN` refs",
+            "prefer an `eN` ref over a `gN` ref",
+            "`browser_route`, `browser_unroute` and `browser_resize` are not available",
+            "Never run the `ardia` command",
+        ] {
+            assert!(text.contains(needle), "{level:?}: {needle}");
+        }
+    }
+    let read_only = prompt_block_for(&at(BrowserLevel::ReadOnly), true, true);
+    assert!(!read_only.contains("`browser_mouse`"));
+    assert!(read_only.contains("move or drag the mouse, click coordinates"));
 }
 
 #[test]
@@ -631,7 +659,9 @@ fn the_levels_have_clear_names_ids_and_distinct_explanations() {
     let [one, two, three] = BrowserLevel::ALL;
     assert_eq!(one.label(), "Read only");
     assert_eq!(two.label(), "Act for me");
-    assert!(one.explanation().contains("cannot click, type or submit"));
+    assert!(one
+        .explanation()
+        .contains("cannot click, drag, type or submit"));
     for needle in ["payments", "deletions", "sending, posting"] {
         assert!(two.explanation().contains(needle), "{needle}");
     }

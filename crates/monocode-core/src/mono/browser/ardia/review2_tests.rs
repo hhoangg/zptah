@@ -169,7 +169,7 @@ fn the_focus_script_is_sent_isolated_before_the_dashes() {
             .lock()
             .calls
             .iter()
-            .find(|c| c.iter().any(|w| w == "eval"))
+            .find(|c| c.last().map(String::as_str) == Some(super::upstream::FOCUS_SCRIPT))
             .cloned()
             .expect("the focus eval ran");
     let at = |word: &str| argv.iter().position(|w| w == word).unwrap();
