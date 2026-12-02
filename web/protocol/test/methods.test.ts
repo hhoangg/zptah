@@ -705,8 +705,10 @@ describe("mono.profile settings and browser status", () => {
     expect(bad.browser).toBeUndefined();
     expect(result.parse({ id: "m1", browser: { ...browser, trust: "root" } }).browser?.trust).toBe("read-only");
   });
-  it("has no write method for the browser", () => {
-    expect(Object.keys(METHODS).filter((name) => /^mono\.(set)?[bB]rowser/.test(name) && name !== "mono.browserApprovals")).toEqual([]);
+  it("has no write method for the browser other than the passkey ticket gated setup", () => {
+    // `mono.browserSettings` reads and `mono.browserUpdate` writes, only with a one-time ticket (see their tests).
+    const gated = ["mono.browserApprovals", "mono.browserSettings", "mono.browserUpdate"];
+    expect(Object.keys(METHODS).filter((name) => /^mono\.(set)?[bB]rowser/.test(name) && !gated.includes(name))).toEqual([]);
   });
 });
 
