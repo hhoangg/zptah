@@ -54,7 +54,7 @@ mouse`, `elementFromPoint` and `drag` finds nothing in `BD` or the specs). The d
 gap in three ways: unknown commands ask (section 8), coordinate actions check themselves at run time
 on the owner's machine (section 6.0 and 6.1), and chords are classified by what they would do if the
 browser handled them (section 10). Section 19 lists what to confirm; two answers are preconditions to
-merging phase 1.
+merging phase 1 (items 2 and 3, the mouse and drag syntax and the coordinate system).
 
 ## 2. Current state (verified on main)
 
@@ -214,7 +214,8 @@ column "Session box" says whether the card carries "Always allow in this session
 | `user_data` | deny | always ask | always ask | no (O5: no grant at all) |
 | `ardia_admin` | deny | always ask | always ask | no |
 | `flow` | deny | as today | as today | no |
-| `unknown` (`browse` only) | deny | always ask | always ask | yes, exact argv |
+| `reserved` (8.2: cookies, storage, route, unroute, network, clipboard, download, eval, addinitscript and their aliases, from phase 2) | deny | always ask, or "a dedicated tool comes in a later phase" while 8.2 (b) applies | same | no |
+| `unknown` (`browse` only, never a reserved name) | deny | always ask | always ask | yes from phase 3, exact argv, only when the first run returned no page data (5.1) |
 
 Rules behind the table:
 
@@ -259,14 +260,15 @@ the app session the gate already keys everything by (`id` in `act_tool`, `end_co
 in `gate.rs`). The Browser tab lists the live session grants with Revoke.
 
 **The key.** `SessionKey { class: SessionClass, site: String, scope: String }` where `site` is the
-registrable domain of the tab (empty only for `resize`), and `scope` is canonical per class:
+registrable domain of the tab (empty for `resize` and for `route`, whose effect is not tied to the
+tab's site), and `scope` is canonical per class:
 
 | Tool | `scope` | So the grant covers |
 |---|---|---|
 | `browser_resize` | `<width>x<height>` of the Mono's own window | that exact size, nothing else |
-| `browser_route` | `<url pattern>` + `<action>` + hash of body and headers | that exact rule, same URL pattern and action; a changed body or header is another rule |
+| `browser_route` | `<url pattern>` + `<action>` + hash of body and headers; **no site** (empty `site`, see "Route grants" below) | that exact rule, same URL pattern and action; a changed body or header is another rule |
 | `browser_unroute` | the pattern, and only of a route this session created | removing a route the gate itself saw created |
-| unknown `browse` command | the verbatim argv: `command` and every argument, in order | that exact command line on that site, byte for byte |
+| unknown `browse` command (phase 3, non-reserved only) | the verbatim argv: `command` and every argument, in order | that exact command line on that site, byte for byte |
 | `blind_pointer` | `<frame origin>` + `<kind: iframe, canvas or shadow>` | clicks and drags in that frame or canvas of that site (not by coordinates) |
 | zoom chords, copy and cut | the normalized chord | that chord |
 
@@ -277,16 +279,50 @@ registrable domain of the tab (empty only for `resize`), and `scope` is canonica
 2. the evaluation has none of: `injection`, `tainted`, `payment`, `credential_entry`,
    `account_security`, `soul_rule`, `sensitive_site`, and `site_kind` is none (never on a banking or
    payment site);
-3. no injection was detected and no taint exists in the run (`TrustState` already tracks both);
+3. no injection was detected in the run, and the run has no **foreign read**. `TrustState` tracks the
+   injection flag today (`injection`, `flag_injection`, `injection_flagged`, `trust.rs:492` on
+   `main`). It does **not** track "taint" as a flag: taint is a per-evaluate category, decided when
+   an action is evaluated by `carries_read_data` (`trust.rs:523`) against `read_tokens`
+   (`trust.rs:392`), which `note_read` (`trust.rs:502`) fills with the words of every page read and
+   the domain each came from. So this spec defines the condition from what exists: a **foreign read**
+   is a `read_tokens` entry whose domain differs from the tab's registrable domain. New
+   `TrustState::has_foreign_reads(site)` returns whether any such entry exists. It is computed when
+   the card is built and again when a grant is used (never cached), and it resets with `read_tokens`
+   in `begin_run` (`trust.rs:431`) and `end_conversation` (`trust.rs:761`);
 4. the turn is the user's own: the run was started by the local user's message, with no content
    from another member or a remote sender in it. `begin_run_trust(session, message)`
-   (`AU/act.rs:300`) gets only the text today, so the run's origin (`RunOrigin::Local` or
-   `Relayed`) is new plumbing the implementation must add where the run starts; until it exists the
-   box is not offered (fail closed).
+   (`AU/act.rs:300`) gets only the text today, and `begin_run` (`trust.rs:431`) treats an empty
+   message as "not typed by the user" (an automation or another Mono), which is the only run-origin
+   signal that exists. The run's origin (`RunOrigin::Local` or `Relayed`) is new plumbing the
+   implementation must add where the run starts; until it exists the box is not offered (fail
+   closed). An empty message already counts as not the user's own;
+5. for an unknown command (phase 3), the first run of that exact command returned **no page data**
+   (an empty or status-only reply, so nothing was read); a command whose reply carried page data is
+   never offered the box, because its repeats could carry data out or in.
 
-**When it is honored.** At use time the same conditions 2 to 4 are checked again, because a run can
+**Route grants.** The `browser_route` key is the exact rule only (pattern, action, hash of body and
+headers) with **no site**. A tab-site condition would be meaningless: a route applies for the whole
+session and can fulfil or abort requests to any origin, so "the tab's site is not sensitive" says
+nothing about what the rule touches (section 13: routes outrank origin rules). In place of
+condition 2's `sensitive_site` and `site_kind` tests for this tool, the gate glob-matches the rule's
+URL pattern against three lists before the card; a wildcard counts as possibly matching:
+
+- the Mono's **blocked origins**: a pattern that matches one is **refused with a tool error and no
+  card**, as for `browser_navigate`;
+- the Mono's **allowed list**, when it has one: a pattern that can match an origin outside it is
+  **refused with no card**;
+- the **sensitive-site table** (bank, payment, sensitive sites): a pattern that matches one still
+  **asks, but with no session box**.
+
+The rest of conditions 2 to 4 (injection, foreign read, the user's own turn) apply as for every
+tool. The same glob check runs again each time a grant is used.
+
+**When it is honored.** The address check of 8.3 (`unsafe_address` and the blocked and allowed
+origins) runs **before** the grant lookup, on every call, so a grant never skips it; grants are
+looked up only after it passes, since a call that a grant answers shows no card and the check could
+not be "before the card". At use time conditions 2 to 5 (and the route glob check) are checked again, because a run can
 become tainted after the grant was made: a grant is ignored (the card is asked again, without the
-box until the run is clean) while an injection or taint is flagged. A hit is audited as
+box until the run is clean) while an injection is flagged or a foreign read exists. A hit is audited as
 `SessionGrant` (new `AuditDecision`, tier letter `K`), and the first answer as `AskedAllowedSession`
 (new). Neither reads as `FullAuto`.
 
@@ -313,6 +349,9 @@ the conversation, or touch what is the user's own, so a repeat must be a fresh h
 - `upload`, `download`, `flow_save`: files move out, or a shared store changes.
 - chords that act on the browser itself (close, new tab or window, quit, devtools, view source,
   clear data): they destroy or expose the user's state.
+- reserved commands (8.2: cookies, storage, route through `browser_command`, clipboard, download,
+  eval and the rest): never offered the box through `browser_command`, even before their typed tool
+  exists.
 - unknown `call` methods: not reachable at all (section 8).
 - any call on a sensitive site, and any call in a run with injection or taint.
 
@@ -347,16 +386,29 @@ element A and click element B. So:
   coordinate mapping is not assumed: it is measured, on the user's machine, before the first
   coordinate action of each tab, and again whenever `devicePixelRatio`, `innerWidth` or `innerHeight`
   changes. It uses only gate-fixed scripts and the commands the feature already needs:
-  1. a fixed script picks two to three **probe points** on plain, non-interactive elements (not a,
-     button, input, `[tabindex]`, `[onclick]` or `cursor: pointer`), with distinct bounding boxes at
-     least 40 CSS px apart, so hovering them changes nothing; if the page has fewer than two such
-     elements calibration cannot run and coordinate actions on this tab are refused ("this page has
-     nothing to calibrate on");
-  2. for each probe the gate converts the CSS point with the current `CoordMap` (first guess:
+  1. a fixed script picks two to three **probe points** on plain, non-interactive **leaf** elements
+     (no element children; not a, button, input, `[tabindex]`, `[onclick]` or `cursor: pointer`),
+     each at most 120x120 CSS px and at most 2% of the viewport area, with distinct bounding boxes at
+     least 40 CSS px apart. Hovering them changes no state of their own. This is not a promise that
+     nothing happens: a `mouseover` or `mouseenter` handler delegated on a parent (a menu, a tooltip)
+     still fires when a "non-interactive" element is hovered. The gate accepts that, because the
+     alternative is no calibration at all. If the page has fewer than two such elements calibration
+     cannot run and coordinate actions on this tab are refused ("this page has nothing to
+     calibrate on");
+  2. **a probe is rejected if a wrong mapping would also hit it.** For each candidate map the gate
+     can try (identity, device pixels, window offset) it computes where the probe point would land
+     under that map; if that landing point is inside the probe's own rect, the probe cannot tell the
+     maps apart and is dropped (a wrong mapping must miss the probe). Fewer than two discriminating
+     probes means calibration cannot run, same refusal as above;
+  3. for each probe the gate converts the CSS point with the current `CoordMap` (first guess:
      identity), sends `mouse move`, then runs a fixed script that returns the identity of the deepest
      element matching `:hover` (`document.querySelectorAll(':hover')`, last item) and compares it
-     with the element `elementsFromPoint` returned for the same CSS point;
-  3. if every probe matches, the map is accepted for this tab and these dimensions. If they differ,
+     with the element `elementsFromPoint` returned for the same CSS point. **The match must be exact:
+     the deepest `:hover` element is the probe element itself, not a child and not a parent.**
+     `elementsFromPoint` returns the deepest element that passed hit-testing, so with a correct
+     mapping the two are the same node; accepting a child would let a wrong mapping land on a child
+     (a "Delete" button inside a card `div` classified harmless) and still verify;
+  4. if every probe matches, the map is accepted for this tab and these dimensions. If they differ,
      the gate tries the two candidate maps `device pixels` (scale by `devicePixelRatio`) and
      `window offset` (not derivable without the window chrome size, so only tried if the
      calibration script can read `screenX`, `outerHeight` minus `innerHeight`); if none matches,
@@ -433,7 +485,7 @@ card per click:
 
 - **A per-frame grant, in the session set (5.1),** keyed by `(tab site, frame origin, kind)`: not by
   coordinates and not in the persistent `GrantBook` (whose key is the site alone). It is offered only
-  when 5.1's four conditions hold: never on a site the classifier marks sensitive, never in a run with
+  when 5.1's conditions hold: never on a site the classifier marks sensitive, never in a run with
   an injection or taint, and only for the local user's own turn. It covers `pointer` actions in that
   frame or canvas only; a drag that ends in another frame is a new key.
 - **A read of the page since the last navigation is required** before any coordinate action
@@ -456,8 +508,12 @@ the move does not see that. So, in this order:
    (`fresh.rs:16`) and nothing is sent;
 3. send `mouse move` to the point, alone;
 4. **verify after the move:** resolve a third time and also read the deepest `:hover` element; the
-   chain and identity must equal step 2's, and the hovered element must be that element or its
-   descendant. A difference fails the call with the same text, and the pointer is left where it is
+   chain and identity must equal step 2's, and the deepest `:hover` element must be **exactly** the
+   element step 2 resolved (the same node: not a child, not a parent). A child would let a wrong
+   mapping (for example scaled by `devicePixelRatio`) land on a button inside a card that was
+   classified harmless and still pass. Hovering fires `mouseover` handlers delegated on a parent
+   (menus, tooltips); the gate accepts that, since the hover happens only after the classification
+   and the card. A difference fails the call with the same text, and the pointer is left where it is
    (hover only, no press). This also re-proves the coordinate map on every action (6.0);
 5. send `mouse down` and `up` (or the `click` that Ardia provides, see below), then read the tab URL
    as every act does (origin check "detected after", Ardia spec section 5) and clean up stray windows
@@ -548,12 +604,29 @@ the one tool whose class is data-driven (`unknown`). `command` must match
   through `unsafe_address` and the origin checks; `evaluate` is `browser_eval` and asks as a power
   tool. A known command whose typed form needs arguments the generic form cannot carry is refused
   with "use `<tool>`".
+- **Reserved names (from phase 2).** In phase 2 the commands `cookies`, `storage`, `route`,
+  `unroute`, `network`, `clipboard`, `download`, `eval` and their aliases, `addinitscript`,
+  `removeinitscript`, `cdp`, `batch` and `pushstate` have no typed tool yet, so without a rule they
+  would fall into `unknown` and could earn a session box that 5.1 denies them. So the registry holds
+  a list of **reserved names** that never reach `unknown`:
+  - (a) a reserved name goes to its own class (`power`, or `user_data` for `download`), always asks
+    and never offers a session box, whatever the tool that carries it;
+  - (b) a reserved name whose effect **outlives the call** and that the gate cannot yet clean up
+    (`route`, `unroute`, `network`, `addinitscript`, `removeinitscript`) is answered "a dedicated
+    tool comes in a later phase" with no card and no run, until that tool exists (`browser_route`
+    and its cleanup at conversation end, phase 3). A route made through `browser_command` would not
+    be tracked and would not be removed at the end of the conversation;
+  - (c) the other reserved names ask as in (a), with the verbatim command line, until their typed
+    tool replaces them (phase 3).
 - A test keeps the alias table honest: every head word that `flow_model::kind_of` maps to a step kind
   must appear in the registry as a name or alias (the list is a shared `const` the test iterates).
 
 ### 8.3 Addresses are checked before anything runs, and a hit refuses
 
-For a command that is **not** in the registry, every argument is inspected **before the card**:
+For a command that is **not** in the registry, every argument is inspected **before the card, and
+before any grant lookup**: the address check runs first, on every call, and a session grant (5.1) is
+looked up only after it passes. A call that a grant answers shows no card, so "before the card" alone
+would let a grant skip it.
 
 - an argument that parses as a URL with a scheme must pass `unsafe_address` (`gate.rs`: http or https
   with a host only; `javascript:`, `data:`, `file:`, `about:` and `chrome:` are refused);
@@ -573,12 +646,13 @@ card says "zptah could not tell where this goes".
 
 ### 8.4 Unknown means ask
 
-If the command is neither in the registry nor refused by 8.3, it is `unknown_command`: `Tier::Always`
+If the command is neither in the registry (nor reserved, 8.2) nor refused by 8.3, it is `unknown_command`: `Tier::Always`
 (and `answers_itself` false for it, section 5), ReadOnly denies, Act and Full auto ask. The card shows
 the **verbatim** command line as the gate will run it (`ardia browse --session <s> --json <command>
 -- <args>`), each argument on its own line, the tab's site and "zptah does not know this command, so
-it cannot tell what it does." The "Always allow in this session" box is offered for the exact argv
-only (5.1). The audit stores the argv clipped and passed through `redact_secrets`. The output is data:
+it cannot tell what it does." In phase 2 the card has **no** session box. From phase 3 the "Always
+allow in this session" box is offered for the exact argv only, only for a non-reserved command whose
+first run returned no page data (5.1, condition 5). The audit stores the argv clipped and passed through `redact_secrets`. The output is data:
 cleaned, fenced, scanned and tainted like a page read.
 
 ### 8.5 Limits of "every command", stated
@@ -632,7 +706,8 @@ New tools, by phase (names `browser_*` kept, Ardia spec section 5):
 | `browser_drag` | pointer | drag (to confirm) | 1 |
 | `browser_hover` (adds `x,y`, `g` ref) | pointer or act | `hover` | 1 |
 | `browser_click` (adds `g` ref, `double`, `button`) | act or pointer | `click`, `dblclick` | 1 |
-| `browser_command` | unknown | any `browse` command | 2 |
+| `browser_command` (no session box; reserved names never reach `unknown`, 8.2) | unknown, reserved | any `browse` command | 2 |
+| session box for unknown commands (non-reserved, no page data on the first run) | unknown | n/a | 3 |
 | `browser_press` (chords) | chord | `press` | 2 |
 | `browser_keyboard` | act | `keyboard type` | 2 |
 | `browser_get`, `browser_find`, `browser_wait` | read | `get`, `find` (locate), `wait` | 2 |
@@ -682,7 +757,7 @@ plain; everything else is an unknown chord and always asks. Evaluation order:
    in a row above. The table covers modifier-less keys too, which the first draft's catch-all missed.
 
 Whether `ardia browse press` goes to the page only (a CDP key event, where browser shortcuts do not
-fire) or to the browser UI is **not known** (section 19, item 5, a precondition of phase 1). The
+fire) or to the browser UI is **not known** (section 19, item 5, needed for phase 2). The
 table does not wait for the answer: it classifies by what the chord would do if the browser handled
 it, so it is safe in both cases, and the card says "may be handled by Ardia itself". Other clipboard
 commands, if Ardia has them, are `unknown` until added. The gate never returns clipboard content to
@@ -738,15 +813,15 @@ Ardia runs with Control on, any local process can drive it (Ardia spec section 1
 | **Key chords on the browser** | `Control+w` closes the user's tab, `F12` opens devtools, `Control+Shift+Delete` clears history, `F6`/`F5`/`F11` act on the browser | Default-deny chord table: shortcuts and every non-plain key always ask, no session box (section 10) |
 | **Tab or window management reaching the user's tabs** | List, focus or close tabs the user owns | The ownership rule (Ardia spec section 4) stays; any other id is `user_tab`: a card with title and address, always ask, no grant. Closing the user's tab is a card, not a refusal (O2). Focus stealing is undone by the existing guard |
 | **Clipboard** | Copy overwrites what the user copied; paste inserts a password from the clipboard | Copy and cut ask with the session box; paste is judged as typing and asks on sensitive fields; the gate never returns clipboard content without a card |
-| **`browser_route`** | Routes outrank origin rules, can fulfil a blocked origin with chosen content or add headers | Always ask with the full rule (pattern, action, body size, headers); the exact-rule session box (O4); routes the gate created are removed at conversation end and tab close and listed in the Browser tab; the origin check after every act still runs |
+| **`browser_route`** | Routes outrank origin rules, can fulfil a blocked origin with chosen content or add headers | Always ask with the full rule (pattern, action, body size, headers); the pattern is glob-matched against the blocked list, the allowed list and the sensitive-site table before the card: a blocked origin or one outside the allowed list is refused with no card, a sensitive site asks with no box (5.1, "Route grants"); the exact-rule session box (O4), keyed by the rule with no site, because the tab's site says nothing about what a session-long rule touches; routes the gate created are removed at conversation end and tab close and listed in the Browser tab; until `browser_route` exists in phase 3, a route sent through `browser_command` is refused as reserved (8.2), since it would not be tracked or cleaned; the origin check after every act still runs |
 | **`browser_resize`** | Reshapes the user's real window | Always ask; the exact-size session box; the card names the window; it applies to the Mono's own window unless it is a `user_tab` action |
 | **`eval` and `cdp`** | Arbitrary code | Always ask, no session box, verbatim script on the card with a hash; the fixed gate scripts stay separate |
-| **Unknown command with a harmful meaning** | A new command deletes data or opens a socket | Addresses checked first and a blocked or non-http one refused (8.3); always ask with the verbatim command; ReadOnly denies; the session box only for the exact argv, only on a clean run |
+| **Unknown command with a harmful meaning** | A new command deletes data or opens a socket | Addresses checked first, before any grant lookup, and a blocked or non-http one refused (8.3); reserved names (cookies, storage, route, clipboard, download, eval, ...) never fall into `unknown` (8.2); always ask with the verbatim command; ReadOnly denies; the session box only from phase 3, only for a non-reserved exact argv whose first run returned no page data, only on a clean run |
 | **Alias bypass** | `goto https://blocked.example` is "unknown" and runs after one OK | Alias table in the registry, tested against `flow_model::kind_of`; address pre-check for every unknown command (8.2, 8.3) |
 | **Persistence through `ardia call`** | A userscript or hook that runs on every page and survives the conversation | No `call` family in `browser_command`; the `ardia_admin` class: always ask, a readable diff, "persists beyond this conversation", never granted, outside the session box, phase 5 only (8.6) |
 | **Argument injection** | A value read as a flag or a second command | `--` after every value, `plain_value` and `literal_value`, a strict pattern for `command`, no flags for unknown commands (8.1, 8.5) |
 | **Blind clicking** | The Mono clicks coordinates it guessed | A read since the last navigation is required; unresolved points ask, never click silently; a per-turn cap (6.4) |
-| **A grant that outlives its safety** | A session grant is used after the run was tainted or on a bank site | Conditions re-checked at use; session-only and in memory; excluded classes (5.1) |
+| **A grant that outlives its safety** | A session grant is used after the run read another site's data or on a bank site | Conditions re-checked at use (injection flag and `has_foreign_reads`, 5.1); the address check runs before the grant lookup on every call; session-only and in memory; excluded classes (5.1) |
 | **Cost and loops** | Spam of pointer actions or evals | The work budget and one-call-at-a-time rules stay (`gate.rs:75-78`); resolve and verify scripts count against it |
 | **Page text on a card** | A name that looks like an instruction | Labels pass `clean()` and quoting (`copy.rs`); the verbatim command is rendered as code |
 | **A new tool skips the classifier** | A tool without a class runs | The registry is the source of the dispatch, the lists and the tier; two-way tests (section 16) |
@@ -814,7 +889,12 @@ depends on timing, macOS, Keychain, WKWebView or Metal (`CLAUDE.md`).
   them, and answers `mouse` by acting on the top element. A **scripted sequence** returns a different
   element on the second or third resolve, so TOCTOU and move-verify are tested by order of calls, not
   by time. A knob sets the fake's coordinate convention (CSS, device pixels, offset window) so the
-  calibration is tested against all three, including "none matches: refused".
+  calibration is tested against all three, including "none matches: refused". **Exact-match tests
+  (6.0, 6.5):** a fake whose wrong mapping lands on a child of the resolved element (a `Delete`
+  button inside a card `div`) fails the verify and sends no press, both in calibration and on a
+  single action; a deepest `:hover` that is a parent also fails; a probe larger than 120x120 px or 2%
+  of the viewport, or one that a wrong mapping would also hit, is not used; with fewer than two
+  discriminating probes calibration is refused.
 - **Eval set:** the fake's assert is the closed set of fixed gate scripts (6.1); a test checks the
   set equals the `const` list and that the Mono's `browser_eval` is never one of them.
 - **Class and level table** (table-driven, pure): for every tool of the registry and each of the three
@@ -853,6 +933,25 @@ depends on timing, macOS, Keychain, WKWebView or Metal (`CLAUDE.md`).
   is skipped; labels are fenced; a `g` ref after navigation fails; the chain at the centre must
   contain exactly the candidate; a failing script returns the plain snapshot; a click on a `g` ref
   goes through the pointer path.
+- **Reserved names and unknown-command grants:** `browser_command {command: "cookies"}`, `storage`,
+  `clipboard`, `download`, `eval` and each alias never reach `unknown` and never offer a session box;
+  `route`, `unroute`, `network` and `addinitscript` answer "a dedicated tool comes in a later phase"
+  with no card and no run; in phase 2 an unknown command shows no box, in phase 3 only a non-reserved
+  command whose first run returned no page data does, and a second command or one whose first reply
+  carried page data does not; the registry's reserved list has a two-way test against the names the
+  flow check guards (`flow_model::kind_of`).
+- **Route grants:** the key has no site (the same rule on two tabs of different sites is one grant);
+  a pattern matching a blocked origin, or a wildcard that can match one, is refused with no card; a
+  pattern that can fall outside the allowed list is refused with no card; a pattern matching a
+  sensitive site asks with no box; the glob check runs again when a grant is used; a changed body or
+  header hash is another rule.
+- **Address check before grants:** with a live grant for an exact argv, the same argv with a blocked
+  or non-http address is still refused (the check runs before the grant lookup on every call), and
+  a grant hit shows no card but did run the check.
+- **Foreign reads:** `has_foreign_reads(site)` is false after reading only the tab's own domain, true
+  after a read of another domain, computed at card time and again at use (a grant made clean is
+  ignored once a foreign read appears), and false again after `begin_run` and `end_conversation`; an
+  empty `begin_run` message means the run is not the user's own, so the box is not offered.
 - **Unknown command:** asks at Act and Full auto with the verbatim argv; denied at ReadOnly;
   `goto https://blocked.example` (and every alias) is refused with no card; a bare host and a
   `//host` argument are checked; a `javascript:` argument is refused; a known command through
@@ -880,20 +979,24 @@ Each phase is releasable, adds to the registry only and keeps earlier behavior.
   session grant of 5.1 and the blind-click guard; (c) the registry module with the existing tools
   moved in with no behavior change, the two-way tests, and `answers_itself` honoring `Tier::Always`.
   **Hard preconditions to merge phase 1 code:** the syntax and coordinate space of `ardia browse mouse`
-  and drag (section 19, items 2 and 3) and whether chords go to the browser UI (item 5) are confirmed
-  by the owner or by the spike. The calibration is what makes the code safe whatever the coordinate
-  answer is (a wrong coordinate space turns the feature off for the tab, never into a wrong click);
-  the chord answer only decides whether the shortcut rows may later be relaxed, since the table is
-  safe either way. Not in phase 1: chords beyond today's, `browser_command`, the other always-ask
+  and drag (section 19, items 2 and 3) are confirmed by the owner or by the spike. The calibration is
+  what makes the code safe whatever the coordinate answer is (a wrong coordinate space turns the
+  feature off for the tab, never into a wrong click). Whether chords go to the browser UI (item 5) is
+  **not** a phase 1 precondition: chords are not in phase 1 and the chord table is safe either way; it
+  is needed for phase 2 and only decides whether the shortcut rows may later be relaxed. Not in
+  phase 1: chords beyond today's, `browser_command`, the other always-ask
   tools, the session box for anything but `blind_pointer`.
-- **Phase 2, the rest of the everyday commands.** `browser_command` with the alias table and the
-  address pre-check (section 8); the chord table and clipboard rules; `browser_keyboard`,
+- **Phase 2, the rest of the everyday commands.** `browser_command` with the alias table, the list of
+  reserved names (8.2, so `cookies`, `storage`, `route`, `clipboard`, `download` and the rest never
+  reach `unknown`; route-like ones answer "a dedicated tool comes in a later phase") and the address
+  pre-check (section 8), with no session box; the chord table and clipboard rules; `browser_keyboard`,
   `browser_get`, `browser_find`, `browser_wait`, `browser_dialog`, `mouse` `down`, `up` and `wheel`;
-  own-tab management; the session box for unknown commands and chords; the optional
+  own-tab management; the session box for chords (zoom, copy, cut); the optional
   `MutationObserver`; the command-listing warning if Ardia has one.
 - **Phase 3, the powerful and the personal.** `browser_route`, `browser_unroute` and `browser_resize`
   as always-ask with the exact-scope session box (the three leave `ALWAYS_BLOCKED_TOOLS`, which is
-  deleted); `browser_eval`, `browser_cdp`, storage and cookies; user tabs and windows including
+  deleted; the route box is keyed by the exact rule with no site and guarded by the glob check of
+  5.1); the session box for unknown commands (non-reserved, first run returned no page data); `browser_eval`, `browser_cdp`, storage and cookies; user tabs and windows including
   closing the user's tab (a card); history, bookmarks and downloads; route cleanup at conversation
   end; the Browser tab's list of active routes and session grants.
 - **Phase 4, copy and docs.** Prompt and soul rules (section 12), `FULL_AUTO_WARNING` and level
@@ -933,7 +1036,8 @@ Still open:
 
 The sandbox that wrote this spec had no Ardia and did not run it. Everything below is **not**
 established by the repository and must be confirmed with the owner, or by the phase 0 spike, before
-the phase that needs it. Items marked **precondition** must be answered before phase 1 code merges.
+the phase that needs it. Items marked **precondition** (items 2 and 3) must be answered before phase 1
+code merges.
 The design does not depend on any single answer, because an unknown command asks (section 8) and
 coordinate actions verify themselves (section 6.0).
 
@@ -949,7 +1053,7 @@ coordinate actions verify themselves (section 6.0).
    and whether it drags across frames or out of the page.
 4. **`hover`** with coordinates, `dblclick`, right click and middle click for refs (only `dblclick`
    appears in the repo, as a flow step verb, `AU/flow_model.rs:426`).
-5. **`press` and `keyboard`** (precondition): whether a chord goes to the page only or to the
+5. **`press` and `keyboard`** (needed for phase 2, not a phase 1 precondition): whether a chord goes to the page only or to the
    browser's own shortcuts (close tab, new tab, devtools, zoom, F-keys); the syntax of modifiers on
    each platform; whether `keyboard type` with a newline presses Enter (the repo says it did not
    submit on 0.7.0, Ardia spec line 641).
