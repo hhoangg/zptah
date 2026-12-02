@@ -97,6 +97,13 @@ pub(crate) struct ChiefNotices(pub Vec<(String, String)>);
 #[cfg(test)]
 impl gpui::Global for ChiefNotices {}
 
+/// The "waits for an answer" notices posted in a test (session, body).
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct WaitingNotices(pub Vec<(i64, String)>);
+#[cfg(test)]
+impl gpui::Global for WaitingNotices {}
+
 impl Shell {
     pub(super) fn app_update_footer(&self, cx: &App) -> AnyElement {
         let state = &self.notification_state;
@@ -290,6 +297,12 @@ impl Shell {
                 &monos,
                 |this, _, event: &crate::monos::NotificationPosted, cx| {
                     this.notify_mobile_post(event.session, &event.body, cx)
+                },
+            ));
+            self.observations.push(cx.subscribe(
+                &monos,
+                |this, _, event: &crate::monos::NotificationWaiting, cx| {
+                    this.deliver_waiting_notice(event, cx)
                 },
             ));
             self.observations.push(cx.subscribe(
@@ -705,6 +718,39 @@ impl Shell {
             Some(chief_name),
             body,
             None,
+            cx,
+        );
+    }
+
+    /// A session a Mono started has waited on a question or prompt with no answer for
+    /// `needs_input::ESCALATE_AFTER_MS`: the desktop banner and the web devices with Control
+    /// access are told, under the Mono's name, so the user can answer it themselves.
+    pub(crate) fn deliver_waiting_notice(
+        &mut self,
+        event: &crate::monos::NotificationWaiting,
+        cx: &mut Context<Self>,
+    ) {
+        const CATEGORY: &str = "agentInput";
+        let summary = match self.sessions.get(&event.session) {
+            Some(view) => view.read(cx).summary.clone(),
+            None => match self.session_summaries.get(&event.session) {
+                Some(summary) => summary.clone(),
+                None => return,
+            },
+        };
+        #[cfg(test)]
+        cx.default_global::<WaitingNotices>()
+            .0
+            .push((event.session, event.summary.clone()));
+        let heading = (!event.mono.is_empty()).then_some(event.mono.as_str());
+        self.notify_waiting_web(&summary, heading, &event.summary, CATEGORY, cx);
+        self.dispatch_notice(
+            &summary,
+            CATEGORY,
+            Target::Session(event.session),
+            heading,
+            &event.summary,
+            Some(crate::sound::Cue::Input),
             cx,
         );
     }

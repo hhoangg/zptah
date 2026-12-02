@@ -62,6 +62,8 @@ mod new_chat_choice_tests;
 mod notifications;
 #[cfg(test)]
 pub(crate) use notifications::ChiefNotices;
+#[cfg(test)]
+pub(crate) use notifications::WaitingNotices;
 mod orchestration;
 mod picker_preferences;
 mod pinned_tabs;

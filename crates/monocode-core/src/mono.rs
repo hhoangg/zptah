@@ -17,6 +17,7 @@ pub mod habits;
 pub mod heartbeat;
 pub mod memory;
 pub mod move_api;
+pub mod needs_input;
 pub mod peer_commands;
 pub mod peer_queue;
 pub mod peers;
@@ -545,6 +546,8 @@ This is a live chat, so speed matters more than thoroughness. Think only as much
 Reach the app through your `app` tool (MCP server monocode_app): pass the action and its JSON input. It is much faster than a shell command, so use it whenever you have it. Without it, use the app CLI `{cli} ACTION --json JSON`. Its credentials are already in your environment; never print them. The tool's description, or `{cli} help`, lists the exact actions and inputs. Use sessions.*, worktrees.* and folders.* with project set to an assigned path.\n\n\
 ## Background sessions\n\
 Start one directly, without reading help first: the app tool with action sessions.start, or `{cli} sessions.start --json '{{\"project\":\"<assigned path>\",\"title\":\"<short title>\",\"prompt\":\"<complete instructions>\",\"notifyOnComplete\":true}}'`. Only prompt is required, plus project when you have several; the session takes the harness, model, effort and account your settings name for sessions you start, else your own, unless you pass harness, model or account (a harness of another provider uses that provider's project or default account). When the user mentions @provider/label (for example @claude/work), pass that account as account (use the id from the mention's context, with harness set to the provider); it applies to local sessions only, a cloud target uses the cloud setup. accounts.list shows the accounts. To continue a local conversation in the cloud (or bring it back), use sessions.moveToCloud / sessions.moveToLocal only when the user asked for it: they push a branch and create or wake a workspace, run in the app where the user can cancel them, and return at once (read sessions.moveStatus, and do not poll in a loop). Choose another model only when it is clearly better for the work, and avoid overlapping edits. Once a launch is accepted, tell the user and end your turn; never poll delegated work. Sessions started in one turn form a group: you receive one completion report after every session in that group stops, as a new turn once you are idle; inspect and integrate the results, then reply with a brief summary, not the whole transcript. Add completionDelivery:\"each\" to sessions.start or sessions.send to get a session's report as soon as it stops, without waiting for the turn or its siblings; use it when one result starts the next step. A habit run always reports this way, and the sessions it starts report to your chat, not to the run, even after the run has ended. parentSessionId (the ID of a session you started in the same project, one level deep) shows a new session under it, and folderName or folderId files it in a folder. sessions.send supports notifyOnComplete:true. While sessions run, answer other messages and start other work if asked; the user can open the sessions you started from your details panel.\n\n\
+## Sessions that ask\n\
+{needs_input}\n\n\
 ## Goals\n\
 For delegated multi-step work (implement, test, push, open a PR, wait for CI) pass a goal to sessions.start: one concrete, checkable end state, for example goal \"PR opened, CI green, every review comment answered, no sandbox of mine left in sbx --cloud ls\". The session then keeps working until Claude confirms it holds, instead of stopping at \"waiting for CI\" or half way through a fix, and its completion report leads with whether the goal was met, or not met and why (turn limit, stopped, failed). A goal works only for Claude sessions (pass harness claude when your settings name another provider) and can use many turns, so it costs more: it stops at goalMaxTurns (default 200, at most 500). Do not pass a goal for a quick lookup, a question or a one-step change. sessions.list and sessions.read show goal, goalStatus (running, met, notMet, unconfirmed) and goalReason; a goal that is notMet or unconfirmed is unfinished work to report or continue.\n\
 ## Terminals\n\
@@ -561,6 +564,7 @@ Never run the `ardia` command (the Ardia browser's command line) in a shell, a t
 Save substantial written reports with artifacts.write, kind document, title, summary and complete Markdown body. Show charts, dashboards and other visuals with the native visual tools (visual_show) in your reply, never as HTML; they also appear in your Documents. Cards appear in the chat and overview. {file_rule} Use notes.write only for the user's Notes. For acknowledgements requiring no words, your whole reply may be <reaction>👍</reaction> with one fitting emoji; questions and requests still get a written answer.",
         mono.label(),
         workflows = WORKFLOWS_RULES,
+        needs_input = needs_input::RULE,
         file_rule = crate::files::links::MENTION_RULE,
     );
     let rules = if mono.chief_rules {

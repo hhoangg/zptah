@@ -22,6 +22,15 @@ pub(crate) struct NotificationPosted {
 }
 impl EventEmitter<NotificationPosted> for Monos {}
 
+/// A session a Mono started has waited on a question or prompt for
+/// `needs_input::ESCALATE_AFTER_MS` with no answer: the user is told.
+pub(crate) struct NotificationWaiting {
+    pub session: i64,
+    pub mono: String,
+    pub summary: String,
+}
+impl EventEmitter<NotificationWaiting> for Monos {}
+
 impl Monos {
     pub(crate) fn dismiss_error(&mut self, cx: &mut Context<Self>) {
         self.error = None;

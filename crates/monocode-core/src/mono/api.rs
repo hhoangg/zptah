@@ -48,6 +48,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "sessions.draft"=>"sessionId prompt project",
         "sessions.pullEvidence"=>"sessionId project path taskId",
         "sessions.stop"=>"sessionId project",
+        "sessions.answer"=>"sessionId project choice text answers skip approve",
         "sessions.archive"=>"sessionId project cloud backup",
         "sessions.delete"=>"sessionId project providerFiles removeWorktree cloud",
         "worktrees.create"=>"branch base existing project",
@@ -184,12 +185,20 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             // A workflow definition and its input values are objects.
             "workflow",
             "values",
+            // sessions.answer; checked by needs_input::validate_input.
+            "choice",
+            "answers",
+            "skip",
+            "approve",
         ]
         .contains(&key.as_str())
             && !value.is_string()
         {
             return Err(format!("{key} must be text"));
         }
+    }
+    if action == "sessions.answer" {
+        super::needs_input::validate_input(input)?;
     }
     if input.get("modelSettings").is_some_and(|value| {
         value

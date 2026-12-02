@@ -63,6 +63,9 @@ mod mobile;
 mod mobile_browser;
 #[cfg(test)]
 mod mobile_browser_tests;
+mod needs_input;
+#[cfg(test)]
+mod needs_input_tests;
 mod notifications;
 mod overview;
 mod panel_stack;
@@ -149,7 +152,9 @@ pub(crate) struct NodePathChanged(pub String);
 /// A Mono's chat has opened, so a paired phone can follow it.
 pub(crate) struct ChatOpened;
 pub(crate) use host::{CLOUD_ACCOUNT_NEEDS_TOKEN, workflow_account_check};
-pub(crate) use notifications::{NotificationChanged, NotificationFinished, NotificationPosted};
+pub(crate) use notifications::{
+    NotificationChanged, NotificationFinished, NotificationPosted, NotificationWaiting,
+};
 pub(crate) use workflows_ui::WorkflowsPage;
 use workflows_ui::{Scope, WfRoute};
 #[derive(Clone, PartialEq)]
@@ -311,6 +316,8 @@ pub(crate) struct Monos {
     running: HashMap<i64, RunningHabit>,
     active_run: Option<i64>,
     completion_work: HashSet<(String, host::Batch)>,
+    /// The questions and prompts of launched sessions the Mono was told of, and when each began.
+    input_watch: mono::needs_input::Tracker,
     /// The open background dialog, centred in the window it opened in.
     background: Option<(
         Entity<crate::project_settings::BackgroundDialog>,
@@ -766,6 +773,7 @@ impl Monos {
             running: HashMap::new(),
             active_run: None,
             completion_work: HashSet::new(),
+            input_watch: Default::default(),
             background: None,
             backgrounds: HashMap::new(),
             drag: None,

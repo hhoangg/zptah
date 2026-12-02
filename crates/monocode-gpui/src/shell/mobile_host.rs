@@ -3354,6 +3354,30 @@ impl Shell {
         });
     }
 
+    /// Tells the paired web devices with Control access that a session waits for an answer.
+    pub(super) fn notify_waiting_web(
+        &mut self,
+        summary: &Session,
+        heading: Option<&str>,
+        body: &str,
+        category: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let (project, _) = self.mobile_notice_project(summary, cx);
+        let session = self.mobile_session_id(summary.id);
+        let title = monocode_core::session_title::display_title(&summary.title, &summary.provider);
+        notify::notify_web(&notify::WebNotice {
+            category,
+            session_id: Some(&session),
+            mono_id: None,
+            project: &project,
+            title: heading.unwrap_or(title),
+            preview: Some(body),
+            control_only: true,
+            whole_workspace_only: false,
+        });
+    }
+
     /// Whether phones may be pushed about session `id`: not when only web
     /// devices see it (a cloud or remote-machine session off the rail).
     fn mobile_phone_push_allowed(&self, id: i64, cx: &App) -> bool {
