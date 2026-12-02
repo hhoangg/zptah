@@ -79,6 +79,57 @@ impl Conversation {
         Ok(())
     }
 
+    /// What this session waits on, as a Mono is told of it: the permission prompt in front (the
+    /// UI shows it first), else the question in front. Browser cards stay with the user.
+    pub(crate) fn mono_pending_input(
+        &self,
+        cx: &gpui::App,
+    ) -> Option<monocode_core::mono::needs_input::Pending> {
+        use monocode_core::mono::needs_input::Pending;
+        if let Some(approval) = self.approvals.front() {
+            return Some(Pending::Approval(approval.clone()));
+        }
+        self.questions
+            .front()
+            .map(|(card, _)| Pending::Question(card.read(cx).request().clone()))
+    }
+
+    /// A Mono's answer to the request in front, through the same path as the card's buttons:
+    /// an approval is allowed once or denied (never "for this session"), a question answered or
+    /// skipped. `request` must still be the one in front.
+    pub(crate) fn mono_answer_input(
+        &mut self,
+        request: &str,
+        resolved: monocode_core::mono::needs_input::Resolved,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        use monocode_core::mono::needs_input::{NOTHING_PENDING, Resolved};
+        match resolved {
+            Resolved::Approve(allow) => {
+                let decision = if allow {
+                    Decision::Allow
+                } else {
+                    Decision::Deny
+                };
+                if self.decide_notification_request(request, decision, cx) {
+                    Ok(())
+                } else {
+                    Err(NOTHING_PENDING.into())
+                }
+            }
+            Resolved::Answers(answers) => {
+                if self
+                    .questions
+                    .front()
+                    .is_none_or(|(card, _)| card.read(cx).id() != request)
+                {
+                    return Err(NOTHING_PENDING.into());
+                }
+                self.answer_question(request, answers, cx)
+            }
+        }
+    }
+
     /// The provider withdrew these questions (an auto-skip deadline passed, say).
     pub(super) fn drop_resolved_questions(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
         for id in ids {
@@ -89,6 +140,16 @@ impl Conversation {
     /// The turn ended or was stopped: no question waits any longer.
     pub(crate) fn cancel_questions(&mut self) {
         self.questions.clear();
+    }
+}
+
+#[cfg(test)]
+impl Conversation {
+    /// Gives the conversation a provider channel and returns what its answers send.
+    pub(crate) fn mono_test_listen(&mut self) -> std::sync::mpsc::Receiver<Control> {
+        let (send, receive) = std::sync::mpsc::channel();
+        self.controls = Some(send);
+        receive
     }
 }
 

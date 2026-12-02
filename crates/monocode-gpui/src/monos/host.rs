@@ -146,6 +146,16 @@ pub(super) fn is_child_launch(
         .get(&session)
         .is_some_and(|caller| launches.iter().any(|l| l.session_id == *caller))
 }
+/// `waitingForInput` and, while it waits, `pendingInput {kind, summary}` of a session.
+pub(super) fn annotate_waiting(row: &mut Value, pending: Option<&Value>) {
+    if let Some(fields) = row.as_object_mut() {
+        fields.insert("waitingForInput".into(), pending.is_some().into());
+        fields.insert(
+            "pendingInput".into(),
+            pending.cloned().unwrap_or(Value::Null),
+        );
+    }
+}
 /// One completion report: a turn's group, or a single "each" launch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Batch {
@@ -473,6 +483,10 @@ impl Monos {
         // Another Mono's chat starts a turn there, in projects this Mono was never given. Habit
         // runs read untrusted source text, and a heartbeat starts again at depth 0: only the
         // Mono's own chat sends. Listing the other Monos stays allowed.
+        // A habit run reads untrusted text: only the Mono's chat answers for the user.
+        if call.action == "sessions.answer" && (habit_run || heartbeat) {
+            return Err(mono::needs_input::UNATTENDED.into());
+        }
         if call.action == "monos.send" && (habit_run || heartbeat) {
             return Err("A habit run or heartbeat cannot message other Monos".into());
         }
@@ -1204,12 +1218,14 @@ impl Monos {
                 self.start_call(call, &input, mono, project, source, cx);
                 return;
             }
+            "sessions.answer" => self.answer_input(&mono, &input, cx),
             "sessions.list" | "sessions.read" => {
                 let views = self
                     .owner
                     .upgrade()
                     .map(|owner| owner.read(cx).mono_session_views(cx))
                     .unwrap_or_default();
+                let waiting = self.waiting_input_values(cx);
                 self.call_work(call,target,move|store|{
                     // Cloud sessions live on a codespace but belong to this project. Their targets
                     // are read (cached, never waking) before the store is locked.
@@ -1219,12 +1235,13 @@ impl Monos {
                     let value=if action=="sessions.list" {
                         let drafts=db.draft_sessions()?;let metadata=db.mobile_session_metadata()?;
                         let mut facts=db.app_session_facts(&sessions,false)?;
-                        json!({"cwd":project,"sessions":sessions.iter().map(|s|{let mut row=json!({"id":s.id,"sessionId":s.id,"title":s.title,"harness":s.provider,"model":metadata.get(&s.id).and_then(|m|m.model.clone()),"busy":views.iter().any(|v|v.id==s.id&&v.busy),"hasDraft":drafts.contains(&s.id),"archived":s.archived});if let Some(Value::Object(extra))=facts.remove(&s.id){row.as_object_mut().unwrap().extend(extra);}cloud_api::annotate(&mut row,targets.get(&s.id));row}).collect::<Vec<_>>()})
+                        json!({"cwd":project,"sessions":sessions.iter().map(|s|{let mut row=json!({"id":s.id,"sessionId":s.id,"title":s.title,"harness":s.provider,"model":metadata.get(&s.id).and_then(|m|m.model.clone()),"busy":views.iter().any(|v|v.id==s.id&&v.busy),"hasDraft":drafts.contains(&s.id),"archived":s.archived});if let Some(Value::Object(extra))=facts.remove(&s.id){row.as_object_mut().unwrap().extend(extra);}cloud_api::annotate(&mut row,targets.get(&s.id));annotate_waiting(&mut row,waiting.get(&s.id));row}).collect::<Vec<_>>()})
                     }else{
                         let session=if let Some(id)=input["sessionId"].as_str(){db.resolve_session_id(id)?}else{id(&input,"sessionId")?};
                         if !sessions.iter().any(|s|s.id==session){return Err("Session is outside the assigned project".into());}
                         let mut page=db.app_conversation(session,&input,views.iter().any(|v|v.id==session&&v.busy),db.draft_sessions()?.contains(&session))?;
                         cloud_api::annotate(&mut page,targets.get(&session));
+                        annotate_waiting(&mut page,waiting.get(&session));
                         page
                     };
                     Ok((value,Effect::None))

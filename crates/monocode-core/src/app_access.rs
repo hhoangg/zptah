@@ -45,6 +45,11 @@ pub fn validate_operator(action: &str, input: &Value) -> Result<(), String> {
         if action.starts_with("monos.") {
             return Err(crate::mono::peers::MONO_ONLY.into());
         }
+        if action == "sessions.answer" {
+            return Err(
+                "sessions.answer is only available to a Mono, for sessions it started".into(),
+            );
+        }
         if action == "cloud.delete" {
             return Err("Deleting a cloud instance is only available to a Mono".into());
         }
