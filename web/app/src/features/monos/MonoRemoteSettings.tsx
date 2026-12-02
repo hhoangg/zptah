@@ -1,5 +1,5 @@
 // The Edit Mono groups that come from `mono.profile` and not from the catalog: the heartbeat, the switch for messages from
-// other Monos (both saved through `mono.update`) and the Mono's browser, which is READ ONLY here: the browser, its trust
+// other Monos (both saved through `mono.update`) and, for a device that cannot change the browser (see MonoBrowserSection), the Mono's browser as READ ONLY text: the browser, its trust
 // level and its origin rules are changed on the computer and never over this link (H-03, G4). A desktop that does not
 // send these fields (an older one) shows none of the groups.
 import { useState } from "react";
@@ -32,7 +32,6 @@ export function MonoRemoteSettings({ monoId, save }: RemoteSettingsProps) {
     <>
       {typeof data.heartbeatMinutes === "number" ? <HeartbeatGroup minutes={data.heartbeatMinutes} offered={data.heartbeatIntervals} save={save} /> : null}
       {typeof data.acceptPeerMessages === "boolean" ? <PeerMessagesGroup accepts={data.acceptPeerMessages} save={save} /> : null}
-      {data.browser ? <BrowserStatusGroup browser={data.browser} /> : null}
     </>
   );
 }
@@ -135,26 +134,31 @@ export function BrowserStatusGroup({ browser }: { browser: MonoBrowserStatus }) 
             </>
           ) : null}
         </dl>
-        {browser.enabled ? (
-          <div className="border-t border-stroke px-2 py-2">
-            <h3 className="text-label font-medium text-muted-text">Recent activity</h3>
-            {browser.activity.length === 0 ? (
-              <p className="py-1 text-small text-muted-text">Nothing yet</p>
-            ) : (
-              <ul className="flex flex-col gap-1 py-1">
-                {browser.activity.map((entry, index) => (
-                  <li key={`${entry.at}-${index}`} className="flex gap-2 text-small">
-                    <span className="shrink-0 text-muted-text">{new Date(entry.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
-                    <span className="min-w-0 flex-1 truncate">{[entry.tool, entry.summary, entry.site].filter(Boolean).join("  ")}</span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        ) : null}
+        {browser.enabled ? <RecentActivity activity={browser.activity} /> : null}
       </Group>
       <Notice>Change these on the computer.</Notice>
     </>
+  );
+}
+
+/** The Mono's last browser steps, shared by the read-only status and the editable Browser section. */
+export function RecentActivity({ activity }: { activity: MonoBrowserStatus["activity"] }) {
+  return (
+    <div className="border-t border-stroke px-2 py-2">
+      <h3 className="text-label font-medium text-muted-text">Recent activity</h3>
+      {activity.length === 0 ? (
+        <p className="py-1 text-small text-muted-text">Nothing yet</p>
+      ) : (
+        <ul className="flex flex-col gap-1 py-1">
+          {activity.map((entry, index) => (
+            <li key={`${entry.at}-${index}`} className="flex gap-2 text-small">
+              <span className="shrink-0 text-muted-text">{new Date(entry.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
+              <span className="min-w-0 flex-1 truncate">{[entry.tool, entry.summary, entry.site].filter(Boolean).join("  ")}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }
 

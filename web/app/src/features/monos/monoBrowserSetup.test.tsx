@@ -119,6 +119,13 @@ describe("Browser in Edit Mono", () => {
     await screen.findByTestId("mono-edit");
     await screen.findByLabelText("Name");
     expect(screen.queryByTestId("mono-browser-setup")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Browser" })).toBeNull();
+  });
+
+  it("renders exactly one Browser section when the controls are offered", async () => {
+    mount();
+    await screen.findByTestId("mono-browser-setup");
+    expect(screen.getAllByRole("heading", { name: "Browser" })).toHaveLength(1);
   });
 
   it("with the computer's toggle off, shows the note, cannot turn it on, and still lowers without a passkey", async () => {
@@ -126,6 +133,7 @@ describe("Browser in Edit Mono", () => {
     setting = { ...setting, enabled: true, profileId: "p-mono", profileName: "Mono profile", trust: "act" };
     mount({ capabilities: KNOWN_CAPABILITIES.filter((name) => name !== "monoBrowserSetup") });
     const section = await screen.findByTestId("mono-browser-setup");
+    expect(screen.getAllByRole("heading", { name: "Browser" })).toHaveLength(1);
     expect(within(section).getByText(SETUP_OFF_NOTE)).toBeInTheDocument();
     expect(within(section).getByRole("radio", { name: /Full auto/ })).toBeDisabled();
     fireEvent.click(within(section).getByRole("radio", { name: /Read only/ }));

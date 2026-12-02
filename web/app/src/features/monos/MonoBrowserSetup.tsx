@@ -4,10 +4,10 @@
 // - Raising (turn it on, choose a profile, a higher level, unblock or allow a site) needs the desktop's "Allow browser
 //   setup from the web" and a fresh passkey: each raise mints a single-use ticket at the Worker first. Full auto also
 //   shows the desktop's own warning, and the ticket is asked for only once the user confirmed it.
-// Kept apart from the read-only Browser status of the Mono profile so both can change on their own.
+// One Browser section: the read-only status of the Mono profile is its fallback for a device that cannot change it.
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import type { BrowserTrust, MonoBrowserSettingsResult, ParamsOf } from "@monoptah/protocol";
+import type { BrowserTrust, MonoBrowserSettingsResult, MonoBrowserStatus, ParamsOf } from "@monoptah/protocol";
 import { linkKey, useLinkMutation, useLinkQuery } from "@/data";
 import { isApiError } from "@/features/accounts/api";
 import { ReauthCancelledError } from "@/features/accounts/queries";
@@ -23,6 +23,7 @@ import { Input } from "@/ui/input";
 import { Notice } from "@/ui/Notice";
 import { Switch } from "@/ui/switch";
 import { Group } from "./MonoPage";
+import { BrowserStatusGroup, RecentActivity } from "./MonoRemoteSettings";
 
 export type BrowserChange = Omit<ParamsOf<"mono.browserUpdate">, "monoId" | "ticket">;
 type Setting = MonoBrowserSettingsResult["setting"];
@@ -92,14 +93,19 @@ export function useBrowserChange(desktopId: string, monoId: string) {
   };
 }
 
-/** The Browser group of Edit Mono. Renders nothing when the desktop does not offer it to this device. */
+/**
+ * The one Browser section of Edit Mono. A device that may change the browser gets the controls (the values come from
+ * `mono.browserSettings`) with the recent activity of the profile's status; any other device gets the read-only status
+ * of `mono.profile` and "Change these on the computer".
+ */
 export function MonoBrowserSection({ desktopId, monoId }: { desktopId: string; monoId: string }) {
   const available = useMonoBrowserAvailable();
-  if (!available) return null;
-  return <BrowserSettings desktopId={desktopId} monoId={monoId} />;
+  const browser = useLinkQuery("mono.profile", { monoId }).data?.browser;
+  if (!available) return browser ? <BrowserStatusGroup browser={browser} /> : null;
+  return <BrowserSettings desktopId={desktopId} monoId={monoId} status={browser} />;
 }
 
-function BrowserSettings({ desktopId, monoId }: { desktopId: string; monoId: string }) {
+function BrowserSettings({ desktopId, monoId, status }: { desktopId: string; monoId: string; status: MonoBrowserStatus | undefined }) {
   const settings = useLinkQuery("mono.browserSettings", { monoId }, { staleTime: 0, refetchOnMount: "always" });
   const setupCapability = useCapability("monoBrowserSetup");
   const send = useBrowserChange(desktopId, monoId);
@@ -110,6 +116,8 @@ function BrowserSettings({ desktopId, monoId }: { desktopId: string; monoId: str
   const [allowText, setAllowText] = useState("");
 
   if (!settings.data) {
+    // The settings could not be read: the profile's status is the fallback for the current values.
+    if (settings.isError && status) return <BrowserStatusGroup browser={status} />;
     return (
       <Group title="Browser">
         {settings.isError ? <p className="px-2 py-3 text-small text-muted-text">Could not read the browser settings.</p> : <DelayedSpinner label="Loading the browser settings" className="m-3" />}
@@ -239,6 +247,7 @@ function BrowserSettings({ desktopId, monoId }: { desktopId: string; monoId: str
           />
           {error ? <Notice variant="error">{error}</Notice> : null}
         </div>
+        {status?.enabled ? <RecentActivity activity={status.activity} /> : null}
       </Group>
       <p className="-mt-2 px-1 text-meta text-muted-text">Each change is shown on the computer. Turning the browser on or raising it asks for your passkey.</p>
       <ConfirmDialog
