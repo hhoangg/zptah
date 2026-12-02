@@ -8,8 +8,10 @@
 //!   idle quit, who started Ardia, the tabs zptah opened.
 //! * [`upstream`]: [`upstream::ArdiaUpstream`], the gate's backend per Mono.
 pub mod budget;
+pub mod commands;
 pub mod controller;
 pub mod platform;
+pub(super) mod pointer;
 pub mod runner;
 pub mod shell;
 pub mod upstream;
@@ -21,6 +23,8 @@ pub use upstream::{browser_working, end_conversation_everywhere, ArdiaUpstream};
 
 #[cfg(test)]
 mod act_tests;
+#[cfg(test)]
+mod commands_tests;
 #[cfg(test)]
 mod fake_page;
 #[cfg(test)]
@@ -37,6 +41,8 @@ mod load_failed_tests;
 mod nav_asks_tests;
 #[cfg(test)]
 mod nits_tests;
+#[cfg(test)]
+mod pointer_tests;
 #[cfg(test)]
 mod review2_tests;
 #[cfg(test)]

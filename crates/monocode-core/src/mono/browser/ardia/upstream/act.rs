@@ -68,15 +68,7 @@ pub(super) const NEVER_SEEN: &str = "That ref was not in any snapshot you took o
 /// The tool name the shared classifier knows (its tier table, the soul rules and the deny list
 /// use the extension backend's names). The audit and the Mono keep the Ardia names.
 pub(super) fn classifier_name(tool: &str) -> &'static str {
-    match tool {
-        "browser_click" | "browser_check" => "browser_click",
-        "browser_type" | "browser_fill" => "browser_type",
-        "browser_press" => "browser_press_key",
-        "browser_select" => "browser_select_option",
-        "browser_hover" => "browser_hover",
-        "browser_upload" => "browser_file_upload",
-        _ => APPROVAL_TOOL,
-    }
+    crate::mono::browser::ardia::commands::classifier_name(tool)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,6 +112,14 @@ fn build_plan(tool: &str, args: &Value) -> Result<Plan, String> {
             .as_str()
             .or_else(|| args["target"].as_str())
             .ok_or("This needs `ref`: the [ref=eN] of an element from a browser_snapshot.")?;
+        // A `gN` ref is a point the gate clicks, not an element Ardia knows: only the tools that
+        // click, hover or drag take it.
+        if crate::mono::browser::ardia::pointer::resolve::parse_gref(raw).is_ok() {
+            return Err(format!(
+                "{tool} does not take a g ref (`{}`): g refs work with browser_click, browser_hover and browser_drag only. Use an eN ref from browser_snapshot.",
+                raw.chars().take(20).collect::<String>()
+            ));
+        }
         fresh::parse_ref(raw)
     };
     let mut plan = Plan {
@@ -301,7 +301,7 @@ impl ArdiaUpstream {
         self.with_trust(session, |state, _| state.begin_run(message));
     }
     /// What the Mono read is remembered (in memory), to spot it being sent to another site.
-    pub(super) fn note_read(&self, session: i64, url: &str, text: &str) {
+    pub(in crate::mono::browser::ardia) fn note_read(&self, session: i64, url: &str, text: &str) {
         self.with_trust(session, |state, _| state.note_read(url, text));
     }
 
@@ -342,6 +342,8 @@ impl ArdiaUpstream {
     /// Stop: the open cards of the conversation are withdrawn and one row says so.
     pub(super) fn stopped_by_user(&self, conversation: i64) {
         self.end_run_cards(conversation);
+        // A Stop ends every "always allow in this session" the user gave (spec section 5.1).
+        self.with_trust(conversation, |state, _| state.clear_session_grants());
         let url = self.conv(conversation, |c| c.page.clone());
         self.write_row(DecisionAudit {
             ts_ms: crate::time::now_ms(),
@@ -360,6 +362,9 @@ impl ArdiaUpstream {
             actor: "user_stop".into(),
             input: None,
             profile: None,
+            resolved: None,
+            command: None,
+            command_class: None,
         });
     }
 
@@ -419,6 +424,9 @@ impl ArdiaUpstream {
             actor: "mono".into(),
             input: None,
             profile: None,
+            resolved: None,
+            command: None,
+            command_class: None,
         });
     }
 
@@ -872,7 +880,18 @@ impl ArdiaUpstream {
         // account security, the user's own tab, ...; see `answers_itself`): no card is posted, and the
         // caller records the step as `full_auto` in the audit. This is the one place every card
         // passes (acts, uploads, flows, tabs, the Mono's own approval request).
-        if self.level_now(act).answers_itself(&ev.categories, &facts) {
+        // The Mono's own approval request is judged `Tier::Always` by the tier table, but at Full
+        // auto the level has always answered it (the level explanation says so): phase 1 keeps
+        // that. Every other always-ask card (upload, flow save, tab takeover) is never answered.
+        let tier = if tool == APPROVAL_TOOL {
+            Tier::Act
+        } else {
+            ev.tier
+        };
+        if self
+            .level_now(act)
+            .answers_itself(&ev.categories, &facts, tier)
+        {
             return Ok((Answer::AutoAllowed, String::new()));
         }
         // A card was shown in this call: a call that lost Ardia is not repeated (see `call_tool`).
@@ -886,6 +905,7 @@ impl ArdiaUpstream {
             facts,
             screenshot: None,
             offer_conversation: offers_conversation(&categories, ev.tier == Tier::Always),
+            offer_session: None,
         };
         // All the cards of one call share one wait (`approval_timeout`): a call that shows
         // several must still end before the harness gives up.
@@ -920,6 +940,7 @@ impl ArdiaUpstream {
             }
             Outcome::Answered(UserAnswer::AllowOnce) => Ok((Answer::AllowedOnce, card)),
             Outcome::Answered(UserAnswer::AllowConversation) => Ok((Answer::AllowedTask, card)),
+            Outcome::Answered(UserAnswer::AllowSession) => Ok((Answer::AllowedSession, card)),
             Outcome::Answered(UserAnswer::Deny) => Err((
                 "Denied by the user. Do not do this action, and do not try another way to do it."
                     .into(),
@@ -984,7 +1005,7 @@ impl ArdiaUpstream {
         .then(|| self.watch_before(id, &read.tab));
         let data = match self.browse(id, &cmd, &value_refs) {
             Ok(data) => data,
-            Err(Failure::Refused { code, message }) => {
+            Err(Failure::Refused { code, message, .. }) => {
                 // The command refused: it did not run.
                 let text = if is_stale_code(code.as_deref()) {
                     CHANGED.to_owned()
@@ -1245,6 +1266,8 @@ impl ArdiaUpstream {
                     epoch: None,
                     refs: HashMap::new(),
                 };
+                // What the Mono looked at, and its `g` refs, belong to the old page too.
+                c.pointer.forget_page(&read.tab);
             }
             seen.refs.extend(listed);
         });

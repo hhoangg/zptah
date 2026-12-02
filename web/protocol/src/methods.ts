@@ -137,7 +137,7 @@ export const MonoCardSchema = z.looseObject({
   lastActiveAt: z.number().optional(),
   harness: z.string().optional(),
   model: z.string().optional(),
-  subsessions: z.looseObject({ harness: z.string().optional(), model: z.string().optional(), effort: z.string().optional() }).nullable().optional(),
+  subsessions: z.looseObject({ harness: z.string().optional(), model: z.string().optional(), effort: z.string().optional(), account: z.string().optional() }).nullable().optional(),
 });
 
 /** The most characters of a folder name (`folder.create`, `folder.rename`). */
@@ -451,15 +451,42 @@ export const MonoBrowserSettingsResultSchema = z.looseObject({
   fullAutoWarning: z.string(),
 });
 export type MonoBrowserSettingsResult = z.infer<typeof MonoBrowserSettingsResultSchema>;
+/** The heartbeat intervals of the desktop's own Mono settings, in minutes; 0 is off (`heartbeatMinutes` of `mono.update`). */
+export const MONO_HEARTBEAT_MINUTES = [0, 15, 30, 60, 120] as const;
+
+/**
+ * A Mono's browser as `mono.profile` reports it: read only, there is no write path (it is changed on the computer).
+ * The profile is the Ardia profile's name, never its id or path. Activity rows carry the site (origin) only, never a
+ * path, query or typed value. A malformed block reads as absent (an older desktop sends none).
+ */
+export const MonoBrowserStatusSchema = z.looseObject({
+  enabled: z.boolean(),
+  profile: z.string().nullable(),
+  trust: z.enum(["read-only", "act", "full-auto"]).catch("read-only"),
+  trustLabel: z.string(),
+  blockedOrigins: z.array(z.string()),
+  allowedOrigins: z.array(z.string()),
+  blockedCount: z.number().int().nonnegative(),
+  allowedCount: z.number().int().nonnegative(),
+  activity: z.array(z.looseObject({ at: z.number(), tool: z.string(), summary: z.string(), site: z.string() })),
+});
+export type MonoBrowserStatus = z.infer<typeof MonoBrowserStatusSchema>;
 
 export const MonoProfileResultSchema = z.looseObject({
   resetFiles: z.object({ label: z.string(), supported: z.boolean(), note: z.string().optional() }).optional().catch(undefined),
+  // The heartbeat (0 = off) and the intervals the desktop offers, and whether other Monos may message this one.
+  heartbeatMinutes: z.number().int().nonnegative().optional().catch(undefined),
+  heartbeatIntervals: z.array(z.number().int().positive()).optional().catch(undefined),
+  acceptPeerMessages: z.boolean().optional().catch(undefined),
+  browser: MonoBrowserStatusSchema.optional().catch(undefined),
 });
 export type MonoProfileResult = z.infer<typeof MonoProfileResultSchema>;
 const MonoSubsessions = z.object({
   harness: HarnessSchema.optional(),
   model: z.string().max(256).optional(),
   effort: z.string().max(256).optional(),
+  // An account id of the desktop's list (`models.list` `accounts`): never a label, token or email.
+  account: z.string().min(1).max(128).optional(),
 });
 
 // --- Device selection (architecture.md 7.1, features.md 3.3) ---
@@ -949,6 +976,10 @@ export const METHODS = {
       mascot: z.string().optional(),
       color: z.string().regex(/^#?[0-9a-fA-F]{6}$/).optional(),
       subsessions: MonoSubsessions.nullable().optional(),
+      // Off (0) or an interval of the desktop's settings; any other value is refused there.
+      heartbeatMinutes: z.union([z.literal(0), z.literal(15), z.literal(30), z.literal(60), z.literal(120)]).optional(),
+      // Whether other Monos may message this one (`monos.send`).
+      acceptPeerMessages: z.boolean().optional(),
       addProject: z.string().optional(),
       removeProject: z.string().optional(),
     }),

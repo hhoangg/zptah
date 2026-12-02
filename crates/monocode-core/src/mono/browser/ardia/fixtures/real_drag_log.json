@@ -1,0 +1,1 @@
+{"success":true,"data":{"origin":"http://127.0.0.1:8765/","result":"mousedown 0 95,315\ndragstart i1\ndragenter HTML\ndragenter zone\ndragend dropEffect=none\nmousedown 0 95,350\ndragstart i2\ndragenter HTML\ndrop on HTML data=Item B\ndragend dropEffect=copy\nmouseup 0 600,450\n"},"error":null}

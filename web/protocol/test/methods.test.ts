@@ -656,6 +656,60 @@ describe("mono.profile resetFiles", () => {
   });
 });
 
+describe("mono.update heartbeat, peer messages and account", () => {
+  const params = METHODS["mono.update"].params;
+  it("takes off or one of the desktop's intervals, and nothing else", () => {
+    for (const minutes of [0, 15, 30, 60, 120]) expect(params.safeParse({ monoId: "m1", heartbeatMinutes: minutes }).success).toBe(true);
+    for (const minutes of [1, 45, 121, -15, 15.5, "15", null]) expect(params.safeParse({ monoId: "m1", heartbeatMinutes: minutes }).success).toBe(false);
+  });
+  it("takes a boolean peer-message switch only", () => {
+    expect(params.safeParse({ monoId: "m1", acceptPeerMessages: false }).success).toBe(true);
+    for (const value of ["no", 0, null]) expect(params.safeParse({ monoId: "m1", acceptPeerMessages: value }).success).toBe(false);
+  });
+  it("takes an account id for the sessions it starts, bounded and never empty", () => {
+    expect(params.safeParse({ monoId: "m1", subsessions: { harness: "claude", model: "m", account: "account-1" } }).success).toBe(true);
+    expect(params.safeParse({ monoId: "m1", subsessions: { account: "" } }).success).toBe(false);
+    expect(params.safeParse({ monoId: "m1", subsessions: { account: "x".repeat(129) } }).success).toBe(false);
+    expect(params.safeParse({ monoId: "m1", subsessions: { account: 7 } }).success).toBe(false);
+  });
+  it("still has no key for the browser, access, paths, habits, workflows or the soul", () => {
+    const keys = Object.keys(params.shape).sort();
+    expect(keys).toEqual(["acceptPeerMessages", "addProject", "color", "heartbeatMinutes", "mascot", "monoId", "name", "removeProject", "subsessions"]);
+  });
+});
+
+describe("mono.profile settings and browser status", () => {
+  const result = METHODS["mono.profile"].result;
+  const browser = {
+    enabled: true,
+    profile: "Work",
+    trust: "act",
+    trustLabel: "Act for me",
+    blockedOrigins: ["https://bank.example"],
+    allowedOrigins: [],
+    blockedCount: 1,
+    allowedCount: 0,
+    activity: [{ at: 5, tool: "browser_navigate", summary: "navigate", site: "https://a.example" }],
+  };
+  it("reads the heartbeat, the peer switch and the browser", () => {
+    const parsed = result.parse({ id: "m1", heartbeatMinutes: 60, heartbeatIntervals: [15, 30, 60, 120], acceptPeerMessages: false, browser });
+    expect(parsed.heartbeatMinutes).toBe(60);
+    expect(parsed.heartbeatIntervals).toEqual([15, 30, 60, 120]);
+    expect(parsed.acceptPeerMessages).toBe(false);
+    expect(parsed.browser).toMatchObject({ enabled: true, profile: "Work", trust: "act" });
+  });
+  it("reads a malformed block as absent without failing the profile, and an unknown trust level as read only", () => {
+    const bad = result.parse({ id: "m1", heartbeatMinutes: "soon", acceptPeerMessages: "yes", browser: { enabled: "yes" } });
+    expect(bad.heartbeatMinutes).toBeUndefined();
+    expect(bad.acceptPeerMessages).toBeUndefined();
+    expect(bad.browser).toBeUndefined();
+    expect(result.parse({ id: "m1", browser: { ...browser, trust: "root" } }).browser?.trust).toBe("read-only");
+  });
+  it("has no write method for the browser", () => {
+    expect(Object.keys(METHODS).filter((name) => /^mono\.(set)?[bB]rowser/.test(name) && name !== "mono.browserApprovals")).toEqual([]);
+  });
+});
+
 describe("chief.update", () => {
   const params = METHODS["chief.update"].params;
   it("is a control method answered by the app", () => {

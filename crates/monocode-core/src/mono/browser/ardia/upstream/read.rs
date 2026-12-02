@@ -202,7 +202,7 @@ impl ArdiaUpstream {
         Ok(())
     }
 
-    fn form_now(&self, id: i64) -> Result<FormRead, String> {
+    pub(super) fn form_now(&self, id: i64) -> Result<FormRead, String> {
         match self.browse(id, &["form"], &[]) {
             Ok(data) => Ok(FormRead::parse(&data)),
             Err(Failure::Refused { .. }) => Ok(FormRead::default()),

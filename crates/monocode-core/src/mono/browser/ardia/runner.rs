@@ -423,6 +423,9 @@ pub enum Failure {
     Refused {
         code: Option<String>,
         message: String,
+        /// The reply's `data` (`null` when there was none): some refusals carry details, such as
+        /// the `missing` events of `input_not_delivered`. Read only through the adapter.
+        data: Box<Value>,
     },
     TimedOut,
     /// The call's work budget was spent before this command: no process was started.
@@ -542,6 +545,7 @@ impl Cli {
                 Failure::Refused {
                     code: None,
                     message: message(&None),
+                    data: Box::new(Value::Null),
                 }
             });
         };
@@ -550,6 +554,7 @@ impl Cli {
         }
         Err(Failure::Refused {
             code: reply["code"].as_str().map(str::to_owned),
+            data: Box::new(reply["data"].clone()),
             message: message(&Some(reply)),
         })
     }
@@ -593,6 +598,7 @@ impl Cli {
         let refuse = |message: String| Failure::Refused {
             code: None,
             message,
+            data: Box::new(Value::Null),
         };
         let url = web_url(url).map_err(refuse)?;
         let profile = plain_value("profile", profile).map_err(refuse)?;
@@ -628,6 +634,7 @@ impl Cli {
                     return Err(Failure::Refused {
                         code: None,
                         message: first_line(&out.stderr, &out.stdout),
+                        data: Box::new(Value::Null),
                     });
                 }
                 Ok(reply)
@@ -641,6 +648,7 @@ impl Cli {
                     Err(Failure::Refused {
                         code: None,
                         message: first_line(&out.stderr, &out.stdout),
+                        data: Box::new(Value::Null),
                     })
                 }
             }

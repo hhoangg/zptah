@@ -507,10 +507,13 @@ fn not_selected() -> Failure {
     policy::Code::NotSelected.failure()
 }
 
-/// `mono.update` fields a remote device may send. Paths, habits, workflows
-/// and every access field are the desktop's alone (H-03, G4): `addPath` and
-/// `removePaths` are the host's own fields, never the device's.
-const MONO_UPDATE_KEYS: [&str; 7] = [
+/// `mono.update` fields a remote device may send. Paths, habits, workflows,
+/// the browser and every access field are the desktop's alone (H-03, G4):
+/// `addPath` and `removePaths` are the host's own fields, never the device's.
+/// `heartbeatMinutes` and `acceptPeerMessages` only tune how often a Mono
+/// wakes up by itself and whether other Monos may message it; neither widens
+/// what a Mono may do (`web/docs/security.md`, G4).
+const MONO_UPDATE_KEYS: [&str; 9] = [
     "monoId",
     "name",
     "mascot",
@@ -518,14 +521,21 @@ const MONO_UPDATE_KEYS: [&str; 7] = [
     "subsessions",
     "addProject",
     "removeProject",
+    "heartbeatMinutes",
+    "acceptPeerMessages",
 ];
 const SUBSESSION_KEYS: [&str; 4] = ["harness", "model", "effort", "account"];
+/// The most characters of an account id a device may name.
+const ACCOUNT_ID_MAX: usize = 128;
 
 /// Refuses a `mono.create` or `mono.update` that names anything beyond a
-/// Mono's look, model and project list, so a remote device cannot enable or
-/// raise full-access abilities of a Mono through them (security finding H1).
+/// Mono's look, model, project list, heartbeat and peer-message switch, so a
+/// remote device cannot enable or raise full-access abilities of a Mono
+/// through them (security finding H1). Values are checked as well, so a
+/// malformed one never reaches the roster.
 fn check_mono_fields(method: &str, params: &Value) -> Result<(), Failure> {
     let forbidden = || policy::Code::Forbidden.failure();
+    let invalid = || Failure::from("Invalid mobile parameters");
     let allowed: &[&str] = if method == "mono.create" {
         &[]
     } else {
@@ -535,12 +545,35 @@ fn check_mono_fields(method: &str, params: &Value) -> Result<(), Failure> {
         if map.keys().any(|key| !allowed.contains(&key.as_str())) {
             return Err(forbidden());
         }
-        if let Some(sub) = map.get("subsessions").and_then(Value::as_object)
-            && sub
+        if let Some(sub) = map.get("subsessions").and_then(Value::as_object) {
+            if sub
                 .keys()
                 .any(|key| !SUBSESSION_KEYS.contains(&key.as_str()))
+            {
+                return Err(forbidden());
+            }
+            // An id only: never a label, token or address.
+            if let Some(account) = sub.get("account")
+                && !account.is_null()
+                && !account.as_str().is_some_and(|id| {
+                    !id.is_empty()
+                        && id.chars().count() <= ACCOUNT_ID_MAX
+                        && id.chars().all(|c| !c.is_control() && !c.is_whitespace())
+                })
+            {
+                return Err(invalid());
+            }
+        }
+        if let Some(minutes) = map.get("heartbeatMinutes")
+            && monocode_core::mono::heartbeat::remote_minutes(minutes).is_none()
         {
-            return Err(forbidden());
+            return Err(invalid());
+        }
+        if map
+            .get("acceptPeerMessages")
+            .is_some_and(|on| !on.is_boolean())
+        {
+            return Err(invalid());
         }
     }
     Ok(())
@@ -3906,6 +3939,7 @@ impl Shell {
             let result = monos.update(cx, |monos, cx| monos.mobile_update(&id, &params, cx));
             // The phone's drawer and header show the new look at once.
             if result.is_ok() {
+                self.audit_mono_settings(&request.device, &id, &request.params);
                 self.publish_mobile_catalog(cx);
             }
             result
@@ -3941,6 +3975,35 @@ impl Shell {
             return;
         };
         request.reply(result.map_err(Failure::from));
+    }
+
+    /// Writes what a device set of a Mono's heartbeat or peer-message switch to the audit log
+    /// (the generic line names only the method). The detail is the setting and its value, never
+    /// content.
+    fn audit_mono_settings(&self, device: &DeviceContext, mono: &str, params: &Value) {
+        let mut detail = format!("mono={mono}");
+        let mut changed = false;
+        if let Some(minutes) = params["heartbeatMinutes"].as_u64() {
+            detail.push_str(&format!(" heartbeatMinutes={minutes}"));
+            changed = true;
+        }
+        if let Some(on) = params["acceptPeerMessages"].as_bool() {
+            detail.push_str(&format!(" acceptPeerMessages={on}"));
+            changed = true;
+        }
+        if changed {
+            audit::record_lifecycle(
+                audit::Lifecycle::MonoSettingChange,
+                &device.id,
+                &self.mobile_fingerprint(&device.id),
+                match device.kind {
+                    DeviceKind::Phone => audit::Transport::Quic,
+                    DeviceKind::Web => audit::Transport::Web,
+                    DeviceKind::Peer => audit::Transport::Peer,
+                },
+                Some(&detail),
+            );
+        }
     }
 
     /// The phone's Reset conversation. It answers once the reset is over, as a
@@ -5629,6 +5692,19 @@ mod tests {
                     json!({"monoId": "m1", "runtimeMode": "full-access"}),
                     json!({"monoId": "m1", "terminals": [{"command": "ls"}]}),
                     json!({"monoId": "m1", "subsessions": {"model": "m", "access": "full-access"}}),
+                    // The browser, its trust and origins, access, paths and soul stay on the computer.
+                    json!({"monoId": "m1", "browser": {"enabled": true, "trust": "full-auto"}}),
+                    json!({"monoId": "m1", "browserTrust": "full-auto"}),
+                    json!({"monoId": "m1", "allowedOrigins": ["https://a.example"]}),
+                    json!({"monoId": "m1", "blockedOrigins": []}),
+                    json!({"monoId": "m1", "access": "full-access"}),
+                    json!({"monoId": "m1", "paths": ["/"]}),
+                    json!({"monoId": "m1", "workflows": []}),
+                    json!({"monoId": "m1", "soul": "x"}),
+                    json!({"monoId": "m1", "peerInbox": []}),
+                    json!({"monoId": "m1", "acceptPeerCommands": true}),
+                    json!({"monoId": "m1", "heartbeat_minutes": 15}),
+                    json!({"monoId": "m1", "heartbeatMinutes": 60, "browser": {}}),
                 ] {
                     assert_eq!(
                         ask(shell, window, cx, &device, "mono.update", params.clone()),
@@ -5645,8 +5721,38 @@ mod tests {
                 for params in [
                     json!({"monoId": "m1", "name": "n", "mascot": "x", "color": "#112233"}),
                     json!({"monoId": "m1", "subsessions": {"harness": "claude", "model": "m", "effort": "high"}}),
+                    json!({"monoId": "m1", "subsessions": {"harness": "claude", "account": "account-1"}}),
+                    json!({"monoId": "m1", "subsessions": {"account": null}}),
+                    json!({"monoId": "m1", "heartbeatMinutes": 0}),
+                    json!({"monoId": "m1", "heartbeatMinutes": 15, "acceptPeerMessages": false}),
+                    json!({"monoId": "m1", "heartbeatMinutes": 120}),
+                    json!({"monoId": "m1", "acceptPeerMessages": true}),
                 ] {
                     assert!(check_mono_fields("mono.update", &params).is_ok(), "{params}");
+                }
+                // A value the desktop's own settings do not offer, or the wrong type, is refused.
+                for params in [
+                    json!({"monoId": "m1", "heartbeatMinutes": 1}),
+                    json!({"monoId": "m1", "heartbeatMinutes": 45}),
+                    json!({"monoId": "m1", "heartbeatMinutes": 121}),
+                    json!({"monoId": "m1", "heartbeatMinutes": -30}),
+                    json!({"monoId": "m1", "heartbeatMinutes": 30.5}),
+                    json!({"monoId": "m1", "heartbeatMinutes": "30"}),
+                    json!({"monoId": "m1", "heartbeatMinutes": null}),
+                    json!({"monoId": "m1", "heartbeatMinutes": 4294967326u64}),
+                    json!({"monoId": "m1", "acceptPeerMessages": "yes"}),
+                    json!({"monoId": "m1", "acceptPeerMessages": 1}),
+                    json!({"monoId": "m1", "acceptPeerMessages": null}),
+                    json!({"monoId": "m1", "subsessions": {"account": ""}}),
+                    json!({"monoId": "m1", "subsessions": {"account": 7}}),
+                    json!({"monoId": "m1", "subsessions": {"account": "a b"}}),
+                    json!({"monoId": "m1", "subsessions": {"account": "x".repeat(129)}}),
+                ] {
+                    assert_eq!(
+                        check_mono_fields("mono.update", &params).err(),
+                        Some(Failure::from("Invalid mobile parameters")),
+                        "{params}"
+                    );
                 }
                 assert!(check_mono_fields("mono.create", &json!({})).is_ok());
                 assert!(check_mono_fields("mono.create", &Value::Null).is_ok());
@@ -5663,6 +5769,204 @@ mod tests {
                 }
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_remote_edit_sets_the_heartbeat_and_the_peer_switch_and_audits_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let log = std::env::temp_dir().join(format!(
+            "monoptah-mono-setting-audit-{}",
+            std::process::id()
+        ));
+        let _turn = audit::test_log(&log);
+        let (window, _, _) = super::super::tests::window(cx);
+        let (id, _) = new_mono(&window, cx);
+        let read = |window: &gpui::WindowHandle<Shell>, cx: &mut gpui::TestAppContext| {
+            window
+                .update(cx, |shell, _, cx| {
+                    let mono = shell
+                        .monos
+                        .clone()
+                        .unwrap()
+                        .read(cx)
+                        .roster
+                        .get(&id)
+                        .cloned()
+                        .unwrap();
+                    (
+                        mono.heartbeat_minutes,
+                        mono.accept_peer_messages,
+                        mono.browser.clone(),
+                    )
+                })
+                .unwrap()
+        };
+        let before = read(&window, cx);
+        assert!(
+            before.0 > 0 && before.1,
+            "defaults: heartbeat on, peer messages on"
+        );
+        let update = |params: Value, cx: &mut gpui::TestAppContext| {
+            let params = params.as_object().cloned().map(|mut m| {
+                m.insert("monoId".into(), json!(id));
+                Value::Object(m)
+            });
+            window
+                .update(cx, |shell, window, cx| {
+                    ask(
+                        shell,
+                        window,
+                        cx,
+                        &web(None, None),
+                        "mono.update",
+                        params.unwrap(),
+                    )
+                })
+                .unwrap()
+        };
+        assert_eq!(
+            update(json!({"heartbeatMinutes": 60}), cx),
+            Some(Ok(Value::Null))
+        );
+        assert_eq!(read(&window, cx).0, 60);
+        assert_eq!(
+            update(json!({"heartbeatMinutes": 0}), cx),
+            Some(Ok(Value::Null))
+        );
+        assert_eq!(read(&window, cx).0, 0, "zero turns heartbeats off");
+        assert_eq!(
+            update(
+                json!({"heartbeatMinutes": 15, "acceptPeerMessages": false}),
+                cx
+            ),
+            Some(Ok(Value::Null))
+        );
+        let after = read(&window, cx);
+        assert_eq!((after.0, after.1), (15, false));
+        // Refused values change nothing, not even the other field of the same call.
+        for params in [
+            json!({"heartbeatMinutes": 7, "acceptPeerMessages": true}),
+            json!({"heartbeatMinutes": 30, "acceptPeerMessages": "true"}),
+        ] {
+            assert!(matches!(update(params, cx), Some(Err(_))));
+            let now = read(&window, cx);
+            assert_eq!((now.0, now.1), (15, false));
+        }
+        // The browser is untouched by any of it.
+        assert_eq!(read(&window, cx).2, before.2);
+        // Each accepted change wrote a line naming the setting and value, and nothing else.
+        let lines: Vec<Value> = audit::read_recent(&log, 50)
+            .into_iter()
+            .filter(|line| line["event"] == "mono_setting_change")
+            .collect();
+        let details: Vec<&str> = lines.iter().filter_map(|l| l["detail"].as_str()).collect();
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert!(
+            details.contains(&format!("mono={id} heartbeatMinutes=60").as_str()),
+            "{details:?}"
+        );
+        assert!(
+            details.contains(&format!("mono={id} heartbeatMinutes=0").as_str()),
+            "{details:?}"
+        );
+        assert!(
+            details.contains(
+                &format!("mono={id} heartbeatMinutes=15 acceptPeerMessages=false").as_str()
+            ),
+            "{details:?}"
+        );
+        drop(_turn);
+        let _ = std::fs::remove_dir_all(&log);
+    }
+
+    #[gpui::test]
+    fn a_remote_edit_refuses_an_account_the_desktop_does_not_list(cx: &mut gpui::TestAppContext) {
+        let (window, _, _) = super::super::tests::window(cx);
+        let (id, _) = new_mono(&window, cx);
+        let answer = window
+            .update(cx, |shell, window, cx| {
+                ask(
+                    shell,
+                    window,
+                    cx,
+                    &web(None, None),
+                    "mono.update",
+                    json!({"monoId": id, "subsessions": {"harness": "claude", "account": "account-nobody-made"}}),
+                )
+            })
+            .unwrap();
+        assert_eq!(answer, Some(Err(Failure::from("Unknown account"))));
+        let kept = window
+            .update(cx, |shell, _, cx| {
+                shell
+                    .monos
+                    .clone()
+                    .unwrap()
+                    .read(cx)
+                    .roster
+                    .get(&id)
+                    .unwrap()
+                    .subsessions
+                    .clone()
+            })
+            .unwrap();
+        assert_eq!(kept, None, "nothing was written");
+    }
+
+    #[gpui::test]
+    fn the_mono_profile_reports_the_new_settings_and_a_browser_that_names_no_path_or_id(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use monocode_core::mono::browser::{BrowserLevel, MonoBrowser};
+        let (window, _, _) = super::super::tests::window(cx);
+        let (id, _) = new_mono(&window, cx);
+        window
+            .update(cx, |shell, _, cx| {
+                shell.monos.clone().unwrap().update(cx, |monos, _| {
+                    let mono = monos.roster.get_mut(&id).unwrap();
+                    mono.heartbeat_minutes = 120;
+                    mono.accept_peer_messages = false;
+                    mono.browser = Some(MonoBrowser {
+                        enabled: true,
+                        ardia_profile: "p-private-id-1".into(),
+                        ardia_profile_name: "Work".into(),
+                        blocked_origins: vec!["https://bank.example".into()],
+                        allowed_origins: vec![],
+                        trust: BrowserLevel::ReadOnly,
+                    });
+                });
+            })
+            .unwrap();
+        let (request, mut answer) = Request::with_receiver(
+            "c-profile",
+            "mono.profile",
+            json!({"monoId": id}),
+            web(None, None),
+        );
+        window
+            .update(cx, |shell, window, cx| {
+                shell.handle_mobile_request(request, window, cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let profile = answer.try_recv().expect("answered").expect("a profile");
+        assert_eq!(profile["heartbeatMinutes"], 120);
+        assert_eq!(profile["heartbeatIntervals"], json!([15, 30, 60, 120]));
+        assert_eq!(profile["acceptPeerMessages"], false);
+        let browser = &profile["browser"];
+        assert_eq!(browser["enabled"], true);
+        assert_eq!(browser["profile"], "Work");
+        assert_eq!(browser["trust"], "read-only");
+        assert_eq!(browser["blockedOrigins"], json!(["https://bank.example"]));
+        assert_eq!(browser["allowedCount"], 0);
+        assert!(browser["activity"].is_array());
+        let text = browser.to_string();
+        assert!(!text.contains("p-private-id-1"), "{text}");
+        assert!(
+            !text.contains("token") && !text.contains("secret"),
+            "{text}"
+        );
     }
 
     /// A new Mono of the shell, with its name.

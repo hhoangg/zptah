@@ -133,6 +133,46 @@ pub enum ActionDesc {
     GoBack,
     /// Go forward to the next page.
     GoForward,
+    /// A click at a point of the page, in CSS pixels (a `browser_mouse` click or a click on a
+    /// candidate without a role). `target` is what the gate found under the point.
+    PointClick {
+        x: i64,
+        y: i64,
+        target: PointTarget,
+    },
+    /// A drag from one point to another, in CSS pixels.
+    Drag {
+        from: PointEnd,
+        to: PointEnd,
+    },
+}
+
+/// What the gate found under a point.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PointTarget {
+    /// One element the gate can name. `covered`: another element lies over it at the point.
+    /// `double` and `right` say the kind of click.
+    Resolved {
+        role: String,
+        name: String,
+        covered: bool,
+        double: bool,
+        right: bool,
+    },
+    /// The gate could not tell (`why`, in the gate's words). `frame_origin`: the origin of the
+    /// frame the point is in, when it is not the page's own.
+    Unresolved {
+        why: String,
+        frame_origin: Option<String>,
+    },
+}
+
+/// One end of a drag.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PointEnd {
+    pub x: i64,
+    pub y: i64,
+    pub target: PointTarget,
 }
 
 /// What the card needs to know. All text is what the page or the Mono said: it is clipped and
@@ -232,7 +272,7 @@ fn primary(categories: &[Category]) -> Option<Category> {
 
 /// The categories present, most serious first.
 fn ordered(categories: &[Category]) -> Vec<Category> {
-    const ORDER: [Category; 15] = [
+    const ORDER: [Category; 19] = [
         Category::Payment,
         Category::Destructive,
         Category::AccountSecurity,
@@ -247,6 +287,10 @@ fn ordered(categories: &[Category]) -> Vec<Category> {
         Category::UnrelatedDomain,
         Category::SensitiveSite,
         Category::Unclear,
+        Category::PowerTool,
+        Category::UserBrowser,
+        Category::UnknownCommand,
+        Category::BlindPointer,
         Category::SoulRule,
     ];
     ORDER
@@ -362,7 +406,109 @@ fn verb_phrase(lang: Lang, facts: &CardFacts) -> String {
         (ActionDesc::FlowSave { name, .. }, Lang::Vi) => {
             format!("lưu luồng {}", quoted(name, MAX_LABEL))
         }
+        (ActionDesc::PointClick { x, y, target }, Lang::En) => {
+            format!("{} at ({x}, {y})", click_verb(lang, target))
+        }
+        (ActionDesc::PointClick { x, y, target }, Lang::Vi) => {
+            format!("{} tại ({x}, {y})", click_verb(lang, target))
+        }
+        (ActionDesc::Drag { from, to }, Lang::En) => format!(
+            "drag {} \u{2192} {}",
+            point_end(lang, from),
+            point_end(lang, to)
+        ),
+        (ActionDesc::Drag { from, to }, Lang::Vi) => format!(
+            "kéo {} \u{2192} {}",
+            point_end(lang, from),
+            point_end(lang, to)
+        ),
     }
+}
+
+/// "click", "double-click" or "right-click" (and the Vietnamese words) for a point target.
+fn click_verb(lang: Lang, target: &PointTarget) -> &'static str {
+    let (double, right) = match target {
+        PointTarget::Resolved { double, right, .. } => (*double, *right),
+        PointTarget::Unresolved { .. } => (false, false),
+    };
+    match (lang, double, right) {
+        (Lang::En, _, true) => "right-click",
+        (Lang::En, true, _) => "double-click",
+        (Lang::En, _, _) => "click",
+        (Lang::Vi, _, true) => "bấm chuột phải",
+        (Lang::Vi, true, _) => "bấm đúp",
+        (Lang::Vi, _, _) => "bấm",
+    }
+}
+
+/// "{role} \"{name}\"" of what a point hit, or "an unknown spot" when the gate could not tell.
+fn target_words(lang: Lang, target: &PointTarget) -> String {
+    match target {
+        PointTarget::Resolved { role, name, .. } => {
+            let role = clean(role, 32);
+            let name = clean(name, MAX_LABEL);
+            match (role.is_empty(), name.is_empty()) {
+                (_, true) if role.is_empty() => match lang {
+                    Lang::En => "an unnamed element".to_owned(),
+                    Lang::Vi => "một phần tử không tên".to_owned(),
+                },
+                (_, true) => role,
+                (true, false) => quoted(&name, MAX_LABEL),
+                (false, false) => format!("{role} {}", quoted(&name, MAX_LABEL)),
+            }
+        }
+        PointTarget::Unresolved { .. } => match lang {
+            Lang::En => "an unknown spot".to_owned(),
+            Lang::Vi => "một vị trí chưa rõ".to_owned(),
+        },
+    }
+}
+
+/// One end of a drag: "(10, 20) button \"Card\"".
+fn point_end(lang: Lang, end: &PointEnd) -> String {
+    format!("({}, {}) {}", end.x, end.y, target_words(lang, &end.target))
+}
+
+/// The line that says the gate could not tell what is at a point.
+fn unresolved_line(lang: Lang, x: i64, y: i64, why: &str, frame: Option<&str>) -> String {
+    let why = clean(why, 160);
+    let mut text = match lang {
+        Lang::En => format!("zptah could not tell what is at ({x}, {y}): {why}"),
+        Lang::Vi => format!("zptah không biết có gì tại ({x}, {y}): {why}"),
+    };
+    if let Some(origin) = frame.map(|f| clean(f, 120)).filter(|f| !f.is_empty()) {
+        text.push_str(&match lang {
+            Lang::En => format!(" (frame {origin})"),
+            Lang::Vi => format!(" (khung {origin})"),
+        });
+    }
+    text
+}
+
+/// The lines only a pointer card has: what could not be told, and a covered element.
+fn point_lines(lang: Lang, facts: &CardFacts) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut one = |x: i64, y: i64, target: &PointTarget| {
+        match target {
+        PointTarget::Unresolved { why, frame_origin } => {
+            lines.push(unresolved_line(lang, x, y, why, frame_origin.as_deref()));
+        }
+        PointTarget::Resolved { covered: true, .. } => lines.push(match lang {
+            Lang::En => format!("Another element lies over the point ({x}, {y}), so this may hit something else."),
+            Lang::Vi => format!("Một phần tử khác nằm đè lên điểm ({x}, {y}), nên thao tác này có thể trúng thứ khác."),
+        }),
+        PointTarget::Resolved { .. } => {}
+    }
+    };
+    match &facts.action {
+        ActionDesc::PointClick { x, y, target } => one(*x, *y, target),
+        ActionDesc::Drag { from, to } => {
+            one(from.x, from.y, &from.target);
+            one(to.x, to.y, &to.target);
+        }
+        _ => {}
+    }
+    lines
 }
 
 /// The lines only a flow card has: the steps that ask and the parameters (names and lengths, never
@@ -682,6 +828,42 @@ fn tail(lang: Lang, category: Category, facts: &CardFacts) -> Option<String> {
         (Category::Injection, Lang::Vi) => {
             "Một trang web đã thử ra lệnh cho Mono, nên mọi thay đổi đều được hỏi.".into()
         }
+        (Category::PowerTool, Lang::En) => {
+            "This runs code or changes how the browser behaves, so it is asked every time.".into()
+        }
+        (Category::PowerTool, Lang::Vi) => {
+            "Thao tác này chạy mã hoặc thay đổi cách trình duyệt hoạt động, nên lần nào cũng được hỏi."
+                .into()
+        }
+        (Category::UserBrowser, Lang::En) => {
+            "This reaches your own browser: your tabs, windows or data, so it is asked every time."
+                .into()
+        }
+        (Category::UserBrowser, Lang::Vi) => {
+            "Thao tác này động tới trình duyệt của chính bạn: thẻ, cửa sổ hoặc dữ liệu của bạn, nên lần nào cũng được hỏi."
+                .into()
+        }
+        (Category::UnknownCommand, Lang::En) => {
+            "zptah does not know this command, so it is asked every time.".into()
+        }
+        (Category::UnknownCommand, Lang::Vi) => {
+            "zptah không biết lệnh này, nên lần nào cũng được hỏi.".into()
+        }
+        // The pointer card already says what could not be told, with the point and the reason.
+        (Category::BlindPointer, _)
+            if matches!(
+                facts.action,
+                ActionDesc::PointClick { .. } | ActionDesc::Drag { .. }
+            ) =>
+        {
+            return None
+        }
+        (Category::BlindPointer, Lang::En) => {
+            "zptah could not tell what is under the point, so it is asked every time.".into()
+        }
+        (Category::BlindPointer, Lang::Vi) => {
+            "zptah không biết có gì dưới điểm này, nên lần nào cũng được hỏi.".into()
+        }
     })
 }
 
@@ -728,9 +910,13 @@ fn extra(lang: Lang, category: Category, facts: &CardFacts) -> Option<String> {
             )
         }
         (Category::SoulRule, _) => return tail(lang, category, facts),
-        (Category::Tainted, _) | (Category::Injection, _) | (Category::Unclear, _) => {
-            return tail(lang, category, facts)
-        }
+        (Category::Tainted, _)
+        | (Category::Injection, _)
+        | (Category::Unclear, _)
+        | (Category::PowerTool, _)
+        | (Category::UserBrowser, _)
+        | (Category::UnknownCommand, _)
+        | (Category::BlindPointer, _) => return tail(lang, category, facts),
     })
 }
 
@@ -774,6 +960,30 @@ pub fn card(lang: Lang, facts: &CardFacts) -> CardText {
         (Lang::Vi, _, _) if matches!(facts.action, ActionDesc::FlowSave { .. }) => {
             format!("{mono} muốn {phrase} vào Ardia.")
         }
+        (Lang::En, _, _) if matches!(facts.action, ActionDesc::PointClick { .. }) => {
+            match &facts.action {
+                ActionDesc::PointClick {
+                    target: target @ PointTarget::Resolved { .. },
+                    ..
+                } => format!(
+                    "{mono} wants to {phrase} on {site}: {}.",
+                    target_words(lang, target)
+                ),
+                _ => format!("{mono} wants to {phrase} on {site}."),
+            }
+        }
+        (Lang::Vi, _, _) if matches!(facts.action, ActionDesc::PointClick { .. }) => {
+            match &facts.action {
+                ActionDesc::PointClick {
+                    target: target @ PointTarget::Resolved { .. },
+                    ..
+                } => format!(
+                    "{mono} muốn {phrase} trên {site}: {}.",
+                    target_words(lang, target)
+                ),
+                _ => format!("{mono} muốn {phrase} trên {site}."),
+            }
+        }
         (Lang::En, _, _) => match &facts.action {
             ActionDesc::Upload { .. } => format!("{mono} wants to {phrase} to {site}."),
             _ => format!("{mono} wants to {phrase} on {site}."),
@@ -807,6 +1017,7 @@ pub fn card(lang: Lang, facts: &CardFacts) -> CardText {
         }
     }
     lines.extend(flow_lines(lang, facts));
+    lines.extend(point_lines(lang, facts));
     // The user's own tab: the card says which page is being handed over.
     if matches!(facts.action, ActionDesc::TabTransfer { .. }) && !facts.url.is_empty() {
         let url = clean(&facts.url, 300);

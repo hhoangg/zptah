@@ -21,6 +21,7 @@ fn open_card(categories: Vec<Category>) -> (String, String, std::thread::JoinHan
         facts: CardFacts::new("Mira", "example.com", ActionDesc::Other, categories),
         screenshot: None,
         offer_conversation: offer,
+        offer_session: None,
     };
     let asker = queue.clone();
     let handle = std::thread::spawn(move || {
