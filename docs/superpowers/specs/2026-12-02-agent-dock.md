@@ -193,7 +193,9 @@ listed in section 9 as a starting value to be tuned on the real dock, not as a r
 ### 3.7 Contradictions between the decisions and the code
 
 These are findings, each with the proposed resolution in the section named. None changes an owner
-decision; two (C4, C6) need the owner's confirmation (section 18).
+decision. Three need the owner's confirmation and stay open in section 19: C3 (O2), C5 (O3) and C4
+(O4), each with a recommended default marked "recommended, awaiting owner". The rest (C1, C2, C6 to
+C10) are resolved in this spec and need no owner input.
 
 - **C1. Display changes need no polling.** The research said GPUI has no display add/remove event. It
   has one (`observe_displays`, 3.6). The dock subscribes to it; a slow poll of `cx.displays()` is
@@ -207,27 +209,46 @@ decision; two (C4, C6) need the owner's confirmation (section 18).
   Proposal (section 6.1): the dock's seat list is `Roster.monos` in roster order (the rail's
   "every Mono" view), plus the Chief; the dock hides entirely while `prefs.monos` is off; the
   project filter does not apply because the dock is not project-scoped. If the owner adds a
-  per-Mono hide later, the dock follows it through the same function.
+  per-Mono hide later, the dock follows it through the same function. Open item O2 (recommended,
+  awaiting owner).
 - **C4. The floating panel's Esc stops a turn, and the panel has fixed placement.** D3 says Esc
   closes the open dock panel and the panel grows out of the seat. Today Esc means "stop the running
   turn" (3.3) and `open_floating` always places at the top right of the primary display. Section 8
   adds a placement parameter to `open_floating` and gives the dock a close path that does not change
   Esc for a panel opened any other way. Proposal for Esc: a panel opened from the dock closes on Esc
-  only when no turn is running; while a turn runs Esc keeps stopping it (no surprise cancel). Needs
-  owner confirmation.
+  only when no turn is running; while a turn runs Esc keeps stopping it (no surprise cancel).
+  Open item O4 (recommended, awaiting owner).
 - **C5. The status model has no "failed" and merges waiting with the usage limit.** `mono_status`
   returns `"needs-you"` for both approvals/questions and `usage_limit` (3.5), and has no failed
   value. D4 needs five distinct states. The dock derives its own state from the same fields
   (section 6.2), and does not change `mono_status`, which the rail and the avatar still use.
-  "Failed" needs a signal that does not exist yet: open item O3.
+  "Failed" needs a signal that does not exist yet: open item O3 (recommended, awaiting owner).
 - **C6. Idle blink is not free today.** The avatar blinks only while `animate` (3.5). D4 wants an
   occasional blink at idle, and D10 wants near 0 CPU. Resolution (section 11.2): the blink is a
   one-shot timer, not a lease: one short burst of frames (about 150 ms) every 5.2 s per dock, not a
   running clock. Idle-blink is also cut in the occluded, screen-off and reduced-motion cases.
 - **C7. The panel level.** The research says the pop-up sits at `NSPopUpWindowLevel`. GPUI sets
-  that (101), but `floating_panel` lowers it to the status level (25) for every app panel. The dock
-  window uses the same call so it sits at the same level as the panels it opens, and a panel is
-  never hidden behind the dock (section 8.3).
+  that (101), but `floating_panel` lowers it to the status level (25) for every app panel and for the
+  Quick Composer. If the dock were also at 25, a click on the dock could order it above a panel.
+  Resolution (sections 8.3 and 10.1): the dock sits at level 24, one below, so it is always under
+  every panel and under the Quick Composer without touching either, and the panel is also ordered
+  front after each dock click. Level 24 is also `NSMainMenuWindowLevel`; the dock stays inside the
+  work area, which excludes the menu bar, and the spike confirms nothing else changes.
+- **C8. The pulse clock is global over all windows.** `pulse::tick` slows loops by whether *any*
+  window is visible and whether *any* window is active (`GPUI/pulse.rs:220-229`, `app_visible`
+  `:291-297`, `app_active` `:273-278`, `window_inactive` `:281-288`). An always-visible dock would make
+  `app_visible` true for ever, so the rail's and the spinners' 8 times slowdown while the main window
+  is hidden (`BACKGROUND_STRIDE`, `:30`) would drop to 2 times: a CPU regression for the whole app,
+  against D10. Resolution: section 11.1, the dock window is excluded from both predicates.
+- **C9. Every GPUI window can become key.** The macOS window class answers `canBecomeKeyWindow`
+  with `YES` for every window (`V/gpui-pre-macos/src/window.rs:438-441`, `yes` at `:2872-2874`), so
+  "the dock is never key" has no mechanism today: a click on a seat would make the dock key and take
+  key from the panel being typed in. Resolution: sections 5.1, 10.1, 14 (item 2) and 16, a
+  `can_become_key` window flag.
+- **C10. `open_floating` does not know which panel is the dock's.** It brings back the panel already
+  on that Mono, else the first hidden panel (`GPUI/monos/floating.rs:640-660`). A second seat click
+  would open a second panel, and a Mono already open from the tray would be pulled to the seat.
+  Resolution: section 8.3, `Monos.dock_panel`.
 
 ## 4. Concept
 
@@ -278,19 +299,27 @@ pub(crate) trait DockWindowPlatform {
     fn supported(&self) -> bool;
     /// Applies panel style, level, Spaces behavior and click-through policy.
     fn configure(&self, window: &Window, options: DockWindowOptions);
+    /// The dock window can never become the key window (C9). Applied at creation through the
+    /// window options (vendor flag, section 16); on a platform or build without the flag, the
+    /// implementation falls back to handing key back to the open panel after every dock click.
+    fn never_key(&self, window: &Window) -> bool;
     /// Pointer policy: which window rects accept clicks. The implementation
-    /// picks the mechanism that the spike (section 13, item 1) selects.
+    /// picks the mechanism that the spike (section 14, item 1) selects.
     fn set_hit_regions(&self, window: &Window, rects: &[Bounds<Pixels>]);
     /// Hides the dock from capture and sharing (item 5). Returns whether it took effect.
     fn set_capture_hidden(&self, window: &Window, hidden: bool) -> bool;
     /// Whether another application's window covers a whole display (item 4).
     fn other_app_fullscreen(&self, display: DisplayId) -> Option<bool>;
-    /// The OS "Reduce motion" setting and a way to be told when it changes.
+    /// The OS "Reduce motion" setting, read now.
     fn reduce_motion(&self) -> bool;
+    /// Calls `on_change` with the new value whenever the OS setting changes. The returned
+    /// subscription ends the observation when dropped.
+    fn observe_reduce_motion(&self, on_change: Box<dyn FnMut(bool)>) -> Subscription;
 }
 ```
 
-`DockOptions` carries the level, the Spaces behavior and the capture flag. Windows and Linux
+`DockWindowOptions` carries the level (24, C7), the Spaces behavior, the `can_become_key = false`
+flag and the capture flag. Windows and Linux
 (phase 3) add a `platform/windows.rs` and `platform/linux.rs` and nothing else changes: the view,
 the model and the tests only see the trait.
 
@@ -315,7 +344,8 @@ pub(crate) enum SeatId { Chief, Mono(String) }
 ```
 
 `OpenPanel(Mono(id))` calls `Monos::open_floating` (with the placement of section 8);
-`OpenPanel(Chief)` calls `open_chief_panel` (`chief_ui.rs:412`);
+`OpenPanel(Chief)` calls `open_chief_panel_at` (section 8.3), which keeps the side effects of
+`open_chief_panel` (`chief_ui.rs:412-417`);
 `OpenMainWindow` defers into the parent window as the tray's `composer` arm does (`mod.rs:537-549`).
 
 ## 6. State and presentation
@@ -330,7 +360,8 @@ by the controller from `Roster` and the live conversations. Rules:
    the cap.
 2. At most `SEAT_CAP = 12` seats show. With more, 11 seats and a `+N` button show
    (`N = total - 11`), so the column is never taller than 12 slots. `+N` opens the main window.
-3. Nothing shows while `prefs.monos` is off (C3), or when there are no seats.
+3. Nothing shows while `prefs.monos` is off (C3), or when there are no seats (see 6.3 for what
+   the user is told).
 4. When the order of `Roster.monos` changes, the presentation changes order and the view animates
    the move (section 9).
 
@@ -364,6 +395,39 @@ state is `waiting` while that count is above zero. Hover text is one of the four
 plus the Mono name, **built from the state only**; the model has no field that could carry a task
 title, question or error text into the view.
 
+### 6.3 Accessibility, strings and edge cases
+
+- **VoiceOver.** Each seat is a button (`Role::Button`) with an `aria_label` of "Name, status",
+  and, with unread replies, "Name, status, N new replies", the same shape the rail builds today
+  (`GPUI/monos/mod.rs:2014-2022`, the label string). The status is the generic string of 6.2, so
+  VoiceOver never reads private text. The `+N` button reads "N more Monos, open main window". The
+  VoiceOver press action works on a window that cannot become key.
+- **Keyboard.** A window that never becomes key (C9) cannot take arrow keys or Enter. Phase 1 keyboard
+  access is therefore the existing per-Mono shortcuts (`GPUI/monos/hotkeys.rs`, which assign digits to
+  Monos) plus the VoiceOver press. Arrow-key navigation inside the dock needs a key dock and is open
+  item O8 (recommended: phase 2, awaiting owner).
+- **Strings.** The app has no localization framework (no i18n or gettext dependency in
+  `crates/monocode-gpui`; its UI strings are English literals). The dock keeps every user-visible
+  string (the four status texts, the three menu items, labels, Settings copy) in one module so a
+  later localization is one change, and the status strings come from `DockState` only (section 13).
+- **Zero Monos.** With the dock on and no seat, no window exists (an empty dock would be invisible
+  but would still hold a window). The Settings page shows a line: "Agent Dock is on. It appears when
+  you have a Mono or the Chief." The same line shows when `prefs.monos` is off, with a link to the
+  Monos setting.
+- **Relaunch.** `agent_dock` is a saved preference, so the dock is restored at start when it was on;
+  the window is created after the main window, so "follow the main window" has a window to follow.
+  Hiding the dock from its right-click menu or the tray item writes `agent_dock = false`, so it stays
+  hidden after relaunch.
+- **Several zptah windows.** "The main window" is the one `Monos.parent_window` points to
+  (`GPUI/monos/mod.rs:201`, set at `:416`), the window the app was started with. The panels, the
+  Quick Composer and the dock are not main windows. If that window is closed (the app can run from the
+  tray, `close_to_tray`), the dock follows the primary display.
+- **Dev and Prod together.** Native Dev uses its own data and app (`DEV_DATA_DIR`,
+  `crates/monocode-core/src/brand.rs:13`), so a Dev build and an installed zptah can both run, each
+  with its own dock on the right edge, overlapping. This is a developer-only case. Default for a
+  Dev build: edge `left`, so the two never overlap; the user can change it. Documented in the
+  Settings help text for Dev builds only.
+
 ## 7. Placement and displays
 
 ### 7.1 Choosing the display
@@ -372,7 +436,9 @@ title, question or error text into the view.
 - `FollowMain`: the display of the main window (`Window::display`, `window.rs:3135`), else the
   primary display.
 - `Main`: `primary_display()` (the macOS menu bar display).
-- `Specific(key)`: the display matching `key` (uuid, then bounds); if it is not connected, fall back
+- `Specific(key)`: the display matching `key`, a `DisplayKey { uuid: Option<String>, bounds: Rect }`
+  (uuid first, then bounds, as 7.4; `uuid()` can fail, `V/gpui-pre/src/platform.rs:613`, so the
+  key never relies on the uuid alone); if it is not connected, fall back
   to `FollowMain`'s result. The saved choice is not overwritten, so the dock returns when the
   display does.
 
@@ -396,7 +462,7 @@ settles with a light spring (D7), and `DockAction::Moved` saves `offset`.
 
 ### 7.4 Per-display offsets and recognition
 
-Stored in `Preferences` as a list of `{ uuid: Option<String>, bounds: Rect, offset: f32 }`, at most
+Stored in `Preferences` as a list of `{ key: DisplayKey, offset: f32 }` (`DisplayKey` of 7.1), at most
 16. Lookup order for a display: (1) same `uuid`, (2) same `bounds` (x, y, width, height) among
 entries whose uuid is not connected, (3) default `0.5`. This is openbot's idea (match a returning
 display by bounds), strengthened by the uuid GPUI already provides (C1). Entries for displays not
@@ -408,35 +474,82 @@ dropped. "Reset position" clears the offset of the current display.
 ### 8.1 What changes in `floating.rs`
 
 `open_floating(id, cx)` gets a sibling `open_floating_at(id, placement, cx)`; `open_floating` calls
-it with today's top right placement, so the tray, hotkey and Chief paths are byte-for-byte
-unchanged in behavior. `Placement::Anchored { display, anchor: Point, toward: Edge }` positions the
-`WIDTH x HEIGHT` panel next to the seat, inside the work area, on the side of the dock facing the
-screen centre. Bounds come from the pure `placement::panel_rect`.
+it with today's top right placement, so the tray, hotkey and Chief paths keep today's behavior.
+`Placement::Dock { display, anchor: Point, toward: Edge }` positions the `WIDTH x HEIGHT` panel next
+to the seat, inside the work area, on the side of the dock facing the screen centre. Bounds come from
+the pure `placement::panel_rect`. The `Floating` view and its window options (`window_min_size`
+370 by 420, resizable, `floating.rs:697`, `floating_panel(window, true)`) are unchanged.
 
 ### 8.2 "Grows out of the seat"
 
-The panel is its own window (it already is). Growth is an animation of its **bounds** and content
-opacity, from the seat's rect to the full panel rect, using the open spring (190/19), and the
-reverse with the close spring (280/33); content fades in after 86 percent progress (D7). Since
-there is no div scale, the size and origin come from the spring each frame and the content is laid
-out at its final size inside a clipped, growing window. Whether per-frame `set_bounds` of an
-`NSPanel` is smooth enough is part of the spike (item 2); the fallback is an opacity-and-translate
-open without bounds growth.
+A panel cannot be sized from a 36 px seat: it has a minimum size of 370 by 420
+(`floating.rs:697`) and is resizable. Also GPUI lays a window's content out against the window size, so
+animating the real panel's size would relayout the whole conversation every frame, a cost the code
+already warns about (`floating.rs:584-587`, one chat measured in two windows relayouts against each
+other). So the real panel's size is **never animated**.
+
+- **Default (phase 1): fade and translate.** The panel opens at its final size and final place with
+  its alpha at 0 and its origin offset by about 24 px toward the seat, then moves to its place and
+  fades to 1 with the open spring (190/19), and the reverse with the close spring (280/33). The
+  content fade-in after 86 percent progress (D7) is kept. Only the window origin and alpha change per
+  frame (`setFrameOrigin` and `alphaValue`, no relayout). The min size is respected because the size
+  does not change.
+- **Upgrade (after the spike): a ghost frame.** A separate lightweight window, with no chat inside (a
+  rounded rectangle in the panel's colors), grows from the seat's rect to the panel's rect with the
+  same springs; when it reaches 100 percent, the real panel is shown in place, and the ghost fades
+  out. Only the ghost changes size, and it has no conversation to relayout, so its min size is not
+  limited by the panel's. This restores "grows out of the seat" (D3, D7) without relayout, at the
+  price of a second window during the 300 ms of the animation. It is built only if the spike shows
+  the ghost frame smooth and the default's look too plain.
+- The spike measures, on a real conversation with a long transcript: the chat relayout cost per frame
+  if the panel's size were animated (to document why it is not), the cost per frame of
+  fade-and-translate, and the cost per frame of the ghost frame.
 
 ### 8.3 Rules
 
-- One panel from the dock at a time: `OpenPanel` for another seat calls `select` on the same
-  `Floating` (the existing reuse in `open_floating`, `floating.rs:644-674`) and moves it.
-- Click the open seat again: `ClosePanel` (`hide_floating`, `floating.rs:607`).
-- Esc: per C4. A panel opened from the dock closes on Esc when no turn is running; otherwise Esc
-  keeps stopping the turn.
-- The panel stays open when the user clicks elsewhere (no auto-dismiss), as today.
-- Panels opened from the tray or hotkey are untouched and may coexist (their stepping logic,
-  `floating.rs:677-697`, is unchanged); a dock panel never reuses a tray-opened panel's position.
-- The dock window and its panel are both level 25 (C7); the panel is ordered above the dock when
-  they overlap.
-- The Chief seat opens the Chief chat through the same `open_floating_at` with the Chief id
-  (`chief_ui.rs:412`).
+**One dock panel.** `Monos` keeps `dock_panel: Option<WindowHandle<Floating>>`, the one panel that
+the dock owns. `open_floating_at(id, Placement::Dock { .. })` reuses **exactly that handle**: if it
+exists, it `select`s the new Mono in it and moves it to the new seat; if it does not exist (never
+opened, or closed), it creates a panel as today and stores the handle. The existing reuse loop
+(`floating.rs:640-660`) is not used for the dock; and the tray path skips `dock_panel` when it looks
+for a hidden panel to reuse, unless `dock_panel` already shows that Mono. So:
+
+- Click seat A, then seat B: the same window switches from A to B and moves; there is never a second
+  dock panel.
+- Click the open seat again: `ClosePanel` (`hide_floating`, `floating.rs:607`), `dock_panel` stays
+  stored and hidden for reuse.
+- **A Mono already shown in another panel** (opened from the tray or the hotkey). A chat is drawn in
+  one window only (`floating_shows`, `floating.rs:584-587`), which forces a choice. Rule: the dock
+  **focuses that panel and does not move it** (`focus_chat`, then `orderFront`); if `dock_panel` is
+  showing another Mono, it is hidden first (so the dock still has one panel at a time). The seat shows
+  as "open" while any panel shows that Mono. This keeps "never reuses a tray-opened panel's position".
+- Opening a Mono from the tray while the dock panel shows it: the dock panel is brought back in
+  place, and not moved.
+- Panels opened from the tray or hotkey are otherwise untouched and may coexist (their stepping
+  logic, `floating.rs:677-697`, is unchanged).
+
+**The Chief seat.** `open_chief_panel_at(placement)` is added next to `open_chief_panel`. It runs
+what `open_chief_panel` runs, `self.peer.queue_shown.clear()` and `chief_sync_cards(cx)`
+(`chief_ui.rs:412-417`), and opens with `open_floating_at(CHIEF_ID, placement, cx)` in between.
+`open_chief_panel` calls it with the top right placement and keeps its behavior.
+
+**Esc.** Per C4 and O4 (recommended, awaiting owner): a panel that `dock_panel` points to closes on
+Esc when no turn is running; otherwise Esc keeps stopping the turn. The close is added to the
+existing root `on_key_down` listener (`floating.rs:451-455`), which runs in the bubble phase after the
+children, and acts **only when the key was not handled inside**. Popovers bind Escape to a `Cancel`
+action (`GPUI/popover.rs:852`) and stop propagation of what they consume (`:828`, `:1910`, `:1921`).
+Whether the root listener still sees an Escape that a popover or an autocomplete already consumed
+is not established by reading the code, so the implementation first adds a failing test for it and
+then makes the close conditional on a "handled" signal (an `esc_consumed` flag the popover and
+autocomplete set, or a check that no popover is open). The panel neither stops nor closes when the
+key was consumed. Tests: Esc with an open popover (the popover closes, the panel stays) and with an
+open autocomplete.
+
+**Window order.** The dock sits at level 24 and every panel and the Quick Composer at 25 (C7), so a
+click on the dock can never order the dock above a panel, and the Quick Composer always stays above
+the dock. Belt and braces: after every dock click the dock panel gets `orderFront`. Within level 25
+nothing about the order of panels and the Quick Composer changes. The panel stays open when the user
+clicks elsewhere (no auto-dismiss), as today.
 
 ## 9. Animation (phase 1)
 
@@ -450,7 +563,7 @@ owner (D7) and from openbot's published behavior; they are tuned on a real dock.
 | Reorder | spring, seat y from old to new slot | when roster order changes |
 | Hover | scale 1.06, 160 ms | no div scale: seat sizes computed per frame, or the seat drawn as an `Svg` |
 | Press | scale 0.92, 160 ms | |
-| Panel open | spring 190/19 | bounds growth, section 8.2 |
+| Panel open | spring 190/19 | fade and translate by default, ghost frame growth as upgrade (8.2) |
 | Panel close | spring 280/33 | |
 | Panel content | fade in after 86 percent progress | |
 | Drag release | light spring (about 300/30, from openbot's follow spring, tune) | |
@@ -477,10 +590,25 @@ their end value), no blink; badges draw statically. This follows `pulse::request
 One `WindowKind::PopUp` window, `titlebar: None`, `is_resizable: false`, `is_minimizable: false`,
 `window_background: Transparent` (not `window_backdrop`, 3.1), `display_id` of the resolved display,
 app id `app.zptah.desktop.agent-dock`. After opening, `configure` applies what
-`traffic_lights::floating_panel` does (level 25, `CanJoinAllSpaces | FullScreenAuxiliary |
-IgnoresCycle`, hidden window buttons, `traffic_lights.rs:117-143`) plus: no shadow, not key unless a
-text control needs it (the dock has none), and the pointer policy of 10.3. It is closed, not
-hidden, when the dock is off (D10: no window when off).
+`traffic_lights::floating_panel` does (then sets level 24 instead of 25, `CanJoinAllSpaces | FullScreenAuxiliary |
+IgnoresCycle`, hidden window buttons, `traffic_lights.rs:117-143`) plus: no shadow, the level set to 24 instead of 25 (C7), the pointer policy of 10.3, and
+**never key** (C9). The dock has no text control, so it never needs key. Every GPUI window on macOS
+answers `canBecomeKeyWindow` with `YES` (`V/gpui-pre-macos/src/window.rs:438-441`), so this needs a
+mechanism:
+
+1. **Default: a vendor flag.** `WindowOptions` gets `can_become_key: bool` (default `true`, so no
+   other window changes); the macOS window state keeps it and `canBecomeKeyWindow` reads it instead
+   of the constant `yes` (the method is registered per window class, so the answer is looked up from
+   the window's own state). Files in section 16.
+2. **Fallback, app-side, no vendor change:** after each click on a seat, hand key back at once:
+   `activate_window` on the dock panel (the call `floating.rs:671` already uses), and `orderFront`.
+   This leaves a short moment where the dock is key and the panel is not, so typing during that moment
+   is lost, which is why it is the fallback and not the default. Spike item 2 decides.
+
+A window that cannot become key must still receive mouse events when another app is frontmost
+(`acceptsFirstMouse`, hover, click, drag). That is part of spike items 1 and 2.
+
+It is closed, not hidden, when the dock is off (D10: no window when off).
 
 ### 10.2 Reduced motion from the OS (C2)
 
@@ -512,7 +640,9 @@ and one chosen:
   and hover card are drawn inside it or in a short-lived second window.
 
 Pass: click on an empty area reaches the app below on the first click with no visible delay; hover,
-click and drag on seats work at 60 fps on a 120 Hz display; stable with a transparent Metal layer.
+click and drag on seats keep 60 fps or better on a 120 Hz display, measured as in 11.2 (release
+build, Instruments Animation Hitches or the frame log, 30 seconds); stable with a transparent Metal
+layer for 30 minutes.
 
 ### 10.4 Capture exclusion (spike item 5)
 
@@ -538,10 +668,27 @@ by default it **can** show over another app's full-screen Space; this is the rea
 - Off: no window, no timers, no observers beyond the preference. `Show Agent Dock = off` frees all.
 - On, nothing animating (no working or waiting Mono, no hover, no running spring, no drag): **no
   frames are requested**; the window is redrawn only when the presentation changes. Near 0 CPU.
-- Working avatars lease `pulse` at `Rate::Half` (about 15 fps) like the rail does, and the clock
-  already slows 8 times when no window is visible and 2 times when the app is not active
-  (3.5). The dock window is a window the clock sees, so it is slowed whenever it is occluded or the
-  screen is off.
+- Working avatars lease `pulse` at `Rate::Half` (about 15 fps) like the rail does.
+- **The dock must not change how the rest of the app is slowed (C8).** Today the clock slows every
+  loop by whether any window is visible (`app_visible`) and whether any is active (`app_active`,
+  `window_inactive`), `GPUI/pulse.rs:220-229`, `:273-297`. A dock window that is always visible
+  would make `app_visible` always true, so while the main window is hidden (close to tray) the rail's
+  and the spinners' loops would run at 2 times slower instead of 8 times: a CPU regression for the
+  whole app. Design:
+  - `pulse` gets `pub(crate) fn exclude_window(id: WindowId)`, called when the dock window is
+    created, and a matching include on close. `app_visible`, `app_active` and `window_inactive` skip
+    excluded windows, so with the dock open and the main window hidden the clock behaves exactly as
+    it does without a dock.
+  - The dock's own leases get their own stride: 1 while the dock window is visible (not occluded,
+    screen on, `window.is_visible()`), `BACKGROUND_STRIDE` while it is not, and `INACTIVE_STRIDE`
+    is not applied to it (the dock is never active by design). The clock sleeps for the smallest
+    stride any lease needs, so a dock lease does not speed up other leases: each lease is only
+    notified on its own stride.
+  - A test (Linux, in `pulse.rs`, which already has `real_focus` hooks for it): with the main window
+    hidden and an excluded visible window, a non-dock lease still gets `BACKGROUND_STRIDE`, and a
+    dock lease gets its own. A second test: with no dock window, the strides are unchanged
+    (regression guard). The spike adds a CPU measurement (14): main window hidden, 3 spinners or
+    working Monos in the rail, dock on and off, the same CPU within noise.
 - The waiting ring is a canvas pulse at `Rate::Low` or a slower schedule (period about 2.4 s); it
   never takes a `Smooth` lease.
 - No per-frame polling: displays by `observe_displays`, the main window by `on_moved`/`on_resize`,
@@ -552,8 +699,14 @@ by default it **can** show over another app's full-screen Space; this is the rea
 
 A single timer per dock fires every 5.2 s (offset per seat as `avatar.rs:134`), requests about 150 ms
 of frames, then stops. It is skipped while the dock is occluded, the screen is off, no seat is idle
-or `reduce_motion` is on. Its cost is measured in the spike (acceptance: under 0.1 percent CPU on
-an idle M-series Mac with 12 idle seats).
+or `reduce_motion` is on. Its cost is measured in the spike. Method: a release build (the native release profile, not
+`native-dev`), an idle Apple silicon Mac on mains power, 12 idle seats, the dock on a
+display and the main window hidden; `top -pid <pid> -stats cpu -l 60 -s 10` (or Activity Monitor's CPU
+column read over the same 10 minutes) for the average, and `sudo powermetrics --samplers cpu_power -i
+10000 -n 60` for the wakeups and power. Acceptance: average under 0.1 percent CPU over 10 minutes and
+no more than 1 timer wakeup per second per seat group. The 60 fps check of 10.3 uses the same release
+build, on a 120 Hz display, with Xcode Instruments (Animation Hitches) or the app's frame log
+(`GPUI/frame_log.rs`) over a 30 second hover and drag session: no hitch longer than 2 frames.
 
 ## 12. Settings
 
@@ -564,7 +717,7 @@ serde defaults, so an update leaves existing users at the defaults:
 | Field | Type | Default | Notes |
 |---|---|---|---|
 | `agent_dock` | bool | `false` | "Show Agent Dock"; also set by the tray item |
-| `agent_dock_display` | enum `follow` / `main` / `specific(uuid)` | `follow` | list = connected displays |
+| `agent_dock_display` | enum `follow` / `main` / `specific(DisplayKey)` | `follow` | list = connected displays; `DisplayKey` = uuid (optional) and bounds (7.1) |
 | `agent_dock_edge` | `left` / `right` | `right` | |
 | `agent_dock_size` | u32 70..=140 | `100` | slider, step 1 |
 | `agent_dock_hide_fullscreen` | bool | `true` | only if spike item 4 passes |
@@ -598,13 +751,16 @@ display where item 3 asks for it. Each item gets a written verdict in the PR for
 | # | Question | Acceptance criteria | On fail |
 |---|---|---|---|
 | 1 | Click-through | Clicks on empty dock areas reach the app below instantly and without jank; hover, click and drag on seats keep working; stable for 30 minutes with the transparent Metal layer; compare A, B, C of 10.3 and pick one | **Stop and ask the owner** |
-| 2 | Typing in a panel without activating zptah, dock and panel both open | With another app frontmost, click a seat, type in the opened panel, and the other app stays frontmost and zptah is not activated; no keystroke goes to the other app; the panel's growth animation does not break key status | **Stop and ask the owner** |
+| 2 | Typing in a panel without activating zptah, dock and panel both open, and a dock that is never key | With another app frontmost, click a seat, type in the opened panel, and the other app stays frontmost and zptah is not activated; no keystroke goes to the other app. **The dock never becomes key (C9):** after clicking a seat, `NSApp.keyWindow` is the panel and not the dock, at every moment, also on a second click on another seat and while the panel animates; the first key typed right after the click reaches the panel (none lost); with the vendor `can_become_key = false` flag and, separately, with the app-side fallback of 10.1, so the verdict says which one is needed; mouse events still reach a non-key dock when another app is frontmost; the panel's open animation (8.2) does not break key status | **Stop and ask the owner** |
 | 3 | Display tracking | The dock follows the main window across displays, resize and full screen; unplug the chosen display: dock moves to the main window's display; plug it back (new id): dock returns to the saved offset by uuid or bounds; Spaces and sleep/wake keep it | Fix in the design; re-run |
 | 4 | Full-screen detection | Detect another app's full screen on the dock's display and the return, with no new permission prompt | Drop the setting and its default (D8); feature continues |
 | 5 | Capture exclusion | The dock is absent from a system screenshot and a screen-share, and present on screen; toggling works live | Drop the setting (D8); feature continues |
 
-Also measured and written down: the per-frame cost of animating a `PopUp` window's bounds (8.2),
-the idle CPU of 12 idle seats with blink (11.2), and the working-animation CPU with 12 working seats.
+Also measured and written down: the cost per frame of the panel open animations of 8.2 (chat
+relayout if the real panel were resized, fade and translate, ghost frame), the idle CPU of 12 idle
+seats with blink (11.2), the working-animation CPU with 12 working seats, and **the clock regression
+check of C8**: main window hidden, the same rail loops, CPU with the dock on and off, same method as
+11.2.
 The spike code is deleted or rewritten for phase 1; it is not merged as is.
 
 ## 15. Test plan
@@ -632,18 +788,35 @@ All in `agent_dock/` modules, run by the existing GPUI test jobs.
 - **Settings persistence** (`settings.rs`): defaults on an old preferences blob (off, right, 100,
   true, false), clamping of size, round-trip of offsets.
 - **Actions**: `DockAction` handling with a fake controller (open, switch, close-on-reclick, `+N`).
+- **Panel ownership** (`GPUI/monos`, GPUI tests on Linux, with `set_reduce_motion(true)`):
+  - flow 1: seat A then seat B opens exactly one dock panel (same `WindowHandle`, one `Floating`
+    shown by the dock), and `dock_panel` is stored;
+  - flow 2: a Mono open in a tray panel P, then its seat: P is focused and not moved, the dock panel
+    (if it showed another Mono) is hidden, no second window shows that Mono (`floating_shows` holds);
+  - flow 3: the tray opens a Mono that the dock panel shows: the dock panel is brought back in place;
+  - flow 4: the tray path never takes `dock_panel` as a hidden panel to reuse for another Mono;
+  - `open_chief_panel_at` clears `queue_shown` and syncs the cards (the same assertions as the
+    existing `open_chief_panel` tests), and `open_chief_panel` is unchanged;
+  - Esc: with an open popover or autocomplete the popover closes and the panel stays; with no popover
+    and no running turn a dock panel closes; with a running turn Esc stops it and the panel stays.
+- **Pulse isolation** (`pulse.rs`): the two tests of 11.1.
+- **Display key** (`displays.rs`): a `DisplayKey` with no uuid matches by bounds; a saved
+  `specific` choice survives a display that comes back with a new id.
+- **Accessibility labels** (`view.rs`): "Name, Waiting for you", "Name, Working, 2 new replies".
 
 ### 15.2 GPUI view tests (Linux)
 
-Using `gpui::test` and `cx.set_reduce_motion(true)` like the rest of the suite (the repo's tests all
-set it): seats render for a presentation, badge selectors exist, the right-click menu has the three
+Using `gpui::test`. The dock's view tests call `cx.set_reduce_motion(true)` themselves, as most
+view tests in the crate do (a few tests set it to `false` on purpose to test animation, for example
+`GPUI/pulse.rs:528`): seats render for a presentation, badge selectors exist, the right-click menu has the three
 items, hover shows the generic text only. Selectors use `debug_selector` like `beta_badge`.
 
 ### 15.3 macOS-only tests
 
 Marked `#[cfg_attr(not(target_os = "macos"), ignore = "<reason>")]` (CLAUDE.md, "Keep tests
 Linux-portable"). Reasons, each specific: "needs AppKit NSWindow", "needs NSScreen". Cases:
-`configure` sets level 25 and the Spaces behavior; `sharingType` is `none` when requested;
+`configure` sets level 24 and the Spaces behavior; `canBecomeKeyWindow` is `NO` for the dock and
+`YES` for a panel; `pulse` ignores the dock window for `app_visible`; `sharingType` is `none` when requested;
 `reduce_motion` read is a bool; the window is non-activating. These run on the nightly or dispatched
 `native-macos.yml`, not on an agent's machine.
 
@@ -653,7 +826,7 @@ Linux-portable"). Reasons, each specific: "needs AppKit NSWindow", "needs NSScre
    window's display.
 2. Click an empty dock area: the app below receives it. Click a seat: its panel opens beside it.
 3. Another app frontmost: open a panel, type, confirm zptah is not activated and the other app
-   keeps focus.
+   keeps focus. Click a second seat and type at once: the first keys land in the panel.
 4. Drag the dock to the top and bottom; quit and relaunch: same offset.
 5. Move the main window to a second display: the dock follows. Unplug it: dock moves; replug: back.
 6. Change Space and enter another app's full screen: the dock is hidden when the setting is on, and
@@ -664,7 +837,15 @@ Linux-portable"). Reasons, each specific: "needs AppKit NSWindow", "needs NSScre
 9. Screen-share to a call app with the capture setting on: the dock is not in the shared image.
 10. 12 Monos and 13 Monos: cap and `+N`. Reorder in the sidebar: seats slide.
 11. Idle for 10 minutes with 12 idle seats: Activity Monitor shows near 0 percent CPU.
-12. Quick Composer from the tray and the hotkey: unchanged.
+12. Quick Composer from the tray and the hotkey: unchanged, and always above the dock.
+13. Open a Mono from the tray, then click its seat: that panel is focused, not moved. Click another
+    seat: only one dock panel exists.
+14. VoiceOver on: each seat reads "Name, status", `+N` reads its label, the press action opens the
+    panel. The dock with 0 Monos has no window and Settings says why.
+15. Relaunch with the dock on: it comes back; hide it from the right-click menu and relaunch: it stays
+    hidden.
+16. Hide the main window (close to tray) with a few Monos working: Activity Monitor CPU is the same
+    as with the dock off.
 
 ## 16. GPUI vendor patches
 
@@ -677,6 +858,7 @@ cannot do it. Every patch is small, macOS-guarded, and follows the existing `no-
 |---|---|---|
 | macOS click-through | `ignoresMouseEvents` toggle and a mouse source in `agent_dock/platform/macos.rs`, using an exposed `ns_window` (make `traffic_lights::ns_window` `pub(crate)`) | `V/gpui-pre-macos/src/window.rs`: implement `set_input_region` for macOS (a rect list drives `ignoresMouseEvents` from tracked mouse position, the tracking area is added at `:1528`); `V/gpui-pre/src/platform.rs:1336` (doc update), `V/gpui-pre/src/window.rs:2574` (doc: no longer Wayland only) |
 | Reduce motion from the OS | an observer in `platform/macos.rs` calling `App::set_reduce_motion` (10.2) | `V/gpui-pre-macos/src/platform.rs` (read `accessibilityDisplayShouldReduceMotion`, observe the workspace notification, next to the screen-parameters code at `:1415-1431`), a new `Platform` method `on_reduce_motion_change` in `V/gpui-pre/src/platform.rs`, and `V/gpui-pre/src/app.rs:1293-1301` to call `set_reduce_motion` itself; Linux and Windows get a no-op in `V/gpui-pre-linux/src/linux/platform.rs` and `V/gpui-pre-windows/src/platform.rs` |
+| Dock never key (C9) | the fallback of 10.1: return key to the panel after each click | `V/gpui-pre/src/platform.rs` (`WindowOptions` field `can_become_key`, default `true`, next to `kind`, `:2520`), `V/gpui-pre-macos/src/window.rs` (keep the flag in the window state and read it in `canBecomeKeyWindow` instead of the constant `yes`, `:438-441`, `:2872-2874`; `NSPanel` has the same selector), `V/gpui-pre/src/window.rs` (pass the option when the window opens); other platforms ignore it |
 | Screen-capture exclusion | `setSharingType` through the raw handle | `V/gpui-pre-macos/src/window.rs` (a `set_capture_hidden` implementation), `V/gpui-pre/src/platform.rs` (`PlatformWindow` default no-op method), `V/gpui-pre/src/window.rs` (public `Window` method) |
 | Full-screen detection of another app | `CGWindowListCopyWindowInfo` in `platform/macos.rs` | `V/gpui-pre-macos/src/platform.rs` only if the result needs the platform run loop; otherwise none |
 | Display events, uuid, visible bounds | already present (3.6) | none |
@@ -699,7 +881,10 @@ mechanism, measured costs. Item 1 or 2 failing stops the project until the owner
 3. Preferences, the Settings page with the Beta badge, the tray item (macOS).
 4. The platform layer (`platform/macos.rs`, `stub.rs`) and the dock window with seats and badges,
    no animation.
-5. `floating.rs` placement and close path (`open_floating_at`), and the panel growth animation.
+5. `floating.rs`: `open_floating_at`, `dock_panel`, `open_chief_panel_at`, the close path and the
+   panel fade-and-translate open (8). The ghost frame only if the spike asks for it.
+   The `can_become_key` vendor flag (16) and the `pulse` window exclusion (11.1) land before this step,
+   each in its own commit.
 6. Springs: appear, disappear, reorder, hover, press, drag release.
 7. Hide-when-full-screen and hide-from-capture, if the spike passed them.
 8. The manual checklist of 15.4 and the macOS-only tests.
@@ -721,10 +906,13 @@ and display events from the existing vendor crates.
 |---|---|---|
 | Click-through on a transparent Metal `NSPanel` is unreliable (the macOS window server consumes clicks on a non-ignoring window) | Dock blocks clicks to apps below | Spike item 1, choice among A, B, C; narrow window (C) removes the problem |
 | Typing in the panel activates zptah or loses focus when the dock is clicked | Breaks the panel's "never raises the app" rule | Spike item 2; dock window never becomes key; reuse `activate_window` path of `floating.rs:671` |
-| Per-frame `setFrame` on a panel stutters | Growth animation janky | Fallback: fade and translate; measured in the spike |
+| Animating the real panel size would relayout the chat every frame | Janky open animation | The real panel is never resized: fade and translate by default, ghost frame as upgrade (8.2); measured in the spike |
 | `observe_displays` fires in bursts on wake or plug | Dock jumps | Debounce on a short timer and apply the last state |
 | A dock over another app's full screen is intrusive | Annoys users | Hide-when-full-screen setting (default ON when detectable) |
 | A permanently visible window leaks sensitive context | Privacy | D9: generic text only, no content fields in the model, capture-exclusion option |
+| The dock keeps the pulse clock at full speed for the whole app | CPU regression when the main window is hidden | Window exclusion and own stride (11.1), test and spike measurement |
+| A click on the dock steals key from the panel | Typed text lost | `can_become_key = false` flag, fallback of 10.1, spike item 2 criteria |
+| Two docks (Dev and installed) overlap | Cosmetic, developer only | Dev default edge `left` (6.3) |
 | Seat list diverges from the sidebar when a hide flag is added later | Confusing | One function builds the list (`build_presentation`); both surfaces call it |
 | `set_reduce_motion` from the OS changes every animation | Visible change for some users | Own commit and PR note; it is the stated D4 requirement |
 | Vendor patches conflict at the next vendor sync | Merge cost | Small, guarded, one commit each, listed in the PR |
@@ -734,15 +922,25 @@ and display events from the existing vendor crates.
 
 1. **O1. Spike verdicts** for items 1 to 5 (section 14); they decide the click-through mechanism and
    whether two settings exist.
-2. **O2. Per-Mono hide in the sidebar (C3).** Not present in the code. For phase 1, the seat list is
-   all Monos in roster order plus the Chief. Confirm, or specify where the hide flag should live.
+2. **O2. Per-Mono hide in the sidebar (C3).** Not present in the code. **Recommended, awaiting
+   owner:** for phase 1 the seat list is all `Roster.monos` in roster order plus the Chief, and the
+   dock is hidden when `prefs.monos` is off. Confirm, or specify where the hide flag should live.
 3. **O3. "Failed" signal (C5).** No Conversation field says "the last turn failed". Needs a small
    definition (last turn ended in an error and the user has not looked since, clearing on open or
-   next send) and a place to hold it, before the red dot can be built. Phase 1 ships the badge
-   behind that signal, or without it if the owner prefers.
-4. **O4. Esc behavior (C4).** Confirm: a dock panel closes on Esc only when no turn is running.
+   next send) and a place to hold it, before the red dot can be built. **Recommended, awaiting
+   owner:** phase 1 ships the dock without the red dot, with the other four states, and the failed
+   state is added when the owner defines the signal (the priority table and the badge are already in
+   place, so it is one input flag).
+4. **O4. Esc behavior (C4).** **Recommended, awaiting owner:** a dock panel closes on Esc only when
+   no turn is running and the key was not handled inside the panel (8.3); while a turn runs Esc keeps
+   stopping it.
 5. **O5. Drag gesture.** A grip, a long press, or a drag from any seat; the seat click must stay
    primary. Decide after the spike's click-through result.
 6. **O6. Seat size** (44 px slot) and the exact spring values are starting points; tune on a device.
 7. **O7. Release.** Whether the dock ships in the same release as the `reduce_motion` change, and
    how the Beta badge is retired.
+8. **O8. Keyboard access inside the dock (6.3).** Arrow keys and Enter need a key dock, which C9
+   forbids in phase 1. **Recommended, awaiting owner:** phase 1 relies on the existing per-Mono
+   shortcuts and the VoiceOver press; arrow navigation in phase 2.
+9. **O9. The panel's "grows out" look (8.2).** Fade and translate is the phase 1 default; the ghost
+   frame is built if the spike passes it and the owner finds the default too plain.
