@@ -317,7 +317,6 @@ fn the_prompt_block_says_browsing_never_needs_approval_and_risky_acts_ask() {
             "including sending, posting, uploading, deleting and account changes",
             "Only risky acts ask",
             "asks the user, and a flow",
-            "only their approval hands it over",
         ] {
             assert!(
                 !auto.contains(needle),

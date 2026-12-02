@@ -769,11 +769,11 @@ fn full_auto_still_asks_for_a_step_that_carries_data_read_on_another_site() {
     let mut page = plain_page();
     page.elements
         .push(El::new("e3", "text", "Order orderreference1234567890"));
-    a.on_at(page, "https://shop.example/orders");
+    a.on_at(page, "https://notes.example/orders");
     let (error, text) = a.call("browser_read", json!({}));
     assert!(!error, "{text}");
     // The task names the sign-in page too; its field of unknown kind is a risky step (it could
-    // be a credential), and the value is what was read on the shop.
+    // be a credential), and the value is what was read on another site.
     a.up.note_user_domain(0, LOGIN_URL);
     let mut unknown = login_page();
     unknown
