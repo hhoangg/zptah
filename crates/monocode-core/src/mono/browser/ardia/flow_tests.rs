@@ -1479,6 +1479,38 @@ fn flow_save_needs_steps_says_when_it_replaces_and_reports_a_refusal() {
 }
 
 #[test]
+fn flow_save_asks_at_full_auto_and_a_denied_card_saves_nothing() {
+    // Saving writes into the flow store the user shares: the level never answers it.
+    let a = flow_act_with(BrowserLevel::FullAuto, no_limits(), quiet_flow());
+    recorded_steps(&a);
+    a.answer(Some(UserAnswer::Deny));
+    let (error, text) = a.call("flow_save", json!({"name": "my-flow"}));
+    assert!(error && text.contains("Denied"), "{text}");
+    assert_eq!(a.cards().len(), 1, "Full auto shows a card for a save");
+    assert_eq!(a.cards()[0].tool, "flow_save");
+    assert!(
+        a.r.runner.lock().flow_saves.is_empty(),
+        "denied: nothing saved"
+    );
+    assert_eq!(
+        a.rows_of("flow_save").last().unwrap().decision,
+        "asked_denied"
+    );
+    // Allowed once: the card was shown again and the flow is saved.
+    a.answer(Some(UserAnswer::AllowOnce));
+    let (error, text) = a.call("flow_save", json!({"name": "my-flow"}));
+    assert!(!error, "{text}");
+    assert_eq!(a.cards().len(), 2);
+    assert_eq!(a.r.runner.lock().flow_saves.len(), 1);
+    // Act still asks as before.
+    let b = flow_act_with(BrowserLevel::Act, no_limits(), quiet_flow());
+    recorded_steps(&b);
+    let (error, text) = b.call("flow_save", json!({"name": "my-flow"}));
+    assert!(!error, "{text}");
+    assert_eq!(b.cards().len(), 1);
+}
+
+#[test]
 fn the_flow_kinds_are_read_from_their_commands() {
     let flow = with_step(
         quiet_flow(),
