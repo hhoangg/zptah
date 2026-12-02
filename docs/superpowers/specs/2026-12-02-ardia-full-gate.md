@@ -420,6 +420,11 @@ element A and click element B. So:
 - **If hover does not move `:hover`** (Ardia sends no real mouse movement, or the page is
   backgrounded and does not update it), calibration fails and the feature is off for that tab, which
   is the safe result. Whether Ardia's background tabs update `:hover` is item 2 of section 19.
+  Confirmed 2026-12-02 with Ardia 0.7.0: `:hover` does update after `mouse move` on a background
+  session tab, and the coordinates are CSS pixels of the layout viewport (identity map, at
+  `devicePixelRatio` 1, 2 and 3), so calibration picks identity. The other maps stay as the
+  fail-closed fallback. Browser zoom (Ardia's `zoomIn` command) was NOT tested, because it acts on
+  the user's own tab.
 
 ### 6.1 Resolve before classify
 
@@ -521,6 +526,12 @@ the move does not see that. So, in this order:
    as every act does (origin check "detected after", Ardia spec section 5) and clean up stray windows
    (`AU/popups.rs`).
 
+**Confirmed 2026-12-02 with Ardia 0.7.0:** Ardia has separate `mouse move`, `down` and `up` (`down`
+and `up` act at the current pointer position), so the gate uses them and the residual risk below
+does not apply to single clicks. A double click is the one exception: two down/up pairs do NOT make
+a double click (the page gets two clicks with detail 1 and no `dblclick` event), so the gate moves
+to the verified point and then sends the single command `mouse dblclick <x> <y> left`.
+
 **Residual risk, stated.** If Ardia has only a combined `click x y` that moves and presses in one
 command, step 3 and step 5 are the same command and a page that rearranges itself on `pointerover`
 between the move and the press is not caught; step 4 then compares the element **after** the click
@@ -530,6 +541,36 @@ resolve script installs a `MutationObserver` in the isolated world on the docume
 reads, at step 4, whether the element at the point was added, removed or moved since step 2.
 
 ### 6.6 Drag
+
+**Measured 2026-12-02 on Ardia 0.7.0: a native HTML5 drag cannot be checked with `:hover`.** During
+a native drag (a `draggable` element) the deepest `:hover` element stays `html`, so the verify of
+6.5 step 4 always fails for it; Ardia answers every `mouse move` of the drag, the final `mouse up`
+and a `press Escape` with `input_not_delivered` although the page received them; and `Escape` is
+NOT a reliable cancel (it cancelled the drag in 2 of 7 runs, only when the pointer had entered a
+second element; otherwise the release at the neutral point dropped there). A drag made of pointer
+events (no `dragstart`) behaves like plain moves and keeps the `:hover` verify. So:
+
+- Before the press, a fixed script (`DRAG_RECORDER_SCRIPT`, in the isolated world, installed once)
+  records trusted `dragstart`, `dragenter`, `dragover`, `drop` and `dragend` events (target path,
+  `clientX`, `clientY`, a sequence number, the last 30). A recorder that cannot be installed stops
+  the call before the press.
+- After the press and the first move, a trusted `dragstart` after the press means HTML5 mode. In
+  that mode an `input_not_delivered` reply is accepted for a move only when `missing` is exactly
+  `["mousemove"]`, and for the final release only when it is exactly `["mouseup|pointerup"]` and a
+  `drop` or `dragend` event was recorded after the press. Any other failure fails the call.
+- The drop point is checked by the events, not `:hover`: the move to the target is sent twice (the
+  page's `dragover` can lag one move), and the newest event must be a `dragover` or `dragenter` on
+  exactly the element resolved in 6.5 step 2 (not a child, not a parent) at exactly the rounded CSS
+  point of the target. Otherwise the stop path below runs.
+- The stop path (a failed check, a Stop, a failed command) sends `Escape`, moves to the neutral
+  probe point and releases there, whatever `Escape` answered. The release is aimed at the neutral
+  point, never at the source; if the move there fails, the button is released wherever the pointer
+  is. The text to the Mono does not claim the drag was cancelled: it says the button was released
+  at the neutral point and the drop may have happened there. When the final release itself was
+  sent but not delivered and the page shows no drop or end of the drag (or its events cannot be
+  read), the gate does not release again: it says the button was released at the drop point and
+  the result is unknown. The result of a completed HTML5 drag says whether the
+  page recorded a `drop`.
 
 `browser_drag` resolves **both** endpoints (6.0 to 6.5, each with its own verify) and is classified
 as the stronger of:
@@ -865,8 +906,11 @@ when a condition of 5.1 fails. English and Vietnamese strings (`Lang::En`, `Lang
   pointer, chord and unknown command that can.
 - **Stop.** Kills the in-flight `ardia` process as today (Ardia spec section 9). A drag stopped
   between `down` and `up` must not click the source: the gate first sends `Escape` (which cancels an
-  HTML5 drag) and then releases the button at a **neutral point**, a probe element from the
-  calibration of 6.0 that has no handler, never at the source. A release on another element can still
+  HTML5 drag, which it does not reliably do, see 6.6) and then moves to a **neutral point**, a probe
+  element from the calibration of 6.0 that has no handler, and releases the button there: the
+  release is aimed away from the source (if the move to the neutral point fails, the button is
+  released wherever the pointer is), and the text to the Mono says where it was released and that a
+  drop may have happened there. A release on another element can still
   dispatch a `click` on the nearest common ancestor of the press and release targets; choosing a
   neutral element makes a handler there unlikely, and the gate says so rather than claiming the click
   cannot happen. The "up at the source" of the first draft is dropped.
@@ -1043,7 +1087,8 @@ The sandbox that wrote this spec had no Ardia and did not run it. Everything bel
 established by the repository and must be confirmed with the owner, or by the phase 0 spike, before
 the phase that needs it. Items marked **precondition** (items 2 and 3) must be verified with real Ardia
 in a local session before any release that contains phase 1 (owner decision 2026-12-02: the phase 1 code
-merges first and fails closed until then).
+merges first and fails closed until then). Items 2, 3, 4, 12, 19 and 20 were confirmed on
+2026-12-02 with Ardia 0.7.0 (the notes under each item).
 The design does not depend on any single answer, because an unknown command asks (section 8) and
 coordinate actions verify themselves (section 6.0).
 
@@ -1055,10 +1100,47 @@ coordinate actions verify themselves (section 6.0).
    the window, relative to what origin), whether `click x y` is one command or move then press, how
    modifiers are given, and whether a background tab updates `:hover` after `mouse move` (6.0
    depends on it).
+   Confirmed 2026-12-02 with Ardia 0.7.0: `mouse click <x> <y> [left|right|middle] [--count 1..3]`,
+   `mouse dblclick <x> <y> [button]`, `mouse move <x> <y>`, `mouse down [button]`,
+   `mouse up [button]` and `mouse wheel <dy> [dx]`. Coordinates are CSS pixels of the layout
+   viewport (identity map), verified at `devicePixelRatio` 1, 2 and 3 (`set viewport w h scale`):
+   a move to (330, 30) put `:hover` exactly on the probe at that CSS point. `down` and `up` press at
+   the CURRENT pointer position (no coordinates). Values after `--` work (`mouse move -- 70 60`).
+   Replies: move `{"moved":true}`, down `{"down":true}`, up `{"up":true}`, dblclick
+   `{"clicked":[70,60],"button":"left","count":2,"changes":{...}}`. A bad button is `success:false`,
+   code `command_failed`. A point outside the viewport (99999) is `success:false`, code
+   `input_not_delivered`, data `{"missing":["mousemove"]}`. A background session tab DOES update
+   `:hover` after `mouse move` (`document.visibilityState` is "visible"). Two down/up pairs are NOT
+   a double click (the page got two clicks with detail 1 and no `dblclick` event); `mouse dblclick`
+   gives detail 2 and a `dblclick` event. `mouse down right` and `mouse up right` give a
+   `contextmenu`. Modifiers were not tested. Browser zoom (Ardia's `zoomIn` command) was NOT
+   tested, because it acts on the user's own tab.
 3. **Drag** (precondition): the command name and shape, whether it takes two points, refs or both,
    and whether it drags across frames or out of the page.
+   Confirmed 2026-12-02 with Ardia 0.7.0: Ardia has `drag <src> <dst>`, but only for selectors or
+   refs, not points, so the gate keeps its own sequence (move to the source, `down`, a move through
+   the midpoint, a move to the target, `up`). Dragging across frames or out of the page was not
+   tested. For a native HTML5 drag (a `draggable` list item to a drop zone): (a) the deepest `:hover`
+   element stays `html:1`, so a `:hover` verify of the drop always fails; (b) Ardia answers each
+   `mouse move` during the drag with `input_not_delivered` and `{"missing":["mousemove"]}` (exit 1)
+   although `dragenter` and `dragover` reach the page; (c) the final `mouse up` answers
+   `input_not_delivered` with `{"missing":["mouseup|pointerup"]}` although the drop happened;
+   (d) in capture listeners the events are trusted and carry `clientX`, `clientY` equal to the CSS
+   point sent: after `mouse move 400 380` the newest event was `dragenter` on the zone at (400, 380),
+   `dragover` may lag one move, and a SECOND identical `mouse move` to the same point reliably
+   produced `dragover` on the zone at exactly (400, 380). A drag made of pointer events (no
+   `dragstart`) behaves like plain moves and the `:hover` verify works. `press Escape` during an
+   HTML5 drag answers `input_not_delivered` (`{"missing":["keydown"]}`) and is NOT a reliable
+   cancel: in 7 runs it cancelled only twice (when the pointer had entered a second element), and
+   when it did not, the release at the neutral point DROPPED there. Section 6.6 follows from this.
 4. **`hover`** with coordinates, `dblclick`, right click and middle click for refs (only `dblclick`
    appears in the repo, as a flow step verb, `AU/flow_model.rs:426`).
+   Confirmed 2026-12-02 with Ardia 0.7.0 for the coordinate forms: a hover at a point is
+   `mouse move`, a double click is `mouse dblclick x y`, a right click is `mouse down right` then
+   `mouse up right` (or `mouse click x y right`), and the buttons are `left`, `right` and `middle`.
+   `get box @eN` answers `{"x":20,"y":20,"width":100,"height":80}` at the top of `data`, in CSS
+   pixels of the viewport (equal to `getBoundingClientRect`); an unknown ref is `success:false`, code
+   `unknown_ref`. The ref forms of `hover`, `dblclick` and middle click were not tested.
 5. **`press` and `keyboard`** (needed for phase 2, not a phase 1 precondition): whether a chord goes to the page only or to the
    browser's own shortcuts (close tab, new tab, devtools, zoom, F-keys); the syntax of modifiers on
    each platform; whether `keyboard type` with a newline presses Enter (the repo says it did not
@@ -1077,6 +1159,12 @@ coordinate actions verify themselves (section 6.0).
     (`AU/flow_model.rs:452-453`) are real commands or only names the flow check guards against.
 12. **Snapshot**: whether there is an option for cursor-interactive or clickable elements, and
     whether it gives them `eN` refs.
+    Confirmed 2026-12-02 with Ardia 0.7.0: `snapshot -i` already lists role-less clickable
+    elements with `eN` refs, e.g. `- generic [ref=e1] clickable [cursor:pointer]`,
+    `clickable [onclick]` and `clickable [contenteditable]` (refs JSON
+    `{"e1":{"name":"","role":"generic"}}`). There is no separate flag. A div with a background image
+    and a click handler added by `addEventListener` and no `cursor: pointer` gets NO ref, while
+    `CLICKABLE_SCRIPT` finds it, so the `g` refs stay needed.
 13. **`ardia call` methods for history, bookmarks, downloads and `tabs.input`**: names, shapes, and
     whether `tabs.input` sends input events that could replace `mouse`.
 14. **Downloads**: whether a click that starts a download needs its own command, and where the file
@@ -1095,8 +1183,16 @@ coordinate actions verify themselves (section 6.0).
     other): which exist and which ones need a typed tool, since the shell stays denied.
 19. **Error codes** for a missing command (`unknown_command` is the only one seen) and for a point
     outside the page.
+    Confirmed 2026-12-02 with Ardia 0.7.0: a point outside the viewport is `input_not_delivered`
+    with `data.missing` (`["mousemove"]`); an unknown ref is `unknown_ref`; a bad mouse button is
+    `command_failed`. Every failure is `{"success":false,"data":...,"error":...,"code":...}` with
+    exit 1.
 20. **Frames**: whether Ardia's `cdp` accepts `Page.getFrameTree`, `DOM.getNodeForLocation` and
     `DOM.describeNode` (6.3), and whether the isolated world of `eval --isolated` persists variables
     between calls (it would simplify the optional `MutationObserver`).
+    Confirmed 2026-12-02 with Ardia 0.7.0: the isolated world of `eval --isolated` PERSISTS between
+    calls of the same session (a global set in one call was read in the next); the drag recorder
+    relies on it. The reply is `{"origin":"...","result":"<json string>"}`. Whether `cdp` accepts
+    `Page.getFrameTree`, `DOM.getNodeForLocation` and `DOM.describeNode` was NOT verified.
 21. **Linux and Windows**: any of the above that differs on those platforms (the Ardia spec section
     1, decision 4, assumes the same CLI; Ardia's platform flags turn off some extras).
