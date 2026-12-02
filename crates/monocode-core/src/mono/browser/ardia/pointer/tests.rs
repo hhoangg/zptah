@@ -652,13 +652,77 @@ fn a_drag_moves_presses_moves_and_releases() {
 }
 
 #[test]
-fn stopping_a_drag_tries_escape_then_releases_at_the_neutral_point() {
+fn stopping_a_pointer_drag_tries_escape_then_releases_at_the_neutral_point() {
     let cmds = cancel_drag_cmds(dp(300.0, 400.0)).unwrap();
     assert_eq!(cmds[0].words, ["press"]);
     assert_eq!(cmds[0].values, ["Escape"]);
     assert_eq!(cmds[1], move_cmd(dp(300.0, 400.0)).unwrap());
     assert_eq!(cmds[2], up_cmd(Button::Left));
     assert_eq!(cmds.len(), 3);
+}
+
+#[test]
+fn stopping_an_html5_drag_moves_to_the_source_twice_and_releases_there_without_escape() {
+    let cmds = release_at_source_cmds(dp(10.0, 20.0)).unwrap();
+    assert_eq!(cmds.len(), 3);
+    assert_eq!(cmds[0], move_cmd(dp(10.0, 20.0)).unwrap());
+    assert_eq!(cmds[1], cmds[0]);
+    assert_eq!(cmds[2], up_cmd(Button::Left));
+    assert!(cmds.iter().all(|c| c.words != ["press"]));
+    assert!(release_at_source_cmds(dp(-1.0, 5.0)).is_err());
+}
+
+#[test]
+fn a_dragstart_outside_the_rolling_buffer_is_merged_in_order_once() {
+    let start = json!({"n": 1, "t": "dragstart", "p": "src", "x": 1, "y": 2});
+    let rest: Vec<Value> = (2..=31)
+        .map(|n| json!({"n": n, "t": "dragover", "p": ZONE, "x": 3, "y": 4}))
+        .take(30)
+        .collect();
+    let data = reply_of(&json!({"seq": 31, "ev": rest, "start": start}));
+    let events = parse_drag_events(&data).unwrap();
+    assert_eq!(events.len(), 31);
+    assert_eq!(events[0].kind, "dragstart");
+    assert!(drag_started(&events, 0));
+    // The same event inside the buffer too is not doubled.
+    let both = reply_of(&json!({"seq": 2, "ev": [start.clone()], "start": start}));
+    assert_eq!(parse_drag_events(&both).unwrap().len(), 1);
+    // A `start` that is not a `dragstart`, or is malformed, rejects the reply.
+    for bad in [
+        json!({"n": 1, "t": "drop", "p": "a", "x": 1, "y": 1}),
+        json!({"n": 1, "t": "dragstart", "p": 1, "x": 1, "y": 1}),
+    ] {
+        assert!(parse_drag_events(&reply_of(&json!({"seq": 1, "ev": [], "start": bad}))).is_none());
+    }
+}
+
+#[test]
+fn a_release_back_on_the_source_is_told_by_the_newest_drop_like_event() {
+    let at = CssPoint { x: 90.0, y: 300.0 };
+    let ev = |list: &[(u64, &str, &str, f64, f64)]| parse_drag_events(&drag_reply(list)).unwrap();
+    let on_source = ev(&[
+        (1, "dragstart", "src", 90.0, 300.0),
+        (2, "dragenter", ZONE, 400.0, 380.0),
+        (3, "dragover", "src", 90.0, 300.0),
+        (4, "drop", "src", 90.0, 300.0),
+        (5, "dragend", "src", 90.0, 300.0),
+    ]);
+    assert!(released_on_source(&on_source, 0, "src", at));
+    let elsewhere = ev(&[
+        (1, "dragstart", "src", 90.0, 300.0),
+        (2, "drop", ZONE, 90.0, 300.0),
+        (3, "dragend", "src", 90.0, 300.0),
+    ]);
+    assert!(!released_on_source(&elsewhere, 0, "src", at));
+    let moved = ev(&[(1, "drop", "src", 91.0, 300.0)]);
+    assert!(!released_on_source(&moved, 0, "src", at));
+    assert!(!released_on_source(
+        &ev(&[(1, "dragend", "src", 90.0, 300.0)]),
+        0,
+        "src",
+        at
+    ));
+    assert!(!released_on_source(&on_source, 5, "src", at));
 }
 
 #[test]

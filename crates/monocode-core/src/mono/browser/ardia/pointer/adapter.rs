@@ -256,15 +256,26 @@ pub fn drag_cmds(from: DevicePoint, to: DevicePoint) -> Result<Vec<Cmd>, Pointer
     ])
 }
 
-/// The commands that stop a drag half way: `Escape`, a move to a neutral point, and the release
-/// there. `Escape` is NOT a reliable cancel of an HTML5 drag (measured: it cancelled 2 of 7 times)
-/// and Ardia answers it with `input_not_delivered`, so the caller sends all three whatever the
-/// replies, and the release may drop at the neutral point. The release is aimed away from the source (spec
-/// section 15, "Stop").
+/// The commands that stop a pointer drag (no native HTML5 drag, read from the recorder) or a
+/// press that was never a drag half way: `Escape`, a move to a neutral point, and the release
+/// there, away from the source so it is not a click on it. The caller sends all three whatever the
+/// replies. A native HTML5 drag never uses this: see [`release_at_source_cmds`].
 pub fn cancel_drag_cmds(neutral: DevicePoint) -> Result<Vec<Cmd>, PointerError> {
     let mut press = Cmd::words(&[PRESS], Ack::Object);
     press.values = vec![KEY_ESCAPE.to_string()];
     Ok(vec![press, move_cmd(neutral)?, up_cmd(Button::Left)])
+}
+
+/// The release of an HTML5 drag (or of one whose kind is not known) that cannot go on: no
+/// `Escape` (measured on Ardia 0.7.0: after it the page gets no more drag events, so the drop
+/// lands where the pointer was), the pointer moved back to the SOURCE point twice (the second
+/// move makes the page's `dragover` land on the source) and the release there.
+pub fn release_at_source_cmds(source: DevicePoint) -> Result<Vec<Cmd>, PointerError> {
+    Ok(vec![
+        move_cmd(source)?,
+        move_cmd(source)?,
+        up_cmd(Button::Left),
+    ])
 }
 
 /// Reads Ardia's reply to the mouse command `cmd` (its `data`). FAIL CLOSED: an object that says

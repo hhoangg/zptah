@@ -552,7 +552,10 @@ events (no `dragstart`) behaves like plain moves and keeps the `:hover` verify. 
 
 - Before the press, a fixed script (`DRAG_RECORDER_SCRIPT`, in the isolated world, installed once)
   records trusted `dragstart`, `dragenter`, `dragover`, `drop` and `dragend` events (target path,
-  `clientX`, `clientY`, a sequence number, the last 30). A recorder that cannot be installed stops
+  `clientX`, `clientY`, a sequence number, the last 30 in a rolling buffer). The latest trusted
+  `dragstart` is kept outside that buffer (with its sequence number, returned by
+  `DRAG_EVENTS_SCRIPT` as `start`), so a long drag cannot push it out and make an HTML5 drag look
+  like a pointer drag. A recorder that cannot be installed stops
   the call before the press.
 - After the press and the first move, a trusted `dragstart` after the press means HTML5 mode. In
   that mode an `input_not_delivered` reply is accepted for a move only when `missing` is exactly
@@ -562,15 +565,35 @@ events (no `dragstart`) behaves like plain moves and keeps the `:hover` verify. 
   page's `dragover` can lag one move), and the newest event must be a `dragover` or `dragenter` on
   exactly the element resolved in 6.5 step 2 (not a child, not a parent) at exactly the rounded CSS
   point of the target. Otherwise the stop path below runs.
-- The stop path (a failed check, a Stop, a failed command) sends `Escape`, moves to the neutral
-  probe point and releases there, whatever `Escape` answered. The release is aimed at the neutral
-  point, never at the source; if the move there fails, the button is released wherever the pointer
-  is. The text to the Mono does not claim the drag was cancelled: it says the button was released
-  at the neutral point and the drop may have happened there. When the final release itself was
-  sent but not delivered and the page shows no drop or end of the drag (or its events cannot be
-  read), the gate does not release again: it says the button was released at the drop point and
-  the result is unknown. The result of a completed HTML5 drag says whether the
-  page recorded a `drop`.
+- The stop path (a failed check, a Stop, a failed command) depends on what the recorder said.
+  **HTML5 mode, or the recorder could not be read after the press (or the press itself failed so
+  the mode was never read): no `Escape`, a move back to the SOURCE point twice, then the release
+  there.** Measured 2026-12-02 on Ardia 0.7.0 on a page whose document accepts drops everywhere
+  and whose items have click listeners: without `Escape`, moving back to the source point twice
+  and then `mouse up left` dropped ON THE SOURCE element itself in 8 of 8 runs (`drop on i1`),
+  never on the drop zone or elsewhere, even when the drag had passed over the drop zone, and
+  never produced a click on the source (an HTML5 drag generates no click); the second identical
+  move makes the `dragover` land on the source before the release. With `press Escape` before
+  moving back, the drop landed where the pointer was when `Escape` was sent in 2 of 2 runs (once
+  on the drop zone, once on `html`), because after `Escape` further moves no longer delivered
+  drag events: `Escape` is harmful in HTML5 mode. After the release the recorder is read: when
+  the newest `drop`, `dragover` or `dragenter` before `dragend` is on the source element at the
+  source point, the text says the button was released on the source, where it started, and the
+  page saw the drop back on the source; otherwise (events unreadable or saying anything else) it
+  says the outcome is unknown and where the button was released. The neutral point is not used
+  for HTML5. **Pointer drag mode (the recorder was read and showed no `dragstart`)** keeps the
+  old stop path: `Escape` (harmless there), a move to the neutral probe point and the release
+  there, never on the source (a release on the source could click it); if the move fails, the
+  button is released wherever the pointer is, and the text says the drop may have happened at the
+  neutral point. In no mode does the text claim the drag was cancelled. When the final release
+  itself was sent but not delivered and the page shows no drop or end of the drag (or its events
+  cannot be read), the gate does not release again: it says the button was released at the drop
+  point and the result is unknown. The result of a completed HTML5 drag says whether the page
+  recorded a `drop`.
+- **Residual risk, stated.** Between the `drag_events` confirmation of the drop point and the
+  `up` in `drag_press` there is a gap in which the page can change the DOM by a timer, so the
+  element under the drop point may no longer be the one that was confirmed. It is the same level
+  of risk as the old `:hover` check had before the press.
 
 `browser_drag` resolves **both** endpoints (6.0 to 6.5, each with its own verify) and is classified
 as the stronger of:
@@ -905,12 +928,15 @@ when a condition of 5.1 fails. English and Vietnamese strings (`Lang::En`, `Lang
 - **A command opens a window or popup.** The watch before and after (`AU/popups.rs`) runs for every
   pointer, chord and unknown command that can.
 - **Stop.** Kills the in-flight `ardia` process as today (Ardia spec section 9). A drag stopped
-  between `down` and `up` must not click the source: the gate first sends `Escape` (which cancels an
-  HTML5 drag, which it does not reliably do, see 6.6) and then moves to a **neutral point**, a probe
-  element from the calibration of 6.0 that has no handler, and releases the button there: the
-  release is aimed away from the source (if the move to the neutral point fails, the button is
-  released wherever the pointer is), and the text to the Mono says where it was released and that a
-  drop may have happened there. A release on another element can still
+  between `down` and `up` is released by mode (6.6). For a native HTML5 drag, or when the recorder
+  cannot be read, there is no `Escape` and no neutral point: the gate moves back to the source point
+  twice and releases there (measured on Ardia 0.7.0: the drop landed on the source in 8 of 8 runs,
+  and with `Escape` first it landed where the pointer was in 2 of 2), then reads the recorder and
+  tells the Mono whether the page saw the drop back on the source or that the outcome is unknown. For
+  a pointer drag (the recorder showed no `dragstart`) the gate must not click the source: it sends
+  `Escape`, moves to a **neutral point**, a probe element from the calibration of 6.0 that has no
+  handler, and releases the button there (if the move fails, the button is released wherever the
+  pointer is), and the text says where it was released and that a drop may have happened there. A release on another element can still
   dispatch a `click` on the nearest common ancestor of the press and release targets; choosing a
   neutral element makes a handler there unlikely, and the gate says so rather than claiming the click
   cannot happen. The "up at the source" of the first draft is dropped.
@@ -969,7 +995,7 @@ depends on timing, macOS, Keychain, WKWebView or Metal (`CLAUDE.md`).
   (compare the `Evaluation`s); covered, cross-origin frame, nested frame, transformed frame, shadow
   and canvas are unresolved; outside the viewport is refused; blind click is refused; pinch zoom or a
   size that differs from the latest screenshot is unresolved; mismatch at the second resolve or the
-  verify sends no press; Stop during a drag sends `Escape` and a release at a neutral point.
+  verify sends no press; Stop during an HTML5 drag sends no `Escape` and releases on the source (two moves, then `up`); Stop during a pointer drag sends `Escape` and releases at a neutral point.
 - **Drag:** text into a field is typing with unknown content, `tainted` after a read on another
   origin; a file drop zone is upload; cross-origin is `tainted`; end outside the viewport refused.
 - **Chords:** a pure table test for every row of section 10 and for every F key, `ContextMenu`,
@@ -1132,7 +1158,10 @@ coordinate actions verify themselves (section 6.0).
    `dragstart`) behaves like plain moves and the `:hover` verify works. `press Escape` during an
    HTML5 drag answers `input_not_delivered` (`{"missing":["keydown"]}`) and is NOT a reliable
    cancel: in 7 runs it cancelled only twice (when the pointer had entered a second element), and
-   when it did not, the release at the neutral point DROPPED there. Section 6.6 follows from this.
+   when it did not, the release at the neutral point DROPPED there. Later runs (8 of 8 without `Escape`:
+   two moves to the source point, then `up`, dropped on the source; 2 of 2 with `Escape` first
+   dropped where the pointer was, as no drag events were delivered after it) put the HTML5 release
+   on the source. Section 6.6 follows from this.
 4. **`hover`** with coordinates, `dblclick`, right click and middle click for refs (only `dblclick`
    appears in the repo, as a flow step verb, `AU/flow_model.rs:426`).
    Confirmed 2026-12-02 with Ardia 0.7.0 for the coordinate forms: a hover at a point is

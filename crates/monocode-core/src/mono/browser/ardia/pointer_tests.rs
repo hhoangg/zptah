@@ -969,7 +969,14 @@ fn a_stop_during_the_press_itself_still_releases_the_button() {
         json!({"from": {"x": 750, "y": 130}, "to": {"x": 800, "y": 350}}),
     );
     assert!(text.contains("stopped the browser"), "{text}");
-    released_away_from_the_source(&a);
+    // The press may have gone through and the kind of drag was never read: no `Escape`, no neutral
+    // point, the release is on the source.
+    let st = a.r.runner.lock();
+    assert!(!st.act_sent.iter().any(|c| c == &["press", "Escape"]));
+    let n = st.pt.log.len();
+    assert_eq!(st.pt.log[n - 3], "mouse move 750 130", "{:?}", st.pt.log);
+    assert_eq!(st.pt.log[n - 2], "mouse move 750 130", "{:?}", st.pt.log);
+    assert_eq!(st.pt.log[n - 1], "mouse up left", "{:?}", st.pt.log);
 }
 
 #[test]
@@ -984,10 +991,13 @@ fn a_timed_out_press_still_runs_the_release_sequence() {
     assert!(error && text.contains("NOT repeated"), "{text}");
     let st = a.r.runner.lock();
     assert!(
-        st.act_sent.iter().any(|c| c == &["press", "Escape"]),
+        !st.act_sent.iter().any(|c| c == &["press", "Escape"]),
         "{:?}",
         st.act_sent
     );
+    let n = st.pt.log.len();
+    assert_eq!(st.pt.log[n - 1], "mouse up left", "{:?}", st.pt.log);
+    assert_eq!(st.pt.log[n - 2], "mouse move 750 130", "{:?}", st.pt.log);
     assert_eq!(
         st.pt.log.iter().filter(|l| *l == "mouse down left").count(),
         1
@@ -1051,6 +1061,53 @@ fn events_of(a: &Act) -> Vec<String> {
         .iter()
         .map(|e| format!("{} {} {},{}", e.kind, e.path, e.x, e.y))
         .collect()
+}
+
+/// An HTML5 drag that could not go on: no `Escape`, two moves back to the source point (750, 130)
+/// and the release there, never at the neutral probe or the drop zone. `on_source`: the page saw
+/// the drop back on the source (else the text says the outcome is unknown).
+fn released_at_the_source_without_escape(a: &Act, text: &str, on_source: bool) {
+    if on_source {
+        assert!(
+            text.contains("released on the source, where it started (750, 130)")
+                && text.contains("the page saw the drop back on the source"),
+            "{text}"
+        );
+    } else {
+        assert!(
+            text.contains("released at the source point (750, 130)")
+                && text.contains("the outcome is unknown"),
+            "{text}"
+        );
+    }
+    assert!(!text.contains("cancel"), "never claims a cancel: {text}");
+    assert!(
+        !text.contains("(130, 110)"),
+        "never the neutral point: {text}"
+    );
+    let st = a.r.runner.lock();
+    assert!(
+        !st.act_sent.iter().any(|c| c == &["press", "Escape"]),
+        "{:?}",
+        st.act_sent
+    );
+    let n = st.pt.log.len();
+    assert_eq!(st.pt.log[n - 3], "mouse move 750 130", "{:?}", st.pt.log);
+    assert_eq!(st.pt.log[n - 2], "mouse move 750 130", "{:?}", st.pt.log);
+    assert_eq!(st.pt.log[n - 1], "mouse up left", "{:?}", st.pt.log);
+    assert!(
+        !st.pt.log.iter().any(|l| l == "mouse move 130 110"),
+        "{:?}",
+        st.pt.log
+    );
+    assert!(
+        st.pt
+            .drops
+            .iter()
+            .all(|(_, to)| to.as_deref() != Some(UL) && to.as_deref() != Some(NEUTRAL)),
+        "released away from the drop zone and the neutral probe: {:?}",
+        st.pt.drops
+    );
 }
 
 fn released_at_neutral_and_not_at_the_drop_zone(a: &Act, text: &str) {
@@ -1143,7 +1200,7 @@ fn an_html5_drag_whose_newest_event_is_a_child_or_a_parent_is_cancelled_without_
             error && text.starts_with("the element changed"),
             "{why}: {text}"
         );
-        released_at_neutral_and_not_at_the_drop_zone(&a, &text);
+        released_at_the_source_without_escape(&a, &text, false);
         assert!(!text.contains("received the drop"), "{why}: {text}");
     }
 }
@@ -1154,7 +1211,7 @@ fn an_html5_drag_whose_event_coordinates_differ_is_cancelled() {
     a.r.runner.lock().pt.event_offset = (1.0, 0.0);
     let (error, text) = drag(&a);
     assert!(error && text.starts_with("the element changed"), "{text}");
-    released_at_neutral_and_not_at_the_drop_zone(&a, &text);
+    released_at_the_source_without_escape(&a, &text, false);
 }
 
 #[test]
@@ -1163,7 +1220,18 @@ fn an_html5_drag_with_no_readable_events_is_cancelled() {
     a.r.runner.lock().pt.events_null = true;
     let (error, text) = drag(&a);
     assert!(error && text.starts_with("the element changed"), "{text}");
-    released_at_neutral_and_not_at_the_drop_zone(&a, &text);
+    released_at_the_source_without_escape(&a, &text, false);
+}
+
+#[test]
+fn a_recorder_that_cannot_be_read_after_the_press_releases_at_the_source_even_on_a_plain_page() {
+    // Not known to be a pointer drag, so never the neutral point and never `Escape`.
+    let a = pa(BrowserLevel::Act, page_with(vec![]));
+    calibrated(&a);
+    a.r.runner.lock().pt.events_null = true;
+    let (error, text) = drag(&a);
+    assert!(error, "{text}");
+    released_at_the_source_without_escape(&a, &text, false);
 }
 
 #[test]
@@ -1179,44 +1247,33 @@ fn a_recorder_that_cannot_be_installed_stops_the_drag_before_the_press() {
 }
 
 #[test]
-fn escape_that_ardia_did_not_deliver_does_not_stop_the_release_sequence() {
-    // Escape answers `input_not_delivered` and (measured) usually cancels nothing: the move to the
-    // neutral point and the release still go out, and the release may drop there.
-    let a = html5_act();
-    a.r.runner.lock().pt.event_offset = (1.0, 0.0);
-    let (error, text) = drag(&a);
-    assert!(error, "{text}");
-    {
-        let st = a.r.runner.lock();
-        assert!(st.pt.drag_events.iter().any(|e| e.kind == "drop"));
-        assert!(
-            st.pt
-                .drops
-                .iter()
-                .any(|(_, to)| to.as_deref() == Some(NEUTRAL)),
-            "the release at the neutral point dropped there: {:?}",
-            st.pt.drops
-        );
+fn an_html5_drag_that_fails_a_check_never_sends_escape_and_drops_on_the_source() {
+    // Measured on Ardia 0.7.0: after `Escape` the drop lands where the pointer was, so it is never
+    // sent in HTML5 mode, whether or not the page would cancel on it.
+    for escape_cancels in [false, true] {
+        let a = html5_act();
+        {
+            let mut st = a.r.runner.lock();
+            st.pt.event_offset = (1.0, 0.0);
+            st.pt.escape_cancels = escape_cancels;
+        }
+        let (error, text) = drag(&a);
+        assert!(error, "{text}");
+        {
+            let st = a.r.runner.lock();
+            assert!(
+                st.pt.drops.iter().any(|(_, to)| to.as_deref() == Some(LI)),
+                "the release dropped on the source: {:?}",
+                st.pt.drops
+            );
+            assert!(st.pt.drops.iter().all(|(_, to)| to.as_deref() == Some(LI)));
+        }
+        released_at_the_source_without_escape(&a, &text, false);
     }
-    released_at_neutral_and_not_at_the_drop_zone(&a, &text);
-    // When Escape does cancel, the text still does not claim it.
-    let b = html5_act();
-    {
-        let mut st = b.r.runner.lock();
-        st.pt.event_offset = (1.0, 0.0);
-        st.pt.escape_cancels = true;
-    }
-    let (error, text) = drag(&b);
-    assert!(error, "{text}");
-    assert!(
-        text.contains("The mouse button was released at (130, 110)") && !text.contains("cancel"),
-        "{text}"
-    );
-    assert!(b.r.runner.lock().pt.drops.is_empty());
 }
 
 #[test]
-fn a_stop_during_an_html5_drag_says_where_the_button_was_released() {
+fn a_stop_during_an_html5_drag_releases_on_the_source_and_says_what_the_page_saw() {
     let a = html5_act();
     let text = stop_while_hanging(
         &a,
@@ -1225,12 +1282,8 @@ fn a_stop_during_an_html5_drag_says_where_the_button_was_released() {
         json!({"from": {"x": 750, "y": 130}, "to": {"x": 800, "y": 350}}),
     );
     assert!(text.contains("stopped the browser"), "{text}");
-    assert!(
-        text.contains("The mouse button was released at (130, 110)")
-            && text.contains("may have been dropped there")
-            && !text.contains("cancel"),
-        "{text}"
-    );
+    released_at_the_source_without_escape(&a, &text, true);
+    assert!(a.r.runner.lock().pt.clicks.is_empty());
 }
 
 #[test]

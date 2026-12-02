@@ -37,8 +37,8 @@ use crate::mono::browser::ardia::pointer::coord::{css_point, CssPoint, DevicePoi
 use crate::mono::browser::ardia::pointer::resolve::{
     classify_resolution, drag_dropped, drag_ended, drag_started, drop_confirmed, parse_clickable,
     parse_drag_baseline, parse_drag_events, parse_gref, parse_hover, parse_point, parse_probes,
-    render_clickable_lines, same_identity, DragEvent, ElementInfo, GRef, PointInfo, ProbeSet,
-    Resolved, Unresolved, ViewState,
+    released_on_source, render_clickable_lines, same_identity, DragEvent, ElementInfo, GRef,
+    PointInfo, ProbeSet, Resolved, Unresolved, ViewState,
 };
 use crate::mono::browser::ardia::pointer::scripts::{
     is_pointer_gate_script, point_script, CLICKABLE_SCRIPT, DRAG_EVENTS_SCRIPT,
@@ -527,6 +527,33 @@ enum EndRole {
 /// What one end of the call came to.
 struct Judgement {
     ev: Evaluation,
+}
+
+/// Where a drag started: the point (CSS and device) and the element classified there.
+struct DragSource {
+    css: CssPoint,
+    device: DevicePoint,
+    path: Option<String>,
+}
+
+/// What the recorder said when the press was checked: how the button is released if the call
+/// cannot go on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DragMode {
+    /// A native HTML5 drag (a trusted `dragstart`): released on the source, never `Escape`.
+    Html5,
+    /// The recorder was read and showed no `dragstart`: a pointer drag, released at the neutral
+    /// point (away from the source, so it is not a click on it).
+    Pointer,
+    /// Not read yet, or not readable: treated like HTML5 (a drop on the source is harmless; a
+    /// drop on an unclassified target is not).
+    Unknown,
+}
+
+/// The two ends of a drag as `drag_press` needs them.
+struct DragEnds<'a> {
+    source: (&'a Aim, &'a PointInfo, DevicePoint),
+    drop: (&'a Aim, &'a PointInfo),
 }
 
 /// What the drop end of a drag is, asked with the button down.
@@ -1092,7 +1119,15 @@ impl ArdiaUpstream {
         let effects = if let Call::Drag { .. } = call {
             let cmds =
                 adapter::drag_cmds(device[0], device[1]).map_err(|e| format!("Not done: {e}."))?;
-            match self.drag_press(id, &cmds, &aims[1], &second[1], &calibration) {
+            match self.drag_press(
+                id,
+                &cmds,
+                DragEnds {
+                    source: (&aims[0], &second[0], device[0]),
+                    drop: (&aims[1], &second[1]),
+                },
+                &calibration,
+            ) {
                 Ok(done) => {
                     drag_done = Some(done);
                     self.watch_after(id, tab, watch)
@@ -1466,6 +1501,53 @@ impl ArdiaUpstream {
         )
     }
 
+    /// The button is down in a native HTML5 drag, or in one whose kind could not be read, and the
+    /// call cannot go on: NO `Escape` (measured on Ardia 0.7.0: after it the page gets no more
+    /// drag events, so the drop lands where the pointer was), the pointer moved back to the source
+    /// point twice and the button released there (measured: 8 of 8 drops landed on the source
+    /// itself). Then the recorder is read: the sentence says whether the page saw the drop back on
+    /// the source, and otherwise that the outcome is unknown. Sent even after a Stop.
+    fn release_at_source(&self, id: i64, source: &DragSource, baseline: u64) -> String {
+        let _cleanup = budget::cleanup();
+        let Ok(cmds) = adapter::release_at_source_cmds(source.device) else {
+            return String::new();
+        };
+        for cmd in &cmds {
+            let _ = self.controller.cli().browse_cancellable(
+                &self.session(id),
+                &cmd.words,
+                &cmd.value_refs(),
+                BROWSE_TIMEOUT,
+                None,
+            );
+        }
+        let events = self
+            .controller
+            .cli()
+            .browse_cancellable(
+                &self.session(id),
+                &["eval", "--isolated"],
+                &[DRAG_EVENTS_SCRIPT],
+                BROWSE_TIMEOUT,
+                None,
+            )
+            .ok()
+            .and_then(|data| parse_drag_events(&data));
+        let (x, y) = (
+            number_text(source.css.x.round()),
+            number_text(source.css.y.round()),
+        );
+        let on_source = match (&events, &source.path) {
+            (Some(events), Some(path)) => released_on_source(events, baseline, path, source.css),
+            _ => false,
+        };
+        if on_source {
+            format!("The mouse button was released on the source, where it started ({x}, {y}); the page saw the drop back on the source. Look at the page (browser_snapshot) before trying again.")
+        } else {
+            format!("The mouse button was released at the source point ({x}, {y}), but zptah cannot tell where the page dropped the item, so the outcome is unknown. Look at the page (browser_snapshot) before trying again.")
+        }
+    }
+
     /// The events the page recorded, read with the button down.
     fn drag_events(&self, id: i64) -> Result<Vec<DragEvent>, DragStop> {
         match self.eval_gate(id, DRAG_EVENTS_SCRIPT) {
@@ -1484,15 +1566,25 @@ impl ArdiaUpstream {
     /// `dragstart`) is checked with the recorded events, since `:hover` stays on `html` during it
     /// and Ardia answers its moves and its release with `input_not_delivered`; any other drag
     /// keeps the `:hover` check. Fail closed: whenever the button is down and a check or command
-    /// fails, it is released at the neutral point and the call fails.
+    /// fails, the call fails after a release that depends on what the recorder said: on the
+    /// source for an HTML5 drag or when the recorder could not be read (never `Escape`, never a
+    /// neutral point: a drop there lands on an unclassified target), at the neutral point only
+    /// for a drag the recorder showed to be a pointer drag.
     fn drag_press(
         &self,
         id: i64,
         cmds: &[Cmd],
-        drop_aim: &Aim,
-        drop_second: &PointInfo,
+        ends: DragEnds<'_>,
         calibration: &Calibration,
     ) -> Result<DragDone, DragFail> {
+        let (drop_aim, drop_second) = ends.drop;
+        let (src_aim, src_second, src_device) = ends.source;
+        let source = DragSource {
+            css: src_aim.css,
+            device: src_device,
+            path: src_second.top.as_ref().map(|t| t.path.clone()),
+        };
+        let mode = std::cell::Cell::new(DragMode::Unknown);
         let plain = |stop: DragStop| DragFail {
             stop,
             released: String::new(),
@@ -1517,7 +1609,7 @@ impl ArdiaUpstream {
             return Err(DragFail {
                 stop: DragStop::Failed { failure, index: 1 },
                 released: if unknown {
-                    self.release_at_neutral(id, calibration)
+                    self.release_at_source(id, &source, baseline)
                 } else {
                     String::new()
                 },
@@ -1526,13 +1618,23 @@ impl ArdiaUpstream {
         // From here the button is down: every failure releases it.
         let stop = |stop: DragStop| DragFail {
             stop,
-            released: self.release_at_neutral(id, calibration),
+            released: match mode.get() {
+                DragMode::Pointer => self.release_at_neutral(id, calibration),
+                DragMode::Html5 | DragMode::Unknown => {
+                    self.release_at_source(id, &source, baseline)
+                }
+            },
         };
         let first = self
             .send_during_drag(id, first_move, |nd| nd.is_mouse_move())
             .map_err(|failure| stop(DragStop::Failed { failure, index: 2 }))?;
         let events = self.drag_events(id).map_err(stop)?;
         let html5 = drag_started(&events, baseline);
+        mode.set(if html5 {
+            DragMode::Html5
+        } else {
+            DragMode::Pointer
+        });
         if first == Sent::NotDelivered && !html5 {
             return Err(stop(DragStop::Changed(
                 "Ardia did not deliver the mouse move and no drag started",

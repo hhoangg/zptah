@@ -750,6 +750,8 @@ pub(super) struct PointFake {
     /// The events the recorder holds, with their sequence numbers.
     pub drag_events: Vec<DragRec>,
     pub drag_seq: u64,
+    /// The latest `dragstart`, kept outside the rolling buffer like the real recorder does.
+    pub drag_start: Option<DragRec>,
     /// `DRAG_RECORDER_SCRIPT` answers `null`.
     pub recorder_fails: bool,
     /// `DRAG_EVENTS_SCRIPT` answers `null`.
@@ -822,6 +824,7 @@ impl Default for PointFake {
             recorder_on: false,
             drag_events: Vec::new(),
             drag_seq: 0,
+            drag_start: None,
             recorder_fails: false,
             events_null: false,
             event_path_override: None,
@@ -987,13 +990,17 @@ impl PointFake {
         }
         self.drag_seq += 1;
         let path = self.event_path_override.clone().unwrap_or(path);
-        self.drag_events.push(DragRec {
+        let rec = DragRec {
             n: self.drag_seq,
             kind: kind.to_owned(),
             path,
             x: (self.cursor.0 + self.event_offset.0).round(),
             y: (self.cursor.1 + self.event_offset.1).round(),
-        });
+        };
+        if kind == "dragstart" {
+            self.drag_start = Some(rec.clone());
+        }
+        self.drag_events.push(rec);
         if self.drag_events.len() > 30 {
             self.drag_events.remove(0);
         }
@@ -1062,7 +1069,11 @@ impl PointFake {
             .iter()
             .map(|e| json!({"n": e.n, "t": e.kind, "p": e.path, "x": e.x, "y": e.y}))
             .collect();
-        json!({"seq": self.drag_seq, "ev": ev}).to_string()
+        let start = self
+            .drag_start
+            .as_ref()
+            .map(|e| json!({"n": e.n, "t": e.kind, "p": e.path, "x": e.x, "y": e.y}));
+        json!({"seq": self.drag_seq, "ev": ev, "start": start}).to_string()
     }
 
     fn hover_json(&self) -> String {

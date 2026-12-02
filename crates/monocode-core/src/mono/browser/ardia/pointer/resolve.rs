@@ -425,25 +425,39 @@ pub fn parse_drag_baseline(data: &Value) -> Option<u64> {
     unwrap_reply(data)?["seq"].as_u64()
 }
 
+/// One recorded event as the recorder writes it: `{n, t, p, x, y}`.
+fn parse_drag_event(e: &Value) -> Option<DragEvent> {
+    let kind = e["t"].as_str().filter(|k| DRAG_KINDS.contains(k))?;
+    Some(DragEvent {
+        n: e["n"].as_u64()?,
+        kind: kind.to_owned(),
+        path: clean(e["p"].as_str()?, MAX_PATH),
+        x: number(&e["x"])?,
+        y: number(&e["y"])?,
+    })
+}
+
 /// Reads the reply to `DRAG_EVENTS_SCRIPT`: the recorded events, oldest first, with strictly
-/// increasing sequence numbers. `None` for null or any other shape (one bad entry rejects all).
+/// increasing sequence numbers. The latest trusted `dragstart` is kept outside the rolling buffer
+/// (`start`) so it cannot fall out; it is merged in by its sequence number (once). `None` for null
+/// or any other shape (one bad entry rejects all).
 pub fn parse_drag_events(data: &Value) -> Option<Vec<DragEvent>> {
     let v = unwrap_reply(data)?;
     let list = v["ev"].as_array().filter(|a| a.len() <= 30)?;
     let mut out: Vec<DragEvent> = Vec::new();
     for e in list {
-        let kind = e["t"].as_str().filter(|k| DRAG_KINDS.contains(k))?;
-        let ev = DragEvent {
-            n: e["n"].as_u64()?,
-            kind: kind.to_owned(),
-            path: clean(e["p"].as_str()?, MAX_PATH),
-            x: number(&e["x"])?,
-            y: number(&e["y"])?,
-        };
+        let ev = parse_drag_event(e)?;
         if out.last().is_some_and(|last| last.n >= ev.n) {
             return None;
         }
         out.push(ev);
+    }
+    if !v["start"].is_null() {
+        let start = parse_drag_event(&v["start"]).filter(|s| s.kind == "dragstart")?;
+        if !out.iter().any(|e| e.n == start.n) {
+            let at = out.iter().position(|e| e.n > start.n).unwrap_or(out.len());
+            out.insert(at, start);
+        }
     }
     Some(out)
 }
@@ -473,6 +487,26 @@ pub fn drop_confirmed(
     };
     matches!(last.kind.as_str(), "dragover" | "dragenter")
         && hover_matches(drop_path, Some(&last.path))
+        && last.x.round() == point.x.round()
+        && last.y.round() == point.y.round()
+}
+
+/// Where a drag that was released back on its source ended, per the events after the press: the
+/// newest `drop`, `dragover` or `dragenter` (a `dragend` is skipped) must be on exactly the source
+/// element at exactly the source point. `false` when there is none, or it says anything else.
+pub fn released_on_source(
+    events: &[DragEvent],
+    baseline: u64,
+    source_path: &str,
+    point: CssPoint,
+) -> bool {
+    let Some(last) = drag_events_since(events, baseline)
+        .filter(|e| matches!(e.kind.as_str(), "drop" | "dragover" | "dragenter"))
+        .last()
+    else {
+        return false;
+    };
+    hover_matches(source_path, Some(&last.path))
         && last.x.round() == point.x.round()
         && last.y.round() == point.y.round()
 }
