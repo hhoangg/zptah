@@ -2,8 +2,9 @@
 
 Status: design spec for review, not scheduled. Date: 2026-12-02. Native app only (macOS in phase 1).
 Source: planning session 2026-12-02 and the owner's decisions D1 to D10 below, all final. No code.
-The owner has also decided open items O2, O3, O4 and O9 (table "Decisions on open items" below);
-O8 is still open, as are O1 and O5 to O7 (section 19). `file:line` citations are of `main` at
+The owner has also decided open items O2, O3, O4, O8 and O9 (table "Decisions on open items"
+below), so no owner decision from O2 to O9 is left open; O1 waits on the spike and O5 to O7 are
+tuning and release items (section 19). `file:line` citations are of `main` at
 `e4d3365a`; the citations added with the O3 and O4 decisions were re-checked on `main` at
 `b13c3be3`. Abbreviations: `GPUI` = `crates/monocode-gpui/src`, `CORE` = `crates/monocode-core/src`, `V` = `vendor/`.
 
@@ -22,13 +23,13 @@ listed in section 9 as a starting value to be tuned on the real dock, not as a r
 | # | Decision |
 |---|---|
 | D1 | The dock is a decorative, always-visible entry point and status board on the screen edge. It replaces nothing. The tray Quick Composer stays exactly as it is. A click on a seat opens the **existing** floating Mono chat panel (`monos/floating.rs`). No new chat UI in the dock. |
-| D2 | Seats are exactly the Mono list of the sidebar, in the same order. A Mono hidden in the sidebar is hidden in the dock. The Chief is first when enabled. No separate seat management. Fixed cap of 12 seats; the rest collapse into a `+N` button that opens the main window. |
+| D2 | Seats are exactly the Mono list of the sidebar, in the same order. Every Mono in the roster gets a seat (no per-Mono hiding); the Chief is first when enabled. No separate seat management. No seat cap and no `+N` button: every seat shows, and the seat column scrolls when it does not fit the work area (O2). |
 | D3 | Click a seat: that Mono's floating panel opens, growing out of the seat toward the screen centre. One panel at a time from the dock: another seat switches, the open seat again or Esc closes. The panel stays open when the user clicks elsewhere (as today). The Chief seat opens the Chief chat the same way. Hover: Mono name and a generic one-line status. Right click: small menu "Open in main window", "Hide dock", "Dock settings". No quick actions on the avatar. |
 | D4 | Status and badges: idle = still with an occasional blink; working = the existing working animation; waiting for you (question, approval card, session needs input from #148) = slow amber glow ring and "!" badge; failed = red dot; usage limit = dimmed and clock badge; unread replies = count badge; the Chief = count of commands waiting for Send. Priority: waiting > failed > limit > unread. No new sounds or system notifications. Respect macOS "Reduce motion" (no hop, no pulsing ring, static badges only): wire `reduce_motion` to the OS. |
 | D5 | macOS only in phase 1: an overlay floating outside the app. On Windows and Linux the setting is hidden. The platform window layer is isolated so Windows and Linux can be added later without touching the UI. Settings > Agent Dock carries the existing `BetaBadge`. |
 | D6 | ONE dock at a time. Display: "Follow the main window" (default; the display holding the main zptah window, moving with it and following resize and full screen), "Main display", or "A specific display" from the list. No "all displays". An unplugged chosen display falls back to the main window's display. Edge left or right (default right), inside the work area. Drag along the edge; offset 0..1 saved per display, recognized again by bounds when a display returns with a new id. Size 70 to 140 percent (default 100). Auto-hide and edge strip are phase 2. Toggle: "Show/Hide Agent Dock" in the tray menu next to Quick Composer; no new hotkey. Shown on all Spaces like the floating panel; hides while another app is full screen (setting) and returns after. |
 | D7 | Phase 1 animation with GPUI springs (openbot constants as reference): seat appear (WOBBLY 210/13) and disappear (scale to 0); reorder slides seats with a spring; hover scale 1.06, press 0.92, 160 ms; the panel grows out of the seat (open 190/19, close 280/33), content fades in after 86 percent progress; drag follows the pointer with a light spring on release; avatars: existing working animation, idle blink, waiting glow. Dropped (not possible in GPUI): blur, goo, mask fade. Phase 2: the "neck" between panel and seat (canvas), stretch with drag velocity, tuck for auto-hide, edge strip waves. |
-| D8 | Settings > Agent Dock (Beta): Show Agent Dock (default OFF after updating), Display, Edge, Size slider 70 to 140, "Hide when an app is full screen" (default ON, only if the spike shows it can be detected), "Hide from screen sharing and screenshots" (default OFF, only if the spike shows it works), Reset position, and a line saying seats follow the sidebar's Mono list, with a link to manage Monos. The 12 seat cap is a constant. |
+| D8 | Settings > Agent Dock (Beta): Show Agent Dock (default OFF after updating), Display, Edge, Size slider 70 to 140, "Hide when an app is full screen" (default ON, only if the spike shows it can be detected), "Hide from screen sharing and screenshots" (default OFF, only if the spike shows it works), Reset position, and a line saying seats follow the sidebar's Mono list, with a link to manage Monos. There is no seat cap (O2). |
 | D9 | Privacy: hover shows only the Mono name and a generic status ("Working", "Waiting for you", "Error", "Usage limit reached"), never a task title, question text or error text. The capture exclusion applies to the dock only; the existing floating panel is unchanged. |
 | D10 | Performance, spike, phases, tests as in sections 11 to 15. No frames when nothing animates; no window when the dock is off. Phase 0 spike must pass first. |
 
@@ -39,10 +40,10 @@ realized by the ghost frame of section 8.2 (decision O9); section 9 uses the sam
 
 | # | Decision | Where |
 |---|---|---|
-| O2 | Seats are every Mono in `Roster.monos`, in roster order, plus the Chief. No per-Mono hiding for now. The dock has a maximum height, the work area of its screen; when the seats do not fit, the seat column scrolls (as openbot's dock does). This replaces the fixed 12-seat cap and the `+N` button of D2 and D8. | 6.1, 6.1.1, 7.2, 12 |
+| O2 | Seats are every Mono in `Roster.monos`, in roster order, plus the Chief. No per-Mono hiding for now. The dock has a maximum height, the work area of its screen; when the seats do not fit, the seat column scrolls (as openbot's dock does). This replaces the fixed 12-seat cap and the `+N` button that D2 and D8 first had; D2 and D8 now say so. | 6.1, 6.1.1, 7.2, 12 |
 | O3 | A red "failed" dot ships in phase 1, so the user sees which Mono is in error. "Failed" is defined in 6.2.1 from existing code paths. | 6.2, 6.2.1 |
 | O4 | Esc while a dock-opened panel is shown **always** closes that panel, also while the Mono is running. Closing never stops or cancels the turn. An Esc already handled inside the panel (popover, autocomplete) does not also close it. | 8.3 |
-| O8 | **Still open.** Kept as proposed: arrow-key navigation inside the dock in phase 2. | 6.3, 19 |
+| O8 | The dock has **no VoiceOver support and no arrow-key navigation**, in any phase. Keyboard access to Monos stays the existing per-Mono hotkeys. | 2, 6.3, 19 |
 | O9 | The panel really grows out of the seat. The ghost frame is the phase 1 design. Fade and translate is only the reduced-motion path, and the fallback if the spike shows the ghost frame too costly; in that case work stops and the owner is asked first. | 8.2, 9, 14, 15 |
 
 ## 1. Goals
@@ -66,6 +67,7 @@ realized by the ghost frame of section 8.2 (decision O9); section 9 uses the sam
 - New sounds or system notifications from the dock (D4).
 - Windows and Linux in phase 1 and 2; auto-hide, edge strip, neck and drag stretch in phase 1.
 - Blur, goo and mask fades (not possible in GPUI, D7).
+- VoiceOver support and arrow-key navigation inside the dock (O8). The per-Mono hotkeys stay.
 
 ## 3. What exists today (verified on main)
 
@@ -511,25 +513,19 @@ When it clears.
 Priority and look. As D4: waiting > failed > limit > unread. A failed seat shows a still avatar and
 a red dot at the badge position; `working` still animates on top of it only while a new turn runs
 (then the seat is not failed, see above). The hover text is the generic "Error" (D9); never the
-error text. Accessibility label: "Name, Error" (with unread replies: "Name, Error, N new replies").
+error text.
 The red dot has a 1 px contrasting ring so it is distinct from the amber "!" without color alone,
 and its `debug_selector` is `dock-badge-failed`.
 
-### 6.3 Accessibility, strings and edge cases
+### 6.3 Keyboard, strings and edge cases
 
-- **VoiceOver.** Each seat is a button (`Role::Button`) with an `aria_label` of "Name, status",
-  and, with unread replies, "Name, status, N new replies", the same shape the rail builds today
-  (`GPUI/monos/mod.rs:2014-2022`, the label string). The status is the generic string of 6.2, so
-  VoiceOver never reads private text. The seat column is an accessibility scroll area, so
-  VoiceOver can reach a seat scrolled out of view, and focusing it scrolls it into view (6.1.1). The
-  VoiceOver press action works on a window that cannot become key.
-- **Keyboard.** A window that never becomes key (C9) cannot take arrow keys or Enter. Phase 1 keyboard
-  access is therefore the existing per-Mono shortcuts (`GPUI/monos/hotkeys.rs`, which assign digits to
-  Monos) plus the VoiceOver press. Arrow-key navigation inside the dock needs a key dock; it stays
-  proposed for phase 2 and is still open item O8 (the owner is deciding).
+- **No VoiceOver, no arrow keys (O8).** The dock exposes no accessibility roles, labels or actions
+  and has no keyboard navigation; the dock window is never key (C9) and stays so. Keyboard access to
+  a Mono is the existing per-Mono hotkeys (`GPUI/monos/hotkeys.rs`, which assign digits to Monos),
+  unchanged.
 - **Strings.** The app has no localization framework (no i18n or gettext dependency in
   `crates/monocode-gpui`; its UI strings are English literals). The dock keeps every user-visible
-  string (the four status texts, the three menu items, labels, Settings copy) in one module so a
+  string (the four status texts, the three menu items, Settings copy) in one module so a
   later localization is one change, and the status strings come from `DockState` only (section 13).
 - **Zero Monos.** With the dock on and no seat, no window exists (an empty dock would be invisible
   but would still hold a window). The Settings page shows a line: "Agent Dock is on. It appears when
@@ -1014,7 +1010,7 @@ All in `agent_dock/` modules, run by the existing GPUI test jobs.
   does not; opening the panel clears it; opening the Mono in the main window clears it; the next
   `"Ready"` turn clears (a); a newer failure after the acknowledgment shows it again; waiting
   outranks failed and failed outranks limit and unread; a failed Mono that starts a new turn shows
-  `working`; the hover text is "Error" and the accessibility label "Name, Error"; no error text
+  `working`; the hover text is "Error"; no error text
   reaches `SeatInput` (compile-time, as the hover-text test).
 - **Hover text**: for every state the string is one of the four generic strings; a property test
   that no `SeatInput` field can reach it (compile-time: the function takes `DockState`, not the input).
@@ -1065,8 +1061,6 @@ All in `agent_dock/` modules, run by the existing GPUI test jobs.
 - **Pulse isolation** (`pulse.rs`): the two tests of 11.1.
 - **Display key** (`displays.rs`): a `DisplayKey` with no uuid matches by bounds; a saved
   `specific` choice survives a display that comes back with a new id.
-- **Accessibility labels** (`view.rs`): "Name, Waiting for you", "Name, Working, 2 new replies",
-  "Name, Error".
 
 ### 15.2 GPUI view tests (Linux)
 
@@ -1107,8 +1101,7 @@ helper windows are excluded from `pulse`; `pulse` ignores the dock window for `a
 12. Quick Composer from the tray and the hotkey: unchanged, and always above the dock.
 13. Open a Mono from the tray, then click its seat: that panel is focused, not moved. Click another
     seat: only one dock panel exists.
-14. VoiceOver on: each seat reads "Name, status", a seat scrolled out of view is reachable, the
-    press action opens the panel. The dock with 0 Monos has no window and Settings says why. The dock with 0 Monos has no window and Settings says why.
+14. The dock with 0 Monos has no window and Settings says why.
 15. Relaunch with the dock on: it comes back; hide it from the right-click menu and relaunch: it stays
     hidden.
 16. Hide the main window (close to tray) with a few Monos working: Activity Monitor CPU is the same
@@ -1214,9 +1207,8 @@ and display events from the existing vendor crates.
 6. **O6. Seat size** (44 px slot) and the exact spring values are starting points; tune on a device.
 7. **O7. Release.** Whether the dock ships in the same release as the `reduce_motion` change, and
    how the Beta badge is retired.
-8. **O8. Keyboard access inside the dock (6.3). Still open; the owner is deciding.** Arrow keys and
-   Enter need a key dock, which C9 forbids in phase 1. Kept as proposed: phase 1 relies on the
-   existing per-Mono shortcuts and the VoiceOver press; arrow navigation in phase 2.
+8. **O8. Keyboard access inside the dock (6.3). Decided 2026-12-02:** no VoiceOver support and no
+   arrow-key navigation in the dock, in any phase; keyboard access stays the per-Mono hotkeys.
 9. **O9. The panel's "grows out" look (8.2). Decided 2026-12-02:** the ghost frame is the phase 1
    design; fade and translate is the reduced-motion path, and the fallback only if spike item 6
    fails, after asking the owner.
