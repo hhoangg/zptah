@@ -213,3 +213,114 @@ fn refusals_map_to_stable_codes() {
     assert_eq!(Refusal::UnknownProfile.code(), Some(Code::NotFound));
     assert_eq!(Refusal::Invalid("x").code(), None);
 }
+
+#[test]
+fn a_first_allowed_site_narrows_an_open_list_and_needs_no_ticket() {
+    let open = MonoBrowser {
+        allowed_origins: Vec::new(),
+        ..on()
+    };
+    let after = apply(
+        &open,
+        &change(json!({"addAllowed": ["a.example"]})),
+        &[],
+        NOTHING,
+    )
+    .unwrap();
+    assert_eq!(after.allowed_origins, vec!["https://a.example".to_owned()]);
+    assert!(!raised(&open, &after));
+    // Once the list restricts, a second site widens it.
+    assert_eq!(
+        apply(
+            &after,
+            &change(json!({"addAllowed": ["b.example"]})),
+            &[],
+            TOGGLE_ONLY
+        ),
+        Err(Refusal::TicketRequired)
+    );
+}
+
+#[test]
+fn combining_fields_cannot_hide_a_raise() {
+    // Emptying the allowed list in the same call as a lowering is still a raise, and so is
+    // swapping one allowed site for another or unblocking while blocking something else.
+    let before = MonoBrowser {
+        trust: BrowserLevel::Act,
+        ..on()
+    };
+    for params in [
+        json!({"enabled": false, "removeAllowed": ["https://a.example", "https://b.example"]}),
+        json!({"removeAllowed": ["https://a.example"], "addAllowed": ["c.example"]}),
+        json!({"addBlocked": ["x.example"], "removeBlocked": ["https://bank.example"]}),
+        json!({"trust": "read-only", "profileId": "p-mono", "removeBlocked": ["bank.example"]}),
+    ] {
+        assert_eq!(
+            apply(&before, &change(params.clone()), &known(), TOGGLE_ONLY),
+            Err(Refusal::TicketRequired),
+            "{params}"
+        );
+    }
+}
+
+#[test]
+fn an_entry_stored_in_an_older_form_is_not_a_removal() {
+    // `normalize` rewrites it; that alone must not need a ticket.
+    let before = MonoBrowser {
+        blocked_origins: vec!["Bank.Example".into()],
+        trust: BrowserLevel::Act,
+        ..on()
+    };
+    let after = apply(
+        &before,
+        &change(json!({"addBlocked": ["evil.example"]})),
+        &[],
+        NOTHING,
+    )
+    .unwrap();
+    assert!(!raised(&before, &after));
+    assert!(after
+        .blocked_origins
+        .contains(&"https://bank.example".to_owned()));
+}
+
+#[test]
+fn a_list_cannot_grow_past_its_cap_but_a_long_one_can_shrink() {
+    let many: Vec<String> = (0..MAX_LIST)
+        .map(|n| format!("https://s{n}.example"))
+        .collect();
+    let full = MonoBrowser {
+        blocked_origins: many.clone(),
+        ..on()
+    };
+    assert_eq!(
+        apply(&full, &change(json!({"addBlocked": ["extra.example"]})), &[], NOTHING),
+        Err(Refusal::Invalid("Too many sites in the list"))
+    );
+    assert!(apply(
+        &full,
+        &change(json!({"addBlocked": ["https://s1.example"]})),
+        &[],
+        NOTHING
+    )
+    .is_ok());
+}
+
+#[test]
+fn origins_are_checked_for_count_length_scheme_and_wildcards() {
+    let too_many: Vec<String> = (0..=MAX_ORIGINS).map(|n| format!("s{n}.example")).collect();
+    for params in [
+        json!({"addBlocked": too_many}),
+        json!({"addBlocked": ["https://*.example.com"]}),
+        json!({"addAllowed": ["ftp://example.com"]}),
+        json!({"addAllowed": ["javascript:alert(1)"]}),
+        json!({"addBlocked": [format!("https://{}.example", "a".repeat(600))]}),
+        json!({"addBlocked": [5]}),
+        json!({"addBlocked": "https://a.example"}),
+    ] {
+        assert!(parse(&params).is_err(), "{params}");
+    }
+    // A path, a query and credentials are dropped: only the origin is kept.
+    let c = parse(&json!({"addBlocked": ["https://user:pw@a.example/x?y=1#z"]})).unwrap();
+    assert_eq!(c.add_blocked, vec!["https://a.example".to_owned()]);
+}

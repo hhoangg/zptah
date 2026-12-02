@@ -5058,6 +5058,39 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_browser_ticket_accepted_while_the_toggle_goes_off_changes_nothing() {
+        let _serial = policy::TEST_SETTINGS_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (host, events, _phone) = paired();
+        host.set_flags_for_test(true, true);
+        let mut control = web_row("wc", "web-control");
+        control.permission = Permission::Control;
+        host.add_device_for_test(control);
+        let _toggle = BrowserSetup::set(true);
+        // The server accepts (and spends) the ticket, and the user turns the switch off at the
+        // computer while that call is on its way.
+        host.set_mono_browser_ticket_verifier(|_, _, _| {
+            policy::set_flags(policy::PolicyFlags {
+                remote_browser_setup: false,
+                ..policy::flags()
+            });
+            TicketCheck::Accepted
+        });
+        let failure = host
+            .handle_web(
+                "web-control",
+                browser_call(json!({"monoId": "m1", "enabled": true, "ticket": "t"})),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(failure.code.as_deref(), Some("disabled"));
+        assert!(events.try_recv().is_err(), "nothing reached the app");
+        std::fs::remove_dir_all(host.path.parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
     async fn a_web_mono_reset_with_no_command_id_never_spends_a_ticket() {
         let (host, events, _phone) = paired();
         host.set_flags_for_test(true, true);

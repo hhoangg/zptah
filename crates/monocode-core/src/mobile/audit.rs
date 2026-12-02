@@ -217,7 +217,8 @@ pub enum Lifecycle {
     TerminalToggle,
     /// A web Mono reset was refused for its ticket. The ticket is never logged.
     MonoResetTicketRefused,
-    /// A web Mono browser setup was refused for its ticket. The ticket is never logged.
+    /// A web Mono browser setup was refused: for its ticket (never logged), or because the rules
+    /// (the desktop's toggle, the ticket, the Full auto warning) did not allow the raise.
     MonoBrowserTicketRefused,
     /// A remote device changed a Mono's browser settings; the detail says what (no path or secret).
     MonoBrowserChanged,

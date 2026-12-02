@@ -105,6 +105,9 @@ describe("raises", () => {
     expect(raises(off, { enabled: false })).toBe(false);
     expect(raises(off, { trust: "read-only" })).toBe(false);
     expect(raises(off, { addBlocked: ["https://x.example"] })).toBe(false);
+    // The first allowed site narrows an open list, so it is a lowering.
+    expect(raises({ ...off, allowedOrigins: [] }, { addAllowed: ["https://a.example"] })).toBe(false);
+    expect(raises({ ...off, allowedOrigins: [] }, { removeAllowed: ["https://a.example"] })).toBe(false);
   });
   it("normalizes typed sites and refuses wildcards", () => {
     expect(originOf("example.com/path")).toBe("https://example.com");

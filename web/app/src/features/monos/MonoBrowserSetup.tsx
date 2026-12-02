@@ -50,9 +50,11 @@ export function raises(before: Setting, change: BrowserChange): boolean {
   if (change.profileId !== undefined && change.profileId !== before.profileId) return true;
   if (change.trust !== undefined && RANK[change.trust] > RANK[before.trust]) return true;
   if ((change.removeBlocked ?? []).some((origin) => before.blockedOrigins.includes(origin))) return true;
+  // An empty allowed list allows every site: a first entry narrows it. Only a list that restricts can be widened or opened.
+  if (before.allowedOrigins.length === 0) return false;
   const added = (change.addAllowed ?? []).some((origin) => !before.allowedOrigins.includes(origin));
   const remaining = before.allowedOrigins.filter((origin) => !(change.removeAllowed ?? []).includes(origin));
-  return added || (before.allowedOrigins.length > 0 && remaining.length === 0 && (change.addAllowed ?? []).length === 0);
+  return added || (remaining.length === 0 && (change.addAllowed ?? []).length === 0);
 }
 
 function failure(error: unknown): string {
@@ -230,7 +232,7 @@ function BrowserSettings({ desktopId, monoId }: { desktopId: string; monoId: str
             title="Only these sites"
             origins={setting.allowedOrigins}
             removable={canRaise || setting.allowedOrigins.length > 1}
-            addable={canRaise}
+            addable={canRaise || setting.allowedOrigins.length === 0}
             busy={busy}
             text={allowText}
             onText={setAllowText}
@@ -281,7 +283,7 @@ function OriginList({
   return (
     <div className="flex flex-col gap-1">
       <span className="text-label text-muted-text">{title}</span>
-      <ul>
+      <ul aria-label={title}>
         {origins.map((origin) => (
           <li key={origin} className="flex min-h-9 items-center gap-2 px-2">
             <span className="min-w-0 flex-1 truncate text-row">{origin}</span>

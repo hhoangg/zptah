@@ -334,7 +334,7 @@ A Mono's browser settings stay the desktop's by default (H1, H-03). `mono.browse
 capability `monoBrowser` for Control web devices) let a paired web device read them and change them under these rules, decided on the
 desktop by comparing the setting before and after (`mono::browser::web_setup`), so no combination of fields raises more than it says:
 
-- **Lowering** (turn the browser off, a lower trust level, add a blocked site, narrow the allowed list) needs Control only: the remote
+- **Lowering** (turn the browser off, a lower trust level, add a blocked site, narrow the allowed list, including the first allowed site of an open list) needs Control only: the remote
   kill-switch works even while the toggle below is off.
 - **Raising** (turn it on, choose or change the Ardia profile, a higher trust level, remove a blocked site, add an allowed site or empty the
   allowed list) also needs (1) the desktop's "Allow browser setup from the web" (off by default, Settings > Web app; capability
@@ -347,7 +347,10 @@ desktop by comparing the setting before and after (`mono::browser::web_setup`), 
 - A profile is named by id and must be one the desktop already knows (Ardia's list or one saved on a Mono); its name comes from the
   desktop. A path, a secret or any other key is refused.
 - Every applied change is written to `mobile-audit.jsonl` (`mono_browser_changed`), to the Mono's browser activity log, and shown as a
-  desktop notice naming the device. A refused ticket is `mono_browser_ticket_refused` (the ticket is never logged).
+  desktop notice naming the device. A refused ticket, and a raise the rules refused (toggle off, no ticket, Full auto unconfirmed), is
+  `mono_browser_ticket_refused` (the ticket is never logged; the detail is the stable refusal text and the Mono id).
+- An origin list takes at most 16 origins per call and holds at most 64 (lowering needs only Control, so it cannot grow without bound);
+  each origin is an http or https origin of at most 512 characters, with no wildcard, path, query or credentials.
 
 ### Terminal
 
