@@ -20,6 +20,7 @@ const SPEC_COLUMNS: Record<string, string[]> = {
   peer_tokens: ["id", "peer_id", "token_hash", "created_at", "last_used_at", "revoked_at"],
   selection_tickets: ["token_hash", "user_id", "desktop_id", "device_id", "created_at", "expires_at", "used_at"],
   mono_reset_tickets: ["token_hash", "user_id", "desktop_id", "device_id", "mono_id", "created_at", "expires_at", "used_at"],
+  mono_browser_tickets: ["token_hash", "user_id", "desktop_id", "device_id", "mono_id", "created_at", "expires_at", "used_at"],
   terminal_tickets: ["token_hash", "user_id", "desktop_id", "device_id", "project_id", "created_at", "expires_at", "used_at"],
   push_subscriptions: ["id", "user_id", "device_id", "endpoint", "p256dh", "auth", "vapid_key_id", "ua", "created_at", "last_success_at", "failures"],
   push_prefs: ["user_id", "desktop_id", "enabled", "categories"],
@@ -88,6 +89,14 @@ const MIGRATION_0009_INDEXES: [string, string[]][] = [
   ["mono_reset_tickets", ["desktop_id"]],
   ["mono_reset_tickets", ["device_id"]],
   ["mono_reset_tickets", ["expires_at"]],
+];
+
+// Single-use Mono browser setup tickets (migration 0011): same index set as the Mono reset tickets.
+const MIGRATION_0011_INDEXES: [string, string[]][] = [
+  ["mono_browser_tickets", ["user_id"]],
+  ["mono_browser_tickets", ["desktop_id"]],
+  ["mono_browser_tickets", ["device_id"]],
+  ["mono_browser_tickets", ["expires_at"]],
 ];
 
 // Desktop peers (migration 0010): the spec's three indexes of `desktop_peers` and the two of `peer_tokens`.
@@ -186,7 +195,7 @@ describe("D1 schema = architecture.md 4.3", () => {
   });
 
   it("has every index of the spec and the cleanup indexes", async () => {
-    for (const [table, columns] of [...SPEC_INDEXES, ...CLEANUP_INDEXES, ...MIGRATION_0003_INDEXES, ...MIGRATION_0004_INDEXES, ...MIGRATION_0006_INDEXES, ...MIGRATION_0007_INDEXES, ...MIGRATION_0009_INDEXES, ...MIGRATION_0010_INDEXES]) {
+    for (const [table, columns] of [...SPEC_INDEXES, ...CLEANUP_INDEXES, ...MIGRATION_0003_INDEXES, ...MIGRATION_0004_INDEXES, ...MIGRATION_0006_INDEXES, ...MIGRATION_0007_INDEXES, ...MIGRATION_0009_INDEXES, ...MIGRATION_0010_INDEXES, ...MIGRATION_0011_INDEXES]) {
       const found = await indexes(table);
       expect(found.some((i) => i.columns.join() === columns.join()), `${table}(${columns.join()})`).toBe(true);
     }

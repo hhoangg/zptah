@@ -280,6 +280,8 @@ pub(crate) enum WebPolicyFlag {
     /// "Show message content in notifications" (not a capability: it only
     /// picks what a web push says; on by default).
     PushContent,
+    /// "Allow browser setup from the web" (capability `monoBrowserSetup`).
+    BrowserSetup,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

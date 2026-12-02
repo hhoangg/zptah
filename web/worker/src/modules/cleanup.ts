@@ -28,6 +28,8 @@ export const RETENTION = {
   terminalTickets: HOUR,
   /** `mono_reset_tickets`: removed 1 hour after they expire (used tickets go with them). */
   monoResetTickets: HOUR,
+  /** `mono_browser_tickets`: removed 1 hour after they expire (used tickets go with them). */
+  monoBrowserTickets: HOUR,
   /** `audit_log`: 180 days. */
   auditLog: 180 * DAY,
 } as const;

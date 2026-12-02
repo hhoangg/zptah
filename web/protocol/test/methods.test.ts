@@ -171,6 +171,28 @@ const fixtures: Record<MethodName, { params: unknown; result: unknown }> = {
   },
   "mono.answerBrowserApproval": { params: { monoId: "m1", approvalId: "c1", decision: "allowOnce" }, result: { ok: true } },
   "mono.reset": { params: { monoId: "m1", ticket: "t1", deleteFiles: false }, result: null },
+  "mono.browserSettings": {
+    params: { monoId: "m1" },
+    result: {
+      monoId: "m1",
+      setting: { enabled: true, profileId: "default", profileName: "Personal", trust: "act", blockedOrigins: [], allowedOrigins: ["https://example.com"] },
+      profiles: [{ id: "default", name: "Personal" }],
+      setupAllowed: true,
+      levels: [{ id: "act", label: "Act for me", explanation: "Acts" }],
+      fullAutoWarning: "Text on a web page can trick a Mono into acting (prompt injection).",
+    },
+  },
+  "mono.browserUpdate": {
+    params: { monoId: "m1", enabled: true, profileId: "default", trust: "full-auto", confirmFullAuto: true, addAllowed: ["example.com"], ticket: "t1" },
+    result: {
+      monoId: "m1",
+      setting: { enabled: true, profileId: "default", profileName: "Personal", trust: "full-auto", blockedOrigins: [], allowedOrigins: [] },
+      profiles: [],
+      setupAllowed: true,
+      levels: [],
+      fullAutoWarning: "w",
+    },
+  },
   "mono.delete": { params: { monoId: "m1" }, result: null },
   "chief.profile": {
     params: {},

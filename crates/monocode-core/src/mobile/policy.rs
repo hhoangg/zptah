@@ -89,6 +89,10 @@ pub struct PolicyFlags {
     /// "Show message content in notifications": web pushes carry the session
     /// or Mono name and a short preview. Off sends the generic text. Default on.
     pub show_push_content: bool,
+    /// "Allow browser setup from the web": a web device with Control may turn a Mono's browser
+    /// on or raise it (profile, trust level, origins), each time with a fresh passkey ticket
+    /// (`mono::browser::web_setup`). Off by default. Lowering never needs it.
+    pub remote_browser_setup: bool,
 }
 
 impl Default for PolicyFlags {
@@ -98,6 +102,7 @@ impl Default for PolicyFlags {
             remote_cloud_start: false,
             remote_approvals: false,
             show_push_content: true,
+            remote_browser_setup: false,
         }
     }
 }
@@ -144,6 +149,7 @@ static SETTINGS: RwLock<PolicySettings> = RwLock::new(PolicySettings {
         remote_cloud_start: false,
         remote_approvals: false,
         show_push_content: true,
+        remote_browser_setup: false,
     },
     deny_patterns: BTreeMap::new(),
     terminal_devices: BTreeSet::new(),
@@ -483,6 +489,12 @@ pub const METHODS: &[Entry] = &[
     // A card about money is never answered from a device (the app refuses it).
     app("mono.browserApprovals", Class::Read),
     app("mono.answerBrowserApproval", Class::Control),
+    // A Mono's browser settings from a web device (`mono::browser::web_setup`). Both are Control:
+    // reading lists the desktop's Ardia profiles (ids and names only). An update that lowers is
+    // allowed with Control alone; one that raises also needs the desktop's "Allow browser setup
+    // from the web" and a fresh passkey ticket the host checks before the app sees the call.
+    app("mono.browserSettings", Class::Control),
+    app("mono.browserUpdate", Class::Control),
     // The Chief (a Mono that commands sessions). Reading its profile and proposals is a read. Edit and cancel are
     // Control. Send is Control AND the desktop's own "Allow Send from the web" setting of the Chief
     // (`chief_send_allowed`): the app checks that setting, so it can never be widened by the device.
@@ -1157,6 +1169,15 @@ pub fn device_capabilities(flags: &PolicyFlags, device: &Device) -> Vec<String> 
         if device.permission == Permission::Control && !hidden("monoReset") {
             list.push("monoReset".to_owned());
         }
+        // A Mono's browser settings: a Control device may read them and lower them (the remote
+        // kill-switch). Raising them is advertised only while the desktop's "Allow browser setup
+        // from the web" is on, and each raise still needs a fresh passkey ticket.
+        if device.permission == Permission::Control && !hidden("monoBrowser") {
+            list.push("monoBrowser".to_owned());
+            if flags.remote_browser_setup && !hidden("monoBrowserSetup") {
+                list.push("monoBrowserSetup".to_owned());
+            }
+        }
     }
     if device.kind == DeviceKind::Web
         && device.permission == Permission::Control
@@ -1486,6 +1507,7 @@ mod tests {
         remote_cloud_start: true,
         remote_approvals: true,
         show_push_content: true,
+        remote_browser_setup: true,
     };
 
     fn code(result: Result<(), Denial>) -> Option<Code> {
@@ -2142,6 +2164,7 @@ mod tests {
             remote_cloud_start: cloud,
             remote_approvals: false,
             show_push_content: true,
+            remote_browser_setup: false,
         };
         assert_eq!(
             capabilities_with(&flags(false, true), false),
@@ -2643,6 +2666,17 @@ mod tests {
         assert!(!has(&phone, "monoReset") && !has(&phone, "monoEmoji"));
         assert!(has(&web_control, "visualControls") && has(&web_read, "visualControls"));
         assert!(!has(&phone, "visualControls"));
+        // Browser settings: read and lower with Control; raise only with the desktop's toggle on.
+        assert!(has(&web_control, "monoBrowser") && !has(&web_control, "monoBrowserSetup"));
+        assert!(!has(&web_read, "monoBrowser") && !has(&phone, "monoBrowser"));
+        let on = PolicyFlags {
+            remote_browser_setup: true,
+            ..PolicyFlags::default()
+        };
+        let caps = |device: &Device| device_capabilities(&on, device);
+        assert!(caps(&web_control).iter().any(|c| c == "monoBrowserSetup"));
+        assert!(!caps(&web_read).iter().any(|c| c == "monoBrowserSetup"));
+        assert!(!caps(&phone).iter().any(|c| c == "monoBrowserSetup"));
     }
 
     #[test]

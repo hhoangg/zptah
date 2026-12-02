@@ -2325,6 +2325,39 @@ mod seam {
         );
     }
 
+    #[test]
+    fn a_mono_browser_ticket_goes_to_its_own_route_and_counts_only_on_200() {
+        let verify = |status: u16| {
+            let handler: Handler = Arc::new(move |_| (status, r#"{"ok":true}"#.into()));
+            let stub = world(handler, false);
+            let base = format!("http://127.0.0.1:{}", stub.hub.port);
+            let check =
+                desktop_api::verify_mono_browser_ticket(&base, TOKEN, "dev-1", "tkt", "mono-1");
+            let sent = stub
+                .hub
+                .requests("POST", "/api/desktop/grants/dev-1/mono-browser-ticket");
+            (check, sent)
+        };
+        let (check, sent) = verify(200);
+        assert_eq!(check, TicketCheck::Accepted);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].auth, bearer());
+        assert_eq!(sent[0].body["ticket"], "tkt");
+        assert_eq!(sent[0].body["monoId"], "mono-1");
+        assert_eq!(verify(404).0, TicketCheck::Rejected);
+        assert_eq!(verify(500).0, TicketCheck::Unreachable);
+        assert_eq!(
+            desktop_api::verify_mono_browser_ticket(
+                "http://127.0.0.1:1",
+                TOKEN,
+                "../x",
+                "tkt",
+                "mono-1"
+            ),
+            TicketCheck::NoIdentity
+        );
+    }
+
     #[tokio::test]
     async fn a_web_device_that_leaves_is_revoked_and_never_comes_back_as_pending() {
         use crate::mobile::web_link::desktop_api::ServerGrant;

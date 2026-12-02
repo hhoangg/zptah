@@ -812,6 +812,8 @@
       "slashCommands",
       "monoEmoji",
       "monoReset",
+      "monoBrowser",
+      "monoBrowserSetup",
       "visualControls",
       "workflows"
     ],
@@ -840,6 +842,8 @@
           "slashCommands",
           "monoEmoji",
           "monoReset",
+          "monoBrowser",
+          "monoBrowserSetup",
           "visualControls",
           "workflows"
         ],

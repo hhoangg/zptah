@@ -1,18 +1,22 @@
 // F-75: create a Mono, made in one go as a messaging app makes a contact: its look picked here (name, one of 10
 // mascots, one of 9 colours), then Create runs `mono.create` and `mono.update` with that look and opens the
 // chat. Control devices only and only when the desktop advertises `monoTools`: the caller (MonoHome) does not
-// mount it otherwise.
+// mount it otherwise. When the desktop allows browser setup from the web, "Use the browser" adds a step after Create
+// that chooses a profile and turns the browser on with a passkey (MonoBrowserSetup.tsx).
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useRef, useState } from "react";
 import { catalogKey, useLinkMutation } from "@/data";
 import { cn } from "@/lib/utils";
+import { useCapability } from "@/version";
 import { Button } from "@/ui/button";
+import { Checkbox } from "@/ui/Checkbox";
 import { Icon } from "@/ui/Icon";
 import { Input } from "@/ui/input";
 import { Notice } from "@/ui/Notice";
 import { ResponsiveOverlay } from "@/ui/ResponsiveOverlay";
 import { MONO_MASCOT_NAMES, MONO_NAME_MAX, MONO_SWATCHES, MONO_SWATCH_NAMES, randomLook } from "./monoLook";
+import { BrowserEnableStep, useMonoBrowserAvailable } from "./MonoBrowserSetup";
 import { MonoMascot } from "./MonoMascot";
 import { RadioGroup, radioTabIndex } from "./RadioGroup";
 
@@ -38,6 +42,16 @@ function Form({ desktopId, onClose }: { desktopId: string; onClose: () => void }
   const created = useRef<string | null>(null);
   const busy = create.isPending || update.isPending;
   const ready = name.trim().length > 0 && !busy;
+  const browserAvailable = useMonoBrowserAvailable();
+  const browserSetup = useCapability("monoBrowserSetup");
+  const offerBrowser = browserAvailable && browserSetup;
+  const [useBrowser, setUseBrowser] = useState(false);
+  // The Mono made with "Use the browser" ticked: the dialog then shows the browser step for it.
+  const [browserFor, setBrowserFor] = useState<string | null>(null);
+  const openChat = (monoId: string) => {
+    onClose();
+    void navigate({ to: "/d/$desktopId/monos/$monoId", params: { desktopId, monoId } });
+  };
 
   const submit = async () => {
     if (!ready) return;
@@ -47,13 +61,18 @@ function Form({ desktopId, onClose }: { desktopId: string; onClose: () => void }
       created.current = monoId;
       await update.mutateAsync({ monoId, name: name.trim(), mascot: look.mascot, color: look.color });
       await queryClient.invalidateQueries({ queryKey: catalogKey(desktopId) });
-      onClose();
-      void navigate({ to: "/d/$desktopId/monos/$monoId", params: { desktopId, monoId } });
+      if (offerBrowser && useBrowser) {
+        setBrowserFor(monoId);
+        return;
+      }
+      openChat(monoId);
     } catch (failure) {
       void queryClient.invalidateQueries({ queryKey: catalogKey(desktopId) });
       setError(failure instanceof Error && failure.message ? failure.message : "Could not create a Mono.");
     }
   };
+
+  if (browserFor) return <BrowserEnableStep desktopId={desktopId} monoId={browserFor} onDone={() => openChat(browserFor)} />;
 
   return (
     <form
@@ -109,6 +128,7 @@ function Form({ desktopId, onClose }: { desktopId: string; onClose: () => void }
           );
         })}
       </RadioGroup>
+      {offerBrowser ? <Checkbox label="Use the browser" checked={useBrowser} disabled={busy} onChange={(event) => setUseBrowser(event.target.checked)} className="min-h-9" /> : null}
       {error ? <Notice variant="error">{error}</Notice> : null}
       <div className="flex flex-col-reverse gap-2 min-[40rem]:flex-row min-[40rem]:justify-end">
         <Button type="button" variant="ghost" disabled={busy} onClick={onClose}>

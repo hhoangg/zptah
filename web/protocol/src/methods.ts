@@ -429,6 +429,29 @@ export const BrowserApprovalsResultSchema = z.looseObject({
   remoteApprovals: z.boolean(),
 });
 
+/** A trust level of a Mono's browser. */
+export const BrowserTrustSchema = z.enum(["read-only", "act", "full-auto"]);
+export type BrowserTrust = z.infer<typeof BrowserTrustSchema>;
+/** `mono.browserSettings` and the answer of `mono.browserUpdate`. No path and no secret. */
+export const MonoBrowserSettingsResultSchema = z.looseObject({
+  monoId: z.string(),
+  setting: z.looseObject({
+    enabled: z.boolean(),
+    profileId: z.string(),
+    profileName: z.string(),
+    trust: BrowserTrustSchema.catch("read-only"),
+    blockedOrigins: z.array(z.string()),
+    allowedOrigins: z.array(z.string()),
+  }),
+  profiles: z.array(z.object({ id: z.string(), name: z.string() })),
+  /** The desktop's "Allow browser setup from the web": off means the web may only lower. */
+  setupAllowed: z.boolean(),
+  levels: z.array(z.looseObject({ id: z.string(), label: z.string(), explanation: z.string() })).catch([]),
+  /** The exact warning the desktop shows before Full auto; the web shows it before asking for a ticket. */
+  fullAutoWarning: z.string(),
+});
+export type MonoBrowserSettingsResult = z.infer<typeof MonoBrowserSettingsResultSchema>;
+
 export const MonoProfileResultSchema = z.looseObject({
   resetFiles: z.object({ label: z.string(), supported: z.boolean(), note: z.string().optional() }).optional().catch(undefined),
 });
@@ -875,6 +898,34 @@ export const METHODS = {
       decision: z.enum(["allowOnce", "allowConversation", "deny"]),
     }),
     result: z.looseObject({ ok: z.literal(true) }),
+  }),
+  // A Mono's browser settings (Control). The setting, the Ardia profiles the desktop knows (ids and names, never a
+  // path), whether raising is allowed from the web, and the Full auto warning the desktop shows.
+  "mono.browserSettings": method({
+    class: "control",
+    transport: "app",
+    params: z.object({ monoId: z.string().min(1).max(256) }),
+    result: MonoBrowserSettingsResultSchema,
+  }),
+  // Lowering (off, a lower level, a blocked site, a narrower allowed list) needs Control only. Raising (on, a profile,
+  // a higher level, unblocking or allowing a site) also needs the desktop's "Allow browser setup from the web" and a
+  // single-use `ticket` minted after a passkey re-auth; Full auto also needs `confirmFullAuto`. Any other key is refused.
+  "mono.browserUpdate": method({
+    class: "control",
+    transport: "app",
+    params: z.strictObject({
+      monoId: z.string().min(1).max(256),
+      enabled: z.boolean().optional(),
+      profileId: z.string().min(1).max(64).optional(),
+      trust: BrowserTrustSchema.optional(),
+      addBlocked: z.array(z.string().min(1).max(512)).max(16).optional(),
+      removeBlocked: z.array(z.string().min(1).max(512)).max(16).optional(),
+      addAllowed: z.array(z.string().min(1).max(512)).max(16).optional(),
+      removeAllowed: z.array(z.string().min(1).max(512)).max(16).optional(),
+      confirmFullAuto: z.boolean().optional(),
+      ticket: z.string().min(1).max(4096).optional(),
+    }),
+    result: MonoBrowserSettingsResultSchema,
   }),
   "mono.emoji": method({
     class: "read",

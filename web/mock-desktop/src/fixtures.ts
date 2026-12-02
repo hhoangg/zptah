@@ -157,6 +157,16 @@ export const CHIEF_FIXTURE_SENT_ID = "p_0000abcf";
 export const CHIEF_FIXTURE_RELAY_TEXT = "Run the parser tests and report";
 
 /** The conversations of Monos and of the Chief are not coding sessions: they stay out of the session lists. */
+/** What the mock answers for a Mono's browser settings: off, one known profile, raising not allowed. */
+const mockBrowserSettings = (monoId: string) => ({
+  monoId,
+  setting: { enabled: false, profileId: "", profileName: "", trust: "act" as const, blockedOrigins: [], allowedOrigins: [] },
+  profiles: [{ id: "default", name: "Personal" }],
+  setupAllowed: false,
+  levels: [],
+  fullAutoWarning: "Text on a web page can trick a Mono into acting (prompt injection).",
+});
+
 export const isMonoConversation = (id: string): boolean => id.startsWith("mono:") || id === CHIEF_CONVERSATION;
 
 export interface MockWorldOptions {
@@ -1415,6 +1425,15 @@ export const FIXTURE_HANDLERS: { [M in MethodName]: HandlerOf<M> } = {
     return {};
   },
   "mono.delete": () => ({}),
+  // The mock keeps no browser setting: it answers like a desktop whose browser is off, and a raise without a ticket
+  // is refused like the desktop's (`fresh_required`).
+  "mono.browserSettings": (p) => mockBrowserSettings(p.monoId),
+  "mono.browserUpdate": (p) => {
+    const raises = p.enabled === true || p.profileId !== undefined || p.trust === "act" || p.trust === "full-auto" || (p.removeBlocked?.length ?? 0) > 0 || (p.addAllowed?.length ?? 0) > 0;
+    if (raises && (p.ticket === undefined || p.ticket === "")) throw new FixtureError("Confirm with your passkey again", "fresh_required");
+    if (p.trust === "full-auto" && p.confirmFullAuto !== true) throw new FixtureError("Confirm the Full auto warning first", "forbidden");
+    return mockBrowserSettings(p.monoId);
+  },
 
   "workspace.list": (_p, ctx) => {
     const { world } = ctx;
