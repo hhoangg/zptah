@@ -20,6 +20,7 @@ pub mod output;
 pub mod risk;
 pub mod server;
 pub mod soul_rules;
+pub mod status;
 pub mod trust;
 pub use trust::BrowserLevel;
 
