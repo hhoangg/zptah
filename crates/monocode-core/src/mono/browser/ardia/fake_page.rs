@@ -852,8 +852,20 @@ impl PointFake {
             && !top.canvas
             && !matches!(
                 top.tag.to_uppercase().as_str(),
-                "IMG" | "INPUT" | "SELECT" | "TEXTAREA" | "HR" | "BR" | "SVG" | "VIDEO" | "AUDIO"
-                    | "CANVAS" | "PROGRESS" | "METER" | "HTML" | "BODY"
+                "IMG"
+                    | "INPUT"
+                    | "SELECT"
+                    | "TEXTAREA"
+                    | "HR"
+                    | "BR"
+                    | "SVG"
+                    | "VIDEO"
+                    | "AUDIO"
+                    | "CANVAS"
+                    | "PROGRESS"
+                    | "METER"
+                    | "HTML"
+                    | "BODY"
             )
             && top.rect[2] >= 4.0
             && top.rect[3] >= 4.0;

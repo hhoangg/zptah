@@ -8,9 +8,9 @@ use super::pointer::scripts::{
     is_pointer_gate_script, CLICKABLE_SCRIPT, HOVER_SCRIPT, PROBE_SCRIPT,
 };
 use super::tests::no_limits;
-use crate::mono::browser::gate::Upstream;
 use super::upstream::{tool_definitions, POINTER_TOOLS};
 use crate::mono::browser::copy::{ActionDesc, PointTarget};
+use crate::mono::browser::gate::Upstream;
 use crate::mono::browser::risk::Category;
 use crate::mono::browser::trust::approval::UserAnswer;
 use crate::mono::browser::BrowserLevel;
@@ -781,7 +781,7 @@ fn a_nameless_textless_host_with_a_size_is_blind_but_a_named_one_is_not() {
 
 #[test]
 fn a_drop_target_that_changes_with_the_button_down_cancels_the_drag() {
-    let a = pa(BrowserLevel::Act, drag_page());
+    let a = pa(BrowserLevel::Act, page_with(vec![]));
     calibrated(&a);
     // The probes of one drag: both ends, both ends again, the two moves, then the drop check (7).
     a.r.runner.lock().pt.point_hooks.insert(
@@ -800,7 +800,10 @@ fn a_drop_target_that_changes_with_the_button_down_cancels_the_drag() {
         "browser_drag",
         json!({"from": {"x": 750, "y": 130}, "to": {"x": 800, "y": 350}}),
     );
-    assert!(error && text == "the element changed, take a new snapshot", "{text}");
+    assert!(
+        error && text == "the element changed, take a new snapshot",
+        "{text}"
+    );
     let st = a.r.runner.lock();
     assert!(
         st.act_sent.iter().any(|c| c == &["press", "Escape"]),
@@ -809,8 +812,9 @@ fn a_drop_target_that_changes_with_the_button_down_cancels_the_drag() {
     );
     assert!(st.pt.clicks.is_empty());
     assert!(
-        st.pt.drops.iter().all(|(_, to)| to.as_deref() != Some("html:1>body:2>div:9")
-            && to.as_deref() != Some(UL)),
+        st.pt.drops.iter().all(
+            |(_, to)| to.as_deref() != Some("html:1>body:2>div:9") && to.as_deref() != Some(UL)
+        ),
         "the button was released away from the drop target: {:?}",
         st.pt.drops
     );
@@ -845,7 +849,11 @@ fn dropping_into_a_contenteditable_is_typing_text_the_gate_cannot_see() {
 #[test]
 fn dropping_onto_a_list_after_a_foreign_read_is_not_tainted() {
     let a = pa(BrowserLevel::Act, drag_page());
-    a.up.note_read(0, "https://mail.example/inbox", "confidential statement reference 1234567890");
+    a.up.note_read(
+        0,
+        "https://mail.example/inbox",
+        "confidential statement reference 1234567890",
+    );
     let (error, text) = a.call(
         "browser_drag",
         json!({"from": {"x": 750, "y": 130}, "to": {"x": 800, "y": 350}}),
@@ -878,7 +886,12 @@ fn dropping_on_an_upload_zone_by_name_or_next_to_a_file_input_always_asks() {
 }
 
 /// Stops the turn while the call that is hanging is in flight, and returns the call's answer.
-fn stop_while_hanging(a: &Act, needle: &str, tool: &str, args: serde_json::Value) -> String {
+fn stop_while_hanging(
+    a: &Act,
+    needle: &str,
+    tool: &'static str,
+    args: serde_json::Value,
+) -> String {
     a.r.runner.lock().hang_on = Some(needle.into());
     let worker = std::thread::spawn({
         let up = a.up.clone();
@@ -899,13 +912,24 @@ fn released_away_from_the_source(a: &Act) {
         "{:?}",
         st.act_sent
     );
-    assert!(st.pt.clicks.is_empty(), "the source was clicked: {:?}", st.pt.clicks);
+    assert!(
+        st.pt.clicks.is_empty(),
+        "the source was clicked: {:?}",
+        st.pt.clicks
+    );
     let n = st.pt.log.len();
     assert!(n >= 2, "{:?}", st.pt.log);
-    assert!(st.pt.log[n - 2].starts_with("mouse move"), "{:?}", st.pt.log);
+    assert!(
+        st.pt.log[n - 2].starts_with("mouse move"),
+        "{:?}",
+        st.pt.log
+    );
     assert_eq!(st.pt.log[n - 1], "mouse up left", "{:?}", st.pt.log);
     assert!(
-        st.pt.drops.iter().all(|(_, to)| to.as_deref() != Some(UL) && to.as_deref() != Some(LI)),
+        st.pt
+            .drops
+            .iter()
+            .all(|(_, to)| to.as_deref() != Some(UL) && to.as_deref() != Some(LI)),
         "{:?}",
         st.pt.drops
     );
@@ -913,7 +937,7 @@ fn released_away_from_the_source(a: &Act) {
 
 #[test]
 fn a_stop_in_the_middle_of_a_drag_releases_the_button_away_from_the_source() {
-    let a = pa(BrowserLevel::Act, drag_page());
+    let a = pa(BrowserLevel::Act, page_with(vec![]));
     calibrated(&a);
     let text = stop_while_hanging(
         &a,
@@ -927,7 +951,7 @@ fn a_stop_in_the_middle_of_a_drag_releases_the_button_away_from_the_source() {
 
 #[test]
 fn a_stop_during_the_press_itself_still_releases_the_button() {
-    let a = pa(BrowserLevel::Act, drag_page());
+    let a = pa(BrowserLevel::Act, page_with(vec![]));
     calibrated(&a);
     let text = stop_while_hanging(
         &a,
@@ -940,18 +964,25 @@ fn a_stop_during_the_press_itself_still_releases_the_button() {
 }
 
 #[test]
-fn a_lost_ardia_during_the_press_still_runs_the_release_sequence() {
-    let a = pa(BrowserLevel::Act, drag_page());
+fn a_timed_out_press_still_runs_the_release_sequence() {
+    let a = pa(BrowserLevel::Act, page_with(vec![]));
     calibrated(&a);
-    a.r.runner.lock().pt.fail_mouse = Some(("down".into(), FailKind::Gone));
+    a.r.runner.lock().pt.fail_mouse = Some(("down".into(), FailKind::Timeout));
     let (error, text) = a.call(
         "browser_drag",
         json!({"from": {"x": 750, "y": 130}, "to": {"x": 800, "y": 350}}),
     );
     assert!(error && text.contains("NOT repeated"), "{text}");
     let st = a.r.runner.lock();
-    assert!(st.act_sent.iter().any(|c| c == &["press", "Escape"]), "{:?}", st.act_sent);
-    assert_eq!(st.pt.log.iter().filter(|l| *l == "mouse down left").count(), 1);
+    assert!(
+        st.act_sent.iter().any(|c| c == &["press", "Escape"]),
+        "{:?}",
+        st.act_sent
+    );
+    assert_eq!(
+        st.pt.log.iter().filter(|l| *l == "mouse down left").count(),
+        1
+    );
 }
 
 #[test]

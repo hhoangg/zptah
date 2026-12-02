@@ -1264,8 +1264,14 @@ fn the_point_script_looks_for_closed_shadow_hosts_editable_regions_and_file_zone
     // A closed root hides itself: the script flags custom element tags and nameless leaves.
     assert!(s.contains(r#"indexOf("-")>0"#), "custom element tag");
     assert!(s.contains("customElements"), "registered custom element");
-    assert!(s.contains("H(T)||(I&&H(I))||((!I||cov)&&N(T))"), "shadow flag");
-    assert!(s.contains(r#"ce:g(e,"isContentEditable")===true"#), "editable");
+    assert!(
+        s.contains("H(T)||(I&&H(I))||((!I||cov)&&N(T))"),
+        "shadow flag"
+    );
+    assert!(
+        s.contains(r#"ce:g(e,"isContentEditable")===true"#),
+        "editable"
+    );
     assert!(s.contains("fl:W(e)"), "file zone");
     assert!(s.contains("input[type=file]"));
 }
@@ -1273,7 +1279,10 @@ fn the_point_script_looks_for_closed_shadow_hosts_editable_regions_and_file_zone
 #[test]
 fn a_point_reply_without_the_editable_and_file_fields_is_not_read() {
     let mut v: Value = serde_json::from_str(POINT_BUTTON).unwrap();
-    let result = v["data"]["result"].as_str().unwrap().replace("\"ce\":false,", "");
+    let result = v["data"]["result"]
+        .as_str()
+        .unwrap()
+        .replace("\"ce\":false,", "");
     v["data"]["result"] = json!(result);
     assert_eq!(parse_point(&v).unwrap_err(), Unresolved::NoReply);
 }
