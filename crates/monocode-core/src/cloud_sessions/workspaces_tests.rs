@@ -1426,6 +1426,43 @@ fn sandboxes_are_listed_as_the_projects_docker_account_not_the_machine_login() {
 }
 
 #[test]
+fn a_recorded_sandbox_the_cloud_no_longer_lists_is_forgotten_but_only_after_a_good_listing() {
+    let fx = full();
+    use_account(&fx, "acctone");
+    let gone = CloudRef::sandbox("monoptah-fix-login-a1b2c3");
+    let kept = CloudRef::sandbox("monoptah-acct-a11111");
+    {
+        let store = fx.store.lock().unwrap();
+        for name in [&gone.name, &kept.name] {
+            crate::sandboxes::account::pin(&store, name, Some("acctone")).unwrap();
+        }
+    }
+    add_session(&fx.store, PROJECT, &kept);
+    {
+        let mut boxes = fx.sbx.boxes.lock().unwrap();
+        boxes.clear();
+        boxes.push(bx_in("acctone", "sbx_a", &kept.name, "running"));
+    }
+    // The listing fails: nothing is known, nothing is dropped.
+    fx.sbx.ls_fail.lock().unwrap().insert(
+        Some("acctone".to_owned()),
+        sbx_fail("network is unreachable"),
+    );
+    fx.svc.workspaces_overview(PROJECT, true);
+    let pinned = |name: &str| {
+        crate::sandboxes::account::pinned_names(&fx.store.lock().unwrap(), "acctone")
+            .unwrap()
+            .contains(&name.to_owned())
+    };
+    assert!(pinned(&gone.name) && pinned(&kept.name));
+    // A good listing without the sandbox drops its records and leaves the listed one.
+    fx.sbx.ls_fail.lock().unwrap().clear();
+    fx.svc.workspaces_overview(PROJECT, true);
+    assert!(!pinned(&gone.name));
+    assert!(pinned(&kept.name));
+}
+
+#[test]
 fn a_sandbox_bound_to_another_account_adds_that_account_to_the_listing() {
     let fx = full();
     use_account(&fx, "acctone");

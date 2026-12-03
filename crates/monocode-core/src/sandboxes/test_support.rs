@@ -43,6 +43,10 @@ impl AccountSbx {
     pub(crate) fn make_create_ambiguous(&self) {
         self.ambiguous_create.store(true, Ordering::SeqCst);
     }
+    /// Makes the next `ls` fail as if the cloud could not be reached.
+    pub(crate) fn make_next_ls_fail(&self) {
+        self.fail_next_ls.store(true, Ordering::SeqCst);
+    }
     pub(crate) fn calls(&self) -> Vec<Call> {
         self.calls.lock().unwrap().clone()
     }

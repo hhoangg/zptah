@@ -1448,6 +1448,7 @@ impl Render for SettingsView {
                 ]
             })
             .children(self.management_overlay(window, cx))
+            .children(self.docker_removal_overlay(window, cx))
             .children(self.notification_overlay(cx))
             .children(self.mcp_overlay(cx))
             .children(self.fix_overlay(window))

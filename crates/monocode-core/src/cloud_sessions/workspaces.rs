@@ -636,6 +636,9 @@ impl CloudSessions {
             let label = account.as_deref().and_then(|id| self.account_label(id));
             match sandboxes::list(&sandboxes::as_account(&*runner, account.as_deref())) {
                 Ok(list) => {
+                    if let Some(id) = account.as_deref() {
+                        self.drop_vanished_records(id, &list);
+                    }
                     for info in list
                         .into_iter()
                         .filter(|info| info.agent == "shell" && is_ours_by_name(&info.name))
@@ -658,6 +661,32 @@ impl CloudSessions {
                     problem: sandboxes::access_problem(&error),
                 }),
             }
+        }
+    }
+
+    /// Self-heal: a sandbox recorded under account `account` that its own listing (which just
+    /// succeeded) no longer names was deleted outside the app (`sbx --cloud rm`). Its records
+    /// (project, sessions, account pin) would only block removing the account, so they are
+    /// dropped. A sandbox a start is still creating is left alone. Best effort.
+    fn drop_vanished_records(&self, account: &str, listed: &[SandboxInfo]) {
+        let Ok(store) = self.store() else {
+            return;
+        };
+        let Ok(recorded) = sandboxes::account::pinned_names(&store, account) else {
+            return;
+        };
+        let starting: BTreeSet<String> = super::startup::pending_starts(&store)
+            .iter()
+            .filter_map(|record| record.cloud())
+            .map(|cloud| cloud.name)
+            .collect();
+        for name in recorded {
+            if starting.contains(&name) || sandboxes::removal::is_listed(listed, &name) {
+                continue;
+            }
+            let _ = store.forget_cloud(&CloudRef::sandbox(&name));
+            // A pin whose project is long gone is not cleared by forgetting the project.
+            let _ = sandboxes::account::clear_pin(&store, &name);
         }
     }
 

@@ -14,6 +14,7 @@ use monocode_core::{
     cloud_sessions::docker_config::{self, DockerProjectConfig},
     codespaces::{GhOutput, GhRunner},
     docker_accounts::{DockerHub, ExchangeError, Secret},
+    sandboxes::{SbxOutput, SbxRunner},
     store::Store,
 };
 use std::{
@@ -120,12 +121,55 @@ impl GhRunner for FakeGh {
     }
 }
 
+/// A fake `sbx`: `ls` lists `boxes` (id, name) whatever the account, or fails when `ls_fails`;
+/// `rm --force ID` removes one. Nothing else is expected.
+#[derive(Default)]
+struct FakeSbx {
+    boxes: Mutex<Vec<(String, String)>>,
+    ls_fails: Mutex<bool>,
+    removed: Mutex<Vec<String>>,
+}
+impl SbxRunner for FakeSbx {
+    fn run(&self, args: &[String], _: Option<&str>) -> Result<SbxOutput, String> {
+        let ok = |stdout: String| {
+            Ok(SbxOutput {
+                success: true,
+                stdout,
+                stderr: String::new(),
+            })
+        };
+        match args.iter().find(|a| !a.starts_with('-')).map(String::as_str) {
+            Some("ls") if *self.ls_fails.lock().unwrap() => Err("network is unreachable".into()),
+            Some("ls") => ok(serde_json::to_string(
+                &self
+                    .boxes
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|(id, name)| {
+                        serde_json::json!({"id": id, "name": name, "agent": "shell", "state": "running"})
+                    })
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap()),
+            Some("rm") => {
+                let id = args.iter().find(|a| a.starts_with("sbx_")).unwrap().clone();
+                self.boxes.lock().unwrap().retain(|(b, _)| *b != id);
+                self.removed.lock().unwrap().push(id);
+                ok(String::new())
+            }
+            other => panic!("unexpected sbx call {other:?}"),
+        }
+    }
+}
+
 struct World {
     root: TempDir,
     home: TempDir,
     store: Database,
     hub: Arc<FakeHub>,
     gh: Arc<FakeGh>,
+    sbx: Arc<FakeSbx>,
     /// Programs the fake lookup cannot find. Per world, so tests can run in parallel.
     missing: Arc<Mutex<Vec<String>>>,
 }
@@ -140,6 +184,7 @@ impl World {
             store: Arc::new(Mutex::new(store)),
             hub: FakeHub::new(Reply::Sandbox),
             gh: FakeGh::new(Ok(AUTH_OK)),
+            sbx: Arc::new(FakeSbx::default()),
             missing: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -148,6 +193,7 @@ impl World {
         CloudServices {
             hub: self.hub.clone(),
             gh: self.gh.clone(),
+            sbx: self.sbx.clone(),
             home: Some(self.home.path().to_owned()),
             resolve: Arc::new(move |name| {
                 (!missing.lock().unwrap().iter().any(|m| m == name))
@@ -788,134 +834,184 @@ fn save_is_disabled_while_the_token_is_checked(cx: &mut TestAppContext) {
     assert_eq!(world.hub.calls.lock().unwrap().len(), 1);
 }
 
-#[gpui::test]
-fn remove_is_refused_while_a_project_uses_the_account(cx: &mut TestAppContext) {
-    let world = World::new();
-    let window = open(&world, cx);
-    let visual = &mut VisualTestContext::from_window(window.into(), cx);
-    visual.refresh().unwrap();
-    add_account(&window, visual, "octo-dev", PAT);
-    let id = window
+fn first_id(window: &WindowHandle<SettingsView>, visual: &mut VisualTestContext) -> String {
+    window
         .update(visual, |view, _, _| match &view.cloud.docker.list {
             pages::cloud_docker::AccountList::Ready(rows) => rows[0].summary.id.clone(),
             _ => panic!("not loaded"),
         })
-        .unwrap();
-    world.use_account("/work/app", &id);
-    world.use_account("/work/second", &id);
-    // The page reads the projects again when the section opens.
+        .unwrap()
+}
+
+/// The lines the open remove dialog shows.
+fn removal_plan(
+    window: &WindowHandle<SettingsView>,
+    visual: &mut VisualTestContext,
+) -> monocode_core::sandboxes::removal::RemovalPlan {
     window
-        .update(visual, |view, _, cx| view.refresh_cloud(cx))
-        .unwrap();
-    settle(visual);
-    click(visual, "docker-remove-octo-dev");
-    assert!(has(visual, "docker-remove-panel"));
-    assert!(has(visual, "docker-remove-message"));
-    assert!(
-        !has(visual, "docker-remove-confirm"),
-        "an account in use cannot be confirmed away"
-    );
-    let users = window
         .update(visual, |view, _, _| match &view.cloud.docker.removal {
             Some(pages::cloud_docker::Removal {
-                stage: pages::cloud_docker::RemoveStage::Refused(users),
+                stage: pages::cloud_docker::RemoveStage::Confirm(plan),
                 ..
-            }) => users.clone(),
-            _ => panic!("expected a refusal"),
+            }) => plan.clone(),
+            _ => panic!("expected the confirmation"),
         })
-        .unwrap();
-    assert_eq!(users, ["app", "second"]);
-    click(visual, "docker-remove-cancel");
-    assert_eq!(account_ids(&window, visual), ["octo-dev"]);
-
-    // A project that picks the account between the click and the confirmation still blocks.
-    world.use_account("/work/app", "someone-else");
-    world.use_account("/work/second", "someone-else");
-    window
-        .update(visual, |view, _, cx| view.refresh_cloud(cx))
-        .unwrap();
-    settle(visual);
-    click(visual, "docker-remove-octo-dev");
-    assert!(has(visual, "docker-remove-confirm"));
-    world.use_account("/work/third", &id);
-    click(visual, "docker-remove-confirm");
-    assert_eq!(account_ids(&window, visual), ["octo-dev"]);
-    let refused = window
-        .update(visual, |view, _, _| {
-            matches!(
-                view.cloud.docker.removal,
-                Some(pages::cloud_docker::Removal {
-                    stage: pages::cloud_docker::RemoveStage::Refused(_),
-                    ..
-                })
-            )
-        })
-        .unwrap();
-    assert!(refused);
+        .unwrap()
 }
 
 #[gpui::test]
-fn remove_is_refused_while_a_sandbox_lives_in_the_account(cx: &mut TestAppContext) {
+fn remove_is_never_blocked_and_resets_projects_and_drops_stale_sandbox_records(
+    cx: &mut TestAppContext,
+) {
     let world = World::new();
     let window = open(&world, cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     visual.refresh().unwrap();
     add_account(&window, visual, "octo-dev", PAT);
-    let id = window
-        .update(visual, |view, _, _| match &view.cloud.docker.list {
-            pages::cloud_docker::AccountList::Ready(rows) => rows[0].summary.id.clone(),
-            _ => panic!("not loaded"),
-        })
+    let id = first_id(&window, visual);
+    world.use_account("/work/app", &id);
+    world.use_account("/work/second", &id);
+    // Two sandboxes were recorded, and the cloud no longer lists either (deleted outside).
+    world.pin_sandbox("box-1", &id);
+    world.pin_sandbox("box-2", &id);
+    window
+        .update(visual, |view, _, cx| view.refresh_cloud(cx))
         .unwrap();
-    // No project names the account, but a sandbox was created in it.
+    settle(visual);
+    click(visual, "docker-remove-octo-dev");
+    assert!(has(visual, "docker-remove-dialog"));
+    assert!(
+        has(visual, "docker-remove-confirm"),
+        "an account in use can be removed"
+    );
+    assert!(
+        !has(visual, "docker-remove-delete-confirm"),
+        "nothing is left to delete"
+    );
+    let plan = removal_plan(&window, visual);
+    assert_eq!(plan.projects, ["/work/app", "/work/second"]);
+    assert_eq!(plan.stale, ["box-1", "box-2"]);
+    assert!(plan.live.is_empty());
+    click(visual, "docker-remove-confirm");
+    assert!(account_ids(&window, visual).is_empty());
+    assert!(!has(visual, "docker-remove-dialog"));
+    let store = world.store.lock().unwrap();
+    let configs = docker_config::load_all(&store).unwrap();
+    assert_eq!(configs["/work/app"].docker_account, None);
+    assert_eq!(configs["/work/second"].docker_account, None);
+    assert!(
+        monocode_core::sandboxes::account::pinned_names(&store, &id)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        store
+            .remote_projects()
+            .unwrap()
+            .values()
+            .all(|p| p.sandbox.is_none())
+    );
+    drop(store);
+}
+
+#[gpui::test]
+fn a_sandbox_still_on_the_cloud_is_warned_about_and_can_be_deleted_first(cx: &mut TestAppContext) {
+    let world = World::new();
+    let window = open(&world, cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.refresh().unwrap();
+    add_account(&window, visual, "octo-dev", PAT);
+    let id = first_id(&window, visual);
+    world.pin_sandbox("box-live", &id);
+    world
+        .sbx
+        .boxes
+        .lock()
+        .unwrap()
+        .push(("sbx_live1".into(), "box-live".into()));
+    window
+        .update(visual, |view, _, cx| view.refresh_cloud(cx))
+        .unwrap();
+    settle(visual);
+    click(visual, "docker-remove-octo-dev");
+    let plan = removal_plan(&window, visual);
+    assert_eq!(plan.live.len(), 1);
+    assert!(has(visual, "docker-remove-delete-confirm"));
+    assert!(has(visual, "docker-remove-confirm"));
+    let warning = pages::cloud_docker::consequences_for_test("octo-dev", &plan).join("\n");
+    assert!(warning.contains("keep running and billing"), "{warning}");
+    click(visual, "docker-remove-delete-confirm");
+    assert_eq!(*world.sbx.removed.lock().unwrap(), ["sbx_live1"]);
+    assert!(account_ids(&window, visual).is_empty());
+}
+
+#[gpui::test]
+fn remove_without_deleting_leaves_the_sandbox_running_and_cancel_changes_nothing(
+    cx: &mut TestAppContext,
+) {
+    let world = World::new();
+    let window = open(&world, cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.refresh().unwrap();
+    add_account(&window, visual, "octo-dev", PAT);
+    let id = first_id(&window, visual);
+    world.use_account("/work/app", &id);
+    world.pin_sandbox("box-live", &id);
+    world
+        .sbx
+        .boxes
+        .lock()
+        .unwrap()
+        .push(("sbx_live1".into(), "box-live".into()));
+    window
+        .update(visual, |view, _, cx| view.refresh_cloud(cx))
+        .unwrap();
+    settle(visual);
+    click(visual, "docker-remove-octo-dev");
+    click(visual, "docker-remove-cancel");
+    assert!(!has(visual, "docker-remove-dialog"));
+    assert_eq!(account_ids(&window, visual), ["octo-dev"]);
+    assert_eq!(
+        docker_config::load_all(&world.store.lock().unwrap()).unwrap()["/work/app"]
+            .docker_account
+            .as_deref(),
+        Some(id.as_str())
+    );
+    click(visual, "docker-remove-octo-dev");
+    click(visual, "docker-remove-confirm");
+    assert!(account_ids(&window, visual).is_empty());
+    assert!(world.sbx.removed.lock().unwrap().is_empty());
+    assert_eq!(
+        world.sbx.boxes.lock().unwrap().len(),
+        1,
+        "the sandbox keeps running"
+    );
+}
+
+#[gpui::test]
+fn an_unreachable_cloud_is_said_and_removal_still_goes_ahead(cx: &mut TestAppContext) {
+    let world = World::new();
+    let window = open(&world, cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.refresh().unwrap();
+    add_account(&window, visual, "octo-dev", PAT);
+    let id = first_id(&window, visual);
     world.pin_sandbox("box-1", &id);
     window
         .update(visual, |view, _, cx| view.refresh_cloud(cx))
         .unwrap();
     settle(visual);
-    let used_by = window
-        .update(visual, |view, _, _| match &view.cloud.docker.list {
-            pages::cloud_docker::AccountList::Ready(rows) => rows[0].used_by.clone(),
-            _ => panic!("not loaded"),
-        })
-        .unwrap();
-    assert_eq!(used_by, ["sandbox box-1"]);
+    *world.sbx.ls_fails.lock().unwrap() = true;
     click(visual, "docker-remove-octo-dev");
+    let plan = removal_plan(&window, visual);
+    assert_eq!(plan.unchecked, ["box-1"]);
+    assert!(plan.stale.is_empty());
     assert!(
-        !has(visual, "docker-remove-confirm"),
-        "an account with a sandbox cannot be confirmed away"
+        !has(visual, "docker-remove-delete-confirm"),
+        "nothing is known to delete"
     );
-    let removal = window
-        .update(visual, |view, _, _| match &view.cloud.docker.removal {
-            Some(pages::cloud_docker::Removal {
-                stage: pages::cloud_docker::RemoveStage::Refused(users),
-                ..
-            }) => users.clone(),
-            _ => panic!("expected a refusal"),
-        })
-        .unwrap();
-    assert_eq!(removal, ["sandbox box-1"]);
-    assert_eq!(account_ids(&window, visual), ["octo-dev"]);
-}
-
-#[gpui::test]
-fn remove_succeeds_when_no_project_uses_the_account(cx: &mut TestAppContext) {
-    let world = World::new();
-    let window = open(&world, cx);
-    let visual = &mut VisualTestContext::from_window(window.into(), cx);
-    visual.refresh().unwrap();
-    add_account(&window, visual, "octo-dev", PAT);
-    click(visual, "docker-remove-octo-dev");
-    assert!(has(visual, "docker-remove-panel"));
-    // Cancel keeps it.
-    click(visual, "docker-remove-cancel");
-    assert!(!has(visual, "docker-remove-panel"));
-    assert_eq!(account_ids(&window, visual), ["octo-dev"]);
-    click(visual, "docker-remove-octo-dev");
     click(visual, "docker-remove-confirm");
     assert!(account_ids(&window, visual).is_empty());
-    assert!(!has(visual, "docker-remove-panel"));
-    assert!(!has(visual, "docker-account-octo-dev"));
 }
 
 #[gpui::test]
@@ -1293,18 +1389,18 @@ fn a_removal_result_for_another_row_is_ignored(cx: &mut TestAppContext) {
         .update(visual, |view, _, cx| {
             let epoch = view.cloud.docker.epoch;
             view.cloud.docker.busy = true;
-            view.docker_removed(epoch, other.clone(), Ok(Ok(())), cx);
+            view.docker_removed(epoch, other.clone(), Ok(Default::default()), cx);
             let removal = view.cloud.docker.removal.as_ref().expect("still open");
             assert_eq!(removal.docker_id, "octo-dev");
             assert!(matches!(
                 removal.stage,
-                pages::cloud_docker::RemoveStage::Confirm
+                pages::cloud_docker::RemoveStage::Confirm(_)
             ));
             view.cloud.docker.busy = true;
             view.docker_removed(epoch, other, Err("boom".into()), cx);
             assert!(matches!(
                 view.cloud.docker.removal.as_ref().unwrap().stage,
-                pages::cloud_docker::RemoveStage::Confirm
+                pages::cloud_docker::RemoveStage::Confirm(_)
             ));
             assert!(!view.cloud.docker.busy);
         })

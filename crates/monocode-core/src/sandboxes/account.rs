@@ -123,27 +123,32 @@ pub fn clear_pin(store: &Store, name: &str) -> Result<(), String> {
         .map_err(|_| "Could not forget which Docker account this sandbox belonged to.".to_string())
 }
 
-/// Names of the live sandboxes (ones the app still has a cloud project for) pinned to
-/// Docker account `account_id`, sorted. They live in that account, so removing it would
-/// strand them even when no project names it.
-pub fn sandboxes_pinned_to(store: &Store, account_id: &str) -> Result<Vec<String>, String> {
-    let live: std::collections::BTreeSet<String> = store
-        .remote_projects()?
-        .into_values()
-        .filter_map(|p| p.sandbox)
-        .collect();
+/// Names of every sandbox recorded as pinned to Docker account `account_id`, sorted, whether
+/// or not the app still has a project for it (a record can outlive its sandbox).
+pub fn pinned_names(store: &Store, account_id: &str) -> Result<Vec<String>, String> {
     let mut found = Vec::new();
     // The keys come back without the prefix: they are the sandbox names.
     for (name, _) in store.settings_with_key_prefix(PIN_PREFIX)? {
-        if !live.contains(&name) {
-            continue;
-        }
         if read_pin(store, &name)?.is_some_and(|pin| pin.account == account_id) {
             found.push(name);
         }
     }
     found.sort();
     Ok(found)
+}
+
+/// Names of the sandboxes the app still has a cloud project for, pinned to Docker account
+/// `account_id`, sorted.
+pub fn sandboxes_pinned_to(store: &Store, account_id: &str) -> Result<Vec<String>, String> {
+    let live: std::collections::BTreeSet<String> = store
+        .remote_projects()?
+        .into_values()
+        .filter_map(|p| p.sandbox)
+        .collect();
+    Ok(pinned_names(store, account_id)?
+        .into_iter()
+        .filter(|name| live.contains(name))
+        .collect())
 }
 
 /// The user-facing error for sandbox `name` when the Docker account it was created with was
