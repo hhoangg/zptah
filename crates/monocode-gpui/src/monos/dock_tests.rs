@@ -157,3 +157,22 @@ fn the_acknowledgment_works_while_no_window_is_open(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(mono_seat(&dock, &id, cx).0, DockState::Idle);
 }
+
+#[gpui::test]
+fn a_dock_started_by_the_preference_follows_the_main_window_display(cx: &mut TestAppContext) {
+    let w = world(cx, "codex");
+    let main = gpui::DisplayId::new(7);
+    // Inside one update, so no render can bind the window and set it again.
+    let seen = w.manager.update(cx, |m, cx| {
+        m.set_dock_main_display_for_test(Some(main));
+        let mut prefs = m.prefs.clone();
+        prefs.dock.agent_dock = true;
+        m.set_preferences(prefs, cx);
+        let dock = m
+            .dock
+            .clone()
+            .expect("the preference started the controller");
+        dock.read(cx).main_display()
+    });
+    assert_eq!(seen, Some(main));
+}

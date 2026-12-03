@@ -53,3 +53,50 @@ fn the_tray_toggle_updates_the_preference_settings_reads(cx: &mut TestAppContext
     tray(visual);
     assert_eq!(dock_on(window, visual), (false, false, false));
 }
+
+#[gpui::test]
+fn reset_position_clears_the_offset_of_the_display_the_dock_is_on(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (window, _, _) = super::tests::window(cx);
+    window
+        .update(cx, |shell, w, cx| {
+            shell.open_settings(Section::AgentDock, w, cx)
+        })
+        .unwrap();
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    let (_, displays) = visual.update(|_, cx| crate::agent_dock::display_infos(cx));
+    assert!(!displays.is_empty(), "the test platform has a display");
+    window
+        .update(visual, |shell, _, _| {
+            shell
+                .workspace
+                .preferences
+                .dock
+                .save_offset(&displays, &displays[0], 0.2);
+            assert_eq!(
+                shell
+                    .workspace
+                    .preferences
+                    .dock
+                    .offset_for(&displays, &displays[0]),
+                0.2
+            );
+        })
+        .unwrap();
+    let button = visual.debug_bounds("settings-agent-dock-reset").unwrap();
+    visual.simulate_click(button.center(), Default::default());
+    visual.run_until_parked();
+    window
+        .update(visual, |shell, _, _| {
+            assert_eq!(
+                shell
+                    .workspace
+                    .preferences
+                    .dock
+                    .offset_for(&displays, &displays[0]),
+                0.5
+            );
+        })
+        .unwrap();
+}

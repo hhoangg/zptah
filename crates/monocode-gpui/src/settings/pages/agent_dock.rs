@@ -1,4 +1,3 @@
-use crate::agent_dock::displays::DisplayId;
 use crate::agent_dock::placement::Edge;
 use crate::agent_dock::settings as dock;
 use crate::settings::{
@@ -11,17 +10,12 @@ use crate::theme::*;
 impl SettingsView {
     pub(super) fn agent_dock_page(
         &mut self,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let prefs = self.prefs.dock.clone();
         let on = prefs.agent_dock;
-        let (ids, displays) = crate::agent_dock::display_infos(cx);
-        // The display of this window is the main one while Settings is open.
-        let main: Option<DisplayId> = window
-            .display(cx)
-            .and_then(|d| ids.iter().position(|id| *id == d.id()))
-            .map(|i| i as DisplayId);
+        let (_, displays) = crate::agent_dock::display_infos(cx);
         let display_options: Vec<(String, SharedString, Option<AnyElement>)> =
             dock::display_options(&prefs.agent_dock_display, &displays)
                 .into_iter()
@@ -35,9 +29,7 @@ impl SettingsView {
         let displays_for_change = displays.clone();
         let reset = secondary_button("agent-dock-reset", "Reset position", false, false)
             .debug_selector(|| "settings-agent-dock-reset".into())
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.update(cx, |p| p.dock.reset_current_position(&displays, main));
-            }));
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::ResetDockPosition)));
         let link = secondary_button("agent-dock-open-monos", "Open Monos", false, false)
             .debug_selector(|| "settings-agent-dock-monos".into())
             .on_click(cx.listener(|this, _, _, cx| {

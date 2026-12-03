@@ -340,6 +340,9 @@ pub(crate) struct Monos {
     failed_reports: HashSet<String>,
     /// The Agent Dock controller, alive only while the dock is on.
     dock: Option<Entity<crate::agent_dock::AgentDock>>,
+    /// The display of the main window, kept so a dock started from Settings or
+    /// the tray (not from a render) still follows it.
+    dock_main_display: Option<gpui::DisplayId>,
     #[cfg(test)]
     dispatch_calls: usize,
     #[cfg(test)]
@@ -432,7 +435,12 @@ impl Monos {
         let on = self.dock_prefs().agent_dock;
         if on && self.dock.is_none() {
             let monos = cx.entity();
-            self.dock = Some(cx.new(|cx| crate::agent_dock::AgentDock::new(&monos, cx)));
+            let main = self.dock_main_display;
+            self.dock = Some(cx.new(|cx| {
+                let mut dock = crate::agent_dock::AgentDock::new(&monos, cx);
+                dock.set_main_display(main, cx);
+                dock
+            }));
         } else if !on && let Some(dock) = self.dock.take() {
             dock.update(cx, |dock, cx| dock.shutdown(cx));
         }
@@ -440,11 +448,26 @@ impl Monos {
     /// Starts or stops the Agent Dock controller with its preference, and tells
     /// it which display the main window is on.
     fn sync_dock(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.dock_main_display = window.display(cx).map(|d| d.id());
         self.sync_dock_controller(cx);
         if let Some(dock) = &self.dock {
-            let display = window.display(cx).map(|d| d.id());
+            let display = self.dock_main_display;
             dock.update(cx, |dock, cx| dock.set_main_display(display, cx));
         }
+    }
+    /// The index (into `agent_dock::display_infos`) of the main window's display:
+    /// the same source of truth the dock follows.
+    pub(crate) fn dock_main_index(
+        &self,
+        cx: &App,
+    ) -> Option<crate::agent_dock::displays::DisplayId> {
+        let (ids, _) = crate::agent_dock::display_infos(cx);
+        let main = self.dock_main_display?;
+        ids.iter().position(|d| *d == main).map(|i| i as u32)
+    }
+    #[cfg(test)]
+    pub(crate) fn set_dock_main_display_for_test(&mut self, id: Option<gpui::DisplayId>) {
+        self.dock_main_display = id;
     }
     /// The tray item: only asks for the flipped preference. The shell stores it
     /// (the same path as the Settings switch), pushes it to Settings and back
@@ -825,7 +848,7 @@ impl Monos {
             persisted_messages,
             failed_reports: HashSet::new(),
             dock: None,
-            #[cfg(test)]
+            dock_main_display: None,
             #[cfg(test)]
             dispatch_calls: 0,
             #[cfg(test)]

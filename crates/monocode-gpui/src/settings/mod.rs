@@ -146,6 +146,8 @@ pub(crate) struct MonoSetting {
 
 pub(crate) enum SettingsEvent {
     WhatsNew,
+    /// "Reset position" on the Agent Dock page: the shell resets the display the dock is on.
+    ResetDockPosition,
     /// Restart the app, so it opens the data the Import page copied in.
     RestartApp,
     CheckAppUpdates,

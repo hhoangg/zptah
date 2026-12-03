@@ -119,6 +119,11 @@ impl AgentDock {
     }
 
     #[cfg(test)]
+    pub(crate) fn main_display(&self) -> Option<gpui::DisplayId> {
+        self.main_display
+    }
+
+    #[cfg(test)]
     pub(crate) fn presentation(&self) -> &DockPresentation {
         &self.presentation
     }
