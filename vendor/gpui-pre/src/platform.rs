@@ -2535,6 +2535,12 @@ pub struct WindowOptions {
     /// The kind of window to create
     pub kind: WindowKind,
 
+    /// Whether the window may become the key window (receive keyboard focus).
+    /// Defaults to `true`. When `false`, a click on the window never takes key from
+    /// another window; mouse events are still delivered. Only has an effect on macOS
+    /// (`canBecomeKeyWindow`); other platforms accept and ignore it.
+    pub can_become_key: bool,
+
     /// Whether the window can be moved by the user. When `false`, the user cannot drag
     /// the window (on macOS this sets `NSWindow.isMovable`, which also disables the
     /// Window-menu tiling items); programmatic moves are still allowed.
@@ -2612,6 +2618,10 @@ pub struct WindowParams {
     /// Whether the window should be movable by the user
     #[cfg_attr(any(target_os = "linux", target_os = "freebsd"), allow(dead_code))]
     pub is_movable: bool,
+
+    /// Whether the window may become the key window (macOS only; ignored elsewhere)
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub can_become_key: bool,
 
     /// Whether the application owns dragging of the (custom) titlebar (macOS only)
     #[cfg_attr(
@@ -2700,6 +2710,7 @@ impl Default for WindowOptions {
             focus: true,
             show: true,
             kind: WindowKind::Normal,
+            can_become_key: true,
             is_movable: true,
             app_owns_titlebar_drag: false,
             inactive_frame_interval: Some(Duration::from_micros(33_333)),
