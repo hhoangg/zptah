@@ -368,7 +368,7 @@ fn reduced_motion_uses_no_ghost_frame_for_open_and_close(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn the_dock_without_a_place_opens_the_panel_as_the_tray_does(cx: &mut TestAppContext) {
+fn the_dock_without_a_place_still_opens_the_dock_panel_so_esc_never_stops(cx: &mut TestAppContext) {
     let s = setup(cx);
     let dock = s.manager.update(cx, |m, cx| {
         let mut prefs = m.prefs.clone();
@@ -378,9 +378,96 @@ fn the_dock_without_a_place_opens_the_panel_as_the_tray_does(cx: &mut TestAppCon
     });
     cx.run_until_parked();
     click(&dock, &s.id, cx);
-    assert!(s.manager.read_with(cx, |m, cx| m.floating_shows(&s.id, cx)));
-    assert!(s.manager.read_with(cx, |m, _| m.dock_panel).is_none());
+    assert_eq!(shown(&s.manager, cx).as_deref(), Some(s.id.as_str()));
+    assert!(s.manager.read_with(cx, |m, _| m.dock_panel).is_some());
     assert!(dock.read_with(cx, |d, _| d.panel_direction()).is_none());
+    make_busy(&s, cx);
+    let panel = s.manager.read_with(cx, |m, _| m.dock_panel).unwrap();
+    cx.simulate_keystrokes(panel.into(), "escape");
+    cx.run_until_parked();
+    assert_eq!(shown(&s.manager, cx), None, "Esc closed the panel");
+    assert!(running(&s, cx), "and did not stop the turn");
+}
+
+#[gpui::test]
+fn two_seat_clicks_in_one_cycle_open_one_dock_panel(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let other = new_mono(cx, &s.manager);
+    cx.run_until_parked();
+    // No park between the two requests: the window of the first is not made yet.
+    s.manager.update(cx, |m, cx| {
+        m.open_floating_at(s.id.clone(), dock_at(200.), cx);
+        m.open_floating_at(other.clone(), dock_at(300.), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(panel_count(&s.manager, cx), 1);
+    assert_eq!(shown(&s.manager, cx).as_deref(), Some(other.as_str()));
+    // And the one panel is the dock's: Esc closes it.
+    make_busy(&s, cx);
+    let panel = s.manager.read_with(cx, |m, _| m.dock_panel).unwrap();
+    cx.simulate_keystrokes(panel.into(), "escape");
+    cx.run_until_parked();
+    assert_eq!(shown(&s.manager, cx), None);
+}
+
+#[gpui::test]
+fn a_reset_ends_the_old_step_loop_so_two_never_run(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let dock = placed_dock(&s, cx);
+    click(&dock, &s.id, cx);
+    let first = dock.read_with(cx, |d, _| d.drive_generation());
+    dock.update(cx, |d, cx| d.reset_panel_for_test(cx));
+    soft_hide(&s.manager, cx);
+    click(&dock, &s.id, cx);
+    let second = dock.read_with(cx, |d, _| d.drive_generation());
+    assert_ne!(first, second);
+    // The first loop wakes after the second started: it is stale and ends.
+    assert!(
+        dock.update(cx, |d, cx| d.step_for_test(first, cx))
+            .is_none()
+    );
+    assert!(
+        dock.update(cx, |d, cx| d.step_for_test(second, cx))
+            .is_some()
+    );
+}
+
+#[gpui::test]
+fn a_reduce_motion_change_mid_animation_does_not_switch_the_motion(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let dock = placed_dock(&s, cx);
+    click(&dock, &s.id, cx);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let frame = dock
+        .update(cx, |d, cx| d.advance_for_test(1. / 60., cx))
+        .expect("a step");
+    assert!(frame.ghost_visible, "still the ghost frame it started with");
+}
+
+#[gpui::test]
+fn esc_with_a_transient_surface_open_dismisses_it_and_keeps_the_panel(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    open_at(&s.manager, &s.id, dock_at(200.), cx);
+    make_busy(&s, cx);
+    s.manager.update(cx, |m, cx| {
+        m.chats[&s.id].update(cx, |chat, cx| {
+            chat.transcript.update(cx, |t, _| t.select_for_test());
+        });
+    });
+    let panel = s.manager.read_with(cx, |m, _| m.dock_panel).unwrap();
+    cx.simulate_keystrokes(panel.into(), "escape");
+    cx.run_until_parked();
+    assert_eq!(
+        shown(&s.manager, cx).as_deref(),
+        Some(s.id.as_str()),
+        "the panel stays"
+    );
+    assert!(running(&s, cx), "and the turn is not stopped");
+    // The next Esc has nothing left inside: it closes the panel.
+    cx.simulate_keystrokes(panel.into(), "escape");
+    cx.run_until_parked();
+    assert_eq!(shown(&s.manager, cx), None);
+    assert!(running(&s, cx));
 }
 
 #[gpui::test]

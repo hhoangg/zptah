@@ -347,6 +347,10 @@ pub(crate) struct Monos {
     /// The one floating panel the dock owns (8.3): reused by every seat, kept
     /// hidden after a close.
     dock_panel: Option<gpui::WindowHandle<floating::Floating>>,
+    /// The dock panel's window is being made (its creation is deferred).
+    dock_panel_opening: bool,
+    /// The last seat asked for while it was being made.
+    dock_panel_request: Option<(String, DockPlacement)>,
     /// What the sessions the Monos started tell the dock, kept current by the tick.
     dock_launch: dock_feed::LaunchFacts,
     /// The display of the main window, kept so a dock started from Settings or
@@ -858,6 +862,8 @@ impl Monos {
             failed_reports: HashSet::new(),
             dock: None,
             dock_panel: None,
+            dock_panel_opening: false,
+            dock_panel_request: None,
             dock_launch: Default::default(),
             dock_main_display: None,
             #[cfg(test)]

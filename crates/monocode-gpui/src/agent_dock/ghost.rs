@@ -118,6 +118,11 @@ impl PanelMotion {
         }
     }
 
+    /// Whether this motion is the reduced fade, decided when it started.
+    pub(crate) fn is_reduced(&self) -> bool {
+        self.reduced
+    }
+
     pub(crate) fn direction(&self) -> Direction {
         self.direction
     }

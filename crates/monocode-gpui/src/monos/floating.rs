@@ -820,6 +820,13 @@ impl Monos {
             cx.notify();
             return DockOpen::Placed;
         }
+        // The window is made in a deferred step: a second request before it exists
+        // waits for it and then retargets that one panel, never opening another.
+        if self.dock_panel_opening {
+            self.dock_panel_request = Some((id, dock));
+            return DockOpen::Placed;
+        }
+        self.dock_panel_opening = true;
         let owner = cx.entity();
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(dock_bounds(dock.panel))),
@@ -854,10 +861,16 @@ impl Monos {
                 })
             });
             owner.update(cx, |owner, cx| {
+                owner.dock_panel_opening = false;
+                let request = owner.dock_panel_request.take();
                 match result {
                     Ok(handle) => {
                         owner.dock_panel = Some(handle);
                         owner.floating.push(handle.into());
+                        // A seat clicked meanwhile: the one panel switches to it.
+                        if let Some((id, dock)) = request {
+                            owner.open_at_dock(id, dock, cx);
+                        }
                     }
                     Err(e) => owner.error = Some(e.to_string()),
                 }

@@ -94,6 +94,9 @@ pub(crate) struct AgentDock {
     panel: Option<OpenPanel>,
     /// A step loop is running (only while a panel animates).
     driving: bool,
+    /// Bumped whenever a step loop starts or the panel state is reset; a loop
+    /// whose generation is stale ends, so two loops never run together.
+    drive_gen: u64,
     last_step: Option<std::time::Instant>,
     capture_hidden: bool,
     /// The display the window was opened on; a change reopens it.
@@ -164,6 +167,7 @@ impl AgentDock {
             geometry: None,
             panel: None,
             driving: false,
+            drive_gen: 0,
             last_step: None,
             capture_hidden: false,
             window_display: None,
@@ -232,17 +236,24 @@ impl AgentDock {
         }
     }
 
-    /// Ends the panel animation where it is: the real panel is opaque and in
-    /// place again, the ghost is gone. Never leaves a transparent panel behind.
-    fn reset_panel(&mut self, cx: &mut App) {
-        let was_open = self.panel.take();
-        self.driving = false;
-        self.last_step = None;
+    /// Closes the ghost window, if any, and its pulse exclusion.
+    fn close_ghost(&mut self, cx: &mut App) {
         if let Some(ghost) = self.ghost.take() {
             crate::pulse::include_window(ghost.window_id(), cx);
             let _ = ghost.update(cx, |_, window, _| window.remove_window());
         }
         self.ghost_shown = false;
+    }
+
+    /// Ends the panel animation where it is: the real panel is opaque and in
+    /// place again, the ghost is gone. Never leaves a transparent panel behind.
+    fn reset_panel(&mut self, cx: &mut App) {
+        let was_open = self.panel.take();
+        self.driving = false;
+        // Any step loop still waiting on its timer ends at its next wake.
+        self.drive_gen = self.drive_gen.wrapping_add(1);
+        self.last_step = None;
+        self.close_ghost(cx);
         let (Some(open), Some(monos)) = (was_open, self.monos.upgrade()) else {
             return;
         };
@@ -335,6 +346,7 @@ impl AgentDock {
             if !updated {
                 // The window is gone (closed behind our back): start over.
                 crate::pulse::include_window(handle.window_id(), cx);
+                self.reset_panel(cx);
                 self.window = None;
                 self.window_display = None;
                 self.sync(cx);
@@ -459,6 +471,8 @@ impl AgentDock {
         capture_hidden: bool,
         cx: &mut Context<Self>,
     ) {
+        // Never two ghosts: a window left from before would leak with its exclusion.
+        self.close_ghost(cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: None,
@@ -538,7 +552,7 @@ impl AgentDock {
     /// open seat again closes it, another seat switches the one panel.
     fn toggle_panel(&mut self, seat: SeatId, cx: &mut Context<Self>) {
         let key = feed::failure_key(&seat);
-        self.acknowledge(&key, cx);
+        // The failed dot clears in `Monos::open_*`, on every open path.
         let Some(monos) = self.monos.upgrade() else {
             return;
         };
@@ -559,9 +573,27 @@ impl AgentDock {
             return;
         }
         let Some((seat_rect, panel, edge, placement)) = self.target_of(&seat) else {
-            // The dock has no place yet: the panel opens as the tray opens it.
+            // The dock has no place yet: the panel still opens as the dock's panel
+            // (so Esc closes it and never stops the turn), at the top right, with
+            // no animation.
+            let work = cx
+                .primary_display()
+                .map(|d| d.visible_bounds())
+                .map_or(Rect::new(0., 0., 1440., 900.), rect_of);
+            let panel = Rect::new(
+                work.right() - placement::PANEL_WIDTH - placement::MARGIN,
+                work.y + placement::MARGIN,
+                placement::PANEL_WIDTH,
+                placement::PANEL_HEIGHT,
+            );
+            let placement = DockPlacement {
+                display: None,
+                panel,
+                start_hidden: false,
+            };
+            self.panel = None;
             monos.update(cx, |monos, cx| {
-                open_seat(monos, &seat, Placement::TopRight, cx)
+                open_seat(monos, &seat, Placement::Dock(placement), cx)
             });
             return;
         };
@@ -619,12 +651,14 @@ impl AgentDock {
             return;
         }
         self.driving = true;
+        self.drive_gen = self.drive_gen.wrapping_add(1);
+        let generation = self.drive_gen;
         self.last_step = Some(cx.background_executor().now());
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(STEP).await;
                 let now = cx.background_executor().now();
-                let Ok(step) = this.update(cx, |dock, cx| dock.step(now, cx)) else {
+                let Ok(step) = this.update(cx, |dock, cx| dock.step(generation, now, cx)) else {
                     break;
                 };
                 let Some(step) = step else {
@@ -641,7 +675,16 @@ impl AgentDock {
     }
 
     /// One step of the loop, `now` after the last.
-    fn step(&mut self, now: std::time::Instant, cx: &mut Context<Self>) -> Option<Step> {
+    /// A loop of an older generation gets `None` and ends.
+    fn step(
+        &mut self,
+        generation: u64,
+        now: std::time::Instant,
+        cx: &mut Context<Self>,
+    ) -> Option<Step> {
+        if generation != self.drive_gen {
+            return None;
+        }
         let dt = self
             .last_step
             .map_or(0., |last| now.saturating_duration_since(last).as_secs_f32());
@@ -679,7 +722,8 @@ impl AgentDock {
         let closed = frame.done && open.motion.direction() == Direction::Closing;
         let finished = frame.done;
         let place = open.place;
-        let reduced = Reduced::new(cx.reduce_motion()).fade_translate();
+        // What the motion decided when it started, not the setting now.
+        let reduced = open.motion.is_reduced();
         let panel = monos.as_ref().and_then(|m| m.read(cx).dock_panel_handle());
         if closed {
             // The close ended: the panel is hidden for the next open.
@@ -741,6 +785,26 @@ impl AgentDock {
             apply_step(&step, cx);
             step.frame
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn drive_generation(&self) -> u64 {
+        self.drive_gen
+    }
+
+    #[cfg(test)]
+    pub(crate) fn step_for_test(
+        &mut self,
+        generation: u64,
+        cx: &mut Context<Self>,
+    ) -> Option<Frame> {
+        let now = std::time::Instant::now();
+        self.step(generation, now, cx).map(|step| step.frame)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reset_panel_for_test(&mut self, cx: &mut Context<Self>) {
+        self.reset_panel(cx);
     }
 
     #[cfg(test)]
