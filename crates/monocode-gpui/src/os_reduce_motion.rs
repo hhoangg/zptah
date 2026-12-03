@@ -48,7 +48,10 @@ pub(crate) fn start_with(source: Rc<dyn ReduceMotionSource>, cx: &mut App) {
 mod mac {
     use super::{ObserverGuard, ReduceMotionSource};
     use block2::RcBlock;
-    use objc2::{rc::Retained, runtime::ProtocolObject};
+    use objc2::{
+        rc::Retained,
+        runtime::{AnyObject, ProtocolObject},
+    };
     use objc2_app_kit::{NSWorkspace, NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification};
     use objc2_foundation::{
         NSNotification, NSNotificationCenter, NSObjectProtocol, NSOperationQueue,
@@ -66,7 +69,10 @@ mod mac {
     impl Drop for Observation {
         fn drop(&mut self) {
             // SAFETY: `token` is what `addObserverForName` returned for this center.
-            unsafe { self.center.removeObserver(&self.token) };
+            unsafe {
+                self.center
+                    .removeObserver(AsRef::<AnyObject>::as_ref(&*self.token))
+            };
         }
     }
 
