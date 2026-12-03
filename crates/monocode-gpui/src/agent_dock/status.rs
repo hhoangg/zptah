@@ -135,6 +135,22 @@ pub(crate) struct LastTurn {
 pub(crate) struct FailureMark {
     pub turns_done: u32,
     pub failed_launches: BTreeSet<String>,
+    /// (b) the outbox error that was showing when the user looked.
+    pub outbox_error: bool,
+    /// (c) the failed report that was showing when the user looked.
+    pub report_failed: bool,
+}
+
+impl FailureMark {
+    /// Forgets the acknowledgment of a source that no longer holds, so a
+    /// newer error of that source shows the dot again. The controller calls
+    /// this on every rebuild, before `is_failed`.
+    pub(crate) fn sync(&mut self, facts: &FailureFacts) {
+        self.outbox_error &= facts.outbox_error;
+        self.report_failed &= facts.report_failed;
+        self.failed_launches
+            .retain(|id| facts.failed_launches.contains(id));
+    }
 }
 
 /// Per-Mono facts the controller collects from the existing code paths.
@@ -170,7 +186,9 @@ pub(crate) fn is_failed(facts: &FailureFacts, seen: &FailureMark) -> bool {
         .failed_launches
         .iter()
         .any(|id| !seen.failed_launches.contains(id));
-    a || facts.outbox_error || facts.report_failed || d
+    let b = facts.outbox_error && !seen.outbox_error;
+    let c = facts.report_failed && !seen.report_failed;
+    a || b || c || d
 }
 
 /// The mark to record when the user looks at the Mono now.
@@ -178,6 +196,8 @@ pub(crate) fn acknowledge(facts: &FailureFacts) -> FailureMark {
     FailureMark {
         turns_done: facts.turns_done,
         failed_launches: facts.failed_launches.clone(),
+        outbox_error: facts.outbox_error,
+        report_failed: facts.report_failed,
     }
 }
 
@@ -538,13 +558,74 @@ mod tests {
     }
 
     #[test]
-    fn outbox_error_and_failed_report_are_state_based() {
-        // They clear at their source (message sent, report posted), not by looking.
+    fn opening_the_panel_clears_an_outbox_error() {
         let f = FailureFacts {
             outbox_error: true,
+            ..Default::default()
+        };
+        assert!(is_failed(&f, &FailureMark::default()));
+        assert!(!is_failed(&f, &acknowledge(&f)));
+    }
+
+    #[test]
+    fn opening_the_panel_clears_a_failed_report() {
+        let f = FailureFacts {
             report_failed: true,
             ..Default::default()
         };
-        assert!(is_failed(&f, &acknowledge(&f)));
+        assert!(is_failed(&f, &FailureMark::default()));
+        assert!(!is_failed(&f, &acknowledge(&f)));
+    }
+
+    #[test]
+    fn opening_the_panel_clears_every_source_at_once() {
+        let f = FailureFacts {
+            outbox_error: true,
+            report_failed: true,
+            failed_launches: launches(&["l1"]),
+            ..failed_turn()
+        };
+        assert!(is_failed(&f, &FailureMark::default()));
+        assert!(!is_failed(&f, &acknowledge(&f)));
+    }
+
+    #[test]
+    fn a_newer_outbox_error_shows_again_after_the_old_one_cleared() {
+        let old = FailureFacts {
+            outbox_error: true,
+            ..Default::default()
+        };
+        let mut mark = acknowledge(&old);
+        // The message was sent: the source clears and the mark forgets it.
+        mark.sync(&FailureFacts::default());
+        assert!(!mark.outbox_error);
+        // A new error of the same source shows the dot again.
+        assert!(is_failed(&old, &mark));
+    }
+
+    #[test]
+    fn a_newer_failed_report_shows_again_after_the_old_one_cleared() {
+        let old = FailureFacts {
+            report_failed: true,
+            ..Default::default()
+        };
+        let mut mark = acknowledge(&old);
+        mark.sync(&FailureFacts::default());
+        assert!(!mark.report_failed);
+        assert!(is_failed(&old, &mark));
+    }
+
+    #[test]
+    fn sync_keeps_the_acknowledgment_while_the_source_still_holds() {
+        let f = FailureFacts {
+            outbox_error: true,
+            report_failed: true,
+            failed_launches: launches(&["l1"]),
+            ..Default::default()
+        };
+        let mut mark = acknowledge(&f);
+        mark.sync(&f);
+        assert_eq!(mark, acknowledge(&f));
+        assert!(!is_failed(&f, &mark));
     }
 }
