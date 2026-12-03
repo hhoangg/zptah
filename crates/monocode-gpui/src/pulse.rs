@@ -883,18 +883,16 @@ mod tests {
         }
     }
 
+    type MainAndDock = (
+        gpui::WindowHandle<Looped>,
+        gpui::WindowHandle<Looped>,
+        Rc<Cell<usize>>,
+        Rc<Cell<usize>>,
+    );
+
     /// Two windows, each drawing one loop: the first is the main window, the
     /// second is excluded from the clock's visibility and focus checks.
-    fn main_and_dock(
-        cx: &mut TestAppContext,
-        main_rate: Rate,
-        dock_rate: Rate,
-    ) -> (
-        gpui::WindowHandle<Looped>,
-        gpui::WindowHandle<Looped>,
-        Rc<Cell<usize>>,
-        Rc<Cell<usize>>,
-    ) {
+    fn main_and_dock(cx: &mut TestAppContext, main_rate: Rate, dock_rate: Rate) -> MainAndDock {
         cx.update(|cx| cx.set_reduce_motion(false));
         let main_renders = Rc::new(Cell::new(0));
         let dock_renders = Rc::new(Cell::new(0));
@@ -1008,7 +1006,11 @@ mod tests {
         cx.executor().advance_clock(TICK * (slow as u32 - 2));
         cx.run_until_parked();
         assert_eq!(main_renders.get() - main_start, 0, "not notified early");
-        assert!(dock_renders.get() - dock_start >= slow as usize - 3);
+        assert_eq!(
+            dock_renders.get() - dock_start,
+            slow as usize - 2,
+            "the dock loop draws on every tick"
+        );
         cx.executor().advance_clock(TICK * 2);
         cx.run_until_parked();
         assert_eq!(
