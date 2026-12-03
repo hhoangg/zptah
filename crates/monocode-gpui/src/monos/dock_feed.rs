@@ -74,6 +74,13 @@ impl Monos {
         cx.defer(move |cx| dock.update(cx, |dock, cx| dock.acknowledge(&id, cx)));
     }
 
+    /// The dock's panel window, shown or hidden.
+    pub(crate) fn dock_panel_handle(
+        &self,
+    ) -> Option<gpui::WindowHandle<super::floating::Floating>> {
+        self.dock_panel
+    }
+
     /// The dock preferences, as Settings and the tray store them.
     pub(crate) fn dock_prefs(&self) -> DockPrefs {
         self.prefs.dock.clone()

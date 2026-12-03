@@ -8,6 +8,43 @@ use gpui::{Bounds, WindowBounds, WindowKind, WindowOptions, point, size};
 const WIDTH: f32 = 440.;
 const HEIGHT: f32 = 560.;
 const MARGIN: f32 = 12.;
+/// Where a panel opens (spec 8.1).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Placement {
+    /// Top right of the primary display: how the tray, the hotkey and the Chief
+    /// open it.
+    TopRight,
+    /// Next to a dock seat.
+    Dock(DockPlacement),
+}
+/// The panel's place next to a seat. The dock computes it with
+/// `agent_dock::placement::panel_rect`; the rect is relative to its display,
+/// like every window bound here.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DockPlacement {
+    pub display: Option<gpui::DisplayId>,
+    pub panel: crate::agent_dock::placement::Rect,
+    /// The dock animates the panel in: it is created, or shown, fully
+    /// transparent so its layout is ready and nothing flashes (8.2).
+    pub start_hidden: bool,
+}
+/// What `open_floating_at` did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DockOpen {
+    /// No such Mono, or the Chief is off: nothing opened.
+    Missing,
+    /// The panel is, or is about to be, at its place.
+    Placed,
+    /// The Mono is shown in another panel (tray or hotkey): that one was
+    /// focused and not moved (8.3).
+    Focused,
+}
+fn dock_bounds(rect: crate::agent_dock::placement::Rect) -> Bounds<gpui::Pixels> {
+    Bounds {
+        origin: point(px(rect.x), px(rect.y)),
+        size: size(px(rect.w), px(rect.h)),
+    }
+}
 pub(crate) struct Floating {
     owner: Entity<Monos>,
     pub(super) selected: String,
@@ -75,6 +112,42 @@ impl Floating {
         if let Some(chat) = self.owner.read(cx).chat_for(&self.selected) {
             window.focus(&chat.read(cx).input.focus_handle(cx), cx);
             self.focused = Some(self.selected.clone());
+        }
+    }
+    #[cfg(test)]
+    pub(super) fn hide_for_test(&mut self) {
+        self.shown = false;
+        self.focused = None;
+    }
+    /// Whether this is the one panel the dock owns (8.3).
+    fn is_dock_panel(&self, window: &Window, cx: &App) -> bool {
+        self.owner
+            .read(cx)
+            .dock_panel
+            .is_some_and(|panel| panel.window_id() == window.window_handle().window_id())
+    }
+    /// Esc in the dock's panel (8.3, O4): it closes the panel and never stops
+    /// the turn. What the panel handles inside wins: a selection, a menu, a
+    /// picker, or a pending "edit last turn" take the Escape and the panel stays.
+    fn close_from_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(chat) = self.owner.read(cx).chat_for(&self.selected) {
+            let handled = chat.update(cx, |chat, cx| {
+                chat.dismiss_transient(window, cx) || chat.cancel_edit_last_turn(cx)
+            });
+            if handled {
+                return;
+            }
+        }
+        cx.stop_propagation();
+        let dock = self.owner.read(cx).dock.clone();
+        match dock {
+            // The dock closes it with the close animation.
+            Some(dock) => dock.update(cx, |dock, cx| dock.close_panel(cx)),
+            None => {
+                let owner = self.owner.clone();
+                let app: &mut App = cx;
+                app.defer(move |cx| owner.update(cx, |owner, cx| owner.hide_dock_panel(cx)));
+            }
         }
     }
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -448,9 +521,13 @@ impl gpui::Render for Floating {
                     this.preview_path(&event.0, cx)
                 }),
             )
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
-                    this.stop(cx);
+                    if this.is_dock_panel(window, cx) {
+                        this.close_from_dock(window, cx);
+                    } else {
+                        this.stop(cx);
+                    }
                 }
             }))
             .child(
@@ -631,14 +708,170 @@ impl Monos {
         self.changed(cx);
         id
     }
+    /// The panel of a seat, the way the tray and the hotkey open it. Only the macOS
+    /// tray and hotkey call it outside the tests.
+    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
     pub(crate) fn open_floating(&mut self, id: String, cx: &mut Context<Self>) {
+        self.open_floating_at(id, Placement::TopRight, cx);
+    }
+    /// `open_floating` with a place (8.1). `TopRight` is today's behavior.
+    pub(crate) fn open_floating_at(
+        &mut self,
+        id: String,
+        placement: Placement,
+        cx: &mut Context<Self>,
+    ) -> DockOpen {
         if self.identity_for(&id).is_none() {
-            return;
+            return DockOpen::Missing;
         }
+        match placement {
+            Placement::TopRight => {
+                self.open_top_right(id, cx);
+                DockOpen::Placed
+            }
+            Placement::Dock(dock) => self.open_at_dock(id, dock, cx),
+        }
+    }
+    /// The one panel the dock owns, when it is shown: the Mono it shows.
+    pub(crate) fn dock_panel_shown(&self, cx: &App) -> Option<String> {
+        let view = self.dock_panel?.read(cx).ok()?;
+        view.shown.then(|| view.selected.clone())
+    }
+    /// Hides the dock's panel, which stays stored for the next open. Never
+    /// stops or cancels the turn it shows (O4).
+    pub(crate) fn hide_dock_panel(&mut self, cx: &mut Context<Self>) {
+        if let Some(panel) = self.dock_panel {
+            let _ = panel.update(cx, |view, window, _| {
+                if view.shown {
+                    view.shown = false;
+                    view.focused = None;
+                    hide(window);
+                }
+            });
+        }
+        cx.notify();
+    }
+    /// A seat's panel, from the dock (8.3): always the one `dock_panel` window.
+    fn open_at_dock(
+        &mut self,
+        id: String,
+        dock: DockPlacement,
+        cx: &mut Context<Self>,
+    ) -> DockOpen {
         self.ensure_chat_for(&id, cx);
         // Looking at the Mono clears its failed dot (6.2.1), whoever opened it.
         self.acknowledge_dock_failures(&id, cx);
-        // Bring back the panel already on this Mono, else reuse a hidden one.
+        // A Mono already shown in another panel: focus that one, do not move it.
+        let mut other = None;
+        for window in &self.floating {
+            let Some(window) = window.downcast::<Floating>() else {
+                continue;
+            };
+            if Some(window.window_id()) == self.dock_panel.map(|p| p.window_id()) {
+                continue;
+            }
+            if window
+                .read(cx)
+                .is_ok_and(|view| view.shown && view.selected == id)
+            {
+                other = Some(window);
+                break;
+            }
+        }
+        if let Some(other) = other {
+            // One panel at a time from the dock: one showing another Mono goes.
+            if self
+                .dock_panel_shown(cx)
+                .as_deref()
+                .is_some_and(|shown| shown != id)
+            {
+                self.hide_dock_panel(cx);
+            }
+            let app: &mut App = cx;
+            app.defer(move |cx| {
+                let _ = other.update(cx, |view, window, cx| {
+                    view.focus_chat(window, cx);
+                    window.activate_window();
+                    cx.notify();
+                });
+            });
+            cx.notify();
+            return DockOpen::Focused;
+        }
+        if let Some(panel) = self.dock_panel.filter(|p| p.read(cx).is_ok()) {
+            let app: &mut App = cx;
+            app.defer(move |cx| {
+                let _ = panel.update(cx, |view, window, cx| {
+                    // Hidden and in place before it is shown (8.2).
+                    let platform = crate::agent_dock::platform::platform();
+                    platform.set_alpha(window, if dock.start_hidden { 0. } else { 1. });
+                    platform.set_frame(window, dock_bounds(dock.panel));
+                    view.shown = true;
+                    if view.selected != id {
+                        view.select(id, window, cx);
+                    }
+                    view.focused = None;
+                    view.focus_chat(window, cx);
+                    // Key without activating: a panel never raises the app.
+                    window.activate_window();
+                    cx.notify();
+                });
+            });
+            cx.notify();
+            return DockOpen::Placed;
+        }
+        let owner = cx.entity();
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(dock_bounds(dock.panel))),
+            window_min_size: Some(size(px(370.), px(420.))),
+            titlebar: None,
+            kind: WindowKind::PopUp,
+            is_minimizable: false,
+            display_id: dock.display,
+            window_background: crate::theme::window_backdrop(!is_light()),
+            app_id: Some("app.zptah.desktop.mono-chat".into()),
+            ..Default::default()
+        };
+        let app: &mut App = cx;
+        app.defer(move |cx| {
+            let window_owner = owner.clone();
+            let result = cx.open_window(options, |window, cx| {
+                #[cfg(all(target_os = "macos", not(test)))]
+                crate::traffic_lights::floating_panel(window, true);
+                // Transparent from its first frame, so the swap with the ghost frame costs nothing.
+                if dock.start_hidden {
+                    crate::agent_dock::platform::platform().set_alpha(window, 0.);
+                }
+                cx.new(|cx| {
+                    let observation = cx.observe(&window_owner, |_, _, cx| cx.notify());
+                    Floating {
+                        owner: window_owner,
+                        selected: id,
+                        shown: true,
+                        focused: None,
+                        _observe: observation,
+                    }
+                })
+            });
+            owner.update(cx, |owner, cx| {
+                match result {
+                    Ok(handle) => {
+                        owner.dock_panel = Some(handle);
+                        owner.floating.push(handle.into());
+                    }
+                    Err(e) => owner.error = Some(e.to_string()),
+                }
+                cx.notify();
+            });
+        });
+        DockOpen::Placed
+    }
+    fn open_top_right(&mut self, id: String, cx: &mut Context<Self>) {
+        self.ensure_chat_for(&id, cx);
+        // Looking at the Mono clears its failed dot (6.2.1), whoever opened it.
+        self.acknowledge_dock_failures(&id, cx);
+        // Bring back the panel already on this Mono, else reuse a hidden one. The
+        // dock's own panel is not reused, unless it already shows this Mono.
         let mut hidden = None;
         let mut shown = 0;
         for existing in &self.floating {
@@ -650,6 +883,10 @@ impl Monos {
             };
             if view.shown {
                 shown += 1;
+            }
+            let dock_owned = Some(existing.window_id()) == self.dock_panel.map(|p| p.window_id());
+            if dock_owned && !(view.shown && view.selected == id) {
+                continue;
             }
             if view.selected == id {
                 hidden = Some(existing);

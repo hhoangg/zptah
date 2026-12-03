@@ -11,6 +11,8 @@ mod stub;
 /// The window level of the dock (C7): one below the panels at level 25, so a
 /// click on the dock never orders it above a panel.
 pub(crate) const DOCK_LEVEL: isize = 24;
+/// The level of the panels, of the Quick Composer and of the ghost frame (C7).
+pub(crate) const PANEL_LEVEL: isize = 25;
 
 /// What `configure` applies to a freshly opened dock window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +46,18 @@ pub(crate) trait DockWindowPlatform {
     /// Hides the dock from capture and sharing (10.4). Returns whether it took
     /// effect.
     fn set_capture_hidden(&self, window: &Window, hidden: bool) -> bool;
+    /// Applies the ghost frame style (8.2): a never-key, mouse-transparent
+    /// window at the panel level, with no shadow and the capture policy. It is
+    /// ordered out until an animation shows it.
+    fn configure_ghost(&self, window: &Window, capture_hidden: bool);
+    /// Orders the window in front, without activating the app, or out.
+    fn set_visible(&self, window: &Window, visible: bool);
+    /// `alphaValue` of a window, `0..=1`. The window stays ordered in, so its
+    /// layout is ready and showing it costs no relayout.
+    fn set_alpha(&self, window: &Window, alpha: f32) -> bool;
+    /// Moves a window to `x`, `y` (top-left, relative to its display like
+    /// `set_frame`) without resizing it. Returns whether it took.
+    fn set_origin(&self, window: &Window, x: f32, y: f32) -> bool;
 }
 
 pub(crate) fn platform() -> Box<dyn DockWindowPlatform> {
