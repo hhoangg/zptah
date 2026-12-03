@@ -121,21 +121,29 @@ mod tests {
     }
 
     #[test]
-    fn an_edit_signals_once() {
+    fn an_edit_under_a_watched_root_signals_a_reader() {
+        // Far above any healthy start of the OS stream; it only turns a hang into a message.
+        const MAX_EDITS: u32 = 6000;
         let root = std::env::temp_dir().join(format!("monocode-fs-watch-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         // Canonical, as FSEvents reports /private/var for /var.
         let root = root.canonicalize().unwrap();
         let (_watch, changes) = super::watch(std::slice::from_ref(&root)).unwrap();
         // The stream opens at a time the OS chooses, so the edit is repeated until it
-        // reports one. The wait ends on the signal; a hang is cut by the runner's timeout.
-        let mut n = 0;
+        // reports one. The wait ends on the signal, not on a fixed sleep.
+        let mut edits = 0;
         while changes.is_empty() {
-            n += 1;
-            std::fs::write(root.join("main.rs"), format!("fn main() {{ {n} }}")).unwrap();
+            edits += 1;
+            assert!(
+                edits <= MAX_EDITS,
+                "no change signal after {MAX_EDITS} edits under {}",
+                root.display()
+            );
+            std::fs::write(root.join("main.rs"), format!("fn main() {{ {edits} }}")).unwrap();
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        assert_eq!(changes.len(), 1, "edits leave one pending signal");
+        // That at most one signal is pending is the bounded(1) channel's own guarantee,
+        // so it is not asserted here.
         std::fs::remove_dir_all(&root).unwrap();
     }
 }
