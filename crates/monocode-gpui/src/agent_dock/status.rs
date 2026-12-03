@@ -154,22 +154,16 @@ pub(crate) struct FailureFacts {
     pub report_failed: bool,
     /// (c) how many reports of this Mono have failed so far. It only grows,
     /// so a new failure is told apart from the one the user already saw. The
-    /// counter is in memory only and starts at 0 after a relaunch, while
-    /// `failed_reports` survives in the roster; `report_count` therefore
-    /// counts a held `report_failed` as at least 1.
+    /// counter is in memory only, while `failed_reports` survives in the
+    /// roster. The controller must therefore initialise the counter to 1 for
+    /// every Mono (and the Chief) present in `failed_reports` when the roster
+    /// loads, so a report that failed before a relaunch shows the dot and the
+    /// first real failure after acknowledging it (counter 2) still does.
     pub report_failures: u32,
     /// (d) ids of non-dismissed launches whose state is "failed".
     pub failed_launches: BTreeSet<String>,
     pub usage_limit: bool,
     pub working: bool,
-}
-
-impl FailureFacts {
-    /// The (c) counter, never below 1 while a report is failed, so a report
-    /// that failed before a relaunch still shows the dot (0 is "never seen").
-    fn report_count(&self) -> u32 {
-        self.report_failures.max(u32::from(self.report_failed))
-    }
 }
 
 /// Forgets the acknowledgment of ids that no longer hold, then says whether
@@ -180,6 +174,10 @@ pub(crate) fn refresh(mark: &mut FailureMark, facts: &FailureFacts) -> bool {
         .retain(|id| facts.outbox_errors.contains(id));
     mark.failed_launches
         .retain(|id| facts.failed_launches.contains(id));
+    if !facts.report_failed {
+        // The report posted: forget what was seen, so the next failure shows.
+        mark.report_failures = 0;
+    }
     if facts.working {
         return false;
     }
@@ -197,7 +195,7 @@ pub(crate) fn refresh(mark: &mut FailureMark, facts: &FailureFacts) -> bool {
         .iter()
         .any(|id| !mark.outbox_errors.contains(id));
     // (c) a failed report newer than the one the user saw.
-    let c = facts.report_failed && facts.report_count() > mark.report_failures;
+    let c = facts.report_failed && facts.report_failures > mark.report_failures;
     // (d) a failed launch the user has not seen yet.
     let d = facts
         .failed_launches
@@ -211,7 +209,7 @@ pub(crate) fn acknowledge(facts: &FailureFacts) -> FailureMark {
     FailureMark {
         turns_done: facts.turns_done,
         outbox_errors: facts.outbox_errors.clone(),
-        report_failures: facts.report_count(),
+        report_failures: facts.report_failures,
         failed_launches: facts.failed_launches.clone(),
     }
 }
@@ -691,11 +689,11 @@ mod tests {
 
     #[test]
     fn a_report_that_failed_before_relaunch_shows_the_dot() {
-        // After a relaunch the in-memory counter is 0 but the roster still
-        // holds the failed report.
+        // After a relaunch the controller seeds the counter with 1 for a
+        // report the roster still holds as failed.
         let f = FailureFacts {
             report_failed: true,
-            report_failures: 0,
+            report_failures: 1,
             ..Default::default()
         };
         let mut mark = FailureMark::default();
@@ -708,6 +706,46 @@ mod tests {
             ..f
         };
         assert!(refresh(&mut mark, &newer));
+    }
+
+    #[test]
+    fn a_new_failure_after_acknowledging_a_pre_relaunch_report_shows_the_dot() {
+        let seeded = FailureFacts {
+            report_failed: true,
+            report_failures: 1,
+            ..Default::default()
+        };
+        let mut mark = acknowledge(&seeded);
+        assert_eq!(mark.report_failures, 1);
+        assert!(!refresh(&mut mark, &seeded));
+        let newer = FailureFacts {
+            report_failures: 2,
+            ..seeded
+        };
+        assert!(refresh(&mut mark, &newer));
+    }
+
+    #[test]
+    fn a_success_in_between_then_a_failure_shows_the_dot() {
+        let first = FailureFacts {
+            report_failed: true,
+            report_failures: 1,
+            ..Default::default()
+        };
+        let mut mark = acknowledge(&first);
+        // The report posted: the source clears and the mark is reset.
+        let posted = FailureFacts {
+            report_failures: 1,
+            ..Default::default()
+        };
+        assert!(!refresh(&mut mark, &posted));
+        assert_eq!(mark.report_failures, 0);
+        let again = FailureFacts {
+            report_failed: true,
+            report_failures: 2,
+            ..Default::default()
+        };
+        assert!(refresh(&mut mark, &again));
     }
 
     #[test]
