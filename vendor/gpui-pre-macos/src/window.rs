@@ -81,6 +81,11 @@ use std::{
 };
 
 const WINDOW_STATE_IVAR: &str = "windowState";
+/// Set to `YES` on windows opened with `can_become_key: false`. Stored inverted so the
+/// zero-initialized default of an ivar keeps today's behavior (can become key). Read
+/// without the state lock because AppKit may ask while the lock is held or before the
+/// window state exists.
+const CANNOT_BECOME_KEY_IVAR: &str = "cannotBecomeKey";
 
 static RESTORES_WORKSPACE_AT_LAUNCH_DEFAULT: Once = Once::new();
 
@@ -429,6 +434,7 @@ unsafe fn build_window_class(name: &'static str, superclass: &Class) -> *const C
     unsafe {
         let mut decl = ClassDecl::new(name, superclass).unwrap();
         decl.add_ivar::<*mut c_void>(WINDOW_STATE_IVAR);
+        decl.add_ivar::<BOOL>(CANNOT_BECOME_KEY_IVAR);
         decl.add_method(sel!(dealloc), dealloc_window as extern "C" fn(&Object, Sel));
 
         decl.add_method(
@@ -437,7 +443,7 @@ unsafe fn build_window_class(name: &'static str, superclass: &Class) -> *const C
         );
         decl.add_method(
             sel!(canBecomeKeyWindow),
-            yes as extern "C" fn(&Object, Sel) -> BOOL,
+            can_become_key_window as extern "C" fn(&Object, Sel) -> BOOL,
         );
         decl.add_method(
             sel!(windowDidResize:),
@@ -1252,6 +1258,7 @@ impl MacWindow {
             bounds,
             titlebar,
             kind,
+            can_become_key,
             is_movable,
             app_owns_titlebar_drag,
             is_resizable,
@@ -1452,6 +1459,9 @@ impl MacWindow {
                 Arc::into_raw(window.0.clone()) as *const c_void,
             );
             native_window.setDelegate_(native_window);
+            if !can_become_key {
+                (*native_window).set_ivar::<BOOL>(CANNOT_BECOME_KEY_IVAR, YES);
+            }
             (*native_view).set_ivar(
                 WINDOW_STATE_IVAR,
                 Arc::into_raw(window.0.clone()) as *const c_void,
@@ -2872,6 +2882,12 @@ unsafe fn drop_window_state(object: &Object) {
 
 extern "C" fn yes(_: &Object, _: Sel) -> BOOL {
     YES
+}
+
+extern "C" fn can_become_key_window(this: &Object, _: Sel) -> BOOL {
+    // SAFETY: the ivar is declared on every window class and zero-initialized.
+    let cannot: BOOL = unsafe { *this.get_ivar(CANNOT_BECOME_KEY_IVAR) };
+    if cannot == YES { NO } else { YES }
 }
 
 extern "C" fn dealloc_window(this: &Object, _: Sel) {

@@ -10,12 +10,17 @@
 //! slows every loop down further; a visible window behind another app's runs at
 //! half pace, since its loops are still on screen but nobody is interacting.
 //!
+//! A window can be excluded from those two checks ([`exclude_window`]): an
+//! always-visible helper window, such as the Agent Dock, then neither speeds up
+//! the rest of the app while the main window is hidden nor is slowed for being
+//! inactive. Leases requested from an excluded window run on their own pace.
+//!
 //! Every lease records where it was requested, and launching with
 //! `MONOPTAH_PULSE_STATS=1` logs the leases, their owners and the tick and draw
 //! rates every ten seconds (see [`start_stats`]).
 use gpui::{
     AnyElement, App, Element, ElementId, EntityId, Global, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, Pixels, Window,
+    IntoElement, LayoutId, Pixels, Window, WindowId,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -59,6 +64,9 @@ impl Rate {
 type FrameCallback = Box<dyn FnOnce(&mut App)>;
 struct Lease {
     rate: Rate,
+    /// The window that last drew this view's loop, checked against
+    /// [`Clock::excluded`] on every tick.
+    window: WindowId,
     /// Call sites that requested this view's loops since its last tick, and
     /// before it, for the stats line. Filled only while stats are on.
     owners: Vec<&'static Location<'static>>,
@@ -75,6 +83,12 @@ struct Lease {
 struct Clock {
     epoch: Option<Instant>,
     leases: HashMap<EntityId, Lease>,
+    /// Windows that do not count as "the app is visible or active", see
+    /// [`exclude_window`].
+    excluded: HashSet<WindowId>,
+    /// [`TICK`]s the clock slept since its last wake, which is how far every
+    /// lease's `pending` advances.
+    slept: u32,
     /// Waiters for the next tick, see [`beat`].
     beats: Vec<async_channel::Sender<()>>,
     /// Times the clock woke the main thread.
@@ -124,12 +138,14 @@ fn request_inner(
         return false;
     }
     let view = window.current_view();
+    let window_id = window.window_handle().window_id();
     let clock = cx.default_global::<Clock>();
     clock
         .leases
         .entry(view)
         .and_modify(|lease| {
             lease.painted = true;
+            lease.window = window_id;
             if TRACK_OWNERS.load(Ordering::Relaxed)
                 && !lease.owners.iter().any(|o| ptr::eq(*o, owner))
             {
@@ -144,6 +160,7 @@ fn request_inner(
         })
         .or_insert_with(|| Lease {
             rate,
+            window: window_id,
             owners: if TRACK_OWNERS.load(Ordering::Relaxed) {
                 vec![owner]
             } else {
@@ -156,6 +173,7 @@ fn request_inner(
         });
     if !clock.running {
         clock.running = true;
+        clock.slept = 1;
         cx.spawn(async move |cx| {
             let mut wait = 1;
             loop {
@@ -169,6 +187,22 @@ fn request_inner(
         .detach();
     }
     true
+}
+
+/// Stops `id` from counting as a visible or active window for the clock, and
+/// gives the loops it draws their own pace: every tick while the window is
+/// visible, [`BACKGROUND_STRIDE`] times slower while it is not, and never the
+/// inactive pace. Pair it with [`include_window`] when the window closes.
+// The Agent Dock is the first caller; its window layer lands in a later change.
+#[allow(dead_code)]
+pub(crate) fn exclude_window(id: WindowId, cx: &mut App) {
+    cx.default_global::<Clock>().excluded.insert(id);
+}
+
+/// Undoes [`exclude_window`].
+#[allow(dead_code)]
+pub(crate) fn include_window(id: WindowId, cx: &mut App) {
+    cx.default_global::<Clock>().excluded.remove(&id);
 }
 
 /// Time on the shared clock, so loops of one period stay in step.
@@ -217,44 +251,72 @@ pub(crate) async fn beat(cx: &mut gpui::AsyncApp) {
 /// One wakeup of the clock. Returns how many [`TICK`]s to sleep before the
 /// next, or `None` once no lease is left. A slowed clock sleeps through the
 /// ticks no lease would use instead of waking the main thread for nothing.
+/// Each lease has its own stride (see [`exclude_window`]), and the clock sleeps
+/// for the smallest one, so a fast lease never speeds up a slowed one.
 fn tick(cx: &mut App) -> Option<u32> {
     let background = !app_visible(cx);
     // A window in view but behind another app only needs a slow loop.
     let inactive = !background && window_inactive(cx);
-    let slowdown = if background {
+    let app_slowdown = if background {
         BACKGROUND_STRIDE
     } else if inactive {
         INACTIVE_STRIDE
     } else {
         1
     };
+    // An excluded window's leases follow that window alone.
+    let excluded: Vec<WindowId> = cx
+        .try_global::<Clock>()
+        .map(|clock| clock.excluded.iter().copied().collect())
+        .unwrap_or_default();
+    let mut excluded_slowdown = HashMap::new();
+    for id in excluded {
+        let visible = cx
+            .windows()
+            .into_iter()
+            .find(|window| window.window_id() == id)
+            .and_then(|window| window.update(cx, |_, window, _| window.is_visible()).ok())
+            .unwrap_or(false);
+        excluded_slowdown.insert(id, if visible { 1 } else { BACKGROUND_STRIDE });
+    }
     let clock = cx.global_mut::<Clock>();
     // Before the loops notify, so whatever the waiters change draws with them.
     for beat in clock.beats.drain(..) {
         beat.try_send(()).ok();
     }
     clock.wakes = clock.wakes.wrapping_add(1);
+    let slept = u64::from(clock.slept);
+    let slowdown_of = |lease: &Lease| {
+        excluded_slowdown
+            .get(&lease.window)
+            .copied()
+            .unwrap_or(app_slowdown)
+    };
+    let next = clock.leases.values().map(slowdown_of).min().unwrap_or(1);
     let mut due = Vec::new();
     clock.leases.retain(|view, lease| {
-        lease.pending += slowdown;
-        if lease.pending < lease.rate.stride() * slowdown {
-            return true;
+        let slowdown = slowdown_of(lease);
+        // A lease on the clock's own stride advances by it, as it always did;
+        // a slower one only by the ticks the clock really slept.
+        lease.pending += if slowdown == next { slowdown } else { slept };
+        if lease.pending >= lease.rate.stride() * slowdown {
+            lease.pending = 0;
+            if !lease.painted {
+                return false;
+            }
+            lease.painted = false;
+            if !lease.owners.is_empty() || !lease.previous_owners.is_empty() {
+                lease.previous_owners = std::mem::take(&mut lease.owners);
+            }
+            due.push((*view, lease.on_tick.take()));
         }
-        lease.pending = 0;
-        if !lease.painted {
-            return false;
-        }
-        lease.painted = false;
-        if !lease.owners.is_empty() || !lease.previous_owners.is_empty() {
-            lease.previous_owners = std::mem::take(&mut lease.owners);
-        }
-        due.push((*view, lease.on_tick.take()));
         true
     });
     if clock.leases.is_empty() {
         clock.running = false;
         return None;
     }
+    clock.slept = next as u32;
     for (view, callback) in due {
         if let Some(callback) = callback {
             callback(cx);
@@ -263,15 +325,17 @@ fn tick(cx: &mut App) -> Option<u32> {
             cx.notify_paint(view);
         }
     }
-    Some(slowdown as u32)
+    Some(next as u32)
 }
 
-/// Whether one of the app's windows has focus.
+/// Whether one of the app's windows, other than an excluded one, has focus.
 pub(crate) fn app_active(cx: &mut App) -> bool {
+    let excluded = excluded_windows(cx);
     cx.windows().into_iter().any(|window| {
-        window
-            .update(cx, |_, window, _| window.is_window_active())
-            .unwrap_or(false)
+        !excluded.contains(&window.window_id())
+            && window
+                .update(cx, |_, window, _| window.is_window_active())
+                .unwrap_or(false)
     })
 }
 
@@ -287,12 +351,21 @@ fn window_inactive(cx: &mut App) -> bool {
     !app_active(cx)
 }
 
-/// Whether any window is on screen: an inactive window can still be in view.
+fn excluded_windows(cx: &App) -> HashSet<WindowId> {
+    cx.try_global::<Clock>()
+        .map(|clock| clock.excluded.clone())
+        .unwrap_or_default()
+}
+
+/// Whether any window, other than an excluded one, is on screen: an inactive
+/// window can still be in view.
 fn app_visible(cx: &mut App) -> bool {
+    let excluded = excluded_windows(cx);
     cx.windows().into_iter().any(|window| {
-        window
-            .update(cx, |_, window, _| window.is_visible())
-            .unwrap_or(false)
+        !excluded.contains(&window.window_id())
+            && window
+                .update(cx, |_, window, _| window.is_visible())
+                .unwrap_or(false)
     })
 }
 
@@ -793,5 +866,157 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(ticks.get(), 1);
         cx.update(|_, cx| assert!(!running(cx)));
+    }
+
+    struct Looped {
+        rate: Rate,
+        renders: Rc<Cell<usize>>,
+    }
+    impl Render for Looped {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.renders.set(self.renders.get() + 1);
+            div()
+                .size_4()
+                .child(looping("loop", Duration::from_secs(1), self.rate, |_| {
+                    div()
+                }))
+        }
+    }
+
+    type MainAndDock = (
+        gpui::WindowHandle<Looped>,
+        gpui::WindowHandle<Looped>,
+        Rc<Cell<usize>>,
+        Rc<Cell<usize>>,
+    );
+
+    /// Two windows, each drawing one loop: the first is the main window, the
+    /// second is excluded from the clock's visibility and focus checks.
+    fn main_and_dock(cx: &mut TestAppContext, main_rate: Rate, dock_rate: Rate) -> MainAndDock {
+        cx.update(|cx| cx.set_reduce_motion(false));
+        let main_renders = Rc::new(Cell::new(0));
+        let dock_renders = Rc::new(Cell::new(0));
+        let main = cx.add_window(|_, _| Looped {
+            rate: main_rate,
+            renders: main_renders.clone(),
+        });
+        let dock = cx.add_window(|_, _| Looped {
+            rate: dock_rate,
+            renders: dock_renders.clone(),
+        });
+        cx.update(|cx| exclude_window(dock.window_id(), cx));
+        cx.run_until_parked();
+        (main, dock, main_renders, dock_renders)
+    }
+
+    fn tick_now(cx: &mut TestAppContext) -> Option<u32> {
+        cx.update(tick)
+    }
+
+    #[gpui::test]
+    fn an_excluded_window_does_not_keep_a_hidden_app_at_full_pace(cx: &mut TestAppContext) {
+        let (main, dock, main_renders, dock_renders) =
+            main_and_dock(cx, Rate::Smooth, Rate::Smooth);
+        cx.simulate_window_visibility_change(main.into(), gpui::WindowVisibility::Hidden);
+        cx.run_until_parked();
+        // The dock window is still visible, but only the main window counts.
+        assert!(cx.update(|cx| !app_visible(cx)));
+
+        let (main_start, dock_start) = (main_renders.get(), dock_renders.get());
+        cx.executor()
+            .advance_clock(TICK * BACKGROUND_STRIDE as u32 * 2);
+        cx.run_until_parked();
+        assert_eq!(
+            main_renders.get() - main_start,
+            2,
+            "a loop in the hidden main window keeps the background stride"
+        );
+        assert_eq!(
+            dock_renders.get() - dock_start,
+            BACKGROUND_STRIDE as usize * 2,
+            "a loop in the visible excluded window runs on every tick"
+        );
+
+        cx.simulate_window_visibility_change(dock.into(), gpui::WindowVisibility::Hidden);
+        cx.run_until_parked();
+        // The clock may be asleep for one more of its short waits.
+        cx.executor().advance_clock(TICK * 2);
+        cx.run_until_parked();
+        let dock_hidden = dock_renders.get();
+        cx.executor()
+            .advance_clock(TICK * BACKGROUND_STRIDE as u32 * 2);
+        cx.run_until_parked();
+        assert_eq!(
+            dock_renders.get() - dock_hidden,
+            2,
+            "a hidden excluded window slows to the background stride"
+        );
+    }
+
+    #[gpui::test]
+    fn without_an_excluded_window_the_strides_and_the_wait_are_unchanged(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_reduce_motion(false);
+            use_real_focus(cx);
+        });
+        let renders = Rc::new(Cell::new(0));
+        let window = cx.add_window(|_, _| Spinner {
+            spinning: true,
+            renders: renders.clone(),
+        });
+        cx.run_until_parked();
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.update(|window, _| window.activate_window());
+        visual.run_until_parked();
+        assert_eq!(tick_now(cx), Some(1), "a focused window");
+
+        visual.deactivate_window();
+        assert_eq!(
+            tick_now(cx),
+            Some(INACTIVE_STRIDE as u32),
+            "a visible window behind another app"
+        );
+
+        visual.update(|window, _| window.activate_window());
+        cx.simulate_window_visibility_change(window.into(), gpui::WindowVisibility::Hidden);
+        cx.run_until_parked();
+        assert_eq!(
+            tick_now(cx),
+            Some(BACKGROUND_STRIDE as u32),
+            "no window on screen"
+        );
+    }
+
+    #[gpui::test]
+    fn the_smallest_stride_wakes_the_clock_without_speeding_up_a_slow_loop(
+        cx: &mut TestAppContext,
+    ) {
+        let (main, _dock, main_renders, dock_renders) = main_and_dock(cx, Rate::Low, Rate::Smooth);
+        cx.simulate_window_visibility_change(main.into(), gpui::WindowVisibility::Hidden);
+        cx.run_until_parked();
+        assert_eq!(
+            tick_now(cx),
+            Some(1),
+            "the dock loop needs every tick, whatever the hidden window's loop needs"
+        );
+
+        let slow = Rate::Low.stride() * BACKGROUND_STRIDE;
+        let (main_start, dock_start) = (main_renders.get(), dock_renders.get());
+        // The `tick_now` above already counted one tick for the slow loop.
+        cx.executor().advance_clock(TICK * (slow as u32 - 2));
+        cx.run_until_parked();
+        assert_eq!(main_renders.get() - main_start, 0, "not notified early");
+        assert_eq!(
+            dock_renders.get() - dock_start,
+            slow as usize - 2,
+            "the dock loop draws on every tick"
+        );
+        cx.executor().advance_clock(TICK * 2);
+        cx.run_until_parked();
+        assert_eq!(
+            main_renders.get() - main_start,
+            1,
+            "notified once every Low stride times the background stride"
+        );
     }
 }
