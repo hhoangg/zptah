@@ -118,3 +118,23 @@ fn no_seats_and_no_dock_when_the_monos_are_off(cx: &mut TestAppContext) {
     assert!(dock.read_with(cx, |d, _| d.presentation().is_empty()));
     assert!(dock.read_with(cx, |d, _| d.window()).is_none());
 }
+
+#[gpui::test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "the dock window layer exists on macOS only"
+)]
+fn clicking_a_seat_keeps_the_one_dock_window(cx: &mut TestAppContext) {
+    let w = world(cx, "codex");
+    let dock = start(&w, on(), cx);
+    let handle = dock.read_with(cx, |d, _| d.window()).expect("a window");
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
+    visual.run_until_parked();
+    let selector: &'static str = Box::leak(format!("dock-seat-{}", w.mono).into_boxed_str());
+    let seat = visual.debug_bounds(selector).expect("the seat is drawn");
+    visual.simulate_click(seat.center(), Default::default());
+    visual.run_until_parked();
+    let after = dock.read_with(cx, |d, _| d.window()).expect("a window");
+    assert_eq!(after.window_id(), handle.window_id(), "no second window");
+    assert!(cx.update(|cx| crate::pulse::is_excluded(handle.window_id(), cx)));
+}

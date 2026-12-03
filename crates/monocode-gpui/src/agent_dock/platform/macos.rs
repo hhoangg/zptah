@@ -3,8 +3,7 @@
 use super::{DockWindowOptions, DockWindowPlatform};
 use crate::traffic_lights::ns_window;
 use gpui::{Bounds, Pixels, Window};
-use objc2::MainThreadOnly;
-use objc2_app_kit::{NSScreen, NSWindowButton, NSWindowCollectionBehavior, NSWindowSharingType};
+use objc2_app_kit::{NSWindowButton, NSWindowCollectionBehavior, NSWindowSharingType};
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 
 pub(super) struct MacosDock;
@@ -41,28 +40,27 @@ impl DockWindowPlatform for MacosDock {
         let Some(ns) = ns_window(window) else {
             return false;
         };
-        let screens = NSScreen::screens(ns.mtm());
-        // GPUI's global y runs down from the top of the primary display, which
-        // is the first screen; AppKit's runs up from its bottom.
-        let Some(primary) = screens.iter().next() else {
+        // `bounds` is relative to the top-left of the display the window is
+        // on (GPUI's window bounds are); AppKit's y runs up from the bottom
+        // of the global space.
+        let Some(screen) = ns.screen() else {
             return false;
         };
-        let primary_height = primary.frame().size.height;
+        let area = screen.frame();
         let (w, h) = (
             f64::from(bounds.size.width.as_f32()),
             f64::from(bounds.size.height.as_f32()),
         );
         let frame = NSRect::new(
             NSPoint::new(
-                f64::from(bounds.origin.x.as_f32()),
-                primary_height - f64::from(bounds.origin.y.as_f32()) - h,
+                area.origin.x + f64::from(bounds.origin.x.as_f32()),
+                area.origin.y + area.size.height - f64::from(bounds.origin.y.as_f32()) - h,
             ),
             NSSize::new(w, h),
         );
-        if ns.frame() == frame {
-            return true;
+        if ns.frame() != frame {
+            ns.setFrame_display(frame, false);
         }
-        ns.setFrame_display(frame, false);
         true
     }
 

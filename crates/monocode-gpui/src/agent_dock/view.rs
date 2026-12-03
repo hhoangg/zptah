@@ -146,6 +146,7 @@ impl DockView {
             .debug_selector(move || selector.clone())
             .w(px(SLOT * s))
             .h(px(SLOT * s))
+            .flex_none()
             .flex()
             .items_center()
             .justify_center()
@@ -304,5 +305,16 @@ mod tests {
             let other = presentation(&[input("b", SeatFlags::default())]);
             assert!(view.set(&other, 1.2));
         });
+    }
+
+    #[gpui::test]
+    fn seats_keep_their_size_when_they_do_not_fit(cx: &mut TestAppContext) {
+        let inputs: Vec<SeatInput> = (0..30)
+            .map(|i| input(&i.to_string(), SeatFlags::default()))
+            .collect();
+        let (sink, _) = sink();
+        let (_view, cx) = cx.add_window_view(|_, _| DockView::new(sink, presentation(&inputs), 1.));
+        let first = cx.debug_bounds("dock-seat-0").unwrap();
+        assert_eq!(first.size.height, gpui::px(SLOT));
     }
 }

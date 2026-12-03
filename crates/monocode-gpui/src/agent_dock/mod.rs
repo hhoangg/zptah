@@ -40,6 +40,14 @@ pub(crate) struct AgentDock {
     main_display: Option<gpui::DisplayId>,
     window: Option<WindowHandle<DockView>>,
     capture_hidden: bool,
+    /// The display the window was opened on; a change reopens it.
+    window_display: Option<gpui::DisplayId>,
+    /// What the last placement was computed from.
+    last_displays: Vec<DisplayInfo>,
+    last_main: Option<gpui::DisplayId>,
+    /// A coalesced sync is already queued (chat observers fire per token).
+    sync_queued: bool,
+    chat_subscriptions: std::collections::HashMap<String, Subscription>,
     subscriptions: Vec<Subscription>,
 }
 
@@ -96,6 +104,11 @@ impl AgentDock {
             main_display: None,
             window: None,
             capture_hidden: false,
+            window_display: None,
+            last_displays: Vec::new(),
+            last_main: None,
+            sync_queued: false,
+            chat_subscriptions: Default::default(),
             subscriptions: vec![displays, observe],
         }
     }
@@ -130,6 +143,7 @@ impl AgentDock {
     /// Closes the window and drops the observers (the dock is off, D10).
     pub(crate) fn shutdown(&mut self, cx: &mut Context<Self>) {
         self.subscriptions.clear();
+        self.chat_subscriptions.clear();
         self.close(cx);
     }
 
@@ -139,6 +153,7 @@ impl AgentDock {
             crate::pulse::include_window(handle.window_id(), cx);
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         }
+        self.window_display = None;
         self.last = None;
     }
 
@@ -151,15 +166,22 @@ impl AgentDock {
             self.close(cx);
             return;
         };
+        self.watch_chats(&monos, cx);
         let snapshot = monos.read(cx).dock_snapshot(cx);
-        if self.last.as_ref() == Some(&snapshot) && self.window.is_some() {
+        let (ids, infos) = display_infos(cx);
+        if self.last.as_ref() == Some(&snapshot)
+            && self.window.is_some()
+            && self.last_displays == infos
+            && self.last_main == self.main_display
+        {
             return;
         }
+        self.last_displays = infos.clone();
+        self.last_main = self.main_display;
         let prefs = snapshot.prefs.clone();
         let (chief, inputs) = feed::seat_inputs(&snapshot, &mut self.failures);
         self.presentation = build_presentation(snapshot.monos_enabled, &inputs, chief);
         self.last = Some(snapshot);
-        let (ids, infos) = display_infos(cx);
         let main = self
             .main_display
             .and_then(|id| ids.iter().position(|d| *d == id))
@@ -171,6 +193,13 @@ impl AgentDock {
             self.close(cx);
             return;
         };
+        let display = ids.get(plan.display as usize).copied();
+        // The rect is relative to its display, so another display reopens.
+        if self.window.is_some() && self.window_display != display {
+            self.close(cx);
+            self.last_displays = infos;
+            self.last_main = self.main_display;
+        }
         let bounds = Bounds {
             origin: point(px(plan.rect.x), px(plan.rect.y)),
             size: size(px(plan.rect.w), px(plan.rect.h)),
@@ -179,27 +208,69 @@ impl AgentDock {
         let hide = prefs.agent_dock_hide_capture;
         if let Some(handle) = self.window {
             let presentation = self.presentation.clone();
-            let changed = handle
+            let capture_changed = hide != self.capture_hidden;
+            let updated = handle
                 .update(cx, |view, window, cx| {
-                    let platform = platform::platform();
-                    platform.set_frame(window, bounds);
-                    if hide != self.capture_hidden {
-                        platform.set_capture_hidden(window, hide);
+                    if capture_changed {
+                        platform::platform().set_capture_hidden(window, hide);
                     }
-                    view.set(&presentation, scale)
-                        .then(|| cx.notify())
-                        .is_some()
+                    if view.set(&presentation, scale) {
+                        cx.notify();
+                    }
                 })
                 .is_ok();
-            self.capture_hidden = hide;
-            if !changed {
+            if !updated {
                 // The window is gone (closed behind our back): start over.
+                crate::pulse::include_window(handle.window_id(), cx);
                 self.window = None;
+                self.window_display = None;
                 self.sync(cx);
+                return;
             }
+            self.capture_hidden = hide;
+            // Resizing runs AppKit callbacks that update GPUI, so it waits
+            // until no entity or window update is on the stack.
+            cx.spawn(async move |_, cx| {
+                cx.update(|cx| {
+                    let _ = handle.update(cx, |_, window, _| {
+                        platform::platform().set_frame(window, bounds)
+                    });
+                });
+            })
+            .detach();
             return;
         }
-        self.open(&plan, ids.get(plan.display as usize).copied(), bounds, cx);
+        self.open(&plan, display, bounds, cx);
+    }
+
+    /// Syncs when a chat changes, not only when `Monos` does: a background
+    /// Mono that starts working or asks for approval does not notify `Monos`.
+    fn watch_chats(&mut self, monos: &Entity<Monos>, cx: &mut Context<Self>) {
+        let chats = monos.read(cx).dock_chats();
+        self.chat_subscriptions
+            .retain(|id, _| chats.iter().any(|(c, _)| c == id));
+        for (id, chat) in chats {
+            if let std::collections::hash_map::Entry::Vacant(slot) =
+                self.chat_subscriptions.entry(id)
+            {
+                slot.insert(cx.observe(&chat, |this, _, cx| this.queue_sync(cx)));
+            }
+        }
+    }
+
+    /// One sync per effect cycle however many chats changed.
+    fn queue_sync(&mut self, cx: &mut Context<Self>) {
+        if self.sync_queued {
+            return;
+        }
+        self.sync_queued = true;
+        let weak = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = weak.update(cx, |this, cx| {
+                this.sync_queued = false;
+                this.sync(cx);
+            });
+        });
     }
 
     fn open(
@@ -231,8 +302,13 @@ impl AgentDock {
             ..Default::default()
         };
         let controller = cx.weak_entity();
+        // The click runs inside the dock window's own event: the controller
+        // must not touch that window until the event is over.
         let sink: view::ActionSink = std::rc::Rc::new(move |action, cx| {
-            let _ = controller.update(cx, |dock, cx| dock.act(action, cx));
+            let controller = controller.clone();
+            cx.defer(move |cx| {
+                let _ = controller.update(cx, |dock, cx| dock.act(action, cx));
+            });
         });
         let presentation = self.presentation.clone();
         let scale = prefs.scale();
@@ -247,6 +323,7 @@ impl AgentDock {
         match result {
             Ok(handle) => {
                 self.window = Some(handle);
+                self.window_display = display;
                 self.capture_hidden = prefs.agent_dock_hide_capture;
             }
             Err(error) => log::warn!("agent dock window failed to open: {error}"),

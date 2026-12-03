@@ -88,7 +88,11 @@ impl Failures {
     /// Forgets the seats that left the roster.
     pub(crate) fn retain(&mut self, live: &HashSet<String>) {
         self.marks.retain(|id, _| live.contains(id));
-        self.counters.retain(|id, _| live.contains(id));
+        // A report still failed keeps its counter while its seat is away
+        // (the Chief turned off): it must show the dot when the seat returns.
+        let failed = &self.current;
+        self.counters
+            .retain(|id, _| live.contains(id) || failed.contains(id));
     }
 }
 
@@ -218,6 +222,14 @@ mod tests {
         f.observe_reports(&failed_set(&[]));
         f.observe_reports(&failed_set(&["a"]));
         assert!(f.failed("a", &seat));
+    }
+
+    #[test]
+    fn a_failed_report_keeps_its_counter_while_its_seat_is_away() {
+        let mut f = Failures::default();
+        f.observe_reports(&failed_set(&["a"]));
+        f.retain(&failed_set(&[]));
+        assert!(f.failed("a", &snap("a")));
     }
 
     #[test]

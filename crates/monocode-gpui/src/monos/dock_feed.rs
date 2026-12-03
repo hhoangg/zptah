@@ -28,6 +28,21 @@ impl Monos {
         }
     }
 
+    /// Every chat a seat reads, the Chief's included, so the dock hears of a
+    /// background Mono that changes.
+    pub(crate) fn dock_chats(
+        &self,
+    ) -> Vec<(String, gpui::Entity<crate::conversation::Conversation>)> {
+        self.chats
+            .iter()
+            .map(|(id, chat)| (id.clone(), chat.clone()))
+            .chain(
+                self.chief_chat()
+                    .map(|c| (super::CHIEF_ID.to_string(), c.clone())),
+            )
+            .collect()
+    }
+
     /// The seats as the dock shows them: the Chief (when on), then every Mono
     /// of the roster in order. Nothing here carries a title or an error text.
     pub(crate) fn dock_snapshot(&self, cx: &App) -> DockSnapshot {
