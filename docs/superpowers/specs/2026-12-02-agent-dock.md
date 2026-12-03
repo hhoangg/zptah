@@ -497,7 +497,9 @@ presentation (it already observes `Monos`, 5.2), and a small in-memory acknowled
 `failed_seen: HashMap<String, FailureMark>`. `FailureMark` holds, at the moment the user looked:
 `turns_done` (a), `outbox_errors` (b, the ids of the outbox messages with an error),
 `report_failures` (c, the failure counter of that Mono's reports) and `failed_launches` (d, the
-failed launch ids). The facts carry the same sets and a counter that only grows, and one call,
+failed launch ids). The facts carry the same sets and a counter that only grows (in memory only: it
+starts at 0 after a relaunch, and a held `failed_reports` entry counts as at least 1, so a report
+that failed before the relaunch still shows the dot; the Chief seat follows the same rule), and one call,
 `refresh(&mut mark, &facts) -> bool`, prunes the ids that no longer hold and returns the verdict, so
 the call order cannot be wrong. The seat is failed when (a) `turns_done` is above the mark's, (b) an
 outbox error id is not in the mark, (c) a report is failed and `report_failures` is above the mark's,
