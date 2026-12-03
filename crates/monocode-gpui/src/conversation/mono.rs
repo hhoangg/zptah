@@ -695,6 +695,10 @@ impl Conversation {
         cx.notify();
         Ok(())
     }
+    /// The usage limit alone, which `mono_status` merges with "needs-you".
+    pub(crate) fn mono_usage_limited(&self) -> bool {
+        self.settings.usage_limit.is_some()
+    }
     pub(crate) fn mono_status(&self) -> &str {
         if self.needs_approval() || self.settings.usage_limit.is_some() {
             "needs-you"
