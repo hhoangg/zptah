@@ -159,6 +159,12 @@ pub(crate) struct NodePathChanged(pub String);
 /// The tray item "Show/Hide Agent Dock" asked for the dock preference to become this value; the
 /// shell stores it and tells Settings.
 pub(crate) struct AgentDockToggled(pub bool);
+/// The Agent Dock was dragged along its edge: the shell stores the offset (0..=1) for that
+/// display (an index into `agent_dock::display_infos`).
+pub(crate) struct AgentDockMoved {
+    pub display: crate::agent_dock::displays::DisplayId,
+    pub offset: f32,
+}
 /// A Mono's chat has opened, so a paired phone can follow it.
 pub(crate) struct ChatOpened;
 pub(crate) use host::{CLOUD_ACCOUNT_NEEDS_TOKEN, workflow_account_check};
@@ -402,6 +408,7 @@ impl EventEmitter<NeedEventSources> for Monos {}
 impl EventEmitter<ShowEmojiLibrary> for Monos {}
 impl EventEmitter<NodePathChanged> for Monos {}
 impl EventEmitter<AgentDockToggled> for Monos {}
+impl EventEmitter<AgentDockMoved> for Monos {}
 impl EventEmitter<ChatOpened> for Monos {}
 impl Monos {
     #[cfg(test)]
@@ -489,6 +496,15 @@ impl Monos {
     pub(crate) fn toggle_agent_dock(&mut self, cx: &mut Context<Self>) {
         let on = self.prefs.dock.toggled();
         cx.emit(AgentDockToggled(on));
+    }
+    /// The dock was dragged: the shell stores the offset for that display.
+    pub(crate) fn dock_moved(
+        &mut self,
+        display: crate::agent_dock::displays::DisplayId,
+        offset: f32,
+        cx: &mut Context<Self>,
+    ) {
+        cx.emit(AgentDockMoved { display, offset });
     }
     /// The tray's Quit: the window's own quit path, so busy terminals and unsaved
     /// files are asked about. The window is shown first so the dialog is seen.

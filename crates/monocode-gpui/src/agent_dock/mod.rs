@@ -6,6 +6,7 @@
 #![allow(dead_code)]
 
 pub(crate) mod displays;
+pub(crate) mod drag;
 pub(crate) mod feed;
 pub(crate) mod fullscreen;
 pub(crate) mod ghost;
@@ -147,6 +148,8 @@ pub(crate) struct AgentDock {
     sync_queued: bool,
     chat_subscriptions: std::collections::HashMap<String, Subscription>,
     subscriptions: Vec<Subscription>,
+    /// A drag along the edge, from the press until the dock rests (7.3).
+    drag: drag::DragState,
 }
 
 fn rect_of(bounds: Bounds<gpui::Pixels>) -> Rect {
@@ -219,6 +222,7 @@ impl AgentDock {
             sync_queued: false,
             chat_subscriptions: Default::default(),
             subscriptions: vec![displays, observe],
+            drag: Default::default(),
         }
     }
 
@@ -405,15 +409,18 @@ impl AgentDock {
             }
             self.capture_hidden = hide;
             // Resizing runs AppKit callbacks that update GPUI, so it waits
-            // until no entity or window update is on the stack.
-            cx.spawn(async move |_, cx| {
-                cx.update(|cx| {
-                    let _ = handle.update(cx, |_, window, _| {
-                        platform::platform().set_frame(window, bounds)
+            // until no entity or window update is on the stack. A drag places
+            // the window itself while it runs.
+            if !self.drag_busy() {
+                cx.spawn(async move |_, cx| {
+                    cx.update(|cx| {
+                        let _ = handle.update(cx, |_, window, _| {
+                            platform::platform().set_frame(window, bounds)
+                        });
                     });
-                });
-            })
-            .detach();
+                })
+                .detach();
+            }
             self.update_fullscreen(cx);
             return;
         }
@@ -650,7 +657,11 @@ impl AgentDock {
 
     pub(crate) fn act(&mut self, action: DockAction, cx: &mut Context<Self>) {
         match action {
+            DockAction::OpenPanel(seat) if self.swallow_click() => drop(seat),
             DockAction::OpenPanel(seat) => self.toggle_panel(seat, cx),
+            DockAction::DragPress { pointer_y } => self.drag_press(pointer_y),
+            DockAction::DragMove { pointer_y } => self.drag_move(pointer_y, cx),
+            DockAction::DragEnd => self.drag_end(cx),
         }
     }
 

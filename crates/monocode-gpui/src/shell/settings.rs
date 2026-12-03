@@ -499,6 +499,25 @@ impl Shell {
         self.sync_settings(cx);
         cx.notify();
     }
+    /// The dock was dragged: keeps its offset for the display it is on.
+    pub(super) fn save_dock_offset(
+        &mut self,
+        display: crate::agent_dock::displays::DisplayId,
+        offset: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let (_, displays) = crate::agent_dock::display_infos(cx);
+        let Some(current) = displays.iter().find(|d| d.id == display) else {
+            return;
+        };
+        self.workspace
+            .preferences
+            .dock
+            .save_offset(&displays, current, offset);
+        self.apply_preferences(cx);
+        self.persist(cx);
+        self.sync_settings(cx);
+    }
     pub(super) fn sync_settings(&mut self, cx: &mut Context<Self>) {
         if let Some(view) = self.settings.clone() {
             let context = self.settings_context(cx);
