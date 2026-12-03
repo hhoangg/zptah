@@ -7,6 +7,7 @@
 
 pub(crate) mod displays;
 pub(crate) mod feed;
+pub(crate) mod fullscreen;
 pub(crate) mod ghost;
 pub(crate) mod model;
 pub(crate) mod motion;
@@ -99,6 +100,13 @@ pub(crate) struct AgentDock {
     drive_gen: u64,
     last_step: Option<std::time::Instant>,
     capture_hidden: bool,
+    /// The dock is ordered out because another app is full screen (10.5).
+    fullscreen_hidden: bool,
+    /// Keeps the Space and app change notifications; present only while the
+    /// dock window is open and the setting is on. No timer runs for it.
+    fullscreen_watch: Option<Box<dyn std::any::Any>>,
+    /// Global bounds of the display the dock is on.
+    display_bounds: Option<Rect>,
     /// The display the window was opened on; a change reopens it.
     window_display: Option<gpui::DisplayId>,
     /// What the last placement was computed from.
@@ -170,6 +178,9 @@ impl AgentDock {
             drive_gen: 0,
             last_step: None,
             capture_hidden: false,
+            fullscreen_hidden: false,
+            fullscreen_watch: None,
+            display_bounds: None,
             window_display: None,
             last_displays: Vec::new(),
             last_main: None,
@@ -231,6 +242,9 @@ impl AgentDock {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         }
         self.window_display = None;
+        // A new window opens visible, and nothing is watched while there is none.
+        self.fullscreen_hidden = false;
+        self.fullscreen_watch = None;
         if had_window {
             self.geometry = None;
         }
@@ -308,6 +322,10 @@ impl AgentDock {
             return;
         };
         let display = ids.get(plan.display as usize).copied();
+        self.display_bounds = infos
+            .iter()
+            .find(|d| d.id == plan.display)
+            .map(|d| d.bounds);
         self.geometry = Some(Geometry {
             dock: plan.rect,
             work: infos
@@ -368,9 +386,73 @@ impl AgentDock {
                 });
             })
             .detach();
+            self.update_fullscreen(cx);
             return;
         }
         self.open(&plan, display, bounds, cx);
+        self.update_fullscreen(cx);
+    }
+
+    /// Starts or stops the full-screen watch to match the setting, then
+    /// applies the current state. Called after every sync that leaves a window.
+    fn update_fullscreen(&mut self, cx: &mut Context<Self>) {
+        let setting = self.hide_on_fullscreen();
+        if setting && self.window.is_some() && self.fullscreen_watch.is_none() {
+            let (tx, rx) = async_channel::unbounded::<()>();
+            self.fullscreen_watch = self.platform.observe_fullscreen(Box::new(move || {
+                let _ = tx.try_send(());
+            }));
+            if self.fullscreen_watch.is_some() {
+                let weak = cx.weak_entity();
+                cx.spawn(async move |_, cx| {
+                    // Ends when the watch is dropped: the sender goes with it.
+                    while rx.recv().await.is_ok() {
+                        if weak
+                            .update(cx, |this, cx| this.update_fullscreen(cx))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+            }
+        } else if !setting {
+            self.fullscreen_watch = None;
+        }
+        self.apply_fullscreen(setting, cx);
+    }
+
+    fn hide_on_fullscreen(&self) -> bool {
+        self.last
+            .as_ref()
+            .is_some_and(|s| s.prefs.agent_dock_hide_fullscreen)
+    }
+
+    /// Orders the dock out or back in when the full-screen state changes.
+    fn apply_fullscreen(&mut self, setting: bool, cx: &mut Context<Self>) {
+        let Some(handle) = self.window else {
+            return;
+        };
+        let detection = match (setting, self.display_bounds) {
+            (true, Some(display)) => self.platform.other_app_fullscreen(display),
+            _ => None,
+        };
+        let Some(hidden) = fullscreen::transition(setting, detection, self.fullscreen_hidden)
+        else {
+            return;
+        };
+        self.fullscreen_hidden = hidden;
+        // Ordering a window runs AppKit callbacks that update GPUI, so it
+        // waits until no entity or window update is on the stack.
+        cx.spawn(async move |_, cx| {
+            cx.update(|cx| {
+                let _ = handle.update(cx, |_, window, _| {
+                    platform::platform().set_visible(window, !hidden)
+                });
+            });
+        })
+        .detach();
     }
 
     /// Syncs when a chat changes, not only when `Monos` does: a background
