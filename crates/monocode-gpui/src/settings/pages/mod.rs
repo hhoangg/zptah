@@ -1,4 +1,5 @@
 //! One file per Settings page, each a port of its SettingsView.tsx function.
+mod agent_dock;
 mod appearance;
 mod archive;
 mod chat;
@@ -64,6 +65,7 @@ impl SettingsView {
             Section::Archive => self.archive_page(cx),
             Section::Worktrees => self.worktrees_page(cx),
             Section::Cloud => self.cloud_page(cx),
+            Section::AgentDock => self.agent_dock_page(cx),
             Section::Import => self.import_page(cx),
         }
     }

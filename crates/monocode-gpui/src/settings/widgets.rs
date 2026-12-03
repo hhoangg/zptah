@@ -393,6 +393,7 @@ impl SettingsView {
                     | "rail-monos-pinned"
                     | "mono-menu-bar-icon"
                     | "show-archived"
+                    | "agent-dock"
             )
         });
         let stacked = narrow && !toggle_only;

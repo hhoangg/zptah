@@ -73,14 +73,16 @@ impl Status {
     }
     /// `chief` is the Chief's name while it is on: its entry, "Ask <name>...", comes first.
     /// `hotkey` is the modifier string of the Mono shortcuts, `None` while off.
+    /// `dock` is whether the Agent Dock is shown: it picks the label of the dock item.
     pub(super) fn update(
         &mut self,
         chief: Option<&str>,
         monos: &[(String, String)],
         hotkey: Option<&str>,
+        dock: bool,
         run: Rc<dyn Fn(&str)>,
     ) {
-        let signature = format!("{chief:?}{monos:?}:{hotkey:?}");
+        let signature = format!("{chief:?}{monos:?}:{hotkey:?}:{dock}");
         if self.signature == signature {
             return;
         }
@@ -123,6 +125,15 @@ impl Status {
             None,
             run.clone(),
         ));
+        if crate::agent_dock::settings::available() {
+            menu.addItem(&Item::new(
+                mtm,
+                crate::agent_dock::settings::tray_title(dock),
+                crate::agent_dock::settings::TRAY_ITEM_ID.into(),
+                None,
+                run.clone(),
+            ));
+        }
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         menu.addItem(&Item::new(mtm, "Quit zptah", "quit".into(), None, run));
         self.item.setMenu(Some(&menu));

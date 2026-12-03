@@ -149,6 +149,9 @@ pub(crate) struct ShowEmojiLibrary;
 /// The Browser tab saved a new path for npx (empty is automatic): the shell keeps it in the
 /// preferences.
 pub(crate) struct NodePathChanged(pub String);
+/// The tray item "Show/Hide Agent Dock" asked for the dock preference to become this value; the
+/// shell stores it and tells Settings.
+pub(crate) struct AgentDockToggled(pub bool);
 /// A Mono's chat has opened, so a paired phone can follow it.
 pub(crate) struct ChatOpened;
 pub(crate) use host::{CLOUD_ACCOUNT_NEEDS_TOKEN, workflow_account_check};
@@ -377,6 +380,7 @@ impl EventEmitter<OpenInboxSettings> for Monos {}
 impl EventEmitter<NeedEventSources> for Monos {}
 impl EventEmitter<ShowEmojiLibrary> for Monos {}
 impl EventEmitter<NodePathChanged> for Monos {}
+impl EventEmitter<AgentDockToggled> for Monos {}
 impl EventEmitter<ChatOpened> for Monos {}
 impl Monos {
     #[cfg(test)]
@@ -534,6 +538,11 @@ impl Monos {
                     } else if id == chief_ui::CHIEF_ID {
                         // "Ask <Chief>...": the floating panel, on the Chief.
                         this.open_floating(id.into(), cx);
+                    } else if id == crate::agent_dock::settings::TRAY_ITEM_ID {
+                        // Only flips the preference: the shell stores it and the dock
+                        // controller (a later step) reacts to the stored value.
+                        let on = this.prefs.dock.toggled();
+                        cx.emit(AgentDockToggled(on));
                     } else if id == "composer" {
                         // The composer is its own panel: the workspace window
                         // stays where it is, as in the Tauri menu.
@@ -564,8 +573,9 @@ impl Monos {
                 .hotkey_modifiers()
                 .filter(|_| self.hotkey_error.is_none());
             let chief = self.chief_enabled().then(|| self.chief_label());
+            let dock = self.prefs.dock.agent_dock;
             if let Some(status) = &mut self.status {
-                status.update(chief.as_deref(), &monos, modifiers.as_deref(), run);
+                status.update(chief.as_deref(), &monos, modifiers.as_deref(), dock, run);
             }
         }
     }

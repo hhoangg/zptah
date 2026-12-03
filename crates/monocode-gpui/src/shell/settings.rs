@@ -466,6 +466,18 @@ impl Shell {
         }
         this_update(self, cx);
     }
+    /// The tray item's switch: stores the Agent Dock preference like the Settings toggle does and
+    /// pushes it to the open Settings page, so the two never disagree.
+    pub(super) fn set_agent_dock(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.workspace.preferences.dock.agent_dock == on {
+            return;
+        }
+        self.workspace.preferences.dock.agent_dock = on;
+        self.apply_preferences(cx);
+        self.persist(cx);
+        self.sync_settings(cx);
+        cx.notify();
+    }
     pub(super) fn sync_settings(&mut self, cx: &mut Context<Self>) {
         if let Some(view) = self.settings.clone() {
             let context = self.settings_context(cx);

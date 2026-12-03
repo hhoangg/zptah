@@ -1250,6 +1250,11 @@ pub(crate) fn nav(
                                 .copied()
                                 .chain((*group == "Agents").then_some(Section::Cloud))
                                 .chain(
+                                    (*group == "Agents"
+                                        && crate::agent_dock::settings::available())
+                                    .then_some(Section::AgentDock),
+                                )
+                                .chain(
                                     (*group == "App" && import_visible).then_some(Section::Import),
                                 )
                                 .map(|item| {

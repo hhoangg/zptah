@@ -134,6 +134,36 @@ impl DockPrefs {
     }
 }
 
+/// The id of the tray menu item that toggles the dock (spec section 12).
+pub(crate) const TRAY_ITEM_ID: &str = "agent-dock";
+
+/// Whether the dock exists on the platform the code was built for. The
+/// Settings page, its rail entry and the tray item are shown only then.
+pub(crate) fn available() -> bool {
+    available_on(cfg!(target_os = "macos"))
+}
+
+/// The pure form of [`available`], so Linux CI can test both answers.
+pub(crate) fn available_on(macos: bool) -> bool {
+    macos
+}
+
+/// The label of the tray item for the current preference.
+pub(crate) fn tray_title(shown: bool) -> &'static str {
+    if shown {
+        "Hide Agent Dock"
+    } else {
+        "Show Agent Dock"
+    }
+}
+
+impl DockPrefs {
+    /// What the tray item does: the new value of `agent_dock`.
+    pub(crate) fn toggled(&self) -> bool {
+        !self.agent_dock
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -286,5 +316,45 @@ mod tests {
     fn dev_builds_default_to_the_left_edge() {
         assert_eq!(default_edge_for_build(true), Edge::Left);
         assert_eq!(default_edge_for_build(false), Edge::Right);
+    }
+
+    #[test]
+    fn the_dock_is_off_by_default() {
+        assert!(!DockPrefs::default().agent_dock);
+        assert!(!crate::settings::Preferences::default().dock.agent_dock);
+    }
+
+    #[test]
+    fn availability_is_macos_only() {
+        assert!(available_on(true));
+        assert!(!available_on(false));
+        assert_eq!(available(), cfg!(target_os = "macos"));
+    }
+
+    #[test]
+    fn the_tray_title_follows_the_preference() {
+        assert_eq!(tray_title(false), "Show Agent Dock");
+        assert_eq!(tray_title(true), "Hide Agent Dock");
+        let mut prefs = DockPrefs::default();
+        assert!(prefs.toggled());
+        prefs.agent_dock = prefs.toggled();
+        assert_eq!(tray_title(prefs.agent_dock), "Hide Agent Dock");
+        assert!(!prefs.toggled());
+    }
+
+    #[test]
+    fn the_dock_fields_sit_flat_in_the_preferences_and_old_blobs_load() {
+        use crate::settings::Preferences;
+        let old: Preferences = serde_json::from_str(r#"{"sounds":false}"#).unwrap();
+        assert!(!old.dock.agent_dock);
+        assert_eq!(old.dock.agent_dock_size, SIZE_DEFAULT);
+        let mut on = Preferences::default();
+        on.dock.agent_dock = true;
+        let json = serde_json::to_value(&on).unwrap();
+        assert_eq!(json["agent_dock"], serde_json::Value::Bool(true));
+        let back: Preferences = serde_json::from_value(json).unwrap();
+        assert!(back.dock.agent_dock);
+        let bad: Preferences = serde_json::from_str(r#"{"agent_dock":"yes"}"#).unwrap();
+        assert!(!bad.dock.agent_dock);
     }
 }

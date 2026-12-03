@@ -21,6 +21,8 @@ pub(crate) enum Section {
     Worktrees,
     /// Not in [`Section::ALL`] (so Settings search does not list it yet); the rail adds it.
     Cloud,
+    /// Not in [`Section::ALL`]: the rail adds it on macOS only (see `agent_dock::settings::available`).
+    AgentDock,
     /// Not in [`Section::ALL`]: the rail adds it while Monoptah data can be imported.
     Import,
 }
@@ -85,12 +87,13 @@ impl Section {
             Section::Archive => "archive",
             Section::Worktrees => "worktrees",
             Section::Cloud => "cloud",
+            Section::AgentDock => "agent-dock",
             Section::Import => "import",
         }
     }
     /// Whether the page's title carries the Beta badge.
     pub(crate) fn is_beta(self) -> bool {
-        self == Section::Chief
+        matches!(self, Section::Chief | Section::AgentDock)
     }
     pub(crate) fn label(self) -> &'static str {
         match self {
@@ -108,6 +111,7 @@ impl Section {
             Section::Archive => "Archive",
             Section::Worktrees => "Worktrees",
             Section::Cloud => "Cloud",
+            Section::AgentDock => "Agent Dock",
             Section::Import => "Import from Monoptah",
         }
     }
@@ -145,6 +149,9 @@ impl Section {
             Section::Cloud => {
                 "Applies to every project. Repository, machine and credentials of each project live in its Cloud settings dialog."
             }
+            Section::AgentDock => {
+                "An always-visible dock at the screen edge with one seat for each of your Monos."
+            }
             Section::Import => {
                 "Bring your conversations, settings and sign-ins over from Monoptah, once."
             }
@@ -178,6 +185,7 @@ impl Section {
             Section::Cloud => {
                 "codespace sandbox docker account token gh backend ssh kit claude setup secrets sign in copy"
             }
+            Section::AgentDock => "dock edge seats monos floating beta tray menu bar",
             Section::Import => "monoptah migrate copy move transfer data",
         }
     }
@@ -198,6 +206,7 @@ impl Section {
             Section::Archive => "archive",
             Section::Worktrees => "folder-tree",
             Section::Cloud => "cloud-upload",
+            Section::AgentDock => "ghost",
             Section::Import => "archive",
         }
     }
