@@ -494,19 +494,29 @@ turn is in progress); if that turn also fails, the dot comes back.
 Where it lives. The dock does not add a status string and does not change `mono_status`. The
 controller computes a `failed: bool` per seat from the sources above when it rebuilds the
 presentation (it already observes `Monos`, 5.2), and a small in-memory acknowledgment in `Monos`,
-`failed_seen: HashMap<String, FailureMark>`, where `FailureMark` is the conversation's `turns_done`
-plus the failed launch ids at the moment the user looked. `launched_state` is made `pub(super)`
+`failed_seen: HashMap<String, FailureMark>`. `FailureMark` holds, at the moment the user looked:
+`turns_done` (a), `outbox_errors` (b, the ids of the outbox messages with an error),
+`report_failures` (c, the failure counter of that Mono's reports) and `failed_launches` (d, the
+failed launch ids). The facts carry the same sets and a counter that only grows (in memory only: when the roster loads, the controller initialises the counter to 1 for every Mono
+and the Chief present in `failed_reports`, so a report that failed before the relaunch still shows
+the dot and the first real failure after acknowledging it, counter 2, shows it again), and one call,
+`refresh(&mut mark, &facts) -> bool`, prunes the ids that no longer hold (and resets the mark's
+`report_failures` to 0 while no report is failed) and returns the verdict, so
+the call order cannot be wrong. The seat is failed when (a) `turns_done` is above the mark's, (b) an
+outbox error id is not in the mark, (c) a report is failed and `report_failures` is above the mark's,
+or (d) a failed launch id is not in the mark. `launched_state` is made `pub(super)`
 (or a `launched_failed(mono, cx) -> bool` helper is added next to it in `cards.rs`) so the dock does
 not duplicate the rule. For the Chief seat the same rule (a) to (c) applies to the Chief chat.
 
 When it clears.
 - The user opens that Mono's panel (from the dock, the tray or the hotkey) or opens the Mono in the
-  main window: `failed_seen` records the current mark, and the dot clears.
+  main window: `failed_seen` records the current mark (all of (a) to (d) at once), and the dot clears.
 - The next successful turn of that Mono (`ok == true`): the dot clears for (a). (b) clears when the
   outbox error is cleared or the message is sent, (c) when the report posts, (d) when the launch is
   dismissed or its session later ends `ok`.
-- A newer failure (a higher `turns_done`, or a new failed launch id) after the acknowledgment shows
-  the dot again.
+- A newer failure after the acknowledgment shows the dot again, also while an older one of the same
+  source still holds: a higher `turns_done` (a), a new outbox message id with an error (b), a higher
+  `report_failures` (c), or a new failed launch id (d).
 - Not persisted: after a relaunch the dot shows again only if a source still holds (an outbox error
   and `failed_reports` survive in the roster; a turn's final status does not).
 

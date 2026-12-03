@@ -5,6 +5,7 @@
 
 mod accounts;
 mod activity;
+mod agent_dock;
 #[cfg(not(target_os = "macos"))]
 mod app_log;
 mod app_menu;
