@@ -125,7 +125,7 @@ impl Status {
             None,
             run.clone(),
         ));
-        if crate::agent_dock::settings::available() {
+        if crate::agent_dock::platform::platform().supported() {
             menu.addItem(&Item::new(
                 mtm,
                 crate::agent_dock::settings::tray_title(dock),

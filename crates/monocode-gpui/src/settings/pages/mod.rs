@@ -65,7 +65,7 @@ impl SettingsView {
             Section::Archive => self.archive_page(cx),
             Section::Worktrees => self.worktrees_page(cx),
             Section::Cloud => self.cloud_page(cx),
-            Section::AgentDock => self.agent_dock_page(cx),
+            Section::AgentDock => self.agent_dock_page(window, cx),
             Section::Import => self.import_page(cx),
         }
     }

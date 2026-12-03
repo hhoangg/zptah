@@ -341,8 +341,6 @@ pub(crate) struct Monos {
     /// The Agent Dock controller, alive only while the dock is on.
     dock: Option<Entity<crate::agent_dock::AgentDock>>,
     #[cfg(test)]
-    dock_prefs_override: Option<crate::agent_dock::settings::DockPrefs>,
-    #[cfg(test)]
     dispatch_calls: usize,
     #[cfg(test)]
     dispatch_limit: Option<usize>,
@@ -428,9 +426,9 @@ impl Monos {
         self.sync_status(cx);
         self.sync_dock(window, cx);
     }
-    /// Starts or stops the Agent Dock controller with its preference, and tells
-    /// it which display the main window is on.
-    fn sync_dock(&mut self, window: &Window, cx: &mut Context<Self>) {
+    /// Starts or stops the Agent Dock controller to match its preference. Runs on
+    /// every preference change, so the Settings and tray switches act at once.
+    fn sync_dock_controller(&mut self, cx: &mut Context<Self>) {
         let on = self.dock_prefs().agent_dock;
         if on && self.dock.is_none() {
             let monos = cx.entity();
@@ -438,10 +436,23 @@ impl Monos {
         } else if !on && let Some(dock) = self.dock.take() {
             dock.update(cx, |dock, cx| dock.shutdown(cx));
         }
+    }
+    /// Starts or stops the Agent Dock controller with its preference, and tells
+    /// it which display the main window is on.
+    fn sync_dock(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.sync_dock_controller(cx);
         if let Some(dock) = &self.dock {
             let display = window.display(cx).map(|d| d.id());
             dock.update(cx, |dock, cx| dock.set_main_display(display, cx));
         }
+    }
+    /// The tray item: only asks for the flipped preference. The shell stores it
+    /// (the same path as the Settings switch), pushes it to Settings and back
+    /// to `set_preferences`, which starts or stops the dock.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn toggle_agent_dock(&mut self, cx: &mut Context<Self>) {
+        let on = self.prefs.dock.toggled();
+        cx.emit(AgentDockToggled(on));
     }
     /// The tray's Quit: the window's own quit path, so busy terminals and unsaved
     /// files are asked about. The window is shown first so the dialog is seen.
@@ -562,10 +573,7 @@ impl Monos {
                         // "Ask <Chief>...": the floating panel, on the Chief.
                         this.open_floating(id.into(), cx);
                     } else if id == crate::agent_dock::settings::TRAY_ITEM_ID {
-                        // Only flips the preference: the shell stores it and the dock
-                        // controller (a later step) reacts to the stored value.
-                        let on = this.prefs.dock.toggled();
-                        cx.emit(AgentDockToggled(on));
+                        this.toggle_agent_dock(cx);
                     } else if id == "composer" {
                         // The composer is its own panel: the workspace window
                         // stays where it is, as in the Tauri menu.
@@ -818,7 +826,6 @@ impl Monos {
             failed_reports: HashSet::new(),
             dock: None,
             #[cfg(test)]
-            dock_prefs_override: None,
             #[cfg(test)]
             dispatch_calls: 0,
             #[cfg(test)]
@@ -922,6 +929,7 @@ impl Monos {
             self.hotkey_state = None;
         }
         self.sync_status(cx);
+        self.sync_dock_controller(cx);
         cx.notify();
     }
     /// Arms the Mono chats that are waiting on a usage limit.

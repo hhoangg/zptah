@@ -105,6 +105,8 @@ mod terminal_dock;
 mod terminal_panes;
 use terminal_panes::terminal_drag_ghost;
 #[cfg(test)]
+mod agent_dock_settings_tests;
+#[cfg(test)]
 mod beta_visibility_tests;
 mod title_tabs;
 mod today_sessions;

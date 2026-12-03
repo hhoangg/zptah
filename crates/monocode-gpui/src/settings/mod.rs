@@ -292,6 +292,8 @@ pub(crate) enum SliderKind {
     SidebarOpacity,
     BackgroundEmpty,
     BackgroundSession,
+    /// The Agent Dock size in percent (spec section 12).
+    DockSize,
 }
 impl SliderKind {
     fn id(self) -> &'static str {
@@ -302,6 +304,7 @@ impl SliderKind {
             SliderKind::SidebarOpacity => "sidebar-opacity",
             SliderKind::BackgroundEmpty => "background-empty",
             SliderKind::BackgroundSession => "background-session",
+            SliderKind::DockSize => "agent-dock-size",
         }
     }
     fn label(self) -> &'static str {
@@ -312,6 +315,7 @@ impl SliderKind {
             SliderKind::SidebarOpacity => "Sidebar opacity",
             SliderKind::BackgroundEmpty => "Empty chat background visibility",
             SliderKind::BackgroundSession => "Session background visibility",
+            SliderKind::DockSize => "Agent Dock size",
         }
     }
     fn range(self) -> (u32, u32) {
@@ -321,6 +325,10 @@ impl SliderKind {
             SliderKind::DarkLightness => (0, 30),
             SliderKind::SidebarOpacity => (15, 100),
             SliderKind::BackgroundEmpty | SliderKind::BackgroundSession => (5, 65),
+            SliderKind::DockSize => (
+                crate::agent_dock::settings::SIZE_MIN,
+                crate::agent_dock::settings::SIZE_MAX,
+            ),
         }
     }
     fn get(self, p: &Preferences) -> u32 {
@@ -331,6 +339,7 @@ impl SliderKind {
             SliderKind::SidebarOpacity => p.sidebar_opacity,
             SliderKind::BackgroundEmpty => p.chat_background_empty,
             SliderKind::BackgroundSession => p.chat_background_session,
+            SliderKind::DockSize => p.dock.agent_dock_size,
         }
     }
     fn set(self, p: &mut Preferences, value: u32) {
@@ -341,6 +350,7 @@ impl SliderKind {
             SliderKind::SidebarOpacity => p.sidebar_opacity = value,
             SliderKind::BackgroundEmpty => p.chat_background_empty = value,
             SliderKind::BackgroundSession => p.chat_background_session = value,
+            SliderKind::DockSize => p.dock.agent_dock_size = value,
         }
     }
 }
@@ -663,6 +673,10 @@ impl SettingsView {
             }
             cx.notify();
         }
+    }
+    #[cfg(test)]
+    pub(crate) fn preferences(&self) -> &Preferences {
+        &self.prefs
     }
     pub(crate) fn set_preferences(&mut self, prefs: &Preferences, cx: &mut Context<Self>) {
         if &self.prefs != prefs {
@@ -1251,7 +1265,7 @@ pub(crate) fn nav(
                                 .chain((*group == "Agents").then_some(Section::Cloud))
                                 .chain(
                                     (*group == "Agents"
-                                        && crate::agent_dock::settings::available())
+                                        && crate::agent_dock::platform::platform().supported())
                                     .then_some(Section::AgentDock),
                                 )
                                 .chain(

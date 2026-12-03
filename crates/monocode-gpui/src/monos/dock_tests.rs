@@ -16,8 +16,7 @@ fn on() -> DockPrefs {
 }
 
 fn start(w: &World, prefs: DockPrefs, cx: &mut TestAppContext) -> Entity<AgentDock> {
-    w.manager
-        .update(cx, |m, _| m.dock_prefs_override = Some(prefs));
+    w.manager.update(cx, |m, _| m.prefs.dock = prefs);
     let monos = w.manager.clone();
     let dock = cx.update(|cx| cx.new(|cx| AgentDock::new(&monos, cx)));
     cx.run_until_parked();
@@ -98,7 +97,7 @@ fn the_dock_window_follows_the_preference_and_leaves_the_pulse_exclusion(cx: &mu
     // Chief and the Mono: two seats.
     assert_eq!(dock.read_with(cx, |d, _| d.presentation().seats.len()), 2);
     w.manager.update(cx, |m, cx| {
-        m.dock_prefs_override = Some(DockPrefs::default());
+        m.prefs.dock = DockPrefs::default();
         cx.notify();
     });
     cx.run_until_parked();

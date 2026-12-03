@@ -2,7 +2,8 @@
 //! Step 3 flattens these fields into `Preferences`; until then this type owns
 //! the defaults, the clamping and the offset helpers.
 use super::displays::{
-    DisplayChoice, DisplayInfo, DisplayOffset, lookup_offset, reset_offset, set_offset,
+    DisplayChoice, DisplayId, DisplayInfo, DisplayOffset, lookup_offset, match_key, reset_offset,
+    resolve_display, set_offset,
 };
 use super::placement::Edge;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -128,24 +129,101 @@ impl DockPrefs {
         set_offset(&mut self.agent_dock_offsets, displays, current, offset);
     }
 
+    /// "Reset position" from Settings: clears the offset of the display the dock
+    /// is on now (the one the Display choice resolves to), and only that one.
+    pub(crate) fn reset_current_position(
+        &mut self,
+        displays: &[DisplayInfo],
+        main_display: Option<DisplayId>,
+    ) {
+        let Some(id) = resolve_display(&self.agent_dock_display, displays, main_display) else {
+            return;
+        };
+        if let Some(current) = displays.iter().find(|d| d.id == id) {
+            self.reset_position(displays, current);
+        }
+    }
+
     /// "Reset position": clears the offset of the current display only.
     pub(crate) fn reset_position(&mut self, displays: &[DisplayInfo], current: &DisplayInfo) {
         reset_offset(&mut self.agent_dock_offsets, displays, current);
     }
 }
 
-/// The id of the tray menu item that toggles the dock (spec section 12).
+/// The id of the tray menu item that toggles the dock (spec section 12). The
+/// tray item and the Settings page are shown only when
+/// `platform().supported()` says the dock exists on this platform.
 pub(crate) const TRAY_ITEM_ID: &str = "agent-dock";
 
-/// Whether the dock exists on the platform the code was built for. The
-/// Settings page, its rail entry and the tray item are shown only then.
-pub(crate) fn available() -> bool {
-    available_on(cfg!(target_os = "macos"))
+const VALUE_FOLLOW: &str = "follow";
+const VALUE_MAIN: &str = "main";
+const VALUE_SAVED: &str = "saved";
+const VALUE_DISPLAY: &str = "display:";
+
+/// The choices of the Display select: the two automatic ones, then each
+/// connected display (spec 7.1, 12). A saved display that is not connected
+/// stays selected as its own entry, so the preference is never rewritten
+/// just by opening Settings.
+pub(crate) fn display_options(
+    choice: &DisplayChoice,
+    displays: &[DisplayInfo],
+) -> Vec<(String, String)> {
+    let mut options = vec![
+        (
+            VALUE_FOLLOW.to_string(),
+            "Follow the main window".to_string(),
+        ),
+        (VALUE_MAIN.to_string(), "Main display".to_string()),
+    ];
+    for display in displays {
+        options.push((
+            format!("{VALUE_DISPLAY}{}", display.id),
+            format!(
+                "Display {}, {} x {}{}",
+                display.id + 1,
+                display.bounds.w.round(),
+                display.bounds.h.round(),
+                if display.primary { " (main)" } else { "" }
+            ),
+        ));
+    }
+    if let DisplayChoice::Specific(key) = choice
+        && match_key(key, displays).is_none()
+    {
+        options.push((
+            VALUE_SAVED.to_string(),
+            "Saved display (not connected)".to_string(),
+        ));
+    }
+    options
 }
 
-/// The pure form of [`available`], so Linux CI can test both answers.
-pub(crate) fn available_on(macos: bool) -> bool {
-    macos
+/// The value of the Display select for `choice`.
+pub(crate) fn display_value(choice: &DisplayChoice, displays: &[DisplayInfo]) -> String {
+    match choice {
+        DisplayChoice::Follow => VALUE_FOLLOW.to_string(),
+        DisplayChoice::Main => VALUE_MAIN.to_string(),
+        DisplayChoice::Specific(key) => match match_key(key, displays) {
+            Some(display) => format!("{VALUE_DISPLAY}{}", display.id),
+            None => VALUE_SAVED.to_string(),
+        },
+    }
+}
+
+/// The choice a select value stands for. `None` for the saved-but-absent
+/// entry (picking it again changes nothing) and for an unknown value.
+pub(crate) fn display_from_value(value: &str, displays: &[DisplayInfo]) -> Option<DisplayChoice> {
+    match value {
+        VALUE_FOLLOW => Some(DisplayChoice::Follow),
+        VALUE_MAIN => Some(DisplayChoice::Main),
+        _ => {
+            let id: DisplayId = value.strip_prefix(VALUE_DISPLAY)?.parse().ok()?;
+            displays
+                .iter()
+                .find(|d| d.id == id)
+                .map(|d| DisplayChoice::Specific(d.key.clone()))
+        }
+    }
 }
 
 /// The label of the tray item for the current preference.
@@ -325,10 +403,74 @@ mod tests {
     }
 
     #[test]
-    fn availability_is_macos_only() {
-        assert!(available_on(true));
-        assert!(!available_on(false));
-        assert_eq!(available(), cfg!(target_os = "macos"));
+    fn display_choices_round_trip_through_the_select_values() {
+        let a = display("uuid-a", 0.);
+        let b = display("uuid-b", 1440.);
+        let all = [
+            DisplayInfo { id: 0, ..a.clone() },
+            DisplayInfo { id: 1, ..b.clone() },
+        ];
+        let values: Vec<String> = display_options(&DisplayChoice::Follow, &all)
+            .into_iter()
+            .map(|(v, _)| v)
+            .collect();
+        assert_eq!(values, ["follow", "main", "display:0", "display:1"]);
+        for choice in [
+            DisplayChoice::Follow,
+            DisplayChoice::Main,
+            DisplayChoice::Specific(b.key.clone()),
+        ] {
+            let value = display_value(&choice, &all);
+            assert_eq!(display_from_value(&value, &all), Some(choice));
+        }
+        assert_eq!(display_from_value("display:9", &all), None);
+        assert_eq!(display_from_value("nonsense", &all), None);
+    }
+
+    #[test]
+    fn a_saved_display_that_is_gone_keeps_its_own_entry() {
+        let a = display("uuid-a", 0.);
+        let gone = display("uuid-gone", 5000.);
+        let choice = DisplayChoice::Specific(gone.key.clone());
+        let options = display_options(&choice, std::slice::from_ref(&a));
+        assert_eq!(options.last().unwrap().0, "saved");
+        assert_eq!(display_value(&choice, std::slice::from_ref(&a)), "saved");
+        assert_eq!(display_from_value("saved", std::slice::from_ref(&a)), None);
+        // A connected one adds no extra entry.
+        assert!(
+            display_options(
+                &DisplayChoice::Specific(a.key.clone()),
+                std::slice::from_ref(&a)
+            )
+            .iter()
+            .all(|(v, _)| v != "saved")
+        );
+    }
+
+    #[test]
+    fn reset_current_position_clears_the_display_the_dock_is_on() {
+        let a = DisplayInfo {
+            id: 0,
+            ..display("uuid-a", 0.)
+        };
+        let b = DisplayInfo {
+            id: 1,
+            ..display("uuid-b", 1440.)
+        };
+        let all = [a.clone(), b.clone()];
+        let mut p = DockPrefs::default();
+        p.save_offset(&all, &a, 0.25);
+        p.save_offset(&all, &b, 0.75);
+        // Follow with the main window on b: b is reset, a is kept.
+        p.reset_current_position(&all, Some(1));
+        assert_eq!(p.offset_for(&all, &b), 0.5);
+        assert_eq!(p.offset_for(&all, &a), 0.25);
+        // Main display: a (the primary).
+        p.agent_dock_display = DisplayChoice::Main;
+        p.reset_current_position(&all, Some(1));
+        assert_eq!(p.offset_for(&all, &a), 0.5);
+        // No displays: nothing happens.
+        p.reset_current_position(&[], None);
     }
 
     #[test]
