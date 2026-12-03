@@ -58,6 +58,10 @@ fn read_display<'de, D: Deserializer<'de>>(d: D) -> Result<DisplayChoice, D::Err
     lenient(d, DisplayChoice::Follow)
 }
 
+/// One bad entry (a wrong type or a missing field) makes the whole list fail
+/// to parse, so every saved offset is dropped and the list falls back to
+/// empty. That is intended: an offset is only a position, and the dock then
+/// returns to the default one.
 fn read_offsets<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<DisplayOffset>, D::Error> {
     lenient(d, Vec::new())
 }

@@ -133,24 +133,14 @@ pub(crate) struct LastTurn {
 /// or opened it in the main window).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct FailureMark {
+    /// (a) the finished-turn count when the user looked.
     pub turns_done: u32,
+    /// (b) ids of the outbox messages whose error the user has seen.
+    pub outbox_errors: BTreeSet<String>,
+    /// (c) the report failure counter when the user looked.
+    pub report_failures: u32,
+    /// (d) ids of the failed launches the user has seen.
     pub failed_launches: BTreeSet<String>,
-    /// (b) the outbox error that was showing when the user looked.
-    pub outbox_error: bool,
-    /// (c) the failed report that was showing when the user looked.
-    pub report_failed: bool,
-}
-
-impl FailureMark {
-    /// Forgets the acknowledgment of a source that no longer holds, so a
-    /// newer error of that source shows the dot again. The controller calls
-    /// this on every rebuild, before `is_failed`.
-    pub(crate) fn sync(&mut self, facts: &FailureFacts) {
-        self.outbox_error &= facts.outbox_error;
-        self.report_failed &= facts.report_failed;
-        self.failed_launches
-            .retain(|id| facts.failed_launches.contains(id));
-    }
 }
 
 /// Per-Mono facts the controller collects from the existing code paths.
@@ -158,18 +148,27 @@ impl FailureMark {
 pub(crate) struct FailureFacts {
     pub last_turn: Option<LastTurn>,
     pub turns_done: u32,
-    /// (b) the outbox holds a message with `error` set.
-    pub outbox_error: bool,
+    /// (b) ids of the outbox messages that have `error` set.
+    pub outbox_errors: BTreeSet<String>,
     /// (c) the id is in `failed_reports`.
     pub report_failed: bool,
+    /// (c) how many reports of this Mono have failed so far. It only grows,
+    /// so a new failure is told apart from the one the user already saw.
+    pub report_failures: u32,
     /// (d) ids of non-dismissed launches whose state is "failed".
     pub failed_launches: BTreeSet<String>,
     pub usage_limit: bool,
     pub working: bool,
 }
 
-/// Whether the seat is `failed` given the facts and the acknowledgment.
-pub(crate) fn is_failed(facts: &FailureFacts, seen: &FailureMark) -> bool {
+/// Forgets the acknowledgment of ids that no longer hold, then says whether
+/// the seat is `failed`. One call does both, so the order cannot be wrong:
+/// a new failure of a source that still holds an older one shows the dot.
+pub(crate) fn refresh(mark: &mut FailureMark, facts: &FailureFacts) -> bool {
+    mark.outbox_errors
+        .retain(|id| facts.outbox_errors.contains(id));
+    mark.failed_launches
+        .retain(|id| facts.failed_launches.contains(id));
     if facts.working {
         return false;
     }
@@ -180,14 +179,19 @@ pub(crate) fn is_failed(facts: &FailureFacts, seen: &FailureMark) -> bool {
         .last_turn
         .as_ref()
         .is_some_and(|t| !t.ok && !t.stopped);
-    let a = turn_failed && !facts.usage_limit && facts.turns_done > seen.turns_done;
+    let a = turn_failed && !facts.usage_limit && facts.turns_done > mark.turns_done;
+    // (b) an outbox error the user has not seen yet.
+    let b = facts
+        .outbox_errors
+        .iter()
+        .any(|id| !mark.outbox_errors.contains(id));
+    // (c) a failed report newer than the one the user saw.
+    let c = facts.report_failed && facts.report_failures > mark.report_failures;
     // (d) a failed launch the user has not seen yet.
     let d = facts
         .failed_launches
         .iter()
-        .any(|id| !seen.failed_launches.contains(id));
-    let b = facts.outbox_error && !seen.outbox_error;
-    let c = facts.report_failed && !seen.report_failed;
+        .any(|id| !mark.failed_launches.contains(id));
     a || b || c || d
 }
 
@@ -195,15 +199,20 @@ pub(crate) fn is_failed(facts: &FailureFacts, seen: &FailureMark) -> bool {
 pub(crate) fn acknowledge(facts: &FailureFacts) -> FailureMark {
     FailureMark {
         turns_done: facts.turns_done,
+        outbox_errors: facts.outbox_errors.clone(),
+        report_failures: facts.report_failures,
         failed_launches: facts.failed_launches.clone(),
-        outbox_error: facts.outbox_error,
-        report_failed: facts.report_failed,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The verdict for a mark, without keeping the pruned mark.
+    fn is_failed(facts: &FailureFacts, mark: &FailureMark) -> bool {
+        refresh(&mut mark.clone(), facts)
+    }
 
     fn flags(waiting: bool, failed: bool, limit: bool, working: bool, count: u32) -> SeatFlags {
         SeatFlags {
@@ -458,7 +467,7 @@ mod tests {
     fn working_again_is_not_failed() {
         let f = FailureFacts {
             working: true,
-            outbox_error: true,
+            outbox_errors: launches(&["m1"]),
             ..failed_turn()
         };
         assert!(!is_failed(&f, &FailureMark::default()));
@@ -467,7 +476,7 @@ mod tests {
     #[test]
     fn outbox_error_is_failed() {
         let f = FailureFacts {
-            outbox_error: true,
+            outbox_errors: launches(&["m1"]),
             ..Default::default()
         };
         assert!(is_failed(&f, &FailureMark::default()));
@@ -477,6 +486,7 @@ mod tests {
     fn failed_report_is_failed() {
         let f = FailureFacts {
             report_failed: true,
+            report_failures: 1,
             ..Default::default()
         };
         assert!(is_failed(&f, &FailureMark::default()));
@@ -560,7 +570,7 @@ mod tests {
     #[test]
     fn opening_the_panel_clears_an_outbox_error() {
         let f = FailureFacts {
-            outbox_error: true,
+            outbox_errors: launches(&["m1"]),
             ..Default::default()
         };
         assert!(is_failed(&f, &FailureMark::default()));
@@ -571,6 +581,7 @@ mod tests {
     fn opening_the_panel_clears_a_failed_report() {
         let f = FailureFacts {
             report_failed: true,
+            report_failures: 1,
             ..Default::default()
         };
         assert!(is_failed(&f, &FailureMark::default()));
@@ -580,8 +591,9 @@ mod tests {
     #[test]
     fn opening_the_panel_clears_every_source_at_once() {
         let f = FailureFacts {
-            outbox_error: true,
+            outbox_errors: launches(&["m1"]),
             report_failed: true,
+            report_failures: 1,
             failed_launches: launches(&["l1"]),
             ..failed_turn()
         };
@@ -592,40 +604,91 @@ mod tests {
     #[test]
     fn a_newer_outbox_error_shows_again_after_the_old_one_cleared() {
         let old = FailureFacts {
-            outbox_error: true,
+            outbox_errors: launches(&["m1"]),
             ..Default::default()
         };
         let mut mark = acknowledge(&old);
         // The message was sent: the source clears and the mark forgets it.
-        mark.sync(&FailureFacts::default());
-        assert!(!mark.outbox_error);
+        assert!(!refresh(&mut mark, &FailureFacts::default()));
+        assert!(mark.outbox_errors.is_empty());
         // A new error of the same source shows the dot again.
-        assert!(is_failed(&old, &mark));
+        assert!(refresh(&mut mark, &old));
     }
 
     #[test]
     fn a_newer_failed_report_shows_again_after_the_old_one_cleared() {
         let old = FailureFacts {
             report_failed: true,
+            report_failures: 1,
             ..Default::default()
         };
         let mut mark = acknowledge(&old);
-        mark.sync(&FailureFacts::default());
-        assert!(!mark.report_failed);
-        assert!(is_failed(&old, &mark));
+        let cleared = FailureFacts {
+            report_failures: 1,
+            ..Default::default()
+        };
+        assert!(!refresh(&mut mark, &cleared));
+        let again = FailureFacts {
+            report_failed: true,
+            report_failures: 2,
+            ..Default::default()
+        };
+        assert!(refresh(&mut mark, &again));
     }
 
     #[test]
-    fn sync_keeps_the_acknowledgment_while_the_source_still_holds() {
-        let f = FailureFacts {
-            outbox_error: true,
+    fn a_new_error_while_the_old_one_still_holds_shows_the_dot() {
+        // (b) a second outbox message fails while the first error stays.
+        let old = FailureFacts {
+            outbox_errors: launches(&["m1"]),
+            ..Default::default()
+        };
+        let mut mark = acknowledge(&old);
+        let both = FailureFacts {
+            outbox_errors: launches(&["m1", "m2"]),
+            ..Default::default()
+        };
+        assert!(refresh(&mut mark, &both));
+        // (c) a second report fails while the first failure still holds.
+        let first = FailureFacts {
             report_failed: true,
+            report_failures: 1,
+            ..Default::default()
+        };
+        let mut mark = acknowledge(&first);
+        let second = FailureFacts {
+            report_failures: 2,
+            ..first.clone()
+        };
+        assert!(refresh(&mut mark, &second));
+        // Opening the panel clears all of them, and only a newer one shows.
+        let all = FailureFacts {
+            outbox_errors: launches(&["m1", "m2"]),
+            report_failed: true,
+            report_failures: 2,
+            failed_launches: launches(&["l1"]),
+            ..failed_turn()
+        };
+        let mut mark = acknowledge(&all);
+        assert!(!refresh(&mut mark, &all));
+        let newer = FailureFacts {
+            report_failures: 3,
+            ..all
+        };
+        assert!(refresh(&mut mark, &newer));
+    }
+
+    #[test]
+    fn refresh_keeps_the_acknowledgment_while_the_source_still_holds() {
+        let f = FailureFacts {
+            outbox_errors: launches(&["m1"]),
+            report_failed: true,
+            report_failures: 1,
             failed_launches: launches(&["l1"]),
             ..Default::default()
         };
         let mut mark = acknowledge(&f);
-        mark.sync(&f);
+        assert!(!refresh(&mut mark, &f));
         assert_eq!(mark, acknowledge(&f));
-        assert!(!is_failed(&f, &mark));
     }
 }
