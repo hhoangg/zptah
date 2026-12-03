@@ -1,15 +1,32 @@
 //! The dock window's content (spec 6, 10.3 option C): the seat column, exactly
-//! as wide as a seat, so the window has no empty area to click through. No
-//! animation yet (step 6); the view never asks for a frame by itself.
+//! as wide as a seat, so the window has no empty area to click through.
+//!
+//! Seats move with the springs of `motion` (spec 9): appear, disappear,
+//! reorder, hover and press. A seat is never scaled as a div (that would
+//! relayout and blur it): its circle and avatar are sized per frame from the
+//! seat's current scale, and its slot is placed at the spring's current y. The
+//! view asks for another frame only while a spring still moves, and never under
+//! reduced motion, where every value jumps to its end.
+use super::feed::failure_key;
 use super::model::{DockPresentation, Seat, SeatId};
+use super::motion::{Reduced, SeatMotions, SeatPose};
 use super::placement::{AVATAR, PADDING, SLOT};
 use super::status::{Badge, DockState};
 use crate::monos::avatar::avatar;
 use gpui::{
-    AnyElement, App, Context, Hsla, IntoElement, ParentElement, Render, Styled, Window, div, hsla,
-    prelude::*, px, rgb,
+    AnyElement, App, Context, Hsla, IntoElement, MouseButton, ParentElement, Render, ScrollHandle,
+    Styled, Window, div, hsla, prelude::*, px, rgb,
 };
+use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Instant;
+
+/// A frame never advances the springs by more than this, so a stalled main
+/// thread does not make the seats jump.
+const MAX_FRAME_SECS: f32 = 0.1;
+
+/// Seat key to the slot index it is drawn at now.
+pub(crate) type DrawnSeats = Rc<std::cell::RefCell<HashMap<String, f32>>>;
 
 /// What the view asks of the controller.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,6 +42,17 @@ pub(crate) struct DockView {
     sink: ActionSink,
     presentation: DockPresentation,
     scale: f32,
+    /// The seat column's scroll position. The controller reads it to place the
+    /// ghost frame beside the seat the user sees (8.2, 6.1.1).
+    scroll: ScrollHandle,
+    motion: SeatMotions,
+    /// Every seat seen so far that the motion still draws, so a seat that left
+    /// the roster can shrink away with its own look.
+    known: HashMap<String, Seat>,
+    /// The slot each present seat is drawn at right now (fractional while it
+    /// moves), published each frame for the controller (8.2).
+    drawn: DrawnSeats,
+    last_frame: Option<Instant>,
 }
 
 const AMBER: u32 = 0xf5a524;
@@ -49,7 +77,24 @@ impl DockView {
             sink,
             presentation,
             scale,
+            scroll: ScrollHandle::new(),
+            motion: SeatMotions::default(),
+            known: HashMap::new(),
+            drawn: DrawnSeats::default(),
+            last_frame: None,
         }
+    }
+
+    /// Publishes the drawn slot of every seat into `drawn`.
+    pub(crate) fn with_drawn_seats(mut self, drawn: DrawnSeats) -> Self {
+        self.drawn = drawn;
+        self
+    }
+
+    /// Shares `scroll` as the seat column's scroll handle.
+    pub(crate) fn with_scroll_handle(mut self, scroll: ScrollHandle) -> Self {
+        self.scroll = scroll;
+        self
     }
 
     /// Returns whether anything changed, so the caller notifies only then.
@@ -62,8 +107,7 @@ impl DockView {
         true
     }
 
-    fn badge(&self, seat: &Seat) -> Option<AnyElement> {
-        let s = self.scale;
+    fn badge(seat: &Seat, s: f32) -> Option<AnyElement> {
         let size = 14. * s;
         let base = div()
             .absolute()
@@ -112,49 +156,100 @@ impl DockView {
         }
     }
 
-    fn seat(&self, seat: &Seat) -> AnyElement {
+    /// One seat: a fixed slot (it takes the clicks at full size) holding the
+    /// circle, which is sized from the seat's current scale.
+    fn seat(&self, seat: &Seat, pose: &SeatPose, cx: &mut Context<Self>) -> AnyElement {
         let s = self.scale;
         let id = seat.id.clone();
-        let key = match &seat.id {
-            SeatId::Chief => "chief".to_string(),
-            SeatId::Mono(id) => id.clone(),
-        };
+        let key = pose.key.clone();
         let selector = format!("dock-seat-{key}");
+        // The circle's scale: appear and disappear times hover and press.
+        let k = s * pose.scale;
         let waiting = seat.state == DockState::Waiting;
-        let circle = div()
-            .relative()
-            .size(px(AVATAR * s))
-            .rounded_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(face())
-            .border_2()
-            .border_color(if waiting { rgb(AMBER).into() } else { ring() })
-            .when(seat.state == DockState::Limit, |d| d.opacity(0.5))
-            .child(avatar(
-                &seat.mascot,
-                parse_color(&seat.color),
-                avatar_status(seat.state),
-                AVATAR * 0.62 * s,
-                true,
-            ))
-            .children(self.badge(seat));
-        let sink = self.sink.clone();
-        div()
+        let circle = (k > 0.01).then(|| {
+            div()
+                .relative()
+                .size(px(AVATAR * k))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(face())
+                .border_2()
+                .border_color(if waiting { rgb(AMBER).into() } else { ring() })
+                .when(seat.state == DockState::Limit, |d| d.opacity(0.5))
+                .child(avatar(
+                    &seat.mascot,
+                    parse_color(&seat.color),
+                    avatar_status(seat.state),
+                    AVATAR * 0.62 * k,
+                    true,
+                ))
+                .children(Self::badge(seat, k))
+        });
+        let top = PADDING * 0.5 * s + pose.index * SLOT * s;
+        let slot = div()
             .id(gpui::SharedString::from(selector.clone()))
             .debug_selector(move || selector.clone())
+            .absolute()
+            .left(px(0.))
+            .top(px(top))
             .w(px(SLOT * s))
             .h(px(SLOT * s))
             .flex_none()
             .flex()
             .items_center()
             .justify_center()
-            .cursor_pointer()
-            .child(circle)
-            .on_click(move |_, _, cx| sink(DockAction::OpenPanel(id.clone()), cx))
+            .children(circle);
+        if !pose.present {
+            // A seat that left only shrinks away: no clicks, no hover.
+            return slot.into_any_element();
+        }
+        let hover_key = key.clone();
+        let down_key = key.clone();
+        let up_key = key.clone();
+        let out_key = key;
+        slot.cursor_pointer()
+            .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
+                this.motion
+                    .set_hover(&hover_key, *hovering, reduced_motion(cx));
+                if !*hovering {
+                    this.motion
+                        .set_pressed(&hover_key, false, reduced_motion(cx));
+                }
+                cx.notify();
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    this.motion.set_pressed(&down_key, true, reduced_motion(cx));
+                    cx.notify();
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    this.motion.set_pressed(&up_key, false, reduced_motion(cx));
+                    cx.notify();
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    this.motion.set_pressed(&out_key, false, reduced_motion(cx));
+                    cx.notify();
+                }),
+            )
+            .on_click({
+                let sink = self.sink.clone();
+                move |_, _, cx| sink(DockAction::OpenPanel(id.clone()), cx)
+            })
             .into_any_element()
     }
+}
+
+fn reduced_motion(cx: &App) -> Reduced {
+    Reduced::new(cx.reduce_motion())
 }
 
 fn face() -> Hsla {
@@ -174,23 +269,66 @@ fn ring() -> Hsla {
 }
 
 impl Render for DockView {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let seats: Vec<AnyElement> = self
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let reduced = reduced_motion(cx);
+        for seat in &self.presentation.seats {
+            self.known.insert(failure_key(&seat.id), seat.clone());
+        }
+        let keys: Vec<String> = self
             .presentation
             .seats
             .iter()
-            .map(|seat| self.seat(seat))
+            .map(|seat| failure_key(&seat.id))
             .collect();
+        self.motion.sync(&keys, reduced);
+        // Spring time is the time between two frames; under reduced motion
+        // nothing is stepped and the values already are at their end.
+        let now = Instant::now();
+        let dt = self
+            .last_frame
+            .map_or(0., |last| now.saturating_duration_since(last).as_secs_f32())
+            .min(MAX_FRAME_SECS);
+        let moving = self.motion.advance(dt, reduced);
+        self.last_frame = moving.then_some(now);
+        if moving {
+            window.request_animation_frame();
+        }
+        let poses = self.motion.poses();
+        {
+            let mut drawn = self.drawn.borrow_mut();
+            drawn.clear();
+            drawn.extend(
+                poses
+                    .iter()
+                    .filter(|p| p.present)
+                    .map(|p| (p.key.clone(), p.index)),
+            );
+        }
+        self.known
+            .retain(|key, _| poses.iter().any(|p| &p.key == key));
+        let seats: Vec<AnyElement> = poses
+            .iter()
+            .filter_map(|pose| {
+                let seat = self.known.get(&pose.key)?.clone();
+                Some(self.seat(&seat, pose, cx))
+            })
+            .collect();
+        let content_h = (keys.len() as f32 * SLOT + PADDING) * self.scale;
         // The column scrolls inside the window when the seats do not fit the
         // work area (6.1.1). The window never grows past the work area.
         div()
             .id("dock-column")
             .size_full()
-            .pt(px(PADDING * 0.5 * self.scale))
-            .flex()
-            .flex_col()
             .overflow_y_scroll()
-            .children(seats)
+            .track_scroll(&self.scroll)
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .h(px(content_h))
+                    .flex_none()
+                    .children(seats),
+            )
     }
 }
 
@@ -214,6 +352,7 @@ impl Render for GhostView {
 mod tests {
     use super::*;
     use crate::agent_dock::model::{SeatInput, build_presentation};
+    use crate::agent_dock::placement::{Rect, seat_rect};
     use crate::agent_dock::status::SeatFlags;
     use gpui::TestAppContext;
     use std::cell::RefCell;
@@ -273,6 +412,7 @@ mod tests {
             input("i", SeatFlags::default()),
         ]);
         let (sink, _) = sink();
+        cx.update(|cx| cx.set_reduce_motion(true));
         let (_view, cx) = cx.add_window_view(|_, _| DockView::new(sink, p, 1.));
         for marker in [
             "dock-badge-bang",
@@ -290,6 +430,7 @@ mod tests {
     fn a_seat_with_no_failure_has_no_red_dot(cx: &mut TestAppContext) {
         let p = presentation(&[input("a", SeatFlags::default())]);
         let (sink, _) = sink();
+        cx.update(|cx| cx.set_reduce_motion(true));
         let (_view, cx) = cx.add_window_view(|_, _| DockView::new(sink, p, 1.));
         assert!(cx.debug_bounds("dock-badge-failed").is_none());
     }
@@ -301,6 +442,7 @@ mod tests {
             input("b", SeatFlags::default()),
         ]);
         let (sink, seen) = sink();
+        cx.update(|cx| cx.set_reduce_motion(true));
         let (_view, cx) = cx.add_window_view(|_, _| DockView::new(sink, p, 1.));
         let bounds = cx.debug_bounds("dock-seat-b").unwrap();
         cx.simulate_click(bounds.center(), Default::default());
@@ -314,6 +456,7 @@ mod tests {
     fn the_view_notifies_only_when_the_presentation_changes(cx: &mut TestAppContext) {
         let p = presentation(&[input("a", SeatFlags::default())]);
         let (sink, _) = sink();
+        cx.update(|cx| cx.set_reduce_motion(true));
         let (view, cx) = cx.add_window_view(|_, _| DockView::new(sink, p.clone(), 1.));
         view.update(cx, |view, _| {
             assert!(!view.set(&p, 1.));
@@ -329,8 +472,150 @@ mod tests {
             .map(|i| input(&i.to_string(), SeatFlags::default()))
             .collect();
         let (sink, _) = sink();
+        cx.update(|cx| cx.set_reduce_motion(true));
         let (_view, cx) = cx.add_window_view(|_, _| DockView::new(sink, presentation(&inputs), 1.));
         let first = cx.debug_bounds("dock-seat-0").unwrap();
         assert_eq!(first.size.height, gpui::px(SLOT));
+    }
+
+    #[gpui::test]
+    fn the_seat_column_scroll_moves_the_drawn_seats_as_the_ghost_rect_expects(
+        cx: &mut TestAppContext,
+    ) {
+        // Regression for the ghost opening beside the wrong seat: the rect the
+        // controller computes (placement::seat_rect with the scroll) is where
+        // the view draws the seat.
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let inputs: Vec<SeatInput> = (0..40)
+            .map(|i| input(&i.to_string(), SeatFlags::default()))
+            .collect();
+        let (sink, _) = sink();
+        let scroll = ScrollHandle::new();
+        let handle = scroll.clone();
+        let (_view, cx) = cx.add_window_view(|_, _| {
+            DockView::new(sink, presentation(&inputs), 1.).with_scroll_handle(handle)
+        });
+        let window_h = cx.update(|window, _| window.viewport_size().height.as_f32());
+        let dock = Rect::new(0., 0., SLOT, window_h);
+        let at_top = cx.debug_bounds("dock-seat-3").unwrap();
+        assert_eq!(at_top.origin.y.as_f32(), seat_rect(dock, 3., 1., 0.).y);
+        assert!(scroll.max_offset().y.as_f32() > 2. * SLOT);
+        scroll.set_offset(gpui::point(px(0.), px(-2. * SLOT)));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let amount = -scroll.offset().y.as_f32();
+        assert_eq!(amount, 2. * SLOT);
+        let scrolled = cx.debug_bounds("dock-seat-3").unwrap();
+        assert_eq!(
+            scrolled.origin.y.as_f32(),
+            seat_rect(dock, 3., 1., amount).y
+        );
+    }
+
+    #[gpui::test]
+    fn a_seat_that_leaves_shrinks_away_and_takes_no_click_unless_motion_is_reduced(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| cx.set_reduce_motion(false));
+        let both = presentation(&[
+            input("a", SeatFlags::default()),
+            input("b", SeatFlags::default()),
+        ]);
+        let only_b = presentation(&[input("b", SeatFlags::default())]);
+        let (sink, seen) = sink();
+        let (view, cx) = cx.add_window_view(|_, _| DockView::new(sink, both, 1.));
+        view.update(cx, |view, cx| {
+            // Skip the appear: put every spring at rest.
+            view.motion.advance(10., Reduced::new(false));
+            assert!(view.set(&only_b, 1.));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("dock-seat-a").is_some(),
+            "drawn while it shrinks"
+        );
+        let click = cx.debug_bounds("dock-seat-a").unwrap().center();
+        cx.simulate_click(click, Default::default());
+        assert!(seen.borrow().is_empty(), "a seat that left takes no click");
+        view.update(cx, |view, cx| {
+            view.motion.advance(10., Reduced::new(false));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("dock-seat-a").is_none(),
+            "gone once it is nothing"
+        );
+    }
+
+    #[gpui::test]
+    fn a_seat_that_leaves_is_gone_at_once_under_reduced_motion(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let both = presentation(&[
+            input("a", SeatFlags::default()),
+            input("b", SeatFlags::default()),
+        ]);
+        let only_b = presentation(&[input("b", SeatFlags::default())]);
+        let (sink, _) = sink();
+        let (view, cx) = cx.add_window_view(|_, _| DockView::new(sink, both, 1.));
+        assert!(cx.debug_bounds("dock-seat-a").is_some());
+        view.update(cx, |view, cx| {
+            assert!(view.set(&only_b, 1.));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("dock-seat-a").is_none());
+        assert_eq!(
+            cx.debug_bounds("dock-seat-b").unwrap().origin.y.as_f32(),
+            PADDING * 0.5
+        );
+    }
+
+    #[gpui::test]
+    fn a_new_seat_starts_at_scale_zero_with_springs_and_full_size_when_reduced(
+        cx: &mut TestAppContext,
+    ) {
+        let p = presentation(&[input("a", SeatFlags::default())]);
+        cx.update(|cx| cx.set_reduce_motion(false));
+        let (sink1, _) = sink();
+        let (view, _) = cx.add_window_view(|_, _| DockView::new(sink1, p.clone(), 1.));
+        view.update(cx, |view, _| {
+            assert_eq!(view.motion.pose("a").unwrap().scale, 0.);
+        });
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (sink2, _) = sink();
+        let (view, _) = cx.add_window_view(|_, _| DockView::new(sink2, p, 1.));
+        view.update(cx, |view, _| {
+            assert_eq!(view.motion.pose("a").unwrap().scale, 1.);
+        });
+    }
+
+    #[gpui::test]
+    fn the_drawn_slot_of_a_moving_seat_is_published_for_the_ghost(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(false));
+        let ab = presentation(&[
+            input("a", SeatFlags::default()),
+            input("b", SeatFlags::default()),
+        ]);
+        let ba = presentation(&[
+            input("b", SeatFlags::default()),
+            input("a", SeatFlags::default()),
+        ]);
+        let (sink, _) = sink();
+        let drawn = DrawnSeats::default();
+        let published = drawn.clone();
+        let (view, cx) =
+            cx.add_window_view(|_, _| DockView::new(sink, ab, 1.).with_drawn_seats(drawn));
+        view.update(cx, |view, cx| {
+            view.motion.advance(10., Reduced::new(false));
+            assert!(view.set(&ba, 1.));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        // The roster order is b, a, but the seats still sit at their old slots.
+        let slots = published.borrow().clone();
+        assert!(slots["a"] < 1. && slots["a"] >= 0., "{slots:?}");
+        assert!(slots["b"] > 0. && slots["b"] <= 1., "{slots:?}");
     }
 }

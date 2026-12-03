@@ -118,12 +118,14 @@ pub(crate) fn dock_rect(
 }
 
 /// The rect of the seat at `index` in the dock window `dock`: the view puts the
-/// first seat half the padding below the top, one slot per seat. A seat that
-/// the column has scrolled out of view is clamped to the dock, so the ghost
-/// still leaves from the dock's edge.
-pub(crate) fn seat_rect(dock: Rect, index: usize, scale: f32) -> Rect {
+/// first seat half the padding below the top, one slot per seat, minus how far
+/// the column is scrolled (`scroll`, px, 0 at the top; negative is treated as
+/// 0). `index` is fractional while a seat moves. A seat that the column has
+/// scrolled out of view is clamped to the dock, so the ghost still leaves from
+/// the dock's edge.
+pub(crate) fn seat_rect(dock: Rect, index: f32, scale: f32, scroll: f32) -> Rect {
     let slot = SLOT * scale;
-    let y = dock.y + PADDING * 0.5 * scale + index as f32 * slot;
+    let y = dock.y + PADDING * 0.5 * scale + index * slot - scroll.max(0.);
     let y = clamp_lo(y, dock.y, dock.bottom() - slot);
     Rect::new(dock.x, y, dock.w.min(slot), slot.min(dock.h))
 }
@@ -187,17 +189,44 @@ mod tests {
     #[test]
     fn seat_rect_follows_the_view_layout_and_stays_in_the_dock() {
         let dock = Rect::new(956., 100., 44., 3. * SLOT + PADDING);
-        let first = seat_rect(dock, 0, 1.);
+        let first = seat_rect(dock, 0., 1., 0.);
         assert_eq!((first.x, first.y), (956., 100. + PADDING * 0.5));
         assert_eq!((first.w, first.h), (SLOT, SLOT));
-        assert_eq!(seat_rect(dock, 2, 1.).y, 100. + PADDING * 0.5 + 2. * SLOT);
+        assert_eq!(
+            seat_rect(dock, 2., 1., 0.).y,
+            100. + PADDING * 0.5 + 2. * SLOT
+        );
         // A seat scrolled below the dock sits at its bottom edge.
-        let far = seat_rect(dock, 50, 1.);
+        let far = seat_rect(dock, 50., 1., 0.);
         assert_eq!(far.bottom(), dock.bottom());
         assert!(dock.contains_rect(&far));
         // Scaled.
         let big = Rect::new(900., 0., 44. * 1.4, (3. * SLOT + PADDING) * 1.4);
-        assert!((seat_rect(big, 1, 1.4).y - (PADDING * 0.5 * 1.4 + SLOT * 1.4)).abs() < 1e-3);
+        assert!((seat_rect(big, 1., 1.4, 0.).y - (PADDING * 0.5 * 1.4 + SLOT * 1.4)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn seat_rect_follows_the_scroll_offset() {
+        // Regression: the ghost opened beside the wrong seat in a scrolled column.
+        let dock = Rect::new(956., 100., 44., 800.);
+        let top = seat_rect(dock, 5., 1., 0.);
+        let scrolled = seat_rect(dock, 5., 1., 2. * SLOT);
+        assert_eq!(top.y - scrolled.y, 2. * SLOT);
+        // The seat that scrolled to the top is the one that was two below it.
+        assert_eq!(
+            seat_rect(dock, 2., 1., 2. * SLOT).y,
+            seat_rect(dock, 0., 1., 0.).y
+        );
+        // Scrolled above the dock: clamped to the dock's top edge.
+        assert_eq!(seat_rect(dock, 0., 1., 3. * SLOT).y, dock.y);
+        // Below: clamped to the bottom edge.
+        assert_eq!(seat_rect(dock, 40., 1., 0.).bottom(), dock.bottom());
+        // Scaled.
+        let big = Rect::new(900., 0., 44. * 1.4, 800.);
+        let got = seat_rect(big, 3., 1.4, 40.).y;
+        assert!((got - (PADDING * 0.5 * 1.4 + 3. * SLOT * 1.4 - 40.)).abs() < 1e-3);
+        // A negative scroll (overscroll) counts as 0.
+        assert_eq!(seat_rect(dock, 1., 1., -10.), seat_rect(dock, 1., 1., 0.));
     }
 
     use super::*;
