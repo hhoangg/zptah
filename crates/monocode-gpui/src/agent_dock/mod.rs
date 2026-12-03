@@ -279,6 +279,9 @@ impl AgentDock {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         }
         self.window_display = None;
+        // No leave event comes for a closed window: the pointer is not over it.
+        let now = cx.background_executor().now();
+        self.autohide.pointer_gone(now);
         // A new window opens visible, and nothing is watched while there is none.
         self.fullscreen_hidden = false;
         self.fullscreen_watch = None;
@@ -378,7 +381,6 @@ impl AgentDock {
             self.last_displays = infos;
             self.last_main = self.main_display;
         }
-        let bounds = bounds_of(plan.rect);
         // A tucked dock keeps only its strip as the window (10.3 option C).
         let frame = bounds_of(self.autohide_frame(plan.rect));
         let scale = prefs.scale();
@@ -424,7 +426,7 @@ impl AgentDock {
             self.update_fullscreen(cx);
             return;
         }
-        self.open(&plan, display, bounds, cx);
+        self.open(&plan, display, frame, cx);
         self.update_fullscreen(cx);
     }
 
@@ -488,6 +490,8 @@ impl AgentDock {
             return;
         };
         self.fullscreen_hidden = hidden;
+        // Hidden or back, the pointer's place is unknown: start the delay over.
+        self.autohide_pointer_gone(cx);
         // Ordering a window runs AppKit callbacks that update GPUI, so it
         // waits until no entity or window update is on the stack.
         cx.spawn(async move |_, cx| {
@@ -572,6 +576,7 @@ impl AgentDock {
         let scroll = self.scroll.clone();
         let drawn = self.drawn.clone();
         let hover = self.hover_sink(cx);
+        let pose = self.tuck_pose();
         let window_options = DockWindowOptions::new(prefs.agent_dock_hide_capture);
         let result = cx.open_window(options, |window, cx| {
             platform::platform().configure(window, window_options);
@@ -579,10 +584,15 @@ impl AgentDock {
             // clock's visibility and focus checks (C8).
             crate::pulse::exclude_window(window.window_handle().window_id(), cx);
             cx.new(|_| {
-                DockView::new(sink, presentation, scale)
+                let mut view = DockView::new(sink, presentation, scale)
                     .with_scroll_handle(scroll)
                     .with_drawn_seats(drawn)
-                    .with_autohide(hover)
+                    .with_autohide(hover);
+                // Born tucked when it reopens tucked: no full-size flash.
+                if let Some(pose) = pose {
+                    view.set_tuck(pose);
+                }
+                view
             })
         });
         match result {
@@ -590,7 +600,7 @@ impl AgentDock {
                 self.window = Some(handle);
                 self.window_display = display;
                 self.capture_hidden = prefs.agent_dock_hide_capture;
-                self.autohide_changed(cx);
+                self.autohide_pointer_gone(cx);
                 self.open_ghost(display, bounds, prefs.agent_dock_hide_capture, cx);
             }
             Err(error) => log::warn!("agent dock window failed to open: {error}"),

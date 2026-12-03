@@ -23,8 +23,8 @@ pub(crate) const WAVE_PERIOD_SECS: f32 = 3.2;
 const WAVELENGTH: f32 = 72.;
 /// Distance between two sampled points of the outline, in px.
 const SAMPLE_STEP: f32 = 4.;
-/// The strip is drawn once the dock is this close to fully tucked.
-const WAVES_FROM: f32 = 0.5;
+/// Waves start only once the dock is tucked at rest.
+const WAVES_FROM: f32 = 0.999;
 /// Below this the seats are not drawn at all.
 const SEATS_GONE_AT: f32 = 0.99;
 
@@ -38,6 +38,17 @@ pub(crate) struct TuckPose {
     pub edge: Edge,
     /// The full dock width, which the column keeps while the window shrinks.
     pub dock_w: f32,
+    /// The window is on screen. An ordered-out dock must not keep the pulse
+    /// clock running for its waves.
+    pub visible: bool,
+}
+
+impl TuckPose {
+    /// Waves run only while the strip is visible and fully tucked, so a dock
+    /// that is moving or hidden costs nothing extra.
+    pub(crate) fn waves(&self) -> bool {
+        self.enabled && self.visible && self.progress >= WAVES_FROM
+    }
 }
 
 impl Default for TuckPose {
@@ -47,6 +58,7 @@ impl Default for TuckPose {
             progress: 0.,
             edge: Edge::Right,
             dock_w: 0.,
+            visible: true,
         }
     }
 }
@@ -155,7 +167,7 @@ impl TuckLayer {
         }
         if progress > 0. {
             // The lease is refused under reduced motion: the strip stays flat.
-            let waving = progress >= WAVES_FROM && pulse::request(Rate::Half, window, cx);
+            let waving = pose.waves() && pulse::request(Rate::Half, window, cx);
             let phase = if waving {
                 (pulse::elapsed(cx).as_secs_f32() / WAVE_PERIOD_SECS).fract()
             } else {
@@ -310,6 +322,7 @@ mod tests {
             progress: 1.,
             edge: Edge::Right,
             dock_w: 44.,
+            visible: true,
         }
     }
 
@@ -356,6 +369,32 @@ mod tests {
         assert!(cx.debug_bounds("dock-strip").is_none());
         cx.simulate_mouse_move(point(px(10.), px(10.)), None, Modifiers::default());
         assert!(seen.borrow().is_empty());
+    }
+
+    #[test]
+    fn waves_run_only_for_a_visible_dock_that_is_tucked_at_rest() {
+        assert!(tucked().waves());
+        assert!(
+            !TuckPose {
+                visible: false,
+                ..tucked()
+            }
+            .waves()
+        );
+        assert!(
+            !TuckPose {
+                progress: 0.8,
+                ..tucked()
+            }
+            .waves()
+        );
+        assert!(
+            !TuckPose {
+                enabled: false,
+                ..tucked()
+            }
+            .waves()
+        );
     }
 
     #[test]

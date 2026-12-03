@@ -130,6 +130,8 @@ impl AutoHide {
         if enabled {
             self.reschedule(now);
         } else {
+            // A hover seen while off is stale by the time it is turned on again.
+            self.hovered = false;
             self.due = None;
             self.target = 0.;
             self.pos = SpringState { pos: 0., vel: 0. };
@@ -159,8 +161,8 @@ impl AutoHide {
     }
 
     /// A panel opened from a seat (or a menu) is open. It stops the dock from
-    /// tucking and brings back a dock that is on its way out; a dock that is
-    /// already tucked stays tucked.
+    /// tucking and brings the dock back when it is tucked or on its way out, so
+    /// the panel never anchors to a seat the user cannot see.
     pub(crate) fn set_blocked(&mut self, blocked: bool, now: Instant, reduced: Reduced) -> bool {
         if self.blocked == blocked {
             return false;
@@ -171,13 +173,21 @@ impl AutoHide {
         }
         if blocked {
             self.due = None;
-            if self.phase() == Phase::Tucking {
+            if self.target >= 0.5 {
                 self.retarget(0., now, reduced);
             }
         } else {
             self.reschedule(now);
         }
         true
+    }
+
+    /// The pointer is known to be away, whatever the window last reported: the
+    /// window was closed or ordered out while it was hovered, so no leave event
+    /// ever came. The leave delay starts again from `now`.
+    pub(crate) fn pointer_gone(&mut self, now: Instant) {
+        self.hovered = false;
+        self.reschedule(now);
     }
 
     /// Advances to `now`: fires a due tuck and steps the spring. Returns
@@ -188,7 +198,14 @@ impl AutoHide {
             self.due = None;
             self.retarget(1., now, reduced);
         }
-        if self.moving() {
+        if self.moving() && !reduced.springs() {
+            // Reduce motion turned on mid-move: finish at once.
+            self.pos = SpringState {
+                pos: self.target,
+                vel: 0.,
+            };
+            self.last = None;
+        } else if self.moving() {
             let dt = self.last.map_or(0., |last| {
                 now.saturating_duration_since(last)
                     .as_secs_f32()
@@ -267,6 +284,13 @@ pub(crate) struct Driver {
 }
 
 /// Applies a frame and a pose to the dock window.
+impl Driver {
+    /// The pointer is not over the window any more (it was closed).
+    pub(crate) fn pointer_gone(&mut self, now: Instant) {
+        self.state.pointer_gone(now);
+    }
+}
+
 fn apply_tuck(next: &TuckApply, cx: &mut App) {
     let pose = next.pose;
     let frame = next.frame;
@@ -301,21 +325,36 @@ impl AgentDock {
         }
     }
 
+    /// How the view should look now. `None` while the dock has no place.
+    pub(crate) fn tuck_pose(&self) -> Option<TuckPose> {
+        let geometry = self.geometry?;
+        let state = &self.autohide.state;
+        Some(TuckPose {
+            enabled: state.enabled(),
+            progress: state.progress(),
+            edge: geometry.edge,
+            dock_w: geometry.dock.w,
+            visible: !self.fullscreen_hidden,
+        })
+    }
+
     fn tuck_apply(&self) -> Option<TuckApply> {
         let handle = self.window?;
         let geometry = self.geometry?;
-        let state = &self.autohide.state;
-        let progress = state.progress();
+        let pose = self.tuck_pose()?;
         Some(TuckApply {
             handle,
-            frame: tucked_frame(geometry.dock, geometry.edge, progress),
-            pose: TuckPose {
-                enabled: state.enabled(),
-                progress,
-                edge: geometry.edge,
-                dock_w: geometry.dock.w,
-            },
+            frame: tucked_frame(geometry.dock, geometry.edge, pose.progress),
+            pose,
         })
+    }
+
+    /// The window was closed or ordered out, or comes back: the pointer is not
+    /// known to be over it, so the leave delay starts again.
+    pub(crate) fn autohide_pointer_gone(&mut self, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        self.autohide.state.pointer_gone(now);
+        self.autohide_changed(cx);
     }
 
     /// The hover callback for the dock view. It runs inside the window's own
@@ -571,7 +610,7 @@ mod tests {
     }
 
     #[test]
-    fn a_panel_opening_while_it_tucks_brings_it_back_and_a_tucked_dock_stays() {
+    fn a_panel_opening_brings_back_a_dock_that_is_tucking_or_tucked() {
         let clock = Clock::new();
         let mut state = enabled(&clock);
         let delay = TUCK_DELAY.as_millis() as u64;
@@ -582,12 +621,53 @@ mod tests {
         assert_eq!(state.phase(), Phase::Untucking);
         let t = run(&mut state, &clock, t, t + 5_000, animated());
         assert_eq!(state.phase(), Phase::Shown);
-        // Unblocked and away: tuck fully, then a panel opening leaves it tucked.
+        // Unblocked and away: tuck fully, then a panel opening brings it back.
         state.set_blocked(false, clock.at(t), animated());
         let t = run(&mut state, &clock, t, t + delay + 5_000, animated());
         assert_eq!(state.phase(), Phase::Tucked);
         state.set_blocked(true, clock.at(t), animated());
+        assert_eq!(state.phase(), Phase::Untucking);
+        run(&mut state, &clock, t, t + 5_000, animated());
+        assert_eq!(state.phase(), Phase::Shown);
+    }
+
+    #[test]
+    fn a_dock_hidden_while_hovered_tucks_after_it_returns() {
+        let clock = Clock::new();
+        let mut state = enabled(&clock);
+        state.set_hovered(true, clock.at(10), animated());
+        assert_eq!(state.next_wake(clock.at(10)), None);
+        // The window was ordered out: no leave event comes. It returns later.
+        state.pointer_gone(clock.at(9_000));
+        let delay = TUCK_DELAY.as_millis() as u64;
+        assert!(!state.tick(clock.at(9_000 + delay - 1), animated()));
+        state.tick(clock.at(9_000 + delay), animated());
+        assert_eq!(state.phase(), Phase::Tucking);
+    }
+
+    #[test]
+    fn a_hover_seen_while_the_setting_was_off_does_not_stick() {
+        let clock = Clock::new();
+        let mut state = enabled(&clock);
+        state.set_hovered(true, clock.at(10), animated());
+        state.set_enabled(false, clock.at(20));
+        state.set_enabled(true, clock.at(30));
+        let delay = TUCK_DELAY.as_millis() as u64;
+        state.tick(clock.at(30 + delay), animated());
+        assert_eq!(state.phase(), Phase::Tucking);
+    }
+
+    #[test]
+    fn reduce_motion_turning_on_mid_move_finishes_the_move() {
+        let clock = Clock::new();
+        let mut state = enabled(&clock);
+        let delay = TUCK_DELAY.as_millis() as u64;
+        state.tick(clock.at(delay), animated());
+        let t = run(&mut state, &clock, delay, delay + 48, animated());
+        assert_eq!(state.phase(), Phase::Tucking);
+        assert!(state.tick(clock.at(t + 16), instant()));
         assert_eq!(state.phase(), Phase::Tucked);
+        assert_eq!(state.progress(), 1.);
     }
 
     #[test]
