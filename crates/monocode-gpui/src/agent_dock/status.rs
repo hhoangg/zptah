@@ -1,0 +1,550 @@
+//! Seat status and badge (spec 6.2) and the "failed" signal (6.2.1).
+//!
+//! Every user-visible status string lives here, and the hover text is built
+//! from `DockState` only, so no task title, question or error text can reach
+//! the view (privacy, spec section 13).
+use std::collections::BTreeSet;
+
+/// What a seat shows, by priority: waiting > failed > limit > working > idle.
+/// Unread replies are a badge on top of `Working` or `Idle`, not a state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DockState {
+    Waiting,
+    Failed,
+    Limit,
+    Working,
+    Idle,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Badge {
+    /// Amber "!" (waiting).
+    Bang,
+    /// Red dot (failed).
+    RedDot,
+    /// Clock (usage limit).
+    Clock,
+    /// Unread replies, or the Chief's commands waiting for Send. The raw
+    /// count; `label` caps the text at 99+.
+    Count(u32),
+    None,
+}
+
+impl Badge {
+    /// The text of a count badge, `None` for the other badges.
+    pub(crate) fn label(self) -> Option<String> {
+        match self {
+            Badge::Count(n) if n > 99 => Some("99+".to_string()),
+            Badge::Count(n) => Some(n.to_string()),
+            _ => None,
+        }
+    }
+}
+
+/// The per-seat flags of spec 6.2. Plain data: no text of any kind.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SeatFlags {
+    pub waiting: bool,
+    pub failed: bool,
+    pub limit: bool,
+    pub working: bool,
+    /// Unread replies. For the Chief seat: commands waiting for Send.
+    pub count: u32,
+}
+
+pub(crate) const TEXT_WAITING: &str = "Waiting for you";
+pub(crate) const TEXT_FAILED: &str = "Error";
+pub(crate) const TEXT_LIMIT: &str = "Usage limit reached";
+pub(crate) const TEXT_WORKING: &str = "Working";
+
+pub(crate) fn state_of(flags: SeatFlags) -> DockState {
+    if flags.waiting {
+        DockState::Waiting
+    } else if flags.failed {
+        DockState::Failed
+    } else if flags.limit {
+        DockState::Limit
+    } else if flags.working {
+        DockState::Working
+    } else {
+        DockState::Idle
+    }
+}
+
+/// The badge of a Mono seat. Waiting, failed and limit outrank the unread
+/// count; a waiting seat shows "!" and no count.
+pub(crate) fn badge_of(state: DockState, unread: u32) -> Badge {
+    match state {
+        DockState::Waiting => Badge::Bang,
+        DockState::Failed => Badge::RedDot,
+        DockState::Limit => Badge::Clock,
+        DockState::Working | DockState::Idle if unread > 0 => Badge::Count(unread),
+        DockState::Working | DockState::Idle => Badge::None,
+    }
+}
+
+/// The Chief seat: waiting while commands wait for Send (the badge is the
+/// count itself), else failed when the Chief chat failed (6.2.1 rules a to c,
+/// computed by the caller), else idle.
+pub(crate) fn chief_status(commands_waiting: u32, failed: bool) -> (DockState, Badge) {
+    if commands_waiting > 0 {
+        (DockState::Waiting, Badge::Count(commands_waiting))
+    } else if failed {
+        (DockState::Failed, Badge::RedDot)
+    } else {
+        (DockState::Idle, Badge::None)
+    }
+}
+
+/// The generic hover line under the Mono name. `None` means name only.
+pub(crate) fn hover_text(state: DockState) -> Option<&'static str> {
+    match state {
+        DockState::Waiting => Some(TEXT_WAITING),
+        DockState::Failed => Some(TEXT_FAILED),
+        DockState::Limit => Some(TEXT_LIMIT),
+        DockState::Working => Some(TEXT_WORKING),
+        DockState::Idle => None,
+    }
+}
+
+/// The avatar is dimmed in the usage-limit state.
+pub(crate) fn dimmed(state: DockState) -> bool {
+    state == DockState::Limit
+}
+
+/// Whether the avatar plays its working animation. A waiting seat shows the
+/// ring and a still avatar.
+pub(crate) fn animates(state: DockState) -> bool {
+    state == DockState::Working
+}
+
+// ---- The failed signal (6.2.1) ----
+
+/// The Mono's own last finished turn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LastTurn {
+    pub ok: bool,
+    /// The final status string. Only used to tell a user stop from a failure;
+    /// it never leaves this module.
+    pub status: String,
+}
+
+/// What the user had seen when they last looked at a Mono (opened its panel
+/// or opened it in the main window).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FailureMark {
+    pub turns_done: u32,
+    pub failed_launches: BTreeSet<String>,
+}
+
+/// Per-Mono facts the controller collects from the existing code paths.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FailureFacts {
+    pub last_turn: Option<LastTurn>,
+    pub turns_done: u32,
+    /// (b) the outbox holds a message with `error` set.
+    pub outbox_error: bool,
+    /// (c) the id is in `failed_reports`.
+    pub report_failed: bool,
+    /// (d) ids of non-dismissed launches whose state is "failed".
+    pub failed_launches: BTreeSet<String>,
+    pub usage_limit: bool,
+    pub working: bool,
+}
+
+/// Whether the seat is `failed` given the facts and the acknowledgment.
+pub(crate) fn is_failed(facts: &FailureFacts, seen: &FailureMark) -> bool {
+    if facts.working {
+        return false;
+    }
+    // (a) the last turn failed. A user stop is never a failure, and a turn
+    // that ended on the usage limit shows `limit` instead. Acknowledged
+    // until a newer turn finishes.
+    let turn_failed = facts
+        .last_turn
+        .as_ref()
+        .is_some_and(|t| !t.ok && !t.status.starts_with("Stopped"));
+    let a = turn_failed && !facts.usage_limit && facts.turns_done > seen.turns_done;
+    // (d) a failed launch the user has not seen yet.
+    let d = facts
+        .failed_launches
+        .iter()
+        .any(|id| !seen.failed_launches.contains(id));
+    a || facts.outbox_error || facts.report_failed || d
+}
+
+/// The mark to record when the user looks at the Mono now.
+pub(crate) fn acknowledge(facts: &FailureFacts) -> FailureMark {
+    FailureMark {
+        turns_done: facts.turns_done,
+        failed_launches: facts.failed_launches.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn flags(waiting: bool, failed: bool, limit: bool, working: bool, count: u32) -> SeatFlags {
+        SeatFlags {
+            waiting,
+            failed,
+            limit,
+            working,
+            count,
+        }
+    }
+
+    /// One assertion per row: (flags, state, badge).
+    #[test]
+    fn status_table() {
+        let rows = [
+            (
+                flags(false, false, false, false, 0),
+                DockState::Idle,
+                Badge::None,
+            ),
+            (
+                flags(false, false, false, false, 3),
+                DockState::Idle,
+                Badge::Count(3),
+            ),
+            (
+                flags(false, false, false, true, 0),
+                DockState::Working,
+                Badge::None,
+            ),
+            (
+                flags(false, false, false, true, 2),
+                DockState::Working,
+                Badge::Count(2),
+            ),
+            (
+                flags(false, false, true, false, 0),
+                DockState::Limit,
+                Badge::Clock,
+            ),
+            (
+                flags(false, false, true, false, 4),
+                DockState::Limit,
+                Badge::Clock,
+            ),
+            (
+                flags(false, false, true, true, 4),
+                DockState::Limit,
+                Badge::Clock,
+            ),
+            (
+                flags(false, true, false, false, 0),
+                DockState::Failed,
+                Badge::RedDot,
+            ),
+            (
+                flags(false, true, false, false, 5),
+                DockState::Failed,
+                Badge::RedDot,
+            ),
+            (
+                flags(false, true, true, false, 0),
+                DockState::Failed,
+                Badge::RedDot,
+            ),
+            (
+                flags(false, true, false, true, 0),
+                DockState::Failed,
+                Badge::RedDot,
+            ),
+            (
+                flags(false, true, true, true, 9),
+                DockState::Failed,
+                Badge::RedDot,
+            ),
+            (
+                flags(true, false, false, false, 0),
+                DockState::Waiting,
+                Badge::Bang,
+            ),
+            (
+                flags(true, false, false, false, 6),
+                DockState::Waiting,
+                Badge::Bang,
+            ),
+            (
+                flags(true, true, false, false, 0),
+                DockState::Waiting,
+                Badge::Bang,
+            ),
+            (
+                flags(true, false, true, false, 0),
+                DockState::Waiting,
+                Badge::Bang,
+            ),
+            (
+                flags(true, false, false, true, 1),
+                DockState::Waiting,
+                Badge::Bang,
+            ),
+            (
+                flags(true, true, true, true, 7),
+                DockState::Waiting,
+                Badge::Bang,
+            ),
+        ];
+        for (f, state, badge) in rows {
+            assert_eq!(state_of(f), state, "state of {f:?}");
+            assert_eq!(badge_of(state_of(f), f.count), badge, "badge of {f:?}");
+        }
+    }
+
+    #[test]
+    fn every_flag_combination_follows_the_priority() {
+        for bits in 0..16u8 {
+            let f = flags(
+                bits & 1 != 0,
+                bits & 2 != 0,
+                bits & 4 != 0,
+                bits & 8 != 0,
+                1,
+            );
+            let expected = if f.waiting {
+                DockState::Waiting
+            } else if f.failed {
+                DockState::Failed
+            } else if f.limit {
+                DockState::Limit
+            } else if f.working {
+                DockState::Working
+            } else {
+                DockState::Idle
+            };
+            assert_eq!(state_of(f), expected, "{f:?}");
+        }
+    }
+
+    #[test]
+    fn count_badge_label_caps_at_99() {
+        assert_eq!(Badge::Count(1).label().as_deref(), Some("1"));
+        assert_eq!(Badge::Count(99).label().as_deref(), Some("99"));
+        assert_eq!(Badge::Count(100).label().as_deref(), Some("99+"));
+        assert_eq!(Badge::Count(5000).label().as_deref(), Some("99+"));
+        assert_eq!(Badge::Bang.label(), None);
+        assert_eq!(Badge::None.label(), None);
+    }
+
+    #[test]
+    fn chief_is_waiting_while_commands_wait_and_badge_is_the_count() {
+        assert_eq!(chief_status(0, false), (DockState::Idle, Badge::None));
+        assert_eq!(
+            chief_status(1, false),
+            (DockState::Waiting, Badge::Count(1))
+        );
+        assert_eq!(
+            chief_status(120, false),
+            (DockState::Waiting, Badge::Count(120))
+        );
+        assert_eq!(chief_status(120, false).1.label().as_deref(), Some("99+"));
+        assert_eq!(chief_status(0, true), (DockState::Failed, Badge::RedDot));
+        assert_eq!(chief_status(2, true), (DockState::Waiting, Badge::Count(2)));
+    }
+
+    #[test]
+    fn hover_text_is_one_of_the_generic_strings() {
+        assert_eq!(hover_text(DockState::Waiting), Some("Waiting for you"));
+        assert_eq!(hover_text(DockState::Failed), Some("Error"));
+        assert_eq!(hover_text(DockState::Limit), Some("Usage limit reached"));
+        assert_eq!(hover_text(DockState::Working), Some("Working"));
+        assert_eq!(hover_text(DockState::Idle), None);
+    }
+
+    #[test]
+    fn avatar_look_follows_the_state() {
+        assert!(dimmed(DockState::Limit));
+        assert!(!dimmed(DockState::Idle));
+        assert!(animates(DockState::Working));
+        assert!(!animates(DockState::Waiting));
+        assert!(!animates(DockState::Failed));
+    }
+
+    // ---- failed signal ----
+
+    fn turn(ok: bool, status: &str) -> Option<LastTurn> {
+        Some(LastTurn {
+            ok,
+            status: status.to_string(),
+        })
+    }
+
+    fn failed_turn() -> FailureFacts {
+        FailureFacts {
+            last_turn: turn(false, "provider exited with code 1"),
+            turns_done: 3,
+            ..Default::default()
+        }
+    }
+
+    fn launches(ids: &[&str]) -> BTreeSet<String> {
+        ids.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_failed_turn_is_failed() {
+        assert!(is_failed(&failed_turn(), &FailureMark::default()));
+    }
+
+    #[test]
+    fn a_ready_turn_is_not_failed() {
+        let f = FailureFacts {
+            last_turn: turn(true, "Ready"),
+            turns_done: 3,
+            ..Default::default()
+        };
+        assert!(!is_failed(&f, &FailureMark::default()));
+    }
+
+    #[test]
+    fn no_turn_yet_is_not_failed() {
+        assert!(!is_failed(
+            &FailureFacts::default(),
+            &FailureMark::default()
+        ));
+    }
+
+    #[test]
+    fn a_user_stop_is_never_failed() {
+        let f = FailureFacts {
+            last_turn: turn(false, "Stopped"),
+            turns_done: 3,
+            ..Default::default()
+        };
+        assert!(!is_failed(&f, &FailureMark::default()));
+        let f = FailureFacts {
+            last_turn: turn(false, "Stopped by you"),
+            turns_done: 3,
+            ..Default::default()
+        };
+        assert!(!is_failed(&f, &FailureMark::default()));
+    }
+
+    #[test]
+    fn a_usage_limit_turn_is_limit_not_failed() {
+        let f = FailureFacts {
+            usage_limit: true,
+            ..failed_turn()
+        };
+        assert!(!is_failed(&f, &FailureMark::default()));
+    }
+
+    #[test]
+    fn working_again_is_not_failed() {
+        let f = FailureFacts {
+            working: true,
+            outbox_error: true,
+            ..failed_turn()
+        };
+        assert!(!is_failed(&f, &FailureMark::default()));
+    }
+
+    #[test]
+    fn outbox_error_is_failed() {
+        let f = FailureFacts {
+            outbox_error: true,
+            ..Default::default()
+        };
+        assert!(is_failed(&f, &FailureMark::default()));
+    }
+
+    #[test]
+    fn failed_report_is_failed() {
+        let f = FailureFacts {
+            report_failed: true,
+            ..Default::default()
+        };
+        assert!(is_failed(&f, &FailureMark::default()));
+    }
+
+    #[test]
+    fn failed_launch_is_failed_and_a_dismissed_one_is_not() {
+        let f = FailureFacts {
+            failed_launches: launches(&["l1"]),
+            ..Default::default()
+        };
+        assert!(is_failed(&f, &FailureMark::default()));
+        let dismissed = FailureFacts::default();
+        assert!(!is_failed(&dismissed, &FailureMark::default()));
+    }
+
+    #[test]
+    fn opening_the_panel_clears_a_failed_turn() {
+        let f = failed_turn();
+        let mark = acknowledge(&f);
+        assert!(!is_failed(&f, &mark));
+    }
+
+    #[test]
+    fn opening_the_panel_clears_a_failed_launch() {
+        let f = FailureFacts {
+            failed_launches: launches(&["l1"]),
+            turns_done: 1,
+            ..Default::default()
+        };
+        let mark = acknowledge(&f);
+        assert!(!is_failed(&f, &mark));
+    }
+
+    #[test]
+    fn the_next_ok_turn_clears_a_failed_turn() {
+        let f = FailureFacts {
+            last_turn: turn(true, "Ready"),
+            turns_done: 4,
+            ..Default::default()
+        };
+        assert!(!is_failed(&f, &FailureMark::default()));
+    }
+
+    #[test]
+    fn a_newer_failed_turn_shows_again_after_the_acknowledgment() {
+        let mark = acknowledge(&failed_turn());
+        let newer = FailureFacts {
+            turns_done: 4,
+            ..failed_turn()
+        };
+        assert!(is_failed(&newer, &mark));
+    }
+
+    #[test]
+    fn a_new_failed_launch_shows_again_after_the_acknowledgment() {
+        let first = FailureFacts {
+            failed_launches: launches(&["l1"]),
+            ..Default::default()
+        };
+        let mark = acknowledge(&first);
+        let both = FailureFacts {
+            failed_launches: launches(&["l1", "l2"]),
+            ..Default::default()
+        };
+        assert!(is_failed(&both, &mark));
+    }
+
+    #[test]
+    fn acknowledging_drops_launches_that_are_gone() {
+        let first = FailureFacts {
+            failed_launches: launches(&["l1"]),
+            ..Default::default()
+        };
+        let mark = acknowledge(&first);
+        let gone = acknowledge(&FailureFacts::default());
+        assert!(mark.failed_launches.contains("l1"));
+        assert!(gone.failed_launches.is_empty());
+    }
+
+    #[test]
+    fn outbox_error_and_failed_report_are_state_based() {
+        // They clear at their source (message sent, report posted), not by looking.
+        let f = FailureFacts {
+            outbox_error: true,
+            report_failed: true,
+            ..Default::default()
+        };
+        assert!(is_failed(&f, &acknowledge(&f)));
+    }
+}

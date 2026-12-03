@@ -1,0 +1,428 @@
+//! Pure geometry (spec 7.2, 8.1, 8.2, 10.6). Own small types so the tests do
+//! not depend on gpui. All values are in logical points, y grows downward.
+use serde::{Deserialize, Serialize};
+
+/// One seat slot and its avatar at 100 percent.
+pub(crate) const SLOT: f32 = 44.;
+pub(crate) const AVATAR: f32 = 36.;
+/// Total vertical padding of the dock (top plus bottom) at 100 percent.
+pub(crate) const PADDING: f32 = 8.;
+/// The floating panel, as in `monos/floating.rs`.
+pub(crate) const PANEL_WIDTH: f32 = 440.;
+pub(crate) const PANEL_HEIGHT: f32 = 560.;
+/// Gap between seat and panel, and the inset kept from the work area.
+pub(crate) const MARGIN: f32 = 12.;
+/// Gap between a seat and its hover card.
+pub(crate) const HOVER_GAP: f32 = 8.;
+/// The default dock offset along the edge.
+pub(crate) const DEFAULT_OFFSET: f32 = 0.5;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Point {
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Size {
+    pub w: f32,
+    pub h: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    pub(crate) fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Self { x, y, w, h }
+    }
+    pub(crate) fn right(&self) -> f32 {
+        self.x + self.w
+    }
+    pub(crate) fn bottom(&self) -> f32 {
+        self.y + self.h
+    }
+    pub(crate) fn center(&self) -> Point {
+        Point {
+            x: self.x + self.w / 2.,
+            y: self.y + self.h / 2.,
+        }
+    }
+    /// Whether `other` lies fully inside this rect.
+    pub(crate) fn contains_rect(&self, other: &Rect) -> bool {
+        other.x >= self.x
+            && other.y >= self.y
+            && other.right() <= self.right()
+            && other.bottom() <= self.bottom()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Edge {
+    Left,
+    Right,
+}
+
+/// Clamps an offset into `0..=1`; a NaN becomes the default.
+pub(crate) fn clamp_offset(offset: f32) -> f32 {
+    if offset.is_nan() {
+        DEFAULT_OFFSET
+    } else {
+        offset.clamp(0., 1.)
+    }
+}
+
+/// The y of a dock of height `dock_h` for `offset`. With no travel room (the
+/// dock fills the work area, or is taller) the offset is ignored.
+pub(crate) fn offset_to_y(work: Rect, dock_h: f32, offset: f32) -> f32 {
+    let travel = work.h - dock_h;
+    if travel <= 0. {
+        work.y
+    } else {
+        work.y + clamp_offset(offset) * travel
+    }
+}
+
+/// The inverse of `offset_to_y`, clamped to `0..=1`. Used when a drag ends.
+pub(crate) fn y_to_offset(work: Rect, dock_h: f32, y: f32) -> f32 {
+    let travel = work.h - dock_h;
+    if travel <= 0. {
+        DEFAULT_OFFSET
+    } else {
+        clamp_offset((y - work.y) / travel)
+    }
+}
+
+/// The dock window rect. Height is `seats * slot + padding`, scaled, and at
+/// most the work area's height (the seat column scrolls beyond that).
+pub(crate) fn dock_rect(
+    work: Rect,
+    edge: Edge,
+    offset: f32,
+    seat_count: usize,
+    scale: f32,
+) -> Rect {
+    let w = (SLOT * scale).min(work.w);
+    let h = ((seat_count as f32 * SLOT + PADDING) * scale).min(work.h);
+    let x = match edge {
+        Edge::Left => work.x,
+        Edge::Right => work.right() - w,
+    };
+    Rect::new(x, offset_to_y(work, h, offset), w, h)
+}
+
+/// `value` clamped to `lo..=hi`; when the range is empty, `lo` wins.
+fn clamp_lo(value: f32, lo: f32, hi: f32) -> f32 {
+    value.min(hi).max(lo)
+}
+
+/// The real panel's rect for a seat. `edge` is the dock's edge; the panel sits
+/// on the side facing the screen centre, centred on the seat vertically, and
+/// is kept inside the work area with `MARGIN`.
+pub(crate) fn panel_rect(work: Rect, seat: Rect, edge: Edge) -> Rect {
+    let x = match edge {
+        Edge::Left => seat.right() + MARGIN,
+        Edge::Right => seat.x - MARGIN - PANEL_WIDTH,
+    };
+    let y = seat.center().y - PANEL_HEIGHT / 2.;
+    Rect::new(
+        clamp_lo(x, work.x + MARGIN, work.right() - MARGIN - PANEL_WIDTH),
+        clamp_lo(y, work.y + MARGIN, work.bottom() - MARGIN - PANEL_HEIGHT),
+        PANEL_WIDTH,
+        PANEL_HEIGHT,
+    )
+}
+
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+/// The ghost frame at progress `t`: the seat rect at `t = 0` and the panel
+/// rect at `t = 1`. Each side moves linearly, so the side facing the seat
+/// starts on the seat and the width and height grow monotonically. `t` is not
+/// clamped: a wobbly spring may overshoot the end.
+pub(crate) fn ghost_rect(seat: Rect, panel: Rect, t: f32) -> Rect {
+    let left = lerp(seat.x, panel.x, t);
+    let top = lerp(seat.y, panel.y, t);
+    let right = lerp(seat.right(), panel.right(), t);
+    let bottom = lerp(seat.bottom(), panel.bottom(), t);
+    Rect::new(left, top, right - left, bottom - top)
+}
+
+/// The hover card of a seat: beside the seat toward the screen centre,
+/// centred on it, clamped to the work area.
+pub(crate) fn hover_card_rect(work: Rect, seat: Rect, edge: Edge, card: Size) -> Rect {
+    let x = match edge {
+        Edge::Left => seat.right() + HOVER_GAP,
+        Edge::Right => seat.x - HOVER_GAP - card.w,
+    };
+    let y = seat.center().y - card.h / 2.;
+    Rect::new(
+        clamp_lo(x, work.x, work.right() - card.w),
+        clamp_lo(y, work.y, work.bottom() - card.h),
+        card.w,
+        card.h,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A 1440x900 display with a 25 px menu bar on top and a 70 px Dock below.
+    const WORK: Rect = Rect {
+        x: 0.,
+        y: 25.,
+        w: 1440.,
+        h: 805.,
+    };
+
+    #[test]
+    fn dock_sits_on_the_left_edge() {
+        let r = dock_rect(WORK, Edge::Left, 0., 3, 1.);
+        assert_eq!((r.x, r.w, r.h), (0., 44., 3. * 44. + 8.));
+    }
+
+    #[test]
+    fn dock_sits_on_the_right_edge() {
+        let r = dock_rect(WORK, Edge::Right, 0., 3, 1.);
+        assert_eq!((r.x, r.right()), (1440. - 44., 1440.));
+    }
+
+    #[test]
+    fn an_offset_of_0_is_the_top_of_the_work_area() {
+        let r = dock_rect(WORK, Edge::Right, 0., 3, 1.);
+        assert_eq!(r.y, 25.);
+    }
+
+    #[test]
+    fn an_offset_of_1_is_the_bottom_of_the_work_area() {
+        let r = dock_rect(WORK, Edge::Right, 1., 3, 1.);
+        assert_eq!(r.bottom(), WORK.bottom());
+    }
+
+    #[test]
+    fn an_offset_of_half_centres_the_dock() {
+        let r = dock_rect(WORK, Edge::Right, 0.5, 3, 1.);
+        assert_eq!(r.center().y, WORK.center().y);
+    }
+
+    #[test]
+    fn an_out_of_range_offset_is_clamped() {
+        let top = dock_rect(WORK, Edge::Left, -3., 3, 1.);
+        let bottom = dock_rect(WORK, Edge::Left, 7., 3, 1.);
+        assert_eq!(top.y, WORK.y);
+        assert_eq!(bottom.bottom(), WORK.bottom());
+        assert_eq!(clamp_offset(f32::NAN), 0.5);
+        assert_eq!(clamp_offset(-0.1), 0.);
+        assert_eq!(clamp_offset(1.1), 1.);
+    }
+
+    #[test]
+    fn the_dock_scales_with_the_size_setting() {
+        let small = dock_rect(WORK, Edge::Right, 0.5, 4, 0.7);
+        let big = dock_rect(WORK, Edge::Right, 0.5, 4, 1.4);
+        assert!((small.w - 44. * 0.7).abs() < 1e-3);
+        assert!((small.h - (4. * 44. + 8.) * 0.7).abs() < 1e-3);
+        assert!((big.w - 44. * 1.4).abs() < 1e-3);
+        assert!((big.h - (4. * 44. + 8.) * 1.4).abs() < 1e-3);
+    }
+
+    #[test]
+    fn height_is_capped_at_the_work_area_at_every_scale() {
+        for scale in [0.7, 1.0, 1.4] {
+            let r = dock_rect(WORK, Edge::Right, 0.3, 100, scale);
+            assert_eq!(r.h, WORK.h, "scale {scale}");
+            assert!(WORK.contains_rect(&r), "scale {scale}");
+        }
+    }
+
+    #[test]
+    fn offset_is_ignored_when_the_dock_fills_the_work_area() {
+        for offset in [0., 0.5, 1.] {
+            let r = dock_rect(WORK, Edge::Left, offset, 100, 1.);
+            assert_eq!(r.y, WORK.y, "offset {offset}");
+        }
+    }
+
+    #[test]
+    fn a_work_area_shorter_than_the_dock_keeps_the_dock_inside() {
+        let short = Rect::new(0., 25., 1440., 120.);
+        let r = dock_rect(short, Edge::Left, 0.5, 10, 1.);
+        assert_eq!((r.y, r.h), (25., 120.));
+    }
+
+    #[test]
+    fn the_work_area_top_inset_is_respected_with_a_bottom_inset_too() {
+        let r = dock_rect(WORK, Edge::Right, 0., 2, 1.);
+        assert!(r.y >= 25.);
+        let r = dock_rect(WORK, Edge::Right, 1., 2, 1.);
+        assert!(r.bottom() <= 25. + 805.);
+    }
+
+    #[test]
+    fn a_second_display_origin_is_respected() {
+        let work = Rect::new(1440., 0., 1920., 1055.);
+        let left = dock_rect(work, Edge::Left, 0.5, 3, 1.);
+        let right = dock_rect(work, Edge::Right, 0.5, 3, 1.);
+        assert_eq!(left.x, 1440.);
+        assert_eq!(right.right(), 3360.);
+    }
+
+    #[test]
+    fn y_and_offset_round_trip() {
+        let h = 140.;
+        for offset in [0., 0.25, 0.5, 1.] {
+            let y = offset_to_y(WORK, h, offset);
+            assert!((y_to_offset(WORK, h, y) - offset).abs() < 1e-5);
+        }
+        assert_eq!(y_to_offset(WORK, h, -500.), 0.);
+        assert_eq!(y_to_offset(WORK, h, 5000.), 1.);
+        assert_eq!(y_to_offset(WORK, WORK.h, 100.), 0.5);
+    }
+
+    fn seat_of(dock: Rect, index: usize) -> Rect {
+        Rect::new(
+            dock.x + 4.,
+            dock.y + 4. + index as f32 * SLOT,
+            AVATAR,
+            AVATAR,
+        )
+    }
+
+    #[test]
+    fn panel_opens_toward_the_centre_from_the_right_edge() {
+        let dock = dock_rect(WORK, Edge::Right, 0.5, 3, 1.);
+        let seat = seat_of(dock, 1);
+        let p = panel_rect(WORK, seat, Edge::Right);
+        assert_eq!((p.w, p.h), (440., 560.));
+        assert_eq!(p.right(), seat.x - MARGIN);
+        assert!(WORK.contains_rect(&p));
+    }
+
+    #[test]
+    fn panel_opens_toward_the_centre_from_the_left_edge() {
+        let dock = dock_rect(WORK, Edge::Left, 0.5, 3, 1.);
+        let seat = seat_of(dock, 1);
+        let p = panel_rect(WORK, seat, Edge::Left);
+        assert_eq!(p.x, seat.right() + MARGIN);
+        assert!(WORK.contains_rect(&p));
+    }
+
+    #[test]
+    fn panel_is_centred_on_the_seat_when_there_is_room() {
+        let dock = dock_rect(WORK, Edge::Right, 0.5, 3, 1.);
+        let seat = seat_of(dock, 1);
+        let p = panel_rect(WORK, seat, Edge::Right);
+        assert!((p.center().y - seat.center().y).abs() < 1e-3);
+    }
+
+    #[test]
+    fn panel_is_clamped_near_the_top_corners() {
+        for edge in [Edge::Left, Edge::Right] {
+            let dock = dock_rect(WORK, edge, 0., 3, 1.);
+            let p = panel_rect(WORK, seat_of(dock, 0), edge);
+            assert_eq!(p.y, WORK.y + MARGIN, "{edge:?}");
+            assert!(WORK.contains_rect(&p), "{edge:?}");
+        }
+    }
+
+    #[test]
+    fn panel_is_clamped_near_the_bottom_corners() {
+        for edge in [Edge::Left, Edge::Right] {
+            let dock = dock_rect(WORK, edge, 1., 3, 1.);
+            let p = panel_rect(WORK, seat_of(dock, 2), edge);
+            assert_eq!(p.bottom(), WORK.bottom() - MARGIN, "{edge:?}");
+            assert!(WORK.contains_rect(&p), "{edge:?}");
+        }
+    }
+
+    #[test]
+    fn panel_is_clamped_horizontally_in_a_narrow_work_area() {
+        let narrow = Rect::new(0., 0., 500., 800.);
+        let seat = Rect::new(456., 100., AVATAR, AVATAR);
+        let p = panel_rect(narrow, seat, Edge::Right);
+        // The natural x (4) is inside the inset, so it is pushed to the inset.
+        assert_eq!(p.x, MARGIN);
+        assert!(narrow.contains_rect(&p));
+    }
+
+    #[test]
+    fn panel_in_a_tiny_work_area_anchors_to_the_top_left_inset() {
+        let tiny = Rect::new(0., 0., 300., 300.);
+        let p = panel_rect(tiny, Rect::new(250., 100., AVATAR, AVATAR), Edge::Right);
+        assert_eq!((p.x, p.y), (MARGIN, MARGIN));
+    }
+
+    fn ghost_fixture(edge: Edge) -> (Rect, Rect) {
+        let dock = dock_rect(WORK, edge, 0.5, 3, 1.);
+        let seat = seat_of(dock, 1);
+        (seat, panel_rect(WORK, seat, edge))
+    }
+
+    #[test]
+    fn ghost_starts_at_the_seat_and_ends_at_the_panel() {
+        for edge in [Edge::Left, Edge::Right] {
+            let (seat, panel) = ghost_fixture(edge);
+            assert_eq!(ghost_rect(seat, panel, 0.), seat, "{edge:?}");
+            assert_eq!(ghost_rect(seat, panel, 1.), panel, "{edge:?}");
+        }
+    }
+
+    #[test]
+    fn ghost_grows_monotonically() {
+        for edge in [Edge::Left, Edge::Right] {
+            let (seat, panel) = ghost_fixture(edge);
+            let mut prev = ghost_rect(seat, panel, 0.);
+            for i in 1..=20 {
+                let g = ghost_rect(seat, panel, i as f32 / 20.);
+                assert!(g.w >= prev.w && g.h >= prev.h, "{edge:?} step {i}");
+                prev = g;
+            }
+        }
+    }
+
+    #[test]
+    fn ghost_keeps_the_seat_side_edge_between_seat_and_panel() {
+        let (seat, panel) = ghost_fixture(Edge::Right);
+        let g = ghost_rect(seat, panel, 0.5);
+        assert!(g.right() <= seat.right() && g.right() >= panel.right());
+        let (seat, panel) = ghost_fixture(Edge::Left);
+        let g = ghost_rect(seat, panel, 0.5);
+        assert!(g.x >= seat.x && g.x <= panel.x);
+    }
+
+    const CARD: Size = Size { w: 160., h: 48. };
+
+    #[test]
+    fn hover_card_is_beside_the_seat_toward_the_centre() {
+        let dock = dock_rect(WORK, Edge::Right, 0.5, 3, 1.);
+        let seat = seat_of(dock, 1);
+        let c = hover_card_rect(WORK, seat, Edge::Right, CARD);
+        assert_eq!(c.right(), seat.x - HOVER_GAP);
+        assert!((c.center().y - seat.center().y).abs() < 1e-3);
+        let dock = dock_rect(WORK, Edge::Left, 0.5, 3, 1.);
+        let seat = seat_of(dock, 1);
+        let c = hover_card_rect(WORK, seat, Edge::Left, CARD);
+        assert_eq!(c.x, seat.right() + HOVER_GAP);
+    }
+
+    #[test]
+    fn hover_card_stays_in_the_work_area_on_both_edges() {
+        for edge in [Edge::Left, Edge::Right] {
+            for offset in [0., 1.] {
+                let dock = dock_rect(WORK, edge, offset, 3, 1.);
+                for i in 0..3 {
+                    let c = hover_card_rect(WORK, seat_of(dock, i), edge, CARD);
+                    assert!(WORK.contains_rect(&c), "{edge:?} {offset} {i}");
+                }
+            }
+        }
+    }
+}
