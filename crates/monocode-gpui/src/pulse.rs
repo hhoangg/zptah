@@ -205,6 +205,12 @@ pub(crate) fn include_window(id: WindowId, cx: &mut App) {
     cx.default_global::<Clock>().excluded.remove(&id);
 }
 
+/// Whether `id` is excluded from the clock's visibility and focus checks.
+#[cfg(test)]
+pub(crate) fn is_excluded(id: WindowId, cx: &mut App) -> bool {
+    cx.default_global::<Clock>().excluded.contains(&id)
+}
+
 /// Time on the shared clock, so loops of one period stay in step.
 pub(crate) fn elapsed(cx: &mut App) -> Duration {
     let now = cx.background_executor().now();

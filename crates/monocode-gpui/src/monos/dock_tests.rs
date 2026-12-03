@@ -1,0 +1,120 @@
+//! The Agent Dock controller against a real `Monos`: the failed seeding and the
+//! window lifecycle. No sleeps: everything advances through `run_until_parked`.
+use super::chief_tests::{World, world};
+use super::*;
+use crate::agent_dock::AgentDock;
+use crate::agent_dock::model::SeatId;
+use crate::agent_dock::settings::DockPrefs;
+use crate::agent_dock::status::{Badge, DockState};
+use gpui::TestAppContext;
+
+fn on() -> DockPrefs {
+    DockPrefs {
+        agent_dock: true,
+        ..DockPrefs::default()
+    }
+}
+
+fn start(w: &World, prefs: DockPrefs, cx: &mut TestAppContext) -> Entity<AgentDock> {
+    w.manager
+        .update(cx, |m, _| m.dock_prefs_override = Some(prefs));
+    let monos = w.manager.clone();
+    let dock = cx.update(|cx| cx.new(|cx| AgentDock::new(&monos, cx)));
+    cx.run_until_parked();
+    dock
+}
+
+fn mono_seat(dock: &Entity<AgentDock>, id: &str, cx: &mut TestAppContext) -> (DockState, Badge) {
+    cx.update(|cx| {
+        let seat = dock
+            .read(cx)
+            .presentation()
+            .seats
+            .iter()
+            .find(|s| s.id == SeatId::Mono(id.into()))
+            .cloned()
+            .expect("the seat exists");
+        (seat.state, seat.badge)
+    })
+}
+
+#[gpui::test]
+fn a_report_that_failed_before_the_dock_started_shows_the_red_dot(cx: &mut TestAppContext) {
+    let w = world(cx, "codex");
+    let id = w.mono.clone();
+    w.manager
+        .update(cx, |m, _| m.failed_reports.insert(id.clone()));
+    let dock = start(&w, on(), cx);
+    assert_eq!(
+        mono_seat(&dock, &id, cx),
+        (DockState::Failed, Badge::RedDot),
+        "the controller seeded the report counter to 1"
+    );
+}
+
+#[gpui::test]
+fn opening_the_seat_clears_the_dot_and_a_new_failure_brings_it_back(cx: &mut TestAppContext) {
+    let w = world(cx, "codex");
+    let id = w.mono.clone();
+    w.manager
+        .update(cx, |m, _| m.failed_reports.insert(id.clone()));
+    let dock = start(&w, on(), cx);
+    dock.update(cx, |d, cx| {
+        d.act(
+            crate::agent_dock::view::DockAction::OpenPanel(SeatId::Mono(id.clone())),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    assert_eq!(mono_seat(&dock, &id, cx).0, DockState::Idle);
+    // The report posts, then another one fails.
+    w.manager.update(cx, |m, cx| {
+        m.failed_reports.clear();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    w.manager.update(cx, |m, cx| {
+        m.failed_reports.insert(id.clone());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        mono_seat(&dock, &id, cx),
+        (DockState::Failed, Badge::RedDot)
+    );
+}
+
+#[gpui::test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "the dock window layer exists on macOS only"
+)]
+fn the_dock_window_follows_the_preference_and_leaves_the_pulse_exclusion(cx: &mut TestAppContext) {
+    let w = world(cx, "codex");
+    let dock = start(&w, on(), cx);
+    let handle = dock.read_with(cx, |d, _| d.window()).expect("a window");
+    let id = handle.window_id();
+    assert!(cx.update(|cx| crate::pulse::is_excluded(id, cx)));
+    // Chief and the Mono: two seats.
+    assert_eq!(dock.read_with(cx, |d, _| d.presentation().seats.len()), 2);
+    w.manager.update(cx, |m, cx| {
+        m.dock_prefs_override = Some(DockPrefs::default());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(dock.read_with(cx, |d, _| d.window()).is_none());
+    assert!(!cx.update(|cx| crate::pulse::is_excluded(id, cx)));
+}
+
+#[gpui::test]
+fn no_seats_and_no_dock_when_the_monos_are_off(cx: &mut TestAppContext) {
+    let w = world(cx, "codex");
+    let dock = start(&w, on(), cx);
+    w.manager.update(cx, |m, cx| {
+        m.prefs.monos = false;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(dock.read_with(cx, |d, _| d.presentation().is_empty()));
+    assert!(dock.read_with(cx, |d, _| d.window()).is_none());
+}
