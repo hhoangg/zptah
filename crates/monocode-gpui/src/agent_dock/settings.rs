@@ -27,8 +27,39 @@ fn clamp_size(size: u32) -> u32 {
     size.clamp(SIZE_MIN, SIZE_MAX)
 }
 
+/// Reads one field leniently: a value of the wrong type (a negative size, an
+/// unknown edge) falls back to `fallback` instead of failing the whole blob.
+fn lenient<'de, D, T>(d: D, fallback: T) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).unwrap_or(fallback))
+}
+
 fn read_size<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
-    u32::deserialize(d).map(clamp_size)
+    lenient(d, SIZE_DEFAULT).map(clamp_size)
+}
+
+fn read_edge<'de, D: Deserializer<'de>>(d: D) -> Result<Edge, D::Error> {
+    lenient(d, default_edge())
+}
+
+fn read_true<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    lenient(d, true)
+}
+
+fn read_false<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    lenient(d, false)
+}
+
+fn read_display<'de, D: Deserializer<'de>>(d: D) -> Result<DisplayChoice, D::Error> {
+    lenient(d, DisplayChoice::Follow)
+}
+
+fn read_offsets<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<DisplayOffset>, D::Error> {
+    lenient(d, Vec::new())
 }
 
 /// The default edge for a build (spec 6.3): a Dev build uses the left edge so
@@ -41,16 +72,20 @@ pub(crate) fn default_edge_for_build(dev_build: bool) -> Edge {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct DockPrefs {
+    #[serde(deserialize_with = "read_false")]
     pub agent_dock: bool,
+    #[serde(deserialize_with = "read_display")]
     pub agent_dock_display: DisplayChoice,
-    #[serde(default = "default_edge")]
+    #[serde(deserialize_with = "read_edge", default = "default_edge")]
     pub agent_dock_edge: Edge,
     /// Percent, 70..=140. Out-of-range values are clamped when read.
     #[serde(deserialize_with = "read_size", default = "default_size")]
     pub agent_dock_size: u32,
-    #[serde(default = "default_true")]
+    #[serde(deserialize_with = "read_true", default = "default_true")]
     pub agent_dock_hide_fullscreen: bool,
+    #[serde(deserialize_with = "read_false")]
     pub agent_dock_hide_capture: bool,
+    #[serde(deserialize_with = "read_offsets")]
     pub agent_dock_offsets: Vec<DisplayOffset>,
 }
 
@@ -147,6 +182,39 @@ mod tests {
         assert_eq!(p.agent_dock_edge, Edge::Left);
         assert_eq!(p.agent_dock_size, 100);
         assert!(p.agent_dock_hide_fullscreen);
+    }
+
+    #[test]
+    fn a_wrong_typed_field_falls_back_without_breaking_the_blob() {
+        for (raw, want) in [
+            (r#""agent_dock_size": -5"#, 100),
+            (r#""agent_dock_size": 100.5"#, 100),
+            (r#""agent_dock_size": "big""#, 100),
+            (r#""agent_dock_size": null"#, 100),
+        ] {
+            let p: DockPrefs =
+                serde_json::from_str(&format!(r#"{{"agent_dock": true, {raw}}}"#)).unwrap();
+            assert_eq!(p.agent_dock_size, want, "{raw}");
+            assert!(p.agent_dock, "{raw}: the other fields are kept");
+        }
+        let p: DockPrefs = serde_json::from_str(
+            r#"{"agent_dock": true, "agent_dock_edge": "top", "agent_dock_size": 80}"#,
+        )
+        .unwrap();
+        assert_eq!(p.agent_dock_edge, Edge::Right);
+        assert_eq!(p.agent_dock_size, 80);
+        assert!(p.agent_dock);
+    }
+
+    #[test]
+    fn every_field_falls_back_to_its_own_default() {
+        let p: DockPrefs = serde_json::from_str(
+            r#"{"agent_dock": 1, "agent_dock_display": "nowhere", "agent_dock_edge": 7,
+                "agent_dock_size": [], "agent_dock_hide_fullscreen": "yes",
+                "agent_dock_hide_capture": "no", "agent_dock_offsets": {"a": 1}}"#,
+        )
+        .unwrap();
+        assert_eq!(p, DockPrefs::default());
     }
 
     #[test]

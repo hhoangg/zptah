@@ -124,9 +124,9 @@ pub(crate) fn animates(state: DockState) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LastTurn {
     pub ok: bool,
-    /// The final status string. Only used to tell a user stop from a failure;
-    /// it never leaves this module.
-    pub status: String,
+    /// The turn ended by a user stop (the caller checks that the final status
+    /// starts with "Stopped"). The status text itself is never kept here.
+    pub stopped: bool,
 }
 
 /// What the user had seen when they last looked at a Mono (opened its panel
@@ -163,7 +163,7 @@ pub(crate) fn is_failed(facts: &FailureFacts, seen: &FailureMark) -> bool {
     let turn_failed = facts
         .last_turn
         .as_ref()
-        .is_some_and(|t| !t.ok && !t.status.starts_with("Stopped"));
+        .is_some_and(|t| !t.ok && !t.stopped);
     let a = turn_failed && !facts.usage_limit && facts.turns_done > seen.turns_done;
     // (d) a failed launch the user has not seen yet.
     let d = facts
@@ -370,7 +370,7 @@ mod tests {
     fn turn(ok: bool, status: &str) -> Option<LastTurn> {
         Some(LastTurn {
             ok,
-            status: status.to_string(),
+            stopped: status.starts_with("Stopped"),
         })
     }
 
