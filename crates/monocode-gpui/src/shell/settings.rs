@@ -209,6 +209,7 @@ impl Shell {
             window,
             |this, _, event: &SettingsEvent, window, cx| match event {
                 SettingsEvent::Section(section) => this.select_settings(*section, cx),
+                SettingsEvent::ResetDockPosition => this.reset_dock_position(cx),
                 SettingsEvent::ManageInboxProvider(provider) => {
                     this.open_inbox(window, cx);
                     if let Some(inbox) = &this.inbox {
@@ -465,6 +466,38 @@ impl Shell {
             view.update(cx, |v, cx| v.select_section(section, cx));
         }
         this_update(self, cx);
+    }
+    /// The tray item's switch: stores the Agent Dock preference like the Settings toggle does and
+    /// pushes it to the open Settings page, so the two never disagree.
+    pub(super) fn set_agent_dock(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.workspace.preferences.dock.agent_dock == on {
+            return;
+        }
+        self.workspace.preferences.dock.agent_dock = on;
+        self.apply_preferences(cx);
+        self.persist(cx);
+        self.sync_settings(cx);
+        cx.notify();
+    }
+    /// "Reset position": clears the offset of the display the dock is on, read now.
+    pub(super) fn reset_dock_position(&mut self, cx: &mut Context<Self>) {
+        let main = self
+            .monos
+            .as_ref()
+            .and_then(|m| m.read(cx).dock_main_index(cx));
+        let (_, displays) = crate::agent_dock::display_infos(cx);
+        let before = self.workspace.preferences.dock.clone();
+        self.workspace
+            .preferences
+            .dock
+            .reset_current_position(&displays, main);
+        if self.workspace.preferences.dock == before {
+            return;
+        }
+        self.apply_preferences(cx);
+        self.persist(cx);
+        self.sync_settings(cx);
+        cx.notify();
     }
     pub(super) fn sync_settings(&mut self, cx: &mut Context<Self>) {
         if let Some(view) = self.settings.clone() {
@@ -979,20 +1012,33 @@ mod tests {
         );
         assert!(visual.debug_bounds("settings-toggle-sounds").is_some());
         assert!(visual.debug_bounds("sidebar-content").is_none());
-        for (section, selector) in Section::ALL.into_iter().zip([
-            "settings-nav-general",
-            "settings-nav-connections",
-            "settings-nav-appearance",
-            "settings-nav-keybindings",
-            "settings-nav-chat",
-            "settings-nav-providers",
-            "settings-nav-mcp",
-            "settings-nav-skills",
-            "settings-nav-monos",
-            "settings-nav-inbox",
-            "settings-nav-archive",
-            "settings-nav-worktrees",
-        ]) {
+        // Every searchable section is paired with its rail selector, except two this
+        // test does not click: Chief (it has its own tests) and the Agent Dock (the rail
+        // lists it only where the dock window exists, so never on Linux).
+        let rail_pairs = [
+            (Section::General, "settings-nav-general"),
+            (Section::Connections, "settings-nav-connections"),
+            (Section::Appearance, "settings-nav-appearance"),
+            (Section::Keybindings, "settings-nav-keybindings"),
+            (Section::Chat, "settings-nav-chat"),
+            (Section::Providers, "settings-nav-providers"),
+            (Section::Mcp, "settings-nav-mcp"),
+            (Section::Skills, "settings-nav-skills"),
+            (Section::Monos, "settings-nav-monos"),
+            (Section::Inbox, "settings-nav-inbox"),
+            (Section::Archive, "settings-nav-archive"),
+            (Section::Worktrees, "settings-nav-worktrees"),
+        ];
+        let excluded = [Section::Chief, Section::AgentDock];
+        for section in Section::ALL {
+            assert!(
+                excluded.contains(&section) || rail_pairs.iter().any(|(s, _)| *s == section),
+                "{} has no rail selector in this test",
+                section.label()
+            );
+        }
+        assert_eq!(rail_pairs.len() + excluded.len(), Section::ALL.len());
+        for (section, selector) in rail_pairs {
             let bounds = visual.debug_bounds(selector).unwrap();
             visual.simulate_click(bounds.center(), Default::default());
             visual.run_until_parked();

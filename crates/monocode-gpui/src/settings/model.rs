@@ -21,6 +21,9 @@ pub(crate) enum Section {
     Worktrees,
     /// Not in [`Section::ALL`] (so Settings search does not list it yet); the rail adds it.
     Cloud,
+    /// In [`Section::ALL`], but search and the rail list it only where
+    /// `agent_dock::platform::platform().supported()` is true.
+    AgentDock,
     /// Not in [`Section::ALL`]: the rail adds it while Monoptah data can be imported.
     Import,
 }
@@ -54,7 +57,7 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
 
 impl Section {
     /// The searchable pages. [`Section::Cloud`] is added by the rail.
-    pub(crate) const ALL: [Section; 13] = [
+    pub(crate) const ALL: [Section; 14] = [
         Section::General,
         Section::Connections,
         Section::Appearance,
@@ -68,6 +71,7 @@ impl Section {
         Section::Archive,
         Section::Worktrees,
         Section::Chief,
+        Section::AgentDock,
     ];
     pub(crate) fn id(self) -> &'static str {
         match self {
@@ -85,12 +89,13 @@ impl Section {
             Section::Archive => "archive",
             Section::Worktrees => "worktrees",
             Section::Cloud => "cloud",
+            Section::AgentDock => "agent-dock",
             Section::Import => "import",
         }
     }
     /// Whether the page's title carries the Beta badge.
     pub(crate) fn is_beta(self) -> bool {
-        self == Section::Chief
+        matches!(self, Section::Chief | Section::AgentDock)
     }
     pub(crate) fn label(self) -> &'static str {
         match self {
@@ -108,6 +113,7 @@ impl Section {
             Section::Archive => "Archive",
             Section::Worktrees => "Worktrees",
             Section::Cloud => "Cloud",
+            Section::AgentDock => "Agent Dock",
             Section::Import => "Import from Monoptah",
         }
     }
@@ -145,6 +151,9 @@ impl Section {
             Section::Cloud => {
                 "Applies to every project. Repository, machine and credentials of each project live in its Cloud settings dialog."
             }
+            Section::AgentDock => {
+                "An always-visible dock at the screen edge with one seat for each of your Monos."
+            }
             Section::Import => {
                 "Bring your conversations, settings and sign-ins over from Monoptah, once."
             }
@@ -178,6 +187,7 @@ impl Section {
             Section::Cloud => {
                 "codespace sandbox docker account token gh backend ssh kit claude setup secrets sign in copy"
             }
+            Section::AgentDock => "dock edge seats monos floating beta tray menu bar",
             Section::Import => "monoptah migrate copy move transfer data",
         }
     }
@@ -198,6 +208,7 @@ impl Section {
             Section::Archive => "archive",
             Section::Worktrees => "folder-tree",
             Section::Cloud => "cloud-upload",
+            Section::AgentDock => "ghost",
             Section::Import => "archive",
         }
     }
@@ -597,6 +608,36 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "api key issues teams connect",
     ),
     (
+        "agent-dock",
+        Section::AgentDock,
+        "Show Agent Dock",
+        "dock seats monos edge tray menu bar floating",
+    ),
+    (
+        "agent-dock-display",
+        Section::AgentDock,
+        "Agent Dock display",
+        "dock screen monitor main window follow",
+    ),
+    (
+        "agent-dock-edge",
+        Section::AgentDock,
+        "Agent Dock edge",
+        "dock side left right screen",
+    ),
+    (
+        "agent-dock-size",
+        Section::AgentDock,
+        "Agent Dock size",
+        "dock scale bigger smaller seats",
+    ),
+    (
+        "agent-dock-reset",
+        Section::AgentDock,
+        "Reset Agent Dock position",
+        "reset position dock move drag default middle",
+    ),
+    (
         "show-archived",
         Section::Archive,
         "Show archived in the sidebar",
@@ -626,6 +667,16 @@ fn score(needle: &str, label: &str, keywords: &str) -> Option<f32> {
 
 /// searchSettings: individual settings first, then whole sections.
 pub(crate) fn search(query: &str, compositor: &str) -> Vec<SearchResult> {
+    search_on(
+        query,
+        compositor,
+        crate::agent_dock::platform::platform().supported(),
+    )
+}
+
+/// `search` with the Agent Dock gate given, so Linux tests can see both
+/// answers: the page and its settings exist only where the dock does.
+pub(crate) fn search_on(query: &str, compositor: &str, dock: bool) -> Vec<SearchResult> {
     let needle = query.trim().to_lowercase();
     if needle.is_empty() {
         return Vec::new();
@@ -633,6 +684,9 @@ pub(crate) fn search(query: &str, compositor: &str) -> Vec<SearchResult> {
     let mut scored: Vec<(f32, SearchResult)> = Vec::new();
     for &(id, section, label, keywords) in INDEX {
         if id == "wayland-window-decorations" && compositor != "Wayland" {
+            continue;
+        }
+        if section == Section::AgentDock && !dock {
             continue;
         }
         if let Some(s) = score(&needle, label, keywords) {
@@ -647,6 +701,9 @@ pub(crate) fn search(query: &str, compositor: &str) -> Vec<SearchResult> {
         }
     }
     for section in Section::ALL {
+        if section == Section::AgentDock && !dock {
+            continue;
+        }
         let keywords = format!("{} {}", section.description(), section.keywords());
         if let Some(s) = score(&needle, section.label(), &keywords) {
             scored.push((
@@ -669,6 +726,35 @@ pub(crate) fn search(query: &str, compositor: &str) -> Vec<SearchResult> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_agent_dock_page_is_searchable_only_where_the_dock_exists() {
+        for query in ["agent dock", "dock edge", "reset position", "size"] {
+            let on = search_on(query, "X11", true);
+            assert!(
+                on.iter().any(|r| r.section == Section::AgentDock),
+                "{query}: found where the dock exists"
+            );
+            assert!(
+                search_on(query, "X11", false)
+                    .iter()
+                    .all(|r| r.section != Section::AgentDock),
+                "{query}: hidden where it does not"
+            );
+        }
+        let page = search_on("agent dock", "X11", true)
+            .into_iter()
+            .find(|r| r.setting.is_none() && r.section == Section::AgentDock)
+            .expect("the page itself");
+        assert_eq!(page.label, "Agent Dock");
+        // The test platform has no dock window layer, like Windows and Linux.
+        assert_eq!(
+            search("agent dock", "X11")
+                .iter()
+                .any(|r| r.section == Section::AgentDock),
+            crate::agent_dock::platform::platform().supported()
+        );
+    }
     #[test]
     fn auto_resume_is_a_chat_setting_found_by_its_words() {
         for query in ["auto resume", "usage limit", "resume"] {

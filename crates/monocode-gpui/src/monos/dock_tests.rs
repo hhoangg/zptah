@@ -16,8 +16,7 @@ fn on() -> DockPrefs {
 }
 
 fn start(w: &World, prefs: DockPrefs, cx: &mut TestAppContext) -> Entity<AgentDock> {
-    w.manager
-        .update(cx, |m, _| m.dock_prefs_override = Some(prefs));
+    w.manager.update(cx, |m, _| m.prefs.dock = prefs);
     let monos = w.manager.clone();
     let dock = cx.update(|cx| cx.new(|cx| AgentDock::new(&monos, cx)));
     cx.run_until_parked();
@@ -98,7 +97,7 @@ fn the_dock_window_follows_the_preference_and_leaves_the_pulse_exclusion(cx: &mu
     // Chief and the Mono: two seats.
     assert_eq!(dock.read_with(cx, |d, _| d.presentation().seats.len()), 2);
     w.manager.update(cx, |m, cx| {
-        m.dock_prefs_override = Some(DockPrefs::default());
+        m.prefs.dock = DockPrefs::default();
         cx.notify();
     });
     cx.run_until_parked();
@@ -157,4 +156,23 @@ fn the_acknowledgment_works_while_no_window_is_open(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert_eq!(mono_seat(&dock, &id, cx).0, DockState::Idle);
+}
+
+#[gpui::test]
+fn a_dock_started_by_the_preference_follows_the_main_window_display(cx: &mut TestAppContext) {
+    let w = world(cx, "codex");
+    let main = gpui::DisplayId::new(7);
+    // Inside one update, so no render can bind the window and set it again.
+    let seen = w.manager.update(cx, |m, cx| {
+        m.set_dock_main_display_for_test(Some(main));
+        let mut prefs = m.prefs.clone();
+        prefs.dock.agent_dock = true;
+        m.set_preferences(prefs, cx);
+        let dock = m
+            .dock
+            .clone()
+            .expect("the preference started the controller");
+        dock.read(cx).main_display()
+    });
+    assert_eq!(seen, Some(main));
 }

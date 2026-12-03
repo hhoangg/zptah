@@ -105,6 +105,8 @@ mod terminal_dock;
 mod terminal_panes;
 use terminal_panes::terminal_drag_ghost;
 #[cfg(test)]
+mod agent_dock_settings_tests;
+#[cfg(test)]
 mod beta_visibility_tests;
 mod title_tabs;
 mod today_sessions;
@@ -1678,6 +1680,12 @@ impl Shell {
                 this.workspace.preferences.node_path = event.0.clone();
                 this.apply_preferences(cx);
                 this.persist(cx);
+            },
+        ));
+        this.observations.push(cx.subscribe(
+            &monos,
+            |this, _, event: &crate::monos::AgentDockToggled, cx| {
+                this.set_agent_dock(event.0, cx);
             },
         ));
         this.observations.push(cx.subscribe(

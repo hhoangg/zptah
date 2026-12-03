@@ -62,7 +62,7 @@ fn rect_of(bounds: Bounds<gpui::Pixels>) -> Rect {
 
 /// The connected displays as the pure model sees them. A `DisplayInfo` id is
 /// the index into the returned GPUI ids.
-fn display_infos(cx: &App) -> (Vec<gpui::DisplayId>, Vec<DisplayInfo>) {
+pub(crate) fn display_infos(cx: &App) -> (Vec<gpui::DisplayId>, Vec<DisplayInfo>) {
     let primary = cx.primary_display().map(|d| d.id());
     let displays = cx.displays();
     let ids = displays.iter().map(|d| d.id()).collect();
@@ -116,6 +116,11 @@ impl AgentDock {
     #[cfg(test)]
     pub(crate) fn window(&self) -> Option<WindowHandle<DockView>> {
         self.window
+    }
+
+    #[cfg(test)]
+    pub(crate) fn main_display(&self) -> Option<gpui::DisplayId> {
+        self.main_display
     }
 
     #[cfg(test)]

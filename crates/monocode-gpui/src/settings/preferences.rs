@@ -126,6 +126,9 @@ pub(crate) struct Preferences {
     pub monos: bool,
     pub rail_monos_pinned: bool,
     pub mono_menu_bar_icon: bool,
+    // Agent Dock (spec section 12): the dock fields sit flat in the saved blob.
+    #[serde(flatten)]
+    pub dock: crate::agent_dock::settings::DockPrefs,
     // Archive
     pub show_archived: bool,
     // Keybindings: a changed shortcut, or `None` for a disabled one.
@@ -221,6 +224,7 @@ impl Default for Preferences {
             monos: true,
             rail_monos_pinned: false,
             mono_menu_bar_icon: true,
+            dock: Default::default(),
             show_archived: false,
             keybindings: HashMap::new(),
             cloud_kit: CloudKitPrefs::default(),

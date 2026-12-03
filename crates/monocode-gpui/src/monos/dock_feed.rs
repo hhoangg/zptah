@@ -12,20 +12,9 @@ fn hex(color: u32) -> String {
 }
 
 impl Monos {
-    /// The dock preferences. Step 3 flattens `DockPrefs` into `Preferences`
-    /// and replaces this body; until then the dock is off, and
-    /// `ZPTAH_AGENT_DOCK=1` turns it on for development.
+    /// The dock preferences, as Settings and the tray store them.
     pub(crate) fn dock_prefs(&self) -> DockPrefs {
-        #[cfg(test)]
-        if let Some(prefs) = &self.dock_prefs_override {
-            return prefs.clone();
-        }
-        static FORCED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let forced = *FORCED.get_or_init(|| std::env::var_os("ZPTAH_AGENT_DOCK").is_some());
-        DockPrefs {
-            agent_dock: forced,
-            ..DockPrefs::default()
-        }
+        self.prefs.dock.clone()
     }
 
     /// Every chat a seat reads, the Chief's included, so the dock hears of a
