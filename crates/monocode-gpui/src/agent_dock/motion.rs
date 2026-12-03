@@ -207,6 +207,12 @@ impl SeatMotions {
         let springs = reduced.springs();
         for seat in &mut self.seats {
             seat.present = keys.contains(&seat.key);
+            if !seat.present {
+                // A seat that left cannot be hovered or pressed; one that comes
+                // back during its shrink must not stay at the hover scale.
+                seat.hover = false;
+                seat.pressed = false;
+            }
         }
         for (index, key) in keys.iter().enumerate() {
             let target = index as f32;
@@ -684,5 +690,19 @@ mod tests {
         assert!(pos > 0.2, "it carries on in the direction of the release");
         let mut r = DragRelease::new(0.2, 2., 0.5);
         assert_eq!(r.advance(FRAME, REDUCED), (0.5, false));
+    }
+
+    #[test]
+    fn a_seat_that_comes_back_during_its_shrink_does_not_keep_the_hover_scale() {
+        let mut m = SeatMotions::default();
+        m.sync(&keys(&["a"]), FULL);
+        settle(&mut m);
+        m.set_hover("a", true, FULL);
+        m.set_pressed("a", true, FULL);
+        m.sync(&[], FULL);
+        m.advance(FRAME, FULL);
+        m.sync(&keys(&["a"]), FULL);
+        settle(&mut m);
+        assert_eq!(m.pose("a").unwrap().scale, 1.);
     }
 }

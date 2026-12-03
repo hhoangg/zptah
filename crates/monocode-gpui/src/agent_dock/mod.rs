@@ -37,8 +37,9 @@ fn scrolled_px(offset_y: f32, max_y: f32) -> f32 {
 
 /// The rects of a seat's panel: the seat as the user sees it (the column's
 /// scroll included) and the panel beside it.
-fn seat_and_panel(geometry: &Geometry, index: usize, scroll_px: f32) -> (Rect, Rect) {
-    let seat = seat_rect(geometry.dock, index as f32, geometry.scale, scroll_px);
+/// `index` is the slot the seat is drawn at now (fractional while it moves).
+fn seat_and_panel(geometry: &Geometry, index: f32, scroll_px: f32) -> (Rect, Rect) {
+    let seat = seat_rect(geometry.dock, index, geometry.scale, scroll_px);
     (seat, panel_rect(geometry.work, seat, geometry.edge))
 }
 use platform::{DockWindowOptions, DockWindowPlatform};
@@ -103,6 +104,8 @@ pub(crate) struct AgentDock {
     window: Option<WindowHandle<DockView>>,
     /// The seat column's scroll position, shared with the dock view.
     scroll: ScrollHandle,
+    /// The slot each seat is drawn at now, published by the dock view.
+    drawn: view::DrawnSeats,
     /// The ghost frame's window (8.2), created and closed with the dock.
     ghost: Option<WindowHandle<view::GhostView>>,
     ghost_shown: bool,
@@ -179,6 +182,7 @@ impl AgentDock {
             main_display: None,
             window: None,
             scroll: ScrollHandle::new(),
+            drawn: Default::default(),
             ghost: None,
             ghost_shown: false,
             geometry: None,
@@ -460,13 +464,18 @@ impl AgentDock {
         let presentation = self.presentation.clone();
         let scale = prefs.scale();
         let scroll = self.scroll.clone();
+        let drawn = self.drawn.clone();
         let window_options = DockWindowOptions::new(prefs.agent_dock_hide_capture);
         let result = cx.open_window(options, |window, cx| {
             platform::platform().configure(window, window_options);
             // The dock is always visible: it must not count for the pulse
             // clock's visibility and focus checks (C8).
             crate::pulse::exclude_window(window.window_handle().window_id(), cx);
-            cx.new(|_| DockView::new(sink, presentation, scale).with_scroll_handle(scroll))
+            cx.new(|_| {
+                DockView::new(sink, presentation, scale)
+                    .with_scroll_handle(scroll)
+                    .with_drawn_seats(drawn)
+            })
         });
         match result {
             Ok(handle) => {
@@ -550,7 +559,14 @@ impl AgentDock {
     /// placement handed to `Monos`. `None` while the dock has no place.
     fn target_of(&self, seat: &SeatId) -> Option<(Rect, Rect, Edge, DockPlacement)> {
         let geometry = self.geometry?;
-        let index = self.presentation.seats.iter().position(|s| &s.id == seat)?;
+        let final_index = self.presentation.seats.iter().position(|s| &s.id == seat)?;
+        // The seat as the user sees it: while seats reorder it is between slots.
+        let index = self
+            .drawn
+            .borrow()
+            .get(&feed::failure_key(seat))
+            .copied()
+            .unwrap_or(final_index as f32);
         // The column may be scrolled: the seat is where the user sees it.
         let scroll = scrolled_px(
             self.scroll.offset().y.as_f32(),
@@ -925,15 +941,28 @@ mod tests {
         // Regression: in a scrolled column the ghost opened beside the seat
         // that sits at that index in an unscrolled column.
         let g = geometry();
-        let (top_seat, top_panel) = seat_and_panel(&g, 5, 0.);
-        let (seat, panel) = seat_and_panel(&g, 5, 2. * SLOT);
+        let (top_seat, top_panel) = seat_and_panel(&g, 5., 0.);
+        let (seat, panel) = seat_and_panel(&g, 5., 2. * SLOT);
         assert_eq!(top_seat.y - seat.y, 2. * SLOT);
         assert_eq!(seat.y, g.dock.y + PADDING * 0.5 + 3. * SLOT);
         // The panel is centred on the seat that is shown.
         assert!((panel.center().y - seat.center().y).abs() < 1e-3);
         assert_ne!(panel.y, top_panel.y);
         // The seat scrolled to the top is the first one's rect.
-        let (first, _) = seat_and_panel(&g, 0, 0.);
-        assert_eq!(seat_and_panel(&g, 2, 2. * SLOT).0, first);
+        let (first, _) = seat_and_panel(&g, 0., 0.);
+        assert_eq!(seat_and_panel(&g, 2., 2. * SLOT).0, first);
+    }
+
+    #[test]
+    fn the_ghost_leaves_the_slot_a_moving_seat_is_drawn_at() {
+        // A seat mid-reorder sits between its old and new slots: the rect is
+        // taken from that drawn slot, not from the final roster index.
+        let g = geometry();
+        let (at_old, _) = seat_and_panel(&g, 4., 0.);
+        let (at_new, _) = seat_and_panel(&g, 2., 0.);
+        let (between, panel) = seat_and_panel(&g, 3.25, 0.);
+        assert_eq!(between.y, at_old.y - 0.75 * SLOT);
+        assert!(between.y > at_new.y && between.y < at_old.y);
+        assert!((panel.center().y - between.center().y).abs() < 1e-3);
     }
 }

@@ -16,6 +16,9 @@ use super::placement::{Edge, Rect, ghost_rect};
 /// applied one, and the animation ends once the ghost is this close to its
 /// target (spec 8.2: no `setFrame` when less than 1 px remains).
 pub(crate) const MIN_FRAME_STEP_PX: f32 = 1.;
+/// While closing for a seat switch, the ghost swaps to the new seat once its
+/// progress is at or below this, so it still has speed to carry into the grow.
+pub(crate) const SWITCH_SWAP_AT: f32 = 0.18;
 /// Slower than this (progress per second) counts as at rest.
 const REST_SPEED: f32 = 0.05;
 /// A step is split so the integration stays stable at any frame time.
@@ -187,13 +190,14 @@ impl PanelMotion {
         let rect = ghost_rect(self.seat, self.panel, p);
         let aim = if target == 1. { self.panel } else { self.seat };
         let near = rect_distance(rect, aim) < MIN_FRAME_STEP_PX;
-        if near
+        if p <= SWITCH_SWAP_AT
             && self.direction == Direction::Closing
             && let Some((seat, panel)) = self.next.take()
         {
-            // A seat switch (8.2): one continuous spring. The ghost reached the
-            // old seat while still moving, so it turns round there and keeps its
-            // speed (no rest in between) as it grows out of the new seat.
+            // A seat switch (8.2): one continuous motion. The ghost is nearly
+            // back in the old seat but still moving fast, so it turns round
+            // there and keeps its speed (no stop in between) as it grows out of
+            // the new seat.
             self.seat = seat;
             self.panel = panel;
             self.direction = Direction::Opening;
@@ -569,7 +573,10 @@ mod tests {
             }
             assert!(m.progress() >= -0.05, "no undershoot past the seat");
         }
-        assert!(swap_speed > 0., "the speed carries over: {swap_speed}");
+        assert!(
+            swap_speed > 0.5,
+            "a meaningful speed carries over: {swap_speed}"
+        );
         assert_eq!(m.direction(), Direction::Opening);
         // The ghost starts out of the second seat and grows without a gap.
         let mut last = m.progress();

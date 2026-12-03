@@ -25,6 +25,9 @@ use std::time::Instant;
 /// thread does not make the seats jump.
 const MAX_FRAME_SECS: f32 = 0.1;
 
+/// Seat key to the slot index it is drawn at now.
+pub(crate) type DrawnSeats = Rc<std::cell::RefCell<HashMap<String, f32>>>;
+
 /// What the view asks of the controller.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DockAction {
@@ -46,6 +49,9 @@ pub(crate) struct DockView {
     /// Every seat seen so far that the motion still draws, so a seat that left
     /// the roster can shrink away with its own look.
     known: HashMap<String, Seat>,
+    /// The slot each present seat is drawn at right now (fractional while it
+    /// moves), published each frame for the controller (8.2).
+    drawn: DrawnSeats,
     last_frame: Option<Instant>,
 }
 
@@ -74,8 +80,15 @@ impl DockView {
             scroll: ScrollHandle::new(),
             motion: SeatMotions::default(),
             known: HashMap::new(),
+            drawn: DrawnSeats::default(),
             last_frame: None,
         }
+    }
+
+    /// Publishes the drawn slot of every seat into `drawn`.
+    pub(crate) fn with_drawn_seats(mut self, drawn: DrawnSeats) -> Self {
+        self.drawn = drawn;
+        self
     }
 
     /// Shares `scroll` as the seat column's scroll handle.
@@ -281,6 +294,16 @@ impl Render for DockView {
             window.request_animation_frame();
         }
         let poses = self.motion.poses();
+        {
+            let mut drawn = self.drawn.borrow_mut();
+            drawn.clear();
+            drawn.extend(
+                poses
+                    .iter()
+                    .filter(|p| p.present)
+                    .map(|p| (p.key.clone(), p.index)),
+            );
+        }
         self.known
             .retain(|key, _| poses.iter().any(|p| &p.key == key));
         let seats: Vec<AnyElement> = poses
@@ -566,5 +589,33 @@ mod tests {
         view.update(cx, |view, _| {
             assert_eq!(view.motion.pose("a").unwrap().scale, 1.);
         });
+    }
+
+    #[gpui::test]
+    fn the_drawn_slot_of_a_moving_seat_is_published_for_the_ghost(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(false));
+        let ab = presentation(&[
+            input("a", SeatFlags::default()),
+            input("b", SeatFlags::default()),
+        ]);
+        let ba = presentation(&[
+            input("b", SeatFlags::default()),
+            input("a", SeatFlags::default()),
+        ]);
+        let (sink, _) = sink();
+        let drawn = DrawnSeats::default();
+        let published = drawn.clone();
+        let (view, cx) =
+            cx.add_window_view(|_, _| DockView::new(sink, ab, 1.).with_drawn_seats(drawn));
+        view.update(cx, |view, cx| {
+            view.motion.advance(10., Reduced::new(false));
+            assert!(view.set(&ba, 1.));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        // The roster order is b, a, but the seats still sit at their old slots.
+        let slots = published.borrow().clone();
+        assert!(slots["a"] < 1. && slots["a"] >= 0., "{slots:?}");
+        assert!(slots["b"] > 0. && slots["b"] <= 1., "{slots:?}");
     }
 }
