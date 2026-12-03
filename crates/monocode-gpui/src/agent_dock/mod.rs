@@ -35,12 +35,24 @@ fn scrolled_px(offset_y: f32, max_y: f32) -> f32 {
     (-offset_y).clamp(0., max_y.max(0.))
 }
 
-/// The rects of a seat's panel: the seat as the user sees it (the column's
-/// scroll included) and the panel beside it.
-/// `index` is the slot the seat is drawn at now (fractional while it moves).
+/// The rects of a seat's panel: the seat at slot `index` (the column's scroll
+/// included) and the panel beside it.
 fn seat_and_panel(geometry: &Geometry, index: f32, scroll_px: f32) -> (Rect, Rect) {
     let seat = seat_rect(geometry.dock, index, geometry.scale, scroll_px);
     (seat, panel_rect(geometry.work, seat, geometry.edge))
+}
+
+/// The seat's rect where the user sees it now: at its drawn (fractional while
+/// it moves) slot, or at `final_index` when it has not been drawn yet.
+fn drawn_seat_rect(
+    geometry: &Geometry,
+    drawn: &std::collections::HashMap<String, f32>,
+    key: &str,
+    final_index: usize,
+    scroll_px: f32,
+) -> Rect {
+    let index = drawn.get(key).copied().unwrap_or(final_index as f32);
+    seat_rect(geometry.dock, index, geometry.scale, scroll_px)
 }
 use platform::{DockWindowOptions, DockWindowPlatform};
 use view::{DockAction, DockView};
@@ -555,24 +567,31 @@ impl AgentDock {
         }
     }
 
+    /// How far the seat column is scrolled, in px.
+    fn scroll_px(&self) -> f32 {
+        scrolled_px(
+            self.scroll.offset().y.as_f32(),
+            self.scroll.max_offset().y.as_f32(),
+        )
+    }
+
     /// Where a seat's panel goes: the seat's rect, the panel's rect and the
     /// placement handed to `Monos`. `None` while the dock has no place.
     fn target_of(&self, seat: &SeatId) -> Option<(Rect, Rect, Edge, DockPlacement)> {
         let geometry = self.geometry?;
         let final_index = self.presentation.seats.iter().position(|s| &s.id == seat)?;
-        // The seat as the user sees it: while seats reorder it is between slots.
-        let index = self
-            .drawn
-            .borrow()
-            .get(&feed::failure_key(seat))
-            .copied()
-            .unwrap_or(final_index as f32);
-        // The column may be scrolled: the seat is where the user sees it.
-        let scroll = scrolled_px(
-            self.scroll.offset().y.as_f32(),
-            self.scroll.max_offset().y.as_f32(),
+        let scroll = self.scroll_px();
+        // The panel is placed from the seat's final slot, so it stays aligned
+        // once a reorder ends. Only the ghost leaves from where the seat is
+        // drawn now.
+        let (_, panel) = seat_and_panel(&geometry, final_index as f32, scroll);
+        let seat_rect = drawn_seat_rect(
+            &geometry,
+            &self.drawn.borrow(),
+            &feed::failure_key(seat),
+            final_index,
+            scroll,
         );
-        let (seat_rect, panel) = seat_and_panel(&geometry, index, scroll);
         Some((
             seat_rect,
             panel,
@@ -667,9 +686,31 @@ impl AgentDock {
     /// close animation while the dock is placed, at once otherwise. Never stops
     /// or cancels the turn (8.3, O4).
     pub(crate) fn close_panel(&mut self, cx: &mut Context<Self>) {
-        if let Some(open) = &mut self.panel {
-            open.motion.retarget(Direction::Closing);
-            open.pending = None;
+        if self.panel.is_some() {
+            // The ghost shrinks into the seat where it is now, not where it was
+            // when the panel opened.
+            let now = self.panel.as_ref().and_then(|open| {
+                let geometry = self.geometry?;
+                let index = self
+                    .presentation
+                    .seats
+                    .iter()
+                    .position(|s| feed::failure_key(&s.id) == feed::failure_key(&open.seat))?;
+                Some(drawn_seat_rect(
+                    &geometry,
+                    &self.drawn.borrow(),
+                    &feed::failure_key(&open.seat),
+                    index,
+                    self.scroll_px(),
+                ))
+            });
+            if let Some(open) = &mut self.panel {
+                if let Some(now) = now {
+                    open.motion.retarget_seat(now);
+                }
+                open.motion.retarget(Direction::Closing);
+                open.pending = None;
+            }
             self.start_driver(cx);
             return;
         }
@@ -964,5 +1005,32 @@ mod tests {
         assert_eq!(between.y, at_old.y - 0.75 * SLOT);
         assert!(between.y > at_new.y && between.y < at_old.y);
         assert!((panel.center().y - between.center().y).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_panel_is_placed_from_the_final_slot_during_a_reorder() {
+        let g = geometry();
+        let mut drawn = std::collections::HashMap::new();
+        drawn.insert("a".to_string(), 3.25);
+        // The ghost starts at the drawn slot, the panel comes from the final one.
+        let ghost = drawn_seat_rect(&g, &drawn, "a", 2, 0.);
+        let (final_seat, panel) = seat_and_panel(&g, 2., 0.);
+        assert_ne!(ghost.y, final_seat.y);
+        assert_eq!(ghost.y, seat_rect(g.dock, 3.25, 1., 0.).y);
+        assert!((panel.center().y - final_seat.center().y).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_close_target_is_the_seat_where_it_is_drawn_now() {
+        let g = geometry();
+        let mut drawn = std::collections::HashMap::new();
+        let opened = drawn_seat_rect(&g, &drawn, "a", 4, 0.);
+        // The seat moved to slot 1.5 while the panel was open.
+        drawn.insert("a".to_string(), 1.5);
+        let now = drawn_seat_rect(&g, &drawn, "a", 4, 0.);
+        assert_eq!(now.y, seat_rect(g.dock, 1.5, 1., 0.).y);
+        assert_ne!(now.y, opened.y);
+        // Scrolling moves it too.
+        assert_eq!(drawn_seat_rect(&g, &drawn, "a", 4, SLOT).y, now.y - SLOT);
     }
 }

@@ -147,6 +147,12 @@ impl PanelMotion {
         self.next = Some((seat, panel));
     }
 
+    /// The seat the ghost shrinks into moved (the roster reordered or the
+    /// column scrolled while the panel was open): aim at where it is now.
+    pub(crate) fn retarget_seat(&mut self, seat: Rect) {
+        self.seat = seat;
+    }
+
     /// The same panel moved to another seat with no animation in between
     /// (the dock moved, or the display changed): only the geometry changes.
     pub(crate) fn set_geometry(&mut self, seat: Rect, panel: Rect, edge: Edge) {
@@ -201,11 +207,13 @@ impl PanelMotion {
             self.seat = seat;
             self.panel = panel;
             self.direction = Direction::Opening;
+            // The progress stays where it is: the ghost keeps its size and only
+            // changes seat, so nothing snaps to seat size.
             self.state = SpringState {
-                pos: 0.,
+                pos: p,
                 vel: self.state.vel.abs(),
             };
-            let start = ghost_rect(self.seat, self.panel, 0.);
+            let start = ghost_rect(self.seat, self.panel, p);
             self.applied = Some(start);
             return Frame {
                 ghost: Some(start),
@@ -481,7 +489,8 @@ mod tests {
                 assert_eq!(frame.panel_alpha, 0., "swapped while the panel is hidden");
             }
             if let Some(rect) = frame.ghost
-                && rect.y >= other_seat().y - 1.
+                // Below everything the ghost covered around the first seat.
+                && rect.y > seat().bottom()
                 && m.direction() == Direction::Opening
             {
                 grew_from_b = true;
@@ -654,5 +663,50 @@ mod tests {
         }
         assert!(swapped);
         assert_eq!(m.panel, panel());
+    }
+
+    #[test]
+    fn the_ghost_keeps_its_size_across_a_seat_switch() {
+        let mut m = PanelMotion::open(seat(), panel(), Edge::Right, Reduced::new(false));
+        run(&mut m);
+        m.switch_to(other_seat(), other_panel());
+        let mut before: Option<Rect> = None;
+        let mut biggest_step = 0.0_f32;
+        for _ in 0..4_000 {
+            let frame = m.advance(FRAME);
+            if frame.swapped {
+                let after = frame.ghost.expect("the swap sets a frame");
+                let before = before.expect("a frame was set before the swap");
+                assert!(
+                    (after.w - before.w).abs() <= biggest_step + 1.
+                        && (after.h - before.h).abs() <= biggest_step + 1.,
+                    "size jumped from {before:?} to {after:?} (largest earlier step {biggest_step})"
+                );
+                assert!(after.w > 2. * other_seat().w, "not seat sized: {after:?}");
+                return;
+            }
+            if let Some(rect) = frame.ghost {
+                if let Some(last) = before {
+                    biggest_step = biggest_step
+                        .max((rect.w - last.w).abs())
+                        .max((rect.h - last.h).abs());
+                }
+                before = Some(rect);
+            }
+        }
+        panic!("never swapped");
+    }
+
+    #[test]
+    fn closing_shrinks_into_the_seat_where_it_is_now() {
+        let mut m = PanelMotion::open(seat(), panel(), Edge::Right, Reduced::new(false));
+        run(&mut m);
+        // The seat moved while the panel was open.
+        m.retarget_seat(other_seat());
+        m.retarget(Direction::Closing);
+        let frames = run(&mut m);
+        let last_set = frames.iter().rev().find_map(|f| f.ghost).unwrap();
+        assert!(rect_distance(last_set, other_seat()) < 40., "{last_set:?}");
+        assert!(rect_distance(last_set, seat()) > 100., "{last_set:?}");
     }
 }
