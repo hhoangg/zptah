@@ -15,7 +15,7 @@ pub(crate) mod settings;
 pub(crate) mod status;
 pub(crate) mod view;
 
-use crate::monos::{CHIEF_ID, Monos};
+use crate::monos::Monos;
 use displays::{DisplayId, DisplayInfo, DisplayKey};
 use feed::{DockSnapshot, Failures, Plan};
 use gpui::{
@@ -334,23 +334,32 @@ impl AgentDock {
         }
     }
 
+    /// The user looks at a Mono (opened its panel from the dock, the tray or the
+    /// hotkey): its failed dot clears until a newer failure, all four sources of
+    /// 6.2.1 at once. `key` is the Mono's id, or `CHIEF_ID`.
+    pub(crate) fn acknowledge(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(snapshot) = &self.last else {
+            return;
+        };
+        let Some(seat) = snapshot
+            .chief
+            .iter()
+            .chain(&snapshot.monos)
+            .find(|s| feed::failure_key(&s.input.id) == key)
+        else {
+            return;
+        };
+        self.failures.acknowledge(key, seat);
+        // The acknowledgment alone changes no `Monos` state.
+        self.last = None;
+        Self::sync_later(cx);
+    }
+
     pub(crate) fn act(&mut self, action: DockAction, cx: &mut Context<Self>) {
         match action {
             DockAction::OpenPanel(seat) => {
-                let id = match &seat {
-                    SeatId::Chief => CHIEF_ID.to_string(),
-                    SeatId::Mono(id) => id.clone(),
-                };
-                // The user looks at the seat now: its failed dot clears (6.2.1).
-                if let Some(snapshot) = &self.last
-                    && let Some(seat_snapshot) = snapshot
-                        .chief
-                        .iter()
-                        .chain(&snapshot.monos)
-                        .find(|s| s.input.id == seat)
-                {
-                    self.failures.acknowledge(&id, seat_snapshot);
-                }
+                let id = feed::failure_key(&seat);
+                self.acknowledge(&id, cx);
                 let Some(monos) = self.monos.upgrade() else {
                     return;
                 };
@@ -358,9 +367,6 @@ impl AgentDock {
                     SeatId::Chief => monos.open_chief_panel(cx),
                     SeatId::Mono(id) => monos.open_floating(id, cx),
                 });
-                // The acknowledgment alone changes no `Monos` state.
-                self.last = None;
-                self.sync(cx);
             }
         }
     }

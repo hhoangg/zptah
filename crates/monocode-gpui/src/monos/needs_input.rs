@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 impl Monos {
     /// What each live session a Mono started waits on, with that Mono and the session's title.
-    fn launched_inputs(&self, cx: &App) -> Vec<(Waiting, String, Pending)> {
+    pub(super) fn launched_inputs(&self, cx: &App) -> Vec<(Waiting, String, Pending)> {
         let Some(owner) = self.owner.upgrade() else {
             return Vec::new();
         };
@@ -50,6 +50,7 @@ impl Monos {
     /// Run on every tick (`now` in ms): tells a Mono of each new request of a session it started,
     /// as its own turn, and the user of one left unanswered for `ESCALATE_AFTER_MS`.
     pub(super) fn check_waiting_inputs(&mut self, now: u64, cx: &mut Context<Self>) {
+        self.refresh_dock_launch(cx);
         let inputs = self.launched_inputs(cx);
         let waiting: Vec<Waiting> = inputs.iter().map(|(w, _, _)| w.clone()).collect();
         let due = self.input_watch.observe(now, &waiting);

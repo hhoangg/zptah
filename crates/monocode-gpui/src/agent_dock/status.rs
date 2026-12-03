@@ -129,6 +129,16 @@ pub(crate) struct LastTurn {
     pub stopped: bool,
 }
 
+/// How a finished turn ended, from its final status text (6.2.1 rule a): `"Ready"`
+/// is a success and a status starting with `"Stopped"` a user stop. The text is
+/// read here and dropped; only the two flags are kept.
+pub(crate) fn last_turn_of(final_status: &str) -> LastTurn {
+    LastTurn {
+        ok: final_status == "Ready",
+        stopped: final_status.starts_with("Stopped"),
+    }
+}
+
 /// What the user had seen when they last looked at a Mono (opened its panel
 /// or opened it in the main window).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -760,5 +770,37 @@ mod tests {
         let mut mark = acknowledge(&f);
         assert!(!refresh(&mut mark, &f));
         assert_eq!(mark, acknowledge(&f));
+    }
+
+    #[test]
+    fn last_turn_reads_ready_stopped_and_failed_statuses() {
+        assert_eq!(
+            last_turn_of("Ready"),
+            LastTurn {
+                ok: true,
+                stopped: false
+            }
+        );
+        assert_eq!(
+            last_turn_of("Stopped by you"),
+            LastTurn {
+                ok: false,
+                stopped: true
+            }
+        );
+        assert_eq!(
+            last_turn_of("The provider exited with code 1"),
+            LastTurn {
+                ok: false,
+                stopped: false
+            }
+        );
+        assert_eq!(
+            last_turn_of("Saving failed: disk full"),
+            LastTurn {
+                ok: false,
+                stopped: false
+            }
+        );
     }
 }

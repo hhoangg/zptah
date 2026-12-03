@@ -305,6 +305,9 @@ pub(crate) struct Conversation {
     /// How many turns have finished in this conversation (a workflow run tells a turn that ran
     /// from a conversation that is only idle).
     turns_done: u64,
+    /// How the last finished turn ended, for the Agent Dock's failed signal. Only two flags
+    /// are kept, never the status text.
+    last_turn: Option<crate::agent_dock::status::LastTurn>,
     /// The store's saved-draft flag, until the conversation loads its own.
     pub(crate) draft_hint: bool,
     /// The provider model for the next turn; `None` uses its configured default.
@@ -819,6 +822,7 @@ impl Conversation {
             launched_marks: Vec::new(),
             notification_cancelled: false,
             turns_done: 0,
+            last_turn: None,
             draft_hint: false,
             model: std::env::var(format!(
                 "MONOCODE_{}_MODEL",
@@ -1821,6 +1825,8 @@ impl Conversation {
                             this.busy = false;
                             this.stopping = false;
                             this.turns_done += 1;
+                            this.last_turn =
+                                Some(crate::agent_dock::status::last_turn_of(&this.status));
                             this.clear_background();
                             if this.is_remote() {
                                 this.refresh_remote_snapshot(cx);
@@ -3232,6 +3238,7 @@ impl Conversation {
         self.busy = false;
         self.turns_done += 1;
         self.status = status.into();
+        self.last_turn = Some(crate::agent_dock::status::last_turn_of(status));
     }
     /// Escape closes this conversation's own transient surfaces before it
     /// stops the turn. True when it closed one.

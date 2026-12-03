@@ -8,7 +8,7 @@ use monocode_core::mono::needs_input::{self, ESCALATE_AFTER_MS};
 use serde_json::{Value, json};
 use std::{cell::RefCell, rc::Rc, sync::mpsc::Receiver};
 
-fn question(id: &str) -> Question {
+pub(super) fn question(id: &str) -> Question {
     let option = |label: &str, description: &str| QuestionOption {
         id: label.to_lowercase(),
         label: label.into(),
@@ -42,7 +42,11 @@ fn approval(id: &str) -> Approval {
 }
 
 /// A session this Mono started (a draft, so no provider runs), listening for answers.
-fn launched(s: &Setup, request: &str, cx: &mut TestAppContext) -> (i64, Receiver<Control>) {
+pub(super) fn launched(
+    s: &Setup,
+    request: &str,
+    cx: &mut TestAppContext,
+) -> (i64, Receiver<Control>) {
     // The reports queue in the Mono's chat without starting a provider.
     s.manager.update(cx, |m, cx| {
         m.chats[&s.id].update(cx, |chat, _| {
@@ -64,13 +68,13 @@ fn launched(s: &Setup, request: &str, cx: &mut TestAppContext) -> (i64, Receiver
     (id, controls)
 }
 
-fn view(s: &Setup, id: i64, cx: &mut TestAppContext) -> Entity<Conversation> {
+pub(super) fn view(s: &Setup, id: i64, cx: &mut TestAppContext) -> Entity<Conversation> {
     s.window
         .update(cx, |shell, _, _| shell.mono_session_entity(id).unwrap())
         .unwrap()
 }
 
-fn ask(s: &Setup, id: i64, request: Question, cx: &mut TestAppContext) {
+pub(super) fn ask(s: &Setup, id: i64, request: Question, cx: &mut TestAppContext) {
     view(s, id, cx).update(cx, |view, cx| view.push_question(request, cx));
 }
 

@@ -636,6 +636,8 @@ impl Monos {
             return;
         }
         self.ensure_chat_for(&id, cx);
+        // Looking at the Mono clears its failed dot (6.2.1), whoever opened it.
+        self.acknowledge_dock_failures(&id, cx);
         // Bring back the panel already on this Mono, else reuse a hidden one.
         let mut hidden = None;
         let mut shown = 0;
