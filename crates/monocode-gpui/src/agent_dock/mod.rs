@@ -1,7 +1,7 @@
 //! The Agent Dock: an always-visible edge dock for the Monos (spec
 //! `docs/superpowers/specs/2026-12-02-agent-dock.md`). This step holds the pure
 //! logic, the platform window layer and the dock window with its seats and
-//! badges, with no animation (springs are step 6, the panel and ghost step 5).
+//! badges, the panel and ghost (step 5) and the seat springs (step 6).
 // Some pure helpers wait for the later steps; until then only the tests use them.
 #![allow(dead_code)]
 
@@ -21,12 +21,26 @@ use displays::{DisplayId, DisplayInfo, DisplayKey};
 use feed::{DockSnapshot, Failures, Plan};
 use ghost::{Direction, Frame, PanelMotion};
 use gpui::{
-    App, AppContext, Bounds, Context, Entity, Subscription, WeakEntity, WindowBounds, WindowHandle,
-    WindowKind, WindowOptions, point, px, size,
+    App, AppContext, Bounds, Context, Entity, ScrollHandle, Subscription, WeakEntity, WindowBounds,
+    WindowHandle, WindowKind, WindowOptions, point, px, size,
 };
 use model::{DockPresentation, SeatId, build_presentation};
 use motion::Reduced;
 use placement::{Edge, Rect, panel_rect, seat_rect};
+
+/// How far a seat column is scrolled, in px, from its handle's offset (0 at
+/// the top, negative while the column is scrolled down) and its maximum. Never
+/// outside `0..=max`: a stale offset from before a shrink must not shift a seat.
+fn scrolled_px(offset_y: f32, max_y: f32) -> f32 {
+    (-offset_y).clamp(0., max_y.max(0.))
+}
+
+/// The rects of a seat's panel: the seat as the user sees it (the column's
+/// scroll included) and the panel beside it.
+fn seat_and_panel(geometry: &Geometry, index: usize, scroll_px: f32) -> (Rect, Rect) {
+    let seat = seat_rect(geometry.dock, index as f32, geometry.scale, scroll_px);
+    (seat, panel_rect(geometry.work, seat, geometry.edge))
+}
 use platform::{DockWindowOptions, DockWindowPlatform};
 use view::{DockAction, DockView};
 
@@ -87,6 +101,8 @@ pub(crate) struct AgentDock {
     presentation: DockPresentation,
     main_display: Option<gpui::DisplayId>,
     window: Option<WindowHandle<DockView>>,
+    /// The seat column's scroll position, shared with the dock view.
+    scroll: ScrollHandle,
     /// The ghost frame's window (8.2), created and closed with the dock.
     ghost: Option<WindowHandle<view::GhostView>>,
     ghost_shown: bool,
@@ -162,6 +178,7 @@ impl AgentDock {
             presentation: DockPresentation::default(),
             main_display: None,
             window: None,
+            scroll: ScrollHandle::new(),
             ghost: None,
             ghost_shown: false,
             geometry: None,
@@ -442,13 +459,14 @@ impl AgentDock {
         });
         let presentation = self.presentation.clone();
         let scale = prefs.scale();
+        let scroll = self.scroll.clone();
         let window_options = DockWindowOptions::new(prefs.agent_dock_hide_capture);
         let result = cx.open_window(options, |window, cx| {
             platform::platform().configure(window, window_options);
             // The dock is always visible: it must not count for the pulse
             // clock's visibility and focus checks (C8).
             crate::pulse::exclude_window(window.window_handle().window_id(), cx);
-            cx.new(|_| DockView::new(sink, presentation, scale))
+            cx.new(|_| DockView::new(sink, presentation, scale).with_scroll_handle(scroll))
         });
         match result {
             Ok(handle) => {
@@ -533,8 +551,12 @@ impl AgentDock {
     fn target_of(&self, seat: &SeatId) -> Option<(Rect, Rect, Edge, DockPlacement)> {
         let geometry = self.geometry?;
         let index = self.presentation.seats.iter().position(|s| &s.id == seat)?;
-        let seat_rect = seat_rect(geometry.dock, index, geometry.scale);
-        let panel = panel_rect(geometry.work, seat_rect, geometry.edge);
+        // The column may be scrolled: the seat is where the user sees it.
+        let scroll = scrolled_px(
+            self.scroll.offset().y.as_f32(),
+            self.scroll.max_offset().y.as_f32(),
+        );
+        let (seat_rect, panel) = seat_and_panel(&geometry, index, scroll);
         Some((
             seat_rect,
             panel,
@@ -776,6 +798,11 @@ impl AgentDock {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_scroll_for_test(&mut self, offset_y: f32) {
+        self.scroll.set_offset(point(px(0.), px(offset_y)));
+    }
+
+    #[cfg(test)]
     pub(crate) fn set_geometry_for_test(&mut self, dock: Rect, work: Rect, edge: Edge) {
         self.geometry = Some(Geometry {
             dock,
@@ -865,5 +892,48 @@ fn apply_step(step: &Step, cx: &mut App) {
                 platform.set_origin(window, step.place.x + dx, step.place.y + dy);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use placement::{PADDING, SLOT};
+
+    fn geometry() -> Geometry {
+        Geometry {
+            dock: Rect::new(1396., 300., 44., 600.),
+            work: Rect::new(0., 25., 1440., 1200.),
+            edge: Edge::Right,
+            scale: 1.,
+            display: None,
+        }
+    }
+
+    #[test]
+    fn the_scroll_amount_is_the_negated_offset_clamped_to_the_range() {
+        assert_eq!(scrolled_px(0., 300.), 0.);
+        assert_eq!(scrolled_px(-88., 300.), 88.);
+        // A stale offset beyond the maximum, or an overscroll above the top.
+        assert_eq!(scrolled_px(-500., 300.), 300.);
+        assert_eq!(scrolled_px(12., 300.), 0.);
+        assert_eq!(scrolled_px(-50., 0.), 0.);
+    }
+
+    #[test]
+    fn the_ghost_and_the_panel_open_beside_the_seat_the_column_shows() {
+        // Regression: in a scrolled column the ghost opened beside the seat
+        // that sits at that index in an unscrolled column.
+        let g = geometry();
+        let (top_seat, top_panel) = seat_and_panel(&g, 5, 0.);
+        let (seat, panel) = seat_and_panel(&g, 5, 2. * SLOT);
+        assert_eq!(top_seat.y - seat.y, 2. * SLOT);
+        assert_eq!(seat.y, g.dock.y + PADDING * 0.5 + 3. * SLOT);
+        // The panel is centred on the seat that is shown.
+        assert!((panel.center().y - seat.center().y).abs() < 1e-3);
+        assert_ne!(panel.y, top_panel.y);
+        // The seat scrolled to the top is the first one's rect.
+        let (first, _) = seat_and_panel(&g, 0, 0.);
+        assert_eq!(seat_and_panel(&g, 2, 2. * SLOT).0, first);
     }
 }

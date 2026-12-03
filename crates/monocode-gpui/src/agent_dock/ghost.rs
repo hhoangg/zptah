@@ -186,28 +186,34 @@ impl PanelMotion {
         let p = self.state.pos;
         let rect = ghost_rect(self.seat, self.panel, p);
         let aim = if target == 1. { self.panel } else { self.seat };
-        let settled =
-            rect_distance(rect, aim) < MIN_FRAME_STEP_PX && self.state.vel.abs() < REST_SPEED;
+        let near = rect_distance(rect, aim) < MIN_FRAME_STEP_PX;
+        if near
+            && self.direction == Direction::Closing
+            && let Some((seat, panel)) = self.next.take()
+        {
+            // A seat switch (8.2): one continuous spring. The ghost reached the
+            // old seat while still moving, so it turns round there and keeps its
+            // speed (no rest in between) as it grows out of the new seat.
+            self.seat = seat;
+            self.panel = panel;
+            self.direction = Direction::Opening;
+            self.state = SpringState {
+                pos: 0.,
+                vel: self.state.vel.abs(),
+            };
+            let start = ghost_rect(self.seat, self.panel, 0.);
+            self.applied = Some(start);
+            return Frame {
+                ghost: Some(start),
+                ghost_visible: true,
+                panel_alpha: 0.,
+                panel_offset: (0., 0.),
+                swapped: true,
+                done: false,
+            };
+        }
+        let settled = near && self.state.vel.abs() < REST_SPEED;
         if settled {
-            if self.direction == Direction::Closing
-                && let Some((seat, panel)) = self.next.take()
-            {
-                // Back in the old seat: grow from the new one.
-                self.seat = seat;
-                self.panel = panel;
-                self.direction = Direction::Opening;
-                self.state = SpringState { pos: 0., vel: 0. };
-                let start = ghost_rect(self.seat, self.panel, 0.);
-                self.applied = Some(start);
-                return Frame {
-                    ghost: Some(start),
-                    ghost_visible: true,
-                    panel_alpha: 0.,
-                    panel_offset: (0., 0.),
-                    swapped: true,
-                    done: false,
-                };
-            }
             // Less than 1 px remains: no further `setFrame`.
             self.state = SpringState {
                 pos: target,
@@ -545,5 +551,101 @@ mod tests {
         assert!(!out.done, "it opens again at the new seat");
         assert_eq!(m.direction(), Direction::Opening);
         assert!(m.advance(0.12).done);
+    }
+
+    #[test]
+    fn a_seat_switch_is_one_continuous_spring_with_no_rest_in_between() {
+        let mut m = PanelMotion::open(seat(), panel(), Edge::Right, Reduced::new(false));
+        run(&mut m);
+        m.switch_to(other_seat(), other_panel());
+        let mut ticks_to_swap = 0;
+        let mut swap_speed = 0.;
+        for _ in 0..4_000 {
+            ticks_to_swap += 1;
+            let frame = m.advance(FRAME);
+            if frame.swapped {
+                swap_speed = m.state.vel;
+                break;
+            }
+            assert!(m.progress() >= -0.05, "no undershoot past the seat");
+        }
+        assert!(swap_speed > 0., "the speed carries over: {swap_speed}");
+        assert_eq!(m.direction(), Direction::Opening);
+        // The ghost starts out of the second seat and grows without a gap.
+        let mut last = m.progress();
+        for _ in 0..30 {
+            m.advance(FRAME);
+            assert!(m.progress() - last < 0.2, "no jump");
+            last = m.progress();
+        }
+        assert!(ticks_to_swap < 60, "{ticks_to_swap}");
+    }
+
+    #[test]
+    fn a_click_during_a_seat_switch_retargets_and_never_queues() {
+        let mut m = PanelMotion::open(seat(), panel(), Edge::Right, Reduced::new(false));
+        run(&mut m);
+        m.switch_to(other_seat(), other_panel());
+        for _ in 0..3 {
+            m.advance(FRAME);
+        }
+        // A third seat while still shrinking replaces the pending one.
+        let third_seat = Rect::new(956., 700., 44., 44.);
+        let third_panel = Rect::new(504., 340., 440., 560.);
+        m.switch_to(third_seat, third_panel);
+        let mut swaps = 0;
+        let mut frames = Vec::new();
+        for _ in 0..4_000 {
+            let frame = m.advance(FRAME);
+            swaps += frame.swapped as usize;
+            frames.push(frame);
+            if frame.done {
+                break;
+            }
+        }
+        assert_eq!(swaps, 1, "one swap, to the last seat clicked");
+        assert!(frames.last().unwrap().done);
+        // It ended on the third seat's panel.
+        assert!((m.progress() - 1.).abs() < 1e-6);
+        assert_eq!(m.panel, third_panel);
+        // A click on the open seat while it switches closes instead of switching.
+        let mut c = PanelMotion::open(seat(), panel(), Edge::Right, Reduced::new(false));
+        run(&mut c);
+        c.switch_to(other_seat(), other_panel());
+        c.advance(FRAME);
+        c.retarget(Direction::Opening);
+        let frames = run(&mut c);
+        assert!(
+            frames.iter().all(|f| !f.swapped),
+            "the pending switch is dropped"
+        );
+        assert_eq!(c.panel, panel());
+    }
+
+    #[test]
+    fn a_switch_while_the_new_seat_is_growing_turns_round_from_where_it_is() {
+        let mut m = PanelMotion::open(seat(), panel(), Edge::Right, Reduced::new(false));
+        run(&mut m);
+        m.switch_to(other_seat(), other_panel());
+        while !m.advance(FRAME).swapped {}
+        for _ in 0..6 {
+            m.advance(FRAME);
+        }
+        let before = m.progress();
+        assert!(before > 0. && before < 1.);
+        m.switch_to(seat(), panel());
+        m.advance(FRAME);
+        assert!((m.progress() - before).abs() < 0.2, "no jump");
+        assert_eq!(m.direction(), Direction::Closing);
+        let mut swapped = false;
+        for _ in 0..4_000 {
+            let f = m.advance(FRAME);
+            swapped |= f.swapped;
+            if f.done {
+                break;
+            }
+        }
+        assert!(swapped);
+        assert_eq!(m.panel, panel());
     }
 }
