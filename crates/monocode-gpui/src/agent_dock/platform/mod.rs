@@ -2,6 +2,7 @@
 //! model and the controller only see this trait; the one `cfg(target_os)` is
 //! the choice of the implementation below.
 use gpui::{Bounds, Pixels, Window};
+use std::any::Any;
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -46,6 +47,13 @@ pub(crate) trait DockWindowPlatform {
     /// Hides the dock from capture and sharing (10.4). Returns whether it took
     /// effect.
     fn set_capture_hidden(&self, window: &Window, hidden: bool) -> bool;
+    /// Whether another application has a full-screen window on `display` (10.5). `None` when it cannot be told.
+    fn other_app_fullscreen(&self, display: gpui::DisplayId) -> Option<bool>;
+    /// Calls `notify` after something that can start or end another app's
+    /// full screen (a Space or active app change). It carries no value: the
+    /// receiver asks again. It may be called from any thread. The guard ends
+    /// the observation when dropped; `None` when there is nothing to observe.
+    fn observe_fullscreen(&self, notify: Box<dyn Fn() + Send + Sync>) -> Option<Box<dyn Any>>;
     /// Applies the ghost frame style (8.2): a never-key, mouse-transparent
     /// window at the panel level, with no shadow and the capture policy. It is
     /// ordered out until an animation shows it.

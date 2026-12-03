@@ -2,6 +2,7 @@
 //! setting is hidden and every method does nothing.
 use super::{DockWindowOptions, DockWindowPlatform};
 use gpui::{Bounds, Pixels, Window};
+use std::any::Any;
 
 pub(super) struct StubDock;
 
@@ -15,6 +16,12 @@ impl DockWindowPlatform for StubDock {
     }
     fn set_capture_hidden(&self, _: &Window, _: bool) -> bool {
         false
+    }
+    fn other_app_fullscreen(&self, _: gpui::DisplayId) -> Option<bool> {
+        None
+    }
+    fn observe_fullscreen(&self, _: Box<dyn Fn() + Send + Sync>) -> Option<Box<dyn Any>> {
+        None
     }
     fn configure_ghost(&self, _: &Window, _: bool) {}
     fn set_visible(&self, _: &Window, _: bool) {}
@@ -33,5 +40,7 @@ mod tests {
     #[test]
     fn the_stub_is_unsupported_and_inert() {
         assert!(!StubDock.supported());
+        assert_eq!(StubDock.other_app_fullscreen(gpui::DisplayId::new(1)), None);
+        assert!(StubDock.observe_fullscreen(Box::new(|| {})).is_none());
     }
 }
