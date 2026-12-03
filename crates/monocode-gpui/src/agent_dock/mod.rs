@@ -154,7 +154,6 @@ impl AgentDock {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         }
         self.window_display = None;
-        self.last = None;
     }
 
     /// Rebuilds the presentation and brings the window in line with it.

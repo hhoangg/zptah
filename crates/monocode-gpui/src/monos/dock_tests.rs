@@ -138,3 +138,23 @@ fn clicking_a_seat_keeps_the_one_dock_window(cx: &mut TestAppContext) {
     assert_eq!(after.window_id(), handle.window_id(), "no second window");
     assert!(cx.update(|cx| crate::pulse::is_excluded(handle.window_id(), cx)));
 }
+
+#[gpui::test]
+fn the_acknowledgment_works_while_no_window_is_open(cx: &mut TestAppContext) {
+    // With the dock off no window exists on any platform; closing it must not
+    // forget the snapshot the acknowledgment reads.
+    let w = world(cx, "codex");
+    let id = w.mono.clone();
+    w.manager
+        .update(cx, |m, _| m.failed_reports.insert(id.clone()));
+    let dock = start(&w, DockPrefs::default(), cx);
+    assert_eq!(mono_seat(&dock, &id, cx).0, DockState::Failed);
+    dock.update(cx, |d, cx| {
+        d.act(
+            crate::agent_dock::view::DockAction::OpenPanel(SeatId::Mono(id.clone())),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    assert_eq!(mono_seat(&dock, &id, cx).0, DockState::Idle);
+}
