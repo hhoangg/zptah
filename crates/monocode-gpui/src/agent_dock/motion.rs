@@ -121,7 +121,7 @@ fn settled(state: SpringState, target: f32) -> bool {
 
 /// Steps `state` by `dt`; snaps onto `target` once at rest. Returns whether it
 /// is still moving.
-fn step_spring(state: &mut SpringState, target: f32, spring: Spring, dt: f32) -> bool {
+pub(crate) fn step_spring(state: &mut SpringState, target: f32, spring: Spring, dt: f32) -> bool {
     *state = spring_step(*state, target, spring, dt);
     if settled(*state, target) {
         *state = SpringState {

@@ -5,7 +5,9 @@
 // Some pure helpers wait for the later steps; until then only the tests use them.
 #![allow(dead_code)]
 
+pub(crate) mod autohide;
 pub(crate) mod displays;
+pub(crate) mod edge_strip;
 pub(crate) mod feed;
 pub(crate) mod fullscreen;
 pub(crate) mod ghost;
@@ -138,6 +140,8 @@ pub(crate) struct AgentDock {
     /// Keeps the Space and app change notifications; present only while the
     /// dock window is open and the setting is on. No timer runs for it.
     fullscreen_watch: Option<Box<dyn std::any::Any>>,
+    /// Auto-hide: the tuck state machine and its loop (spec 9, 10.3).
+    autohide: autohide::Driver,
     /// The display the window was opened on; a change reopens it.
     window_display: Option<gpui::DisplayId>,
     /// What the last placement was computed from.
@@ -213,6 +217,7 @@ impl AgentDock {
             capture_hidden: false,
             fullscreen_hidden: false,
             fullscreen_watch: None,
+            autohide: Default::default(),
             window_display: None,
             last_displays: Vec::new(),
             last_main: None,
@@ -327,6 +332,8 @@ impl AgentDock {
             return;
         };
         self.watch_chats(&monos, cx);
+        let panel_open = self.panel.is_some() || monos.read(cx).dock_panel_shown(cx).is_some();
+        self.autohide_panel(panel_open, cx);
         let snapshot = monos.read(cx).dock_snapshot(cx);
         let (ids, infos) = display_infos(cx);
         if self.last.as_ref() == Some(&snapshot)
@@ -364,16 +371,16 @@ impl AgentDock {
             scale: prefs.scale(),
             display,
         });
+        self.autohide_enable(prefs.agent_dock_autohide, cx);
         // The rect is relative to its display, so another display reopens.
         if self.window.is_some() && self.window_display != display {
             self.close(cx);
             self.last_displays = infos;
             self.last_main = self.main_display;
         }
-        let bounds = Bounds {
-            origin: point(px(plan.rect.x), px(plan.rect.y)),
-            size: size(px(plan.rect.w), px(plan.rect.h)),
-        };
+        let bounds = bounds_of(plan.rect);
+        // A tucked dock keeps only its strip as the window (10.3 option C).
+        let frame = bounds_of(self.autohide_frame(plan.rect));
         let scale = prefs.scale();
         let hide = prefs.agent_dock_hide_capture;
         if let Some(handle) = self.window {
@@ -409,7 +416,7 @@ impl AgentDock {
             cx.spawn(async move |_, cx| {
                 cx.update(|cx| {
                     let _ = handle.update(cx, |_, window, _| {
-                        platform::platform().set_frame(window, bounds)
+                        platform::platform().set_frame(window, frame)
                     });
                 });
             })
@@ -564,6 +571,7 @@ impl AgentDock {
         let scale = prefs.scale();
         let scroll = self.scroll.clone();
         let drawn = self.drawn.clone();
+        let hover = self.hover_sink(cx);
         let window_options = DockWindowOptions::new(prefs.agent_dock_hide_capture);
         let result = cx.open_window(options, |window, cx| {
             platform::platform().configure(window, window_options);
@@ -574,6 +582,7 @@ impl AgentDock {
                 DockView::new(sink, presentation, scale)
                     .with_scroll_handle(scroll)
                     .with_drawn_seats(drawn)
+                    .with_autohide(hover)
             })
         });
         match result {
@@ -581,6 +590,7 @@ impl AgentDock {
                 self.window = Some(handle);
                 self.window_display = display;
                 self.capture_hidden = prefs.agent_dock_hide_capture;
+                self.autohide_changed(cx);
                 self.open_ghost(display, bounds, prefs.agent_dock_hide_capture, cx);
             }
             Err(error) => log::warn!("agent dock window failed to open: {error}"),
