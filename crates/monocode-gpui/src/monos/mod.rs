@@ -344,6 +344,9 @@ pub(crate) struct Monos {
     failed_reports: HashSet<String>,
     /// The Agent Dock controller, alive only while the dock is on.
     dock: Option<Entity<crate::agent_dock::AgentDock>>,
+    /// What the user has seen of each failed Mono (spec 6.2.1). It lives here, not in the
+    /// dock, so turning the dock off and on does not bring old dots back. In memory only.
+    dock_failures: std::cell::RefCell<crate::agent_dock::feed::Failures>,
     /// The one floating panel the dock owns (8.3): reused by every seat, kept
     /// hidden after a close.
     dock_panel: Option<gpui::WindowHandle<floating::Floating>>,
@@ -861,6 +864,7 @@ impl Monos {
             persisted_messages,
             failed_reports: HashSet::new(),
             dock: None,
+            dock_failures: Default::default(),
             dock_panel: None,
             dock_panel_opening: false,
             dock_panel_request: None,
@@ -1818,6 +1822,8 @@ impl Monos {
         if !self.prefs.monos || self.identity_for(id).is_none() {
             return;
         }
+        // Looking at the Mono in the main window clears its failed dot (6.2.1).
+        self.acknowledge_dock_failures(id, cx);
         if self.active.as_deref() != Some(id) {
             self.save_open_file(cx);
             self.pause_changes(cx);
@@ -1981,7 +1987,7 @@ impl Monos {
             .roster
             .monos
             .iter()
-            .filter(|m| project.as_ref().is_none_or(|p| m.works_on(p)))
+            .filter(|m| !m.hidden && project.as_ref().is_none_or(|p| m.works_on(p)))
             .cloned()
             .collect();
         self.rail_ids = roster.iter().map(|m| m.id.clone()).collect();

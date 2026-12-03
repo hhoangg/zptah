@@ -364,6 +364,7 @@ mod tests {
             mascot: "cat".into(),
             color: "#6f84a3".into(),
             flags,
+            hidden: false,
         }
     }
 

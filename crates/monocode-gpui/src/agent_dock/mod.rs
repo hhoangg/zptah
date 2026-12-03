@@ -19,7 +19,7 @@ pub(crate) mod view;
 
 use crate::monos::{DockOpen, DockPlacement, Monos, Placement};
 use displays::{DisplayId, DisplayInfo, DisplayKey};
-use feed::{DockSnapshot, Failures, Plan};
+use feed::{DockSnapshot, Plan};
 use ghost::{Direction, Frame, PanelMotion};
 use gpui::{
     App, AppContext, Bounds, Context, Entity, ScrollHandle, Subscription, WeakEntity, WindowBounds,
@@ -112,7 +112,6 @@ pub(crate) struct Step {
 pub(crate) struct AgentDock {
     monos: WeakEntity<Monos>,
     platform: Box<dyn DockWindowPlatform>,
-    failures: Failures,
     last: Option<DockSnapshot>,
     presentation: DockPresentation,
     main_display: Option<gpui::DisplayId>,
@@ -196,7 +195,6 @@ impl AgentDock {
         Self {
             monos: monos.downgrade(),
             platform: platform::platform(),
-            failures: Failures::default(),
             last: None,
             presentation: DockPresentation::default(),
             main_display: None,
@@ -339,7 +337,7 @@ impl AgentDock {
         self.last_displays = infos.clone();
         self.last_main = self.main_display;
         let prefs = snapshot.prefs.clone();
-        let (chief, inputs) = feed::seat_inputs(&snapshot, &mut self.failures);
+        let (chief, inputs) = feed::seat_inputs(&snapshot);
         self.presentation = build_presentation(snapshot.monos_enabled, &inputs, chief);
         self.last = Some(snapshot);
         let main = self
@@ -625,27 +623,6 @@ impl AgentDock {
             }
             Err(error) => log::warn!("agent dock ghost window failed to open: {error}"),
         }
-    }
-
-    /// The user looks at a Mono (opened its panel from the dock, the tray or the
-    /// hotkey): its failed dot clears until a newer failure, all four sources of
-    /// 6.2.1 at once. `key` is the Mono's id, or `CHIEF_ID`.
-    pub(crate) fn acknowledge(&mut self, key: &str, cx: &mut Context<Self>) {
-        let Some(snapshot) = &self.last else {
-            return;
-        };
-        let Some(seat) = snapshot
-            .chief
-            .iter()
-            .chain(&snapshot.monos)
-            .find(|s| feed::failure_key(&s.input.id) == key)
-        else {
-            return;
-        };
-        self.failures.acknowledge(key, seat);
-        // The acknowledgment alone changes no `Monos` state.
-        self.last = None;
-        Self::sync_later(cx);
     }
 
     pub(crate) fn act(&mut self, action: DockAction, cx: &mut Context<Self>) {

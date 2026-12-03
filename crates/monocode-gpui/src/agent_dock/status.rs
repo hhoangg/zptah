@@ -120,6 +120,12 @@ pub(crate) fn animates(state: DockState) -> bool {
 
 // ---- The failed signal (6.2.1) ----
 
+/// Whether a seat needs the owner now: it waits for an answer or has a failure
+/// the user has not seen. A hidden Mono with such a seat shows it temporarily.
+pub(crate) fn needs_owner(flags: SeatFlags) -> bool {
+    flags.waiting || flags.failed
+}
+
 /// The Mono's own last finished turn.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LastTurn {

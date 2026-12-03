@@ -502,7 +502,13 @@ impl gpui::Render for Floating {
         }
         let owner = self.owner.read(cx);
         let chat = owner.chat_for(&self.selected);
-        let roster = owner.roster.monos.clone();
+        let roster: Vec<Mono> = owner
+            .roster
+            .monos
+            .iter()
+            .filter(|m| !m.hidden)
+            .cloned()
+            .collect();
         let mono = owner.identity_for(&self.selected);
         let failure = owner.error.clone();
         let (state, busy) = chat.as_ref().map_or(("idle".to_owned(), false), |c| {

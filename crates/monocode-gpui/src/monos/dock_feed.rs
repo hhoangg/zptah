@@ -1,6 +1,6 @@
 //! What the Agent Dock reads from `Monos` (spec 5.2, 6.2): plain data only.
 use super::Monos;
-use crate::agent_dock::feed::{DockSnapshot, SeatSnapshot};
+use crate::agent_dock::feed::{self, DockSnapshot, SeatSnapshot};
 use crate::agent_dock::model::{SeatId, SeatInput};
 use crate::agent_dock::settings::DockPrefs;
 use crate::agent_dock::status::SeatFlags;
@@ -64,14 +64,14 @@ impl Monos {
         }
     }
 
-    /// The user opens this Mono's panel: the dock clears its failed dot (6.2.1).
-    /// Deferred, because the caller may be inside an update of the dock itself.
+    /// The user looks at this Mono (opened its panel, or opened it in the main
+    /// window): its failed dot clears until a newer failure (6.2.1). The seen
+    /// state lives here, so it holds whether or not the dock is on.
     pub(super) fn acknowledge_dock_failures(&self, id: &str, cx: &mut Context<Self>) {
-        let Some(dock) = self.dock.clone() else {
-            return;
-        };
-        let id = id.to_string();
-        cx.defer(move |cx| dock.update(cx, |dock, cx| dock.acknowledge(&id, cx)));
+        let snapshot = self.dock_snapshot_raw(cx);
+        feed::acknowledge_seat(&snapshot, id, &mut self.dock_failures.borrow_mut());
+        // The mark alone changes no other `Monos` state; wake the dock.
+        cx.notify();
     }
 
     /// The dock's panel window, shown or hidden.
@@ -101,9 +101,18 @@ impl Monos {
             .collect()
     }
 
-    /// The seats as the dock shows them: the Chief (when on), then every Mono
-    /// of the roster in order. Nothing here carries a title or an error text.
+    /// The seats as the dock reads them, failed flags set from the seen state
+    /// kept here (6.2.1).
     pub(crate) fn dock_snapshot(&self, cx: &App) -> DockSnapshot {
+        let mut snapshot = self.dock_snapshot_raw(cx);
+        feed::mark_failed(&mut snapshot, &mut self.dock_failures.borrow_mut());
+        snapshot
+    }
+
+    /// The Chief (when on), then every Mono of the roster in order, hidden ones
+    /// included (the presentation drops them unless they need the owner). The
+    /// failed flags are not set. Nothing here carries a title or an error text.
+    fn dock_snapshot_raw(&self, cx: &App) -> DockSnapshot {
         let chief = self.chief_enabled().then(|| {
             let chief = self.roster.chief.as_ref();
             let chat = self.chief_chat();
@@ -117,6 +126,7 @@ impl Monos {
                         count: self.chief_open_count() as u32,
                         ..Default::default()
                     },
+                    hidden: false,
                 },
                 outbox_errors: BTreeSet::new(),
                 working: chat.is_some_and(|c| c.read(cx).responding()),
@@ -169,6 +179,7 @@ impl Monos {
                             working,
                             count: unread as u32,
                         },
+                        hidden: mono.hidden,
                     },
                     outbox_errors: mono
                         .outbox
