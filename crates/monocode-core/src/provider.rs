@@ -51,6 +51,10 @@ pub fn keep_idle_agents(ids: Vec<i64>) {
 /// grace; never blocks the caller. Windows uses `taskkill /T /F`; other
 /// platforms do nothing. Safe to call repeatedly, and for sessions with none.
 pub fn retire_session(session: i64) {
+    drop(retire_session_task(session));
+}
+/// [`retire_session`], returning the background sweep so a test can wait for it.
+pub(crate) fn retire_session_task(session: i64) -> thread::JoinHandle<()> {
     // The epoch bump makes running turns drop instead of park.
     process::bump_epoch(session);
     // The sweeps lock the pools and a Windows `Wire` drop blocks: never on the caller.
@@ -60,7 +64,7 @@ pub fn retire_session(session: i64) {
         let mut retiring = parked::retire_session(session);
         retiring.extend(opencode::retire_session(session));
         process::retire_session_processes(snapshot, retiring);
-    });
+    })
 }
 pub fn discard_worktree(path: &Path) {
     parked::discard_worktree(path);

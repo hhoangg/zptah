@@ -30,12 +30,7 @@ pub(crate) struct Watch {
 pub(crate) fn watch(roots: &[PathBuf]) -> Option<(Watch, async_channel::Receiver<()>)> {
     let (tx, rx) = async_channel::bounded(1);
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        let relevant = match event {
-            Ok(event) => !event.kind.is_access() && event.paths.iter().any(|p| relevant(p)),
-            // A dropped or overflowed event stream: read again to be safe.
-            Err(_) => true,
-        };
-        if relevant {
+        if wakes_readers(&event) {
             let _ = tx.try_send(());
         }
     })
@@ -47,6 +42,14 @@ pub(crate) fn watch(roots: &[PathBuf]) -> Option<(Watch, async_channel::Receiver
         }
     }
     watching.then_some((Watch { _watcher: watcher }, rx))
+}
+
+fn wakes_readers(event: &notify::Result<notify::Event>) -> bool {
+    match event {
+        Ok(event) => !event.kind.is_access() && event.paths.iter().any(|p| relevant(p)),
+        // A dropped or overflowed event stream: read again to be safe.
+        Err(_) => true,
+    }
 }
 
 fn relevant(path: &Path) -> bool {
@@ -93,37 +96,54 @@ mod tests {
         assert!(!relevant(Path::new("/repo/web/node_modules/x/index.js")));
     }
 
+    fn modified(path: &str) -> notify::Result<notify::Event> {
+        Ok(
+            notify::Event::new(notify::EventKind::Modify(notify::event::ModifyKind::Any))
+                .add_path(path.into()),
+        )
+    }
+
+    /// The filter is tested on synthetic events: a real FSEvents stream also reports
+    /// the creation of the temp directory made just before it opened, at a time the
+    /// OS chooses, so "nothing arrives" cannot be asserted on it without a sleep.
     #[test]
-    fn an_edit_signals_once_and_build_output_stays_quiet() {
-        use std::time::Duration;
+    fn build_output_and_dependency_events_do_not_wake_readers() {
+        assert!(!super::wakes_readers(&modified("/repo/target/out.o")));
+        assert!(!super::wakes_readers(&modified("/repo/node_modules/x.js")));
+        assert!(!super::wakes_readers(&modified("/repo/.git/objects/ab/cd")));
+        assert!(super::wakes_readers(&modified("/repo/main.rs")));
+        assert!(super::wakes_readers(&Err(notify::Error::generic("lost"))));
+        let access = Ok(notify::Event::new(notify::EventKind::Access(
+            notify::event::AccessKind::Any,
+        ))
+        .add_path("/repo/main.rs".into()));
+        assert!(!super::wakes_readers(&access));
+    }
+
+    #[test]
+    fn an_edit_under_a_watched_root_signals_a_reader() {
+        // Far above any healthy start of the OS stream; it only turns a hang into a message.
+        const MAX_EDITS: u32 = 6000;
         let root = std::env::temp_dir().join(format!("monocode-fs-watch-{}", std::process::id()));
-        std::fs::create_dir_all(root.join("target")).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
         // Canonical, as FSEvents reports /private/var for /var.
         let root = root.canonicalize().unwrap();
         let (_watch, changes) = super::watch(std::slice::from_ref(&root)).unwrap();
-        // FSEvents starts delivering shortly after the stream opens.
-        std::thread::sleep(Duration::from_millis(300));
-        while changes.try_recv().is_ok() {}
-
-        std::fs::write(root.join("target/out.o"), "build").unwrap();
-        std::thread::sleep(Duration::from_millis(800));
-        assert!(
-            changes.try_recv().is_err(),
-            "build output must not wake readers"
-        );
-
-        for n in 0..5 {
-            std::fs::write(root.join("main.rs"), format!("fn main() {{ {n} }}")).unwrap();
+        // The stream opens at a time the OS chooses, so the edit is repeated until it
+        // reports one. The wait ends on the signal, not on a fixed sleep.
+        let mut edits = 0;
+        while changes.is_empty() {
+            edits += 1;
+            assert!(
+                edits <= MAX_EDITS,
+                "no change signal after {MAX_EDITS} edits under {}",
+                root.display()
+            );
+            std::fs::write(root.join("main.rs"), format!("fn main() {{ {edits} }}")).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while changes.is_empty() && std::time::Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert_eq!(
-            changes.len(),
-            1,
-            "a burst of edits leaves one pending signal"
-        );
+        // That at most one signal is pending is the bounded(1) channel's own guarantee,
+        // so it is not asserted here.
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

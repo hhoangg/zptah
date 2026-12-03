@@ -928,10 +928,56 @@ for line in sys.stdin:
 
     type Turn = thread::JoinHandle<Result<(), String>>;
 
+    /// Generous bound for a process to start or end. It only turns a real hang into a
+    /// diagnosable failure; a healthy run never gets near it, and nothing is slept to
+    /// "give it time": every wait below ends on its own condition.
+    const HANG_BOUND: Duration = Duration::from_secs(120);
+
+    /// What a hang report needs: the files the fake agent left, whether the turn is over
+    /// and which fake processes are alive.
+    fn hang_report(path: &Path, turn: Option<&Option<Turn>>) -> String {
+        let files: Vec<String> = path
+            .parent()
+            .and_then(|dir| std::fs::read_dir(dir).ok())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| {
+                let content = std::fs::read_to_string(entry.path()).unwrap_or_default();
+                format!(
+                    "{} ({} bytes)",
+                    entry.file_name().to_string_lossy(),
+                    content.len()
+                )
+            })
+            .collect();
+        let processes = Command::new("ps")
+            .args(["-Ao", "pid,ppid,stat,command"])
+            .output()
+            .map(|out| {
+                String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .filter(|line| line.contains("provider") || line.contains("sleep 300"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default();
+        format!(
+            "no pid in {} after {HANG_BOUND:?}\nturn: {}\nfiles: {files:?}\nprocesses:\n{processes}",
+            path.display(),
+            match turn {
+                Some(Some(turn)) if turn.is_finished() => "finished",
+                Some(Some(_)) => "running",
+                Some(None) => "taken",
+                None => "not tracked",
+            },
+        )
+    }
+
     /// The pid recorded at `path`, or a failure as soon as the turn that should have started
     /// the process is over without it, carrying the turn's own error.
     fn pid_of_running(path: &Path, turn: &mut Option<Turn>) -> i32 {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + HANG_BOUND;
         loop {
             // The turn is checked first: a pid written before its end is still seen below.
             let ended = turn.as_ref().is_some_and(|turn| turn.is_finished());
@@ -945,7 +991,11 @@ for line in sys.stdin:
                     path.display()
                 );
             }
-            assert!(Instant::now() < deadline, "no pid in {}", path.display());
+            assert!(
+                Instant::now() < deadline,
+                "{}",
+                hang_report(path, Some(turn))
+            );
             thread::sleep(Duration::from_millis(20));
         }
     }
@@ -954,21 +1004,23 @@ for line in sys.stdin:
         std::fs::read_to_string(path).ok()?.trim().parse().ok()
     }
 
+    /// The pid of a process whose turn already completed, so it wrote its pid before.
     fn pid_of(path: &Path) -> i32 {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + HANG_BOUND;
         loop {
             if let Some(pid) = read_pid(path) {
                 return pid;
             }
-            assert!(Instant::now() < deadline, "no pid in {}", path.display());
+            assert!(Instant::now() < deadline, "{}", hang_report(path, None));
             thread::sleep(Duration::from_millis(20));
         }
     }
 
+    /// Ends when both processes are gone (the signal); `HANG_BOUND` only reports a hang.
     fn assert_both_gone(agent: i32, helper: i32) {
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let deadline = Instant::now() + HANG_BOUND;
         while !(gone(agent) && gone(helper)) && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(50));
+            thread::sleep(Duration::from_millis(20));
         }
         assert!(gone(agent), "agent process {agent} is still running");
         assert!(gone(helper), "helper process {helper} is still running");
@@ -1037,7 +1089,8 @@ for line in sys.stdin:
             "the turn ends"
         );
         assert_both_gone(agent, helper);
-        thread::sleep(Duration::from_millis(500));
+        // No wait is needed: `retire_session` bumped the epoch before the turn was joined,
+        // so `may_park` is false for this process for good and nothing can insert it later.
         assert!(
             idle_pool().lock().unwrap().is_empty(),
             "a stopped session's process must not be parked"
@@ -1064,13 +1117,20 @@ for line in sys.stdin:
         turn(None).unwrap();
         let (old_agent, old_helper) = (pid_of(&agent), pid_of(&helper));
         std::fs::remove_file(&agent).unwrap();
-        crate::provider::retire_session(SESSION);
+        let sweep = crate::provider::retire_session_task(SESSION);
         // The sweep may not have run yet: the warm entry must still not be reused.
         turn(Some("archive-thread")).unwrap();
         let new_agent = pid_of(&agent);
         assert_ne!(new_agent, old_agent, "the retired process was reused");
+        // The sweep is the only thing that could still reach the new process: wait for it
+        // to finish, then its pool removal (synchronous, unlike the kill) is observable.
+        sweep.join().unwrap();
         assert_both_gone(old_agent, old_helper);
-        thread::sleep(Duration::from_secs(3));
+        assert_eq!(
+            idle_pool().lock().unwrap().len(),
+            1,
+            "the new turn's process was swept out of the pool"
+        );
         assert!(!gone(new_agent), "the new turn's process was killed");
         configure(0);
     }
