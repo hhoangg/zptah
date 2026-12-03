@@ -510,6 +510,18 @@ mod imp {
         }
     }
 
+    struct Target;
+    impl Render for Target {
+        fn render(&mut self, _w: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .bg(rgba(0x44aa4488))
+                .on_mouse_down(MouseButton::Left, |e, _, _| {
+                    log(format!("TARGET (app below the dock) got click at {:?}", e.position))
+                })
+        }
+    }
+
     struct Card(usize);
     impl Render for Card {
         fn render(&mut self, _w: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
@@ -526,6 +538,9 @@ mod imp {
     struct Spinner;
     impl Render for Spinner {
         fn render(&mut self, _w: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            if std::env::var_os("SPIKE_NOSPIN").is_some() {
+                return div().size_full().into_any_element();
+            }
             div().size_full().flex().gap_2().children((0..3).map(|i| {
                 pulse::looping(
                     ("sp", i as u32),
@@ -538,6 +553,7 @@ mod imp {
                     },
                 )
             }))
+            .into_any_element()
         }
     }
 
@@ -1010,6 +1026,7 @@ mod imp {
             titlebar: None,
             is_resizable: false,
             is_minimizable: false,
+            is_movable: std::env::var_os("SPIKE_MOVABLE").is_some(),
             window_background: if std::env::var_os("SPIKE_OPAQUE").is_some() {
                 WindowBackgroundAppearance::Opaque
             } else {
@@ -1221,6 +1238,20 @@ mod imp {
             )
             .expect("card");
         with(|s| s.card_handle = Some(card_h));
+        if mode != Mode::C {
+            // A stand-in for "the app below": must receive clicks on the dock's empty area.
+            let r = R {
+                x: dock_rect.x,
+                y: dock_rect.y,
+                w: dock_rect.w - SEAT,
+                h: dock_rect.h,
+            };
+            let _ = cx.open_window(opts(r, did, "target"), |window, cx| {
+                let win = ns_window(window).unwrap();
+                configure(&win, 10, false, false);
+                cx.new(|_| Target)
+            });
+        }
         if mode == Mode::A {
             install_a_monitors();
         }
@@ -1680,13 +1711,18 @@ mod imp {
                     "C8 config={hidden_cfg}: windows visible after hiding main = {v:?}"
                 ));
             });
+            gpui::frame_stats::enable();
+            let _ = cx.update(|_| gpui::frame_stats::take());
             let (c0, t0) = (cpu_secs(), Instant::now());
             sleep(cx, secs * 1000).await;
             let wall = t0.elapsed().as_secs_f64();
             let cpu = cpu_secs() - c0;
+            let st = cx.update(|_| gpui::frame_stats::take());
             log(format!(
-                "C8 CPU config={hidden_cfg} wall={wall:.0}s cpu={cpu:.3}s avg={:.3}%",
-                cpu / wall * 100.
+                "C8 CPU config={hidden_cfg} wall={wall:.0}s cpu={cpu:.3}s avg={:.3}% gpui_frames={} ({:.1}/s)",
+                cpu / wall * 100.,
+                st.frames,
+                st.frames as f64 / wall
             ));
             cx.update(|cx| cx.quit());
         })
