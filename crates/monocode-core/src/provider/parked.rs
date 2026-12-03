@@ -929,9 +929,10 @@ for line in sys.stdin:
     type Turn = thread::JoinHandle<Result<(), String>>;
 
     /// The pid recorded at `path`, or a failure as soon as the turn that should have started
-    /// the process is over without it, carrying the turn's own error.
+    /// the process is over without it, carrying the turn's own error. There is no wall-clock
+    /// deadline: starting an interpreter on a loaded CI runner has no fixed upper bound, so
+    /// the wait ends on the pid or on the turn ending (a hang is cut by the runner's timeout).
     fn pid_of_running(path: &Path, turn: &mut Option<Turn>) -> i32 {
-        let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             // The turn is checked first: a pid written before its end is still seen below.
             let ended = turn.as_ref().is_some_and(|turn| turn.is_finished());
@@ -945,7 +946,6 @@ for line in sys.stdin:
                     path.display()
                 );
             }
-            assert!(Instant::now() < deadline, "no pid in {}", path.display());
             thread::sleep(Duration::from_millis(20));
         }
     }
