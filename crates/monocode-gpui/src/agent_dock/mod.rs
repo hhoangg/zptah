@@ -767,6 +767,14 @@ impl AgentDock {
         }
     }
 
+    /// Drops the dock's place, as before the first display sync. On macOS the
+    /// dock window is real and gets a place, on Linux it never does, so tests
+    /// of the no-place path clear it to behave the same on both.
+    #[cfg(test)]
+    pub(crate) fn clear_geometry_for_test(&mut self) {
+        self.geometry = None;
+    }
+
     #[cfg(test)]
     pub(crate) fn set_geometry_for_test(&mut self, dock: Rect, work: Rect, edge: Edge) {
         self.geometry = Some(Geometry {

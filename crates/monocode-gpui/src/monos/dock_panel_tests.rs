@@ -377,6 +377,9 @@ fn the_dock_without_a_place_still_opens_the_dock_panel_so_esc_never_stops(cx: &m
         m.dock.clone().unwrap()
     });
     cx.run_until_parked();
+    // The macOS platform layer gives the dock a place; take it away so this
+    // test covers the no-place path on every platform.
+    dock.update(cx, |d, _| d.clear_geometry_for_test());
     click(&dock, &s.id, cx);
     assert_eq!(shown(&s.manager, cx).as_deref(), Some(s.id.as_str()));
     assert!(s.manager.read_with(cx, |m, _| m.dock_panel).is_some());
