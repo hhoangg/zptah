@@ -1,6 +1,5 @@
 //! Platforms without a dock window layer (Windows and Linux, phase 3): the
 //! setting is hidden and every method does nothing.
-use super::super::placement::Rect;
 use super::{DockWindowOptions, DockWindowPlatform};
 use gpui::{Bounds, Pixels, Window};
 use std::any::Any;
@@ -18,7 +17,7 @@ impl DockWindowPlatform for StubDock {
     fn set_capture_hidden(&self, _: &Window, _: bool) -> bool {
         false
     }
-    fn other_app_fullscreen(&self, _: Rect) -> Option<bool> {
+    fn other_app_fullscreen(&self, _: gpui::DisplayId) -> Option<bool> {
         None
     }
     fn observe_fullscreen(&self, _: Box<dyn Fn() + Send + Sync>) -> Option<Box<dyn Any>> {
@@ -41,10 +40,7 @@ mod tests {
     #[test]
     fn the_stub_is_unsupported_and_inert() {
         assert!(!StubDock.supported());
-        assert_eq!(
-            StubDock.other_app_fullscreen(Rect::new(0., 0., 1., 1.)),
-            None
-        );
+        assert_eq!(StubDock.other_app_fullscreen(gpui::DisplayId::new(1)), None);
         assert!(StubDock.observe_fullscreen(Box::new(|| {})).is_none());
     }
 }

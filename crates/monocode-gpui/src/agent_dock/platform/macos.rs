@@ -1,7 +1,6 @@
 //! The AppKit implementation of the dock window layer. It reaches the
 //! `NSWindow` through the raw handle, like `traffic_lights::floating_panel`.
 use super::super::fullscreen::{self, ScreenWindow};
-use super::super::placement::Rect;
 use super::{DockWindowOptions, DockWindowPlatform, PANEL_LEVEL};
 use crate::traffic_lights::ns_window;
 use block2::RcBlock;
@@ -70,6 +69,7 @@ mod window_list {
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
         fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> CFTypeRef;
+        fn CGDisplayBounds(display: u32) -> CGRect;
         fn CGRectMakeWithDictionaryRepresentation(dict: CFTypeRef, rect: *mut CGRect) -> bool;
         static kCGWindowBounds: CFTypeRef;
         static kCGWindowLayer: CFTypeRef;
@@ -99,6 +99,20 @@ mod window_list {
         // SAFETY: `value` is a `CFNumber` for these keys and `out` is an `i32`.
         let ok = unsafe { CFNumberGetValue(value, SINT32, (&mut out as *mut i32).cast()) };
         (ok != 0).then_some(out)
+    }
+
+    /// The display's rect in global coordinates (origin at the top-left of
+    /// the primary display), the space `kCGWindowBounds` uses. GPUI's own
+    /// `bounds()` reports a zero origin, so it cannot be compared with a window.
+    pub(super) fn display_rect(display: u32) -> Rect {
+        // SAFETY: the call only reads the display configuration.
+        let rect = unsafe { CGDisplayBounds(display) };
+        Rect::new(
+            rect.origin.x as f32,
+            rect.origin.y as f32,
+            rect.size.width as f32,
+            rect.size.height as f32,
+        )
     }
 
     /// The on-screen windows, front to back, or `None` when the call fails.
@@ -233,7 +247,9 @@ impl DockWindowPlatform for MacosDock {
         ns.sharingType() == wanted
     }
 
-    fn other_app_fullscreen(&self, display: Rect) -> Option<bool> {
+    fn other_app_fullscreen(&self, display: gpui::DisplayId) -> Option<bool> {
+        // A GPUI display id is the `CGDirectDisplayID`.
+        let display = window_list::display_rect(u64::from(display) as u32);
         let windows = window_list::on_screen()?;
         Some(fullscreen::covers_display(
             &windows,

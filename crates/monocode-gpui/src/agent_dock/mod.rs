@@ -35,6 +35,8 @@ const APP_ID: &str = "app.zptah.desktop.agent-dock";
 const GHOST_APP_ID: &str = "app.zptah.desktop.agent-dock-ghost";
 /// How often the panel animation steps while it runs (about 60 fps).
 const STEP: std::time::Duration = std::time::Duration::from_millis(16);
+/// One re-check this long after a Space or app change (10.5).
+const FULLSCREEN_RECHECK: std::time::Duration = std::time::Duration::from_millis(700);
 /// A step never advances the animation by more than this, so a stalled main
 /// thread does not make the panel jump.
 const MAX_STEP_SECS: f32 = 0.1;
@@ -105,8 +107,6 @@ pub(crate) struct AgentDock {
     /// Keeps the Space and app change notifications; present only while the
     /// dock window is open and the setting is on. No timer runs for it.
     fullscreen_watch: Option<Box<dyn std::any::Any>>,
-    /// Global bounds of the display the dock is on.
-    display_bounds: Option<Rect>,
     /// The display the window was opened on; a change reopens it.
     window_display: Option<gpui::DisplayId>,
     /// What the last placement was computed from.
@@ -180,7 +180,6 @@ impl AgentDock {
             capture_hidden: false,
             fullscreen_hidden: false,
             fullscreen_watch: None,
-            display_bounds: None,
             window_display: None,
             last_displays: Vec::new(),
             last_main: None,
@@ -322,10 +321,6 @@ impl AgentDock {
             return;
         };
         let display = ids.get(plan.display as usize).copied();
-        self.display_bounds = infos
-            .iter()
-            .find(|d| d.id == plan.display)
-            .map(|d| d.bounds);
         self.geometry = Some(Geometry {
             dock: plan.rect,
             work: infos
@@ -413,6 +408,16 @@ impl AgentDock {
                         {
                             break;
                         }
+                        // The Space change can arrive before the full-screen
+                        // window reaches full size: one bounded re-check.
+                        cx.background_executor().timer(FULLSCREEN_RECHECK).await;
+                        let again = weak.update(cx, |this, cx| {
+                            let setting = this.hide_on_fullscreen();
+                            this.apply_fullscreen(setting, cx)
+                        });
+                        if again.is_err() {
+                            break;
+                        }
                     }
                 })
                 .detach();
@@ -434,7 +439,7 @@ impl AgentDock {
         let Some(handle) = self.window else {
             return;
         };
-        let detection = match (setting, self.display_bounds) {
+        let detection = match (setting, self.window_display) {
             (true, Some(display)) => self.platform.other_app_fullscreen(display),
             _ => None,
         };
