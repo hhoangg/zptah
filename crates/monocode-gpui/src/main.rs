@@ -85,6 +85,7 @@ mod monos;
 mod native_log;
 mod notes;
 mod notifications;
+mod os_reduce_motion;
 mod pane_layout;
 mod pane_motion;
 mod panel_root;
@@ -516,6 +517,8 @@ fn main() {
             gpu_trim::start(cx);
             #[cfg(target_os = "macos")]
             hang_watchdog::start(database.with_file_name("gpui-hangs"), cx);
+            // The OS "Reduce motion" setting, read now and followed.
+            os_reduce_motion::start(cx);
             input::bind(cx);
             image_lightbox::bind(cx);
             document_lightbox::bind(cx);
