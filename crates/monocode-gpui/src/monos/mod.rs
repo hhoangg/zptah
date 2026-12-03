@@ -18,6 +18,9 @@ mod chief_commands;
 mod chief_desktops_ui;
 mod chief_history;
 mod chief_main;
+mod dock_feed;
+#[cfg(test)]
+mod dock_tests;
 pub(crate) use chief_commands::ChiefProposalsChanged;
 pub(crate) use chief_main::ShowChiefSettings;
 #[cfg(test)]
@@ -335,6 +338,10 @@ pub(crate) struct Monos {
     scheduling: bool,
     persisted_messages: HashSet<String>,
     failed_reports: HashSet<String>,
+    /// The Agent Dock controller, alive only while the dock is on.
+    dock: Option<Entity<crate::agent_dock::AgentDock>>,
+    #[cfg(test)]
+    dock_prefs_override: Option<crate::agent_dock::settings::DockPrefs>,
     #[cfg(test)]
     dispatch_calls: usize,
     #[cfg(test)]
@@ -419,6 +426,22 @@ impl Monos {
     pub(crate) fn bind_window(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.parent_window = Some(window.window_handle());
         self.sync_status(cx);
+        self.sync_dock(window, cx);
+    }
+    /// Starts or stops the Agent Dock controller with its preference, and tells
+    /// it which display the main window is on.
+    fn sync_dock(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let on = self.dock_prefs().agent_dock;
+        if on && self.dock.is_none() {
+            let monos = cx.entity();
+            self.dock = Some(cx.new(|cx| crate::agent_dock::AgentDock::new(&monos, cx)));
+        } else if !on && let Some(dock) = self.dock.take() {
+            dock.update(cx, |dock, cx| dock.shutdown(cx));
+        }
+        if let Some(dock) = &self.dock {
+            let display = window.display(cx).map(|d| d.id());
+            dock.update(cx, |dock, cx| dock.set_main_display(display, cx));
+        }
     }
     /// The tray's Quit: the window's own quit path, so busy terminals and unsaved
     /// files are asked about. The window is shown first so the dialog is seen.
@@ -793,6 +816,9 @@ impl Monos {
             scheduling: false,
             persisted_messages,
             failed_reports: HashSet::new(),
+            dock: None,
+            #[cfg(test)]
+            dock_prefs_override: None,
             #[cfg(test)]
             dispatch_calls: 0,
             #[cfg(test)]
