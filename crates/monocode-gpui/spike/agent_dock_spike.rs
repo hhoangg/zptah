@@ -692,6 +692,8 @@ mod imp {
             gpui::frame_stats::enable();
             let _ = gpui::frame_stats::take();
             let mut ticks = Vec::new();
+            let mut prog: Vec<(Instant, f64)> = Vec::new();
+            let travel = (to.w - from.w).abs().max((to.h - from.h).abs()).max((to.x - from.x).abs()).max((to.y - from.y).abs());
             let mut last = Instant::now();
             let mut crossed: Option<Instant> = None;
             loop {
@@ -734,6 +736,7 @@ mod imp {
                     }
                 }
                 ticks.push(work.elapsed().as_secs_f64() * 1000.);
+                prog.push((now, p));
                 let settled = (x - 1.).abs() < 0.0015 && v.abs() < 0.02;
                 let fade_done = anim == Anim::Fade && elapsed > 0.13;
                 if (anim != Anim::Fade && settled) || fade_done || elapsed > 3. {
@@ -772,6 +775,21 @@ mod imp {
                 }
             }
             let first_paint_delay = paints.first().map(|p| p.duration_since(t0).as_secs_f64() * 1000.).unwrap_or(-1.);
+            // Gaps in which the ghost rect actually moved by 2 px or more (a gap with no visible
+            // motion is the settled spring tail, not a hitch).
+            let mut moving_hitches = 0usize;
+            let mut worst_moving = 0f64;
+            for w in paints.windows(2) {
+                let g = w[1].duration_since(w[0]).as_secs_f64() * 1000.;
+                let at = |t: Instant| prog.iter().rev().find(|(pt, _)| *pt <= t).map(|(_, p)| *p).unwrap_or(0.);
+                let moved = (at(w[1]) - at(w[0])).abs() * travel;
+                if moved >= 2. && g > 25. {
+                    moving_hitches += 1;
+                }
+                if moved >= 2. {
+                    worst_moving = worst_moving.max(g);
+                }
+            }
             let n_body = gaps.len().saturating_sub(4);
             let worst_body = gaps.iter().take(n_body).cloned().fold(0., f64::max);
             let hitches_body = gaps.iter().take(n_body).filter(|g| **g > 25.).count();
@@ -796,7 +814,7 @@ mod imp {
             log(format!(
                 "ANIM {anim:?} {} ticks={} mean_ms={mean:.3} p95_ms={p95:.3} max_ms={max:.3} \
                  gpui_frames={} layout={} paint={} refresh={} draw_avg_ms={:.3} draw_max_ms={:.3} \
-                 panel_renders={} ghost_paints={} worst_paint_gap_ms={worst:.1} hitches>2fr={hitches} hitches_excl_first_gap={hitches_excl_first} worst_gap_idx={worst_idx}/{} worst_gap_excl_last4_ms={worst_body:.1} hitches_excl_last4={hitches_body} median_gap_ms={med_gap:.1} first_paint_after_start_ms={first_paint_delay:.1} dur_ms={:.0}",
+                 panel_renders={} ghost_paints={} worst_paint_gap_ms={worst:.1} hitches>2fr={hitches} hitches_excl_first_gap={hitches_excl_first} worst_gap_idx={worst_idx}/{} moving_hitches={moving_hitches} worst_moving_gap_ms={worst_moving:.1} worst_gap_excl_last4_ms={worst_body:.1} hitches_excl_last4={hitches_body} median_gap_ms={med_gap:.1} first_paint_after_start_ms={first_paint_delay:.1} dur_ms={:.0}",
                 if open { "open" } else { "close" },
                 ticks.len(),
                 stats.frames,
