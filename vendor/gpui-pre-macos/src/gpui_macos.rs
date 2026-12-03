@@ -47,7 +47,7 @@ pub(crate) use window::*;
 
 pub use platform::MacPlatform;
 // Monocode: frame counters for the UI stall watchdog.
-pub use window::{FrameDiagnostics, frame_diagnostics};
+pub use window::{FrameDiagnostics, frame_diagnostics, set_can_become_key};
 
 trait BoolExt {
     fn to_objc(self) -> BOOL;

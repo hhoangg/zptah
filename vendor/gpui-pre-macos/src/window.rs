@@ -437,7 +437,7 @@ unsafe fn build_window_class(name: &'static str, superclass: &Class) -> *const C
         );
         decl.add_method(
             sel!(canBecomeKeyWindow),
-            yes as extern "C" fn(&Object, Sel) -> BOOL,
+            can_become_key_window as extern "C" fn(&Object, Sel) -> BOOL,
         );
         decl.add_method(
             sel!(windowDidResize:),
@@ -2872,6 +2872,27 @@ unsafe fn drop_window_state(object: &Object) {
 
 extern "C" fn yes(_: &Object, _: Sel) -> BOOL {
     YES
+}
+
+/// SPIKE (agent dock, C9): NSWindow pointers that must never become key.
+static NEVER_KEY: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+
+/// SPIKE: makes `canBecomeKeyWindow` answer NO for this NSWindow (the vendor flag of 10.1).
+pub fn set_can_become_key(ns_window: *mut c_void, can: bool) {
+    let mut list = NEVER_KEY.lock().unwrap();
+    list.retain(|p| *p != ns_window as usize);
+    if !can {
+        list.push(ns_window as usize);
+    }
+}
+
+extern "C" fn can_become_key_window(this: &Object, _: Sel) -> BOOL {
+    let this = this as *const Object as usize;
+    if NEVER_KEY.lock().unwrap().contains(&this) {
+        NO
+    } else {
+        YES
+    }
 }
 
 extern "C" fn dealloc_window(this: &Object, _: Sel) {
