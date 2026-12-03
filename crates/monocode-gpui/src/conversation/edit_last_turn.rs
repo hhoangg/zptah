@@ -24,7 +24,7 @@ fn latest_user(rows: &[Row]) -> Option<usize> {
     rows.iter().rposition(|row| row.first && row.role == "user")
 }
 impl Conversation {
-    pub(super) fn cancel_edit_last_turn(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn cancel_edit_last_turn(&mut self, cx: &mut Context<Self>) -> bool {
         if self.editing_last_turn.active || self.editing_last_turn.blocked {
             return false;
         }

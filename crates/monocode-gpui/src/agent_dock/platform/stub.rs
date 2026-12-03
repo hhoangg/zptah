@@ -16,6 +16,14 @@ impl DockWindowPlatform for StubDock {
     fn set_capture_hidden(&self, _: &Window, _: bool) -> bool {
         false
     }
+    fn configure_ghost(&self, _: &Window, _: bool) {}
+    fn set_visible(&self, _: &Window, _: bool) {}
+    fn set_alpha(&self, _: &Window, _: f32) -> bool {
+        false
+    }
+    fn set_origin(&self, _: &Window, _: f32, _: f32) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]

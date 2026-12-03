@@ -410,10 +410,20 @@ impl Monos {
     /// The panel on the Chief, from the tray and the "Ask Chief" shortcut. Nothing opens while
     /// the Chief is off.
     pub(crate) fn open_chief_panel(&mut self, cx: &mut Context<Self>) {
+        self.open_chief_panel_at(super::Placement::TopRight, cx);
+    }
+
+    /// `open_chief_panel` with a place (8.3): from a dock seat or the top right.
+    pub(crate) fn open_chief_panel_at(
+        &mut self,
+        placement: super::Placement,
+        cx: &mut Context<Self>,
+    ) -> super::DockOpen {
         // A card shown while the panel was closed was not seen: its clock starts again.
         self.peer.queue_shown.clear();
-        self.open_floating(CHIEF_ID.into(), cx);
+        let opened = self.open_floating_at(CHIEF_ID.into(), placement, cx);
         self.chief_sync_cards(cx);
+        opened
     }
 
     // ---- The rail ----

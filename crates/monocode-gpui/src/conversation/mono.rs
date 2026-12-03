@@ -699,6 +699,14 @@ impl Conversation {
     pub(crate) fn mono_usage_limited(&self) -> bool {
         self.settings.usage_limit.is_some()
     }
+    /// How many turns have finished here, for the Agent Dock's failed signal (6.2.1 rule a).
+    pub(crate) fn dock_turns_done(&self) -> u32 {
+        u32::try_from(self.turns_done).unwrap_or(u32::MAX)
+    }
+    /// How the last finished turn ended; `None` before any turn finished.
+    pub(crate) fn dock_last_turn(&self) -> Option<crate::agent_dock::status::LastTurn> {
+        self.last_turn.clone()
+    }
     pub(crate) fn mono_status(&self) -> &str {
         if self.needs_approval() || self.settings.usage_limit.is_some() {
             "needs-you"

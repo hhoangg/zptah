@@ -19,6 +19,8 @@ fn start(w: &World, prefs: DockPrefs, cx: &mut TestAppContext) -> Entity<AgentDo
     w.manager.update(cx, |m, _| m.prefs.dock = prefs);
     let monos = w.manager.clone();
     let dock = cx.update(|cx| cx.new(|cx| AgentDock::new(&monos, cx)));
+    // The preference stores it too; opening a panel clears the failed dot through it.
+    w.manager.update(cx, |m, _| m.dock = Some(dock.clone()));
     cx.run_until_parked();
     dock
 }

@@ -20,6 +20,10 @@ mod chief_history;
 mod chief_main;
 mod dock_feed;
 #[cfg(test)]
+mod dock_panel_tests;
+#[cfg(test)]
+mod dock_status_tests;
+#[cfg(test)]
 mod dock_tests;
 pub(crate) use chief_commands::ChiefProposalsChanged;
 pub(crate) use chief_main::ShowChiefSettings;
@@ -34,9 +38,9 @@ mod chief_start_tests;
 mod chief_tests;
 mod chief_ui;
 pub(crate) use chief_ui::CHIEF_ID;
-pub(crate) use floating::placeholder_surface;
 #[cfg(test)]
 pub(crate) use floating::tests as floating_tests;
+pub(crate) use floating::{DockOpen, DockPlacement, Floating, Placement, placeholder_surface};
 #[cfg(test)]
 mod chief_ui_tests;
 mod chief_web;
@@ -340,6 +344,15 @@ pub(crate) struct Monos {
     failed_reports: HashSet<String>,
     /// The Agent Dock controller, alive only while the dock is on.
     dock: Option<Entity<crate::agent_dock::AgentDock>>,
+    /// The one floating panel the dock owns (8.3): reused by every seat, kept
+    /// hidden after a close.
+    dock_panel: Option<gpui::WindowHandle<floating::Floating>>,
+    /// The dock panel's window is being made (its creation is deferred).
+    dock_panel_opening: bool,
+    /// The last seat asked for while it was being made.
+    dock_panel_request: Option<(String, DockPlacement)>,
+    /// What the sessions the Monos started tell the dock, kept current by the tick.
+    dock_launch: dock_feed::LaunchFacts,
     /// The display of the main window, kept so a dock started from Settings or
     /// the tray (not from a render) still follows it.
     dock_main_display: Option<gpui::DisplayId>,
@@ -848,6 +861,10 @@ impl Monos {
             persisted_messages,
             failed_reports: HashSet::new(),
             dock: None,
+            dock_panel: None,
+            dock_panel_opening: false,
+            dock_panel_request: None,
+            dock_launch: Default::default(),
             dock_main_display: None,
             #[cfg(test)]
             dispatch_calls: 0,

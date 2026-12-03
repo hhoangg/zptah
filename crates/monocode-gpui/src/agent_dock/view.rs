@@ -194,6 +194,22 @@ impl Render for DockView {
     }
 }
 
+/// The ghost frame's content (8.2): one rounded rectangle in the panel's
+/// colors, with no chat inside. Only the window around it changes size.
+pub(crate) struct GhostView;
+
+impl Render for GhostView {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("dock-ghost")
+            .size_full()
+            .rounded(px(12.))
+            .bg(crate::theme::floating_fill())
+            .border_1()
+            .border_color(ring())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

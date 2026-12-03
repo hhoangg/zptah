@@ -7,6 +7,7 @@
 
 pub(crate) mod displays;
 pub(crate) mod feed;
+pub(crate) mod ghost;
 pub(crate) mod model;
 pub(crate) mod motion;
 pub(crate) mod placement;
@@ -15,19 +16,66 @@ pub(crate) mod settings;
 pub(crate) mod status;
 pub(crate) mod view;
 
-use crate::monos::{CHIEF_ID, Monos};
+use crate::monos::{DockOpen, DockPlacement, Monos, Placement};
 use displays::{DisplayId, DisplayInfo, DisplayKey};
 use feed::{DockSnapshot, Failures, Plan};
+use ghost::{Direction, Frame, PanelMotion};
 use gpui::{
     App, AppContext, Bounds, Context, Entity, Subscription, WeakEntity, WindowBounds, WindowHandle,
     WindowKind, WindowOptions, point, px, size,
 };
 use model::{DockPresentation, SeatId, build_presentation};
-use placement::Rect;
+use motion::Reduced;
+use placement::{Edge, Rect, panel_rect, seat_rect};
 use platform::{DockWindowOptions, DockWindowPlatform};
 use view::{DockAction, DockView};
 
 const APP_ID: &str = "app.zptah.desktop.agent-dock";
+const GHOST_APP_ID: &str = "app.zptah.desktop.agent-dock-ghost";
+/// How often the panel animation steps while it runs (about 60 fps).
+const STEP: std::time::Duration = std::time::Duration::from_millis(16);
+/// A step never advances the animation by more than this, so a stalled main
+/// thread does not make the panel jump.
+const MAX_STEP_SECS: f32 = 0.1;
+
+/// Where the dock sits now, as the panel placement needs it.
+#[derive(Clone, Copy, Debug)]
+struct Geometry {
+    dock: Rect,
+    work: Rect,
+    edge: Edge,
+    scale: f32,
+    display: Option<gpui::DisplayId>,
+}
+
+/// A seat clicked while another seat's panel is open: it opens once the old
+/// content has faded out.
+struct Pending {
+    seat: SeatId,
+    placement: DockPlacement,
+}
+
+/// The seat whose panel the dock opened, and the motion of that panel.
+struct OpenPanel {
+    seat: SeatId,
+    motion: PanelMotion,
+    /// The final rect of the real panel; the reduced-motion slide is relative to it.
+    place: Rect,
+    pending: Option<Pending>,
+}
+
+/// What one animation step applies to the windows.
+pub(crate) struct Step {
+    frame: Frame,
+    ghost: Option<WindowHandle<view::GhostView>>,
+    /// Show (true) or hide (false) the ghost window, when that changed.
+    ghost_visible: Option<bool>,
+    panel: Option<WindowHandle<crate::monos::Floating>>,
+    place: Rect,
+    reduced: bool,
+    /// Nothing more to step: the driver stops.
+    finished: bool,
+}
 
 /// The controller: owns the dock window, rebuilds the presentation when the
 /// `Monos` entity or the displays change (5.2, no IPC).
@@ -39,6 +87,17 @@ pub(crate) struct AgentDock {
     presentation: DockPresentation,
     main_display: Option<gpui::DisplayId>,
     window: Option<WindowHandle<DockView>>,
+    /// The ghost frame's window (8.2), created and closed with the dock.
+    ghost: Option<WindowHandle<view::GhostView>>,
+    ghost_shown: bool,
+    geometry: Option<Geometry>,
+    panel: Option<OpenPanel>,
+    /// A step loop is running (only while a panel animates).
+    driving: bool,
+    /// Bumped whenever a step loop starts or the panel state is reset; a loop
+    /// whose generation is stale ends, so two loops never run together.
+    drive_gen: u64,
+    last_step: Option<std::time::Instant>,
     capture_hidden: bool,
     /// The display the window was opened on; a change reopens it.
     window_display: Option<gpui::DisplayId>,
@@ -103,6 +162,13 @@ impl AgentDock {
             presentation: DockPresentation::default(),
             main_display: None,
             window: None,
+            ghost: None,
+            ghost_shown: false,
+            geometry: None,
+            panel: None,
+            driving: false,
+            drive_gen: 0,
+            last_step: None,
             capture_hidden: false,
             window_display: None,
             last_displays: Vec::new(),
@@ -149,16 +215,60 @@ impl AgentDock {
     pub(crate) fn shutdown(&mut self, cx: &mut Context<Self>) {
         self.subscriptions.clear();
         self.chat_subscriptions.clear();
+        self.reset_panel(cx);
         self.close(cx);
+        self.geometry = None;
     }
 
     fn close(&mut self, cx: &mut App) {
+        let had_window = self.window.is_some();
+        if had_window {
+            self.reset_panel(cx);
+        }
         if let Some(handle) = self.window.take() {
             // The window leaves the excluded set with it (11.1).
             crate::pulse::include_window(handle.window_id(), cx);
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         }
         self.window_display = None;
+        if had_window {
+            self.geometry = None;
+        }
+    }
+
+    /// Closes the ghost window, if any, and its pulse exclusion.
+    fn close_ghost(&mut self, cx: &mut App) {
+        if let Some(ghost) = self.ghost.take() {
+            crate::pulse::include_window(ghost.window_id(), cx);
+            let _ = ghost.update(cx, |_, window, _| window.remove_window());
+        }
+        self.ghost_shown = false;
+    }
+
+    /// Ends the panel animation where it is: the real panel is opaque and in
+    /// place again, the ghost is gone. Never leaves a transparent panel behind.
+    fn reset_panel(&mut self, cx: &mut App) {
+        let was_open = self.panel.take();
+        self.driving = false;
+        // Any step loop still waiting on its timer ends at its next wake.
+        self.drive_gen = self.drive_gen.wrapping_add(1);
+        self.last_step = None;
+        self.close_ghost(cx);
+        let (Some(open), Some(monos)) = (was_open, self.monos.upgrade()) else {
+            return;
+        };
+        let panel = monos.read(cx).dock_panel_handle();
+        let place = open.place;
+        // Window updates wait until no update is on the stack.
+        cx.defer(move |cx| {
+            if let Some(panel) = panel {
+                let _ = panel.update(cx, |_, window, _| {
+                    let platform = platform::platform();
+                    platform.set_alpha(window, 1.);
+                    platform.set_origin(window, place.x, place.y);
+                });
+            }
+        });
     }
 
     /// Rebuilds the presentation and brings the window in line with it.
@@ -198,6 +308,16 @@ impl AgentDock {
             return;
         };
         let display = ids.get(plan.display as usize).copied();
+        self.geometry = Some(Geometry {
+            dock: plan.rect,
+            work: infos
+                .iter()
+                .find(|d| d.id == plan.display)
+                .map_or(plan.rect, |d| d.visible_bounds),
+            edge: prefs.agent_dock_edge,
+            scale: prefs.scale(),
+            display,
+        });
         // The rect is relative to its display, so another display reopens.
         if self.window.is_some() && self.window_display != display {
             self.close(cx);
@@ -226,10 +346,16 @@ impl AgentDock {
             if !updated {
                 // The window is gone (closed behind our back): start over.
                 crate::pulse::include_window(handle.window_id(), cx);
+                self.reset_panel(cx);
                 self.window = None;
                 self.window_display = None;
                 self.sync(cx);
                 return;
+            }
+            if capture_changed && let Some(ghost) = self.ghost {
+                let _ = ghost.update(cx, |_, window, _| {
+                    platform::platform().set_capture_hidden(window, hide);
+                });
             }
             self.capture_hidden = hide;
             // Resizing runs AppKit callbacks that update GPUI, so it waits
@@ -329,39 +455,415 @@ impl AgentDock {
                 self.window = Some(handle);
                 self.window_display = display;
                 self.capture_hidden = prefs.agent_dock_hide_capture;
+                self.open_ghost(display, bounds, prefs.agent_dock_hide_capture, cx);
             }
             Err(error) => log::warn!("agent dock window failed to open: {error}"),
         }
     }
 
+    /// The ghost frame's window (8.2), made once with the dock and reused: a
+    /// never-key, mouse-transparent window at the panel level, ordered out until
+    /// a panel animates. It is excluded from the pulse clock like the dock (11.1).
+    fn open_ghost(
+        &mut self,
+        display: Option<gpui::DisplayId>,
+        bounds: Bounds<gpui::Pixels>,
+        capture_hidden: bool,
+        cx: &mut Context<Self>,
+    ) {
+        // Never two ghosts: a window left from before would leak with its exclusion.
+        self.close_ghost(cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: None,
+            kind: WindowKind::PopUp,
+            focus: false,
+            is_resizable: false,
+            is_minimizable: false,
+            is_movable: false,
+            can_become_key: false,
+            display_id: display,
+            window_background: gpui::WindowBackgroundAppearance::Transparent,
+            app_id: Some(GHOST_APP_ID.into()),
+            ..Default::default()
+        };
+        let result = cx.open_window(options, |window, cx| {
+            platform::platform().configure_ghost(window, capture_hidden);
+            crate::pulse::exclude_window(window.window_handle().window_id(), cx);
+            cx.new(|_| view::GhostView)
+        });
+        match result {
+            Ok(handle) => {
+                self.ghost = Some(handle);
+                self.ghost_shown = false;
+            }
+            Err(error) => log::warn!("agent dock ghost window failed to open: {error}"),
+        }
+    }
+
+    /// The user looks at a Mono (opened its panel from the dock, the tray or the
+    /// hotkey): its failed dot clears until a newer failure, all four sources of
+    /// 6.2.1 at once. `key` is the Mono's id, or `CHIEF_ID`.
+    pub(crate) fn acknowledge(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(snapshot) = &self.last else {
+            return;
+        };
+        let Some(seat) = snapshot
+            .chief
+            .iter()
+            .chain(&snapshot.monos)
+            .find(|s| feed::failure_key(&s.input.id) == key)
+        else {
+            return;
+        };
+        self.failures.acknowledge(key, seat);
+        // The acknowledgment alone changes no `Monos` state.
+        self.last = None;
+        Self::sync_later(cx);
+    }
+
     pub(crate) fn act(&mut self, action: DockAction, cx: &mut Context<Self>) {
         match action {
-            DockAction::OpenPanel(seat) => {
-                let id = match &seat {
-                    SeatId::Chief => CHIEF_ID.to_string(),
-                    SeatId::Mono(id) => id.clone(),
-                };
-                // The user looks at the seat now: its failed dot clears (6.2.1).
-                if let Some(snapshot) = &self.last
-                    && let Some(seat_snapshot) = snapshot
-                        .chief
-                        .iter()
-                        .chain(&snapshot.monos)
-                        .find(|s| s.input.id == seat)
-                {
-                    self.failures.acknowledge(&id, seat_snapshot);
+            DockAction::OpenPanel(seat) => self.toggle_panel(seat, cx),
+        }
+    }
+
+    /// Where a seat's panel goes: the seat's rect, the panel's rect and the
+    /// placement handed to `Monos`. `None` while the dock has no place.
+    fn target_of(&self, seat: &SeatId) -> Option<(Rect, Rect, Edge, DockPlacement)> {
+        let geometry = self.geometry?;
+        let index = self.presentation.seats.iter().position(|s| &s.id == seat)?;
+        let seat_rect = seat_rect(geometry.dock, index, geometry.scale);
+        let panel = panel_rect(geometry.work, seat_rect, geometry.edge);
+        Some((
+            seat_rect,
+            panel,
+            geometry.edge,
+            DockPlacement {
+                display: geometry.display,
+                panel,
+                // The ghost frame grows the panel in (8.2).
+                start_hidden: true,
+            },
+        ))
+    }
+
+    /// A click on a seat (8.3): the seat's panel opens growing out of it, the
+    /// open seat again closes it, another seat switches the one panel.
+    fn toggle_panel(&mut self, seat: SeatId, cx: &mut Context<Self>) {
+        let key = feed::failure_key(&seat);
+        // The failed dot clears in `Monos::open_*`, on every open path.
+        let Some(monos) = self.monos.upgrade() else {
+            return;
+        };
+        let shown = monos.read(cx).dock_panel_shown(cx);
+        if shown.is_none() {
+            self.panel = None;
+        }
+        if shown.as_deref() == Some(key.as_str()) {
+            match &mut self.panel {
+                // A click while it closes opens it again from where it is.
+                Some(open) if open.motion.direction() == Direction::Closing => {
+                    open.motion.retarget(Direction::Opening);
+                    open.pending = None;
+                    self.start_driver(cx);
                 }
-                let Some(monos) = self.monos.upgrade() else {
-                    return;
+                _ => self.close_panel(cx),
+            }
+            return;
+        }
+        let Some((seat_rect, panel, edge, placement)) = self.target_of(&seat) else {
+            // The dock has no place yet: the panel still opens as the dock's panel
+            // (so Esc closes it and never stops the turn), at the top right, with
+            // no animation.
+            let work = cx
+                .primary_display()
+                .map(|d| d.visible_bounds())
+                .map_or(Rect::new(0., 0., 1440., 900.), rect_of);
+            let panel = Rect::new(
+                work.right() - placement::PANEL_WIDTH - placement::MARGIN,
+                work.y + placement::MARGIN,
+                placement::PANEL_WIDTH,
+                placement::PANEL_HEIGHT,
+            );
+            let placement = DockPlacement {
+                display: None,
+                panel,
+                start_hidden: false,
+            };
+            self.panel = None;
+            monos.update(cx, |monos, cx| {
+                open_seat(monos, &seat, Placement::Dock(placement), cx)
+            });
+            return;
+        };
+        if shown.is_some()
+            && let Some(open) = &mut self.panel
+        {
+            // Another seat while a panel is open: the ghost shrinks into the
+            // old seat and grows from this one. The real panel moves while it
+            // is hidden, when the step reports the swap.
+            open.motion.switch_to(seat_rect, panel);
+            open.pending = Some(Pending { seat, placement });
+            self.start_driver(cx);
+            return;
+        }
+        let opened = monos.update(cx, |monos, cx| {
+            open_seat(monos, &seat, Placement::Dock(placement), cx)
+        });
+        if opened != DockOpen::Placed {
+            self.panel = None;
+            return;
+        }
+        let reduced = Reduced::new(cx.reduce_motion());
+        self.panel = Some(OpenPanel {
+            seat,
+            motion: PanelMotion::open(seat_rect, panel, edge, reduced),
+            place: panel,
+            pending: None,
+        });
+        self.start_driver(cx);
+    }
+
+    /// Closes the dock's panel (a second click on its seat, or Esc): with the
+    /// close animation while the dock is placed, at once otherwise. Never stops
+    /// or cancels the turn (8.3, O4).
+    pub(crate) fn close_panel(&mut self, cx: &mut Context<Self>) {
+        if let Some(open) = &mut self.panel {
+            open.motion.retarget(Direction::Closing);
+            open.pending = None;
+            self.start_driver(cx);
+            return;
+        }
+        let Some(monos) = self.monos.upgrade() else {
+            return;
+        };
+        // The caller may be inside the panel's own window update.
+        cx.defer(move |cx| monos.update(cx, |monos, cx| monos.hide_dock_panel(cx)));
+    }
+
+    /// Starts the step loop. It runs only while a panel animates: no frames are
+    /// requested when nothing moves (11.1). It is a timer, not a `pulse`
+    /// lease: a lease is refused under reduced motion, and the reduced fade
+    /// still has to run, and the ghost window is hidden between animations.
+    fn start_driver(&mut self, cx: &mut Context<Self>) {
+        if self.driving {
+            return;
+        }
+        self.driving = true;
+        self.drive_gen = self.drive_gen.wrapping_add(1);
+        let generation = self.drive_gen;
+        self.last_step = Some(cx.background_executor().now());
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(STEP).await;
+                let now = cx.background_executor().now();
+                let Ok(step) = this.update(cx, |dock, cx| dock.step(generation, now, cx)) else {
+                    break;
                 };
-                monos.update(cx, |monos, cx| match seat {
-                    SeatId::Chief => monos.open_chief_panel(cx),
-                    SeatId::Mono(id) => monos.open_floating(id, cx),
-                });
-                // The acknowledgment alone changes no `Monos` state.
-                self.last = None;
-                self.sync(cx);
+                let Some(step) = step else {
+                    break;
+                };
+                let finished = step.finished;
+                cx.update(|cx| apply_step(&step, cx));
+                if finished {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// One step of the loop, `now` after the last.
+    /// A loop of an older generation gets `None` and ends.
+    fn step(
+        &mut self,
+        generation: u64,
+        now: std::time::Instant,
+        cx: &mut Context<Self>,
+    ) -> Option<Step> {
+        if generation != self.drive_gen {
+            return None;
+        }
+        let dt = self
+            .last_step
+            .map_or(0., |last| now.saturating_duration_since(last).as_secs_f32());
+        self.last_step = Some(now);
+        self.advance_by(dt.min(MAX_STEP_SECS), cx)
+    }
+
+    /// Advances the open or close by `dt` seconds. `None` when no panel animates.
+    fn advance_by(&mut self, dt: f32, cx: &mut Context<Self>) -> Option<Step> {
+        let Some(open) = self.panel.as_mut() else {
+            self.driving = false;
+            return None;
+        };
+        let frame = open.motion.advance(dt);
+        let monos = self.monos.upgrade();
+        if frame.swapped
+            && let Some(pending) = open.pending.take()
+        {
+            // The old content is gone: move the hidden panel to the new seat.
+            open.seat = pending.seat.clone();
+            open.place = pending.placement.panel;
+            let placed = monos.as_ref().map(|monos| {
+                monos.update(cx, |monos, cx| {
+                    open_seat(monos, &pending.seat, Placement::Dock(pending.placement), cx)
+                })
+            });
+            if placed != Some(DockOpen::Placed) {
+                // Another panel took the Mono: there is nothing to grow.
+                self.panel = None;
+                self.driving = false;
+                return Some(self.ended_step(frame));
             }
         }
+        let open = self.panel.as_ref()?;
+        let closed = frame.done && open.motion.direction() == Direction::Closing;
+        let finished = frame.done;
+        let place = open.place;
+        // What the motion decided when it started, not the setting now.
+        let reduced = open.motion.is_reduced();
+        let panel = monos.as_ref().and_then(|m| m.read(cx).dock_panel_handle());
+        if closed {
+            // The close ended: the panel is hidden for the next open.
+            self.panel = None;
+            if let Some(monos) = &monos {
+                monos.update(cx, |monos, cx| monos.hide_dock_panel(cx));
+            }
+        }
+        if finished {
+            self.driving = false;
+        }
+        let visible = frame.ghost_visible;
+        let ghost_visible = (visible != self.ghost_shown).then_some(visible);
+        self.ghost_shown = visible;
+        Some(Step {
+            frame,
+            ghost: self.ghost,
+            ghost_visible,
+            panel,
+            place,
+            reduced,
+            finished,
+        })
+    }
+
+    /// The step that ends an animation which cannot go on.
+    fn ended_step(&mut self, mut frame: Frame) -> Step {
+        frame.done = true;
+        frame.ghost_visible = false;
+        frame.panel_alpha = 1.;
+        let ghost_visible = self.ghost_shown.then_some(false);
+        self.ghost_shown = false;
+        Step {
+            frame,
+            ghost: self.ghost,
+            ghost_visible,
+            panel: None,
+            place: Rect::default(),
+            reduced: false,
+            finished: true,
+        }
+    }
+
+    /// Drops the dock's place, as before the first display sync. On macOS the
+    /// dock window is real and gets a place, on Linux it never does, so tests
+    /// of the no-place path clear it to behave the same on both.
+    #[cfg(test)]
+    pub(crate) fn clear_geometry_for_test(&mut self) {
+        self.geometry = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_geometry_for_test(&mut self, dock: Rect, work: Rect, edge: Edge) {
+        self.geometry = Some(Geometry {
+            dock,
+            work,
+            edge,
+            scale: 1.,
+            display: None,
+        });
+    }
+
+    /// Steps the panel animation by `dt` seconds, as the driver would.
+    #[cfg(test)]
+    pub(crate) fn advance_for_test(&mut self, dt: f32, cx: &mut Context<Self>) -> Option<Frame> {
+        self.advance_by(dt, cx).map(|step| {
+            apply_step(&step, cx);
+            step.frame
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn drive_generation(&self) -> u64 {
+        self.drive_gen
+    }
+
+    #[cfg(test)]
+    pub(crate) fn step_for_test(
+        &mut self,
+        generation: u64,
+        cx: &mut Context<Self>,
+    ) -> Option<Frame> {
+        let now = std::time::Instant::now();
+        self.step(generation, now, cx).map(|step| step.frame)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reset_panel_for_test(&mut self, cx: &mut Context<Self>) {
+        self.reset_panel(cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn panel_direction(&self) -> Option<Direction> {
+        self.panel.as_ref().map(|open| open.motion.direction())
+    }
+}
+
+/// Opens a seat's panel with `placement`.
+fn open_seat(
+    monos: &mut Monos,
+    seat: &SeatId,
+    placement: Placement,
+    cx: &mut Context<Monos>,
+) -> DockOpen {
+    match seat {
+        SeatId::Chief => monos.open_chief_panel_at(placement, cx),
+        SeatId::Mono(id) => monos.open_floating_at(id.clone(), placement, cx),
+    }
+}
+
+fn bounds_of(rect: Rect) -> Bounds<gpui::Pixels> {
+    Bounds {
+        origin: point(px(rect.x), px(rect.y)),
+        size: size(px(rect.w), px(rect.h)),
+    }
+}
+
+/// Applies one step to the windows. Only what changed is touched: the ghost
+/// gets no `setFrame` when less than 1 px remains (the frame is `None` then),
+/// and the real panel only changes `alphaValue` and, under reduced motion, its
+/// origin: its size is never animated (8.2).
+fn apply_step(step: &Step, cx: &mut App) {
+    let platform = platform::platform();
+    if let Some(ghost) = step.ghost {
+        let _ = ghost.update(cx, |_, window, _| {
+            if let Some(rect) = step.frame.ghost {
+                platform.set_frame(window, bounds_of(rect));
+            }
+            if let Some(visible) = step.ghost_visible {
+                platform.set_visible(window, visible);
+            }
+        });
+    }
+    if let Some(panel) = step.panel {
+        let _ = panel.update(cx, |_, window, _| {
+            platform.set_alpha(window, step.frame.panel_alpha);
+            if step.reduced {
+                let (dx, dy) = step.frame.panel_offset;
+                platform.set_origin(window, step.place.x + dx, step.place.y + dy);
+            }
+        });
     }
 }

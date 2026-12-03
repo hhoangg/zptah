@@ -1,0 +1,549 @@
+//! The motion of the panel that opens from a seat (spec 8.2, 9, 10.2). Pure
+//! math: the controller feeds it elapsed time and applies the [`Frame`] it
+//! returns. Nothing here reads the clock or the OS, so every test drives it with
+//! explicit steps.
+//!
+//! Progress `p` runs from 0 (the ghost is the seat) to 1 (the ghost is the
+//! panel). Opening aims at 1 with the open spring, closing aims at 0 with the
+//! close spring. A click during an animation only changes the aim: the position
+//! and the velocity carry over, so nothing queues.
+use super::motion::{
+    CLOSE, CONTENT_FADE_AT, OPEN, REDUCED_FADE_MS, REDUCED_TRANSLATE_PX, Reduced, Spring,
+};
+use super::placement::{Edge, Rect, ghost_rect};
+
+/// A ghost frame is not set while the next one is closer than this to the last
+/// applied one, and the animation ends once the ghost is this close to its
+/// target (spec 8.2: no `setFrame` when less than 1 px remains).
+pub(crate) const MIN_FRAME_STEP_PX: f32 = 1.;
+/// Slower than this (progress per second) counts as at rest.
+const REST_SPEED: f32 = 0.05;
+/// A step is split so the integration stays stable at any frame time.
+const MAX_SUBSTEP: f32 = 1. / 240.;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SpringState {
+    pub pos: f32,
+    pub vel: f32,
+}
+
+/// Advances a unit-mass spring by `dt` seconds towards `target`.
+pub(crate) fn spring_step(state: SpringState, target: f32, spring: Spring, dt: f32) -> SpringState {
+    let mut s = state;
+    let mut left = dt.max(0.);
+    while left > 0. {
+        let h = left.min(MAX_SUBSTEP);
+        let force = -spring.stiffness * (s.pos - target) - spring.damping * s.vel;
+        s.vel += force / spring.mass * h;
+        s.pos += s.vel * h;
+        left -= h;
+    }
+    s
+}
+
+/// The largest distance, in px, between a side of `a` and the same side of `b`.
+pub(crate) fn rect_distance(a: Rect, b: Rect) -> f32 {
+    (a.x - b.x)
+        .abs()
+        .max((a.y - b.y).abs())
+        .max((a.w - b.w).abs())
+        .max((a.h - b.h).abs())
+}
+
+/// Whether `next` is worth a `setFrame` after `applied`: not when it is less
+/// than 1 px away from what the window already has.
+pub(crate) fn needs_frame(applied: Option<Rect>, next: Rect) -> bool {
+    applied.is_none_or(|last| rect_distance(last, next) >= MIN_FRAME_STEP_PX)
+}
+
+/// How opaque the real panel is at progress `p`: it fades in over the last
+/// 14 percent of the open, and out over the first 14 percent of the close.
+pub(crate) fn panel_alpha(p: f32) -> f32 {
+    ((p - CONTENT_FADE_AT) / (1. - CONTENT_FADE_AT)).clamp(0., 1.)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Direction {
+    Opening,
+    Closing,
+}
+
+/// What to apply for one tick.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Frame {
+    /// Set the ghost window to this frame. `None`: leave it as it is.
+    pub ghost: Option<Rect>,
+    /// The ghost window is shown. False under reduced motion and once settled.
+    pub ghost_visible: bool,
+    /// `alphaValue` of the real panel.
+    pub panel_alpha: f32,
+    /// Reduced motion only: how far the real panel is translated from its
+    /// place, towards the seat (x, y in px). Zero otherwise.
+    pub panel_offset: (f32, f32),
+    /// A seat switch reached the point where the old content is gone: the
+    /// controller moves the real panel to the new seat now, while it is hidden.
+    pub swapped: bool,
+    /// The animation ended; nothing more to apply and no more ticks needed.
+    pub done: bool,
+}
+
+/// One open or close of the dock panel.
+#[derive(Clone, Debug)]
+pub(crate) struct PanelMotion {
+    /// Fade and translate instead of the ghost frame (10.2).
+    reduced: bool,
+    direction: Direction,
+    seat: Rect,
+    panel: Rect,
+    edge: Edge,
+    state: SpringState,
+    applied: Option<Rect>,
+    /// A seat switch: once the ghost is back in the current seat it opens
+    /// from this seat instead of ending.
+    next: Option<(Rect, Rect)>,
+}
+
+impl PanelMotion {
+    /// The panel opens out of `seat` into `panel`. `edge` is the dock's edge.
+    pub(crate) fn open(seat: Rect, panel: Rect, edge: Edge, motion: Reduced) -> Self {
+        Self {
+            reduced: !motion.ghost_frame(),
+            direction: Direction::Opening,
+            seat,
+            panel,
+            edge,
+            state: SpringState { pos: 0., vel: 0. },
+            applied: None,
+            next: None,
+        }
+    }
+
+    /// Whether this motion is the reduced fade, decided when it started.
+    pub(crate) fn is_reduced(&self) -> bool {
+        self.reduced
+    }
+
+    pub(crate) fn direction(&self) -> Direction {
+        self.direction
+    }
+
+    pub(crate) fn progress(&self) -> f32 {
+        self.state.pos
+    }
+
+    /// A click during the animation: aim the other way from where it is.
+    pub(crate) fn retarget(&mut self, direction: Direction) {
+        self.direction = direction;
+        self.next = None;
+    }
+
+    /// Another seat was clicked while this panel is open: shrink into the
+    /// current seat, then grow from `seat` into `panel`.
+    pub(crate) fn switch_to(&mut self, seat: Rect, panel: Rect) {
+        self.direction = Direction::Closing;
+        self.next = Some((seat, panel));
+    }
+
+    /// The same panel moved to another seat with no animation in between
+    /// (the dock moved, or the display changed): only the geometry changes.
+    pub(crate) fn set_geometry(&mut self, seat: Rect, panel: Rect, edge: Edge) {
+        self.seat = seat;
+        self.panel = panel;
+        self.edge = edge;
+    }
+
+    fn target(&self) -> f32 {
+        match self.direction {
+            Direction::Opening => 1.,
+            Direction::Closing => 0.,
+        }
+    }
+
+    fn spring(&self) -> Spring {
+        match self.direction {
+            Direction::Opening => OPEN,
+            Direction::Closing => CLOSE,
+        }
+    }
+
+    /// Where the real panel is translated to, towards the seat, under reduced
+    /// motion. The panel sits on the side of the dock that faces the centre.
+    fn offset(&self, p: f32) -> (f32, f32) {
+        let away = (1. - p) * REDUCED_TRANSLATE_PX;
+        match self.edge {
+            Edge::Right => (away, 0.),
+            Edge::Left => (-away, 0.),
+        }
+    }
+
+    /// Steps the animation by `dt` seconds and says what to apply.
+    pub(crate) fn advance(&mut self, dt: f32) -> Frame {
+        if self.reduced {
+            return self.advance_reduced(dt);
+        }
+        let target = self.target();
+        self.state = spring_step(self.state, target, self.spring(), dt);
+        let p = self.state.pos;
+        let rect = ghost_rect(self.seat, self.panel, p);
+        let aim = if target == 1. { self.panel } else { self.seat };
+        let settled =
+            rect_distance(rect, aim) < MIN_FRAME_STEP_PX && self.state.vel.abs() < REST_SPEED;
+        if settled {
+            if self.direction == Direction::Closing
+                && let Some((seat, panel)) = self.next.take()
+            {
+                // Back in the old seat: grow from the new one.
+                self.seat = seat;
+                self.panel = panel;
+                self.direction = Direction::Opening;
+                self.state = SpringState { pos: 0., vel: 0. };
+                let start = ghost_rect(self.seat, self.panel, 0.);
+                self.applied = Some(start);
+                return Frame {
+                    ghost: Some(start),
+                    ghost_visible: true,
+                    panel_alpha: 0.,
+                    panel_offset: (0., 0.),
+                    swapped: true,
+                    done: false,
+                };
+            }
+            // Less than 1 px remains: no further `setFrame`.
+            self.state = SpringState {
+                pos: target,
+                vel: 0.,
+            };
+            return Frame {
+                ghost: None,
+                ghost_visible: false,
+                panel_alpha: target,
+                panel_offset: (0., 0.),
+                swapped: false,
+                done: true,
+            };
+        }
+        // No `setFrame` while less than 1 px remains to the target, or when the
+        // window already has this frame to within 1 px.
+        let ghost = (rect_distance(rect, aim) >= MIN_FRAME_STEP_PX
+            && needs_frame(self.applied, rect))
+        .then_some(rect);
+        if let Some(rect) = ghost {
+            self.applied = Some(rect);
+        }
+        Frame {
+            ghost,
+            ghost_visible: true,
+            panel_alpha: panel_alpha(p),
+            panel_offset: (0., 0.),
+            swapped: false,
+            done: false,
+        }
+    }
+
+    /// Reduced motion (10.2): no ghost, no spring. The panel fades linearly
+    /// over `REDUCED_FADE_MS` and slides `REDUCED_TRANSLATE_PX` into place.
+    fn advance_reduced(&mut self, dt: f32) -> Frame {
+        let step = dt.max(0.) / (REDUCED_FADE_MS as f32 / 1000.);
+        let p = match self.direction {
+            Direction::Opening => (self.state.pos + step).min(1.),
+            Direction::Closing => (self.state.pos - step).max(0.),
+        };
+        self.state = SpringState { pos: p, vel: 0. };
+        let done = p == self.target();
+        if done
+            && self.direction == Direction::Closing
+            && let Some((seat, panel)) = self.next.take()
+        {
+            self.seat = seat;
+            self.panel = panel;
+            self.direction = Direction::Opening;
+            return Frame {
+                ghost: None,
+                ghost_visible: false,
+                panel_alpha: 0.,
+                panel_offset: self.offset(0.),
+                swapped: true,
+                done: false,
+            };
+        }
+        Frame {
+            ghost: None,
+            ghost_visible: false,
+            panel_alpha: p,
+            panel_offset: self.offset(p),
+            swapped: false,
+            done,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FRAME: f32 = 1. / 60.;
+
+    fn seat() -> Rect {
+        Rect::new(956., 300., 44., 44.)
+    }
+
+    fn panel() -> Rect {
+        Rect::new(504., 120., 440., 560.)
+    }
+
+    fn other_seat() -> Rect {
+        Rect::new(956., 500., 44., 44.)
+    }
+
+    fn other_panel() -> Rect {
+        Rect::new(504., 240., 440., 560.)
+    }
+
+    /// Runs `motion` frame by frame until it is done; the frames it produced.
+    fn run(motion: &mut PanelMotion) -> Vec<Frame> {
+        let mut frames = Vec::new();
+        for _ in 0..2_000 {
+            let frame = motion.advance(FRAME);
+            frames.push(frame);
+            if frame.done {
+                return frames;
+            }
+        }
+        panic!("the animation never settled");
+    }
+
+    #[test]
+    fn the_spring_settles_on_its_target() {
+        let mut s = SpringState { pos: 0., vel: 0. };
+        for _ in 0..600 {
+            s = spring_step(s, 1., OPEN, FRAME);
+        }
+        assert!((s.pos - 1.).abs() < 1e-3, "{s:?}");
+        assert!(s.vel.abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_open_spring_overshoots_a_little_and_the_close_spring_does_not() {
+        let mut open = SpringState { pos: 0., vel: 0. };
+        let mut close = SpringState { pos: 1., vel: 0. };
+        let mut top: f32 = 0.;
+        let mut bottom: f32 = 1.;
+        for _ in 0..600 {
+            open = spring_step(open, 1., OPEN, FRAME);
+            close = spring_step(close, 0., CLOSE, FRAME);
+            top = top.max(open.pos);
+            bottom = bottom.min(close.pos);
+        }
+        assert!(top > 1. && top < 1.1, "{top}");
+        // 280/33 is critically damped or close to it: no visible undershoot.
+        assert!(bottom > -0.01, "{bottom}");
+    }
+
+    #[test]
+    fn a_step_is_the_same_whether_it_is_one_or_two_halves() {
+        let start = SpringState { pos: 0.2, vel: 1. };
+        let whole = spring_step(start, 1., OPEN, 1. / 30.);
+        let halves = spring_step(spring_step(start, 1., OPEN, 1. / 60.), 1., OPEN, 1. / 60.);
+        assert!((whole.pos - halves.pos).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_frame_less_than_one_px_from_the_applied_one_is_not_set() {
+        let a = Rect::new(10., 10., 100., 100.);
+        assert!(needs_frame(None, a));
+        assert!(!needs_frame(Some(a), a));
+        assert!(!needs_frame(Some(a), Rect::new(10.9, 10., 100., 100.)));
+        assert!(!needs_frame(Some(a), Rect::new(10., 10., 100., 100.99)));
+        assert!(needs_frame(Some(a), Rect::new(11., 10., 100., 100.)));
+        assert!(needs_frame(Some(a), Rect::new(10., 10., 99., 100.)));
+    }
+
+    #[test]
+    fn no_frame_is_set_once_less_than_one_px_remains() {
+        let mut m = PanelMotion::open(seat(), panel(), Edge::Right, Reduced::new(false));
+        let frames = run(&mut m);
+        for frame in &frames {
+            if let Some(rect) = frame.ghost {
+                assert!(
+                    rect_distance(rect, panel()) >= MIN_FRAME_STEP_PX,
+                    "set a frame {rect:?} less than 1 px from the panel"
+                );
+            }
+        }
+        let last = frames.last().unwrap();
+        assert!(last.done);
+        assert!(last.ghost.is_none(), "the final tick sets no frame");
+        assert!(!last.ghost_visible, "the ghost is ordered out at the end");
+        assert_eq!(last.panel_alpha, 1.);
+    }
+
+    #[test]
+    fn consecutive_frames_differ_by_at_least_one_px() {
+        let mut m = PanelMotion::open(seat(), panel(), Edge::Right, Reduced::new(false));
+        let set: Vec<Rect> = run(&mut m).iter().filter_map(|f| f.ghost).collect();
+        assert!(set.len() > 5);
+        for pair in set.windows(2) {
+            assert!(rect_distance(pair[0], pair[1]) >= MIN_FRAME_STEP_PX);
+        }
+    }
+
+    #[test]
+    fn the_ghost_leaves_the_seat_and_ends_on_the_panel() {
+        let mut m = PanelMotion::open(seat(), panel(), Edge::Right, Reduced::new(false));
+        let first = m.advance(FRAME);
+        let start = first.ghost.expect("the first tick sets the first frame");
+        // The seat-side edge stays with the seat while the rect grows.
+        assert!((start.right() - seat().right()).abs() < 20.);
+        assert!(start.w > seat().w && start.w < panel().w);
+        assert!(first.ghost_visible);
+        assert_eq!(first.panel_alpha, 0.);
+        let frames = run(&mut m);
+        assert!(frames.last().unwrap().done);
+        assert!((m.progress() - 1.).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_real_panel_fades_in_only_after_86_percent() {
+        assert_eq!(panel_alpha(0.), 0.);
+        assert_eq!(panel_alpha(0.86), 0.);
+        assert!(panel_alpha(0.9) > 0. && panel_alpha(0.9) < 1.);
+        assert_eq!(panel_alpha(1.), 1.);
+        assert_eq!(panel_alpha(1.04), 1.);
+        let mut m = PanelMotion::open(seat(), panel(), Edge::Right, Reduced::new(false));
+        for frame in run(&mut m) {
+            if frame.done {
+                continue;
+            }
+            // The alpha follows the progress at every tick.
+            assert!(frame.panel_alpha >= 0. && frame.panel_alpha <= 1.);
+        }
+    }
+
+    #[test]
+    fn closing_shrinks_back_into_the_seat_and_hides_the_panel() {
+        let mut m = PanelMotion::open(seat(), panel(), Edge::Right, Reduced::new(false));
+        run(&mut m);
+        m.retarget(Direction::Closing);
+        let first = m.advance(FRAME);
+        assert!(first.ghost_visible);
+        let frames = run(&mut m);
+        let last = frames.last().unwrap();
+        assert!(last.done);
+        assert_eq!(last.panel_alpha, 0.);
+        assert!(!last.ghost_visible);
+        for frame in std::iter::once(&first).chain(&frames) {
+            if let Some(rect) = frame.ghost {
+                assert!(rect_distance(rect, seat()) >= MIN_FRAME_STEP_PX);
+            }
+        }
+        assert!(m.progress().abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_click_during_the_open_retargets_from_where_the_spring_is() {
+        let mut m = PanelMotion::open(seat(), panel(), Edge::Right, Reduced::new(false));
+        for _ in 0..8 {
+            m.advance(FRAME);
+        }
+        let before = m.progress();
+        assert!(before > 0. && before < 1.);
+        m.retarget(Direction::Closing);
+        assert_eq!(m.direction(), Direction::Closing);
+        // No jump: the next position is one small step from the old one.
+        m.advance(FRAME);
+        assert!((m.progress() - before).abs() < 0.2);
+        run(&mut m);
+        assert!(m.progress().abs() < 1e-6);
+    }
+
+    #[test]
+    fn switching_seats_shrinks_into_the_first_and_grows_from_the_second() {
+        let mut m = PanelMotion::open(seat(), panel(), Edge::Right, Reduced::new(false));
+        run(&mut m);
+        m.switch_to(other_seat(), other_panel());
+        let mut grew_from_b = false;
+        let mut finished = false;
+        let mut swaps = 0;
+        for _ in 0..4_000 {
+            let frame = m.advance(FRAME);
+            if frame.swapped {
+                swaps += 1;
+                assert_eq!(frame.panel_alpha, 0., "swapped while the panel is hidden");
+            }
+            if let Some(rect) = frame.ghost
+                && rect.y >= other_seat().y - 1.
+                && m.direction() == Direction::Opening
+            {
+                grew_from_b = true;
+            }
+            if frame.done {
+                finished = true;
+                break;
+            }
+        }
+        assert!(finished);
+        assert_eq!(swaps, 1);
+        assert!(grew_from_b, "the ghost grew out of the second seat");
+        assert!((m.progress() - 1.).abs() < 1e-6);
+    }
+
+    #[test]
+    fn reduced_motion_has_no_ghost_and_no_spring() {
+        let mut m = PanelMotion::open(seat(), panel(), Edge::Right, Reduced::new(true));
+        let frames = run(&mut m);
+        for frame in &frames {
+            assert!(frame.ghost.is_none());
+            assert!(!frame.ghost_visible);
+        }
+        assert!(frames.last().unwrap().done);
+    }
+
+    #[test]
+    fn reduced_motion_fades_over_120_ms_and_slides_24_px_into_place() {
+        let mut m = PanelMotion::open(seat(), panel(), Edge::Right, Reduced::new(true));
+        let start = m.advance(0.);
+        assert_eq!(start.panel_alpha, 0.);
+        assert_eq!(start.panel_offset, (24., 0.));
+        let half = m.advance(0.06);
+        assert!((half.panel_alpha - 0.5).abs() < 1e-4);
+        assert!((half.panel_offset.0 - 12.).abs() < 1e-3);
+        assert!(!half.done);
+        let end = m.advance(0.06);
+        assert_eq!(end.panel_alpha, 1.);
+        assert_eq!(end.panel_offset, (0., 0.));
+        assert!(end.done);
+    }
+
+    #[test]
+    fn reduced_motion_slides_towards_the_seat_side() {
+        let mut left = PanelMotion::open(seat(), panel(), Edge::Left, Reduced::new(true));
+        assert_eq!(left.advance(0.).panel_offset, (-24., 0.));
+    }
+
+    #[test]
+    fn reduced_motion_closes_with_the_reverse() {
+        let mut m = PanelMotion::open(seat(), panel(), Edge::Right, Reduced::new(true));
+        m.advance(1.);
+        m.retarget(Direction::Closing);
+        let half = m.advance(0.06);
+        assert!((half.panel_alpha - 0.5).abs() < 1e-4);
+        assert!(!half.done);
+        let end = m.advance(0.06);
+        assert_eq!(end.panel_alpha, 0.);
+        assert_eq!(end.panel_offset, (24., 0.));
+        assert!(end.done);
+    }
+
+    #[test]
+    fn reduced_motion_switch_fades_out_then_in_at_the_new_seat() {
+        let mut m = PanelMotion::open(seat(), panel(), Edge::Right, Reduced::new(true));
+        m.advance(1.);
+        m.switch_to(other_seat(), other_panel());
+        let out = m.advance(0.12);
+        assert_eq!(out.panel_alpha, 0.);
+        assert!(out.swapped, "the panel moves to the new seat while hidden");
+        assert!(!out.done, "it opens again at the new seat");
+        assert_eq!(m.direction(), Direction::Opening);
+        assert!(m.advance(0.12).done);
+    }
+}

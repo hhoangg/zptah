@@ -7,7 +7,7 @@ use super::displays::{DisplayId, DisplayInfo, resolve_display};
 use super::model::{SeatId, SeatInput};
 use super::placement::{Rect, dock_rect};
 use super::settings::DockPrefs;
-use super::status::{FailureFacts, FailureMark, refresh};
+use super::status::{FailureFacts, FailureMark, LastTurn, refresh};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// One seat as `Monos` reports it. `input.flags.failed` is left false: the
@@ -19,6 +19,12 @@ pub(crate) struct SeatSnapshot {
     pub outbox_errors: BTreeSet<String>,
     pub working: bool,
     pub usage_limit: bool,
+    /// (a) how the last finished turn of the seat's own chat ended.
+    pub last_turn: Option<LastTurn>,
+    /// (a) how many turns of the seat's own chat have finished.
+    pub turns_done: u32,
+    /// (d) ids of the non-dismissed launches of this seat that are failed.
+    pub failed_launches: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -68,7 +74,9 @@ impl Failures {
             outbox_errors: seat.outbox_errors.clone(),
             usage_limit: seat.usage_limit,
             working: seat.working,
-            ..Default::default()
+            last_turn: seat.last_turn.clone(),
+            turns_done: seat.turns_done,
+            failed_launches: seat.failed_launches.clone(),
         }
     }
 
@@ -176,7 +184,18 @@ mod tests {
             outbox_errors: BTreeSet::new(),
             working: false,
             usage_limit: false,
+            last_turn: None,
+            turns_done: 0,
+            failed_launches: BTreeSet::new(),
         }
+    }
+
+    /// A seat whose `turns` turns have finished, the last one ending with `status`.
+    fn after_turn(id: &str, turns: u32, status: &str) -> SeatSnapshot {
+        let mut seat = snap(id);
+        seat.turns_done = turns;
+        seat.last_turn = Some(crate::agent_dock::status::last_turn_of(status));
+        seat
     }
 
     fn failed_set(ids: &[&str]) -> HashSet<String> {
@@ -250,6 +269,69 @@ mod tests {
         assert!(f.failed("a", &seat));
         f.acknowledge("a", &seat);
         assert!(!f.failed("a", &seat));
+    }
+
+    #[test]
+    fn a_failed_chat_turn_shows_the_dot_a_success_or_a_stop_does_not() {
+        let mut f = Failures::default();
+        f.observe_reports(&failed_set(&[]));
+        assert!(f.failed("a", &after_turn("a", 1, "The provider exited with code 1")));
+        assert!(!f.failed("b", &after_turn("b", 1, "Ready")));
+        assert!(!f.failed("c", &after_turn("c", 1, "Stopped by you")));
+        assert!(!f.failed("d", &snap("d")), "no turn finished yet");
+        // The next successful turn clears it.
+        assert!(!f.failed("a", &after_turn("a", 2, "Ready")));
+    }
+
+    #[test]
+    fn a_failed_turn_that_ended_on_the_usage_limit_is_not_failed() {
+        let mut f = Failures::default();
+        let mut seat = after_turn("a", 1, "Usage limit reached");
+        seat.usage_limit = true;
+        assert!(!f.failed("a", &seat));
+    }
+
+    #[test]
+    fn a_failed_launch_shows_the_dot_until_it_is_gone_or_acknowledged() {
+        let mut f = Failures::default();
+        let mut seat = snap("a");
+        seat.failed_launches.insert("7".into());
+        assert!(f.failed("a", &seat));
+        f.acknowledge("a", &seat);
+        assert!(!f.failed("a", &seat));
+        // A newer failed launch shows again while the old one still holds.
+        seat.failed_launches.insert("8".into());
+        assert!(f.failed("a", &seat));
+        // The launches are dismissed: nothing holds any more.
+        seat.failed_launches.clear();
+        assert!(!f.failed("a", &seat));
+    }
+
+    #[test]
+    fn acknowledging_clears_every_failed_source_at_once() {
+        let mut f = Failures::default();
+        f.observe_reports(&failed_set(&["a"]));
+        let mut seat = after_turn("a", 3, "boom");
+        seat.outbox_errors.insert("m1".into());
+        seat.failed_launches.insert("7".into());
+        // (a), (b), (c) and (d) all hold.
+        assert!(f.failed("a", &seat));
+        f.acknowledge("a", &seat);
+        assert!(!f.failed("a", &seat));
+        // Each source brings the dot back on its own, once it is newer.
+        let mut newer = seat.clone();
+        newer.turns_done = 4;
+        assert!(f.failed("a", &newer), "a newer failed turn");
+        f.acknowledge("a", &newer);
+        newer.outbox_errors.insert("m2".into());
+        assert!(f.failed("a", &newer), "a newer outbox error");
+        f.acknowledge("a", &newer);
+        newer.failed_launches.insert("9".into());
+        assert!(f.failed("a", &newer), "a newer failed launch");
+        f.acknowledge("a", &newer);
+        f.observe_reports(&failed_set(&[]));
+        f.observe_reports(&failed_set(&["a"]));
+        assert!(f.failed("a", &newer), "a newer failed report");
     }
 
     #[test]

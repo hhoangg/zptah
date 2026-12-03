@@ -117,6 +117,17 @@ pub(crate) fn dock_rect(
     Rect::new(x, offset_to_y(work, h, offset), w, h)
 }
 
+/// The rect of the seat at `index` in the dock window `dock`: the view puts the
+/// first seat half the padding below the top, one slot per seat. A seat that
+/// the column has scrolled out of view is clamped to the dock, so the ghost
+/// still leaves from the dock's edge.
+pub(crate) fn seat_rect(dock: Rect, index: usize, scale: f32) -> Rect {
+    let slot = SLOT * scale;
+    let y = dock.y + PADDING * 0.5 * scale + index as f32 * slot;
+    let y = clamp_lo(y, dock.y, dock.bottom() - slot);
+    Rect::new(dock.x, y, dock.w.min(slot), slot.min(dock.h))
+}
+
 /// `value` clamped to `lo..=hi`; when the range is empty, `lo` wins.
 fn clamp_lo(value: f32, lo: f32, hi: f32) -> f32 {
     value.min(hi).max(lo)
@@ -173,6 +184,22 @@ pub(crate) fn hover_card_rect(work: Rect, seat: Rect, edge: Edge, card: Size) ->
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn seat_rect_follows_the_view_layout_and_stays_in_the_dock() {
+        let dock = Rect::new(956., 100., 44., 3. * SLOT + PADDING);
+        let first = seat_rect(dock, 0, 1.);
+        assert_eq!((first.x, first.y), (956., 100. + PADDING * 0.5));
+        assert_eq!((first.w, first.h), (SLOT, SLOT));
+        assert_eq!(seat_rect(dock, 2, 1.).y, 100. + PADDING * 0.5 + 2. * SLOT);
+        // A seat scrolled below the dock sits at its bottom edge.
+        let far = seat_rect(dock, 50, 1.);
+        assert_eq!(far.bottom(), dock.bottom());
+        assert!(dock.contains_rect(&far));
+        // Scaled.
+        let big = Rect::new(900., 0., 44. * 1.4, (3. * SLOT + PADDING) * 1.4);
+        assert!((seat_rect(big, 1, 1.4).y - (PADDING * 0.5 * 1.4 + SLOT * 1.4)).abs() < 1e-3);
+    }
+
     use super::*;
 
     /// A 1440x900 display with a 25 px menu bar on top and a 70 px Dock below.
