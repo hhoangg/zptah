@@ -11,7 +11,7 @@ use super::placement::{Rect, Size, hover_card_rect};
 use super::platform;
 use gpui::{
     App, Context, Hsla, IntoElement, ParentElement, Render, Styled, Window, WindowBounds,
-    WindowKind, WindowOptions, div, point, prelude::*, px, size,
+    WindowKind, WindowOptions, div, prelude::*, px,
 };
 use std::time::Duration;
 
@@ -460,13 +460,7 @@ impl AgentDock {
                         cx.notify();
                     }
                     let platform = platform::platform();
-                    platform.set_frame(
-                        window,
-                        gpui::Bounds {
-                            origin: point(px(rect.x), px(rect.y)),
-                            size: size(px(rect.w), px(rect.h)),
-                        },
-                    );
+                    super::set_window_frame(window, rect, cx);
                     platform.set_visible(window, true);
                 });
             });

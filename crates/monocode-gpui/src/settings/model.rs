@@ -644,6 +644,12 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "reset position dock move drag default middle",
     ),
     (
+        "agent-dock-monos",
+        Section::AgentDock,
+        "Agent Dock seats",
+        "seats seat monos mono list sidebar",
+    ),
+    (
         "show-archived",
         Section::Archive,
         "Show archived in the sidebar",
@@ -746,6 +752,24 @@ mod tests {
                     .iter()
                     .all(|r| r.section != Section::AgentDock),
                 "{query}: hidden where it does not"
+            );
+        }
+        // The Seats row is found by its own name and its words, and only where
+        // the dock exists.
+        for query in ["seats", "seat", "agent dock seats"] {
+            let found = search_on(query, "X11", true);
+            assert!(
+                found
+                    .iter()
+                    .any(|r| r.section == Section::AgentDock
+                        && r.setting == Some("agent-dock-monos")),
+                "{query}: {found:?}"
+            );
+            assert!(
+                search_on(query, "X11", false)
+                    .iter()
+                    .all(|r| r.setting != Some("agent-dock-monos")),
+                "{query}: hidden where the dock does not exist"
             );
         }
         let page = search_on("agent dock", "X11", true)

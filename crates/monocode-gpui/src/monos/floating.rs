@@ -812,7 +812,7 @@ impl Monos {
                     // Hidden and in place before it is shown (8.2).
                     let platform = crate::agent_dock::platform::platform();
                     platform.set_alpha(window, if dock.start_hidden { 0. } else { 1. });
-                    platform.set_frame(window, dock_bounds(dock.panel));
+                    crate::agent_dock::set_window_frame(window, dock.panel, cx);
                     view.shown = true;
                     if view.selected != id {
                         view.select(id, window, cx);

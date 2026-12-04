@@ -376,6 +376,32 @@ thread_local! {
     static CURRENT_ELEMENT_ARENA: Cell<Option<*const RefCell<Arena>>> = const { Cell::new(None) };
 }
 
+/// Where a pointer that just left a window of `size` is remembered. A point on
+/// the window's own edge or inside it (the platform reports an exit at the edge
+/// the pointer crossed, `0` on the top and left sides) would still hit-test as
+/// inside, because bounds include their near edges. Such a point moves one
+/// pixel past the nearest edge; a point already outside stays.
+fn position_outside(position: Point<Pixels>, size: Size<Pixels>) -> Point<Pixels> {
+    let (x, y) = (position.x, position.y);
+    if x < px(0.) || y < px(0.) || x >= size.width || y >= size.height {
+        return position;
+    }
+    let to_left = x;
+    let to_top = y;
+    let to_right = size.width - x;
+    let to_bottom = size.height - y;
+    let nearest = to_left.min(to_top).min(to_right).min(to_bottom);
+    if nearest == to_left {
+        point(px(-1.), y)
+    } else if nearest == to_top {
+        point(x, px(-1.))
+    } else if nearest == to_right {
+        point(size.width, y)
+    } else {
+        point(x, size.height)
+    }
+}
+
 /// Whether a window draw is currently in progress on this thread.
 ///
 /// This holds exactly while an `ElementArenaScope` is active: nested scopes
@@ -5751,7 +5777,11 @@ impl Window {
                 // Monocode: remember where the pointer left. Without it every
                 // later draw hit-tests the stale last in-window position, which
                 // sets hover again right after the exit cleared it.
-                self.mouse_position = mouse_exited.position;
+                //
+                // A pointer that leaves across the top or left edge is reported
+                // at 0 on that axis, which `Bounds::contains` counts as inside
+                // (only the far edges are exclusive), so it is pushed out.
+                self.mouse_position = position_outside(mouse_exited.position, self.viewport_size);
                 self.modifiers = mouse_exited.modifiers;
                 PlatformInput::MouseExited(mouse_exited)
             }

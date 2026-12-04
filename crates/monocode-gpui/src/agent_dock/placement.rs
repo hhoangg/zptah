@@ -162,7 +162,7 @@ fn clamp_lo(value: f32, lo: f32, hi: f32) -> f32 {
 
 /// The side padding of the shape around a seat rect (it is `SIDE_PAD` at the
 /// seat's own scale, and a seat is `SLOT` wide at 100 percent).
-fn side_pad(seat: Rect) -> f32 {
+pub(crate) fn side_pad(seat: Rect) -> f32 {
     SIDE_PAD * seat.w / SLOT
 }
 

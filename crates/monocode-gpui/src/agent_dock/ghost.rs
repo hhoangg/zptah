@@ -194,6 +194,10 @@ pub(crate) struct PanelMotion {
     /// A close that started in the middle of a seat switch shrinks from this
     /// body, while `panel` stays the real panel's place.
     shape_panel: Option<Rect>,
+    /// The dock shape's straight vertical extent `(top, bottom)`, when known:
+    /// the neck stays inside it, off the rounded corners, even for a seat the
+    /// column scrolled out and clamped to the shape's end.
+    shape_span: Option<(f32, f32)>,
 }
 
 impl PanelMotion {
@@ -213,7 +217,19 @@ impl PanelMotion {
             transfer: None,
             cap: 1.,
             shape_panel: None,
+            shape_span: None,
         }
+    }
+
+    /// Tells the motion where the dock shape starts and ends (its top below the
+    /// handle zone, and its bottom), so the neck keeps off the rounded corners.
+    /// Returns whether the span changed, so the resting neck needs a new scene.
+    pub(crate) fn set_shape_span(&mut self, span: (f32, f32)) -> bool {
+        let changed = self
+            .shape_span
+            .is_none_or(|old| (old.0 - span.0).abs() > 0.01 || (old.1 - span.1).abs() > 0.01);
+        self.shape_span = Some(span);
+        changed
     }
 
     /// Whether this motion is the reduced fade, decided when it started.
@@ -391,7 +407,7 @@ impl PanelMotion {
         if self.reduced || (!body && self.neck_hidden) {
             return None;
         }
-        let neck = neck::neck(seat, rect, self.edge, p, false);
+        let neck = neck::neck(seat, rect, self.edge, p, false, self.shape_span);
         neck::scene(seat, rect, body, neck)
     }
 
@@ -632,7 +648,7 @@ mod tests {
     }
 
     fn panel() -> Rect {
-        Rect::new(560., 120., PANEL_W, 560.)
+        Rect::new(550., 120., PANEL_W, 560.)
     }
 
     fn other_seat() -> Rect {
@@ -640,7 +656,7 @@ mod tests {
     }
 
     fn other_panel() -> Rect {
-        Rect::new(560., 240., PANEL_W, 560.)
+        Rect::new(550., 240., PANEL_W, 560.)
     }
 
     fn left_seat() -> Rect {
@@ -648,7 +664,7 @@ mod tests {
     }
 
     fn left_panel() -> Rect {
-        Rect::new(56., 120., PANEL_W, 560.)
+        Rect::new(66., 120., PANEL_W, 560.)
     }
 
     fn open_motion(edge: Edge) -> PanelMotion {
@@ -1207,8 +1223,12 @@ mod tests {
             let neck = scene.neck.expect("and a neck in it");
             let (at_seat, at_panel) = neck.thickness();
             assert!(at_seat > 10. && at_panel > at_seat, "{at_seat} {at_panel}");
-            // It reaches under the seat and into the panel's edge.
-            assert!(neck.seat_top.x > seat.x && neck.seat_top.x < seat.right());
+            // It starts at the shape's edge, short of the seat, and reaches
+            // into the panel's edge.
+            match edge {
+                Edge::Right => assert!(neck.seat_top.x < seat.x),
+                Edge::Left => assert!(neck.seat_top.x > seat.right()),
+            }
             match edge {
                 Edge::Right => assert!(neck.target_top.x < panel.right()),
                 Edge::Left => assert!(neck.target_top.x > panel.x),
@@ -1246,6 +1266,25 @@ mod tests {
         assert!(run(&mut m).iter().all(|f| f.scene.is_none()));
         m.retarget(Direction::Closing);
         assert!(run(&mut m).iter().all(|f| f.scene.is_none()));
+    }
+
+    #[test]
+    fn a_changed_shape_span_reports_a_change_and_thins_the_resting_neck() {
+        let mut m = open_motion(Edge::Right);
+        run(&mut m);
+        // The seat is the last one: the shape ends right below it.
+        let seat = seat();
+        assert!(m.set_shape_span((seat.y - 8., seat.bottom() + 8.)));
+        assert!(
+            !m.set_shape_span((seat.y - 8., seat.bottom() + 8.)),
+            "same span"
+        );
+        let before = m.resting_scene().unwrap().neck.unwrap().thickness().0;
+        // A seat below was deleted: the shape ends at the seat, closer than the
+        // corner radius allows.
+        assert!(m.set_shape_span((seat.y - 8., seat.bottom())));
+        let after = m.resting_scene().unwrap().neck.unwrap().thickness().0;
+        assert!(after < before - 0.5, "{before} -> {after}");
     }
 
     #[test]
