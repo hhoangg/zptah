@@ -502,12 +502,12 @@ impl Shell {
     /// The dock was dragged: keeps its offset for the display it is on.
     pub(super) fn save_dock_offset(
         &mut self,
-        display: crate::agent_dock::displays::DisplayId,
+        display: crate::agent_dock::displays::DisplayKey,
         offset: f32,
         cx: &mut Context<Self>,
     ) {
         let (_, displays) = crate::agent_dock::display_infos(cx);
-        let Some(current) = displays.iter().find(|d| d.id == display) else {
+        let Some(current) = crate::agent_dock::displays::match_key(&display, &displays) else {
             return;
         };
         self.workspace

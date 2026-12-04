@@ -416,7 +416,7 @@ mod tests {
     fn sink() -> (ActionSink, Rc<RefCell<Vec<DockAction>>>) {
         let seen = Rc::new(RefCell::new(Vec::new()));
         let log = seen.clone();
-        // Only seat clicks are logged here; the drag actions have their own tests.
+        // Only seat clicks are logged here; `all_actions` logs the drag actions too.
         let sink: ActionSink = Rc::new(move |action, _| {
             if matches!(action, DockAction::OpenPanel(_)) {
                 log.borrow_mut().push(action);
@@ -480,6 +480,32 @@ mod tests {
         cx.update(|cx| cx.set_reduce_motion(true));
         let (_view, cx) = cx.add_window_view(|_, _| DockView::new(sink, p, 1.));
         assert!(cx.debug_bounds("dock-badge-failed").is_none());
+    }
+
+    #[gpui::test]
+    fn pressing_moving_and_releasing_on_a_seat_sends_the_drag_actions(cx: &mut TestAppContext) {
+        let p = presentation(&[input("a", SeatFlags::default())]);
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let log = seen.clone();
+        let sink: ActionSink = Rc::new(move |action, _| log.borrow_mut().push(action));
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (_view, cx) = cx.add_window_view(|_, _| DockView::new(sink, p, 1.));
+        let start = cx.debug_bounds("dock-seat-a").unwrap().center();
+        let moved = gpui::point(start.x, start.y + px(30.));
+        cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(moved, MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(moved, MouseButton::Left, Default::default());
+        let actions = seen.borrow();
+        assert_eq!(
+            actions.first(),
+            Some(&DockAction::DragPress {
+                pointer_y: start.y.as_f32()
+            })
+        );
+        assert!(actions.contains(&DockAction::DragMove {
+            pointer_y: moved.y.as_f32()
+        }));
+        assert!(actions.contains(&DockAction::DragEnd));
     }
 
     #[gpui::test]

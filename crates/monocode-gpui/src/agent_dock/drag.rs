@@ -79,6 +79,11 @@ pub(crate) struct Drag {
     start_y: f32,
     follow: DragRelease,
     target: f32,
+    /// The top of the window as last applied (stretch included); the pointer
+    /// is measured against this, not against the spring's y.
+    frame_top: f32,
+    /// This press interrupted a dock still settling: it goes on to `settle_to`.
+    settle_to: Option<f32>,
     active: bool,
     released: bool,
 }
@@ -95,6 +100,8 @@ impl Drag {
             start_y: y,
             follow: DragRelease::new(y, 0., y),
             target: y,
+            frame_top: y,
+            settle_to: None,
             active: false,
             released: false,
         }
@@ -114,7 +121,7 @@ impl Drag {
         }
         // The window sits at the shown y, so the pointer's place on the
         // display is the shown y plus its place in the window.
-        let on_display = self.follow.position() + pointer_y;
+        let on_display = self.frame_top + pointer_y;
         let wanted = on_display - self.grab;
         if !self.active {
             if (wanted - self.start_y).abs() < DRAG_THRESHOLD {
@@ -125,6 +132,33 @@ impl Drag {
         self.target = clamp_dock_y(self.work, self.dock_h, wanted);
         self.follow.retarget(self.target);
         Some(self.follow.advance(dt, reduced).0)
+    }
+
+    /// Records the top of the window frame the caller applied (the stretched
+    /// frame can start above the dock's own y).
+    pub(crate) fn set_frame_top(&mut self, top: f32) {
+        self.frame_top = top;
+    }
+
+    /// The work area or the dock height changed under the press: clamp again.
+    pub(crate) fn set_area(&mut self, work: Rect, dock_h: f32) {
+        self.work = work;
+        self.dock_h = dock_h;
+        self.target = clamp_dock_y(work, dock_h, self.target);
+        self.follow.retarget(self.target);
+    }
+
+    /// Marks this press as one that interrupted a settling dock whose rest
+    /// position was `rest`: if it turns out to be no drag, the dock settles on.
+    pub(crate) fn resume_settle(&mut self, rest: f32) {
+        self.settle_to = Some(rest);
+        self.target = rest;
+        self.follow.retarget(rest);
+    }
+
+    /// Whether a press that was no drag must carry on settling the dock.
+    pub(crate) fn must_settle(&self) -> bool {
+        !self.active && self.settle_to.is_some()
     }
 
     /// The button went up. Returns the offset (0..=1) to save, when the press
@@ -184,6 +218,8 @@ pub(crate) struct DragState {
     suppress_click: bool,
     /// Bumped by every press; a settle loop of an older press ends.
     generation: u64,
+    /// The display the press began on; the session ends if it changes.
+    display: Option<gpui::DisplayId>,
 }
 
 impl AgentDock {
@@ -206,9 +242,38 @@ impl AgentDock {
         self.drag.suppress_click = false;
         self.drag.generation = self.drag.generation.wrapping_add(1);
         self.drag.last_event = Some(Instant::now());
+        self.drag.display = geometry.display;
         // A press on a dock that is still settling continues from where it is.
-        let y = self.drag.session.as_ref().map_or(geometry.dock.y, Drag::y);
-        self.drag.session = Some(Drag::press(geometry.work, geometry.dock.h, y, pointer_y));
+        let previous = self
+            .drag
+            .session
+            .as_ref()
+            .map(|d| (d.y(), d.rest_y(), d.frame_top));
+        let y = previous.map_or(geometry.dock.y, |p| p.0);
+        let mut session = Drag::press(geometry.work, geometry.dock.h, y, pointer_y);
+        if let Some((_, rest, top)) = previous {
+            session.resume_settle(rest);
+            session.set_frame_top(top);
+        }
+        self.drag.session = Some(session);
+    }
+
+    /// Gives the session the work area and dock height as they are now. False
+    /// (and the session is dropped, the dock re-placed) when the display
+    /// changed under it.
+    fn refresh_drag_area(&mut self, cx: &mut Context<Self>) -> bool {
+        let same = self
+            .geometry
+            .is_some_and(|g| g.display == self.drag.display);
+        let Some(geometry) = self.geometry.filter(|_| same) else {
+            self.drag.session = None;
+            self.sync(cx);
+            return false;
+        };
+        if let Some(session) = self.drag.session.as_mut() {
+            session.set_area(geometry.work, geometry.dock.h);
+        }
+        true
     }
 
     pub(crate) fn drag_move(&mut self, pointer_y: f32, cx: &mut Context<Self>) {
@@ -219,6 +284,9 @@ impl AgentDock {
             .map_or(0., |last| now.saturating_duration_since(last).as_secs_f32())
             .min(MAX_STEP_SECS);
         self.drag.last_event = Some(now);
+        if self.drag.session.is_none() || !self.refresh_drag_area(cx) {
+            return;
+        }
         let reduced = Reduced::new(cx.reduce_motion());
         let Some(session) = self.drag.session.as_mut() else {
             return;
@@ -241,12 +309,24 @@ impl AgentDock {
         if session.is_released() {
             return;
         }
+        if !self.refresh_drag_area(cx) {
+            return;
+        }
+        let Some(session) = self.drag.session.as_mut() else {
+            return;
+        };
         let offset = session.release();
+        let settle = session.must_settle();
         if session.is_active() {
             self.drag.suppress_click = true;
         }
         let Some(offset) = offset else {
-            self.drag.session = None;
+            if settle {
+                // The press interrupted a settle and never became a drag.
+                self.start_settle(cx);
+            } else {
+                self.drag.session = None;
+            }
             return;
         };
         self.save_offset(offset, cx);
@@ -258,15 +338,15 @@ impl AgentDock {
         let Some(monos) = self.monos.upgrade() else {
             return;
         };
-        let (ids, _) = super::display_infos(cx);
-        let display = self
+        let (ids, infos) = super::display_infos(cx);
+        let key = self
             .geometry
             .and_then(|g| g.display)
-            .and_then(|id| ids.iter().position(|d| *d == id));
-        if let Some(display) = display {
-            monos.update(cx, |monos, cx| {
-                monos.dock_moved(display as super::displays::DisplayId, offset, cx)
-            });
+            .and_then(|id| ids.iter().position(|d| *d == id))
+            .and_then(|i| infos.get(i))
+            .map(|d| d.key.clone());
+        if let Some(key) = key {
+            monos.update(cx, |monos, cx| monos.dock_moved(key, offset, cx));
         }
     }
 
@@ -302,6 +382,9 @@ impl AgentDock {
             .map_or(0., |last| now.saturating_duration_since(last).as_secs_f32())
             .min(MAX_STEP_SECS);
         self.drag.last_event = Some(now);
+        if !self.refresh_drag_area(cx) {
+            return false;
+        }
         let reduced = Reduced::new(cx.reduce_motion());
         let Some(session) = self.drag.session.as_mut() else {
             return false;
@@ -335,6 +418,9 @@ impl AgentDock {
             (session.velocity(), session.stretch())
         };
         let frame = stretched_frame(dock, geometry.work, velocity, stretch);
+        if let Some(session) = self.drag.session.as_mut() {
+            session.set_frame_top(frame.y);
+        }
         let Some(handle) = self.window else {
             return;
         };
@@ -590,5 +676,75 @@ mod tests {
         let back = [a.clone(), info(7, Some("uuid-new"), 1440.)];
         assert_eq!(prefs.offset_for(&back, &back[1]), 1.);
         assert_eq!(prefs.offset_for(&back, &back[0]), 0.5);
+    }
+
+    #[test]
+    fn a_press_that_interrupts_a_settle_and_never_drags_settles_on() {
+        let mut d = drag_at(300., 20.);
+        d.pointer_moved(520., FRAME, FULL);
+        d.release();
+        for _ in 0..3 {
+            d.advance(FRAME, FULL);
+        }
+        let rest = d.rest_y();
+        // A new press on the moving dock, released without a drag.
+        let mut again = Drag::press(WORK, DOCK_H, d.y(), 20.);
+        again.resume_settle(rest);
+        assert_eq!(again.pointer_moved(21., FRAME, FULL), None);
+        assert_eq!(again.release(), None);
+        assert!(again.must_settle());
+        let mut moving = true;
+        let mut shown = again.y();
+        let mut steps = 0;
+        while moving {
+            (shown, moving) = again.advance(FRAME, FULL);
+            steps += 1;
+            assert!(steps < 2000);
+        }
+        assert_eq!(shown, rest);
+        assert_eq!(again.stretch(), 0.);
+    }
+
+    #[test]
+    fn a_plain_click_does_not_need_a_settle() {
+        let mut d = drag_at(300., 20.);
+        assert_eq!(d.release(), None);
+        assert!(!d.must_settle());
+    }
+
+    #[test]
+    fn the_target_tracks_the_pointer_while_the_frame_is_stretched() {
+        let mut d = drag_at(300., 20.);
+        let mut frame_top = 300.;
+        for i in 1..=30 {
+            let want = 300. + 6. * i as f32;
+            // The pointer on the display is where the dock should be plus the grab.
+            let pointer = want + 20. - frame_top;
+            if let Some(y) = d.pointer_moved(pointer, FRAME, FULL) {
+                let dock = Rect::new(1396., y, 44., DOCK_H);
+                let frame = stretched_frame(dock, WORK, d.velocity(), d.stretch());
+                frame_top = frame.y;
+                d.set_frame_top(frame_top);
+            }
+            if i > 2 {
+                assert!(
+                    (d.rest_y() - want).abs() < 1e-3,
+                    "{i}: {} vs {want}",
+                    d.rest_y()
+                );
+            }
+        }
+        assert!(d.stretch() > 0., "the test must run with stretch on");
+    }
+
+    #[test]
+    fn a_smaller_work_area_clamps_the_target_again() {
+        let mut d = drag_at(300., 20.);
+        d.pointer_moved(520., FRAME, FULL);
+        assert_eq!(d.rest_y(), WORK.bottom() - DOCK_H);
+        let small = Rect::new(0., 25., 1440., 500.);
+        d.set_area(small, DOCK_H);
+        assert_eq!(d.rest_y(), small.bottom() - DOCK_H);
+        assert_eq!(d.release(), Some(1.));
     }
 }

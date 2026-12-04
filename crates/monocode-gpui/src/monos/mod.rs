@@ -160,9 +160,9 @@ pub(crate) struct NodePathChanged(pub String);
 /// shell stores it and tells Settings.
 pub(crate) struct AgentDockToggled(pub bool);
 /// The Agent Dock was dragged along its edge: the shell stores the offset (0..=1) for that
-/// display (an index into `agent_dock::display_infos`).
+/// display (found again by uuid or bounds).
 pub(crate) struct AgentDockMoved {
-    pub display: crate::agent_dock::displays::DisplayId,
+    pub display: crate::agent_dock::displays::DisplayKey,
     pub offset: f32,
 }
 /// A Mono's chat has opened, so a paired phone can follow it.
@@ -500,7 +500,7 @@ impl Monos {
     /// The dock was dragged: the shell stores the offset for that display.
     pub(crate) fn dock_moved(
         &mut self,
-        display: crate::agent_dock::displays::DisplayId,
+        display: crate::agent_dock::displays::DisplayKey,
         offset: f32,
         cx: &mut Context<Self>,
     ) {

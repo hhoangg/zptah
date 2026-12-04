@@ -1691,7 +1691,7 @@ impl Shell {
         this.observations.push(cx.subscribe(
             &monos,
             |this, _, event: &crate::monos::AgentDockMoved, cx| {
-                this.save_dock_offset(event.display, event.offset, cx);
+                this.save_dock_offset(event.display.clone(), event.offset, cx);
             },
         ));
         this.observations.push(cx.subscribe(
