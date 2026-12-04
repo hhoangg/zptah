@@ -1,5 +1,7 @@
-//! The dock window's content (spec 6, 10.3 option C): the seat column, exactly
-//! as wide as a seat, so the window has no empty area to click through.
+//! The dock window's content (spec 6, 10.3 option C): one solid shape in the
+//! window frame color, flush against the screen edge, with the seat column on
+//! it and a drag handle arc above it (see `look`). The window is exactly as
+//! wide as a seat, so it has no empty area to click through.
 //!
 //! Seats move with the springs of `motion` (spec 9): appear, disappear,
 //! reorder, hover and press. A seat is never scaled as a div (that would
@@ -11,10 +13,11 @@ use super::drag::seat_spread;
 use super::edge_strip::{HoverSink, TuckLayer, TuckPose};
 use super::feed::failure_key;
 use super::hover_card::HoverEvent;
+use super::look;
 use super::model::{DockPresentation, Seat, SeatId};
 use super::motion::{Reduced, SeatMotions, SeatPose};
 use super::neck::{Neck, Scene};
-use super::placement::{AVATAR, PADDING, Point, Rect, SLOT};
+use super::placement::{AVATAR, Edge, HANDLE_ZONE, Point, Rect, SHAPE_PAD, SLOT};
 use super::status::{Badge, DockState};
 use crate::monos::avatar::avatar;
 use gpui::{
@@ -86,6 +89,13 @@ pub(crate) struct DockView {
     pressing: bool,
     /// Auto-hide: the tucked look and the hover hook (spec 9).
     tuck: TuckLayer,
+    /// The screen edge the dock is flush against; the shape, the handle and the
+    /// open indicator mirror with it.
+    edge: Edge,
+    /// The pointer is over the drag handle.
+    handle_hover: bool,
+    /// The dock is being dragged along its edge (set by the controller).
+    dragging: bool,
 }
 
 const AMBER: u32 = 0xf5a524;
@@ -118,7 +128,31 @@ impl DockView {
             stretch: 0.,
             pressing: false,
             tuck: TuckLayer::default(),
+            edge: Edge::Right,
+            handle_hover: false,
+            dragging: false,
         }
+    }
+
+    /// The screen edge the dock sits on.
+    pub(crate) fn with_edge(mut self, edge: Edge) -> Self {
+        self.edge = edge;
+        self
+    }
+
+    /// Returns whether the edge changed.
+    pub(crate) fn set_edge(&mut self, edge: Edge) -> bool {
+        let changed = self.edge != edge;
+        self.edge = edge;
+        changed
+    }
+
+    /// The dock is dragged along its edge now (or no longer). Returns whether
+    /// it changed, so the caller notifies only then.
+    pub(crate) fn set_dragging(&mut self, dragging: bool) -> bool {
+        let changed = self.dragging != dragging;
+        self.dragging = dragging;
+        changed
     }
 
     /// Reports the pointer entering and leaving the window, for auto-hide.
@@ -178,7 +212,8 @@ impl DockView {
             .text_size(px(9. * s))
             .text_color(rgb(0xffffff))
             .border_1()
-            .border_color(ring());
+            // A cut-out in the shape's color, so the badge reads on any avatar.
+            .border_color(look::dock_fill());
         match seat.badge {
             Badge::None => None,
             Badge::Bang => Some(
@@ -187,7 +222,7 @@ impl DockView {
                     .child("!")
                     .into_any_element(),
             ),
-            // A 1 px contrasting ring (base) tells it from the amber "!" without color alone.
+            // A 1 px cut-out (base) tells it from the amber "!" without color alone.
             Badge::RedDot => Some(
                 base.debug_selector(|| "dock-badge-failed".into())
                     .w(px(size * 0.7))
@@ -212,40 +247,84 @@ impl DockView {
         }
     }
 
-    /// One seat: a fixed slot (it takes the clicks at full size) holding the
-    /// circle, which is sized from the seat's current scale.
-    fn seat(&self, seat: &Seat, pose: &SeatPose, cx: &mut Context<Self>) -> AnyElement {
+    /// One seat: a fixed 44 px slot (it takes the clicks at full size) holding
+    /// the 40 px avatar, which is sized from the seat's current scale. There is
+    /// no circle and no outline: the avatar sits on the shape's own fill.
+    fn seat(
+        &self,
+        seat: &Seat,
+        pose: &SeatPose,
+        first_temporary: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let s = self.scale;
         let id = seat.id.clone();
         let key = pose.key.clone();
         let selector = format!("dock-seat-{key}");
-        // The circle's scale: appear and disappear times hover and press.
+        let avatar_selector = format!("dock-avatar-{key}");
+        // The avatar's scale: appear and disappear times hover, press and open.
         let k = s * pose.scale;
         let waiting = seat.state == DockState::Waiting;
-        let circle = (k > 0.01).then(|| {
+        let face = (k > 0.01).then(|| {
             div()
+                .debug_selector(move || avatar_selector.clone())
                 .relative()
                 .size(px(AVATAR * k))
-                .rounded_full()
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(face())
-                .border_2()
-                .border_color(if waiting { rgb(AMBER).into() } else { ring() })
                 .when(seat.state == DockState::Limit, |d| d.opacity(0.5))
                 .child(avatar(
                     &seat.mascot,
                     parse_color(&seat.color),
                     avatar_status(seat.state),
-                    AVATAR * 0.62 * k,
+                    AVATAR * k,
                     true,
                 ))
+                // The waiting signal is a status ring, not a generic outline.
+                .when(waiting, |d| {
+                    d.child(
+                        div()
+                            .debug_selector(|| "dock-waiting-ring".into())
+                            .absolute()
+                            .inset_0()
+                            .rounded_full()
+                            .border_2()
+                            .border_color(rgb(AMBER)),
+                    )
+                })
                 .children(Self::badge(seat, k))
+        });
+        let slot_box = Rect::new(0., 0., SLOT * s, SLOT * s);
+        let marker = (pose.present
+            && look::shows_marker(first_temporary == Some(key.as_str()), self.dragging))
+        .then(|| {
+            let r = look::marker_rect(slot_box, self.edge, s * pose.scale.min(1.));
+            div()
+                .debug_selector(|| "dock-temporary-marker".into())
+                .absolute()
+                .left(px(r.x))
+                .top(px(r.y))
+                .w(px(r.w))
+                .h(px(r.h))
+                .rounded_full()
+                .bg(crate::theme::content(0.4))
+        });
+        let indicator = (pose.present && seat.open).then(|| {
+            let r = look::indicator_rect(slot_box, self.edge, s);
+            div()
+                .debug_selector(|| "dock-open-indicator".into())
+                .absolute()
+                .left(px(r.x))
+                .top(px(r.y))
+                .w(px(r.w))
+                .h(px(r.h))
+                .rounded_full()
+                .bg(crate::theme::accent_color())
         });
         let count = self.presentation.seats.len();
         let spread = seat_spread(self.stretch, pose.index.round().max(0.) as usize, count);
-        let top = PADDING * 0.5 * s + pose.index * SLOT * s + spread;
+        let top = SHAPE_PAD * s + pose.index * SLOT * s + spread;
         let slot = div()
             .id(gpui::SharedString::from(selector.clone()))
             .debug_selector(move || selector.clone())
@@ -258,7 +337,9 @@ impl DockView {
             .flex()
             .items_center()
             .justify_center()
-            .children(circle);
+            .children(face)
+            .children(marker)
+            .children(indicator);
         if !pose.present {
             // A seat that left only shrinks away: no clicks, no hover.
             return slot.into_any_element();
@@ -268,79 +349,75 @@ impl DockView {
         let menu_id = id.clone();
         let up_key = key.clone();
         let out_key = key;
-        slot.cursor_pointer()
-            .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
-                let event = if *hovering {
-                    HoverEvent::Enter(hover_key.clone())
-                } else {
-                    HoverEvent::Leave(hover_key.clone())
-                };
-                (this.sink.clone())(DockAction::Hover(event), cx);
+        slot.cursor(if self.dragging {
+            gpui::CursorStyle::ClosedHand
+        } else {
+            gpui::CursorStyle::PointingHand
+        })
+        .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
+            let event = if *hovering {
+                HoverEvent::Enter(hover_key.clone())
+            } else {
+                HoverEvent::Leave(hover_key.clone())
+            };
+            (this.sink.clone())(DockAction::Hover(event), cx);
+            this.motion
+                .set_hover(&hover_key, *hovering, reduced_motion(cx));
+            if !*hovering {
                 this.motion
-                    .set_hover(&hover_key, *hovering, reduced_motion(cx));
-                if !*hovering {
-                    this.motion
-                        .set_pressed(&hover_key, false, reduced_motion(cx));
-                }
+                    .set_pressed(&hover_key, false, reduced_motion(cx));
+            }
+            cx.notify();
+        }))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, _, cx| {
+                // A click or the start of a drag: the card steps aside.
+                (this.sink.clone())(DockAction::Hover(HoverEvent::Click), cx);
+                this.motion.set_pressed(&down_key, true, reduced_motion(cx));
                 cx.notify();
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    // A click or the start of a drag: the card steps aside.
-                    (this.sink.clone())(DockAction::Hover(HoverEvent::Click), cx);
-                    this.motion.set_pressed(&down_key, true, reduced_motion(cx));
-                    cx.notify();
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    let sink = this.sink.clone();
-                    sink(DockAction::Hover(HoverEvent::Click), cx);
-                    sink(
-                        DockAction::ShowMenu {
-                            seat: Some(menu_id.clone()),
-                            at: event.position,
-                        },
-                        cx,
-                    );
-                    // The column behind the seat does not open a second menu.
-                    cx.stop_propagation();
-                }),
-            )
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    this.motion.set_pressed(&up_key, false, reduced_motion(cx));
-                    cx.notify();
-                }),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    this.motion.set_pressed(&out_key, false, reduced_motion(cx));
-                    cx.notify();
-                }),
-            )
-            .on_click({
-                let sink = self.sink.clone();
-                move |_, _, cx| sink(DockAction::OpenPanel(id.clone()), cx)
-            })
-            .into_any_element()
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                let sink = this.sink.clone();
+                sink(DockAction::Hover(HoverEvent::Click), cx);
+                sink(
+                    DockAction::ShowMenu {
+                        seat: Some(menu_id.clone()),
+                        at: event.position,
+                    },
+                    cx,
+                );
+                // The column behind the seat does not open a second menu.
+                cx.stop_propagation();
+            }),
+        )
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(move |this, _, _, cx| {
+                this.motion.set_pressed(&up_key, false, reduced_motion(cx));
+                cx.notify();
+            }),
+        )
+        .on_mouse_up_out(
+            MouseButton::Left,
+            cx.listener(move |this, _, _, cx| {
+                this.motion.set_pressed(&out_key, false, reduced_motion(cx));
+                cx.notify();
+            }),
+        )
+        .on_click({
+            let sink = self.sink.clone();
+            move |_, _, cx| sink(DockAction::OpenPanel(id.clone()), cx)
+        })
+        .into_any_element()
     }
 }
 
 fn reduced_motion(cx: &App) -> Reduced {
     Reduced::new(cx.reduce_motion())
-}
-
-fn face() -> Hsla {
-    if crate::theme::is_light() {
-        hsla(0., 0., 1., 0.96)
-    } else {
-        hsla(0.62, 0.15, 0.14, 0.96)
-    }
 }
 
 fn ring() -> Hsla {
@@ -364,6 +441,10 @@ impl Render for DockView {
             .map(|seat| failure_key(&seat.id))
             .collect();
         self.motion.sync(&keys, reduced);
+        for seat in &self.presentation.seats {
+            self.motion
+                .set_open(&failure_key(&seat.id), seat.open, reduced);
+        }
         // Spring time is the time between two frames; under reduced motion
         // nothing is stepped and the values already are at their end.
         let now = Instant::now();
@@ -389,21 +470,128 @@ impl Render for DockView {
         }
         self.known
             .retain(|key, _| poses.iter().any(|p| &p.key == key));
+        let first_temporary = look::first_temporary(&self.presentation.seats)
+            .map(|index| failure_key(&self.presentation.seats[index].id));
         let seats: Vec<AnyElement> = poses
             .iter()
             .filter_map(|pose| {
                 let seat = self.known.get(&pose.key)?.clone();
-                Some(self.seat(&seat, pose, cx))
+                Some(self.seat(&seat, pose, first_temporary.as_deref(), cx))
             })
             .collect();
-        let content_h = (keys.len() as f32 * SLOT + PADDING) * self.scale;
+        let s = self.scale;
+        let zone = HANDLE_ZONE * s;
+        let content_h = (keys.len() as f32 * SLOT + 2. * SHAPE_PAD) * s;
+        let edge = self.edge;
+        let radius = look::SHAPE_RADIUS * s;
+        // The one shape: the window below the handle zone, in the frame color.
+        let shape_paint = canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                let outline = look::shape_outline(
+                    bounds.size.width.as_f32(),
+                    bounds.size.height.as_f32(),
+                    radius,
+                    edge,
+                );
+                crate::visuals::paint_path(
+                    &outline,
+                    bounds.origin,
+                    1.,
+                    0.,
+                    true,
+                    look::dock_fill(),
+                    window,
+                );
+            },
+        )
+        .size_full();
+        let shape = div()
+            .debug_selector(|| "dock-shape".into())
+            .absolute()
+            .top(px(zone))
+            .left(px(0.))
+            .right(px(0.))
+            .bottom(px(0.))
+            .child(shape_paint);
+        // The drag handle: an arc over the shape that thickens on hover and
+        // while dragging. Its zone is the whole strip above the shape.
+        let state = look::handle_state(self.handle_hover, self.dragging);
+        let stroke = look::handle_stroke(state) * s;
+        let lift = look::handle_lift(state) * s;
+        let arc = canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                let arc = look::handle_arc(
+                    bounds.size.width.as_f32(),
+                    bounds.size.height.as_f32(),
+                    lift,
+                    edge,
+                );
+                let line = look::handle_polyline(arc);
+                let fill = look::dock_fill();
+                crate::visuals::paint_path(&line, bounds.origin, 1., stroke, false, fill, window);
+                // Round caps: a dot of the stroke's width on each end.
+                for end in [arc[0], arc[3]] {
+                    let at =
+                        bounds.origin + point(px(end[0] - stroke / 2.), px(end[1] - stroke / 2.));
+                    window.paint_quad(
+                        gpui::fill(
+                            gpui::Bounds::new(at, gpui::size(px(stroke), px(stroke))),
+                            fill,
+                        )
+                        .corner_radii(px(stroke / 2.)),
+                    );
+                }
+            },
+        )
+        .size_full();
+        let handle = div()
+            .id("dock-handle")
+            .debug_selector(|| "dock-handle".into())
+            .absolute()
+            .top(px(0.))
+            .left(px(0.))
+            .right(px(0.))
+            .h(px(zone))
+            .cursor(look::handle_cursor(self.dragging))
+            .on_hover(cx.listener(|this, hovering: &bool, _, cx| {
+                this.handle_hover = *hovering;
+                cx.notify();
+            }))
+            .child(arc);
         // The column scrolls inside the window when the seats do not fit the
         // work area (6.1.1). The window never grows past the work area.
         let column = div()
             .id("dock-column")
-            .size_full()
+            .absolute()
+            .top(px(zone))
+            .left(px(0.))
+            .right(px(0.))
+            .bottom(px(0.))
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
+            .on_scroll_wheel(cx.listener(|this, _, _, cx| {
+                (this.sink.clone())(DockAction::Hover(HoverEvent::Scroll), cx);
+            }))
+            .on_scroll_wheel({
+                let sink = self.sink.clone();
+                move |_, _, cx| sink(DockAction::Scrolled, cx)
+            })
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .h(px(content_h))
+                    .flex_none()
+                    .children(seats),
+            );
+        // The press, drag and menu belong to the whole dock, handle included.
+        let body = div()
+            .id("dock-body")
+            .relative()
+            .size_full()
+            .when(self.dragging, |d| d.cursor(gpui::CursorStyle::ClosedHand))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
@@ -437,9 +625,6 @@ impl Render for DockView {
                     (this.sink)(DockAction::DragEnd, cx)
                 }),
             )
-            .on_scroll_wheel(cx.listener(|this, _, _, cx| {
-                (this.sink.clone())(DockAction::Hover(HoverEvent::Scroll), cx);
-            }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, event: &MouseDownEvent, _, cx| {
@@ -454,20 +639,11 @@ impl Render for DockView {
                     );
                 }),
             )
-            .on_scroll_wheel({
-                let sink = self.sink.clone();
-                move |_, _, cx| sink(DockAction::Scrolled, cx)
-            })
-            .child(
-                div()
-                    .relative()
-                    .w_full()
-                    .h(px(content_h))
-                    .flex_none()
-                    .children(seats),
-            )
+            .child(shape)
+            .child(handle)
+            .child(column)
             .into_any_element();
-        self.tuck.wrap(column, window, cx)
+        self.tuck.wrap(body, window, cx)
     }
 }
 
@@ -576,7 +752,7 @@ fn paint_neck(
 mod tests {
     use super::*;
     use crate::agent_dock::model::{SeatInput, build_presentation};
-    use crate::agent_dock::placement::{Rect, seat_rect};
+    use crate::agent_dock::placement::{Rect, SEAT_TOP, seat_rect};
     use crate::agent_dock::status::SeatFlags;
     use gpui::TestAppContext;
     use std::cell::RefCell;
@@ -954,7 +1130,7 @@ mod tests {
         assert!(cx.debug_bounds("dock-seat-a").is_none());
         assert_eq!(
             cx.debug_bounds("dock-seat-b").unwrap().origin.y.as_f32(),
-            PADDING * 0.5
+            SEAT_TOP
         );
     }
 
@@ -967,7 +1143,9 @@ mod tests {
         let (sink1, _) = sink();
         let (view, _) = cx.add_window_view(|_, _| DockView::new(sink1, p.clone(), 1.));
         view.update(cx, |view, _| {
-            assert_eq!(view.motion.pose("a").unwrap().scale, 0.);
+            // The test window's pointer rests over the handle, which repaints once
+            // with a zero-length step: the seat is still at (almost exactly) 0.
+            assert!(view.motion.pose("a").unwrap().scale < 1e-3);
         });
         cx.update(|cx| cx.set_reduce_motion(true));
         let (sink2, _) = sink();
@@ -1003,5 +1181,235 @@ mod tests {
         let slots = published.borrow().clone();
         assert!(slots["a"] < 1. && slots["a"] >= 0., "{slots:?}");
         assert!(slots["b"] > 0. && slots["b"] <= 1., "{slots:?}");
+    }
+
+    fn mono(id: &str, hidden: bool, open: bool) -> SeatInput {
+        SeatInput {
+            hidden,
+            open,
+            // A hidden Mono has a seat only while it waits for the owner.
+            flags: SeatFlags {
+                waiting: hidden,
+                ..Default::default()
+            },
+            ..input(id, SeatFlags::default())
+        }
+    }
+
+    fn view_with<'a>(
+        cx: &'a mut TestAppContext,
+        inputs: &[SeatInput],
+        edge: Edge,
+    ) -> (gpui::Entity<DockView>, &'a mut gpui::VisualTestContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (sink, _) = sink();
+        let p = presentation(inputs);
+        cx.add_window_view(|_, _| DockView::new(sink, p, 1.).with_edge(edge))
+    }
+
+    #[gpui::test]
+    fn the_dock_is_one_shape_flush_to_the_right_edge_with_the_seats_on_it(cx: &mut TestAppContext) {
+        let (_view, cx) = view_with(
+            cx,
+            &[mono("a", false, false), mono("b", false, false)],
+            Edge::Right,
+        );
+        let window = cx.update(|window, _| window.viewport_size());
+        let shape = cx.debug_bounds("dock-shape").unwrap();
+        assert_eq!(shape.right(), window.width, "flush on the right edge");
+        assert_eq!(shape.origin.x.as_f32(), 0.);
+        assert_eq!(
+            shape.origin.y.as_f32(),
+            HANDLE_ZONE,
+            "below the handle zone"
+        );
+        assert_eq!(shape.bottom(), window.height);
+        // Both seats stand on that one shape; there is no per-seat circle.
+        for key in ["dock-seat-a", "dock-seat-b"] {
+            let seat = cx.debug_bounds(key).unwrap();
+            assert!(shape.contains(&seat.origin) && shape.contains(&seat.bottom_right()));
+        }
+        let outline = look::shape_outline(
+            shape.size.width.as_f32(),
+            shape.size.height.as_f32(),
+            look::SHAPE_RADIUS,
+            Edge::Right,
+        );
+        assert!(outline.iter().any(|p| p[0] == shape.size.width.as_f32()));
+        assert!(!outline.iter().any(|p| p[0] > shape.size.width.as_f32()));
+    }
+
+    #[gpui::test]
+    fn the_dock_is_flush_to_the_left_edge_and_mirrors_its_parts(cx: &mut TestAppContext) {
+        let (_view, cx) = view_with(cx, &[mono("a", false, true)], Edge::Left);
+        let shape = cx.debug_bounds("dock-shape").unwrap();
+        assert_eq!(shape.origin.x.as_f32(), 0., "flush on the left edge");
+        let outline = look::shape_outline(
+            shape.size.width.as_f32(),
+            shape.size.height.as_f32(),
+            look::SHAPE_RADIUS,
+            Edge::Left,
+        );
+        assert!(outline.iter().any(|p| p[0] == 0.));
+        assert!(!outline.iter().any(|p| p[0] < 0.));
+        // The open indicator is on the inner side, which is the right here.
+        let seat = cx.debug_bounds("dock-seat-a").unwrap();
+        let indicator = cx.debug_bounds("dock-open-indicator").unwrap();
+        assert_eq!(
+            seat.right().as_f32() - indicator.right().as_f32(),
+            look::INDICATOR_INSET
+        );
+    }
+
+    #[gpui::test]
+    fn a_seat_is_44_with_a_40_avatar_and_no_circle(cx: &mut TestAppContext) {
+        let (_view, cx) = view_with(cx, &[mono("a", false, false)], Edge::Right);
+        let seat = cx.debug_bounds("dock-seat-a").unwrap();
+        assert_eq!(
+            (seat.size.width.as_f32(), seat.size.height.as_f32()),
+            (44., 44.)
+        );
+        let avatar = cx.debug_bounds("dock-avatar-a").unwrap();
+        assert_eq!(
+            (avatar.size.width.as_f32(), avatar.size.height.as_f32()),
+            (40., 40.)
+        );
+        assert!(
+            cx.debug_bounds("dock-waiting-ring").is_none(),
+            "an idle seat has no ring of any kind"
+        );
+    }
+
+    #[gpui::test]
+    fn the_open_seat_is_drawn_at_scale_1_12_and_carries_an_indicator(cx: &mut TestAppContext) {
+        let (_view, cx) = view_with(
+            cx,
+            &[mono("a", false, false), mono("b", false, true)],
+            Edge::Right,
+        );
+        let side = |cx: &mut gpui::VisualTestContext, key: &'static str| {
+            cx.debug_bounds(key).unwrap().size.width.as_f32()
+        };
+        // Layout bounds are whole pixels: 44.8 is reported as 45.
+        let open = side(cx, "dock-avatar-b");
+        assert!((open - 40. * 1.12).abs() <= 0.5, "{open}");
+        assert_eq!(side(cx, "dock-avatar-a"), 40.);
+        let seat = cx.debug_bounds("dock-seat-b").unwrap();
+        let indicator = cx.debug_bounds("dock-open-indicator").unwrap();
+        assert_eq!(
+            indicator.origin.x.as_f32() - seat.origin.x.as_f32(),
+            look::INDICATOR_INSET
+        );
+        assert!(seat.contains(&indicator.origin) && seat.contains(&indicator.bottom_right()));
+    }
+
+    #[gpui::test]
+    fn only_a_waiting_seat_has_a_status_ring(cx: &mut TestAppContext) {
+        let p = presentation(&[input(
+            "w",
+            SeatFlags {
+                waiting: true,
+                ..Default::default()
+            },
+        )]);
+        let (sink, _) = sink();
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (_view, cx) = cx.add_window_view(|_, _| DockView::new(sink, p, 1.));
+        assert!(cx.debug_bounds("dock-waiting-ring").is_some());
+        assert!(cx.debug_bounds("dock-badge-bang").is_some());
+    }
+
+    #[gpui::test]
+    fn the_handle_sits_above_the_shape_and_the_marker_only_on_the_first_temporary_seat(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = view_with(
+            cx,
+            &[
+                mono("a", false, false),
+                mono("b", true, false),
+                mono("c", true, false),
+            ],
+            Edge::Right,
+        );
+        let handle = cx.debug_bounds("dock-handle").unwrap();
+        let shape = cx.debug_bounds("dock-shape").unwrap();
+        assert_eq!(handle.origin.y.as_f32(), 0.);
+        assert_eq!(handle.bottom(), shape.origin.y);
+        let b = cx.debug_bounds("dock-seat-b").unwrap();
+        let marker = cx.debug_bounds("dock-temporary-marker").unwrap();
+        assert_eq!(
+            marker.origin.y.as_f32(),
+            b.origin.y.as_f32() - 6.,
+            "on b, not c"
+        );
+        assert_eq!(
+            (marker.size.width.as_f32(), marker.size.height.as_f32()),
+            (24., 2.)
+        );
+        assert_eq!(marker.origin.x.as_f32() - b.origin.x.as_f32(), 10.);
+        // Not while dragging.
+        view.update(cx, |view, cx| {
+            assert!(view.set_dragging(true));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("dock-temporary-marker").is_none());
+        view.update(cx, |view, cx| {
+            assert!(view.set_dragging(false));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("dock-temporary-marker").is_some());
+    }
+
+    #[gpui::test]
+    fn no_marker_without_a_temporary_seat(cx: &mut TestAppContext) {
+        let (_view, cx) = view_with(
+            cx,
+            &[mono("a", false, false), mono("b", false, false)],
+            Edge::Right,
+        );
+        assert!(cx.debug_bounds("dock-temporary-marker").is_none());
+    }
+
+    #[gpui::test]
+    fn pressing_the_handle_starts_the_drag_actions(cx: &mut TestAppContext) {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let log = seen.clone();
+        let sink: ActionSink = Rc::new(move |action, _| log.borrow_mut().push(action));
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let p = presentation(&[input("a", SeatFlags::default())]);
+        let (_view, cx) = cx.add_window_view(|_, _| DockView::new(sink, p, 1.));
+        let at = cx.debug_bounds("dock-handle").unwrap().center();
+        let moved = gpui::point(at.x, at.y + px(30.));
+        cx.simulate_mouse_down(at, MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(moved, MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(moved, MouseButton::Left, Default::default());
+        let actions = seen.borrow();
+        assert!(actions.contains(&DockAction::DragPress {
+            pointer_y: at.y.as_f32()
+        }));
+        assert!(actions.contains(&DockAction::DragMove {
+            pointer_y: moved.y.as_f32()
+        }));
+        assert!(actions.contains(&DockAction::DragEnd));
+        assert!(
+            !actions
+                .iter()
+                .any(|a| matches!(a, DockAction::OpenPanel(_))),
+            "a press on the handle opens no panel"
+        );
+    }
+
+    #[test]
+    fn the_view_sets_edge_and_dragging_and_reports_changes() {
+        let (sink, _) = sink();
+        let mut view = DockView::new(sink, DockPresentation::default(), 1.);
+        assert!(!view.set_edge(Edge::Right));
+        assert!(view.set_edge(Edge::Left));
+        assert!(!view.set_dragging(false));
+        assert!(view.set_dragging(true));
+        assert!(!view.set_dragging(true));
     }
 }

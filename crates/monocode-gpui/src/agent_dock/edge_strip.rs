@@ -6,11 +6,11 @@
 //! rate, only while the dock is tucked, and not at all under reduced motion,
 //! where the strip is drawn flat (spec 10.2).
 use super::autohide::{STRIP_WIDTH, content_offset};
-use super::placement::Edge;
+use super::placement::{Edge, HANDLE_ZONE, SLOT};
 use crate::pulse::{self, Rate};
 use gpui::{
     AnyElement, App, Hsla, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window, canvas, div, hsla, px,
+    StatefulInteractiveElement, Styled, Window, canvas, div, px,
 };
 use std::rc::Rc;
 
@@ -118,12 +118,21 @@ pub(crate) fn wave_polygon(
     points
 }
 
+/// The strip is the shape tucked against the edge, so it has the shape's fill.
 fn strip_color(alpha: f32) -> Hsla {
-    if crate::theme::is_light() {
-        hsla(0., 0., 0., 0.5 * alpha)
-    } else {
-        hsla(0., 0., 1., 0.6 * alpha)
+    let mut color = super::look::dock_fill();
+    color.a = alpha.clamp(0., 1.);
+    color
+}
+
+/// Where the strip starts, from the top of the window: below the handle zone,
+/// like the shape it stands for. `dock_w` is the full dock width, `SLOT` at
+/// 100 percent, so it also gives the scale.
+pub(crate) fn strip_top(dock_w: f32) -> f32 {
+    if dock_w <= 0. {
+        return 0.;
     }
+    HANDLE_ZONE * dock_w / SLOT
 }
 
 impl TuckLayer {
@@ -183,7 +192,7 @@ impl TuckLayer {
             let mut strip = div()
                 .debug_selector(|| "dock-strip".into())
                 .absolute()
-                .top(px(0.))
+                .top(px(strip_top(pose.dock_w)))
                 .bottom(px(0.))
                 .w(px(STRIP_WIDTH));
             strip = match edge {
@@ -232,6 +241,17 @@ mod tests {
     use crate::agent_dock::view::{ActionSink, DockView};
     use gpui::{Modifiers, TestAppContext, point};
     use std::cell::RefCell;
+
+    #[test]
+    fn the_strip_has_the_shape_fill_and_starts_below_the_handle_zone() {
+        let fill = super::super::look::dock_fill();
+        let c = strip_color(1.);
+        assert_eq!((c.h, c.s, c.l, c.a), (fill.h, fill.s, fill.l, 1.));
+        assert_eq!(strip_color(0.5).a, 0.5);
+        assert_eq!(strip_top(SLOT), HANDLE_ZONE);
+        assert!((strip_top(SLOT * 1.4) - HANDLE_ZONE * 1.4).abs() < 1e-3);
+        assert_eq!(strip_top(0.), 0.);
+    }
 
     #[test]
     fn the_wave_stays_inside_the_strip() {

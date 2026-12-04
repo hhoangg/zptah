@@ -2,18 +2,26 @@
 //! not depend on gpui. All values are in logical points, y grows downward.
 use serde::{Deserialize, Serialize};
 
-/// One seat slot and its avatar at 100 percent.
+/// One seat button (the slot) and its avatar at 100 percent.
 pub(crate) const SLOT: f32 = 44.;
-pub(crate) const AVATAR: f32 = 36.;
-/// Total vertical padding of the dock (top plus bottom) at 100 percent.
-pub(crate) const PADDING: f32 = 8.;
+pub(crate) const AVATAR: f32 = 40.;
+/// The strip above the shape that holds the drag handle, at 100 percent.
+pub(crate) const HANDLE_ZONE: f32 = 16.;
+/// Padding inside the shape above the first seat and below the last one.
+pub(crate) const SHAPE_PAD: f32 = 8.;
+/// Where the first seat starts, from the top of the dock window.
+pub(crate) const SEAT_TOP: f32 = HANDLE_ZONE + SHAPE_PAD;
+/// Total vertical space of the dock that is not seats (handle zone plus the
+/// padding of the shape, top and bottom) at 100 percent.
+pub(crate) const PADDING: f32 = HANDLE_ZONE + 2. * SHAPE_PAD;
 /// The floating panel, as in `monos/floating.rs`.
 pub(crate) const PANEL_WIDTH: f32 = 440.;
 pub(crate) const PANEL_HEIGHT: f32 = 560.;
 /// Gap between seat and panel, and the inset kept from the work area.
 pub(crate) const MARGIN: f32 = 12.;
-/// Gap between a seat and its hover card.
-pub(crate) const HOVER_GAP: f32 = 8.;
+/// Gap between a seat and the hover card's window (the card itself sits
+/// `hover_card::CARD_PAD` further in, where its shadow is).
+pub(crate) const HOVER_GAP: f32 = 4.;
 /// The default dock offset along the edge.
 pub(crate) const DEFAULT_OFFSET: f32 = 0.5;
 
@@ -118,14 +126,14 @@ pub(crate) fn dock_rect(
 }
 
 /// The rect of the seat at `index` in the dock window `dock`: the view puts the
-/// first seat half the padding below the top, one slot per seat, minus how far
+/// first seat `SEAT_TOP` below the top (handle zone plus shape padding), one slot per seat, minus how far
 /// the column is scrolled (`scroll`, px, 0 at the top; negative is treated as
 /// 0). `index` is fractional while a seat moves. A seat that the column has
 /// scrolled out of view is clamped to the dock, so the ghost still leaves from
 /// the dock's edge.
 pub(crate) fn seat_rect(dock: Rect, index: f32, scale: f32, scroll: f32) -> Rect {
     let slot = SLOT * scale;
-    let y = dock.y + PADDING * 0.5 * scale + index * slot - scroll.max(0.);
+    let y = dock.y + SEAT_TOP * scale + index * slot - scroll.max(0.);
     let y = clamp_lo(y, dock.y, dock.bottom() - slot);
     Rect::new(dock.x, y, dock.w.min(slot), slot.min(dock.h))
 }
@@ -190,19 +198,16 @@ mod tests {
     fn seat_rect_follows_the_view_layout_and_stays_in_the_dock() {
         let dock = Rect::new(956., 100., 44., 3. * SLOT + PADDING);
         let first = seat_rect(dock, 0., 1., 0.);
-        assert_eq!((first.x, first.y), (956., 100. + PADDING * 0.5));
+        assert_eq!((first.x, first.y), (956., 100. + SEAT_TOP));
         assert_eq!((first.w, first.h), (SLOT, SLOT));
-        assert_eq!(
-            seat_rect(dock, 2., 1., 0.).y,
-            100. + PADDING * 0.5 + 2. * SLOT
-        );
+        assert_eq!(seat_rect(dock, 2., 1., 0.).y, 100. + SEAT_TOP + 2. * SLOT);
         // A seat scrolled below the dock sits at its bottom edge.
         let far = seat_rect(dock, 50., 1., 0.);
         assert_eq!(far.bottom(), dock.bottom());
         assert!(dock.contains_rect(&far));
         // Scaled.
         let big = Rect::new(900., 0., 44. * 1.4, (3. * SLOT + PADDING) * 1.4);
-        assert!((seat_rect(big, 1., 1.4, 0.).y - (PADDING * 0.5 * 1.4 + SLOT * 1.4)).abs() < 1e-3);
+        assert!((seat_rect(big, 1., 1.4, 0.).y - (SEAT_TOP * 1.4 + SLOT * 1.4)).abs() < 1e-3);
     }
 
     #[test]
@@ -224,7 +229,7 @@ mod tests {
         // Scaled.
         let big = Rect::new(900., 0., 44. * 1.4, 800.);
         let got = seat_rect(big, 3., 1.4, 40.).y;
-        assert!((got - (PADDING * 0.5 * 1.4 + 3. * SLOT * 1.4 - 40.)).abs() < 1e-3);
+        assert!((got - (SEAT_TOP * 1.4 + 3. * SLOT * 1.4 - 40.)).abs() < 1e-3);
         // A negative scroll (overscroll) counts as 0.
         assert_eq!(seat_rect(dock, 1., 1., -10.), seat_rect(dock, 1., 1., 0.));
     }
@@ -242,7 +247,7 @@ mod tests {
     #[test]
     fn dock_sits_on_the_left_edge() {
         let r = dock_rect(WORK, Edge::Left, 0., 3, 1.);
-        assert_eq!((r.x, r.w, r.h), (0., 44., 3. * 44. + 8.));
+        assert_eq!((r.x, r.w, r.h), (0., 44., 3. * 44. + PADDING));
     }
 
     #[test]
@@ -285,9 +290,9 @@ mod tests {
         let small = dock_rect(WORK, Edge::Right, 0.5, 4, 0.7);
         let big = dock_rect(WORK, Edge::Right, 0.5, 4, 1.4);
         assert!((small.w - 44. * 0.7).abs() < 1e-3);
-        assert!((small.h - (4. * 44. + 8.) * 0.7).abs() < 1e-3);
+        assert!((small.h - (4. * 44. + PADDING) * 0.7).abs() < 1e-3);
         assert!((big.w - 44. * 1.4).abs() < 1e-3);
-        assert!((big.h - (4. * 44. + 8.) * 1.4).abs() < 1e-3);
+        assert!((big.h - (4. * 44. + PADDING) * 1.4).abs() < 1e-3);
     }
 
     #[test]

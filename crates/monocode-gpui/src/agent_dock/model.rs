@@ -39,6 +39,11 @@ pub(crate) struct Seat {
     pub color: String,
     pub state: DockState,
     pub badge: Badge,
+    /// A hidden Mono that has a seat only because it needs the owner or its
+    /// panel is open: drawn after a marker, not part of the permanent roster.
+    pub temporary: bool,
+    /// The seat's panel is open from the dock now.
+    pub open: bool,
     /// The generic status line under the name; `None` shows the name only.
     /// Built from `state` alone.
     pub hover: Option<&'static str>,
@@ -70,6 +75,8 @@ fn seat(input: &SeatInput, is_chief: bool) -> Seat {
         color: input.color.clone(),
         state,
         badge,
+        temporary: input.hidden,
+        open: input.open,
         hover: hover_text(state),
     }
 }

@@ -10,8 +10,8 @@ use super::feed::failure_key;
 use super::placement::{Rect, Size, hover_card_rect};
 use super::platform;
 use gpui::{
-    App, Context, IntoElement, ParentElement, Render, Styled, Window, WindowBounds, WindowKind,
-    WindowOptions, div, point, prelude::*, px, size,
+    App, Context, Hsla, IntoElement, ParentElement, Render, Styled, Window, WindowBounds,
+    WindowKind, WindowOptions, div, point, prelude::*, px, size,
 };
 use std::time::Duration;
 
@@ -19,29 +19,77 @@ const HOVER_APP_ID: &str = "app.zptah.desktop.agent-dock-hover";
 /// How long the pointer rests on a seat before its card shows (10.6).
 pub(crate) const SHOW_DELAY: Duration = Duration::from_millis(300);
 
-const NAME_ONLY_H: f32 = 30.;
-const WITH_STATUS_H: f32 = 48.;
-const MIN_W: f32 = 96.;
-const MAX_W: f32 = 220.;
+/// Room around the card inside its window, where its shadow falls: a window
+/// cannot draw outside itself.
+pub(crate) const CARD_PAD: f32 = 8.;
+/// Height of the card itself with the name only and with a status line.
+const NAME_ONLY_CARD_H: f32 = 32.;
+const WITH_STATUS_CARD_H: f32 = 52.;
+const NAME_ONLY_H: f32 = NAME_ONLY_CARD_H + 2. * CARD_PAD;
+const WITH_STATUS_H: f32 = WITH_STATUS_CARD_H + 2. * CARD_PAD;
+const MIN_W: f32 = 96. + 2. * CARD_PAD;
+const MAX_W: f32 = 220. + 2. * CARD_PAD;
 /// A rough glyph width at the card's text sizes, to size the window before it
 /// is drawn. A longer name is truncated with an ellipsis.
 const CHAR_W: f32 = 7.;
+/// Horizontal padding inside the card, both sides together.
 const PAD_X: f32 = 24.;
+const CARD_RADIUS: f32 = 10.;
 
-/// The size of the card for `name` and the optional status line.
+/// The size of the card's window for `name` and the optional status line: the
+/// card plus `CARD_PAD` of room for its shadow on every side.
 pub(crate) fn card_size(name: &str, status: Option<&str>) -> Size {
     let chars = name
         .chars()
         .count()
         .max(status.map_or(0, |s| s.chars().count())) as f32;
     Size {
-        w: (chars * CHAR_W + PAD_X).clamp(MIN_W, MAX_W),
+        w: (chars * CHAR_W + PAD_X + 2. * CARD_PAD).clamp(MIN_W, MAX_W),
         h: if status.is_some() {
             WITH_STATUS_H
         } else {
             NAME_ONLY_H
         },
     }
+}
+
+/// How the card is painted: a solid fill a little lighter than the dock's,
+/// a hairline border, the primary and secondary text colors.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CardStyle {
+    pub fill: Hsla,
+    pub border: Hsla,
+    pub name: Hsla,
+    pub status: Hsla,
+}
+
+/// The dock's fill with `amount` of the theme's ink mixed in, opaque.
+fn lifted_fill(amount: f32) -> Hsla {
+    let base = super::look::dock_fill().to_rgb();
+    let ink = crate::theme::content(1.).to_rgb();
+    let mix = |b: f32, i: f32| b + (i - b) * amount;
+    gpui::Rgba {
+        r: mix(base.r, ink.r),
+        g: mix(base.g, ink.g),
+        b: mix(base.b, ink.b),
+        a: 1.,
+    }
+    .into()
+}
+
+pub(crate) fn card_style() -> CardStyle {
+    CardStyle {
+        fill: lifted_fill(0.08),
+        border: crate::theme::content(0.16),
+        name: crate::theme::content(0.95),
+        status: crate::theme::content(0.62),
+    }
+}
+
+/// The soft shadow under the card; it fits in `CARD_PAD`.
+fn card_shadow() -> Vec<gpui::BoxShadow> {
+    let alpha = if crate::theme::is_light() { 0.16 } else { 0.45 };
+    vec![gpui::BoxShadow::new(px(0.), px(3.), crate::theme::black(alpha)).blur_radius(px(10.))]
 }
 
 /// What the dock window reports about the pointer. `Enter` and `Leave` carry
@@ -219,35 +267,46 @@ impl HoverCardView {
 
 impl Render for HoverCardView {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let style = card_style();
+        // The window is transparent: the card is inset by `CARD_PAD`, where
+        // its shadow can fall.
         div()
             .id("dock-hover-card")
             .size_full()
-            .px(px(PAD_X / 2.))
-            .flex()
-            .flex_col()
-            .justify_center()
-            .overflow_hidden()
-            .rounded(px(8.))
-            .bg(crate::theme::floating_fill())
-            .border_1()
-            .border_color(crate::theme::content(0.18))
+            .p(px(CARD_PAD))
             .child(
                 div()
-                    .debug_selector(|| "dock-hover-name".into())
-                    .text_size(px(13.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(crate::theme::content(0.95))
-                    .truncate()
-                    .child(self.name.clone()),
+                    .debug_selector(|| "dock-hover-surface".into())
+                    .size_full()
+                    .px(px(PAD_X / 2.))
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .gap(px(1.))
+                    .overflow_hidden()
+                    .rounded(px(CARD_RADIUS))
+                    .bg(style.fill)
+                    .border_1()
+                    .border_color(style.border)
+                    .shadow(card_shadow())
+                    .child(
+                        div()
+                            .debug_selector(|| "dock-hover-name".into())
+                            .text_size(px(13.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(style.name)
+                            .truncate()
+                            .child(self.name.clone()),
+                    )
+                    .children(self.status.map(|status| {
+                        div()
+                            .debug_selector(|| "dock-hover-status".into())
+                            .text_size(px(11.))
+                            .text_color(style.status)
+                            .truncate()
+                            .child(status)
+                    })),
             )
-            .children(self.status.map(|status| {
-                div()
-                    .debug_selector(|| "dock-hover-status".into())
-                    .text_size(px(11.))
-                    .text_color(crate::theme::content(0.6))
-                    .truncate()
-                    .child(status)
-            }))
     }
 }
 
@@ -634,5 +693,37 @@ mod tests {
         assert_eq!((long.w, long.h), (MAX_W, WITH_STATUS_H));
         let mid = card_size("Researcher", Some("Waiting for you"));
         assert!(mid.w > MIN_W && mid.w < MAX_W);
+    }
+
+    #[test]
+    fn the_card_has_an_opaque_fill_that_differs_from_the_dock_and_readable_text() {
+        let style = card_style();
+        assert_eq!(style.fill.a, 1., "a card with no see-through");
+        assert_ne!(style.fill, super::super::look::dock_fill());
+        assert!(style.border.a > 0.);
+        // The name is stronger than the status line.
+        assert!(style.name.a > style.status.a);
+        assert!(style.status.a >= 0.5);
+        // The window has room for the shadow on every side.
+        let card = card_size("Ed", Some("Working"));
+        assert_eq!(card.h, WITH_STATUS_CARD_H + 2. * CARD_PAD);
+    }
+
+    #[gpui::test]
+    fn the_card_draws_a_surface_inset_by_the_shadow_room_with_both_lines(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_view, cx) = cx.add_window_view(|_, _| {
+            let mut view = HoverCardView::new();
+            view.set("Mono 1", Some("Working"));
+            view
+        });
+        let window = cx.update(|window, _| window.viewport_size());
+        let surface = cx.debug_bounds("dock-hover-surface").unwrap();
+        assert_eq!(surface.origin.x.as_f32(), CARD_PAD);
+        assert_eq!(surface.origin.y.as_f32(), CARD_PAD);
+        assert_eq!(surface.size.width, window.width - px(2. * CARD_PAD));
+        assert!(cx.debug_bounds("dock-hover-name").is_some());
+        assert!(cx.debug_bounds("dock-hover-status").is_some());
     }
 }
