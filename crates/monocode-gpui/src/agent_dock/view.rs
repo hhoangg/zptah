@@ -62,6 +62,8 @@ pub(crate) struct DockView {
     last_frame: Option<Instant>,
     /// How far the dock is stretched by a drag, in px (spec 9, phase 2).
     stretch: f32,
+    /// The button went down on the column and its up has not been seen.
+    pressing: bool,
 }
 
 const AMBER: u32 = 0xf5a524;
@@ -92,6 +94,7 @@ impl DockView {
             drawn: DrawnSeats::default(),
             last_frame: None,
             stretch: 0.,
+            pressing: false,
         }
     }
 
@@ -345,6 +348,7 @@ impl Render for DockView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                    this.pressing = true;
                     let pointer_y = event.position.y.as_f32();
                     (this.sink)(DockAction::DragPress { pointer_y }, cx);
                 }),
@@ -353,15 +357,26 @@ impl Render for DockView {
                 if event.pressed_button == Some(MouseButton::Left) {
                     let pointer_y = event.position.y.as_f32();
                     (this.sink)(DockAction::DragMove { pointer_y }, cx);
+                } else if this.pressing {
+                    // The button-up never reached the dock (it went up over
+                    // another window): a move with no button held ends the press.
+                    this.pressing = false;
+                    (this.sink)(DockAction::DragEnd, cx);
                 }
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| (this.sink)(DockAction::DragEnd, cx)),
+                cx.listener(|this, _, _, cx| {
+                    this.pressing = false;
+                    (this.sink)(DockAction::DragEnd, cx)
+                }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| (this.sink)(DockAction::DragEnd, cx)),
+                cx.listener(|this, _, _, cx| {
+                    this.pressing = false;
+                    (this.sink)(DockAction::DragEnd, cx)
+                }),
             )
             .child(
                 div()
@@ -506,6 +521,29 @@ mod tests {
             pointer_y: moved.y.as_f32()
         }));
         assert!(actions.contains(&DockAction::DragEnd));
+    }
+
+    #[gpui::test]
+    fn a_move_with_no_button_after_a_lost_mouse_up_ends_the_press(cx: &mut TestAppContext) {
+        let p = presentation(&[input("a", SeatFlags::default())]);
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let log = seen.clone();
+        let sink: ActionSink = Rc::new(move |action, _| log.borrow_mut().push(action));
+        let (_view, cx) = cx.add_window_view(|_, _| DockView::new(sink, p, 1.));
+        let start = cx.debug_bounds("dock-seat-a").unwrap().center();
+        cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+        // The up went elsewhere: the next move arrives with no button.
+        cx.simulate_mouse_move(
+            gpui::point(start.x, start.y + px(30.)),
+            None,
+            Default::default(),
+        );
+        assert_eq!(seen.borrow().last(), Some(&DockAction::DragEnd));
+        let ends = |s: &Vec<DockAction>| s.iter().filter(|a| **a == DockAction::DragEnd).count();
+        assert_eq!(ends(&seen.borrow()), 1);
+        // Hovering afterwards sends nothing more.
+        cx.simulate_mouse_move(start, None, Default::default());
+        assert_eq!(ends(&seen.borrow()), 1);
     }
 
     #[gpui::test]

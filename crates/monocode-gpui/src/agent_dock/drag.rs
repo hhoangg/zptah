@@ -150,7 +150,14 @@ impl Drag {
 
     /// Marks this press as one that interrupted a settling dock whose rest
     /// position was `rest`: if it turns out to be no drag, the dock settles on.
-    pub(crate) fn resume_settle(&mut self, rest: f32) {
+    ///
+    /// `top` is the applied window top (a stretched frame starts above the
+    /// dock's y); the pointer's place in the window is then offset from the
+    /// dock's own top by `top - y`, so the grab accounts for it and a press
+    /// that does not move is no drag.
+    pub(crate) fn resume_settle(&mut self, rest: f32, top: f32) {
+        self.grab += top - self.start_y;
+        self.frame_top = top;
         self.settle_to = Some(rest);
         self.target = rest;
         self.follow.retarget(rest);
@@ -216,6 +223,10 @@ pub(crate) struct DragState {
     last_event: Option<Instant>,
     /// A drag just ended: the click that follows it must not open a panel.
     suppress_click: bool,
+    /// The click of this press was already swallowed while the drag was still
+    /// held (the seat's click can run before the button-up that ends the drag),
+    /// so ending the drag must not swallow the next one too.
+    click_swallowed: bool,
     /// Bumped by every press; a settle loop of an older press ends.
     generation: u64,
     /// The display the press began on; the session ends if it changes.
@@ -233,12 +244,18 @@ impl AgentDock {
     pub(crate) fn swallow_click(&mut self) -> bool {
         // A drag still held counts; one already released (settling) does not,
         // or the next real click would be swallowed too.
+        if std::mem::take(&mut self.drag.suppress_click) {
+            return true;
+        }
         let held = self
             .drag
             .session
             .as_ref()
             .is_some_and(|d| d.is_active() && !d.is_released());
-        std::mem::take(&mut self.drag.suppress_click) || held
+        if held {
+            self.drag.click_swallowed = true;
+        }
+        held
     }
 
     pub(crate) fn drag_press(&mut self, pointer_y: f32) {
@@ -246,6 +263,7 @@ impl AgentDock {
             return;
         };
         self.drag.suppress_click = false;
+        self.drag.click_swallowed = false;
         self.drag.generation = self.drag.generation.wrapping_add(1);
         self.drag.last_event = Some(Instant::now());
         self.drag.display = geometry.display;
@@ -258,8 +276,7 @@ impl AgentDock {
         let y = previous.map_or(geometry.dock.y, |p| p.0);
         let mut session = Drag::press(geometry.work, geometry.dock.h, y, pointer_y);
         if let Some((_, rest, top)) = previous {
-            session.resume_settle(rest);
-            session.set_frame_top(top);
+            session.resume_settle(rest, top);
         }
         self.drag.session = Some(session);
     }
@@ -323,7 +340,7 @@ impl AgentDock {
         };
         let offset = session.release();
         let settle = session.must_settle();
-        if session.is_active() {
+        if session.is_active() && !self.drag.click_swallowed {
             self.drag.suppress_click = true;
         }
         let Some(offset) = offset else {
@@ -424,9 +441,7 @@ impl AgentDock {
             (session.velocity(), session.stretch())
         };
         let frame = stretched_frame(dock, geometry.work, velocity, stretch);
-        if let Some(session) = self.drag.session.as_mut() {
-            session.set_frame_top(frame.y);
-        }
+        let top = frame.y;
         let Some(handle) = self.window else {
             return;
         };
@@ -440,11 +455,18 @@ impl AgentDock {
             }
         });
         // Resizing runs AppKit callbacks, so it waits until no update is on the stack.
-        cx.spawn(async move |_, cx| {
+        cx.spawn(async move |this, cx| {
             cx.update(|cx| {
                 let _ = handle.update(cx, |_, window, _| {
                     super::platform::platform().set_frame(window, bounds)
                 });
+            });
+            // The pointer is measured against the frame that is really on
+            // screen, so it is recorded once the frame was applied.
+            let _ = this.update(cx, |dock, _| {
+                if let Some(session) = dock.drag.session.as_mut() {
+                    session.set_frame_top(top);
+                }
             });
         })
         .detach();
@@ -697,7 +719,7 @@ mod tests {
         let rest = d.rest_y();
         // A new press on the moving dock, released without a drag.
         let mut again = Drag::press(WORK, DOCK_H, d.y(), 20.);
-        again.resume_settle(rest);
+        again.resume_settle(rest, d.y());
         assert_eq!(again.pointer_moved(21., FRAME, FULL), None);
         assert_eq!(again.release(), None);
         assert!(again.must_settle());
@@ -711,6 +733,16 @@ mod tests {
         }
         assert_eq!(shown, rest);
         assert_eq!(again.stretch(), 0.);
+    }
+
+    #[test]
+    fn a_press_during_a_stretched_settle_that_does_not_move_is_no_drag() {
+        let mut d = drag_at(300., 20.);
+        // The window top is 14 px above the dock's y while it is stretched.
+        d.resume_settle(340., 286.);
+        assert_eq!(d.pointer_moved(20., FRAME, FULL), None);
+        assert!(!d.is_active());
+        assert_eq!(d.release(), None);
     }
 
     #[test]
