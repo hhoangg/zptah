@@ -14,7 +14,7 @@
 //! The test platform has no GPU: a draw covers building the elements, layout,
 //! prepaint and painting into a scene, never the Metal pass.
 use super::{
-    ContributorsPage, Event, GithubView, Tab,
+    ContributorsPage, Event, GithubView,
     backend::{Backend, CoreBackend},
     chart::ChartKind,
     data::Clock,
@@ -39,7 +39,6 @@ use monocode_core::contributors::{
         prefs::serialize_pick,
         sync_jobs::iso_seconds,
     },
-    ticket_jobs::{TicketJobEvent, TicketSink},
 };
 use std::{path::Path, rc::Rc, sync::Arc, time::Instant};
 
@@ -307,7 +306,7 @@ fn open_page(
     let window = cx
         .update(|cx| {
             cx.open_window(WindowOptions::default(), move |_, cx| {
-                cx.new(|cx| ContributorsPage::new(jobs, cx).with_clock(clock, cx))
+                cx.new(|cx| ContributorsPage::new(jobs, cx).with_clock(clock))
             })
         })
         .unwrap();
@@ -317,7 +316,7 @@ fn open_page(
     window
         .update(cx, move |page, _, cx| {
             page.set_context(vec!["/work/alpha".into()], "/work/alpha".into(), cx);
-            page.show(Some(Tab::Github), None, cx);
+            page.show(None, cx);
             page.set_backend(backend, cx);
         })
         .unwrap();
@@ -772,9 +771,6 @@ struct Quiet;
 impl EventSink for Quiet {
     fn emit(&self, _: &SyncEvent) {}
 }
-impl TicketSink for Quiet {
-    fn emit(&self, _: &TicketJobEvent) {}
-}
 
 #[test]
 #[ignore = "Syncs a repository into a private database and prints timings"]
@@ -805,9 +801,7 @@ fn real_repo(cx: &mut TestAppContext) {
         data_dir.join("contributors.db")
     };
     println!("store: {}", db_path.display());
-    let core = Arc::new(
-        Contributors::open(&db_path, &data_dir, Arc::new(Quiet), Arc::new(Quiet)).unwrap(),
-    );
+    let core = Arc::new(Contributors::open(&db_path, Arc::new(Quiet)).unwrap());
     let backend = CoreBackend::new(core.clone(), None);
     let now = Local::now();
     let first = api::first_commit(&repo, None)
@@ -966,20 +960,4 @@ fn perf_metal_quads() {
         });
         println!("{count:>6} quads: median {median:.2} ms, min {min:.2} ms");
     }
-}
-
-// ---- the ClickUp tab -----------------------------------------------------------
-
-#[test]
-#[ignore = "Prints timings; run with --ignored --nocapture"]
-fn perf_ticket_hover() {
-    let mut cx = context(false);
-    // 60 members of 4 tickets each; one member with 200 tickets on the page.
-    let board = super::ticket::hover_numbers(&mut cx, 60, 4, None, "ticket-trend-chart");
-    eprintln!("ticket board, hover over the trend chart: {board:?}");
-    let page = super::ticket::hover_numbers(&mut cx, 1, 200, Some("m0"), "ticket-detail-chart");
-    eprintln!("ticket page of 200 tickets, hover over the trend chart: {page:?}");
-    let calendar =
-        super::ticket::hover_numbers(&mut cx, 1, 200, Some("m0"), "ticket-detail-calendar");
-    eprintln!("ticket page of 200 tickets, hover over the calendar: {calendar:?}");
 }

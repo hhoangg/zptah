@@ -1,6 +1,6 @@
 //! Contributors plumbing: the app view, its entries, the footer sync chip.
 use super::*;
-use crate::contributors::{ContributorsPage, Tab};
+use crate::contributors::ContributorsPage;
 use gpui::{TestAppContext, VisualTestContext, WindowHandle};
 use monocode_core::contributors::jobs::{JobState, SyncEvent};
 use monocode_core::contributors::sync::SyncStep;
@@ -59,20 +59,18 @@ fn feed(window: WindowHandle<Shell>, visual: &mut VisualTestContext, event: Sync
     visual.refresh().unwrap();
 }
 
-fn page(window: WindowHandle<Shell>, visual: &mut VisualTestContext) -> (Tab, Option<String>) {
+fn page(window: WindowHandle<Shell>, visual: &mut VisualTestContext) -> Option<String> {
     window
         .read_with(visual, |shell, cx| {
             let page: &ContributorsPage = shell.contributors.as_ref().unwrap().read(cx);
-            (page.tab(), page.project().map(String::from))
+            page.project().map(String::from)
         })
         .unwrap()
 }
 
 fn open_page(window: WindowHandle<Shell>, visual: &mut VisualTestContext) {
     window
-        .update(visual, |shell, w, cx| {
-            shell.open_contributors(None, None, w, cx)
-        })
+        .update(visual, |shell, w, cx| shell.open_contributors(None, w, cx))
         .unwrap();
     visual.run_until_parked();
     visual.refresh().unwrap();
@@ -116,7 +114,7 @@ fn the_sidebar_entry_is_labelled_contributors_in_every_layout(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn the_sidebar_entry_opens_the_page_on_the_ticket_tab(cx: &mut TestAppContext) {
+fn the_sidebar_entry_opens_the_page_on_the_default_project(cx: &mut TestAppContext) {
     for (name, classic, rail, selector) in LAYOUTS {
         let (window, _) = setup(cx, classic, rail);
         let visual = &mut VisualTestContext::from_window(window.into(), cx);
@@ -125,7 +123,7 @@ fn the_sidebar_entry_opens_the_page_on_the_ticket_tab(cx: &mut TestAppContext) {
         visual.run_until_parked();
         visual.refresh().unwrap();
         assert!(open(window, visual), "{name}");
-        assert_eq!(page(window, visual), (Tab::Ticket, None), "{name}");
+        assert_eq!(page(window, visual), None, "{name}");
         assert!(visual.debug_bounds("contributors-page").is_some(), "{name}");
     }
 }
@@ -208,112 +206,17 @@ fn the_project_menu_has_no_contributors_item(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_clickup_problem_on_the_ticket_tab_opens_settings_on_inbox(cx: &mut TestAppContext) {
-    let (window, _) = setup(cx, false, true);
-    let visual = &mut VisualTestContext::from_window(window.into(), cx);
-    open_page(window, visual);
-    assert!(open(window, visual));
-    let page = window
-        .read_with(visual, |shell, _| shell.contributors.clone().unwrap())
-        .unwrap();
-    page.update(visual, |_, cx| {
-        cx.emit(crate::contributors::Event::OpenSettings)
-    });
-    visual.run_until_parked();
-    visual.refresh().unwrap();
-    window
-        .read_with(visual, |shell, cx| {
-            assert_eq!(
-                shell.active_app_view,
-                Some(app_views::AppView::Contributors),
-                "the page stays under Settings"
-            );
-            let settings = shell.settings.as_ref().expect("Settings is open");
-            assert_eq!(
-                settings.read(cx).section,
-                crate::settings::Section::Inbox,
-                "on the Inbox section, where ClickUp is connected"
-            );
-        })
-        .unwrap();
-    assert!(!ticket_mounted(window, visual), "hidden by Settings");
-    window
-        .update(visual, |shell, w, cx| shell.close_settings(w, cx))
-        .unwrap();
-    visual.run_until_parked();
-    assert!(open(window, visual), "closing Settings returns to the page");
-    assert!(
-        ticket_mounted(window, visual),
-        "the Ticket tab is mounted again"
-    );
-}
-
-fn ticket_mounted(window: WindowHandle<Shell>, visual: &mut VisualTestContext) -> bool {
-    window
-        .read_with(visual, |shell, cx| {
-            shell
-                .contributors
-                .as_ref()
-                .unwrap()
-                .read(cx)
-                .ticket_mounted(cx)
-        })
-        .unwrap()
-}
-
-#[gpui::test]
-fn leaving_the_page_unmounts_the_ticket_tab_and_opening_it_mounts_it(cx: &mut TestAppContext) {
-    let (window, _) = setup(cx, false, true);
-    let visual = &mut VisualTestContext::from_window(window.into(), cx);
-    open_page(window, visual);
-    assert!(ticket_mounted(window, visual));
-    window
-        .update(visual, |shell, w, cx| shell.close_app_view(w, cx))
-        .unwrap();
-    visual.run_until_parked();
-    assert!(
-        !ticket_mounted(window, visual),
-        "a closed page listens to nothing"
-    );
-    open_page(window, visual);
-    assert!(ticket_mounted(window, visual));
-}
-
-#[gpui::test]
-fn settings_over_the_page_unmount_the_ticket_tab_until_they_close(cx: &mut TestAppContext) {
-    let (window, _) = setup(cx, false, true);
-    let visual = &mut VisualTestContext::from_window(window.into(), cx);
-    open_page(window, visual);
-    window
-        .update(visual, |shell, w, cx| {
-            shell.open_settings(crate::settings::Section::Inbox, w, cx)
-        })
-        .unwrap();
-    visual.run_until_parked();
-    assert!(open(window, visual), "the page is underneath");
-    assert!(!ticket_mounted(window, visual), "but hidden by Settings");
-    window
-        .update(visual, |shell, w, cx| shell.close_settings(w, cx))
-        .unwrap();
-    visual.run_until_parked();
-    assert!(ticket_mounted(window, visual), "back with the page");
-}
-
-#[gpui::test]
-fn open_contributors_with_a_tab_and_project_shows_that_project(cx: &mut TestAppContext) {
+fn open_contributors_with_a_project_shows_that_project(cx: &mut TestAppContext) {
     let (window, _) = setup(cx, false, true);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     window
         .update(visual, |shell, w, cx| {
-            shell.open_contributors(Some(Tab::Github), Some("/work/alpha".into()), w, cx)
+            shell.open_contributors(Some("/work/alpha".into()), w, cx)
         })
         .unwrap();
     visual.run_until_parked();
     assert!(open(window, visual));
-    assert_eq!(
-        page(window, visual),
-        (Tab::Github, Some("/work/alpha".into()))
-    );
+    assert_eq!(page(window, visual), Some("/work/alpha".into()));
     // It never changes the current project.
     window
         .read_with(visual, |shell, _| {
@@ -323,33 +226,30 @@ fn open_contributors_with_a_tab_and_project_shows_that_project(cx: &mut TestAppC
 }
 
 #[gpui::test]
-fn reopening_after_leaving_always_starts_on_ticket_with_no_project(cx: &mut TestAppContext) {
+fn reopening_after_leaving_always_starts_with_no_project(cx: &mut TestAppContext) {
     let (window, session) = setup(cx, false, true);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     window
         .update(visual, |shell, w, cx| {
-            shell.open_contributors(Some(Tab::Github), Some("/work/alpha".into()), w, cx)
+            shell.open_contributors(Some("/work/alpha".into()), w, cx)
         })
         .unwrap();
     visual.run_until_parked();
     // Already open: the sidebar entry changes nothing.
     open_page(window, visual);
-    assert_eq!(
-        page(window, visual),
-        (Tab::Github, Some("/work/alpha".into()))
-    );
-    // Closed and opened again: Ticket, no chosen project (Tauri sets the view to null).
+    assert_eq!(page(window, visual), Some("/work/alpha".into()));
+    // Closed and opened again: no chosen project (Tauri sets the view to null).
     window
         .update(visual, |shell, w, cx| shell.close_app_view(w, cx))
         .unwrap();
     visual.run_until_parked();
     assert!(!open(window, visual));
     open_page(window, visual);
-    assert_eq!(page(window, visual), (Tab::Ticket, None));
+    assert_eq!(page(window, visual), None);
     // Leaving to a session and coming back through the title tab is the same.
     window
         .update(visual, |shell, w, cx| {
-            shell.open_contributors(Some(Tab::Github), Some("/work/alpha".into()), w, cx);
+            shell.open_contributors(Some("/work/alpha".into()), w, cx);
             shell.open(session, w, cx);
         })
         .unwrap();
@@ -361,7 +261,7 @@ fn reopening_after_leaving_always_starts_on_ticket_with_no_project(cx: &mut Test
         })
         .unwrap();
     visual.run_until_parked();
-    assert_eq!(page(window, visual), (Tab::Ticket, None));
+    assert_eq!(page(window, visual), None);
 }
 
 #[gpui::test]
@@ -587,10 +487,7 @@ fn clicking_the_chip_opens_the_first_jobs_project_on_the_github_tab(cx: &mut Tes
     visual.run_until_parked();
     visual.refresh().unwrap();
     assert!(open(window, visual));
-    assert_eq!(
-        page(window, visual),
-        (Tab::Github, Some("/work/alpha".into()))
-    );
+    assert_eq!(page(window, visual), Some("/work/alpha".into()));
     // A running job stays on screen.
     assert!(visual.debug_bounds("contributors-sync").is_some());
 }
@@ -621,10 +518,7 @@ fn a_failure_turns_the_chip_red_and_a_click_opens_the_page_and_dismisses_it(
     visual.simulate_click(bounds.center(), Default::default());
     visual.run_until_parked();
     visual.refresh().unwrap();
-    assert_eq!(
-        page(window, visual),
-        (Tab::Github, Some("/work/alpha".into()))
-    );
+    assert_eq!(page(window, visual), Some("/work/alpha".into()));
     assert!(visual.debug_bounds("contributors-sync").is_none());
     window
         .read_with(visual, |shell, cx| {
@@ -720,30 +614,6 @@ fn opening_the_page_again_reuses_the_core(cx: &mut TestAppContext) {
             assert!(page.core_error().is_none());
         })
         .unwrap();
-}
-
-#[gpui::test]
-fn an_in_memory_store_gets_a_private_data_folder_that_goes_with_the_core(cx: &mut TestAppContext) {
-    let (window, _) = setup(cx, false, true);
-    let visual = &mut VisualTestContext::from_window(window.into(), cx);
-    ready(window, visual);
-    let dir = window
-        .read_with(visual, |shell, _| {
-            shell
-                .contributors_scratch
-                .as_ref()
-                .expect("a private folder")
-                .path()
-                .to_path_buf()
-        })
-        .unwrap();
-    assert!(dir.is_dir());
-    assert_ne!(dir, std::env::temp_dir());
-    assert!(dir.starts_with(std::env::temp_dir()));
-    window
-        .update(visual, |shell, _, _| shell.contributors_scratch = None)
-        .unwrap();
-    assert!(!dir.exists());
 }
 
 // ---- Ask Agent: starting the session

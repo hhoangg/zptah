@@ -407,12 +407,6 @@ impl ChartView {
         self
     }
 
-    /// A chart that follows the shared chart type without offering the tabs itself.
-    pub(super) fn without_tabs(mut self) -> Self {
-        self.tabs = false;
-        self
-    }
-
     pub(super) fn set_data(&mut self, data: Arc<ChartData>, cx: &mut Context<Self>) {
         if *self.data == *data {
             return;

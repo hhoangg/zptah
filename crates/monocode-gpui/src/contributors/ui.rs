@@ -97,66 +97,6 @@ impl gpui::Render for Tip {
     }
 }
 
-/// Checkbox: a 14px box, its label and a small hint after it (a status type).
-pub(super) fn checkbox<T: 'static>(
-    id: String,
-    label: SharedString,
-    hint: Option<SharedString>,
-    checked: bool,
-    disabled: bool,
-    cx: &mut Context<T>,
-    change: impl Fn(&mut T, bool, &mut Context<T>) + 'static,
-) -> Stateful<Div> {
-    let selector = id.clone();
-    div()
-        .id(SharedString::from(id))
-        .debug_selector(move || selector.clone())
-        .role(Role::CheckBox)
-        .aria_label(label.clone())
-        .aria_toggled(if checked {
-            gpui::Toggled::True
-        } else {
-            gpui::Toggled::False
-        })
-        .flex()
-        .items_center()
-        .gap_2()
-        .min_w_0()
-        .text_size(px(12.))
-        .text_color(content(if disabled { 0.4 } else { 0.8 }))
-        .child(
-            div()
-                .size(px(14.))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(4.))
-                .border_1()
-                .border_color(if checked {
-                    accent_color()
-                } else {
-                    content(0.3)
-                })
-                .when(checked, |d| {
-                    d.bg(accent_color())
-                        .child(icon("check", 10.).text_color(gpui::white()))
-                }),
-        )
-        .child(div().min_w_0().truncate().child(label))
-        .children(hint.map(|hint| {
-            div()
-                .flex_shrink_0()
-                .text_size(px(11.))
-                .text_color(content(0.4))
-                .child(hint)
-        }))
-        .when(!disabled, |d| {
-            d.cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| change(this, !checked, cx)))
-        })
-}
-
 /// A small square icon button (period arrows, refresh, More).
 pub(super) fn icon_button(
     id: &'static str,

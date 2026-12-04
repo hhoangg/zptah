@@ -107,8 +107,7 @@ CREATE TABLE IF NOT EXISTS contrib_coverage (
 
 /// Creates the Contributors tables. Safe to run on every start.
 pub(crate) fn ensure_tables(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute_batch(SCHEMA)?;
-    super::ticket_store::ensure_schema(conn)
+    conn.execute_batch(SCHEMA)
 }
 
 /// A commit as sync stores it. `commit.pr_id` stays `None`: the commit to PR

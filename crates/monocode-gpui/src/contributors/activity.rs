@@ -248,14 +248,6 @@ impl<D: Active + PartialEq + 'static> CalendarView<D> {
         }
     }
 
-    /// Another selector, name and number of weeks than the Contributors page's.
-    pub(super) fn labeled(mut self, id: &'static str, title: &'static str, weeks: i64) -> Self {
-        self.id = id;
-        self.title = title;
-        self.weeks = weeks;
-        self
-    }
-
     pub(super) fn set(&mut self, days: Arc<Vec<D>>, tint: Hsla, cx: &mut Context<Self>) {
         if *self.days == *days && self.tint == tint {
             return;
@@ -348,13 +340,6 @@ impl RhythmView {
             id: "contributors-activity-rhythm",
             noun: rhythm::COMMITS,
         }
-    }
-
-    /// Another selector and another thing counted than the Contributors page's.
-    pub(super) fn labeled(mut self, id: &'static str, noun: rhythm::Noun) -> Self {
-        self.id = id;
-        self.noun = noun;
-        self
     }
 
     pub(super) fn set(&mut self, counts: Arc<rhythm::Counts>, tint: Hsla, cx: &mut Context<Self>) {
