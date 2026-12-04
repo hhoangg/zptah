@@ -268,6 +268,34 @@ pub(crate) fn content_offset(dock_w: f32, edge: Edge, progress: f32) -> f32 {
     }
 }
 
+/// The window frame and the view pose for a dock planned at `dock`. One place
+/// computes both, so a reopened window gets the same pair as a live one.
+pub(crate) fn window_look(
+    dock: Rect,
+    edge: Edge,
+    enabled: bool,
+    progress: f32,
+    visible: bool,
+) -> (Rect, TuckPose) {
+    let frame = if enabled {
+        tucked_frame(dock, edge, progress)
+    } else {
+        dock
+    };
+    let pose = TuckPose {
+        enabled,
+        progress: if enabled {
+            clamp_progress(progress)
+        } else {
+            0.
+        },
+        edge,
+        dock_w: dock.w,
+        visible,
+    };
+    (frame, pose)
+}
+
 /// One frame to apply to the dock window.
 pub(crate) struct TuckApply {
     handle: WindowHandle<DockView>,
@@ -318,33 +346,35 @@ impl AgentDock {
     /// by a sync, which must not undo a tuck.
     pub(crate) fn autohide_frame(&self, dock: Rect) -> Rect {
         match self.geometry {
-            Some(geometry) if self.autohide.state.enabled() => {
-                tucked_frame(dock, geometry.edge, self.autohide.state.progress())
-            }
-            _ => dock,
+            Some(geometry) => self.look(dock, geometry.edge).0,
+            None => dock,
         }
+    }
+
+    fn look(&self, dock: Rect, edge: Edge) -> (Rect, TuckPose) {
+        let state = &self.autohide.state;
+        window_look(
+            dock,
+            edge,
+            state.enabled(),
+            state.progress(),
+            !self.fullscreen_hidden,
+        )
     }
 
     /// How the view should look now. `None` while the dock has no place.
     pub(crate) fn tuck_pose(&self) -> Option<TuckPose> {
         let geometry = self.geometry?;
-        let state = &self.autohide.state;
-        Some(TuckPose {
-            enabled: state.enabled(),
-            progress: state.progress(),
-            edge: geometry.edge,
-            dock_w: geometry.dock.w,
-            visible: !self.fullscreen_hidden,
-        })
+        Some(self.look(geometry.dock, geometry.edge).1)
     }
 
     fn tuck_apply(&self) -> Option<TuckApply> {
         let handle = self.window?;
         let geometry = self.geometry?;
-        let pose = self.tuck_pose()?;
+        let (frame, pose) = self.look(geometry.dock, geometry.edge);
         Some(TuckApply {
             handle,
-            frame: tucked_frame(geometry.dock, geometry.edge, pose.progress),
+            frame,
             pose,
         })
     }
@@ -629,6 +659,20 @@ mod tests {
         assert_eq!(state.phase(), Phase::Untucking);
         run(&mut state, &clock, t, t + 5_000, animated());
         assert_eq!(state.phase(), Phase::Shown);
+    }
+
+    #[test]
+    fn a_reopened_tucked_dock_gets_the_strip_frame_and_an_enabled_pose() {
+        let dock = Rect::new(1396., 300., 44., 600.);
+        let (frame, pose) = window_look(dock, Edge::Right, true, 1., true);
+        assert_eq!(frame, tucked_frame(dock, Edge::Right, 1.));
+        assert_eq!(frame.w, STRIP_WIDTH);
+        assert!(pose.enabled && pose.progress == 1. && pose.dock_w == 44.);
+        assert!(pose.waves());
+        // With the setting off the window is the dock and the pose is inert.
+        let (frame, pose) = window_look(dock, Edge::Right, false, 1., true);
+        assert_eq!(frame, dock);
+        assert!(!pose.enabled && pose.progress == 0.);
     }
 
     #[test]

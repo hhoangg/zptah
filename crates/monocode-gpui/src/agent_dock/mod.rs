@@ -364,7 +364,7 @@ impl AgentDock {
             return;
         };
         let display = ids.get(plan.display as usize).copied();
-        self.geometry = Some(Geometry {
+        let geometry = Geometry {
             dock: plan.rect,
             work: infos
                 .iter()
@@ -373,13 +373,17 @@ impl AgentDock {
             edge: prefs.agent_dock_edge,
             scale: prefs.scale(),
             display,
-        });
+        };
+        self.geometry = Some(geometry);
         self.autohide_enable(prefs.agent_dock_autohide, cx);
         // The rect is relative to its display, so another display reopens.
         if self.window.is_some() && self.window_display != display {
             self.close(cx);
             self.last_displays = infos;
             self.last_main = self.main_display;
+            // Closing the window cleared the place: the reopened window needs it
+            // for its frame and its tuck pose.
+            self.geometry = Some(geometry);
         }
         // A tucked dock keeps only its strip as the window (10.3 option C).
         let frame = bounds_of(self.autohide_frame(plan.rect));
@@ -536,7 +540,7 @@ impl AgentDock {
 
     fn open(
         &mut self,
-        _plan: &Plan,
+        plan: &Plan,
         display: Option<gpui::DisplayId>,
         bounds: Bounds<gpui::Pixels>,
         cx: &mut Context<Self>,
@@ -601,7 +605,12 @@ impl AgentDock {
                 self.window_display = display;
                 self.capture_hidden = prefs.agent_dock_hide_capture;
                 self.autohide_pointer_gone(cx);
-                self.open_ghost(display, bounds, prefs.agent_dock_hide_capture, cx);
+                self.open_ghost(
+                    display,
+                    bounds_of(plan.rect),
+                    prefs.agent_dock_hide_capture,
+                    cx,
+                );
             }
             Err(error) => log::warn!("agent dock window failed to open: {error}"),
         }
