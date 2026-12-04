@@ -83,6 +83,29 @@ fn click(dock: &Entity<AgentDock>, id: &str, cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
+#[gpui::test]
+fn the_click_that_ends_a_drag_does_not_open_a_panel(cx: &mut TestAppContext) {
+    use crate::agent_dock::view::DockAction;
+    let s = setup(cx);
+    let dock = placed_dock(&s, cx);
+    let act = |action: DockAction, cx: &mut TestAppContext| {
+        dock.update(cx, |d, cx| d.act(action, cx));
+        cx.run_until_parked();
+    };
+    act(DockAction::DragPress { pointer_y: 20. }, cx);
+    act(DockAction::DragMove { pointer_y: 60. }, cx);
+    act(DockAction::DragEnd, cx);
+    click(&dock, &s.id, cx);
+    assert_eq!(
+        shown(&s.manager, cx),
+        None,
+        "the click ending a drag is swallowed"
+    );
+    // The next click is a real one.
+    click(&dock, &s.id, cx);
+    assert_eq!(shown(&s.manager, cx).as_deref(), Some(s.id.as_str()));
+}
+
 /// Steps the animation until it reports done; the number of steps it took.
 fn run_to_end(dock: &Entity<AgentDock>, cx: &mut TestAppContext) -> usize {
     for n in 1..=600 {

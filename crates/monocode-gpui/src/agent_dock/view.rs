@@ -7,6 +7,7 @@
 //! seat's current scale, and its slot is placed at the spring's current y. The
 //! view asks for another frame only while a spring still moves, and never under
 //! reduced motion, where every value jumps to its end.
+use super::drag::seat_spread;
 use super::feed::failure_key;
 use super::model::{DockPresentation, Seat, SeatId};
 use super::motion::{Reduced, SeatMotions, SeatPose};
@@ -29,10 +30,16 @@ const MAX_FRAME_SECS: f32 = 0.1;
 pub(crate) type DrawnSeats = Rc<std::cell::RefCell<HashMap<String, f32>>>;
 
 /// What the view asks of the controller.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum DockAction {
     /// A click on a seat opens (or switches to) its floating panel.
     OpenPanel(SeatId),
+    /// The button went down on the dock; `pointer_y` is in the window (7.3).
+    DragPress { pointer_y: f32 },
+    /// The pointer moved with the button held.
+    DragMove { pointer_y: f32 },
+    /// The button went up.
+    DragEnd,
 }
 
 /// Where the view sends its actions (the controller).
@@ -53,6 +60,8 @@ pub(crate) struct DockView {
     /// moves), published each frame for the controller (8.2).
     drawn: DrawnSeats,
     last_frame: Option<Instant>,
+    /// How far the dock is stretched by a drag, in px (spec 9, phase 2).
+    stretch: f32,
 }
 
 const AMBER: u32 = 0xf5a524;
@@ -82,6 +91,7 @@ impl DockView {
             known: HashMap::new(),
             drawn: DrawnSeats::default(),
             last_frame: None,
+            stretch: 0.,
         }
     }
 
@@ -95,6 +105,15 @@ impl DockView {
     pub(crate) fn with_scroll_handle(mut self, scroll: ScrollHandle) -> Self {
         self.scroll = scroll;
         self
+    }
+
+    /// Sets the drag stretch in px; returns whether it changed.
+    pub(crate) fn set_stretch(&mut self, stretch: f32) -> bool {
+        if self.stretch == stretch {
+            return false;
+        }
+        self.stretch = stretch;
+        true
     }
 
     /// Returns whether anything changed, so the caller notifies only then.
@@ -187,7 +206,9 @@ impl DockView {
                 ))
                 .children(Self::badge(seat, k))
         });
-        let top = PADDING * 0.5 * s + pose.index * SLOT * s;
+        let count = self.presentation.seats.len();
+        let spread = seat_spread(self.stretch, pose.index.round().max(0.) as usize, count);
+        let top = PADDING * 0.5 * s + pose.index * SLOT * s + spread;
         let slot = div()
             .id(gpui::SharedString::from(selector.clone()))
             .debug_selector(move || selector.clone())
@@ -321,6 +342,27 @@ impl Render for DockView {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                    let pointer_y = event.position.y.as_f32();
+                    (this.sink)(DockAction::DragPress { pointer_y }, cx);
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
+                if event.pressed_button == Some(MouseButton::Left) {
+                    let pointer_y = event.position.y.as_f32();
+                    (this.sink)(DockAction::DragMove { pointer_y }, cx);
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| (this.sink)(DockAction::DragEnd, cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| (this.sink)(DockAction::DragEnd, cx)),
+            )
             .child(
                 div()
                     .relative()
@@ -374,7 +416,12 @@ mod tests {
     fn sink() -> (ActionSink, Rc<RefCell<Vec<DockAction>>>) {
         let seen = Rc::new(RefCell::new(Vec::new()));
         let log = seen.clone();
-        let sink: ActionSink = Rc::new(move |action, _| log.borrow_mut().push(action));
+        // Only seat clicks are logged here; `all_actions` logs the drag actions too.
+        let sink: ActionSink = Rc::new(move |action, _| {
+            if matches!(action, DockAction::OpenPanel(_)) {
+                log.borrow_mut().push(action);
+            }
+        });
         (sink, seen)
     }
 
@@ -433,6 +480,32 @@ mod tests {
         cx.update(|cx| cx.set_reduce_motion(true));
         let (_view, cx) = cx.add_window_view(|_, _| DockView::new(sink, p, 1.));
         assert!(cx.debug_bounds("dock-badge-failed").is_none());
+    }
+
+    #[gpui::test]
+    fn pressing_moving_and_releasing_on_a_seat_sends_the_drag_actions(cx: &mut TestAppContext) {
+        let p = presentation(&[input("a", SeatFlags::default())]);
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let log = seen.clone();
+        let sink: ActionSink = Rc::new(move |action, _| log.borrow_mut().push(action));
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (_view, cx) = cx.add_window_view(|_, _| DockView::new(sink, p, 1.));
+        let start = cx.debug_bounds("dock-seat-a").unwrap().center();
+        let moved = gpui::point(start.x, start.y + px(30.));
+        cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(moved, MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(moved, MouseButton::Left, Default::default());
+        let actions = seen.borrow();
+        assert_eq!(
+            actions.first(),
+            Some(&DockAction::DragPress {
+                pointer_y: start.y.as_f32()
+            })
+        );
+        assert!(actions.contains(&DockAction::DragMove {
+            pointer_y: moved.y.as_f32()
+        }));
+        assert!(actions.contains(&DockAction::DragEnd));
     }
 
     #[gpui::test]
