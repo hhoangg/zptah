@@ -52,10 +52,7 @@ pub(crate) struct SeatFlags {
     pub count: u32,
 }
 
-pub(crate) const TEXT_WAITING: &str = "Waiting for you";
-pub(crate) const TEXT_FAILED: &str = "Error";
-pub(crate) const TEXT_LIMIT: &str = "Usage limit reached";
-pub(crate) const TEXT_WORKING: &str = "Working";
+pub(crate) use super::strings::{TEXT_FAILED, TEXT_LIMIT, TEXT_WAITING, TEXT_WORKING};
 
 pub(crate) fn state_of(flags: SeatFlags) -> DockState {
     if flags.waiting {
@@ -119,6 +116,12 @@ pub(crate) fn animates(state: DockState) -> bool {
 }
 
 // ---- The failed signal (6.2.1) ----
+
+/// Whether a seat needs the owner now: it waits for an answer or has a failure
+/// the user has not seen. A hidden Mono with such a seat shows it temporarily.
+pub(crate) fn needs_owner(flags: SeatFlags) -> bool {
+    flags.waiting || flags.failed
+}
 
 /// The Mono's own last finished turn.
 #[derive(Clone, Debug, PartialEq, Eq)]

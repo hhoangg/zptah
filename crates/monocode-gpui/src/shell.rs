@@ -105,6 +105,8 @@ mod terminal_dock;
 mod terminal_panes;
 use terminal_panes::terminal_drag_ghost;
 #[cfg(test)]
+mod agent_dock_menu_tests;
+#[cfg(test)]
 mod agent_dock_settings_tests;
 #[cfg(test)]
 mod beta_visibility_tests;
@@ -1686,6 +1688,26 @@ impl Shell {
             &monos,
             |this, _, event: &crate::monos::AgentDockToggled, cx| {
                 this.set_agent_dock(event.0, cx);
+            },
+        ));
+        this.observations.push(cx.subscribe(
+            &monos,
+            |this, _, event: &crate::monos::AgentDockMoved, cx| {
+                this.save_dock_offset(event.display.clone(), event.offset, cx);
+            },
+        ));
+        this.observations.push(cx.subscribe(
+            &monos,
+            |_, _, _: &crate::monos::ShowDockSettings, cx| {
+                cx.spawn(async move |this, cx| {
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        // The dock never activates the app, so settings could
+                        // open behind another app.
+                        crate::monos::bring_app_forward(window, cx);
+                        this.open_settings(crate::settings::Section::AgentDock, window, cx)
+                    });
+                })
+                .detach();
             },
         ));
         this.observations.push(cx.subscribe(

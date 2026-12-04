@@ -35,6 +35,7 @@ impl Monos {
     pub(crate) fn dismiss_error(&mut self, cx: &mut Context<Self>) {
         self.error = None;
         self.failed_reports.clear();
+        self.observe_failed_reports();
         cx.notify();
     }
 

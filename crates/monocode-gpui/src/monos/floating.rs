@@ -502,7 +502,7 @@ impl gpui::Render for Floating {
         }
         let owner = self.owner.read(cx);
         let chat = owner.chat_for(&self.selected);
-        let roster = owner.roster.monos.clone();
+        let roster = rail_monos(&owner.roster.monos, &self.selected);
         let mono = owner.identity_for(&self.selected);
         let failure = owner.error.clone();
         let (state, busy) = chat.as_ref().map_or(("idle".to_owned(), false), |c| {
@@ -1308,5 +1308,39 @@ pub(crate) mod tests {
             assert!(!chat.update(cx, |chat, cx| chat.unload_history(cx)));
             step_frames(cx, main, floating, &transcript, None, 4);
         }
+    }
+}
+
+/// The Monos on the floating rail: hidden ones are left out, except the one the panel shows
+/// (it was opened from a temporary dock seat and must stay on its own rail).
+fn rail_monos(monos: &[Mono], selected: &str) -> Vec<Mono> {
+    monos
+        .iter()
+        .filter(|m| !m.hidden || m.id == selected)
+        .cloned()
+        .collect()
+}
+
+#[cfg(test)]
+mod rail_monos_tests {
+    use super::*;
+
+    fn mono(id: &str, hidden: bool) -> Mono {
+        Mono {
+            id: id.into(),
+            hidden,
+            ..Default::default()
+        }
+    }
+
+    fn ids(monos: Vec<Mono>) -> Vec<String> {
+        monos.into_iter().map(|m| m.id).collect()
+    }
+
+    #[test]
+    fn the_floating_rail_skips_hidden_monos_except_the_selected_one() {
+        let all = [mono("a", false), mono("h", true), mono("b", false)];
+        assert_eq!(ids(rail_monos(&all, "a")), ["a", "b"]);
+        assert_eq!(ids(rail_monos(&all, "h")), ["a", "h", "b"]);
     }
 }
