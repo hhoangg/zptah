@@ -136,12 +136,14 @@ impl Drag {
         // Held, the dock is exactly where the pointer puts it. Its speed is
         // what it really travelled (nothing while pinned at an end), smoothed
         // by time so the event rate does not matter.
-        let velocity = if reduced.springs() && dt > 0. {
+        let velocity = if !reduced.springs() {
+            0.
+        } else if dt > 0. {
             let measured = (self.target - before) / dt;
             let keep = (-dt / VELOCITY_TAU).exp();
             self.follow.velocity() * keep + measured * (1. - keep)
         } else {
-            0.
+            self.follow.velocity()
         };
         // Pinned at an end it has nothing to carry outward: it comes to rest
         // exactly flush, with no overshoot.
@@ -196,7 +198,18 @@ impl Drag {
     /// Steps the follow spring by `dt` (the loop that runs after release).
     /// The shown y and whether it is still moving.
     pub(crate) fn advance(&mut self, dt: f32, reduced: Reduced) -> (f32, bool) {
-        self.follow.advance(dt, reduced)
+        let (y, moving) = self.follow.advance(dt, reduced);
+        // The spring may carry the dock past an end when released moving toward
+        // it: it is never shown outside the work area.
+        let min = self.work.y;
+        let max = (self.work.bottom() - self.dock_h).max(min);
+        if y < min || y > max {
+            let edge = y.clamp(min, max);
+            self.follow.track(edge, 0.);
+            self.follow.retarget(self.target);
+            return (edge, true);
+        }
+        (y, moving)
     }
 
     /// The y the dock is shown at now.
@@ -852,6 +865,40 @@ mod tests {
         }
         assert_eq!(d.y(), WORK.bottom() - DOCK_H);
         assert!(d.velocity().abs() < 1., "{}", d.velocity());
+    }
+
+    #[test]
+    fn a_release_near_the_bottom_with_high_speed_never_shows_past_the_end() {
+        let mut d = drag_at(300., 20.);
+        let flush = WORK.bottom() - DOCK_H;
+        // Fast downward moves that stop 5 px short of the end.
+        for i in 1..=10 {
+            let y = 300. + (flush - 5. - 300.) * i as f32 / 10.;
+            d.pointer_moved(y + 20., 0.004, FULL);
+        }
+        assert!(d.velocity() > 1000., "{}", d.velocity());
+        d.release();
+        let mut moving = true;
+        let mut shown = d.y();
+        let mut steps = 0;
+        while moving {
+            (shown, moving) = d.advance(FRAME, FULL);
+            steps += 1;
+            assert!(steps < 2000);
+            assert!(shown <= flush, "never below the work area: {shown}");
+        }
+        assert_eq!(shown, d.rest_y());
+    }
+
+    #[test]
+    fn a_move_with_no_elapsed_time_keeps_the_speed() {
+        let mut d = drag_at(300., 20.);
+        for i in 1..=5 {
+            d.pointer_moved(320. + 10. * i as f32, FRAME, FULL);
+        }
+        let v = d.velocity();
+        d.pointer_moved(320. + 60., 0., FULL);
+        assert_eq!(d.velocity(), v);
     }
 
     #[test]
