@@ -273,6 +273,15 @@ fn a_hidden_mono_shows_a_temporary_seat_only_while_it_needs_the_owner(cx: &mut T
     });
     cx.run_until_parked();
     assert_eq!(seat(&dock, &s.id, cx).0, DockState::Waiting);
+    // Answering it takes the seat away.
+    s.manager.update(cx, |m, cx| {
+        m.chats[&s.id].update(cx, |chat, cx| {
+            chat.answer_question("q1", Some(vec![vec!["Rebase".into()]]), cx)
+                .unwrap();
+        });
+    });
+    cx.run_until_parked();
+    assert!(!has_seat(cx), "answered: the temporary seat goes");
 }
 
 #[gpui::test]
@@ -321,4 +330,18 @@ fn a_report_that_fails_while_the_dock_is_off_shows_when_it_is_turned_on(cx: &mut
     let dock = s.manager.read_with(cx, |m, _| m.dock.clone().unwrap());
     cx.run_until_parked();
     assert_eq!(seat(&dock, &s.id, cx).0, DockState::Failed);
+}
+
+#[gpui::test]
+fn hidden_monos_stay_reachable_from_the_hidden_group(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    s.manager.update(cx, |m, cx| {
+        assert!(m.hidden_group(None, false, cx).is_none(), "nothing hidden");
+        m.roster.get_mut(&s.id).unwrap().hidden = true;
+        assert!(m.hidden_group(None, false, cx).is_some());
+        assert!(
+            m.hidden_group(None, true, cx).is_none(),
+            "not on the compact rail"
+        );
+    });
 }

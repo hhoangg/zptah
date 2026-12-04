@@ -1999,7 +1999,7 @@ impl Monos {
                     self.switch("mono-accept-peer-messages",mono.accept_peer_messages,false,|m,on|m.accept_peer_messages=on,cx))))
             .child(heading("Sidebar and Agent Dock",None))
             .child(card()
-                .child(switch_setting("Hide from sidebar and dock","The Mono stays saved and opens from its overview. While it waits for you or has failed, a temporary seat shows in the Agent Dock until you handle it.",false,
+                .child(switch_setting("Hide from sidebar and dock","The Mono stays saved and opens from the Hidden group under the sidebar's Monos list. While it waits for you or has failed, a temporary seat shows in the Agent Dock until you handle it.",false,
                     self.switch("mono-hidden",mono.hidden,false,|m,on|m.hidden=on,cx))))
             .child(heading("Sessions it starts",None))
             .child(card()

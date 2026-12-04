@@ -323,6 +323,8 @@ pub(crate) struct Monos {
     activity: Option<(String, Entity<crate::transcript::TranscriptView>)>,
     activity_turn: Option<usize>,
     rail_ids: Vec<String>,
+    /// The "Hidden" group under the sidebar rail is expanded.
+    hidden_open: bool,
     running: HashMap<i64, RunningHabit>,
     active_run: Option<i64>,
     completion_work: HashSet<(String, host::Batch)>,
@@ -850,6 +852,7 @@ impl Monos {
             activity: None,
             activity_turn: None,
             rail_ids: Vec::new(),
+            hidden_open: false,
             running: HashMap::new(),
             active_run: None,
             completion_work: HashSet::new(),
@@ -1991,6 +1994,7 @@ impl Monos {
             .cloned()
             .collect();
         self.rail_ids = roster.iter().map(|m| m.id.clone()).collect();
+        let hidden = self.hidden_group(project.as_ref(), compact, cx);
         for mono in &roster {
             self.rail_bounds.entry(mono.id.clone()).or_default();
         }
@@ -2260,6 +2264,7 @@ impl Monos {
                         }),
                     )
             }))
+            .children(hidden)
             // MonoRailSection owns its menu and background dialog; the Mono
             // view paints them instead while it is open.
             .when(self.current().is_none(), |d| {
@@ -2267,6 +2272,66 @@ impl Monos {
                     .children(self.background_modal())
             })
             .into_any_element()
+    }
+    /// The "Hidden" group under the rail: the way back to a Mono that is hidden from the
+    /// sidebar and the dock, so it can be opened and shown again from its settings.
+    pub(crate) fn hidden_group(
+        &mut self,
+        project: Option<&String>,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let hidden: Vec<Mono> = self
+            .roster
+            .monos
+            .iter()
+            .filter(|m| m.hidden && project.is_none_or(|p| m.works_on(p)))
+            .cloned()
+            .collect();
+        if compact || hidden.is_empty() {
+            return None;
+        }
+        let open = self.hidden_open;
+        let row = |id: String, label: String| {
+            div()
+                .id(SharedString::from(id.clone()))
+                .debug_selector(move || id.clone())
+                .role(Role::Button)
+                .aria_label(label.clone())
+                .h(px(28.))
+                .px_2()
+                .ml(px(6.))
+                .mr_2()
+                .rounded_md()
+                .flex()
+                .items_center()
+                .text_size(px(13.))
+                .text_color(content(0.5))
+                .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
+                .child(label)
+        };
+        Some(
+            div()
+                .child(
+                    row(
+                        "mono-hidden-toggle".into(),
+                        format!("Hidden ({})", hidden.len()),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.hidden_open = !this.hidden_open;
+                        cx.notify();
+                    })),
+                )
+                .children(open.then(|| {
+                    div().children(hidden.into_iter().map(|mono| {
+                        let id = mono.id.clone();
+                        row(format!("mono-hidden-{id}"), mono.label())
+                            .pl_4()
+                            .on_click(cx.listener(move |this, _, w, cx| this.open(&id, w, cx)))
+                    }))
+                }))
+                .into_any_element(),
+        )
     }
     pub(crate) fn title_tab(&self, id: &str, width: f32, cx: &Context<Self>) -> Option<AnyElement> {
         self.identity_for(id).map(|mono| {
