@@ -248,6 +248,7 @@ impl PanelMotion {
     /// one unless the work area changed). Under reduced motion the panel fades in
     /// again.
     pub(crate) fn switch_to(&mut self, seat: Rect, panel: Rect) {
+        let fades = self.switch_fades();
         self.seat = seat;
         self.panel = panel;
         self.cap = 1.;
@@ -256,7 +257,7 @@ impl PanelMotion {
             self.state = SpringState { pos: 0., vel: 0. };
             return;
         }
-        if self.state.pos > CONTENT_FADE_START {
+        if fades {
             self.switch = Some(0.);
         } else {
             // Still growing (or shrinking): the open goes on to the new seat
@@ -266,6 +267,15 @@ impl PanelMotion {
                 vel: 0.,
             };
         }
+    }
+
+    /// Whether a seat switch now keeps the panel window opaque and fades only
+    /// the new chat: the panel is open (past the point where its content shows)
+    /// and motion is not reduced. Otherwise the open goes on, with the window
+    /// hidden until its own fade, so the controller must hide it (the one
+    /// predicate `switch_to` and the controller share).
+    pub(crate) fn switch_fades(&self) -> bool {
+        !self.reduced && self.state.pos > CONTENT_FADE_START
     }
 
     /// The seat the shape grows from moved (the roster reordered or the column
@@ -988,6 +998,20 @@ mod tests {
         assert_eq!(m.seat(), third);
         let rest = m.resting_scene().unwrap().neck.unwrap();
         assert!(near_f(rest.y, third.center().y));
+    }
+
+    #[test]
+    fn a_switch_fades_the_chat_only_once_the_panel_is_open_and_motion_is_full() {
+        let mut m = open_motion(Edge::Right);
+        assert!(!m.switch_fades(), "closed");
+        for _ in 0..5 {
+            m.advance(FRAME);
+        }
+        assert!(!m.switch_fades(), "still opening");
+        run(&mut m);
+        assert!(m.switch_fades(), "open");
+        let reduced = PanelMotion::open(seat(), panel(), Edge::Right, Reduced::new(true));
+        assert!(!reduced.switch_fades());
     }
 
     #[test]

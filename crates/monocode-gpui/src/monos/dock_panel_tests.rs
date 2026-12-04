@@ -453,6 +453,38 @@ fn another_seat_switches_the_one_panel_at_once_and_fades_the_new_chat_in(cx: &mu
 }
 
 #[gpui::test]
+fn a_switch_before_the_panel_is_open_leaves_the_chat_opaque_and_the_window_to_its_own_fade(
+    cx: &mut TestAppContext,
+) {
+    let s = setup(cx);
+    let other = new_mono(cx, &s.manager);
+    cx.run_until_parked();
+    let dock = placed_dock(&s, cx);
+    click(&dock, &s.id, cx);
+    for _ in 0..3 {
+        dock.update(cx, |d, cx| d.advance_for_test(1. / 60., cx));
+        cx.run_until_parked();
+    }
+    click(&dock, &other, cx);
+    assert_eq!(shown(&s.manager, cx).as_deref(), Some(other.as_str()));
+    // Still opening: there is no chat fade, so the chat is at full opacity and
+    // the window (hidden by the open, `start_hidden`) follows the open's alpha.
+    let panel = s.manager.read_with(cx, |m, _| m.dock_panel).unwrap();
+    let content = panel
+        .update(cx, |view, _, _| view.content_for_test())
+        .unwrap();
+    assert_eq!(content, (1., (0., 0.)));
+    let frame = dock
+        .update(cx, |d, cx| d.advance_for_test(1. / 60., cx))
+        .expect("the open goes on");
+    cx.run_until_parked();
+    assert!(frame.panel_alpha < 0.05, "{}", frame.panel_alpha);
+    assert_eq!(frame.content_alpha, 1.);
+    run_to_end(&dock, cx);
+    assert_eq!(shown(&s.manager, cx).as_deref(), Some(other.as_str()));
+}
+
+#[gpui::test]
 fn a_switch_to_a_seat_shown_in_a_tray_panel_closes_the_dock_panel_and_it_can_reopen(
     cx: &mut TestAppContext,
 ) {

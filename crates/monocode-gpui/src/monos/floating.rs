@@ -850,6 +850,10 @@ impl Monos {
                     // Hidden and in place before it is shown (8.2).
                     let platform = crate::agent_dock::platform::platform();
                     platform.set_alpha(window, if dock.start_hidden { 0. } else { 1. });
+                    if dock.start_hidden {
+                        // The window fades as a whole: the chat is fully opaque.
+                        view.set_content(1., (0., 0.), cx);
+                    }
                     crate::agent_dock::set_window_frame(window, dock.panel, cx);
                     view.shown = true;
                     if view.selected != id {

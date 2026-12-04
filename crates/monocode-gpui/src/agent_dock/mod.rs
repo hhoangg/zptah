@@ -381,6 +381,16 @@ impl AgentDock {
     fn forget_panel(&mut self, cx: &mut Context<Self>) {
         if self.panel.take().is_some() {
             self.push_scene(None, cx);
+            // A partial chat opacity must not outlive the panel's animation.
+            let handle = self
+                .monos
+                .upgrade()
+                .and_then(|monos| monos.read(cx).dock_panel_handle());
+            if let Some(handle) = handle {
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |view, _, cx| view.set_content(1., (0., 0.), cx));
+                });
+            }
         }
     }
 
@@ -928,14 +938,24 @@ impl AgentDock {
             // The panel window stays opaque and where it is (`start_hidden`
             // false): only the chat inside fades in, so the fill never blinks.
             // The new chat starts at opacity 0 before it is swapped in.
+            // While the panel is still opening or closing (or under reduced
+            // motion) there is no such fade: the window is hidden for its own
+            // fade as on an open, and the chat shows at full opacity.
+            let fades = self
+                .panel
+                .as_ref()
+                .is_some_and(|open| open.motion.switch_fades());
             let handle = monos.read(cx).dock_panel_handle();
             if let Some(handle) = handle {
-                let _ = handle.update(cx, |view, _, cx| {
-                    view.set_content(0., (0., CONTENT_SLIDE_PX), cx)
-                });
+                let content = if fades {
+                    (0., (0., CONTENT_SLIDE_PX))
+                } else {
+                    (1., (0., 0.))
+                };
+                let _ = handle.update(cx, |view, _, cx| view.set_content(content.0, content.1, cx));
             }
             let placement = DockPlacement {
-                start_hidden: false,
+                start_hidden: !fades,
                 ..placement
             };
             let placed = monos.update(cx, |monos, cx| {
