@@ -699,7 +699,10 @@ Decided (O9): the panel really grows out of the seat, and the **ghost frame is t
     seat). Only the neck moves: its height springs to B with 210/13 (a wobble). The chat is swapped
     in at the click and fades in from opacity 0 while rising 8 px over 340 ms with an ease-out
     (`SWITCH_FADE_SECS`; openbot also blurs it by 4 px, which GPUI cannot do). The ghost body stays
-    under the panel and the panel window stays opaque (`start_hidden` false, alpha 1, not moved): only
+    under the panel and the panel window stays opaque (only when `switch_fades()`, that is the progress is
+    past `CONTENT_FADE_START` and motion is not reduced: `start_hidden` false, alpha 1, not moved; otherwise
+    `start_hidden` is true and the open goes on, with the droplet's seat anchor springing to the new seat
+    with the same 210/13 so its top and bottom never jump): only
     the chat subtree inside it fades (opacity 0 to 1) and rises, so the fill never blinks. The open seat's scale goes
     from 1.12 back to 1 for A and from 1 to 1.12 for B (the seat's own spring; the controller only
     changes which seat is open at the click). A click during an animation retargets; it never

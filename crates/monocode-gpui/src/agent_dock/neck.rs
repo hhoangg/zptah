@@ -169,17 +169,29 @@ pub(crate) fn neck(
     // The neck scales with the dock's size setting, like the seats.
     let scale = seat.w / SLOT;
     let reach = NECK_REACH * size * scale;
-    let (mut lo, mut hi) = (
+    let panel_range = (
         panel.y + PANEL_RADIUS + reach,
         panel.bottom() - PANEL_RADIUS - reach,
     );
-    if let Some((top, bottom)) = shape_span {
+    let rail_range = shape_span.map(|(top, bottom)| {
         let r = SHAPE_RADIUS * scale;
-        lo = lo.max(top + r + reach);
-        hi = hi.min(bottom - r - reach);
-    }
+        (top + r + reach, bottom - r - reach)
+    });
+    let (lo, hi) = rail_range.map_or(panel_range, |rail| {
+        (panel_range.0.max(rail.0), panel_range.1.min(rail.1))
+    });
     let y = if lo <= hi {
         center_y.clamp(lo, hi)
+    } else if panel_range.0 <= panel_range.1 {
+        // The two straight edges do not overlap (a short rail, a tall panel):
+        // the panel side stays on its straight edge and the rail side may sit
+        // on its shoulder, so the neck never cuts into the panel's corner.
+        let rail_y = match rail_range {
+            Some((a, b)) if a <= b => center_y.clamp(a, b),
+            Some((a, b)) => (a + b) / 2.,
+            None => center_y,
+        };
+        rail_y.clamp(panel_range.0, panel_range.1)
     } else {
         (lo + hi) / 2.
     };
@@ -453,6 +465,28 @@ mod tests {
         let panel = panel_for(seat, Edge::Right);
         let n = neck(seat, panel, Edge::Right, 0., 1., Some((290., 350.))).unwrap();
         assert!(near(n.y, (290. + 350.) / 2.));
+    }
+
+    #[test]
+    fn a_short_rail_at_the_panels_edge_keeps_the_neck_on_the_panels_straight_edge() {
+        for edge in [Edge::Left, Edge::Right] {
+            let base = seat_for(edge);
+            // A one-seat rail whose seat sits at the panel's top end.
+            let panel = Rect::new(panel_for(base, edge).x, 100., 380., 560.);
+            let (top, bottom) = (100., 144.);
+            let n = neck(base, panel, edge, 122., 1., Some((top, bottom))).unwrap();
+            assert!(
+                n.y >= panel.y + PANEL_RADIUS + NECK_REACH - 1e-4,
+                "{edge:?}: the neck reaches into the panel's top corner at {}",
+                n.y
+            );
+            let n = neck(base, panel, edge, 638., 1., Some((616., 660.))).unwrap();
+            assert!(
+                n.y <= panel.bottom() - PANEL_RADIUS - NECK_REACH + 1e-4,
+                "{edge:?}: the neck reaches into the panel's bottom corner at {}",
+                n.y
+            );
+        }
     }
 
     #[test]

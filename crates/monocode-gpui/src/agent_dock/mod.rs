@@ -1275,10 +1275,11 @@ fn apply_step(step: &Step, cx: &mut App) {
                 if step.frame.move_panel {
                     platform.set_origin(window, step.place.x + dx, step.place.y + dy);
                 }
-            } else if step.frame.move_panel {
-                view.set_content(step.frame.content_alpha, (dx, dy), cx);
             } else {
-                view.set_content(step.frame.content_alpha, (0., 0.), cx);
+                // `panel_offset` is zero in a plain fade out; a close that
+                // starts in the middle of a seat switch holds the chat's
+                // offset instead of snapping it back.
+                view.set_content(step.frame.content_alpha, (dx, dy), cx);
             }
         });
     }
