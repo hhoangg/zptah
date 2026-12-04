@@ -162,6 +162,11 @@ pub(crate) struct PanelMotion {
     mode: SpringState,
     /// The neck's centre height; it follows the open seat's with `NECK_SLIDE`.
     neck_y: SpringState,
+    /// The centre height of the seat the droplet leaves from and returns to.
+    /// It is the seat's own, except after a switch while the panel still opens
+    /// or closes: it then springs to the new seat like the neck, so the
+    /// droplet's top and bottom never jump by a seat pitch in one frame.
+    anchor_y: SpringState,
     applied: Option<Rect>,
     /// A seat switch: how far the new chat's fade in has run, 0..1, linear in
     /// time (the easing is applied to it).
@@ -170,6 +175,9 @@ pub(crate) struct PanelMotion {
     /// that starts in the middle of a seat switch continues from where the
     /// content is.
     cap: f32,
+    /// The chat's vertical offset a close that starts in the middle of a seat
+    /// switch holds while the content fades out, so it never jumps (px).
+    hold_y: f32,
     /// The dock shape's straight vertical extent `(top, bottom)`, when known:
     /// the neck stays inside it, off the rounded corners, even for a seat the
     /// column scrolled out and clamped to the shape's end.
@@ -193,8 +201,13 @@ impl PanelMotion {
                 vel: 0.,
             },
             applied: None,
+            anchor_y: SpringState {
+                pos: seat.center().y,
+                vel: 0.,
+            },
             switch: None,
             cap: 1.,
+            hold_y: 0.,
             shape_span: None,
         }
     }
@@ -231,6 +244,7 @@ impl PanelMotion {
             // continues from the opacity the new chat has.
             if direction == Direction::Closing {
                 self.cap = ease_out(c);
+                self.hold_y = (1. - self.cap) * CONTENT_SLIDE_PX;
                 self.switch = None;
                 self.direction = Direction::Closing;
             }
@@ -238,6 +252,7 @@ impl PanelMotion {
         }
         if direction == Direction::Opening {
             self.cap = 1.;
+            self.hold_y = 0.;
         }
         self.direction = direction;
     }
@@ -252,6 +267,7 @@ impl PanelMotion {
         self.seat = seat;
         self.panel = panel;
         self.cap = 1.;
+        self.hold_y = 0.;
         self.direction = Direction::Opening;
         if self.reduced {
             self.state = SpringState { pos: 0., vel: 0. };
@@ -266,7 +282,25 @@ impl PanelMotion {
                 pos: seat.center().y,
                 vel: 0.,
             };
+            // The droplet's anchor stays where it is and springs to the new
+            // seat (`advance`), so its top and bottom move continuously.
         }
+        if fades {
+            self.snap_anchor();
+        }
+    }
+
+    /// The droplet's anchor sits on `seat`: nothing is moving it.
+    fn anchor_at_rest(&self, seat: Rect) -> bool {
+        (self.anchor_y.pos - seat.center().y).abs() < NECK_REST_POS
+            && self.anchor_y.vel.abs() < NECK_REST_SPEED
+    }
+
+    fn snap_anchor(&mut self) {
+        self.anchor_y = SpringState {
+            pos: self.seat.center().y,
+            vel: 0.,
+        };
     }
 
     /// Whether a seat switch now keeps the panel window opaque and fades only
@@ -282,7 +316,13 @@ impl PanelMotion {
     /// scrolled while the panel was open): aim at where it is now. The neck
     /// follows at once, unless a seat switch is moving it.
     pub(crate) fn retarget_seat(&mut self, seat: Rect) {
+        // A droplet anchor that is moving to a switched seat goes on chasing
+        // it; one that rested on the old seat follows at once.
+        let anchored = self.anchor_at_rest(self.seat);
         self.seat = seat;
+        if anchored {
+            self.snap_anchor();
+        }
         if self.switch.is_none() {
             self.neck_y = SpringState {
                 pos: seat.center().y,
@@ -324,6 +364,7 @@ impl PanelMotion {
             pos: seat.center().y,
             vel: 0.,
         };
+        self.snap_anchor();
     }
 
     fn target(&self) -> f32 {
@@ -342,26 +383,23 @@ impl PanelMotion {
 
     /// The rail's room for the droplet: the shape without its padding, or just
     /// the seat while the span is not known.
-    fn room(&self) -> (f32, f32) {
+    fn room(&self, dy: f32) -> (f32, f32) {
         match self.shape_span {
             Some((top, bottom)) => {
                 let pad = side_pad(self.seat);
                 (top + pad, bottom - pad)
             }
-            None => (self.seat.y, self.seat.bottom()),
+            None => (self.seat.y + dy, self.seat.bottom() + dy),
         }
     }
 
     /// The shape's body at progress `p` and its corner radius.
     fn body(&self, p: f32) -> (Rect, f32) {
-        drop_rect(
-            self.seat,
-            self.panel,
-            self.edge,
-            self.room(),
-            p,
-            self.mode.pos,
-        )
+        // The seat the droplet leaves from, at the anchor's height.
+        let dy = self.anchor_y.pos - self.seat.center().y;
+        let mut seat = self.seat;
+        seat.y += dy;
+        drop_rect(seat, self.panel, self.edge, self.room(dy), p, self.mode.pos)
     }
 
     /// The content's opacity from the progress, held down by `cap`.
@@ -412,8 +450,10 @@ impl PanelMotion {
             pos: self.seat.center().y,
             vel: 0.,
         };
+        self.snap_anchor();
         self.switch = None;
         self.cap = 1.;
+        self.hold_y = 0.;
         Frame {
             ghost: None,
             ghost_visible: false,
@@ -432,6 +472,7 @@ impl PanelMotion {
     fn neck_at_rest(&self) -> bool {
         (self.neck_y.pos - self.seat.center().y).abs() < NECK_REST_POS
             && self.neck_y.vel.abs() < NECK_REST_SPEED
+            && self.anchor_at_rest(self.seat)
     }
 
     /// Steps the animation by `dt` seconds and says what to apply.
@@ -448,6 +489,7 @@ impl PanelMotion {
         };
         self.mode = spring_step(self.mode, mode_target, MODE, dt);
         self.neck_y = spring_step(self.neck_y, self.seat.center().y, NECK_SLIDE, dt);
+        self.anchor_y = spring_step(self.anchor_y, self.seat.center().y, NECK_SLIDE, dt);
         if let Some(c) = &mut self.switch {
             *c = (*c + dt.max(0.) / SWITCH_FADE_SECS).min(1.);
         }
@@ -486,7 +528,9 @@ impl PanelMotion {
                 let offset = if entering {
                     content_offset(self.edge, alpha)
                 } else {
-                    (0., 0.)
+                    // A close from the middle of a switch keeps the chat
+                    // where it is while it fades out.
+                    (0., self.hold_y)
                 };
                 (alpha, 1., offset)
             }
@@ -1031,6 +1075,75 @@ mod tests {
             m.resting_scene().unwrap().neck.unwrap().y,
             other_seat().center().y
         ));
+    }
+
+    #[test]
+    fn a_switch_while_the_panel_still_opens_moves_the_droplet_continuously() {
+        // The next seat is one pitch (54 pt) below. A control motion that never
+        // switches shows what the droplet does anyway; what the switch adds is
+        // the difference between the two, and it must not jump.
+        let next = Rect::new(956., 354., 44., 44.);
+        let mut m = open_motion(Edge::Right);
+        let mut control = open_motion(Edge::Right);
+        for _ in 0..5 {
+            m.advance(FRAME);
+            control.advance(FRAME);
+        }
+        assert!(!m.switch_fades());
+        m.switch_to(next, panel());
+        let edges = |f: &Frame| {
+            let body = f.scene.and_then(|s| s.body).expect("a body");
+            (body.y, body.bottom())
+        };
+        let mut prev = (0., 0.);
+        let mut worst = 0_f32;
+        let mut moved = 0_f32;
+        for _ in 0..60 {
+            let (a, b) = (m.advance(FRAME), control.advance(FRAME));
+            if a.done || b.done {
+                break;
+            }
+            let (a, b) = (edges(&a), edges(&b));
+            let diff = (a.0 - b.0, a.1 - b.1);
+            worst = worst
+                .max((diff.0 - prev.0).abs())
+                .max((diff.1 - prev.1).abs());
+            moved = moved.max(diff.0.abs()).max(diff.1.abs());
+            prev = diff;
+        }
+        assert!(moved > 1., "the switch changed nothing: {moved}");
+        assert!(worst < 12., "an edge of the droplet jumped {worst} pt");
+        run(&mut m);
+        assert!(near_f(
+            m.resting_scene().unwrap().neck.unwrap().y,
+            next.center().y
+        ));
+    }
+
+    #[test]
+    fn a_close_after_a_switch_keeps_the_chat_where_it_is_while_it_fades() {
+        let mut m = open_motion(Edge::Right);
+        run(&mut m);
+        m.switch_to(other_seat(), panel());
+        let mut last = m.advance(FRAME);
+        for _ in 0..3 {
+            last = m.advance(FRAME);
+        }
+        assert!(last.panel_offset.1 > 1.);
+        m.retarget(Direction::Closing);
+        let mut prev = last.panel_offset.1;
+        loop {
+            let frame = m.advance(FRAME);
+            if frame.done {
+                break;
+            }
+            assert!(
+                (frame.panel_offset.1 - prev).abs() < 1.,
+                "the chat jumped from {prev} to {}",
+                frame.panel_offset.1
+            );
+            prev = frame.panel_offset.1;
+        }
     }
 
     #[test]
