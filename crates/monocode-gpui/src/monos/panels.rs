@@ -3,6 +3,7 @@ use crate::{
     pickers::{ModelList, ModelPicked},
     popover::{MenuAction, MenuItem, MenuStyle, Side},
     project_settings::{BackgroundDialog, Event as BackgroundEvent},
+    sectioned_dialog::{NavItem, SectionedDialog},
 };
 use gpui::{AnyView, Div, FontWeight, Stateful};
 use monocode_core::mono::heartbeat;
@@ -75,83 +76,6 @@ pub(super) fn button(
         .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
         .child(label)
 }
-pub(super) fn setting(label: &str, description: Option<&str>, control: AnyElement) -> Div {
-    div()
-        .min_h(px(48.))
-        .flex()
-        .items_center()
-        .gap_4()
-        .px_3()
-        .py_2()
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .line_height(px(20.))
-                        .text_color(content(0.9))
-                        .child(label.to_string()),
-                )
-                .when_some(description, |d, text| {
-                    d.child(
-                        div()
-                            .text_size(px(12.))
-                            .line_height(px(20.))
-                            .text_color(content(0.4))
-                            .child(text.to_string()),
-                    )
-                }),
-        )
-        .child(
-            div()
-                .w(px(224.))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_end()
-                .pr_1p5()
-                .text_size(px(12.))
-                .text_color(content(0.85))
-                .child(control),
-        )
-}
-pub(super) fn switch_setting(
-    label: &str,
-    description: &str,
-    disabled: bool,
-    control: AnyElement,
-) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap_3()
-        .px_3()
-        .py_2()
-        .when(disabled, |d| d.opacity(0.4))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .line_height(px(20.))
-                        .text_color(content(0.9))
-                        .child(label.to_string()),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .line_height(px(20.))
-                        .text_color(content(0.4))
-                        .truncate()
-                        .child(description.to_string()),
-                ),
-        )
-        .child(control)
-}
 /// The 36 x 20 switch every settings page draws; the caller adds the click.
 pub(super) fn switch_track(
     id: impl Into<gpui::ElementId>,
@@ -176,25 +100,6 @@ pub(super) fn switch_track(
                 .rounded_full()
                 .bg(gpui::white()),
         )
-}
-pub(super) fn heading(title: &str, description: Option<&str>) -> Div {
-    div()
-        .pt_7()
-        .pb_2()
-        .px_1()
-        .text_size(px(12.))
-        .text_color(content(0.7))
-        .font_weight(FontWeight::MEDIUM)
-        .child(title.to_string())
-        .when_some(description, |d, text| {
-            d.child(
-                div()
-                    .line_height(px(20.))
-                    .text_color(content(0.4))
-                    .font_weight(FontWeight::NORMAL)
-                    .child(text.to_string()),
-            )
-        })
 }
 /// The outlined, rounded card each Sub-agents, Documents and Habits row sits in.
 pub(super) fn outlined<E: Styled + InteractiveElement>(element: E) -> E {
@@ -377,7 +282,7 @@ fn sub_agent_card(agent: SubAgent) -> Stateful<Div> {
             ),
     )
 }
-pub(super) use crate::emoji_library::card;
+pub(super) use crate::sectioned_dialog::{card, heading, setting, switch_setting};
 /// MonoOverview's search row above the Sessions, Habits and Documents lists.
 pub(super) fn search_bar(field: Entity<Input>) -> Div {
     div()
@@ -1639,9 +1544,6 @@ impl Monos {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let section = self.settings?;
-        let size = window.viewport_size();
-        let width = 880f32.min(size.width.as_f32() - 24.);
-        let height = 680f32.min(size.height.as_f32() - 32.);
         let body = match section {
             SettingsSection::General => self.general_settings(mono, window, cx),
             SettingsSection::Soul => self.soul_page(mono, cx),
@@ -1651,213 +1553,56 @@ impl Monos {
         };
         self.bind_settings_blurs(window, cx);
         let weak = cx.weak_entity();
+        let nav = [
+            (SettingsSection::General, "General", "settings"),
+            (SettingsSection::Soul, "Soul", "sparkles"),
+            (SettingsSection::Memory, "Memory", "sticky-note"),
+            (SettingsSection::Emoji, "Emoji", "smile"),
+            (SettingsSection::Browser, "Browser", "globe"),
+        ]
+        .map(|(tab, label, glyph)| {
+            NavItem::new(
+                label,
+                glyph,
+                section == tab,
+                cx.listener(move |this, _, window, cx| {
+                    this.save_open_file(cx);
+                    this.settings = Some(tab);
+                    this.note_settings_model(cx);
+                    if tab == SettingsSection::Browser {
+                        this.browser_refresh(cx);
+                    }
+                    window.focus(&this.settings_focus, cx);
+                    cx.notify();
+                }),
+            )
+            .beta(tab == SettingsSection::Browser)
+        });
         Some(
-            div()
-                .absolute()
-                .size_full()
-                .child(
-                    gpui::deferred(
-                        gpui::anchored()
-                            .position(gpui::point(px(0.), px(0.)))
-                            .child(
-                                div()
-                                    .w(size.width)
-                                    .h(size.height)
-                                    .bg(gpui::black().opacity(0.4))
-                                    .occlude(),
-                            ),
-                    )
-                    .with_priority(69),
-                )
-                .child(
-                    popover(
-                        "mono-settings-modal",
-                        Anchor::Point(gpui::point(
-                            px((size.width.as_f32() - width) / 2.),
-                            px((size.height.as_f32() - height) / 2.),
-                        )),
-                    )
-                    .ignore(self.notice_region.clone())
-                    .modal_surface(true)
-                    .without_animation()
-                    .priority(70)
-                    .width(width)
-                    .height(height)
-                    .gap(0.)
-                    .on_dismiss(move |_, cx| {
-                        let _ = weak.update(cx, |this, cx| {
-                            this.save_open_file(cx);
-                            this.settings = None;
-                            this.picker = None;
-                            cx.notify();
-                        });
-                    })
-                    .child(
-                        div()
-                            .id("mono-settings-dialog")
-                            .debug_selector(|| "mono-settings-dialog".into())
-                            .role(Role::Dialog)
-                            .track_focus(&self.settings_focus)
-                            .aria_label(format!("{} settings", mono.label()))
-                            .h_full()
-                            .w_full()
-                            .flex()
-                            .relative()
-                            .child(
-                                div()
-                                    .id("mono-settings-navigation")
-                                    .debug_selector(|| "mono-settings-navigation".into())
-                                    .role(Role::Navigation)
-                                    .aria_label("Settings sections")
-                                    .w(px(192.))
-                                    .flex_shrink_0()
-                                    .h_full()
-                                    .border_r_1()
-                                    .border_color(content(0.04))
-                                    .p_2()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_px()
-                                    .child(
-                                        div()
-                                            .px_2p5()
-                                            .pt_1p5()
-                                            .pb_2()
-                                            .text_size(px(11.))
-                                            .text_color(content(0.45))
-                                            .child("Settings"),
-                                    )
-                                    .children(
-                                        [
-                                            (SettingsSection::General, "General", "settings"),
-                                            (SettingsSection::Soul, "Soul", "sparkles"),
-                                            (SettingsSection::Memory, "Memory", "sticky-note"),
-                                            (SettingsSection::Emoji, "Emoji", "smile"),
-                                            (SettingsSection::Browser, "Browser", "globe"),
-                                        ]
-                                        .into_iter()
-                                        .map(
-                                            |(tab, label, glyph)| {
-                                                let row_id = format!("mono-settings-{label}");
-                                                div()
-                                                    .id(SharedString::from(row_id.clone()))
-                                                    .debug_selector(move || row_id.clone())
-                                                    .role(Role::Button)
-                                                    .aria_label(
-                                                        if tab == SettingsSection::Browser {
-                                                            format!("{label}, Beta")
-                                                        } else {
-                                                            label.to_string()
-                                                        },
-                                                    )
-                                                    .w_full()
-                                                    .h(px(32.))
-                                                    .flex_shrink_0()
-                                                    .flex()
-                                                    .flex_row()
-                                                    .items_center()
-                                                    .justify_start()
-                                                    .text_align(gpui::TextAlign::Left)
-                                                    .gap(px(10.))
-                                                    .px(px(10.))
-                                                    .py(px(6.))
-                                                    .rounded_lg()
-                                                    .text_size(px(13.))
-                                                    .line_height(px(20.))
-                                                    .text_color(content(if section == tab {
-                                                        1.
-                                                    } else {
-                                                        0.65
-                                                    }))
-                                                    .when(section == tab, |d| d.bg(content(0.08)))
-                                                    .when(section != tab, |d| {
-                                                        d.hover(|d| {
-                                                            d.bg(content(0.05))
-                                                                .text_color(content(1.))
-                                                        })
-                                                    })
-                                                    .child(
-                                                        div()
-                                                            .id(SharedString::from(format!(
-                                                                "mono-settings-icon-{label}"
-                                                            )))
-                                                            .debug_selector(move || {
-                                                                format!(
-                                                                    "mono-settings-icon-{label}"
-                                                                )
-                                                            })
-                                                            .size(px(14.))
-                                                            .flex_shrink_0()
-                                                            .child(icon(glyph, 14.).text_color(
-                                                                content(if section == tab {
-                                                                    1.
-                                                                } else {
-                                                                    0.65
-                                                                }),
-                                                            )),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .id(SharedString::from(format!(
-                                                                "mono-settings-label-{label}"
-                                                            )))
-                                                            .debug_selector(move || {
-                                                                format!(
-                                                                    "mono-settings-label-{label}"
-                                                                )
-                                                            })
-                                                            .child(label),
-                                                    )
-                                                    .when(tab == SettingsSection::Browser, |d| {
-                                                        d.child(crate::beta_badge::beta_badge(
-                                                            "browser-tab",
-                                                        ))
-                                                    })
-                                                    .on_click(cx.listener(
-                                                        move |this, _, window, cx| {
-                                                            this.save_open_file(cx);
-                                                            this.settings = Some(tab);
-                                                            this.note_settings_model(cx);
-                                                            if tab == SettingsSection::Browser {
-                                                                this.browser_refresh(cx);
-                                                            }
-                                                            window.focus(&this.settings_focus, cx);
-                                                            cx.notify();
-                                                        },
-                                                    ))
-                                            },
-                                        ),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .h_full()
-                                    .flex()
-                                    .flex_col()
-                                    .child(body),
-                            )
-                            .child(
-                                div().absolute().right_3().top_1p5().child(
-                                    icon_button(
-                                        "mono-settings-close",
-                                        "Close Mono settings",
-                                        "close",
-                                    )
-                                    .size(px(28.))
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.save_open_file(cx);
-                                            this.settings = None;
-                                            cx.notify();
-                                        },
-                                    )),
-                                ),
-                            ),
-                    ),
-                )
-                .into_any_element(),
+            SectionedDialog::new(
+                "mono-settings",
+                format!("{} settings", mono.label()),
+                &self.settings_focus,
+            )
+            .close_button("mono-settings-close", "Close Mono settings")
+            .ignore(self.notice_region.clone())
+            .priority(70)
+            .nav(nav)
+            .on_dismiss(move |_, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.save_open_file(cx);
+                    this.settings = None;
+                    this.picker = None;
+                    cx.notify();
+                });
+            })
+            .on_close(cx.listener(|this, _, _, cx| {
+                this.save_open_file(cx);
+                this.settings = None;
+                cx.notify();
+            }))
+            .body(body)
+            .render(window),
         )
     }
     fn general_settings(
