@@ -341,7 +341,7 @@ pub(crate) fn face() -> Hsla {
     }
 }
 
-fn ring() -> Hsla {
+pub(crate) fn ring() -> Hsla {
     if crate::theme::is_light() {
         hsla(0., 0., 0., 0.18)
     } else {

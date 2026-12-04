@@ -97,6 +97,11 @@ pub(crate) fn content_offset(edge: Edge, alpha: f32) -> (f32, f32) {
     }
 }
 
+/// The inverse of `smooth` on 0..1: the `x` with `smooth(x) == y`.
+fn unsmooth(y: f32) -> f32 {
+    0.5 - ((1. - 2. * y.clamp(0., 1.)).asin() / 3.).sin()
+}
+
 /// The shape at progress 0: a sliver as tall as the seat on the seat's
 /// panel-facing side. It never covers the seat's avatar, and the shape grows
 /// from here towards the panel.
@@ -133,6 +138,10 @@ pub(crate) struct Frame {
     /// (x, y in px): `CONTENT_SLIDE_PX` at alpha 0 (24 px under reduced
     /// motion), zero at rest.
     pub panel_offset: (f32, f32),
+    /// Move the real panel to its place plus `panel_offset` now. False while
+    /// the content fades out (a close or the first half of a seat switch): it
+    /// fades in place, so a panel the user dragged away never jumps.
+    pub move_panel: bool,
     /// A seat switch reached the point where the old content is gone: the
     /// controller moves the real panel to the new seat now, while it is hidden.
     pub swapped: bool,
@@ -182,6 +191,9 @@ pub(crate) struct PanelMotion {
     /// that starts in the middle of a seat switch continues from where the
     /// content is.
     cap: f32,
+    /// A close that started in the middle of a seat switch shrinks from this
+    /// body, while `panel` stays the real panel's place.
+    shape_panel: Option<Rect>,
 }
 
 impl PanelMotion {
@@ -200,6 +212,7 @@ impl PanelMotion {
             next: None,
             transfer: None,
             cap: 1.,
+            shape_panel: None,
         }
     }
 
@@ -229,6 +242,10 @@ impl PanelMotion {
             return;
         }
         if direction == Direction::Opening {
+            if self.shape_panel.is_some() {
+                self.reopen_from_shrunk_shape();
+                return;
+            }
             self.cap = 1.;
         }
         self.direction = direction;
@@ -243,10 +260,22 @@ impl PanelMotion {
             self.next = Some((seat, panel));
             return;
         }
+        // The same destination again (a second click on the pending seat): the
+        // spring keeps going.
+        if let Some(x) = &self.transfer
+            && x.swap_pending
+            && rect_distance(x.to_panel, panel) < MIN_FRAME_STEP_PX
+            && rect_distance(x.to_seat, seat) < MIN_FRAME_STEP_PX
+        {
+            return;
+        }
         let (from_seat, from_panel) = self.shape();
+        // `content` is the opacity before easing.
         let content = self
             .transfer
-            .map_or_else(|| self.content_alpha_p(), |x| x.content);
+            .map_or_else(|| unsmooth(self.content_alpha_p()), |x| x.content);
+        self.cap = 1.;
+        self.shape_panel = None;
         self.transfer = Some(Transfer {
             from_seat,
             from_panel,
@@ -325,12 +354,23 @@ impl PanelMotion {
 
     /// The shape's body at progress `p`.
     fn body(&self, p: f32) -> Rect {
-        ghost_rect(grow_origin(self.seat, self.edge), self.panel, p)
+        let panel = self.shape_panel.unwrap_or(self.panel);
+        ghost_rect(grow_origin(self.seat, self.edge), panel, p)
     }
 
     /// The content's opacity from the progress, held down by `cap`.
     fn content_alpha_p(&self) -> f32 {
         panel_alpha(self.state.pos).min(self.cap)
+    }
+
+    /// The slide of the content: only while it enters. A content that fades out
+    /// stays where it is.
+    fn slide(&self, entering: bool, alpha: f32) -> (f32, f32) {
+        if entering {
+            content_offset(self.edge, alpha)
+        } else {
+            (0., 0.)
+        }
     }
 
     /// Where the real panel is translated to, towards the seat, under reduced
@@ -362,6 +402,8 @@ impl PanelMotion {
             vel: 0.,
         };
         self.transfer = None;
+        self.cap = 1.;
+        self.shape_panel = None;
         Frame {
             ghost: None,
             ghost_visible: false,
@@ -369,6 +411,7 @@ impl PanelMotion {
             scene: self.scene(self.seat, self.panel, target, false),
             panel_alpha: target,
             panel_offset: (0., 0.),
+            move_panel: target == 1.,
             swapped: false,
             done: true,
         }
@@ -404,14 +447,34 @@ impl PanelMotion {
         };
         let (_, body) = Self::shape_of(&x);
         self.cap = smooth(x.content);
-        self.panel = body;
-        self.seat = if x.swap_pending {
-            self.placed.0
-        } else {
-            x.to_seat
-        };
+        // The real panel is where it is (the old place before the swap, the new
+        // one after): only the shrink starts from the moving body.
+        self.shape_panel = Some(body);
+        (self.seat, self.panel) = self.placed;
         self.state = SpringState { pos: 1., vel: 0. };
         self.direction = Direction::Closing;
+    }
+
+    /// A reopen while a close that started mid-switch shrinks: the shape moves
+    /// back from where it is to the real panel's place.
+    fn reopen_from_shrunk_shape(&mut self) {
+        let (from_seat, from_panel) = self.shape();
+        let content = unsmooth(self.content_alpha_p());
+        let (to_seat, to_panel) = self.placed;
+        self.transfer = Some(Transfer {
+            from_seat,
+            from_panel,
+            to_seat,
+            to_panel,
+            t: SpringState { pos: 0., vel: 0. },
+            swap_pending: false,
+            content,
+        });
+        (self.seat, self.panel) = (to_seat, to_panel);
+        self.shape_panel = None;
+        self.cap = 1.;
+        self.state = SpringState { pos: 1., vel: 0. };
+        self.direction = Direction::Opening;
     }
 
     fn shape_of(x: &Transfer) -> (Rect, Rect) {
@@ -453,12 +516,14 @@ impl PanelMotion {
             self.applied = Some(rect);
         }
         let alpha = self.content_alpha_p();
+        let entering = self.direction == Direction::Opening;
         Frame {
             ghost,
             ghost_visible: true,
             scene: self.scene(self.seat, rect, p, true),
             panel_alpha: alpha,
-            panel_offset: content_offset(self.edge, alpha),
+            panel_offset: self.slide(entering, alpha),
+            move_panel: entering,
             swapped: false,
             done: false,
         }
@@ -491,6 +556,7 @@ impl PanelMotion {
         }
         let (seat, body) = Self::shape_of(&x);
         let alpha = smooth(x.content);
+        let entering = !x.swap_pending;
         let ghost = needs_frame(self.applied, body).then_some(body);
         if let Some(rect) = ghost {
             self.applied = Some(rect);
@@ -502,7 +568,8 @@ impl PanelMotion {
             ghost_visible: true,
             scene,
             panel_alpha: alpha,
-            panel_offset: content_offset(self.edge, alpha),
+            panel_offset: self.slide(entering, alpha),
+            move_panel: entering,
             swapped,
             done: false,
         }
@@ -532,6 +599,7 @@ impl PanelMotion {
                 scene: None,
                 panel_alpha: 0.,
                 panel_offset: self.offset(0.),
+                move_panel: true,
                 swapped: true,
                 done: false,
             };
@@ -542,6 +610,7 @@ impl PanelMotion {
             scene: None,
             panel_alpha: p,
             panel_offset: self.offset(p),
+            move_panel: true,
             swapped: false,
             done,
         }
@@ -780,7 +849,6 @@ mod tests {
                 Edge::Left => (-CONTENT_SLIDE_PX, 0.),
             };
             assert_eq!(first.panel_offset, want, "{edge:?} starts 8 px off");
-            assert_eq!(CONTENT_SLIDE_PX, 8.);
             let frames = run(&mut m);
             let mut prev = first.panel_offset.0.abs();
             for frame in &frames {
@@ -1206,5 +1274,126 @@ mod tests {
         assert!(m.resting_scene().is_some());
         m.reduce();
         assert!(m.resting_scene().is_none());
+    }
+
+    #[test]
+    fn the_panel_only_moves_while_its_content_enters() {
+        // B1: a panel the user dragged away must not jump back on a close.
+        let mut m = open_motion(Edge::Right);
+        assert!(run(&mut m).iter().all(|f| f.move_panel), "open moves it in");
+        m.retarget(Direction::Closing);
+        for f in run(&mut m) {
+            assert_eq!(f.panel_offset, (0., 0.), "a close fades in place");
+        }
+        // A switch: in place until the swap, then it moves with the content in.
+        let (_, frames) = switch_frames();
+        let at = frames.iter().position(|f| f.swapped).unwrap();
+        assert!(
+            frames[..at]
+                .iter()
+                .all(|f| !f.move_panel && f.panel_offset == (0., 0.))
+        );
+        assert!(frames[at..].iter().all(|f| f.move_panel));
+        // Reduced motion keeps its slide.
+        let mut r = PanelMotion::open(seat(), panel(), Edge::Right, Reduced::new(true));
+        assert!(run(&mut r).iter().all(|f| f.move_panel));
+    }
+
+    #[test]
+    fn a_reopen_after_a_close_in_a_switch_settles_on_the_real_panel() {
+        // B2: switch, close mid-switch, reopen: the panel is where it really is.
+        let mut m = open_motion(Edge::Right);
+        run(&mut m);
+        m.switch_to(other_seat(), other_panel());
+        for _ in 0..3 {
+            m.advance(FRAME);
+        }
+        m.retarget(Direction::Closing);
+        assert_eq!(m.panel, panel(), "the real place, not the moving body");
+        assert_eq!(m.seat, seat());
+        for _ in 0..3 {
+            m.advance(FRAME);
+        }
+        m.retarget(Direction::Opening);
+        let frames = run(&mut m);
+        assert_eq!(m.panel, panel());
+        let last = frames.last().unwrap();
+        assert!(last.done);
+        let neck = last.scene.and_then(|s| s.neck).expect("a resting neck");
+        assert!(near_f(neck.target_top.x, panel().right() - 2.));
+        let mid = (neck.seat_top.y + neck.seat_bottom.y) / 2.;
+        assert!(near_f(mid, seat().center().y));
+        assert_eq!(last.panel_alpha, 1.);
+    }
+
+    fn near_f(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-3
+    }
+
+    #[test]
+    fn the_content_cap_does_not_outlive_a_switch_or_a_settle() {
+        // B3: after a close in a switch and a reopen, the next close starts at 1.
+        let mut m = open_motion(Edge::Right);
+        run(&mut m);
+        m.switch_to(other_seat(), other_panel());
+        for _ in 0..3 {
+            m.advance(FRAME);
+        }
+        m.retarget(Direction::Closing);
+        assert!(m.cap < 1.);
+        m.switch_to(seat(), panel());
+        assert_eq!(m.cap, 1., "a new switch starts from alpha 1");
+        m.retarget(Direction::Closing);
+        m.advance(FRAME);
+        m.retarget(Direction::Opening);
+        run(&mut m);
+        assert_eq!(m.cap, 1.);
+        m.retarget(Direction::Closing);
+        assert!(m.advance(FRAME).panel_alpha > 0.9);
+    }
+
+    #[test]
+    fn a_switch_continues_from_the_alpha_the_content_has() {
+        // B4: the eased alpha is not eased a second time.
+        let mut m = open_motion(Edge::Right);
+        let mut before = 0.;
+        while before < 0.3 {
+            before = m.advance(FRAME).panel_alpha;
+        }
+        assert!(before > 0.05 && before < 0.95, "{before}");
+        m.switch_to(other_seat(), other_panel());
+        let first = m.advance(0.);
+        assert!(
+            (first.panel_alpha - before).abs() < 1e-3,
+            "{before} {first:?}"
+        );
+        assert!(unsmooth(smooth(0.3)) - 0.3 < 1e-4);
+    }
+
+    #[test]
+    fn a_second_click_on_the_pending_seat_keeps_the_spring_going() {
+        // B5
+        let mut m = open_motion(Edge::Right);
+        run(&mut m);
+        m.switch_to(other_seat(), other_panel());
+        for _ in 0..3 {
+            m.advance(FRAME);
+        }
+        let before = m.shape();
+        m.switch_to(other_seat(), other_panel());
+        assert_eq!(m.shape(), before, "the shape did not restart");
+        let t = m.transfer.unwrap().t;
+        assert!(t.pos > 0. && t.vel > 0.);
+    }
+
+    #[test]
+    fn a_seat_switch_never_overshoots_its_place() {
+        // B6
+        let (_, frames) = switch_frames();
+        for f in frames {
+            if let Some(body) = f.scene.and_then(|s| s.body) {
+                assert!(body.y <= other_panel().y + 0.5, "{body:?}");
+            }
+        }
     }
 }

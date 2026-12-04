@@ -68,11 +68,12 @@ pub(crate) const CONTENT_FADE_END: f32 = 0.85;
 /// How far, in px, the content sits from its place while it is transparent: it
 /// slides from the seat side towards its place as it fades in.
 pub(crate) const CONTENT_SLIDE_PX: f32 = 8.;
-/// A seat switch while a panel is open: the shape moves with this spring (no
-/// overshoot) from the old panel rect to the new one.
+/// A seat switch while a panel is open: the shape moves with this spring from
+/// the old panel rect to the new one. Slightly over critically damped
+/// (2 * sqrt(260) = 32.2), so it never overshoots and the panel never passes its place.
 pub(crate) const SWITCH: Spring = Spring {
     stiffness: 260.,
-    damping: 26.,
+    damping: 33.,
     mass: 1.,
 };
 /// Seat switch: how long the old content takes to fade out, and the new one to

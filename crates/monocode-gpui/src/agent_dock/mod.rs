@@ -357,6 +357,7 @@ impl AgentDock {
                 scene,
                 panel_alpha: 1.,
                 panel_offset: (0., 0.),
+                move_panel: false,
                 swapped: false,
                 done: true,
             },
@@ -1203,11 +1204,14 @@ fn apply_step(step: &Step, cx: &mut App) {
     if let Some(panel) = step.panel {
         let _ = panel.update(cx, |_, window, _| {
             platform.set_alpha(window, step.frame.panel_alpha);
-            // The content slides into place while it fades, on every path (8
-            // px, or 24 px under reduced motion): only the origin moves, never
-            // the size, so nothing relayouts.
-            let (dx, dy) = step.frame.panel_offset;
-            platform.set_origin(window, step.place.x + dx, step.place.y + dy);
+            // The content slides into place while it fades in (8 px, or 24 px
+            // under reduced motion): only the origin moves, never the size, so
+            // nothing relayouts. A fade out stays in place, so a panel the user
+            // moved by its header is never pulled back while it is visible.
+            if step.frame.move_panel {
+                let (dx, dy) = step.frame.panel_offset;
+                platform.set_origin(window, step.place.x + dx, step.place.y + dy);
+            }
         });
     }
 }

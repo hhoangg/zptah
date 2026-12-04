@@ -11,10 +11,10 @@
 //! is drawn relative to the window's origin.
 use super::neck::{Neck, Scene};
 use super::placement::{Point, Rect};
-use super::view::face;
+use super::view::{face, ring};
 use gpui::{
     Bounds, Context, Hsla, IntoElement, ParentElement, PathBuilder, Pixels, Render, Styled, Window,
-    canvas, div, fill, hsla, point, prelude::*, px, size,
+    canvas, div, fill, point, prelude::*, px, size,
 };
 
 /// The body's corner radius, as the panel's card has.
@@ -29,15 +29,6 @@ fn shape_fill() -> Hsla {
     let mut color = face();
     color.a = 1.;
     color
-}
-
-/// The line around the outside of the shape, as the dock's own ring.
-fn outline() -> Hsla {
-    if crate::theme::is_light() {
-        hsla(0., 0., 0., 0.18)
-    } else {
-        hsla(0., 0., 1., 0.22)
-    }
 }
 
 /// The shape window's content. It draws nothing while it has no scene.
@@ -97,7 +88,7 @@ impl Render for GhostView {
 /// Paints the outline, then the fills of the body and the neck.
 fn paint_shape(scene: &Scene, origin: gpui::Point<Pixels>, ox: f32, oy: f32, window: &mut Window) {
     let at = |p: Point| origin + point(px(p.x - ox), px(p.y - oy));
-    for (grow, color) in [(OUTLINE_PX, outline()), (0., shape_fill())] {
+    for (grow, color) in [(OUTLINE_PX, ring()), (0., shape_fill())] {
         if let Some(body) = scene.body {
             let bounds = Bounds {
                 origin: at(Point {

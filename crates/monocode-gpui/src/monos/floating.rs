@@ -53,6 +53,9 @@ pub(crate) struct Floating {
     shown: bool,
     /// The Mono whose composer last received focus here.
     focused: Option<String>,
+    /// Made by the dock for its panel, so the very first draw (before
+    /// `Monos::dock_panel` is stored) already knows it has no rail.
+    dock_window: bool,
     _observe: Subscription,
 }
 fn hide(window: &mut Window) {
@@ -512,7 +515,7 @@ impl gpui::Render for Floating {
         });
         let light = is_light();
         // The dock panel has no rail of its own: the dock is the Mono rail.
-        let docked = self.is_dock_panel(window, cx);
+        let docked = self.dock_window || self.is_dock_panel(window, cx);
         div()
             .id("floating-mono")
             .size_full()
@@ -860,6 +863,7 @@ impl Monos {
                         selected: id,
                         shown: true,
                         focused: None,
+                        dock_window: true,
                         _observe: observation,
                     }
                 })
@@ -977,6 +981,7 @@ impl Monos {
                         selected: id,
                         shown: true,
                         focused: None,
+                        dock_window: false,
                         _observe: observation,
                     }
                 })

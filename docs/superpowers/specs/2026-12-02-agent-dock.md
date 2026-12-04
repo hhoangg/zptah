@@ -647,7 +647,7 @@ Decided (O9): the panel really grows out of the seat, and the **ghost frame is t
     pure) and the window is the bounding box of body, neck and seat. A frame less than 1 px from
     the last is skipped.
   - Switching seats while a panel is open (A then B) does **not** close it: the body moves with its
-    own spring (`SWITCH`, 260/26) from A's panel rect to B's and the neck's seat end slides from A
+    own spring (`SWITCH`, 260/33) from A's panel rect to B's and the neck's seat end slides from A
     to B; it never shrinks to seat size. The content fades out (100 ms), the real panel moves to B
     while it is invisible (`swapped`), then the content fades in (160 ms) and slides in from the
     seat side once the shape is 45 percent of the way. A click during an animation retargets; it
@@ -750,7 +750,7 @@ owner (D7) and from openbot's published behavior; they are tuned on a real dock.
 | Panel open | spring 190/19 | the shape (body and neck, one fill in the dock colour) grows from the seat's centre-facing edge to the panel rect (8.2, O9) |
 | Panel close | spring 280/33 | the shape shrinks back into the seat edge (8.2) |
 | Panel content | fades in between 40 and 85 percent progress and slides 8 px from the seat side | while the shape still grows; the reverse on close; no empty box phase |
-| Seat switch (panel open) | spring 260/26 | the shape moves from the old panel rect to the new one, the neck slides to the new seat; content fades out 100 ms, swap, fades in 160 ms |
+| Seat switch (panel open) | spring 260/33 | the shape moves from the old panel rect to the new one, the neck slides to the new seat; content fades out 100 ms, swap, fades in 160 ms |
 | Seat column scroll | wheel and trackpad deltas, clamped; keep-in-view uses the reorder spring | 6.1.1 |
 | Drag release | light spring (about 300/30, from openbot's follow spring, tune) | |
 | Working avatar | existing: `Rate::Half`, swap about 333 ms, hop `0.9` | reuse `avatar()` |
