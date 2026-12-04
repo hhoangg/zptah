@@ -13,6 +13,7 @@ pub(crate) mod feed;
 pub(crate) mod fullscreen;
 pub(crate) mod ghost;
 pub(crate) mod hover_card;
+pub(crate) mod look;
 pub(crate) mod menu;
 pub(crate) mod model;
 pub(crate) mod motion;
@@ -20,6 +21,7 @@ pub(crate) mod neck;
 pub(crate) mod placement;
 pub(crate) mod platform;
 pub(crate) mod settings;
+pub(crate) mod shape_view;
 pub(crate) mod status;
 pub(crate) mod strings;
 pub(crate) mod view;
@@ -97,7 +99,7 @@ struct Pending {
 struct OpenPanel {
     seat: SeatId,
     motion: PanelMotion,
-    /// The final rect of the real panel; the reduced-motion slide is relative to it.
+    /// The final rect of the real panel; the slide is relative to it.
     place: Rect,
     pending: Option<Pending>,
 }
@@ -105,12 +107,11 @@ struct OpenPanel {
 /// What one animation step applies to the windows.
 pub(crate) struct Step {
     frame: Frame,
-    ghost: Option<WindowHandle<view::GhostView>>,
+    ghost: Option<WindowHandle<shape_view::GhostView>>,
     /// Show (true) or hide (false) the ghost window, when that changed.
     ghost_visible: Option<bool>,
     panel: Option<WindowHandle<crate::monos::Floating>>,
     place: Rect,
-    reduced: bool,
     /// Nothing more to step: the driver stops.
     finished: bool,
 }
@@ -129,7 +130,7 @@ pub(crate) struct AgentDock {
     /// The slot each seat is drawn at now, published by the dock view.
     drawn: view::DrawnSeats,
     /// The ghost frame's window (8.2), created and closed with the dock.
-    ghost: Option<WindowHandle<view::GhostView>>,
+    ghost: Option<WindowHandle<shape_view::GhostView>>,
     ghost_shown: bool,
     /// The hover card (10.6): its machine and its helper window.
     hover: hover_card::HoverCard,
@@ -357,6 +358,7 @@ impl AgentDock {
                 scene,
                 panel_alpha: 1.,
                 panel_offset: (0., 0.),
+                move_panel: false,
                 swapped: false,
                 done: true,
             },
@@ -364,7 +366,6 @@ impl AgentDock {
             ghost_visible,
             panel: None,
             place: Rect::default(),
-            reduced: false,
             finished: true,
         };
         cx.defer(move |cx| apply_step(&step, cx));
@@ -497,9 +498,11 @@ impl AgentDock {
             self.geometry = Some(geometry);
         }
         // A tucked dock keeps only its strip as the window (10.3 option C).
-        let frame = bounds_of(self.autohide_frame(plan.rect));
+        let frame_rect = self.autohide_frame(plan.rect);
+        let frame = bounds_of(frame_rect);
         let scale = prefs.scale();
         let hide = prefs.agent_dock_hide_capture;
+        let edge = prefs.agent_dock_edge;
         if let Some(handle) = self.window {
             let presentation = self.presentation.clone();
             let capture_changed = hide != self.capture_hidden;
@@ -508,7 +511,7 @@ impl AgentDock {
                     if capture_changed {
                         platform::platform().set_capture_hidden(window, hide);
                     }
-                    if view.set(&presentation, scale) {
+                    if view.set(&presentation, scale) | view.set_edge(edge) {
                         cx.notify();
                     }
                 })
@@ -537,8 +540,8 @@ impl AgentDock {
             if !self.drag_busy() {
                 cx.spawn(async move |_, cx| {
                     cx.update(|cx| {
-                        let _ = handle.update(cx, |_, window, _| {
-                            platform::platform().set_frame(window, frame)
+                        let _ = handle.update(cx, |_, window, cx| {
+                            set_window_frame(window, frame_rect, cx);
                         });
                     });
                 })
@@ -715,6 +718,7 @@ impl AgentDock {
         });
         let presentation = self.presentation.clone();
         let scale = prefs.scale();
+        let edge = prefs.agent_dock_edge;
         let scroll = self.scroll.clone();
         let drawn = self.drawn.clone();
         let hover = self.hover_sink(cx);
@@ -729,6 +733,7 @@ impl AgentDock {
                 let mut view = DockView::new(sink, presentation, scale)
                     .with_scroll_handle(scroll)
                     .with_drawn_seats(drawn)
+                    .with_edge(edge)
                     .with_autohide(hover);
                 // Born tucked when it reopens tucked: no full-size flash.
                 if let Some(pose) = pose {
@@ -754,7 +759,7 @@ impl AgentDock {
     }
 
     /// The ghost frame's window (8.2), made once with the dock and reused: a
-    /// never-key, mouse-transparent window at the panel level, ordered out until
+    /// never-key, mouse-transparent window below the dock and the panel, ordered out until
     /// a panel animates. It is excluded from the pulse clock like the dock (11.1).
     fn open_ghost(
         &mut self,
@@ -782,7 +787,7 @@ impl AgentDock {
         let result = cx.open_window(options, |window, cx| {
             platform::platform().configure_ghost(window, capture_hidden);
             crate::pulse::exclude_window(window.window_handle().window_id(), cx);
-            cx.new(|_| view::GhostView::default())
+            cx.new(|_| shape_view::GhostView::default())
         });
         match result {
             Ok(handle) => {
@@ -914,9 +919,10 @@ impl AgentDock {
         if shown.is_some()
             && let Some(open) = &mut self.panel
         {
-            // Another seat while a panel is open: the ghost shrinks into the
-            // old seat and grows from this one. The real panel moves while it
-            // is hidden, when the step reports the swap.
+            // Another seat while a panel is open: the panel stays open, the
+            // shape moves to this seat's place and the neck follows. The real
+            // panel moves while its content is invisible, when the step reports
+            // the swap.
             open.motion.switch_to(seat_rect, panel);
             open.pending = Some(Pending { seat, placement });
             self.start_driver(cx);
@@ -944,7 +950,7 @@ impl AgentDock {
     /// or cancels the turn (8.3, O4).
     pub(crate) fn close_panel(&mut self, cx: &mut Context<Self>) {
         if self.panel.is_some() {
-            // The ghost shrinks into the seat where it is now, not where it was
+            // The shape shrinks into the seat where it is now, not where it was
             // when the panel opened.
             let now = self.panel.as_ref().and_then(|open| {
                 let geometry = self.geometry?;
@@ -1061,8 +1067,6 @@ impl AgentDock {
         let closed = frame.done && open.motion.direction() == Direction::Closing;
         let finished = frame.done;
         let place = open.place;
-        // What the motion decided when it started, not the setting now.
-        let reduced = open.motion.is_reduced();
         let panel = monos.as_ref().and_then(|m| m.read(cx).dock_panel_handle());
         if closed {
             // The close ended: the panel is hidden for the next open.
@@ -1083,7 +1087,6 @@ impl AgentDock {
             ghost_visible,
             panel,
             place,
-            reduced,
             finished,
         })
     }
@@ -1102,7 +1105,6 @@ impl AgentDock {
             ghost_visible,
             panel: None,
             place: Rect::default(),
-            reduced: false,
             finished: true,
         }
     }
@@ -1179,6 +1181,17 @@ fn open_seat(
     }
 }
 
+/// Moves and resizes the dock window, then tells GPUI about it. On macOS
+/// `setFrame:display:` calls the view's resize callback synchronously, but that
+/// callback cannot update the window while it is already being updated (as it
+/// is here), so GPUI would keep the old size, layout and pointer position.
+/// `bounds_changed` makes it re-read them and redraw.
+pub(super) fn set_window_frame(window: &mut gpui::Window, frame: Rect, cx: &mut gpui::App) {
+    if platform::platform().set_frame(window, bounds_of(frame)) {
+        window.bounds_changed(cx);
+    }
+}
+
 fn bounds_of(rect: Rect) -> Bounds<gpui::Pixels> {
     Bounds {
         origin: point(px(rect.x), px(rect.y)),
@@ -1188,8 +1201,8 @@ fn bounds_of(rect: Rect) -> Bounds<gpui::Pixels> {
 
 /// Applies one step to the windows. Only what changed is touched: the ghost
 /// gets no `setFrame` when less than 1 px remains (the frame is `None` then),
-/// and the real panel only changes `alphaValue` and, under reduced motion, its
-/// origin: its size is never animated (8.2).
+/// and the real panel only changes `alphaValue` and its origin (the slide): its
+/// size is never animated (8.2).
 fn apply_step(step: &Step, cx: &mut App) {
     let platform = platform::platform();
     if let Some(ghost) = step.ghost {
@@ -1207,7 +1220,11 @@ fn apply_step(step: &Step, cx: &mut App) {
     if let Some(panel) = step.panel {
         let _ = panel.update(cx, |_, window, _| {
             platform.set_alpha(window, step.frame.panel_alpha);
-            if step.reduced {
+            // The content slides into place while it fades in (8 px, or 24 px
+            // under reduced motion): only the origin moves, never the size, so
+            // nothing relayouts. A fade out stays in place, so a panel the user
+            // moved by its header is never pulled back while it is visible.
+            if step.frame.move_panel {
                 let (dx, dy) = step.frame.panel_offset;
                 platform.set_origin(window, step.place.x + dx, step.place.y + dy);
             }
@@ -1218,11 +1235,11 @@ fn apply_step(step: &Step, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use placement::{PADDING, SLOT};
+    use placement::{DOCK_W, PITCH, SEAT_TOP, SLOT};
 
     fn geometry() -> Geometry {
         Geometry {
-            dock: Rect::new(1396., 300., 44., 600.),
+            dock: Rect::new(1440. - DOCK_W, 300., DOCK_W, 600.),
             work: Rect::new(0., 25., 1440., 1200.),
             edge: Edge::Right,
             scale: 1.,
@@ -1246,15 +1263,15 @@ mod tests {
         // that sits at that index in an unscrolled column.
         let g = geometry();
         let (top_seat, top_panel) = seat_and_panel(&g, 5., 0.);
-        let (seat, panel) = seat_and_panel(&g, 5., 2. * SLOT);
-        assert_eq!(top_seat.y - seat.y, 2. * SLOT);
-        assert_eq!(seat.y, g.dock.y + PADDING * 0.5 + 3. * SLOT);
+        let (seat, panel) = seat_and_panel(&g, 5., 2. * PITCH);
+        assert_eq!(top_seat.y - seat.y, 2. * PITCH);
+        assert_eq!(seat.y, g.dock.y + SEAT_TOP + 3. * PITCH);
         // The panel is centred on the seat that is shown.
         assert!((panel.center().y - seat.center().y).abs() < 1e-3);
         assert_ne!(panel.y, top_panel.y);
         // The seat scrolled to the top is the first one's rect.
         let (first, _) = seat_and_panel(&g, 0., 0.);
-        assert_eq!(seat_and_panel(&g, 2., 2. * SLOT).0, first);
+        assert_eq!(seat_and_panel(&g, 2., 2. * PITCH).0, first);
     }
 
     #[test]
@@ -1265,7 +1282,7 @@ mod tests {
         let (at_old, _) = seat_and_panel(&g, 4., 0.);
         let (at_new, _) = seat_and_panel(&g, 2., 0.);
         let (between, panel) = seat_and_panel(&g, 3.25, 0.);
-        assert_eq!(between.y, at_old.y - 0.75 * SLOT);
+        assert_eq!(between.y, at_old.y - 0.75 * PITCH);
         assert!(between.y > at_new.y && between.y < at_old.y);
         assert!((panel.center().y - between.center().y).abs() < 1e-3);
     }

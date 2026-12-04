@@ -11,9 +11,14 @@ mod stub;
 
 /// The window level of the dock (C7): one below the panels at level 25, so a
 /// click on the dock never orders it above a panel.
-pub(crate) const DOCK_LEVEL: isize = 24;
-/// The level of the panels, of the Quick Composer and of the ghost frame (C7).
+pub(crate) const DOCK_LEVEL: isize = PANEL_LEVEL - 1;
+/// The level of the panels and of the Quick Composer (C7).
 pub(crate) const PANEL_LEVEL: isize = 25;
+/// The level of the shape window (the body and the neck that join a seat to its
+/// panel, 8.2): one below the dock and so below the panel. Showing it never
+/// orders it above either, so the dock covers the neck's seat end and the panel
+/// is never clipped by the shape.
+pub(crate) const GHOST_LEVEL: isize = DOCK_LEVEL - 1;
 
 /// What `configure` applies to a freshly opened dock window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,9 +66,9 @@ pub(crate) trait DockWindowPlatform {
     /// receiver asks again. It may be called from any thread. The guard ends
     /// the observation when dropped; `None` when there is nothing to observe.
     fn observe_fullscreen(&self, notify: Box<dyn Fn() + Send + Sync>) -> Option<Box<dyn Any>>;
-    /// Applies the ghost frame style (8.2): a never-key, mouse-transparent
-    /// window at the panel level, with no shadow and the capture policy. It is
-    /// ordered out until an animation shows it.
+    /// Applies the shape window style (8.2): a never-key, mouse-transparent
+    /// window at `GHOST_LEVEL` (below the dock and the panel), with no shadow
+    /// and the capture policy. It is ordered out until an animation shows it.
     fn configure_ghost(&self, window: &Window, capture_hidden: bool);
     /// Orders the window in front, without activating the app, or out.
     fn set_visible(&self, window: &Window, visible: bool);
@@ -100,5 +105,20 @@ pub(crate) fn platform() -> Box<dyn DockWindowPlatform> {
     #[cfg(not(target_os = "macos"))]
     {
         Box::new(stub::StubDock)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_shape_window_is_below_the_dock_and_the_dock_is_below_the_panel() {
+        // The dock covers the neck's seat end.
+        const { assert!(GHOST_LEVEL < DOCK_LEVEL) };
+        // A dock click never raises it over a panel.
+        const { assert!(DOCK_LEVEL < PANEL_LEVEL) };
+        // The shape never clips the panel.
+        const { assert!(GHOST_LEVEL < PANEL_LEVEL) };
     }
 }

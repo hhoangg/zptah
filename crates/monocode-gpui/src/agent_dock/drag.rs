@@ -476,8 +476,14 @@ impl AgentDock {
             origin: point(px(frame.x), px(frame.y)),
             size: size(px(frame.w), px(frame.h)),
         };
+        let dragging = self
+            .drag
+            .session
+            .as_ref()
+            .is_some_and(|d| d.is_active() && !d.is_released());
         let _ = handle.update(cx, |view, _, cx| {
-            if view.set_stretch(stretch) {
+            // `|` so both setters always run.
+            if view.set_stretch(stretch) | view.set_dragging(dragging) {
                 cx.notify();
             }
         });

@@ -58,10 +58,33 @@ pub(crate) const SCALE_SPRING: Spring = Spring {
 
 pub(crate) const HOVER_SCALE: f32 = 1.06;
 pub(crate) const PRESS_SCALE: f32 = 0.92;
+/// The scale of the seat whose panel is open.
+pub(crate) const OPEN_SCALE: f32 = 1.12;
 /// Hover and press scale duration.
 pub(crate) const SCALE_MS: u64 = 160;
-/// Progress of the open spring at which the real panel fades in.
-pub(crate) const CONTENT_FADE_AT: f32 = 0.86;
+/// The real panel's content fades in between these progress values of the
+/// open spring (and out between them on close), so it is visibly arriving
+/// while the shape still grows (spec 8.2).
+pub(crate) const CONTENT_FADE_START: f32 = 0.4;
+pub(crate) const CONTENT_FADE_END: f32 = 0.85;
+/// How far, in px, the content sits from its place while it is transparent: it
+/// slides from the seat side towards its place as it fades in.
+pub(crate) const CONTENT_SLIDE_PX: f32 = 8.;
+/// A seat switch while a panel is open: the shape moves with this spring from
+/// the old panel rect to the new one. Slightly over critically damped
+/// (2 * sqrt(260) = 32.2), so it never overshoots and the panel never passes its place.
+pub(crate) const SWITCH: Spring = Spring {
+    stiffness: 260.,
+    damping: 33.,
+    mass: 1.,
+};
+/// Seat switch: how long the old content takes to fade out, and the new one to
+/// fade in, in seconds.
+pub(crate) const SWITCH_FADE_OUT_SECS: f32 = 0.1;
+pub(crate) const SWITCH_FADE_IN_SECS: f32 = 0.16;
+/// Seat switch: the new content starts to fade in once the shape has covered
+/// this fraction of the way to the new place.
+pub(crate) const SWITCH_FADE_IN_AT: f32 = 0.45;
 /// One period of the waiting ring pulse.
 pub(crate) const RING_PERIOD_SECS: f32 = 2.4;
 /// How long an idle blink lasts.
@@ -146,6 +169,22 @@ struct SeatMotion {
     interact: SpringState,
     hover: bool,
     pressed: bool,
+    /// The seat's panel is open: it stays at `OPEN_SCALE`.
+    open: bool,
+}
+
+/// The hover, press and open scale of a seat: a press shrinks it, an open seat
+/// is the largest, a hovered one a little larger than at rest.
+pub(crate) fn interact_scale(pressed: bool, open: bool, hover: bool) -> f32 {
+    if pressed {
+        PRESS_SCALE
+    } else if open {
+        OPEN_SCALE
+    } else if hover {
+        HOVER_SCALE
+    } else {
+        1.
+    }
 }
 
 impl SeatMotion {
@@ -154,13 +193,7 @@ impl SeatMotion {
     }
 
     fn interact_target(&self) -> f32 {
-        if self.pressed {
-            PRESS_SCALE
-        } else if self.hover {
-            HOVER_SCALE
-        } else {
-            1.
-        }
+        interact_scale(self.pressed, self.open, self.hover)
     }
 
     fn snap(&mut self) {
@@ -212,6 +245,7 @@ impl SeatMotions {
                 // back during its shrink must not stay at the hover scale.
                 seat.hover = false;
                 seat.pressed = false;
+                seat.open = false;
             }
         }
         for (index, key) in keys.iter().enumerate() {
@@ -232,6 +266,7 @@ impl SeatMotions {
                 interact: SpringState { pos: 1., vel: 0. },
                 hover: false,
                 pressed: false,
+                open: false,
             };
             if !springs {
                 seat.snap();
@@ -253,6 +288,18 @@ impl SeatMotions {
     pub(crate) fn set_hover(&mut self, key: &str, hover: bool, reduced: Reduced) {
         if let Some(seat) = self.seats.iter_mut().find(|s| s.key == key) {
             seat.hover = hover;
+            if !reduced.springs() {
+                seat.snap();
+            }
+        }
+    }
+
+    /// The seat's panel opened or closed.
+    pub(crate) fn set_open(&mut self, key: &str, open: bool, reduced: Reduced) {
+        if let Some(seat) = self.seats.iter_mut().find(|s| s.key == key)
+            && seat.open != open
+        {
+            seat.open = open;
             if !reduced.springs() {
                 seat.snap();
             }
@@ -417,7 +464,8 @@ mod tests {
         assert_eq!(HOVER_SCALE, 1.06);
         assert_eq!(PRESS_SCALE, 0.92);
         assert_eq!(SCALE_MS, 160);
-        assert_eq!(CONTENT_FADE_AT, 0.86);
+        assert_eq!((CONTENT_FADE_START, CONTENT_FADE_END), (0.4, 0.85));
+        assert_eq!(CONTENT_SLIDE_PX, 8.);
         assert_eq!(RING_PERIOD_SECS, 2.4);
         assert_eq!(BLINK_MS, 150);
         assert_eq!(BLINK_PERIOD_SECS, 5.2);
@@ -581,6 +629,46 @@ mod tests {
         assert_eq!(m.pose("a").unwrap().index, 0., "a starts at its old slot");
         m.advance(FRAME, FULL);
         assert!(m.pose("a").unwrap().index > 0.);
+    }
+
+    #[test]
+    fn the_open_seat_settles_at_scale_1_12_and_returns_to_1_when_closed() {
+        let mut m = SeatMotions::default();
+        m.sync(&keys(&["a", "b"]), FULL);
+        settle(&mut m);
+        m.set_open("a", true, FULL);
+        settle(&mut m);
+        assert_eq!(m.pose("a").unwrap().scale, OPEN_SCALE);
+        assert_eq!(OPEN_SCALE, 1.12);
+        assert_eq!(m.pose("b").unwrap().scale, 1.);
+        // Hover does not shrink it, a press does.
+        m.set_hover("a", true, FULL);
+        settle(&mut m);
+        assert_eq!(m.pose("a").unwrap().scale, OPEN_SCALE);
+        m.set_pressed("a", true, FULL);
+        settle(&mut m);
+        assert_eq!(m.pose("a").unwrap().scale, PRESS_SCALE);
+        m.set_pressed("a", false, FULL);
+        m.set_hover("a", false, FULL);
+        m.set_open("a", false, FULL);
+        settle(&mut m);
+        assert_eq!(m.pose("a").unwrap().scale, 1.);
+    }
+
+    #[test]
+    fn the_open_scale_jumps_under_reduced_motion() {
+        let mut m = SeatMotions::default();
+        m.sync(&keys(&["a"]), REDUCED);
+        m.set_open("a", true, REDUCED);
+        assert_eq!(m.pose("a").unwrap().scale, OPEN_SCALE);
+    }
+
+    #[test]
+    fn interact_scale_ranks_press_over_open_over_hover() {
+        assert_eq!(interact_scale(false, false, false), 1.);
+        assert_eq!(interact_scale(false, false, true), HOVER_SCALE);
+        assert_eq!(interact_scale(false, true, true), OPEN_SCALE);
+        assert_eq!(interact_scale(true, true, true), PRESS_SCALE);
     }
 
     #[test]

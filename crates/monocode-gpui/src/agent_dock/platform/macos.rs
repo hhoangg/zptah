@@ -1,7 +1,7 @@
 //! The AppKit implementation of the dock window layer. It reaches the
 //! `NSWindow` through the raw handle, like `traffic_lights::floating_panel`.
 use super::super::fullscreen::{self, ScreenWindow};
-use super::{DOCK_LEVEL, DockMenuItem, DockWindowOptions, DockWindowPlatform, PANEL_LEVEL};
+use super::{DOCK_LEVEL, DockMenuItem, DockWindowOptions, DockWindowPlatform, GHOST_LEVEL};
 use crate::traffic_lights::ns_window;
 use block2::RcBlock;
 use gpui::{Bounds, Pixels, Point, Window};
@@ -353,7 +353,7 @@ impl DockWindowPlatform for MacosDock {
     }
 
     fn configure_ghost(&self, window: &Window, capture_hidden: bool) {
-        self.configure_overlay(window, PANEL_LEVEL, capture_hidden);
+        self.configure_overlay(window, GHOST_LEVEL, capture_hidden);
     }
 
     fn set_visible(&self, window: &Window, visible: bool) {
@@ -361,7 +361,9 @@ impl DockWindowPlatform for MacosDock {
             return;
         };
         if visible {
-            // In front without becoming key or activating the app.
+            // In front within its level, without becoming key or activating the
+            // app. The shape window's level is below the dock and the panel, so
+            // this never raises it over either.
             ns.orderFrontRegardless();
         } else {
             ns.orderOut(None);
