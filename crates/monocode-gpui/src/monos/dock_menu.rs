@@ -28,6 +28,8 @@ impl Monos {
         let weak = cx.weak_entity();
         let app: &mut App = cx;
         app.defer(move |cx| {
+            // The dock never activates the app, so another app may be frontmost.
+            cx.activate(true);
             let _ = handle.update(cx, |_, window, cx| {
                 window.activate_window();
                 if let Some(id) = id {

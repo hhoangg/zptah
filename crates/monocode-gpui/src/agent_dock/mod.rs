@@ -850,11 +850,13 @@ impl AgentDock {
                     break;
                 };
                 let Some(step) = step else {
+                    let _ = this.update(cx, |dock, cx| dock.hover_panel_stopped(generation, cx));
                     break;
                 };
                 let finished = step.finished;
                 cx.update(|cx| apply_step(&step, cx));
                 if finished {
+                    let _ = this.update(cx, |dock, cx| dock.hover_panel_stopped(generation, cx));
                     break;
                 }
             }

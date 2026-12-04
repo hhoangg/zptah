@@ -53,6 +53,8 @@ pub(crate) enum HoverEvent {
     Leave(String),
     /// A mouse down on a seat (a click or the start of a drag), or the menu.
     Click,
+    /// Sent by the drag session (a separate change); a mouse down already
+    /// hides the card, so this only keeps it hidden for a drag with no click.
     DragStart,
     Scroll,
     /// A panel opens or closes (the ghost frame runs).
@@ -138,11 +140,12 @@ impl HoverMachine {
                 }
             }
             HoverEvent::Scroll => {
-                // The seats move under a resting pointer: hide, and wait again.
-                let changed = self.hide();
+                // The seats move under the pointer, so what it rests on is
+                // unknown: hide, and wait for the next Enter to show again.
+                self.hovered = None;
                 Outcome {
-                    changed,
-                    arm: self.start_wait(),
+                    changed: self.hide(),
+                    arm: None,
                 }
             }
             HoverEvent::PanelAnimating(animating) => {
@@ -305,6 +308,17 @@ impl AgentDock {
         let next = self.hover.machine.event(event);
         outcome.changed |= next.changed;
         outcome.arm = next.arm;
+        self.apply_hover(outcome, cx);
+    }
+
+    /// The panel step loop of `generation` stopped: the machine hears it, so a
+    /// later enter can show the card again.
+    pub(super) fn hover_panel_stopped(&mut self, generation: u64, cx: &mut Context<Self>) {
+        // A newer loop owns the flag.
+        if generation != self.drive_gen || self.driving {
+            return;
+        }
+        let outcome = self.hover.machine.event(HoverEvent::PanelAnimating(false));
         self.apply_hover(outcome, cx);
     }
 
@@ -516,16 +530,21 @@ mod tests {
     }
 
     #[test]
-    fn a_scroll_hides_the_card_and_shows_it_again_after_the_delay() {
+    fn a_scroll_hides_the_card_and_waits_for_the_next_enter() {
         let mut m = HoverMachine::default();
         hover(&mut m, "a");
         let out = m.event(HoverEvent::Scroll);
         assert!(out.changed);
+        assert_eq!(
+            out.arm, None,
+            "no re-arm: the seat under the pointer is unknown"
+        );
         assert_eq!(m.visible(), None);
-        let (epoch, delay) = out.arm.expect("it waits again while the pointer rests");
-        assert_eq!(delay, SHOW_DELAY);
-        assert!(m.timer_fired(epoch).changed);
-        assert_eq!(m.visible(), Some("a"));
+        // A stale timer shows nothing, and a leave for the old seat is ignored.
+        assert_eq!(m.timer_fired(m.epoch), Outcome::default());
+        assert_eq!(m.event(HoverEvent::Leave("a".into())), Outcome::default());
+        // The next enter shows a card again after the delay.
+        hover(&mut m, "b");
     }
 
     #[test]
@@ -553,6 +572,16 @@ mod tests {
         // A fresh enter shows it again.
         m.event(HoverEvent::Leave("b".into()));
         hover(&mut m, "b");
+    }
+
+    #[test]
+    fn a_panel_that_stopped_lets_the_next_enter_arm_a_wait() {
+        let mut m = HoverMachine::default();
+        m.event(HoverEvent::PanelAnimating(true));
+        assert_eq!(enter(&mut m, "a").arm, None, "no wait while it runs");
+        m.event(HoverEvent::PanelAnimating(false));
+        m.event(HoverEvent::Leave("a".into()));
+        hover(&mut m, "a");
     }
 
     #[test]

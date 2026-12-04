@@ -502,11 +502,14 @@ mod tests {
         cx.update(|cx| cx.set_reduce_motion(true));
         let (_view, cx) = cx.add_window_view(|_, _| DockView::new(sink, p, 1.));
         let bounds = cx.debug_bounds("dock-seat-b").unwrap();
+        cx.simulate_mouse_move(bounds.center(), None, Default::default());
         cx.simulate_click(bounds.center(), Default::default());
-        // The mouse down tells the hover card to step aside, then the click opens.
+        // The pointer arrives first; the mouse down tells the hover card to step
+        // aside, then the click opens.
         assert_eq!(
             *seen.borrow(),
             vec![
+                DockAction::Hover(HoverEvent::Enter("b".into())),
                 DockAction::Hover(HoverEvent::Click),
                 DockAction::OpenPanel(SeatId::Mono("b".into()))
             ]
@@ -525,11 +528,13 @@ mod tests {
         cx.update(|cx| cx.set_reduce_motion(true));
         let (_view, cx) = cx.add_window_view(|_, _| DockView::new(sink, p, 1.));
         let at = cx.debug_bounds("dock-seat-b").unwrap().center();
+        cx.simulate_mouse_move(at, None, Default::default());
         cx.simulate_mouse_down(at, MouseButton::Right, Default::default());
         cx.simulate_mouse_up(at, MouseButton::Right, Default::default());
         assert_eq!(
             *seen.borrow(),
             vec![
+                DockAction::Hover(HoverEvent::Enter("b".into())),
                 DockAction::Hover(HoverEvent::Click),
                 DockAction::ShowMenu {
                     seat: Some(SeatId::Mono("b".into())),
