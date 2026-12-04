@@ -23,6 +23,11 @@ pub(super) struct Measurements {
     /// own content doesn't show: anything but animation steps notified the
     /// transcript or a view inside it, or rows or panels are moving.
     layout_epoch: u64,
+    /// This frame is a paint-only one: nothing that can resize a row changed.
+    pub(super) quiet: bool,
+    /// The last height of each row index, with its key and the epoch it was
+    /// measured in. Quiet frames reuse it for rows `retention` does not keep.
+    settled: HashMap<usize, (u64, (usize, usize), Pixels)>,
     #[cfg(test)]
     pub(super) fresh: usize,
     #[cfg(test)]
@@ -39,14 +44,20 @@ struct RetainedHeight {
 }
 
 impl Measurements {
+    #[cfg(test)]
+    pub(super) fn layout_epoch(&self) -> u64 {
+        self.layout_epoch
+    }
     pub(super) fn rows_changed(&mut self) {
         // Prompt widths stay: a rebuilt message checks its fingerprint.
         self.rows.clear();
+        self.settled.clear();
     }
     /// Heights depend on the viewport. Prompt widths are natural text widths
     /// and the bubble's `max_w` and flex shrinking handle narrow windows.
     fn viewport_changed(&mut self) {
         self.rows.clear();
+        self.settled.clear();
         self.retained.clear();
     }
     pub(super) fn clear(&mut self) {
@@ -207,11 +218,12 @@ impl TranscriptView {
             self.measurements.viewport = self.viewport.size;
         }
         self.measurements.rows.clear();
-        if window.view_layout_dirty(cx.entity_id())
-            || !self.motions.is_empty()
-            || self.agent_panels.animating()
-        {
+        if !self.measurements.quiet {
             self.measurements.layout_epoch = self.measurements.layout_epoch.wrapping_add(1);
+        }
+        if self.measurements.quiet && self.hosting {
+            // Hosted rows are not measured again, so their entries stay.
+            return;
         }
         let motions = &self.motions;
         let previous = self.measurements.frame;
@@ -236,6 +248,15 @@ impl TranscriptView {
             return *height;
         }
         let key = self.rows[ix].key;
+        if self.measurements.quiet
+            && let Some(&(epoch, at, height)) = self.measurements.settled.get(&ix)
+            && epoch == self.measurements.layout_epoch
+            && at == key
+        {
+            // A paint-only frame changed nothing the height depends on.
+            self.measurements.rows.insert(ix, height);
+            return height;
+        }
         let retention = retention(
             &self.rows[ix],
             &self.messages,
@@ -288,6 +309,9 @@ impl TranscriptView {
             self.measurements.fresh += 1;
         }
         self.measurements.rows.insert(ix, height);
+        self.measurements
+            .settled
+            .insert(ix, (self.measurements.layout_epoch, key, height));
         if stable {
             if self.measurements.retained.len() >= 256
                 && !self.measurements.retained.contains_key(&key)

@@ -334,6 +334,12 @@ fn tick(cx: &mut App) -> Option<u32> {
     Some(next as u32)
 }
 
+/// Fires one clock tick now, without waiting, for tests.
+#[cfg(test)]
+pub(crate) fn tick_for_test(cx: &mut App) -> Option<u32> {
+    tick(cx)
+}
+
 /// Whether one of the app's windows, other than an excluded one, has focus.
 pub(crate) fn app_active(cx: &mut App) -> bool {
     let excluded = excluded_windows(cx);
@@ -343,6 +349,12 @@ pub(crate) fn app_active(cx: &mut App) -> bool {
                 .update(cx, |_, window, _| window.is_window_active())
                 .unwrap_or(false)
     })
+}
+
+/// Whether the app has focus, counting a test's windows as focused like the
+/// clock does.
+pub(crate) fn app_in_use(cx: &mut App) -> bool {
+    !window_inactive(cx)
 }
 
 /// Whether the app's visible windows all lack focus.
