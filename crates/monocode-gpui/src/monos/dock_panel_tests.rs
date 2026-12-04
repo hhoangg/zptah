@@ -496,3 +496,35 @@ fn the_chief_seat_opens_in_the_dock_panel_and_the_default_open_stays_top_right(
             .read_with(cx, |m, cx| m.floating_shows(CHIEF_ID, cx))
     );
 }
+
+#[gpui::test]
+fn a_hidden_mono_keeps_its_seat_while_its_dock_panel_is_open(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let dock = placed_dock(&s, cx);
+    let has_seat = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            dock.read(cx)
+                .presentation()
+                .seats
+                .iter()
+                .any(|x| x.id == SeatId::Mono(s.id.clone()))
+        })
+    };
+    s.manager.update(cx, |m, cx| {
+        m.roster.get_mut(&s.id).unwrap().hidden = true;
+        m.chats[&s.id].update(cx, |chat, cx| {
+            chat.finish_for_test("boom");
+            cx.notify();
+        });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(has_seat(cx), "failed and unseen: a temporary seat");
+    // Opening the panel clears the dot, yet the seat stays while the panel is open.
+    open_at(&s.manager, &s.id, dock_at(100.), cx);
+    assert_eq!(shown(&s.manager, cx).as_deref(), Some(s.id.as_str()));
+    assert!(has_seat(cx), "its panel is open");
+    s.manager.update(cx, |m, cx| m.hide_dock_panel(cx));
+    cx.run_until_parked();
+    assert!(!has_seat(cx), "closed and handled: the seat goes");
+}

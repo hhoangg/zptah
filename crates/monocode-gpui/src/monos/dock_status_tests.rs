@@ -287,3 +287,38 @@ fn the_rail_skips_a_hidden_mono(cx: &mut TestAppContext) {
         assert_eq!(m.rail_ids, vec![s.id.clone()]);
     });
 }
+
+#[gpui::test]
+fn a_report_that_fails_while_the_dock_is_off_shows_when_it_is_turned_on(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let dock = dock_on(&s, cx);
+    s.manager.update(cx, |m, cx| {
+        m.report_failed(&s.id);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(seat(&dock, &s.id, cx).0, DockState::Failed);
+    s.manager
+        .update(cx, |m, cx| m.open_floating(s.id.clone(), cx));
+    cx.run_until_parked();
+    assert_eq!(seat(&dock, &s.id, cx).0, DockState::Idle);
+    let set = |on: bool, cx: &mut TestAppContext| {
+        s.manager.update(cx, |m, cx| {
+            let mut prefs = m.prefs.clone();
+            prefs.dock.agent_dock = on;
+            m.set_preferences(prefs, cx);
+        });
+        cx.run_until_parked();
+    };
+    set(false, cx);
+    s.manager.update(cx, |m, cx| {
+        m.dismiss_error(cx);
+        m.report_failed(&s.id);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    set(true, cx);
+    let dock = s.manager.read_with(cx, |m, _| m.dock.clone().unwrap());
+    cx.run_until_parked();
+    assert_eq!(seat(&dock, &s.id, cx).0, DockState::Failed);
+}

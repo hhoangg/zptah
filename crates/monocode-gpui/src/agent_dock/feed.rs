@@ -201,6 +201,7 @@ mod tests {
                 color: "#000000".into(),
                 flags: SeatFlags::default(),
                 hidden: false,
+                open: false,
             },
             outbox_errors: BTreeSet::new(),
             working: false,

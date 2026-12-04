@@ -23,7 +23,7 @@ listed in section 9 as a starting value to be tuned on the real dock, not as a r
 | # | Decision |
 |---|---|
 | D1 | The dock is a decorative, always-visible entry point and status board on the screen edge. It replaces nothing. The tray Quick Composer stays exactly as it is. A click on a seat opens the **existing** floating Mono chat panel (`monos/floating.rs`). No new chat UI in the dock. |
-| D2 | Seats are exactly the Mono list of the sidebar, in the same order. Every Mono in the roster gets a seat (no per-Mono hiding); the Chief is first when enabled. No separate seat management. No seat cap and no `+N` button: every seat shows, and the seat column scrolls when it does not fit the work area (O2). |
+| D2 | Seats are exactly the Mono list of the sidebar, in the same order. Every Mono in the roster gets a seat unless it is hidden (a per-Mono switch in the Mono panel, "Sidebar and Agent Dock"); a hidden Mono shows a temporary seat while it waits for the owner or has an unseen failure, and while its dock panel is open. The Chief is first when enabled. No separate seat management. No seat cap and no `+N` button: every seat shows, and the seat column scrolls when it does not fit the work area (O2). |
 | D3 | Click a seat: that Mono's floating panel opens, growing out of the seat toward the screen centre. One panel at a time from the dock: another seat switches, the open seat again or Esc closes. The panel stays open when the user clicks elsewhere (as today). The Chief seat opens the Chief chat the same way. Hover: Mono name and a generic one-line status. Right click: small menu "Open in main window", "Hide dock", "Dock settings". No quick actions on the avatar. |
 | D4 | Status and badges: idle = still with an occasional blink; working = the existing working animation; waiting for you (question, approval card, session needs input from #148) = slow amber glow ring and "!" badge; failed = red dot; usage limit = dimmed and clock badge; unread replies = count badge; the Chief = count of commands waiting for Send. Priority: waiting > failed > limit > unread. No new sounds or system notifications. Respect macOS "Reduce motion" (no hop, no pulsing ring, static badges only): wire `reduce_motion` to the OS. |
 | D5 | macOS only in phase 1: an overlay floating outside the app. On Windows and Linux the setting is hidden. The platform window layer is isolated so Windows and Linux can be added later without touching the UI. Settings > Agent Dock carries the existing `BetaBadge`. |
@@ -40,7 +40,7 @@ realized by the ghost frame of section 8.2 (decision O9); section 9 uses the sam
 
 | # | Decision | Where |
 |---|---|---|
-| O2 | Seats are every Mono in `Roster.monos`, in roster order, plus the Chief. No per-Mono hiding for now. The dock has a maximum height, the work area of its screen; when the seats do not fit, the seat column scrolls (as openbot's dock does). This replaces the fixed 12-seat cap and the `+N` button that D2 and D8 first had; D2 and D8 now say so. | 6.1, 6.1.1, 7.2, 12 |
+| O2 | Seats are every Mono in `Roster.monos`, in roster order, plus the Chief. A per-Mono `hidden` flag (switch "Hide from sidebar and dock" in the Mono panel, "Sidebar and Agent Dock") hides a Mono from the rail and the dock; the hidden Mono still gets a temporary seat while it waits or has an unseen failure. The dock has a maximum height, the work area of its screen; when the seats do not fit, the seat column scrolls (as openbot's dock does). This replaces the fixed 12-seat cap and the `+N` button that D2 and D8 first had; D2 and D8 now say so. | 6.1, 6.1.1, 7.2, 12 |
 | O3 | A red "failed" dot ships in phase 1, so the user sees which Mono is in error. "Failed" is defined in 6.2.1 from existing code paths. | 6.2, 6.2.1 |
 | O4 | Esc while a dock-opened panel is shown **always** closes that panel, also while the Mono is running. Closing never stops or cancels the turn. An Esc already handled inside the panel (popover, autocomplete) does not also close it. | 8.3 |
 | O8 | The dock has **no VoiceOver support and no arrow-key navigation**, in any phase. Keyboard access to Monos stays the existing per-Mono hotkeys. | 2, 6.3, 19 |
@@ -145,8 +145,8 @@ realized by the ghost frame of section 8.2 (decision O9); section 9 uses the sam
   every Mono, or only the Monos that work on one project in the inset layout
   (`.filter(|m| project... works_on(p))`, `mod.rs:1900`, `works_on` `CORE/mono.rs:279`). The whole
   rail is empty when `prefs.monos` is off (`mod.rs:1893`).
-- **There is no per-Mono "hidden in the sidebar" flag.** The `Mono` struct (`CORE/mono.rs:53-119`)
-  has none. See contradiction C3.
+- **A per-Mono `hidden` flag exists** (added for contradiction C3): `Mono.hidden` in `CORE/mono.rs`,
+  saved with the Mono. The rail and the floating rail skip hidden Monos.
 
 ### 3.5 Avatars and the animation clock
 
@@ -232,9 +232,9 @@ open items"). The rest (C1, C2, C6 to C10) are resolved in this spec and need no
 - **C3. "Hidden in the sidebar" has no data.** The rail has no per-Mono hidden flag. The only
   filters are the project filter of the inset layout and the global `prefs.monos` switch (3.4).
   Decided (O2, section 6.1): the dock's seat list is `Roster.monos` in roster order (the rail's
-  "every Mono" view), plus the Chief, with no per-Mono hiding; the dock hides entirely while
+  "every Mono" view), plus the Chief, except a hidden Mono (`Mono.hidden`, switch in the Mono panel under "Sidebar and Agent Dock"), which has a temporary seat only while it waits, has an unseen failure, or its dock panel is open; the dock hides entirely while
   `prefs.monos` is off; the project filter does not apply because the dock is not project-scoped.
-  If a per-Mono hide is added later, the dock follows it through the same function.
+  The dock follows the hide flag through the same function (`build_presentation`).
 - **C4. The floating panel's Esc stops a turn, and the panel has fixed placement.** D3 says Esc
   closes the open dock panel and the panel grows out of the seat. Today Esc means "stop the running
   turn" (3.3) and `open_floating` always places at the top right of the primary display. Section 8
@@ -385,7 +385,7 @@ is a pure function. `SeatInput` is plain data (id, name, mascot, color, and the 
 by the controller from `Roster` and the live conversations. Rules:
 
 1. Seats are `chief` (if the Chief is on), then every Mono of `Roster.monos` in order (O2). There
-   is no per-Mono hiding and no seat cap.
+   is no seat cap. A hidden Mono (`Mono.hidden`) has a seat only while it needs the owner (waiting or failed and unseen) or its dock panel is open.
 2. The window is never taller than the work area of its display (7.2). When the seats do not fit,
    the seat column scrolls inside the window (6.1.1). There is no `+N` button.
 3. Nothing shows while `prefs.monos` is off (C3), or when there are no seats (see 6.3 for what
@@ -494,7 +494,7 @@ turn is in progress); if that turn also fails, the dot comes back.
 Where it lives. The dock does not add a status string and does not change `mono_status`. The
 controller computes a `failed: bool` per seat from the sources above when it rebuilds the
 presentation (it already observes `Monos`, 5.2), and a small in-memory acknowledgment in `Monos`,
-`failed_seen: HashMap<String, FailureMark>`. `FailureMark` holds, at the moment the user looked:
+`failed_seen: RefCell<Failures>` (a map of `FailureMark` per Mono, plus the report counters). `FailureMark` holds, at the moment the user looked:
 `turns_done` (a), `outbox_errors` (b, the ids of the outbox messages with an error),
 `report_failures` (c, the failure counter of that Mono's reports) and `failed_launches` (d, the
 failed launch ids). The facts carry the same sets and a counter that only grows (in memory only: when the roster loads, the controller initialises the counter to 1 for every Mono
@@ -1204,8 +1204,8 @@ and display events from the existing vendor crates.
 
 1. **O1. Spike verdicts** for items 1 to 6 (section 14); they decide the click-through mechanism, the
    menu mechanism (10.6), whether the ghost frame holds (8.2) and whether two settings exist.
-2. **O2. Seats (C3). Decided 2026-12-02:** every Mono in the roster plus the Chief, no per-Mono
-   hiding for now; the dock is at most the work area's height and the seat column scrolls (6.1,
+2. **O2. Seats (C3). Decided 2026-12-02:** every Mono in the roster plus the Chief, except Monos
+   hidden with the per-Mono switch (temporary seat while they need the owner); the dock is at most the work area's height and the seat column scrolls (6.1,
    6.1.1). Replaces the 12-seat cap and `+N`.
 3. **O3. "Failed" signal (C5). Decided 2026-12-02:** the red dot ships in phase 1; definition,
    sources, clearing, priority, label and tests in 6.2.1 and 15.1.

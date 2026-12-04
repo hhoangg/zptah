@@ -7,13 +7,14 @@ use super::status::{
     Badge, DockState, SeatFlags, badge_of, chief_status, hover_text, needs_owner, state_of,
 };
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum SeatId {
+    #[default]
     Chief,
     Mono(String),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SeatInput {
     pub id: SeatId,
     pub name: String,
@@ -25,6 +26,9 @@ pub(crate) struct SeatInput {
     /// The Mono is hidden from the sidebar and the dock (C3). It still gets a
     /// temporary seat while it needs the owner (`needs_owner`).
     pub hidden: bool,
+    /// The Mono's panel is open from the dock now: a hidden Mono keeps its seat
+    /// while its panel is open, even after the user handled what it needed.
+    pub open: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,7 +99,7 @@ pub(crate) fn build_presentation(
             inputs
                 .iter()
                 .filter(|i| i.id != SeatId::Chief)
-                .filter(|i| !i.hidden || needs_owner(i.flags))
+                .filter(|i| !i.hidden || i.open || needs_owner(i.flags))
                 .map(|i| seat(i, false)),
         )
         .collect();
@@ -114,6 +118,7 @@ mod tests {
             color: "#aabbcc".to_string(),
             flags: SeatFlags::default(),
             hidden: false,
+            open: false,
         }
     }
 
@@ -128,6 +133,7 @@ mod tests {
                 ..Default::default()
             },
             hidden: false,
+            open: false,
         }
     }
 
@@ -181,6 +187,38 @@ mod tests {
         );
         assert_eq!(p.seats[1].state, DockState::Waiting);
         assert_eq!(p.seats[2].state, DockState::Failed);
+    }
+
+    #[test]
+    fn a_hidden_mono_keeps_its_seat_while_its_panel_is_open() {
+        let failed = SeatFlags {
+            failed: true,
+            ..Default::default()
+        };
+        let mut open = hidden_mono("a", failed);
+        open.open = true;
+        assert_eq!(
+            build_presentation(true, &[open.clone()], None).seats.len(),
+            1
+        );
+        // Handled (seen) while the panel is open: the seat stays.
+        open.flags = SeatFlags::default();
+        assert_eq!(
+            build_presentation(true, &[open.clone()], None).seats.len(),
+            1
+        );
+        // The panel closes: the seat goes.
+        open.open = false;
+        assert!(build_presentation(true, &[open], None).is_empty());
+    }
+
+    #[test]
+    fn seat_input_has_a_default_for_test_literals() {
+        let input = SeatInput {
+            name: "x".into(),
+            ..Default::default()
+        };
+        assert!(!input.hidden && !input.open);
     }
 
     #[test]

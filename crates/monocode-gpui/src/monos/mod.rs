@@ -346,7 +346,7 @@ pub(crate) struct Monos {
     dock: Option<Entity<crate::agent_dock::AgentDock>>,
     /// What the user has seen of each failed Mono (spec 6.2.1). It lives here, not in the
     /// dock, so turning the dock off and on does not bring old dots back. In memory only.
-    dock_failures: std::cell::RefCell<crate::agent_dock::feed::Failures>,
+    failed_seen: std::cell::RefCell<crate::agent_dock::feed::Failures>,
     /// The one floating panel the dock owns (8.3): reused by every seat, kept
     /// hidden after a close.
     dock_panel: Option<gpui::WindowHandle<floating::Floating>>,
@@ -864,7 +864,7 @@ impl Monos {
             persisted_messages,
             failed_reports: HashSet::new(),
             dock: None,
-            dock_failures: Default::default(),
+            failed_seen: Default::default(),
             dock_panel: None,
             dock_panel_opening: false,
             dock_panel_request: None,
@@ -1704,7 +1704,7 @@ impl Monos {
                     });
                     if let Err(error) = view.update(cx, |v, cx| v.mono_post(role, text, cx)) {
                         self.error = Some(error);
-                        self.failed_reports.insert(id.into());
+                        self.report_failed(id);
                         failed.push(report);
                     } else if let Some(body) = body {
                         let session = view.read(cx).summary.id;

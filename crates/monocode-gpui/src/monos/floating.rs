@@ -506,7 +506,7 @@ impl gpui::Render for Floating {
             .roster
             .monos
             .iter()
-            .filter(|m| !m.hidden)
+            .filter(|m| !m.hidden || m.id == self.selected)
             .cloned()
             .collect();
         let mono = owner.identity_for(&self.selected);

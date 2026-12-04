@@ -365,6 +365,7 @@ mod tests {
             color: "#6f84a3".into(),
             flags,
             hidden: false,
+            open: false,
         }
     }
 

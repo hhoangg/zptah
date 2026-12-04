@@ -64,12 +64,26 @@ impl Monos {
         }
     }
 
+    /// A report could not be posted into this Mono's chat (6.2.1 c). The dock's
+    /// failure counter hears of it here, whether or not the dock is on.
+    pub(super) fn report_failed(&mut self, id: &str) {
+        self.failed_reports.insert(id.into());
+        self.observe_failed_reports();
+    }
+
+    /// Tells the failure counters that `failed_reports` changed.
+    pub(super) fn observe_failed_reports(&self) {
+        self.failed_seen
+            .borrow_mut()
+            .observe_reports(&self.failed_reports);
+    }
+
     /// The user looks at this Mono (opened its panel, or opened it in the main
     /// window): its failed dot clears until a newer failure (6.2.1). The seen
     /// state lives here, so it holds whether or not the dock is on.
     pub(super) fn acknowledge_dock_failures(&self, id: &str, cx: &mut Context<Self>) {
         let snapshot = self.dock_snapshot_raw(cx);
-        feed::acknowledge_seat(&snapshot, id, &mut self.dock_failures.borrow_mut());
+        feed::acknowledge_seat(&snapshot, id, &mut self.failed_seen.borrow_mut());
         // The mark alone changes no other `Monos` state; wake the dock.
         cx.notify();
     }
@@ -105,7 +119,7 @@ impl Monos {
     /// kept here (6.2.1).
     pub(crate) fn dock_snapshot(&self, cx: &App) -> DockSnapshot {
         let mut snapshot = self.dock_snapshot_raw(cx);
-        feed::mark_failed(&mut snapshot, &mut self.dock_failures.borrow_mut());
+        feed::mark_failed(&mut snapshot, &mut self.failed_seen.borrow_mut());
         snapshot
     }
 
@@ -127,6 +141,7 @@ impl Monos {
                         ..Default::default()
                     },
                     hidden: false,
+                    open: false,
                 },
                 outbox_errors: BTreeSet::new(),
                 working: chat.is_some_and(|c| c.read(cx).responding()),
@@ -136,6 +151,7 @@ impl Monos {
                 failed_launches: BTreeSet::new(),
             }
         });
+        let shown = self.dock_panel_shown(cx);
         let monos = self
             .roster
             .monos
@@ -180,6 +196,7 @@ impl Monos {
                             count: unread as u32,
                         },
                         hidden: mono.hidden,
+                        open: shown.as_deref() == Some(&mono.id),
                     },
                     outbox_errors: mono
                         .outbox
