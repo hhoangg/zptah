@@ -375,6 +375,7 @@ impl WindowsWindowInner {
         let input = PlatformInput::MouseMove(MouseMoveEvent {
             position: logical_point(x, y, scale_factor),
             pressed_button,
+            synthetic: false,
             modifiers: current_modifiers(),
         });
         let handled = !func(input).propagate;
@@ -1035,6 +1036,7 @@ impl WindowsWindowInner {
         let input = PlatformInput::MouseMove(MouseMoveEvent {
             position: logical_point(cursor_point.x as f32, cursor_point.y as f32, scale_factor),
             pressed_button: None,
+            synthetic: false,
             modifiers: current_modifiers(),
         });
         let handled = !func(input).propagate;

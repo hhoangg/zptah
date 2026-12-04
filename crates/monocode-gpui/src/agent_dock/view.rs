@@ -84,9 +84,6 @@ pub(crate) struct DockView {
     stretch: f32,
     /// The button went down on the column and its up has not been seen.
     pressing: bool,
-    /// Where the pointer was at the last move of this press (window
-    /// coordinates), to tell a replay of it from a real move.
-    last_move: Option<gpui::Point<gpui::Pixels>>,
     /// Auto-hide: the tucked look and the hover hook (spec 9).
     tuck: TuckLayer,
 }
@@ -120,7 +117,6 @@ impl DockView {
             last_frame: None,
             stretch: 0.,
             pressing: false,
-            last_move: None,
             tuck: TuckLayer::default(),
         }
     }
@@ -362,15 +358,16 @@ fn display_y(window: &Window, pointer_y: f32) -> f32 {
     window.bounds().origin.y.as_f32() + pointer_y
 }
 
-/// Whether `position` is the same as the last move's: a replay, not a move.
-/// Remembers `position` for the next call.
-fn is_replay(
-    last: &mut Option<gpui::Point<gpui::Pixels>>,
-    position: gpui::Point<gpui::Pixels>,
-) -> bool {
-    let same = *last == Some(position);
-    *last = Some(position);
-    same
+/// The pointer's y on the display for a drag move, or `None` for a synthetic
+/// replay. The platform re-sends the last move every 16 ms while the button is
+/// held; it is no motion, and against a window that has since moved its display
+/// y would be wrong. A real move is never dropped, even at the same window
+/// position as the one before (the window follows the pointer).
+fn drag_move_y(event: &gpui::MouseMoveEvent, window_top: f32) -> Option<f32> {
+    if event.synthetic {
+        return None;
+    }
+    Some(window_top + event.position.y.as_f32())
 }
 
 impl DockView {
@@ -388,16 +385,13 @@ impl DockView {
                     if phase != gpui::DispatchPhase::Bubble {
                         return;
                     }
-                    let pointer_y = display_y(window, event.position.y.as_f32());
+                    let window_top = window.bounds().origin.y.as_f32();
                     let pressed = event.pressed_button == Some(MouseButton::Left);
                     view.update(cx, |this, cx| {
                         if pressed && this.pressing {
-                            // macOS repeats the last move while the button is
-                            // held and the pointer rests; it is no motion, and
-                            // against a moved window its display y would be.
-                            if is_replay(&mut this.last_move, event.position) {
+                            let Some(pointer_y) = drag_move_y(event, window_top) else {
                                 return;
-                            }
+                            };
                             (this.sink)(DockAction::DragMove { pointer_y }, cx);
                         } else if this.pressing {
                             // The button-up never reached the dock (it went up
@@ -472,7 +466,6 @@ impl Render for DockView {
                 MouseButton::Left,
                 cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
                     this.pressing = true;
-                    this.last_move = None;
                     let pointer_y = display_y(window, event.position.y.as_f32());
                     (this.sink)(DockAction::DragPress { pointer_y }, cx);
                 }),
@@ -637,19 +630,18 @@ mod tests {
     use std::cell::RefCell;
 
     #[test]
-    fn a_repeated_pointer_position_is_a_replay_and_a_new_one_is_a_move() {
-        let at = |y: f32| gpui::point(px(10.), px(y));
-        let mut last = None;
-        assert!(!is_replay(&mut last, at(5.)), "the first move is a move");
-        assert!(is_replay(&mut last, at(5.)), "the same position repeats");
-        assert!(is_replay(&mut last, at(5.)));
-        assert!(!is_replay(&mut last, at(9.)));
-        assert!(
-            !is_replay(&mut last, at(5.)),
-            "back to an old place is a move"
-        );
-        last = None;
-        assert!(!is_replay(&mut last, at(5.)), "a new press starts afresh");
+    fn a_real_move_at_the_same_window_position_counts_and_a_replay_does_not() {
+        let at = |synthetic: bool| gpui::MouseMoveEvent {
+            position: gpui::point(px(10.), px(5.)),
+            pressed_button: Some(MouseButton::Left),
+            synthetic,
+            ..Default::default()
+        };
+        assert_eq!(drag_move_y(&at(false), 100.), Some(105.));
+        // The window caught up with the pointer: the same window position, a
+        // new display y, and it is a real move.
+        assert_eq!(drag_move_y(&at(false), 140.), Some(145.));
+        assert_eq!(drag_move_y(&at(true), 140.), None, "a replay is no motion");
     }
 
     fn input(id: &str, flags: SeatFlags) -> SeatInput {

@@ -4306,7 +4306,10 @@ async fn synthetic_drag(
         }
         if let Some(mut callback) = lock.event_callback.take() {
             drop(lock);
-            callback(PlatformInput::MouseMove(event.clone()));
+            callback(PlatformInput::MouseMove(MouseMoveEvent {
+                synthetic: true,
+                ..event.clone()
+            }));
             window_state.lock().event_callback = Some(callback);
         }
     }

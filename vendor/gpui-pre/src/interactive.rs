@@ -500,6 +500,11 @@ pub struct MouseMoveEvent {
 
     /// The modifiers that were held down when the mouse was moved.
     pub modifiers: Modifiers,
+
+    /// Monocode: true when the platform re-sent an earlier drag move (macOS
+    /// repeats the last one every 16 ms while the button is held) instead of
+    /// the pointer having moved.
+    pub synthetic: bool,
 }
 
 impl Sealed for MouseMoveEvent {}
