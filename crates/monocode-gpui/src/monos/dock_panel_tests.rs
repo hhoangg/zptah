@@ -13,7 +13,7 @@ use gpui::TestAppContext;
 fn dock_at(y: f32) -> Placement {
     Placement::Dock(DockPlacement {
         display: None,
-        panel: Rect::new(504., y, 440., 560.),
+        panel: Rect::new(560., y, 384., 560.),
         start_hidden: true,
     })
 }
@@ -611,4 +611,37 @@ fn a_hidden_mono_keeps_its_seat_while_its_dock_panel_is_open(cx: &mut TestAppCon
     s.manager.update(cx, |m, cx| m.hide_dock_panel(cx));
     cx.run_until_parked();
     assert!(!has_seat(cx), "closed and handled: the seat goes");
+}
+
+/// A context that draws `handle`'s window once.
+fn drawn(handle: gpui::AnyWindowHandle, cx: &mut TestAppContext) -> gpui::VisualTestContext {
+    let mut visual = gpui::VisualTestContext::from_window(handle, cx);
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    visual
+}
+
+#[gpui::test]
+fn the_dock_panel_has_no_mono_rail_and_the_tray_panel_still_has_one(cx: &mut TestAppContext) {
+    // Issue 6: the dock panel used to repeat the Monos the dock already shows.
+    let s = setup(cx);
+    let other = new_mono(cx, &s.manager);
+    cx.run_until_parked();
+    let tray = float_on(cx, &s.manager, &s.id);
+    assert_eq!(
+        open_at(&s.manager, &other, dock_at(100.), cx),
+        DockOpen::Placed
+    );
+    let dock_panel = s.manager.read_with(cx, |m, _| m.dock_panel).unwrap();
+    assert_ne!(tray.window_id(), dock_panel.window_id());
+    let mut tray_visual = drawn(tray.into(), cx);
+    assert!(
+        tray_visual.debug_bounds("floating-mono-rail").is_some(),
+        "the tray panel keeps its rail"
+    );
+    let mut dock_visual = drawn(dock_panel.into(), cx);
+    assert!(
+        dock_visual.debug_bounds("floating-mono-rail").is_none(),
+        "the dock panel has no rail"
+    );
 }

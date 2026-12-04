@@ -33,8 +33,9 @@ listed in section 9 as a starting value to be tuned on the real dock, not as a r
 | D9 | Privacy: hover shows only the Mono name and a generic status ("Working", "Waiting for you", "Error", "Usage limit reached"), never a task title, question text or error text. The capture exclusion applies to the dock only; the existing floating panel is unchanged. |
 | D10 | Performance, spike, phases, tests as in sections 11 to 15. No frames when nothing animates; no window when the dock is off. Phase 0 spike must pass first. |
 
-D3 and D7 ("grows out of the seat", open 190/19, close 280/33, content after 86 percent) are
-realized by the ghost frame of section 8.2 (decision O9); section 9 uses the same values.
+D3 and D7 ("grows out of the seat", open 190/19, close 280/33) are realized by the shape of
+section 8.2 (decision O9); section 9 uses the same springs. The "content after 86 percent" of D7 was
+replaced: the content now arrives between 40 and 85 percent (8.2), so no empty box shows.
 
 ## Decisions on open items (2026-12-02)
 
@@ -618,36 +619,52 @@ other). So the real panel's size is **never animated**.
 
 Decided (O9): the panel really grows out of the seat, and the **ghost frame is the phase 1 design**.
 
-- **Phase 1: the ghost frame.** A separate lightweight window, with no chat inside (a rounded
-  rectangle in the panel's colors and shadow, drawn by one `canvas`), grows from the seat's rect to
-  the panel's final rect with the open spring (190/19). The real panel is created (or moved, for a
-  reused `dock_panel`) at its final size and place, hidden (`alphaValue` 0, not ordered out, so its
-  layout is ready and the swap costs no relayout). At 86 percent of the spring's progress (D7) the
-  real panel fades in over the ghost; at 100 percent the ghost is ordered out. Close is the reverse
-  with the close spring (280/33): the real panel fades out at the start, the ghost shrinks back into
-  the seat, then is ordered out. Only the ghost changes size; it has no conversation, so its size is
-  not bound by the panel's minimum (370 by 420) and its frames cost only one rounded rect.
-  - The ghost window is created once with the dock and reused (ordered out between uses, closed
+- **Phase 1: the shape.** A separate lightweight window (the "ghost", also called the shape
+  window), with no chat inside, draws the **body** and the **neck** as one continuous fill in the
+  dock's own colour (`view::face()`, made opaque), with no seam or hairline between them; only the
+  outside of the joined shape has a thin outline. The body is a rounded rectangle that grows from a
+  sliver on the seat's centre-facing edge (`ghost::grow_origin`, as tall as the seat, so it never
+  covers the avatar) to the panel's rect with the open spring (190/19). The neck runs from under the
+  seat (its centre, covered by the dock) to just inside the body's seat-facing edge, so the dock
+  and the panel read as one shape. The real panel is created (or moved, for a reused `dock_panel`)
+  at its final size and place, transparent (`alphaValue` 0, not ordered out, so its layout is ready
+  and the swap costs no relayout). Its content arrives **while the shape is still growing**: it
+  fades in between 40 and 85 percent of the spring's progress (`CONTENT_FADE_START`,
+  `CONTENT_FADE_END`, smoothstep) and slides `CONTENT_SLIDE_PX` (8 px) from the seat side into its
+  place (`setFrameOrigin` only, on every tick, so no relayout). There is no empty box phase. At
+  rest the shape window keeps only the neck. Close is the reverse with the close spring (280/33):
+  the content fades and slides out first, the body shrinks back into the seat edge, the neck goes
+  last. Only the shape changes size; it has no conversation, so its size is not bound by the
+  panel's minimum (370 by 420) and its frames cost only a rounded rect and a path.
+  - The shape window is created once with the dock and reused (ordered out between uses, closed
     with the dock): `WindowKind::PopUp`, `Transparent`, never key (`can_become_key = false`, 10.1),
-    level 25 (the panel's level, so it is above the dock and in the same band as the panel), ignores
-    mouse events for its whole life, excluded from the `pulse` predicates like the dock (11.1), and
-    hidden from capture when the dock's capture setting is on (10.4).
-  - Its frame per tick is `setFrame` from the spring (`placement::ghost_rect(seat, panel, t)`, pure,
-    with the seat-side edge anchored to the seat so the shape visibly leaves the seat). It is
-    driven by a dock-owned `pulse` lease at `Rate::Smooth` only while a ghost animation runs.
-  - Switching seats while a panel is open (A then B): the real panel fades out, the ghost shrinks
-    into A and grows from B in one continuous spring (same element id, so velocity carries), and the
-    panel fades in at B. A click during an animation retargets the spring; it never queues.
-  - The ghost never takes key or focus; the real panel gets key with `activate_window` at the moment
-    it is shown (the `floating.rs:671` call), so the first typed key reaches it (spike item 2).
-  - Panels that do not come from the dock (tray, hotkey) open as today, with no ghost.
+    **below the dock and the panel**: `GHOST_LEVEL` (23) < `DOCK_LEVEL` (24) < `PANEL_LEVEL` (25).
+    Showing it with `orderFrontRegardless` therefore never raises it over the dock (which covers
+    the neck's seat end) or the panel (whose content it must not clip). It ignores mouse events for
+    its whole life, is excluded from the `pulse` predicates like the dock (11.1), and is hidden
+    from capture when the dock's capture setting is on (10.4).
+  - Its frame per tick is `setFrame` from the spring (`placement::ghost_rect(origin, panel, p)`,
+    pure) and the window is the bounding box of body, neck and seat. A frame less than 1 px from
+    the last is skipped.
+  - Switching seats while a panel is open (A then B) does **not** close it: the body moves with its
+    own spring (`SWITCH`, 260/33) from A's panel rect to B's and the neck's seat end slides from A
+    to B; it never shrinks to seat size. The content fades out (100 ms), the real panel moves to B
+    while it is invisible (`swapped`), then the content fades in (160 ms) and slides in from the
+    seat side once the shape is 45 percent of the way. A click during an animation retargets; it
+    never queues. A click on A while it switches turns the shape back to A.
+  - The shape window never takes key or focus; the real panel gets key with `activate_window` at
+    the moment it is shown (the `floating.rs:671` call), so the first typed key reaches it (spike
+    item 2).
+  - The dock panel has no Mono rail of its own (the dock is the rail), so it is the 384 pt chat
+    only (`placement::PANEL_WIDTH` 384). Tray and hotkey panels keep their 56 pt rail (440 pt).
+  - Panels that do not come from the dock (tray, hotkey) open as today, with no shape.
 - **Reduced motion.** Under `reduce_motion` (fed by the OS, 10.2) there is no ghost, no growth and
   no spring: the panel fades in over about 120 ms (linear) with a translate of about 24 px from the
   seat side toward its place, and closes with the reverse. Only `setFrameOrigin` and `alphaValue`
   change, no relayout. The controller drives these two values itself, because `with_spring`'s
   reduced path jumps to the end value (3.6). This is the only phase 1 use of fade and translate.
-- **Fallback.** Fade and translate (as above, with the 190/19 and 280/33 springs) replaces the ghost
-  frame only if the spike shows the ghost frame too costly (criteria in section 14). In that case
+- **Fallback.** Fade and translate (as above, with the 190/19 and 280/33 springs) replaces the shape
+  only if the spike shows the ghost frame too costly (criteria in section 14). In that case
   work **stops and the owner is asked** before the fallback is adopted; it is not switched silently.
 - The spike measures, on a real conversation with a long transcript: the chat relayout cost per frame
   if the panel's size were animated (to document why it is not), the cost per frame of the ghost
@@ -714,7 +731,7 @@ seat keeps its working animation, and reopening the seat shows the turn in progr
 
 **Window order.** The dock sits at level 24 and every panel and the Quick Composer at 25 (C7), so a
 click on the dock can never order the dock above a panel, and the Quick Composer always stays above
-the dock. Belt and braces: after every dock click the dock panel gets `orderFront`. Within level 25
+the dock. The shape window is at 23, below both (8.2). Belt and braces: after every dock click the dock panel gets `orderFront`. Within level 25
 nothing about the order of panels and the Quick Composer changes. The panel stays open when the user
 clicks elsewhere (no auto-dismiss), as today.
 
@@ -730,9 +747,10 @@ owner (D7) and from openbot's published behavior; they are tuned on a real dock.
 | Reorder | spring, seat y from old to new slot | when roster order changes |
 | Hover | scale 1.06, 160 ms | no div scale: seat sizes computed per frame, or the seat drawn as an `Svg` |
 | Press | scale 0.92, 160 ms | |
-| Panel open | spring 190/19 | ghost frame grows from the seat to the panel rect (8.2, O9) |
-| Panel close | spring 280/33 | ghost frame shrinks back into the seat (8.2) |
-| Panel content | real panel fades in after 86 percent progress | over the ghost, which is then ordered out |
+| Panel open | spring 190/19 | the shape (body and neck, one fill in the dock colour) grows from the seat's centre-facing edge to the panel rect (8.2, O9) |
+| Panel close | spring 280/33 | the shape shrinks back into the seat edge (8.2) |
+| Panel content | fades in between 40 and 85 percent progress and slides 8 px from the seat side | while the shape still grows; the reverse on close; no empty box phase |
+| Seat switch (panel open) | spring 260/33 | the shape moves from the old panel rect to the new one, the neck slides to the new seat; content fades out 100 ms, swap, fades in 160 ms |
 | Seat column scroll | wheel and trackpad deltas, clamped; keep-in-view uses the reorder spring | 6.1.1 |
 | Drag release | light spring (about 300/30, from openbot's follow spring, tune) | |
 | Working avatar | existing: `Rate::Half`, swap about 333 ms, hop `0.9` | reuse `avatar()` |
