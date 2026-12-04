@@ -11,6 +11,7 @@ pub(crate) mod fullscreen;
 pub(crate) mod ghost;
 pub(crate) mod model;
 pub(crate) mod motion;
+pub(crate) mod neck;
 pub(crate) mod placement;
 pub(crate) mod platform;
 pub(crate) mod settings;
@@ -616,7 +617,7 @@ impl AgentDock {
         let result = cx.open_window(options, |window, cx| {
             platform::platform().configure_ghost(window, capture_hidden);
             crate::pulse::exclude_window(window.window_handle().window_id(), cx);
-            cx.new(|_| view::GhostView)
+            cx.new(|_| view::GhostView::default())
         });
         match result {
             Ok(handle) => {
@@ -901,7 +902,8 @@ impl AgentDock {
         if finished {
             self.driving = false;
         }
-        let visible = frame.ghost_visible;
+        // The window also stays up for the static neck of a resting panel.
+        let visible = frame.ghost_visible || frame.scene.is_some();
         let ghost_visible = (visible != self.ghost_shown).then_some(visible);
         self.ghost_shown = visible;
         Some(Step {
@@ -919,6 +921,7 @@ impl AgentDock {
     fn ended_step(&mut self, mut frame: Frame) -> Step {
         frame.done = true;
         frame.ghost_visible = false;
+        frame.scene = None;
         frame.panel_alpha = 1.;
         let ghost_visible = self.ghost_shown.then_some(false);
         self.ghost_shown = false;
@@ -1019,8 +1022,10 @@ fn bounds_of(rect: Rect) -> Bounds<gpui::Pixels> {
 fn apply_step(step: &Step, cx: &mut App) {
     let platform = platform::platform();
     if let Some(ghost) = step.ghost {
-        let _ = ghost.update(cx, |_, window, _| {
-            if let Some(rect) = step.frame.ghost {
+        let _ = ghost.update(cx, |view, window, cx| {
+            // The window is sized to the ghost, the neck and the seat; it gets
+            // a new frame only when that moved by 1 px or more.
+            if let Some(rect) = view.set_scene(step.frame.scene, cx) {
                 platform.set_frame(window, bounds_of(rect));
             }
             if let Some(visible) = step.ghost_visible {
