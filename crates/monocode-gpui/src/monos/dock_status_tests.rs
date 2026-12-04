@@ -193,3 +193,158 @@ fn opening_the_panel_from_the_tray_clears_all_four_failed_sources(cx: &mut TestA
     finish_turn(&s, "boom again", cx);
     assert_eq!(seat(&dock, &s.id, cx).0, DockState::Failed);
 }
+
+#[gpui::test]
+fn opening_the_mono_in_the_main_window_clears_its_failed_dot(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let dock = dock_on(&s, cx);
+    finish_turn(&s, "boom", cx);
+    assert_eq!(seat(&dock, &s.id, cx).0, DockState::Failed);
+    s.window
+        .update(cx, |_, w, cx| {
+            s.manager.update(cx, |m, cx| m.open(&s.id, w, cx))
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(seat(&dock, &s.id, cx).0, DockState::Idle);
+    // A newer failure shows the dot again.
+    finish_turn(&s, "boom again", cx);
+    assert_eq!(seat(&dock, &s.id, cx).0, DockState::Failed);
+}
+
+#[gpui::test]
+fn a_seen_failure_does_not_come_back_when_the_dock_is_turned_off_and_on(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let dock = dock_on(&s, cx);
+    finish_turn(&s, "boom", cx);
+    s.manager
+        .update(cx, |m, cx| m.open_floating(s.id.clone(), cx));
+    cx.run_until_parked();
+    assert_eq!(seat(&dock, &s.id, cx).0, DockState::Idle);
+    let set = |on: bool, cx: &mut TestAppContext| {
+        s.manager.update(cx, |m, cx| {
+            let mut prefs = m.prefs.clone();
+            prefs.dock.agent_dock = on;
+            m.set_preferences(prefs, cx);
+        });
+        cx.run_until_parked();
+    };
+    set(false, cx);
+    set(true, cx);
+    let dock = s.manager.read_with(cx, |m, _| m.dock.clone().unwrap());
+    cx.run_until_parked();
+    assert_eq!(seat(&dock, &s.id, cx).0, DockState::Idle);
+}
+
+#[gpui::test]
+fn a_hidden_mono_shows_a_temporary_seat_only_while_it_needs_the_owner(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let dock = dock_on(&s, cx);
+    let has_seat = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            dock.read(cx)
+                .presentation()
+                .seats
+                .iter()
+                .any(|x| x.id == SeatId::Mono(s.id.clone()))
+        })
+    };
+    assert!(has_seat(cx), "a visible Mono has a seat");
+    s.manager.update(cx, |m, cx| {
+        m.roster.get_mut(&s.id).unwrap().hidden = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(!has_seat(cx), "hidden and quiet: no seat");
+    // A failure gives it a seat until the user looks at it.
+    finish_turn(&s, "boom", cx);
+    assert!(has_seat(cx));
+    assert_eq!(seat(&dock, &s.id, cx).0, DockState::Failed);
+    s.manager
+        .update(cx, |m, cx| m.open_floating(s.id.clone(), cx));
+    cx.run_until_parked();
+    assert!(!has_seat(cx), "seen: the temporary seat goes");
+    // A question gives it a seat until answered.
+    let provider = s.manager.update(cx, |m, cx| {
+        m.chats[&s.id].update(cx, |chat, cx| {
+            let provider = chat.mono_test_listen();
+            chat.push_question(question("q1"), cx);
+            cx.notify();
+            provider
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(seat(&dock, &s.id, cx).0, DockState::Waiting);
+    // Answering it takes the seat away.
+    s.manager.update(cx, |m, cx| {
+        m.chats[&s.id].update(cx, |chat, cx| {
+            chat.answer_question("q1", Some(vec![vec!["Rebase".into()]]), cx)
+                .unwrap();
+        });
+    });
+    cx.run_until_parked();
+    assert!(provider.try_recv().is_ok(), "the provider got the answer");
+    assert!(!has_seat(cx), "answered: the temporary seat goes");
+}
+
+#[gpui::test]
+fn the_rail_skips_a_hidden_mono(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    s.manager.update(cx, |m, cx| {
+        m.roster.get_mut(&s.id).unwrap().hidden = true;
+        let _ = m.rail(None, cx);
+        assert!(m.rail_ids.is_empty());
+        m.roster.get_mut(&s.id).unwrap().hidden = false;
+        let _ = m.rail(None, cx);
+        assert_eq!(m.rail_ids, vec![s.id.clone()]);
+    });
+}
+
+#[gpui::test]
+fn a_report_that_fails_while_the_dock_is_off_shows_when_it_is_turned_on(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let dock = dock_on(&s, cx);
+    s.manager.update(cx, |m, cx| {
+        m.report_failed(&s.id);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(seat(&dock, &s.id, cx).0, DockState::Failed);
+    s.manager
+        .update(cx, |m, cx| m.open_floating(s.id.clone(), cx));
+    cx.run_until_parked();
+    assert_eq!(seat(&dock, &s.id, cx).0, DockState::Idle);
+    let set = |on: bool, cx: &mut TestAppContext| {
+        s.manager.update(cx, |m, cx| {
+            let mut prefs = m.prefs.clone();
+            prefs.dock.agent_dock = on;
+            m.set_preferences(prefs, cx);
+        });
+        cx.run_until_parked();
+    };
+    set(false, cx);
+    s.manager.update(cx, |m, cx| {
+        m.dismiss_error(cx);
+        m.report_failed(&s.id);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    set(true, cx);
+    let dock = s.manager.read_with(cx, |m, _| m.dock.clone().unwrap());
+    cx.run_until_parked();
+    assert_eq!(seat(&dock, &s.id, cx).0, DockState::Failed);
+}
+
+#[gpui::test]
+fn hidden_monos_stay_reachable_from_the_hidden_group(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    s.manager.update(cx, |m, cx| {
+        assert!(m.hidden_group(None, false, cx).is_none(), "nothing hidden");
+        m.roster.get_mut(&s.id).unwrap().hidden = true;
+        assert!(m.hidden_group(None, false, cx).is_some());
+        assert!(
+            m.hidden_group(None, true, cx).is_none(),
+            "not on the compact rail"
+        );
+    });
+}

@@ -1997,6 +1997,10 @@ impl Monos {
             .child(card()
                 .child(switch_setting("Messages from other Monos","Other Monos can hand it a task with monos.send. It works on them only in its own projects, ranks them below your instructions, and they show in its chat.",false,
                     self.switch("mono-accept-peer-messages",mono.accept_peer_messages,false,|m,on|m.accept_peer_messages=on,cx))))
+            .child(heading("Sidebar and Agent Dock",None))
+            .child(card()
+                .child(switch_setting("Hide from sidebar and dock","The Mono stays saved and opens from the Hidden group under the sidebar's Monos list. While it waits for you or has failed, a temporary seat shows in the Agent Dock until you handle it.",false,
+                    self.switch("mono-hidden",mono.hidden,false,|m,on|m.hidden=on,cx))))
             .child(heading("Sessions it starts",None))
             .child(card()
                 .child(switch_setting("Show sessions in sidebar","Sessions it starts appear in your project sidebar. Hidden ones stay saved and open from its overview.",false,

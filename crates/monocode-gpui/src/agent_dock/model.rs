@@ -3,15 +3,18 @@
 //! Privacy (spec section 13): `SeatInput` carries the Mono's name, mascot,
 //! color, the flags of 6.2 and a count. There is deliberately no field that
 //! could hold a task title, a question, a command or an error text.
-use super::status::{Badge, DockState, SeatFlags, badge_of, chief_status, hover_text, state_of};
+use super::status::{
+    Badge, DockState, SeatFlags, badge_of, chief_status, hover_text, needs_owner, state_of,
+};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum SeatId {
+    #[default]
     Chief,
     Mono(String),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SeatInput {
     pub id: SeatId,
     pub name: String,
@@ -20,6 +23,12 @@ pub(crate) struct SeatInput {
     /// For the Chief seat only `flags.count` (the commands waiting for Send)
     /// and `flags.failed` are read.
     pub flags: SeatFlags,
+    /// The Mono is hidden from the sidebar and the dock (C3). It still gets a
+    /// temporary seat while it needs the owner (`needs_owner`).
+    pub hidden: bool,
+    /// The Mono's panel is open from the dock now: a hidden Mono keeps its seat
+    /// while its panel is open, even after the user handled what it needed.
+    pub open: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,7 +74,9 @@ fn seat(input: &SeatInput, is_chief: bool) -> Seat {
     }
 }
 
-/// Seats are the Chief (when on), then every Mono in roster order. No cap and
+/// Seats are the Chief (when on), then every Mono in roster order except a
+/// hidden one that does not need the owner: a hidden Mono that is waiting or
+/// has an unseen failure keeps a temporary seat until it is handled. No cap and
 /// no "+N". Nothing shows while `monos_enabled` (the `prefs.monos` setting)
 /// is off, or when there is no seat. `inputs` must be Mono seats; an input
 /// carrying `SeatId::Chief` is skipped so the Chief cannot appear twice.
@@ -88,6 +99,7 @@ pub(crate) fn build_presentation(
             inputs
                 .iter()
                 .filter(|i| i.id != SeatId::Chief)
+                .filter(|i| !i.hidden || i.open || needs_owner(i.flags))
                 .map(|i| seat(i, false)),
         )
         .collect();
@@ -105,6 +117,8 @@ mod tests {
             mascot: "cat".to_string(),
             color: "#aabbcc".to_string(),
             flags: SeatFlags::default(),
+            hidden: false,
+            open: false,
         }
     }
 
@@ -118,6 +132,8 @@ mod tests {
                 count,
                 ..Default::default()
             },
+            hidden: false,
+            open: false,
         }
     }
 
@@ -127,6 +143,103 @@ mod tests {
 
     fn ids(p: &DockPresentation) -> Vec<SeatId> {
         p.seats.iter().map(|s| s.id.clone()).collect()
+    }
+
+    fn hidden_mono(id: &str, flags: SeatFlags) -> SeatInput {
+        SeatInput {
+            hidden: true,
+            flags,
+            ..mono(id)
+        }
+    }
+
+    #[test]
+    fn a_hidden_mono_has_no_seat_unless_it_needs_the_owner() {
+        let waiting = SeatFlags {
+            waiting: true,
+            ..Default::default()
+        };
+        let failed = SeatFlags {
+            failed: true,
+            ..Default::default()
+        };
+        let busy = SeatFlags {
+            working: true,
+            limit: true,
+            count: 3,
+            ..Default::default()
+        };
+        let inputs = vec![
+            mono("a"),
+            hidden_mono("quiet", SeatFlags::default()),
+            hidden_mono("busy", busy),
+            hidden_mono("waits", waiting),
+            hidden_mono("broke", failed),
+        ];
+        let p = build_presentation(true, &inputs, None);
+        assert_eq!(
+            ids(&p),
+            vec![
+                SeatId::Mono("a".into()),
+                SeatId::Mono("waits".into()),
+                SeatId::Mono("broke".into())
+            ]
+        );
+        assert_eq!(p.seats[1].state, DockState::Waiting);
+        assert_eq!(p.seats[2].state, DockState::Failed);
+    }
+
+    #[test]
+    fn a_hidden_mono_keeps_its_seat_while_its_panel_is_open() {
+        let failed = SeatFlags {
+            failed: true,
+            ..Default::default()
+        };
+        let mut open = hidden_mono("a", failed);
+        open.open = true;
+        assert_eq!(
+            build_presentation(true, &[open.clone()], None).seats.len(),
+            1
+        );
+        // Handled (seen) while the panel is open: the seat stays.
+        open.flags = SeatFlags::default();
+        assert_eq!(
+            build_presentation(true, &[open.clone()], None).seats.len(),
+            1
+        );
+        // The panel closes: the seat goes.
+        open.open = false;
+        assert!(build_presentation(true, &[open], None).is_empty());
+    }
+
+    #[test]
+    fn seat_input_has_a_default_for_test_literals() {
+        let input = SeatInput {
+            name: "x".into(),
+            ..Default::default()
+        };
+        assert!(!input.hidden && !input.open);
+    }
+
+    #[test]
+    fn a_hidden_mono_loses_its_seat_once_handled() {
+        let waiting = SeatFlags {
+            waiting: true,
+            ..Default::default()
+        };
+        let shown = build_presentation(true, &[hidden_mono("a", waiting)], None);
+        assert_eq!(shown.seats.len(), 1);
+        let handled = build_presentation(true, &[hidden_mono("a", SeatFlags::default())], None);
+        assert!(handled.is_empty());
+    }
+
+    #[test]
+    fn a_hidden_mono_does_not_count_against_any_cap() {
+        // O2: every non-hidden Mono shows, however many there are.
+        let mut inputs = monos(40);
+        inputs.push(hidden_mono("h", SeatFlags::default()));
+        let p = build_presentation(true, &inputs, Some(chief(0)));
+        assert_eq!(p.seats.len(), 41);
     }
 
     #[test]
