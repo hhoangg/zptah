@@ -351,6 +351,12 @@ pub(crate) fn app_active(cx: &mut App) -> bool {
     })
 }
 
+/// Whether the app has focus, counting a test's windows as focused like the
+/// clock does.
+pub(crate) fn app_in_use(cx: &mut App) -> bool {
+    !window_inactive(cx)
+}
+
 /// Whether the app's visible windows all lack focus.
 fn window_inactive(cx: &mut App) -> bool {
     #[cfg(test)]

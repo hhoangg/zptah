@@ -70,8 +70,31 @@ pub(crate) mod counters {
         pub(crate) static RESPONSE_TEXTS: Cell<usize> = const { Cell::new(0) };
         /// Calls to `response_rows`, which deep-copies the source.
         pub(crate) static RESPONSE_ROW_COPIES: Cell<usize> = const { Cell::new(0) };
+        /// Rows built by `TranscriptView::row`, hosted or not.
+        pub(crate) static ROW_BUILDS: Cell<usize> = const { Cell::new(0) };
     }
 }
+/// One transcript row drawn as a cached view. It is reused, not rendered,
+/// while the frame is only a shimmer tick; a layout frame drops it.
+struct RowHost {
+    view: gpui::WeakEntity<TranscriptView>,
+    ix: usize,
+}
+impl Render for RowHost {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ix = self.ix;
+        self.view
+            .update(cx, |view, cx| {
+                if ix < view.rows.len() {
+                    view.row(ix, window, cx)
+                } else {
+                    div().into_any_element()
+                }
+            })
+            .unwrap_or_else(|_| div().into_any_element())
+    }
+}
+
 /// Animates the transcript on the first display frame at or after `due`.
 fn motion_frame(view: gpui::WeakEntity<TranscriptView>, due: Option<Instant>, window: &Window) {
     window.on_next_frame(move |window, cx| {
@@ -883,6 +906,13 @@ pub(crate) struct TranscriptView {
     motions: HashMap<(usize, usize), Motion>,
     reflow: crate::reflow_motion::ReflowMotion,
     frame_scheduled: bool,
+    /// This frame is paint-only (a shimmer tick): rows are drawn through
+    /// cached `RowHost` views instead of being built again.
+    hosting: bool,
+    /// The host of each row seen, with its measured height while frames are
+    /// paint-only. Hosts stay across layout frames so a row keeps its element
+    /// ids: a click that starts in one frame must finish in the next.
+    hosts: HashMap<(usize, usize), (Entity<RowHost>, Option<Pixels>)>,
     last_motion_frame: Option<Instant>,
     visible: bool,
     viewport: Bounds<Pixels>,
@@ -1308,7 +1338,7 @@ impl TranscriptView {
     fn mono_actions(
         &mut self,
         turn: usize,
-        output: String,
+        has_output: bool,
         before_user: bool,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
@@ -1336,11 +1366,9 @@ impl TranscriptView {
                 .bg(content(0.25))
         };
         let mut actions = div().flex().flex_shrink_0().items_center().gap_1();
-        if output.is_empty() {
+        if !has_output {
             actions = actions.child(icon("check", 14.).text_color(content(0.4)));
         } else {
-            let text = output.clone();
-            let quote = output.clone();
             actions = actions
                 .child(
                     response_actions::button(
@@ -1351,7 +1379,7 @@ impl TranscriptView {
                         false,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                        cx.write_to_clipboard(ClipboardItem::new_string(this.response_text(turn)));
                         let born = Instant::now();
                         this.copied_response = Some((turn, born));
                         cx.notify();
@@ -1389,7 +1417,7 @@ impl TranscriptView {
                             this.note_feedback.remove(&turn);
                             cx.emit(ResponseRequest::SaveNote {
                                 turn,
-                                text: output.clone(),
+                                text: this.response_text(turn),
                                 selection: false,
                             });
                             cx.notify();
@@ -1404,9 +1432,9 @@ impl TranscriptView {
                         "comment-add",
                         false,
                     )
-                    .on_click(cx.listener(move |_, _, window, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         cx.emit(MonoResponseAction::Quote {
-                            text: quote.clone(),
+                            text: this.response_text(turn),
                             window: window.window_handle(),
                         })
                     })),
@@ -1553,6 +1581,9 @@ impl TranscriptView {
                                 crate::activity::shimmer(
                                     label,
                                     self.started.map_or(0., |s| s.elapsed().as_secs_f32()),
+                                    cx.entity_id(),
+                                    turn,
+                                    cx,
                                 )
                             })
                             .when(turn < self.source.len(), |d| {
@@ -1779,16 +1810,21 @@ impl TranscriptView {
         hovered: bool,
         cx: &mut Context<Self>,
     ) {
+        // A row drawn under a still pointer reports "hovered" again; that is
+        // no change, and notifying would redraw the chat for nothing.
+        let mut changed = false;
         if prompt {
             if hovered {
+                changed |= self.hovered_prompt != Some(start);
                 self.hovered_prompt = Some(start);
             } else if self.hovered_prompt == Some(start) {
                 self.hovered_prompt = None;
+                changed = true;
             }
         } else if hovered {
-            self.hover_rows.insert(key, turn);
+            changed |= self.hover_rows.insert(key, turn) != Some(turn);
         } else {
-            self.hover_rows.remove(&key);
+            changed |= self.hover_rows.remove(&key).is_some();
         }
         let current = if !prompt && hovered {
             Some(turn)
@@ -1800,8 +1836,11 @@ impl TranscriptView {
         };
         if current != self.hovered_turn.map(|(t, _)| t) {
             self.hovered_turn = current.map(|t| (t, Instant::now()));
+            changed = true;
         }
-        cx.notify();
+        if changed {
+            cx.notify();
+        }
     }
     /// Measures the live turn's tail before the list lays it out, so growth
     /// the list follows is painted as an offset that eases away.
@@ -2530,9 +2569,10 @@ impl TranscriptView {
                 }))
                 .into_any_element();
         }
-        let output = self.response_text(turn);
+        // Only whether there is text matters while drawing; a click reads it.
+        let has_output = !self.response_text(turn).is_empty();
         if self.mono {
-            return self.mono_actions(turn, output, before_user, cx);
+            return self.mono_actions(turn, has_output, before_user, cx);
         }
         let copied = self.copied_response.is_some_and(|(id, _)| id == turn);
         let saved = self.note_feedback.get(&turn).is_some_and(|r| r.is_ok());
@@ -2541,7 +2581,7 @@ impl TranscriptView {
         let metrics = info.metrics.filter(|m| m.reported());
         // Reserve the full icon strip before the sibling clock is laid out.
         // Intrinsic flex measurement otherwise reports only its widest button.
-        let strip_width = if output.is_empty() { 14. } else { 44. }
+        let strip_width = if !has_output { 14. } else { 44. }
             + if self.side_question { 0. } else { 52. }
             + if metrics.is_some() { 29. } else { 0. };
         let mut actions = div()
@@ -2550,14 +2590,13 @@ impl TranscriptView {
             .gap(px(4.))
             .flex_shrink_0()
             .w(px(strip_width));
-        if !output.is_empty() {
+        if has_output {
             let copy_label = if copied { "Copied" } else { "Copy response" };
             let anchor = self
                 .action_anchors
                 .entry((turn, "copy"))
                 .or_default()
                 .clone();
-            let text = output.clone();
             actions = actions.child(
                 response_actions::button(
                     turn,
@@ -2572,7 +2611,7 @@ impl TranscriptView {
                     this.action_hover(turn, "copy", *hovered, cx)
                 }))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                    cx.write_to_clipboard(ClipboardItem::new_string(this.response_text(turn)));
                     let born = Instant::now();
                     this.copied_response = Some((turn, born));
                     cx.notify();
@@ -2619,7 +2658,7 @@ impl TranscriptView {
                         this.note_feedback.remove(&turn);
                         cx.emit(ResponseRequest::SaveNote {
                             turn,
-                            text: output.clone(),
+                            text: this.response_text(turn),
                             selection: false,
                         });
                         cx.notify();
@@ -2909,6 +2948,8 @@ impl TranscriptView {
             motions: HashMap::new(),
             reflow: Default::default(),
             frame_scheduled: false,
+            hosting: false,
+            hosts: HashMap::new(),
             last_motion_frame: None,
             visible: true,
             viewport: Bounds::default(),
@@ -3084,8 +3125,16 @@ impl TranscriptView {
                         .update(cx, |this, cx| {
                             // The working time redraws the whole transcript;
                             // skip it while the tab or the app is out of view.
-                            if this.streaming && this.visible && crate::pulse::app_active(cx) {
-                                cx.notify_paint();
+                            // The seconds are in a work line that a paint-only
+                            // frame would reuse as it was drawn, so an ordinary
+                            // chat gets a full notify.
+                            if this.streaming && this.visible && crate::pulse::app_in_use(cx) {
+                                if this.mono {
+                                    // A Mono's header shows no seconds.
+                                    cx.notify_paint();
+                                } else {
+                                    cx.notify();
+                                }
                             }
                             this.streaming
                         })
@@ -4885,19 +4934,23 @@ impl TranscriptView {
         }
         alternating
     }
-    fn schedule_frame(&mut self, resized: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.visible || cx.reduce_motion() || self.frame_scheduled {
-            return;
-        }
-        let now = Instant::now();
-        let smooth = resized
-            || !self.motions.is_empty()
+    /// Motion that changes what rows draw from one frame to the next: moving
+    /// rows and panels, the prompt's rise, a burst and the chat's own motions.
+    fn smooth_motion(&self, now: Instant) -> bool {
+        !self.motions.is_empty()
             || self.agent_panels.animating()
             || self
                 .prompt_rise
                 .is_some_and(|(_, born)| born.elapsed().as_secs_f32() < 0.88)
             || self.burst.is_some_and(|burst| burst.active(now))
-            || self.chat_animating();
+            || self.chat_animating()
+    }
+    fn schedule_frame(&mut self, resized: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.visible || cx.reduce_motion() || self.frame_scheduled {
+            return;
+        }
+        let now = Instant::now();
+        let smooth = resized || self.smooth_motion(now);
         if smooth {
             self.frame_scheduled = true;
             let due = self.last_motion_frame.map(|at| at + MOTION_FRAME);
@@ -5228,7 +5281,66 @@ impl TranscriptView {
             )
             .into_any_element()
     }
+    /// The row as a cached view while only a shimmer ticks, so a tick draws
+    /// the live indicator without building every completed row again. The
+    /// view's size is the measured height; its content is `row`.
+    fn hosted_row(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        if self.document
+            || !matches!(
+                self.rows[ix].body,
+                Body::Markdown(_)
+                    | Body::Plain(_)
+                    | Body::Actions { .. }
+                    | Body::WorkLine { .. }
+                    | Body::Reasoning
+                    | Body::Tool { .. }
+            )
+            || self.rows[ix]
+                .phase_group()
+                .is_some_and(|group| self.windowed_phase(group))
+        {
+            return None;
+        }
+        let key = self.rows[ix].key;
+        if self.hosts.len() > 512 && !self.hosts.contains_key(&key) {
+            self.hosts.clear();
+        }
+        let view = cx.entity().downgrade();
+        let (host, height) = self
+            .hosts
+            .entry(key)
+            .or_insert_with(|| (cx.new(|_| RowHost { view, ix }), None));
+        let host = host.clone();
+        host.update(cx, |host, _| host.ix = ix);
+        if !self.hosting {
+            // A layout frame builds the row as it always did, under the host.
+            *height = None;
+            return Some(gpui::AnyView::from(host).into_any_element());
+        }
+        let height = match *height {
+            Some(height) => height,
+            None => {
+                let measured = self.measure_row_height(ix, window, cx);
+                if let Some(entry) = self.hosts.get_mut(&key) {
+                    entry.1 = Some(measured);
+                }
+                measured
+            }
+        };
+        Some(
+            gpui::AnyView::from(host)
+                .cached(StyleRefinement::default().w_full().h(height))
+                .into_any_element(),
+        )
+    }
     fn row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        #[cfg(test)]
+        counters::ROW_BUILDS.with(|c| c.set(c.get() + 1));
         self.rendered += 1;
         if let Some(group) = self.rows[ix].phase_group()
             && self.windowed_phase(group)
@@ -5624,6 +5736,9 @@ impl TranscriptView {
                             crate::activity::shimmer(
                                 title,
                                 self.started.map_or(0., |s| s.elapsed().as_secs_f32()),
+                                cx.entity_id(),
+                                turn,
+                                cx,
                             )
                         } else {
                             div().child(title).into_any_element()
@@ -5702,6 +5817,9 @@ impl TranscriptView {
                             crate::activity::shimmer(
                                 title,
                                 self.started.map_or(0., |s| s.elapsed().as_secs_f32()),
+                                cx.entity_id(),
+                                group,
+                                cx,
                             )
                         } else {
                             div().child(title).into_any_element()
@@ -6502,14 +6620,32 @@ impl Render for TranscriptView {
         if self.selection_focus.is_none() {
             self.selection_focus = Some(cx.focus_handle());
         }
-        self.selection.begin_frame();
+        // A frame only a shimmer tick asked for changes nothing a row shows:
+        // the rows on screen are reused as they were drawn.
+        let quiet = !window.view_layout_dirty(cx.entity_id())
+            && self.motions.is_empty()
+            && !self.agent_panels.animating();
+        self.measurements.quiet = quiet;
+        let settled_at = Instant::now();
+        self.hosting = quiet
+            && !self.smooth_motion(settled_at)
+            && !self.stream_animating(settled_at)
+            && self.follow.offset.abs() < 0.25;
+        if !self.hosting {
+            for (_, height) in self.hosts.values_mut() {
+                *height = None;
+            }
+            self.selection.begin_frame();
+        }
         self.phase_max_height = live_phase::max_height(window);
         self.frame_now = Instant::now();
         for reveal in self.reveals.values_mut() {
             reveal.fades.advance(self.frame_now);
         }
-        self.markdown_cache
-            .begin_frame(&self.file_link_base, &self.search_match);
+        if !self.hosting {
+            self.markdown_cache
+                .begin_frame(&self.file_link_base, &self.search_match);
+        }
         self.begin_measurements(window, cx);
         if !self.scroll_bound {
             self.scroll_bound = true;
@@ -6622,7 +6758,9 @@ impl Render for TranscriptView {
                         if ix == this.footer_ix() {
                             this.footer(window, cx)
                         } else {
-                            let row = this.row(ix, window, cx);
+                            let row = this
+                                .hosted_row(ix, window, cx)
+                                .unwrap_or_else(|| this.row(ix, window, cx));
                             this.reflow.wrap(this.rows[ix].key, row, this.follow.offset)
                         }
                     }),
