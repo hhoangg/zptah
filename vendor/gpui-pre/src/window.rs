@@ -1829,6 +1829,12 @@ impl Window {
                 if draw_in_progress() {
                     log::warn!("deferring re-entrant window draw request");
                     deferred_force_render |= request_frame_options.force_render;
+                    // Local patch (zptah): the comment above relies on the
+                    // platform delivering another request. The macOS display
+                    // link stops once a frame leaves no demand open, so ask
+                    // for one explicitly. `wake_platform` only reads the
+                    // invalidator's own state, which is safe during a draw.
+                    invalidator.wake_platform();
                     #[cfg(feature = "profiler")]
                     profiler::journal::record_reentrant_frame_skipped(window_id, Instant::now());
                     return;
@@ -1910,9 +1916,10 @@ impl Window {
                 // Keep presenting if input was recently arriving at a high rate (>= 60fps).
                 // Once high-rate input is detected, we sustain presentation for 1 second
                 // to prevent display underclocking during active input.
+                let high_rate_input = input_rate_tracker.borrow_mut().is_high_rate();
                 let needs_present = request_frame_options.require_presentation
                     || needs_present.get()
-                    || input_rate_tracker.borrow_mut().is_high_rate();
+                    || high_rate_input;
 
                 let should_draw = invalidator.is_dirty() || force_render;
                 if should_draw {
@@ -1949,6 +1956,15 @@ impl Window {
                         }
                     })
                     .log_err();
+
+                // Local patch (zptah): the presentation sustained above is
+                // only delivered while the platform keeps requesting frames,
+                // and the macOS display link stops after the first frame that
+                // leaves no demand open. Keep it running for as long as input
+                // arrives at a high rate; it then stops by itself.
+                if high_rate_input {
+                    invalidator.wake_platform();
+                }
 
                 // Platforms that stop requesting frames for idle windows only
                 // deliver another request after a wakeup. If demand remains
