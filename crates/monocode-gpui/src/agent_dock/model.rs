@@ -82,10 +82,11 @@ fn seat(input: &SeatInput, is_chief: bool) -> Seat {
 }
 
 /// Seats are the Chief (when on), then every Mono in roster order (the saved
-/// ones first, then the temporary ones) except a hidden one that does not need the owner: a hidden Mono that is waiting or
-/// has an unseen failure keeps a temporary seat until it is handled. No cap and
-/// no "+N". Nothing shows while `monos_enabled` (the `prefs.monos` setting)
-/// is off, or when there is no seat. `inputs` must be Mono seats; an input
+/// ones first, then the temporary ones) except a hidden one that does not need
+/// the owner: a hidden Mono that is waiting or has an unseen failure keeps a
+/// temporary seat until it is handled. No cap and no "+N". Nothing shows
+/// while `monos_enabled` (the `prefs.monos` setting) is off, or when there is
+/// no seat. `inputs` must be Mono seats; an input
 /// carrying `SeatId::Chief` is skipped so the Chief cannot appear twice.
 pub(crate) fn build_presentation(
     monos_enabled: bool,
