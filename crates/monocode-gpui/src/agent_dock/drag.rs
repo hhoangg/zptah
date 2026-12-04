@@ -10,7 +10,7 @@
 //! dock from there to its rest position, so a drag never needs a second
 //! animation and always ends exactly on `clamp(target)`.
 use super::motion::{DragRelease, Reduced};
-use super::placement::{Rect, y_to_offset};
+use super::placement::{Rect, centre_lean, y_to_offset};
 use super::{AgentDock, MAX_STEP_SECS, STEP};
 use gpui::Context;
 use std::time::Instant;
@@ -81,6 +81,8 @@ pub(crate) fn seat_spread(stretch: f32, index: usize, count: usize) -> f32 {
 pub(crate) struct Drag {
     work: Rect,
     dock_h: f32,
+    /// The window's lean at the default offset (`placement::centre_lean`).
+    lean: f32,
     /// How far below the dock's top edge the pointer went down (px).
     grab: f32,
     /// The dock's top edge when the button went down.
@@ -96,11 +98,12 @@ pub(crate) struct Drag {
 impl Drag {
     /// The button went down at `pointer_y` (display coordinates) on a dock with
     /// its top edge at `dock_y`, in `work`.
-    pub(crate) fn press(work: Rect, dock_h: f32, dock_y: f32, pointer_y: f32) -> Self {
+    pub(crate) fn press(work: Rect, dock_h: f32, lean: f32, dock_y: f32, pointer_y: f32) -> Self {
         let y = clamp_dock_y(work, dock_h, dock_y);
         Self {
             work,
             dock_h,
+            lean,
             grab: pointer_y - y,
             start_y: y,
             follow: DragRelease::new(y, 0., y),
@@ -164,7 +167,8 @@ impl Drag {
     }
 
     /// The work area or the dock height changed under the press: clamp again.
-    pub(crate) fn set_area(&mut self, work: Rect, dock_h: f32) {
+    pub(crate) fn set_area(&mut self, work: Rect, dock_h: f32, lean: f32) {
+        self.lean = lean;
         self.work = work;
         self.dock_h = dock_h;
         self.target = clamp_dock_y(work, dock_h, self.target);
@@ -192,7 +196,7 @@ impl Drag {
         }
         self.released = true;
         self.active
-            .then(|| y_to_offset(self.work, self.dock_h, self.target))
+            .then(|| y_to_offset(self.work, self.dock_h, self.lean, self.target))
     }
 
     /// Steps the follow spring by `dt` (the loop that runs after release).
@@ -297,7 +301,13 @@ impl AgentDock {
         // A press on a dock that is still settling continues from where it is.
         let previous = self.drag.session.as_ref().map(|d| (d.y(), d.rest_y()));
         let y = previous.map_or(geometry.dock.y, |p| p.0);
-        let mut session = Drag::press(geometry.work, geometry.dock.h, y, pointer_y);
+        let mut session = Drag::press(
+            geometry.work,
+            geometry.dock.h,
+            centre_lean(geometry.scale),
+            y,
+            pointer_y,
+        );
         if let Some((_, rest)) = previous {
             session.resume_settle(rest);
         }
@@ -317,7 +327,7 @@ impl AgentDock {
             return false;
         };
         if let Some(session) = self.drag.session.as_mut() {
-            session.set_area(geometry.work, geometry.dock.h);
+            session.set_area(geometry.work, geometry.dock.h, centre_lean(geometry.scale));
         }
         true
     }
@@ -513,7 +523,7 @@ mod tests {
     /// A press `grab` px below the top of a dock at `dock_y`; the pointer is
     /// on the display, so it is at `dock_y + grab`.
     fn drag_at(dock_y: f32, grab: f32) -> Drag {
-        Drag::press(WORK, DOCK_H, dock_y, dock_y + grab)
+        Drag::press(WORK, DOCK_H, 0., dock_y, dock_y + grab)
     }
 
     /// Moves the pointer so the dock should rest `by` px from where it was
@@ -740,7 +750,7 @@ mod tests {
         }
         let rest = d.rest_y();
         // A new press on the moving dock, released without a drag.
-        let mut again = Drag::press(WORK, DOCK_H, d.y(), d.y() + 20.);
+        let mut again = Drag::press(WORK, DOCK_H, 0., d.y(), d.y() + 20.);
         again.resume_settle(rest);
         assert_eq!(again.pointer_moved(d.y() + 21., FRAME, FULL), None);
         assert_eq!(again.release(), None);
@@ -761,7 +771,7 @@ mod tests {
     fn a_press_on_a_stretched_settling_dock_that_does_not_move_is_no_drag() {
         // The press is on the display, so a stretched window frame (its top
         // above the dock's y) changes nothing.
-        let mut d = Drag::press(WORK, DOCK_H, 300., 320.);
+        let mut d = Drag::press(WORK, DOCK_H, 0., 300., 320.);
         d.resume_settle(340.);
         assert_eq!(d.pointer_moved(320., FRAME, FULL), None);
         assert!(!d.is_active());
@@ -912,7 +922,7 @@ mod tests {
         assert!(d.velocity() > 0.);
         d.pointer_idle(0.5);
         assert_eq!(d.velocity(), 0.);
-        assert_eq!(d.release(), Some(y_to_offset(WORK, DOCK_H, 400.)));
+        assert_eq!(d.release(), Some(y_to_offset(WORK, DOCK_H, 0., 400.)));
     }
 
     #[test]
@@ -932,7 +942,7 @@ mod tests {
         d.pointer_moved(820., FRAME, FULL);
         assert_eq!(d.rest_y(), WORK.bottom() - DOCK_H);
         let small = Rect::new(0., 25., 1440., 500.);
-        d.set_area(small, DOCK_H);
+        d.set_area(small, DOCK_H, 0.);
         assert_eq!(d.rest_y(), small.bottom() - DOCK_H);
         assert_eq!(d.release(), Some(1.));
     }

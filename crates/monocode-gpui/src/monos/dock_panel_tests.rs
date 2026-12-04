@@ -397,7 +397,7 @@ fn a_click_while_the_panel_closes_opens_it_again(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn another_seat_switches_the_one_panel_after_the_old_content_fades(cx: &mut TestAppContext) {
+fn another_seat_switches_the_one_panel_at_once_and_fades_the_new_chat_in(cx: &mut TestAppContext) {
     let s = setup(cx);
     let other = new_mono(cx, &s.manager);
     cx.run_until_parked();
@@ -406,9 +406,46 @@ fn another_seat_switches_the_one_panel_after_the_old_content_fades(cx: &mut Test
     run_to_end(&dock, cx);
     let window = s.manager.read_with(cx, |m, _| m.dock_panel).unwrap();
     click(&dock, &other, cx);
-    // Nothing moved yet: the old panel is still on its Mono while it fades out.
-    assert_eq!(shown(&s.manager, cx).as_deref(), Some(s.id.as_str()));
+    // The chat is swapped in at the click, not after a fade out, and the panel
+    // is the very same window.
+    assert_eq!(shown(&s.manager, cx).as_deref(), Some(other.as_str()));
+    // Before any animation step: the new chat already starts at opacity 0, 8 px
+    // down, inside an opaque panel (the fill is not part of it, so the panel
+    // never blinks), and the dock still has the one open panel.
+    let panel = s.manager.read_with(cx, |m, _| m.dock_panel).unwrap();
+    let content = panel
+        .update(cx, |view, _, _| view.content_for_test())
+        .unwrap();
+    assert_eq!(content, (0., (0., 8.)));
+    assert_eq!(
+        dock.read_with(cx, |d, _| d.panel_direction()),
+        Some(Direction::Opening)
+    );
+    let first = dock
+        .update(cx, |d, cx| d.advance_for_test(1. / 60., cx))
+        .expect("the switch animates");
+    cx.run_until_parked();
+    assert!(!first.done);
+    assert_eq!(first.panel_alpha, 1., "the panel window stays opaque");
+    assert!(!first.window_slide, "and in place");
+    assert!(first.content_alpha < 0.3, "the new chat starts transparent");
+    assert_eq!(first.panel_offset.0, 0., "the panel never slides sideways");
+    assert!(first.panel_offset.1 > 4., "and the chat rises from below");
+    assert!(first.move_panel);
+    let body = first
+        .scene
+        .and_then(|s| s.body)
+        .expect("the body stays under it");
+    assert!(body.w > 300. && body.h > 500., "{body:?}");
     run_to_end(&dock, cx);
+    let content = panel
+        .update(cx, |view, _, _| view.content_for_test())
+        .unwrap();
+    assert_eq!(
+        content,
+        (1., (0., 0.)),
+        "the chat ends fully visible, in place"
+    );
     assert_eq!(shown(&s.manager, cx).as_deref(), Some(other.as_str()));
     let after = s.manager.read_with(cx, |m, _| m.dock_panel).unwrap();
     assert_eq!(window.window_id(), after.window_id());
@@ -416,45 +453,75 @@ fn another_seat_switches_the_one_panel_after_the_old_content_fades(cx: &mut Test
 }
 
 #[gpui::test]
-fn a_mono_deleted_during_a_seat_switch_settles_the_panel_to_closed(cx: &mut TestAppContext) {
+fn a_switch_before_the_panel_is_open_leaves_the_chat_opaque_and_the_window_to_its_own_fade(
+    cx: &mut TestAppContext,
+) {
     let s = setup(cx);
     let other = new_mono(cx, &s.manager);
     cx.run_until_parked();
     let dock = placed_dock(&s, cx);
     click(&dock, &s.id, cx);
-    run_to_end(&dock, cx);
+    for _ in 0..3 {
+        dock.update(cx, |d, cx| d.advance_for_test(1. / 60., cx));
+        cx.run_until_parked();
+    }
     click(&dock, &other, cx);
-    // The switch started: the old content fades out and the Mono it goes to
-    // is deleted before the panel moves there.
-    s.manager.update(cx, |m, cx| m.remove_mono(&other, cx));
+    assert_eq!(shown(&s.manager, cx).as_deref(), Some(other.as_str()));
+    // Still opening: there is no chat fade, so the chat is at full opacity and
+    // the window (hidden by the open, `start_hidden`) follows the open's alpha.
+    let panel = s.manager.read_with(cx, |m, _| m.dock_panel).unwrap();
+    let content = panel
+        .update(cx, |view, _, _| view.content_for_test())
+        .unwrap();
+    assert_eq!(content, (1., (0., 0.)));
+    let frame = dock
+        .update(cx, |d, cx| d.advance_for_test(1. / 60., cx))
+        .expect("the open goes on");
     cx.run_until_parked();
+    assert!(frame.panel_alpha < 0.05, "{}", frame.panel_alpha);
+    assert_eq!(frame.content_alpha, 1.);
+    run_to_end(&dock, cx);
+    assert_eq!(shown(&s.manager, cx).as_deref(), Some(other.as_str()));
+}
+
+#[gpui::test]
+fn a_switch_to_a_seat_shown_in_a_tray_panel_closes_the_dock_panel_and_it_can_reopen(
+    cx: &mut TestAppContext,
+) {
+    let s = setup(cx);
+    let other = new_mono(cx, &s.manager);
+    cx.run_until_parked();
+    float_on(cx, &s.manager, &other);
+    let dock = placed_dock(&s, cx);
+    click(&dock, &s.id, cx);
+    run_to_end(&dock, cx);
+    assert_eq!(shown(&s.manager, cx).as_deref(), Some(s.id.as_str()));
+    // The seat the dock switches to is already shown in a tray panel: that one
+    // is focused, and there is nothing to show in the dock panel.
+    click(&dock, &other, cx);
+    assert_eq!(shown(&s.manager, cx), None, "the dock panel is hidden");
+    assert!(dock.read_with(cx, |d, _| d.panel_direction()).is_none());
+    // No panel animation is left to step, so no shape or neck is shown.
+    assert!(
+        dock.update(cx, |d, cx| d.advance_for_test(1. / 60., cx))
+            .is_none()
+    );
+    // The first Mono opens again, fully visible.
+    click(&dock, &s.id, cx);
     let mut last = None;
     for _ in 0..600 {
-        let step = dock.update(cx, |d, cx| d.advance_step_for_test(1. / 60., cx));
+        let frame = dock.update(cx, |d, cx| d.advance_for_test(1. / 60., cx));
         cx.run_until_parked();
-        let Some((frame, has_panel)) = step else {
-            break;
-        };
-        last = Some((frame, has_panel));
+        let Some(frame) = frame else { break };
+        last = Some(frame);
         if frame.done {
             break;
         }
     }
-    let (last, has_panel) = last.expect("the switch ran");
-    assert!(
-        has_panel,
-        "the ending step must carry the panel so its alpha is restored"
-    );
-    assert!(last.done, "the switch must end");
-    // Settled: no panel kept by the dock, nothing shown, alpha back at 1 (not
-    // left at 0 with old content), and the hidden panel was not moved.
-    assert!(dock.read_with(cx, |d, _| d.panel_direction()).is_none());
-    assert_eq!(shown(&s.manager, cx), None);
+    let last = last.expect("the reopen animates");
+    assert!(last.done);
     assert_eq!(last.panel_alpha, 1.);
-    assert!(!last.move_panel && last.scene.is_none());
-    // And it can open again from the remaining seat.
-    click(&dock, &s.id, cx);
-    run_to_end(&dock, cx);
+    assert_eq!(last.content_alpha, 1.);
     assert_eq!(shown(&s.manager, cx).as_deref(), Some(s.id.as_str()));
 }
 

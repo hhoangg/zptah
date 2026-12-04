@@ -63,28 +63,28 @@ pub(crate) const OPEN_SCALE: f32 = 1.12;
 /// Hover and press scale duration.
 pub(crate) const SCALE_MS: u64 = 160;
 /// The real panel's content fades in between these progress values of the
-/// open spring (and out between them on close), so it is visibly arriving
-/// while the shape still grows (spec 8.2).
-pub(crate) const CONTENT_FADE_START: f32 = 0.4;
-pub(crate) const CONTENT_FADE_END: f32 = 0.85;
+/// open spring (and out between them on close): only in the last part of the
+/// open, like openbot's agent dock (the owner asked on 2026-12-05 for the dock
+/// to look and feel like it). The ghost body is the same size and fill as the
+/// panel by then, so the handoff shows no seam (spec 8.2).
+pub(crate) const CONTENT_FADE_START: f32 = 0.86;
+pub(crate) const CONTENT_FADE_END: f32 = 1.;
 /// How far, in px, the content sits from its place while it is transparent: it
 /// slides from the seat side towards its place as it fades in.
 pub(crate) const CONTENT_SLIDE_PX: f32 = 8.;
-/// A seat switch while a panel is open: the shape moves with this spring from
-/// the old panel rect to the new one. Slightly over critically damped
-/// (2 * sqrt(260) = 32.2), so it never overshoots and the panel never passes its place.
-pub(crate) const SWITCH: Spring = Spring {
-    stiffness: 260.,
-    damping: 33.,
+/// A seat switch while a panel is open: the panel does not move, only the
+/// neck's height follows the new seat with this spring (the "wobbly" one).
+pub(crate) const NECK_SLIDE: Spring = APPEAR;
+/// Blends the open path of the shape (0) into the close path (1) and back
+/// ("soft").
+pub(crate) const MODE: Spring = Spring {
+    stiffness: 170.,
+    damping: 19.,
     mass: 1.,
 };
-/// Seat switch: how long the old content takes to fade out, and the new one to
-/// fade in, in seconds.
-pub(crate) const SWITCH_FADE_OUT_SECS: f32 = 0.1;
-pub(crate) const SWITCH_FADE_IN_SECS: f32 = 0.16;
-/// Seat switch: the new content starts to fade in once the shape has covered
-/// this fraction of the way to the new place.
-pub(crate) const SWITCH_FADE_IN_AT: f32 = 0.45;
+/// Seat switch: the new chat fades in from nothing, easing out, in this long,
+/// rising `CONTENT_SLIDE_PX` from below.
+pub(crate) const SWITCH_FADE_SECS: f32 = 0.34;
 /// One period of the waiting ring pulse.
 pub(crate) const RING_PERIOD_SECS: f32 = 2.4;
 /// How long an idle blink lasts.
@@ -457,6 +457,8 @@ mod tests {
         assert_eq!((OPEN.stiffness, OPEN.damping), (190., 19.));
         assert_eq!((CLOSE.stiffness, CLOSE.damping), (280., 33.));
         assert_eq!((DRAG_RELEASE.stiffness, DRAG_RELEASE.damping), (300., 30.));
+        assert_eq!((NECK_SLIDE.stiffness, NECK_SLIDE.damping), (210., 13.));
+        assert_eq!((MODE.stiffness, MODE.damping), (170., 19.));
     }
 
     #[test]
@@ -464,7 +466,8 @@ mod tests {
         assert_eq!(HOVER_SCALE, 1.06);
         assert_eq!(PRESS_SCALE, 0.92);
         assert_eq!(SCALE_MS, 160);
-        assert_eq!((CONTENT_FADE_START, CONTENT_FADE_END), (0.4, 0.85));
+        assert_eq!((CONTENT_FADE_START, CONTENT_FADE_END), (0.86, 1.));
+        assert_eq!(SWITCH_FADE_SECS, 0.34);
         assert_eq!(CONTENT_SLIDE_PX, 8.);
         assert_eq!(RING_PERIOD_SECS, 2.4);
         assert_eq!(BLINK_MS, 150);

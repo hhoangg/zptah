@@ -1,5 +1,5 @@
 //! PixelMascot.tsx / pixelMascots.ts rendered as native quads.
-use gpui::{AnyElement, Hsla, canvas, prelude::*, px, rgb, rgba};
+use gpui::{AnyElement, Hsla, canvas, div, prelude::*, px, rgb, rgba};
 use serde::Deserialize;
 use std::sync::LazyLock;
 #[derive(Deserialize)]
@@ -186,9 +186,61 @@ pub(crate) fn avatar(name: &str, color: u32, status: &str, side: f32, _still: bo
     .into_any_element()
 }
 
+/// The pixel art spans 12 of the 16 grid units of an avatar's box and starts at
+/// unit 2, so a plain `avatar` leaves a quarter of its box empty.
+const GRID_UNITS: f32 = 16.;
+const ART_UNITS: f32 = 12.;
+const ART_ORIGIN: f32 = 2.;
+
+/// The size of the avatar box whose art is `side` wide, and how far that box
+/// is shifted up and left so the art's top-left lands on the origin.
+pub(crate) fn fill_geometry(side: f32) -> (f32, f32) {
+    (side * GRID_UNITS / ART_UNITS, side * ART_ORIGIN / ART_UNITS)
+}
+
+/// The avatar scaled so that its art (not its box) fills a `side` square, for
+/// surfaces like the dock where the picture should fill the seat. The hop of a
+/// working avatar rises into the empty margin above. At 40 px each sprite
+/// pixel is exactly 5 px.
+pub(crate) fn avatar_fill(
+    name: &str,
+    color: u32,
+    status: &str,
+    side: f32,
+    still: bool,
+) -> AnyElement {
+    let (full, inset) = fill_geometry(side);
+    div()
+        .relative()
+        .size(px(side))
+        .flex_shrink_0()
+        .child(
+            div()
+                .absolute()
+                .left(px(-inset))
+                .top(px(-inset))
+                .child(avatar(name, color, status, full, still)),
+        )
+        .into_any_element()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_fill_variant_makes_the_art_cover_the_requested_side() {
+        for side in [28., 40., 44.8, 56.] {
+            let (full, inset) = fill_geometry(side);
+            // The art spans 12 of 16 units of the scaled box, from unit 2.
+            let unit = full / 16.;
+            assert!((unit * 12. - side).abs() < 1e-3, "{side}: art width");
+            assert!((unit * 2. - inset).abs() < 1e-3, "{side}: art origin");
+        }
+        // At the dock's 40 px a sprite pixel (1.5 units) is exactly 5 px.
+        let (full, _) = fill_geometry(40.);
+        assert!((full / 16. * 1.5 - 5.).abs() < 1e-3);
+    }
     use gpui::{Context, Render, TestAppContext, Window, div};
 
     struct Roster(&'static str);

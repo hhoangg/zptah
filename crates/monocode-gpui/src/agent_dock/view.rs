@@ -1,7 +1,9 @@
 //! The dock window's content (spec 6, 10.3 option C): one solid shape in the
-//! window frame color, flush against the screen edge, with the seat column on
-//! it and a drag handle arc above it (see `look`). The window is exactly as
-//! wide as a seat, so it has no empty area to click through.
+//! dock fill, flush against the screen edge and flared into it at both ends,
+//! with the seat column on it and a drag handle arc under it (see `look`).
+//! The window is as wide as the seats and their padding. Its corners the
+//! shape does not cover (above the shoulders, beside the flares) start no
+//! drag (`look::hits_dock`).
 //!
 //! Seats move with the springs of `motion` (spec 9): appear, disappear,
 //! reorder, hover and press. A seat is never scaled as a div (that would
@@ -17,13 +19,13 @@ use super::look;
 use super::model::{DockPresentation, Seat, SeatId};
 use super::motion::{Reduced, SeatMotions, SeatPose};
 use super::placement::{
-    AVATAR, Edge, HANDLE_ZONE, PADDING, PITCH, Rect, SHAPE_PAD, SIDE_PAD, SLOT,
+    AVATAR, DOCK_W, Edge, FLARE, HANDLE_ZONE, PADDING, PITCH, Rect, SHAPE_PAD, SIDE_PAD, SLOT,
 };
 use super::status::{Badge, DockState};
-use crate::monos::avatar::avatar;
+use crate::monos::avatar::avatar_fill;
 use gpui::{
-    AnyElement, App, Context, Hsla, IntoElement, MouseButton, MouseDownEvent, ParentElement,
-    Render, ScrollHandle, Styled, Window, canvas, div, hsla, point, prelude::*, px, rgb,
+    AnyElement, App, Context, IntoElement, MouseButton, MouseDownEvent, ParentElement, Render,
+    ScrollHandle, Styled, Window, canvas, div, point, prelude::*, px, rgb,
 };
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -89,8 +91,8 @@ pub(crate) struct DockView {
     pressing: bool,
     /// Auto-hide: the tucked look and the hover hook (spec 9).
     tuck: TuckLayer,
-    /// The screen edge the dock is flush against; the shape, the handle and the
-    /// open indicator mirror with it.
+    /// The screen edge the dock is flush against; the shape and the handle
+    /// mirror with it.
     edge: Edge,
     /// The pointer is over the drag handle.
     handle_hover: bool,
@@ -100,6 +102,29 @@ pub(crate) struct DockView {
 
 const AMBER: u32 = 0xf5a524;
 const RED: u32 = 0xe5484d;
+/// The badge colors that are not status colors: the unread pill and its text,
+/// the clock's disc and the text on the amber body.
+const UNREAD: u32 = 0x5f4176;
+const CREAM: u32 = 0xf6efe2;
+const CLOCK: u32 = 0x6b7280;
+/// How far the waiting ring's box reaches past the avatar box, in px at 100
+/// percent: the ring's border fills the 2 px of margin the 44 px slot has
+/// around the 40 px avatar, so it never crosses the pixel art.
+pub(crate) const WAITING_RING_OUTSET: f32 = 2.;
+
+/// A badge's placement on the avatar: its outer edge (ring included) reaches
+/// 5 px past the avatar's right side and 3 px past its bottom, at 100 percent.
+const BADGE_RIGHT: f32 = -5.;
+const BADGE_BOTTOM: f32 = -3.;
+/// Body and ring sizes in px at 100 percent (outer size = body + 2 * ring).
+/// Waiting: 18 body, 24 outer. Unread: 16 body, 22 outer, a pill for counts.
+/// Failed and limit: 16 body, 20 outer.
+pub(crate) const BANG_BODY: f32 = 18.;
+pub(crate) const BANG_RING: f32 = 3.;
+pub(crate) const COUNT_BODY: f32 = 16.;
+pub(crate) const COUNT_RING: f32 = 3.;
+pub(crate) const DOT_BODY: f32 = 16.;
+pub(crate) const DOT_RING: f32 = 2.;
 
 fn parse_color(color: &str) -> u32 {
     u32::from_str_radix(color.trim_start_matches('#'), 16).unwrap_or(0x6f84a3)
@@ -197,52 +222,70 @@ impl DockView {
         true
     }
 
+    /// The seat's badge: a body in its status color inside a ring in the dock
+    /// fill (so it reads on any avatar), at the avatar's bottom-right corner.
     fn badge(seat: &Seat, s: f32) -> Option<AnyElement> {
-        let size = 14. * s;
-        let base = div()
-            .absolute()
-            .top(px(0.))
-            .right(px(0.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .min_w(px(size))
-            .h(px(size))
-            .rounded_full()
-            .text_size(px(9. * s))
-            .text_color(rgb(0xffffff))
-            .border_1()
-            // A cut-out in the shape's color, so the badge reads on any avatar.
-            .border_color(look::dock_fill());
+        let body = |size: f32| {
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .min_w(px(size * s))
+                .h(px(size * s))
+                .rounded_full()
+                .text_color(rgb(CREAM))
+        };
+        let ringed = |inner: gpui::Div, ring: f32, name: &'static str| {
+            div()
+                .debug_selector(move || format!("{name}-ring"))
+                .absolute()
+                .right(px(BADGE_RIGHT * s))
+                .bottom(px(BADGE_BOTTOM * s))
+                .flex()
+                .p(px(ring * s))
+                .rounded_full()
+                .bg(look::dock_fill())
+                .child(inner)
+                .into_any_element()
+        };
         match seat.badge {
             Badge::None => None,
-            Badge::Bang => Some(
-                base.debug_selector(|| "dock-badge-bang".into())
+            Badge::Bang => Some(ringed(
+                body(BANG_BODY)
+                    .debug_selector(|| "dock-badge-bang".into())
                     .bg(rgb(AMBER))
-                    .child("!")
-                    .into_any_element(),
-            ),
-            // A 1 px cut-out (base) tells it from the amber "!" without color alone.
-            Badge::RedDot => Some(
-                base.debug_selector(|| "dock-badge-failed".into())
-                    .w(px(size * 0.7))
-                    .min_w(px(size * 0.7))
-                    .h(px(size * 0.7))
-                    .bg(rgb(RED))
-                    .into_any_element(),
-            ),
-            Badge::Clock => Some(
-                base.debug_selector(|| "dock-badge-clock".into())
-                    .bg(rgb(0x6b7280))
-                    .child("\u{23f2}")
-                    .into_any_element(),
-            ),
+                    .text_size(px(12. * s))
+                    .child("!"),
+                BANG_RING,
+                "dock-badge-bang",
+            )),
+            Badge::RedDot => Some(ringed(
+                body(DOT_BODY)
+                    .debug_selector(|| "dock-badge-failed".into())
+                    .bg(rgb(RED)),
+                DOT_RING,
+                "dock-badge-failed",
+            )),
+            Badge::Clock => Some(ringed(
+                body(DOT_BODY)
+                    .debug_selector(|| "dock-badge-clock".into())
+                    .bg(rgb(CLOCK))
+                    .text_size(px(11. * s))
+                    .child("\u{23f2}"),
+                DOT_RING,
+                "dock-badge-clock",
+            )),
             Badge::Count(_) => seat.badge.label().map(|label| {
-                base.debug_selector(|| "dock-badge-count".into())
-                    .px(px(3. * s))
-                    .bg(rgb(0x3b82f6))
-                    .child(label)
-                    .into_any_element()
+                ringed(
+                    body(COUNT_BODY)
+                        .debug_selector(|| "dock-badge-count".into())
+                        .px(px(3. * s))
+                        .bg(rgb(UNREAD))
+                        .text_size(px(11. * s))
+                        .child(label),
+                    COUNT_RING,
+                    "dock-badge-count",
+                )
             }),
         }
     }
@@ -274,7 +317,7 @@ impl DockView {
                 .items_center()
                 .justify_center()
                 .when(seat.state == DockState::Limit, |d| d.opacity(0.5))
-                .child(avatar(
+                .child(avatar_fill(
                     &seat.mascot,
                     parse_color(&seat.color),
                     avatar_status(seat.state),
@@ -287,7 +330,12 @@ impl DockView {
                         div()
                             .debug_selector(|| "dock-waiting-ring".into())
                             .absolute()
-                            .inset_0()
+                            // Outside the art: the ring's 2 px border sits
+                            // just beyond the avatar box, in the slot's margin.
+                            .left(px(-WAITING_RING_OUTSET * k))
+                            .top(px(-WAITING_RING_OUTSET * k))
+                            .right(px(-WAITING_RING_OUTSET * k))
+                            .bottom(px(-WAITING_RING_OUTSET * k))
                             .rounded_full()
                             .border_2()
                             .border_color(rgb(AMBER)),
@@ -310,18 +358,6 @@ impl DockView {
                 .rounded_full()
                 .bg(crate::theme::content(0.4))
         });
-        let indicator = (pose.present && seat.open).then(|| {
-            let r = look::indicator_rect(slot_box, self.edge, s);
-            div()
-                .debug_selector(|| "dock-open-indicator".into())
-                .absolute()
-                .left(px(r.x))
-                .top(px(r.y))
-                .w(px(r.w))
-                .h(px(r.h))
-                .rounded_full()
-                .bg(crate::theme::accent_color())
-        });
         let count = self.presentation.seats.len();
         let spread = seat_spread(self.stretch, pose.index.round().max(0.) as usize, count);
         let top = SHAPE_PAD * s + pose.index * PITCH * s + spread;
@@ -338,8 +374,7 @@ impl DockView {
             .items_center()
             .justify_center()
             .children(face)
-            .children(marker)
-            .children(indicator);
+            .children(marker);
         if !pose.present {
             // A seat that left only shrinks away: no clicks, no hover.
             return slot.into_any_element();
@@ -418,14 +453,6 @@ impl DockView {
 
 fn reduced_motion(cx: &App) -> Reduced {
     Reduced::new(cx.reduce_motion())
-}
-
-pub(crate) fn ring() -> Hsla {
-    if crate::theme::is_light() {
-        hsla(0., 0., 0., 0.18)
-    } else {
-        hsla(0., 0., 1., 0.22)
-    }
 }
 
 /// The pointer's y on the display: the window's own top plus the pointer's
@@ -538,11 +565,14 @@ impl Render for DockView {
             })
             .collect();
         let s = self.scale;
+        let flare = FLARE * s;
         let zone = HANDLE_ZONE * s;
-        let content_h = (keys.len() as f32 * PITCH + PADDING - HANDLE_ZONE).max(0.) * s;
+        let content_h = (keys.len() as f32 * PITCH + PADDING - FLARE - HANDLE_ZONE).max(0.) * s;
         let edge = self.edge;
         let radius = look::SHAPE_RADIUS * s;
-        // The one shape: the window below the handle zone, in the frame color.
+        // The one shape: the band with a flare at each end, in the dock fill.
+        // It ends where the bottom flare meets the screen edge; the rest of the
+        // strip below holds the handle.
         let shape_paint = canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
@@ -550,6 +580,7 @@ impl Render for DockView {
                     bounds.size.width.as_f32(),
                     bounds.size.height.as_f32(),
                     radius,
+                    flare,
                     edge,
                 );
                 crate::visuals::paint_path(
@@ -567,30 +598,24 @@ impl Render for DockView {
         let shape = div()
             .debug_selector(|| "dock-shape".into())
             .absolute()
-            .top(px(zone))
+            .top(px(0.))
             .left(px(0.))
             .right(px(0.))
-            .bottom(px(0.))
+            .bottom(px(zone - flare))
             .child(shape_paint);
-        // The drag handle: an arc over the shape that thickens on hover and
-        // while dragging. Its zone is the whole strip above the shape.
+        // The drag handle: a quarter-circle arc under the bottom flare that
+        // thickens and moves toward the rail on hover and while dragging.
         let state = look::handle_state(self.handle_hover, self.dragging);
         let stroke = look::handle_stroke(state) * s;
-        let lift = look::handle_lift(state) * s;
+        let lift = look::handle_lift(state);
         let arc = canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
-                let arc = look::handle_arc(
-                    bounds.size.width.as_f32(),
-                    bounds.size.height.as_f32(),
-                    lift,
-                    edge,
-                );
-                let line = look::handle_polyline(arc);
+                let line = look::handle_polyline(bounds.size.width.as_f32(), s, lift, edge);
                 let fill = look::dock_fill();
                 crate::visuals::paint_path(&line, bounds.origin, 1., stroke, false, fill, window);
                 // Round caps: a dot of the stroke's width on each end.
-                for end in [arc[0], arc[3]] {
+                for end in [line[0], line[line.len() - 1]] {
                     let at =
                         bounds.origin + point(px(end[0] - stroke / 2.), px(end[1] - stroke / 2.));
                     window.paint_quad(
@@ -604,31 +629,55 @@ impl Render for DockView {
             },
         )
         .size_full();
+        let arc_zone = div()
+            .absolute()
+            .left(px(0.))
+            .right(px(0.))
+            .bottom(px(0.))
+            .h(px(zone))
+            .child(arc);
+        // Its hit area: the arc widened by 10 px on every side (20 px stroke).
+        let hit = look::handle_hit_rect(DOCK_W * s, zone, s, edge);
         let handle = div()
             .id("dock-handle")
             .debug_selector(|| "dock-handle".into())
             .absolute()
-            .top(px(0.))
-            .left(px(0.))
-            .right(px(0.))
-            .h(px(zone))
-            .cursor(look::handle_cursor(self.dragging))
+            .left(px(hit.x))
+            .bottom(px(zone - hit.bottom()))
+            .w(px(hit.w))
+            .h(px(hit.h))
+            // Only the arc's own 20 px band counts as the handle: the box that
+            // holds it is wider, so the hover follows the pointer inside it.
+            .when(self.handle_hover, |d| {
+                d.cursor(look::handle_cursor(self.dragging))
+            })
             .on_hover(cx.listener(|this, hovering: &bool, _, cx| {
-                if this.handle_hover != *hovering {
-                    this.handle_hover = *hovering;
+                if !*hovering && this.handle_hover {
+                    this.handle_hover = false;
                     cx.notify();
                 }
             }))
-            .child(arc);
+            .on_mouse_move(
+                cx.listener(move |this, event: &gpui::MouseMoveEvent, window, cx| {
+                    let size = window.viewport_size();
+                    let top = size.height.as_f32() - zone;
+                    let p = [event.position.x.as_f32(), event.position.y.as_f32() - top];
+                    let over = look::handle_hit(size.width.as_f32(), s, edge, p);
+                    if this.handle_hover != over {
+                        this.handle_hover = over;
+                        cx.notify();
+                    }
+                }),
+            );
         // The column scrolls inside the window when the seats do not fit the
         // work area (6.1.1). The window never grows past the work area.
         let column = div()
             .id("dock-column")
             .absolute()
-            .top(px(zone))
+            .top(px(flare))
             .left(px(0.))
             .right(px(0.))
-            .bottom(px(0.))
+            .bottom(px(zone))
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .on_scroll_wheel(cx.listener(|this, _, _, cx| {
@@ -654,7 +703,16 @@ impl Render for DockView {
             .when(self.dragging, |d| d.cursor(gpui::CursorStyle::ClosedHand))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                    // The window's corners the shape does not cover are not
+                    // the dock: a press there starts nothing. A tucked window
+                    // is narrower than the dock and is all strip.
+                    let size = window.viewport_size();
+                    let (w, h) = (size.width.as_f32(), size.height.as_f32());
+                    let p = [event.position.x.as_f32(), event.position.y.as_f32()];
+                    if w >= DOCK_W * s - 0.5 && !look::hits_dock(w, h, s, edge, p) {
+                        return;
+                    }
                     this.pressing = true;
                     let pointer_y = display_y(window, event.position.y.as_f32());
                     (this.sink)(DockAction::DragPress { pointer_y }, cx);
@@ -689,8 +747,9 @@ impl Render for DockView {
                 }),
             )
             .child(shape)
-            .child(handle)
+            .child(arc_zone)
             .child(column)
+            .child(handle)
             .child(self.drag_moves(cx))
             .into_any_element();
         self.tuck.wrap(body, window, cx)
@@ -1194,19 +1253,31 @@ mod tests {
         assert_eq!(shape.origin.x.as_f32(), 0.);
         assert_eq!(
             shape.origin.y.as_f32(),
-            HANDLE_ZONE,
-            "below the handle zone"
+            0.,
+            "the top flare starts the window"
         );
-        assert_eq!(shape.bottom(), window.height);
-        // Both seats stand on that one shape; there is no per-seat circle.
+        assert_eq!(
+            shape.bottom().as_f32(),
+            window.height.as_f32() - (HANDLE_ZONE - FLARE),
+            "the bottom flare ends above the rest of the handle strip"
+        );
+        // Both seats stand on the band: below the flare, above the handle strip.
         for key in ["dock-seat-a", "dock-seat-b"] {
             let seat = cx.debug_bounds(key).unwrap();
             assert!(shape.contains(&seat.origin) && shape.contains(&seat.bottom_right()));
+            assert!(seat.origin.y.as_f32() >= FLARE + SHAPE_PAD);
         }
+        let a = cx.debug_bounds("dock-seat-a").unwrap();
+        assert_eq!(
+            a.origin.y.as_f32(),
+            FLARE + SHAPE_PAD,
+            "pad 10 under the band top"
+        );
         let outline = look::shape_outline(
             shape.size.width.as_f32(),
             shape.size.height.as_f32(),
             look::SHAPE_RADIUS,
+            FLARE,
             Edge::Right,
         );
         assert!(outline.iter().any(|p| p[0] == shape.size.width.as_f32()));
@@ -1222,16 +1293,16 @@ mod tests {
             shape.size.width.as_f32(),
             shape.size.height.as_f32(),
             look::SHAPE_RADIUS,
+            FLARE,
             Edge::Left,
         );
         assert!(outline.iter().any(|p| p[0] == 0.));
         assert!(!outline.iter().any(|p| p[0] < 0.));
-        // The open indicator is on the inner side, which is the right here, in
-        // the padding beside the seat.
+        // The handle's hit area is mirrored to the screen side too: its box
+        // reaches the left edge's side of the window.
+        let handle = cx.debug_bounds("dock-handle").unwrap();
+        assert!(handle.origin.x.as_f32() < DOCK_W / 2.);
         let seat = cx.debug_bounds("dock-seat-a").unwrap();
-        let indicator = cx.debug_bounds("dock-open-indicator").unwrap();
-        assert!(indicator.origin.x >= seat.right());
-        assert!(indicator.right() <= shape.right());
         assert_eq!(seat.origin.x.as_f32(), SIDE_PAD, "pad on the edge side too");
     }
 
@@ -1255,7 +1326,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_open_seat_is_drawn_at_scale_1_12_and_carries_an_indicator(cx: &mut TestAppContext) {
+    fn the_open_seat_is_drawn_at_scale_1_12_with_no_extra_indicator(cx: &mut TestAppContext) {
         let (_view, cx) = view_with(
             cx,
             &[mono("a", false, false), mono("b", false, true)],
@@ -1271,15 +1342,8 @@ mod tests {
             "the open seat is 1.12 times larger"
         );
         assert_eq!(side(cx, "dock-avatar-a"), AVATAR);
-        let seat = cx.debug_bounds("dock-seat-b").unwrap();
-        let avatar = cx.debug_bounds("dock-avatar-b").unwrap();
-        let indicator = cx.debug_bounds("dock-open-indicator").unwrap();
-        // Right dock: the inner side is the left; the indicator is in the pad,
-        // clear of the seat and of the larger avatar.
-        assert!(indicator.right() <= seat.origin.x);
-        assert!(indicator.right() <= avatar.origin.x);
-        assert!(indicator.origin.x.as_f32() >= 0.);
-        assert!((indicator.center().y.as_f32() - seat.center().y.as_f32()).abs() <= 1.);
+        // openbot marks the open seat only with the scale (and the neck).
+        assert!(cx.debug_bounds("dock-open-indicator").is_none());
     }
 
     #[gpui::test]
@@ -1299,7 +1363,49 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_handle_sits_above_the_shape_and_the_marker_only_on_the_first_temporary_seat(
+    fn badges_sit_at_the_avatars_bottom_right_with_openbots_sizes(cx: &mut TestAppContext) {
+        let seat = |id: &str, flags: SeatFlags| input(id, flags);
+        let p = presentation(&[
+            seat(
+                "w",
+                SeatFlags {
+                    waiting: true,
+                    ..Default::default()
+                },
+            ),
+            seat(
+                "u",
+                SeatFlags {
+                    count: 3,
+                    ..Default::default()
+                },
+            ),
+        ]);
+        let (sink, _) = sink();
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (_view, cx) = cx.add_window_view(|_, _| DockView::new(sink, p, 1.));
+        let dims = |cx: &mut gpui::VisualTestContext, key: &'static str| {
+            let b = cx.debug_bounds(key).unwrap();
+            (b.size.width.as_f32(), b.size.height.as_f32())
+        };
+        // Waiting: an 18 body and a 24 outer; unread: 16 tall body, 22 outer.
+        assert_eq!(dims(cx, "dock-badge-bang"), (BANG_BODY, BANG_BODY));
+        let ring = cx.debug_bounds("dock-badge-bang-ring").unwrap();
+        assert_eq!(ring.size.height.as_f32(), BANG_BODY + 2. * BANG_RING);
+        let count = cx.debug_bounds("dock-badge-count").unwrap();
+        assert_eq!(count.size.height.as_f32(), COUNT_BODY);
+        let count_ring = cx.debug_bounds("dock-badge-count-ring").unwrap();
+        assert_eq!(count_ring.size.height.as_f32(), 22.);
+        // Bottom-right of the avatar: the ring's outer edge is 5 past the
+        // right side and 3 past the bottom.
+        let avatar = cx.debug_bounds("dock-avatar-w").unwrap();
+        assert_eq!(ring.right().as_f32(), avatar.right().as_f32() + 5.);
+        assert_eq!(ring.bottom().as_f32(), avatar.bottom().as_f32() + 3.);
+        assert!(ring.center().y > avatar.center().y && ring.center().x > avatar.center().x);
+    }
+
+    #[gpui::test]
+    fn the_handle_sits_in_the_bottom_strip_and_the_marker_only_on_the_first_temporary_seat(
         cx: &mut TestAppContext,
     ) {
         let (view, cx) = view_with(
@@ -1312,9 +1418,17 @@ mod tests {
             Edge::Right,
         );
         let handle = cx.debug_bounds("dock-handle").unwrap();
-        let shape = cx.debug_bounds("dock-shape").unwrap();
-        assert_eq!(handle.origin.y.as_f32(), 0.);
-        assert_eq!(handle.bottom(), shape.origin.y);
+        let window = cx.update(|window, _| window.viewport_size());
+        let band_end = window.height.as_f32() - HANDLE_ZONE;
+        assert!(
+            handle.origin.y.as_f32() >= band_end - 0.5,
+            "below the band's bottom end"
+        );
+        assert!(handle.bottom().as_f32() <= window.height.as_f32() + 0.5);
+        assert!(
+            handle.origin.x.as_f32() > 0. && handle.right().as_f32() <= window.width.as_f32() + 0.5,
+            "on the screen side, inside the window"
+        );
         let b = cx.debug_bounds("dock-seat-b").unwrap();
         let marker = cx.debug_bounds("dock-temporary-marker").unwrap();
         assert_eq!(
@@ -1371,7 +1485,14 @@ mod tests {
         cx.update(|cx| cx.set_reduce_motion(true));
         let p = presentation(&[input("a", SeatFlags::default())]);
         let (_view, cx) = cx.add_window_view(|_, _| DockView::new(sink, p, 1.));
-        let at = cx.debug_bounds("dock-handle").unwrap().center();
+        // A point on the arc itself (the box around it also holds empty corners).
+        let window = cx.update(|window, _| window.viewport_size());
+        let line = look::handle_polyline(window.width.as_f32(), 1., 0., Edge::Right);
+        let on_arc = line[line.len() / 2];
+        let at = point(
+            px(on_arc[0]),
+            px(window.height.as_f32() - HANDLE_ZONE + on_arc[1]),
+        );
         let moved = gpui::point(at.x, at.y + px(30.));
         cx.simulate_mouse_down(at, MouseButton::Left, Default::default());
         cx.simulate_mouse_move(moved, MouseButton::Left, Default::default());
@@ -1390,6 +1511,62 @@ mod tests {
                 .any(|a| matches!(a, DockAction::OpenPanel(_))),
             "a press on the handle opens no panel"
         );
+    }
+
+    #[gpui::test]
+    fn a_press_on_a_transparent_corner_starts_no_drag(cx: &mut TestAppContext) {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let log = seen.clone();
+        let sink: ActionSink = Rc::new(move |action, _| log.borrow_mut().push(action));
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let p = presentation(&[input("a", SeatFlags::default())]);
+        let (_view, cx) = cx.add_window_view(|_, _| DockView::new(sink, p, 1.));
+        let window = cx.update(|window, _| window.viewport_size());
+        // Above the top shoulder, and the bottom inner corner.
+        for y in [2., window.height.as_f32() - 2.] {
+            let at = point(px(2.), px(y));
+            cx.simulate_mouse_down(at, MouseButton::Left, Default::default());
+            cx.simulate_mouse_up(at, MouseButton::Left, Default::default());
+        }
+        assert!(
+            !seen
+                .borrow()
+                .iter()
+                .any(|a| matches!(a, DockAction::DragPress { .. })),
+            "{:?}",
+            seen.borrow()
+        );
+        // The same press on the seat does start one.
+        let seat = cx.debug_bounds("dock-seat-a").unwrap().center();
+        cx.simulate_mouse_down(seat, MouseButton::Left, Default::default());
+        assert!(
+            seen.borrow()
+                .iter()
+                .any(|a| matches!(a, DockAction::DragPress { .. }))
+        );
+    }
+
+    #[gpui::test]
+    fn the_waiting_ring_lies_outside_the_avatar_art_and_inside_the_slot(cx: &mut TestAppContext) {
+        let p = presentation(&[input(
+            "w",
+            SeatFlags {
+                waiting: true,
+                ..Default::default()
+            },
+        )]);
+        let (sink, _) = sink();
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (_view, cx) = cx.add_window_view(|_, _| DockView::new(sink, p, 1.));
+        let ring = cx.debug_bounds("dock-waiting-ring").unwrap();
+        let avatar = cx.debug_bounds("dock-avatar-w").unwrap();
+        let slot = cx.debug_bounds("dock-seat-w").unwrap();
+        assert_eq!(ring.origin.x.as_f32(), avatar.origin.x.as_f32() - 2.);
+        assert_eq!(ring.origin.y.as_f32(), avatar.origin.y.as_f32() - 2.);
+        assert_eq!(ring.right().as_f32(), avatar.right().as_f32() + 2.);
+        assert_eq!(ring.bottom().as_f32(), avatar.bottom().as_f32() + 2.);
+        assert!(ring.origin.x >= slot.origin.x && ring.origin.y >= slot.origin.y);
+        assert!(ring.right() <= slot.right() && ring.bottom() <= slot.bottom());
     }
 
     #[test]

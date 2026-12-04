@@ -3,7 +3,9 @@
 //! touching the workspace window's selection.
 use super::chief_ui::CHIEF_ID;
 use super::*;
-use gpui::{Bounds, WindowBounds, WindowKind, WindowOptions, point, size};
+use gpui::{
+    Bounds, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, point, size,
+};
 /// A 384pt conversation plus the 56pt Mono rail beside it (the dock panel is
 /// the conversation only: 384pt).
 const WIDTH: f32 = 440.;
@@ -56,6 +58,11 @@ pub(crate) struct Floating {
     /// Made by the dock for its panel, so the very first draw (before
     /// `Monos::dock_panel` is stored) already knows it has no rail.
     dock_window: bool,
+    /// The dock panel's chat: its opacity and its offset from its place, set by
+    /// the dock's animation (a new chat fades in after a seat switch, the chat
+    /// slides in while the panel opens). The panel's fill is not part of it, so
+    /// it never blinks.
+    content: (f32, (f32, f32)),
     _observe: Subscription,
 }
 fn hide(window: &mut Window) {
@@ -122,6 +129,17 @@ impl Floating {
     pub(super) fn hide_for_test(&mut self) {
         self.shown = false;
         self.focused = None;
+    }
+    /// Sets the chat's opacity and offset (the dock panel's animation).
+    pub(crate) fn set_content(&mut self, alpha: f32, offset: (f32, f32), cx: &mut Context<Self>) {
+        if self.content != (alpha, offset) {
+            self.content = (alpha, offset);
+            cx.notify();
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn content_for_test(&self) -> (f32, (f32, f32)) {
+        self.content
     }
     /// Whether this is the one panel the dock owns (8.3).
     fn is_dock_panel(&self, window: &Window, cx: &App) -> bool {
@@ -516,10 +534,13 @@ impl gpui::Render for Floating {
         let light = is_light();
         // The dock panel has no rail of its own: the dock is the Mono rail.
         let docked = self.dock_window || self.is_dock_panel(window, cx);
+        let (alpha, offset) = self.content;
         div()
             .id("floating-mono")
             .size_full()
-            .bg(shell_fill())
+            // The dock panel's window is transparent: its card paints the one
+            // dock fill with rounded corners and nothing around it.
+            .when(!docked, |d| d.bg(shell_fill()))
             .text_color(content(1.))
             .font_family(crate::fonts::UI)
             .on_action(
@@ -541,7 +562,7 @@ impl gpui::Render for Floating {
                 // around the chat, never the chat itself.
                 div()
                     .size_full()
-                    .bg(black(if light { 0.05 } else { 0.28 }))
+                    .when(!docked, |d| d.bg(black(if light { 0.05 } else { 0.28 })))
                     .flex()
                     .when(!docked, |d| d.child(self.rail(roster, cx)))
                     .child(
@@ -550,49 +571,66 @@ impl gpui::Render for Floating {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .my(px(6.))
-                            .mr(px(6.))
-                            .when(docked, |d| d.ml(px(6.)))
-                            .rounded(px(10.))
-                            .overflow_hidden()
-                            .bg(floating_fill())
-                            .when_some(mono.clone(), |d, mono| {
-                                d.child(self.header(&mono, &state, busy, cx))
+                            // The dock panel is the dock's own fill with a 24 radius,
+                            // no frame and no lighter card (the owner asked on
+                            // 2026-12-05 for openbot's look).
+                            .when(!docked, |d| {
+                                d.my(px(6.)).mr(px(6.)).rounded(px(10.)).bg(floating_fill())
                             })
-                            .map(|d| match (chat, mono) {
-                                (Some(chat), Some(_)) => {
-                                    d.child(div().flex_1().min_h_0().child(chat))
-                                }
-                                (_, mono) => d.child(
-                                    div()
-                                        .flex_1()
-                                        .min_h_0()
-                                        .px_8()
-                                        .flex()
-                                        .flex_col()
-                                        .items_center()
-                                        .justify_center()
-                                        .gap_4()
-                                        .when_some(mono, |d, mono| {
-                                            d.child(avatar::avatar(
-                                                &mono.mascot,
-                                                mono.color,
-                                                "idle",
-                                                48.,
-                                                true,
-                                            ))
-                                        })
-                                        .child(
+                            .when(docked, |d| {
+                                d.rounded(px(crate::agent_dock::placement::PANEL_RADIUS))
+                                    .bg(crate::agent_dock::look::dock_fill())
+                            })
+                            .overflow_hidden()
+                            .child(
+                                // The chat: only this fades and moves, never the
+                                // card's fill (see `content`).
+                                div()
+                                    .size_full()
+                                    .flex()
+                                    .flex_col()
+                                    .when(offset != (0., 0.), |d| {
+                                        d.relative().left(px(offset.0)).top(px(offset.1))
+                                    })
+                                    .when(alpha < 1., |d| d.opacity(alpha))
+                                    .when_some(mono.clone(), |d, mono| {
+                                        d.child(self.header(&mono, &state, busy, cx))
+                                    })
+                                    .map(|d| match (chat, mono) {
+                                        (Some(chat), Some(_)) => {
+                                            d.child(div().flex_1().min_h_0().child(chat))
+                                        }
+                                        (_, mono) => d.child(
                                             div()
-                                                .text_size(px(13.))
-                                                .text_color(content(0.5))
-                                                .text_center()
-                                                .child(failure.unwrap_or_else(|| {
-                                                    "Loading conversation…".into()
-                                                })),
+                                                .flex_1()
+                                                .min_h_0()
+                                                .px_8()
+                                                .flex()
+                                                .flex_col()
+                                                .items_center()
+                                                .justify_center()
+                                                .gap_4()
+                                                .when_some(mono, |d, mono| {
+                                                    d.child(avatar::avatar(
+                                                        &mono.mascot,
+                                                        mono.color,
+                                                        "idle",
+                                                        48.,
+                                                        true,
+                                                    ))
+                                                })
+                                                .child(
+                                                    div()
+                                                        .text_size(px(13.))
+                                                        .text_color(content(0.5))
+                                                        .text_center()
+                                                        .child(failure.unwrap_or_else(|| {
+                                                            "Loading conversation…".into()
+                                                        })),
+                                                ),
                                         ),
-                                ),
-                            }),
+                                    }),
+                            ),
                     ),
             )
     }
@@ -812,6 +850,10 @@ impl Monos {
                     // Hidden and in place before it is shown (8.2).
                     let platform = crate::agent_dock::platform::platform();
                     platform.set_alpha(window, if dock.start_hidden { 0. } else { 1. });
+                    if dock.start_hidden {
+                        // The window fades as a whole: the chat is fully opaque.
+                        view.set_content(1., (0., 0.), cx);
+                    }
                     crate::agent_dock::set_window_frame(window, dock.panel, cx);
                     view.shown = true;
                     if view.selected != id {
@@ -842,7 +884,8 @@ impl Monos {
             kind: WindowKind::PopUp,
             is_minimizable: false,
             display_id: dock.display,
-            window_background: crate::theme::window_backdrop(!is_light()),
+            // Transparent: the card's rounded corners show what is behind them.
+            window_background: WindowBackgroundAppearance::Transparent,
             app_id: Some("app.zptah.desktop.mono-chat".into()),
             ..Default::default()
         };
@@ -851,7 +894,10 @@ impl Monos {
             let window_owner = owner.clone();
             let result = cx.open_window(options, |window, cx| {
                 #[cfg(all(target_os = "macos", not(test)))]
-                crate::traffic_lights::floating_panel(window, true);
+                {
+                    crate::traffic_lights::floating_panel(window, true);
+                    crate::traffic_lights::no_shadow(window);
+                }
                 // Transparent from its first frame, so the swap with the ghost frame costs nothing.
                 if dock.start_hidden {
                     crate::agent_dock::platform::platform().set_alpha(window, 0.);
@@ -864,6 +910,7 @@ impl Monos {
                         shown: true,
                         focused: None,
                         dock_window: true,
+                        content: (1., (0., 0.)),
                         _observe: observation,
                     }
                 })
@@ -982,6 +1029,7 @@ impl Monos {
                         shown: true,
                         focused: None,
                         dock_window: false,
+                        content: (1., (0., 0.)),
                         _observe: observation,
                     }
                 })

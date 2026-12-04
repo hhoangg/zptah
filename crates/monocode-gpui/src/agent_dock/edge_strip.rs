@@ -3,7 +3,7 @@
 //! and the hover hook that brings the dock back. Used by `DockView` through one
 //! `wrap` call.
 use super::autohide::{STRIP_WIDTH, content_offset};
-use super::placement::{DOCK_W, Edge, HANDLE_ZONE};
+use super::placement::{DOCK_W, Edge, FLARE, HANDLE_ZONE};
 use gpui::{
     AnyElement, App, Hsla, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, Window, div, hsla, px,
@@ -66,10 +66,19 @@ pub(crate) fn strip_edge_color(fill: Hsla, alpha: f32) -> Hsla {
 /// How wide the hairline is, in px.
 const STRIP_EDGE_PX: f32 = 1.;
 
-/// Where the strip starts, from the top of the window: below the handle zone,
-/// like the shape it stands for. `dock_w` is the full dock width, `DOCK_W` at
-/// 100 percent, so it also gives the scale.
+/// Where the strip starts, from the top of the window: at the band's top end,
+/// below the flare zone, like the band it stands for. `dock_w` is the full dock
+/// width, `DOCK_W` at 100 percent, so it also gives the scale.
 pub(crate) fn strip_top(dock_w: f32) -> f32 {
+    if dock_w <= 0. {
+        return 0.;
+    }
+    FLARE * dock_w / DOCK_W
+}
+
+/// How far the strip stops above the bottom of the window: the handle zone
+/// below the band's bottom end.
+pub(crate) fn strip_bottom(dock_w: f32) -> f32 {
     if dock_w <= 0. {
         return 0.;
     }
@@ -119,7 +128,7 @@ impl TuckLayer {
                 .debug_selector(|| "dock-strip".into())
                 .absolute()
                 .top(px(strip_top(pose.dock_w)))
-                .bottom(px(0.))
+                .bottom(px(strip_bottom(pose.dock_w)))
                 .w(px(STRIP_THICKNESS))
                 .bg(strip_color(progress))
                 .border_color(strip_edge_color(super::look::dock_fill(), progress));
@@ -164,14 +173,17 @@ mod tests {
     }
 
     #[test]
-    fn the_strip_has_the_shape_fill_and_starts_below_the_handle_zone() {
+    fn the_strip_has_the_shape_fill_and_spans_the_band_between_the_flare_and_handle_zones() {
         let fill = super::super::look::dock_fill();
         let c = strip_color(1.);
         assert_eq!((c.h, c.s, c.l, c.a), (fill.h, fill.s, fill.l, 1.));
         assert_eq!(strip_color(0.5).a, 0.5);
-        assert_eq!(strip_top(DOCK_W), HANDLE_ZONE);
-        assert!((strip_top(DOCK_W * 1.4) - HANDLE_ZONE * 1.4).abs() < 1e-3);
+        assert_eq!(strip_top(DOCK_W), FLARE);
+        assert!((strip_top(DOCK_W * 1.4) - FLARE * 1.4).abs() < 1e-3);
         assert_eq!(strip_top(0.), 0.);
+        assert_eq!(strip_bottom(DOCK_W), HANDLE_ZONE);
+        assert!((strip_bottom(DOCK_W * 1.4) - HANDLE_ZONE * 1.4).abs() < 1e-3);
+        assert_eq!(strip_bottom(0.), 0.);
     }
 
     fn presentation() -> DockPresentation {
@@ -270,7 +282,7 @@ mod tests {
         let (_, mut half) = view(left(0.5), cx);
         let x1 = half.debug_bounds("dock-seat-a").unwrap().origin.x.as_f32();
         let want = content_offset(DOCK_W, Edge::Left, 0.5);
-        assert!(want < 0.);
+        assert_eq!(want, -DOCK_W * 0.5);
         assert!((x1 - x0 - want).abs() < 0.5, "{x0} {x1} {want}");
         // The strip hugs the screen edge of the window and spans its height
         // below the handle zone.
@@ -280,9 +292,9 @@ mod tests {
         // Layout rounds to whole pixels.
         assert!((strip.size.width.as_f32() - STRIP_THICKNESS).abs() <= 0.5);
         let window_h = cx.update(|window, _| window.viewport_size().height.as_f32());
-        let top = strip_top(DOCK_W);
+        let (top, bottom) = (strip_top(DOCK_W), strip_bottom(DOCK_W));
         assert!((strip.origin.y.as_f32() - top).abs() <= 0.5);
-        assert!((strip.size.height.as_f32() - (window_h - top)).abs() <= 0.5);
+        assert!((strip.size.height.as_f32() - (window_h - top - bottom)).abs() <= 0.5);
     }
 
     #[gpui::test]

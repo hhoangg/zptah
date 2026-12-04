@@ -29,9 +29,9 @@ const NAME_ONLY_H: f32 = NAME_ONLY_CARD_H + 2. * CARD_PAD;
 const WITH_STATUS_H: f32 = WITH_STATUS_CARD_H + 2. * CARD_PAD;
 const MIN_W: f32 = 96. + 2. * CARD_PAD;
 const MAX_W: f32 = 220. + 2. * CARD_PAD;
-/// A rough glyph width at the card's text sizes, to size the window before it
+/// A rough glyph width (wide enough for 13 px semibold text), to size the window before it
 /// is drawn. A longer name is truncated with an ellipsis.
-const CHAR_W: f32 = 7.;
+const CHAR_W: f32 = 8.5;
 /// Horizontal padding inside the card, both sides together.
 const PAD_X: f32 = 24.;
 const CARD_RADIUS: f32 = 10.;
@@ -686,6 +686,16 @@ mod tests {
         assert_eq!(m.timer_fired(first), Outcome::default());
         assert!(m.timer_fired(second).changed);
         assert_eq!(m.visible(), Some("b"));
+    }
+
+    #[test]
+    fn a_12_character_name_fits_without_truncation() {
+        let size = card_size("MonoInvaders", Some("Working"));
+        // The room the text gets inside the card: 12 glyphs of 13 px semibold
+        // text (up to about 8.4 px each) must fit and the width must not clamp.
+        let room = size.w - 2. * CARD_PAD - PAD_X;
+        assert!(room >= 12. * 8.4, "{room}");
+        assert!(size.w < MAX_W);
     }
 
     #[test]

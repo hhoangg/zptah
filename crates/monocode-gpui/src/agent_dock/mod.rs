@@ -36,7 +36,7 @@ use gpui::{
 };
 use hover_card::HoverEvent;
 use model::{DockPresentation, SeatId, build_presentation};
-use motion::Reduced;
+use motion::{CONTENT_SLIDE_PX, Reduced};
 use placement::{Edge, Rect, panel_rect, seat_rect};
 
 /// How far a seat column is scrolled, in px, from its handle's offset (0 at
@@ -50,7 +50,10 @@ fn scrolled_px(offset_y: f32, max_y: f32) -> f32 {
 /// included) and the panel beside it.
 fn seat_and_panel(geometry: &Geometry, index: f32, scroll_px: f32) -> (Rect, Rect) {
     let seat = seat_rect(geometry.dock, index, geometry.scale, scroll_px);
-    (seat, panel_rect(geometry.work, seat, geometry.edge))
+    (
+        seat,
+        panel_rect(geometry.work, shape_span(geometry), seat, geometry.edge),
+    )
 }
 
 /// The seat's rect where the user sees it now: at its drawn (fractional while
@@ -88,20 +91,12 @@ struct Geometry {
     display: Option<gpui::DisplayId>,
 }
 
-/// A seat clicked while another seat's panel is open: it opens once the old
-/// content has faded out.
-struct Pending {
-    seat: SeatId,
-    placement: DockPlacement,
-}
-
 /// The seat whose panel the dock opened, and the motion of that panel.
 struct OpenPanel {
     seat: SeatId,
     motion: PanelMotion,
     /// The final rect of the real panel; the slide is relative to it.
     place: Rect,
-    pending: Option<Pending>,
 }
 
 /// What one animation step applies to the windows.
@@ -328,10 +323,11 @@ impl AgentDock {
         // Window updates wait until no update is on the stack.
         cx.defer(move |cx| {
             if let Some(panel) = panel {
-                let _ = panel.update(cx, |_, window, _| {
+                let _ = panel.update(cx, |view, window, cx| {
                     let platform = platform::platform();
                     platform.set_alpha(window, 1.);
                     platform.set_origin(window, place.x, place.y);
+                    view.set_content(1., (0., 0.), cx);
                 });
             }
         });
@@ -357,9 +353,10 @@ impl AgentDock {
                 ghost_visible: visible,
                 scene,
                 panel_alpha: 1.,
+                content_alpha: 1.,
                 panel_offset: (0., 0.),
+                window_slide: false,
                 move_panel: false,
-                swapped: false,
                 done: true,
             },
             ghost: Some(ghost),
@@ -384,6 +381,16 @@ impl AgentDock {
     fn forget_panel(&mut self, cx: &mut Context<Self>) {
         if self.panel.take().is_some() {
             self.push_scene(None, cx);
+            // A partial chat opacity must not outlive the panel's animation.
+            let handle = self
+                .monos
+                .upgrade()
+                .and_then(|monos| monos.read(cx).dock_panel_handle());
+            if let Some(handle) = handle {
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |view, _, cx| view.set_content(1., (0., 0.), cx));
+                });
+            }
         }
     }
 
@@ -892,7 +899,6 @@ impl AgentDock {
                 // A click while it closes opens it again from where it is.
                 Some(open) if open.motion.direction() == Direction::Closing => {
                     open.motion.retarget(Direction::Opening);
-                    open.pending = None;
                     self.start_driver(cx);
                 }
                 _ => self.close_panel(cx),
@@ -924,15 +930,53 @@ impl AgentDock {
             });
             return;
         };
-        if shown.is_some()
-            && let Some(open) = &mut self.panel
-        {
-            // Another seat while a panel is open: the panel stays open, the
-            // shape moves to this seat's place and the neck follows. The real
-            // panel moves while its content is invisible, when the step reports
-            // the swap.
-            open.motion.switch_to(seat_rect, panel);
-            open.pending = Some(Pending { seat, placement });
+        if shown.is_some() && self.panel.is_some() {
+            // Another seat while a panel is open (the owner asked on 2026-12-05
+            // for openbot's behaviour): the panel does not move, it is centred
+            // on the rail. Its chat swaps now and fades in from nothing, rising
+            // a little, and the neck's height springs to this seat.
+            // The panel window stays opaque and where it is (`start_hidden`
+            // false): only the chat inside fades in, so the fill never blinks.
+            // The new chat starts at opacity 0 before it is swapped in.
+            // While the panel is still opening or closing (or under reduced
+            // motion) there is no such fade: the window is hidden for its own
+            // fade as on an open, and the chat shows at full opacity.
+            let fades = self
+                .panel
+                .as_ref()
+                .is_some_and(|open| open.motion.switch_fades());
+            let handle = monos.read(cx).dock_panel_handle();
+            if let Some(handle) = handle {
+                let content = if fades {
+                    (0., (0., CONTENT_SLIDE_PX))
+                } else {
+                    (1., (0., 0.))
+                };
+                let _ = handle.update(cx, |view, _, cx| view.set_content(content.0, content.1, cx));
+            }
+            let placement = DockPlacement {
+                start_hidden: !fades,
+                ..placement
+            };
+            let placed = monos.update(cx, |monos, cx| {
+                open_seat(monos, &seat, Placement::Dock(placement), cx)
+            });
+            if placed != DockOpen::Placed {
+                // The Mono is gone or another panel took it: there is nothing to
+                // show. Settle to closed, hidden, with its content back to 1 for
+                // the next open.
+                self.forget_panel(cx);
+                monos.update(cx, |monos, cx| monos.hide_dock_panel(cx));
+                if let Some(handle) = handle {
+                    let _ = handle.update(cx, |view, _, cx| view.set_content(1., (0., 0.), cx));
+                }
+                return;
+            }
+            if let Some(open) = &mut self.panel {
+                open.seat = seat;
+                open.place = panel;
+                open.motion.switch_to(seat_rect, panel);
+            }
             self.start_driver(cx);
             return;
         }
@@ -952,7 +996,6 @@ impl AgentDock {
             seat,
             motion,
             place: panel,
-            pending: None,
         });
         self.start_driver(cx);
     }
@@ -984,7 +1027,6 @@ impl AgentDock {
                     open.motion.retarget_seat(now);
                 }
                 open.motion.retarget(Direction::Closing);
-                open.pending = None;
             }
             self.start_driver(cx);
             return;
@@ -1057,31 +1099,6 @@ impl AgentDock {
         };
         let frame = open.motion.advance(dt);
         let monos = self.monos.upgrade();
-        if frame.swapped
-            && let Some(pending) = open.pending.take()
-        {
-            // The old content is gone: move the hidden panel to the new seat.
-            open.seat = pending.seat.clone();
-            open.place = pending.placement.panel;
-            let placed = monos.as_ref().map(|monos| {
-                monos.update(cx, |monos, cx| {
-                    open_seat(monos, &pending.seat, Placement::Dock(pending.placement), cx)
-                })
-            });
-            if placed != Some(DockOpen::Placed) {
-                // The Mono is gone (deleted during the switch) or another panel
-                // took it: there is nothing to grow. The panel faded to alpha 0
-                // for the switch, so settle it to closed: hidden, and with its
-                // alpha back at 1 so the next open is not invisible.
-                self.panel = None;
-                self.driving = false;
-                let panel = monos.as_ref().and_then(|monos| {
-                    monos.update(cx, |monos, cx| monos.hide_dock_panel(cx));
-                    monos.read(cx).dock_panel_handle()
-                });
-                return Some(self.ended_step(frame, panel));
-            }
-        }
         let open = self.panel.as_ref()?;
         let closed = frame.done && open.motion.direction() == Direction::Closing;
         let finished = frame.done;
@@ -1108,30 +1125,6 @@ impl AgentDock {
             place,
             finished,
         })
-    }
-
-    /// The step that ends an animation which cannot go on.
-    fn ended_step(
-        &mut self,
-        mut frame: Frame,
-        panel: Option<WindowHandle<crate::monos::Floating>>,
-    ) -> Step {
-        frame.done = true;
-        frame.ghost_visible = false;
-        frame.scene = None;
-        frame.panel_alpha = 1.;
-        // `place` is empty here: never move the hidden panel.
-        frame.move_panel = false;
-        let ghost_visible = self.ghost_shown.then_some(false);
-        self.ghost_shown = false;
-        Step {
-            frame,
-            ghost: self.ghost,
-            ghost_visible,
-            panel,
-            place: Rect::default(),
-            finished: true,
-        }
     }
 
     /// Drops the dock's place, as before the first display sync. On macOS the
@@ -1220,12 +1213,13 @@ fn open_seat(
     }
 }
 
-/// The dock shape's vertical extent: below the handle zone, down to the
-/// dock's bottom.
+/// The dock band's vertical extent: from its top end (below the top flare
+/// zone) to its bottom end (above the handle zone). The neck keeps clear of
+/// the rounded corners at both ends.
 fn shape_span(geometry: &Geometry) -> (f32, f32) {
     (
-        geometry.dock.y + placement::HANDLE_ZONE * geometry.scale,
-        geometry.dock.bottom(),
+        geometry.dock.y + placement::FLARE * geometry.scale,
+        geometry.dock.bottom() - placement::HANDLE_ZONE * geometry.scale,
     )
 }
 
@@ -1266,15 +1260,25 @@ fn apply_step(step: &Step, cx: &mut App) {
         });
     }
     if let Some(panel) = step.panel {
-        let _ = panel.update(cx, |_, window, _| {
+        let _ = panel.update(cx, |view, window, cx| {
             platform.set_alpha(window, step.frame.panel_alpha);
-            // The content slides into place while it fades in (8 px, or 24 px
-            // under reduced motion): only the origin moves, never the size, so
-            // nothing relayouts. A fade out stays in place, so a panel the user
-            // moved by its header is never pulled back while it is visible.
-            if step.frame.move_panel {
-                let (dx, dy) = step.frame.panel_offset;
-                platform.set_origin(window, step.place.x + dx, step.place.y + dy);
+            // The chat slides into place while it fades in (8 px) inside the
+            // panel, so the window never hangs past the shape body under it,
+            // and a new chat after a seat switch fades and rises the same way.
+            // Under reduced motion there is no shape: the window itself slides
+            // (24 px), by its origin only, so nothing relayouts. A fade out
+            // stays in place, so a panel the user moved by its header is never
+            // pulled back while it is visible.
+            let (dx, dy) = step.frame.panel_offset;
+            if step.frame.window_slide {
+                view.set_content(1., (0., 0.), cx);
+                if step.frame.move_panel {
+                    platform.set_origin(window, step.place.x + dx, step.place.y + dy);
+                }
+            } else if step.frame.move_panel {
+                view.set_content(step.frame.content_alpha, (dx, dy), cx);
+            } else {
+                view.set_content(step.frame.content_alpha, (0., 0.), cx);
             }
         });
     }
@@ -1314,9 +1318,11 @@ mod tests {
         let (seat, panel) = seat_and_panel(&g, 5., 2. * PITCH);
         assert_eq!(top_seat.y - seat.y, 2. * PITCH);
         assert_eq!(seat.y, g.dock.y + SEAT_TOP + 3. * PITCH);
-        // The panel is centred on the seat that is shown.
-        assert!((panel.center().y - seat.center().y).abs() < 1e-3);
-        assert_ne!(panel.y, top_panel.y);
+        // The panel is centred on the rail, not on the seat, so every seat has
+        // the very same one.
+        let span = shape_span(&g);
+        assert!((panel.center().y - (span.0 + span.1) / 2.).abs() < 1e-3);
+        assert_eq!(panel, top_panel);
         // The seat scrolled to the top is the first one's rect.
         let (first, _) = seat_and_panel(&g, 0., 0.);
         assert_eq!(seat_and_panel(&g, 2., 2. * PITCH).0, first);
@@ -1332,7 +1338,8 @@ mod tests {
         let (between, panel) = seat_and_panel(&g, 3.25, 0.);
         assert_eq!(between.y, at_old.y - 0.75 * PITCH);
         assert!(between.y > at_new.y && between.y < at_old.y);
-        assert!((panel.center().y - between.center().y).abs() < 1e-3);
+        let span = shape_span(&g);
+        assert!((panel.center().y - (span.0 + span.1) / 2.).abs() < 1e-3);
     }
 
     #[test]
@@ -1345,7 +1352,12 @@ mod tests {
         let (final_seat, panel) = seat_and_panel(&g, 2., 0.);
         assert_ne!(ghost.y, final_seat.y);
         assert_eq!(ghost.y, seat_rect(g.dock, 3.25, 1., 0.).y);
-        assert!((panel.center().y - final_seat.center().y).abs() < 1e-3);
+        assert_eq!(
+            panel,
+            seat_and_panel(&g, 4., 0.).1,
+            "the same for every slot"
+        );
+        let _ = final_seat;
     }
 
     #[test]

@@ -26,8 +26,8 @@ pub(crate) const TUCK: Spring = Spring {
 pub(crate) const TUCK_DISTANCE: f32 = 96.;
 /// The width of the edge strip that stays visible while tucked.
 pub(crate) const STRIP_WIDTH: f32 = 6.;
-/// How long the pointer must stay away before the dock tucks.
-pub(crate) const TUCK_DELAY: Duration = Duration::from_millis(600);
+/// How long the pointer must stay away before the dock tucks (openbot: 900 ms).
+pub(crate) const TUCK_DELAY: Duration = Duration::from_millis(900);
 /// How often the spring steps while the dock moves (about 60 fps).
 const STEP: Duration = Duration::from_millis(16);
 /// A step never advances the spring by more than this, so a stalled main
@@ -233,8 +233,9 @@ impl AutoHide {
     }
 }
 
-/// How far the dock slides toward its edge when fully tucked: all of its
-/// width but the strip, and never more than `TUCK_DISTANCE`.
+/// How far the window's inner side moves toward the edge when fully tucked:
+/// all of the dock's width but the strip window, and never more than
+/// `TUCK_DISTANCE`. The column slides further, see `content_offset`.
 pub(crate) fn tuck_travel(dock_w: f32) -> f32 {
     (dock_w - STRIP_WIDTH).clamp(0., TUCK_DISTANCE)
 }
@@ -260,11 +261,15 @@ pub(crate) fn tucked_frame(dock: Rect, edge: Edge, progress: f32) -> Rect {
 
 /// Where the seat column sits inside the shrunken window, so it slides with
 /// the edge instead of being squeezed: the column keeps its width and the
-/// window clips it.
+/// window clips it. The column slides the dock's whole width, so at full tuck
+/// nothing of the rail is left in the strip-wide window (openbot tucks the
+/// whole rail off screen); the straight strip bar is all that shows.
 pub(crate) fn content_offset(dock_w: f32, edge: Edge, progress: f32) -> f32 {
+    let p = clamp_progress(progress);
     match edge {
-        Edge::Left => -tuck_travel(dock_w) * clamp_progress(progress),
-        Edge::Right => 0.,
+        Edge::Left => -dock_w * p,
+        // The window's inner side already moves by `tuck_travel`.
+        Edge::Right => (dock_w - tuck_travel(dock_w)) * p,
     }
 }
 
@@ -870,17 +875,43 @@ mod tests {
     }
 
     #[test]
-    fn the_column_keeps_its_width_and_slides_with_the_edge() {
-        assert_eq!(content_offset(44., Edge::Right, 1.), 0.);
-        assert_eq!(content_offset(44., Edge::Left, 0.), 0.);
-        assert_eq!(content_offset(44., Edge::Left, 1.), -(44. - STRIP_WIDTH));
-        // The visible part of the column is exactly the window.
-        let dock = Rect::new(0., 0., 44., 100.);
-        let frame = tucked_frame(dock, Edge::Left, 0.4);
-        let off = content_offset(dock.w, Edge::Left, 0.4);
-        assert!(
-            (off + dock.w - frame.w).abs() < 1e-4,
-            "the column's right edge is the window's"
-        );
+    fn the_column_keeps_its_width_and_slides_fully_out_of_the_window() {
+        let w = 64.;
+        assert_eq!(content_offset(w, Edge::Left, 0.), 0.);
+        assert_eq!(content_offset(w, Edge::Right, 0.), 0.);
+        // Fully tucked: the whole dock width past the screen edge.
+        assert_eq!(content_offset(w, Edge::Left, 1.), -w);
+        assert_eq!(content_offset(w, Edge::Right, 1.), STRIP_WIDTH);
+        for edge in [Edge::Left, Edge::Right] {
+            let dock = Rect::new(if edge == Edge::Left { 0. } else { 1440. - w }, 0., w, 100.);
+            for p in [0.25, 0.5, 0.75, 1.] {
+                let frame = tucked_frame(dock, edge, p);
+                let off = content_offset(w, edge, p);
+                // The column's screen position: it moved `p` of its width
+                // toward the edge, so none of it is inside the window at p = 1.
+                let col_x = frame.x + off;
+                let moved = match edge {
+                    Edge::Left => dock.x - col_x,
+                    Edge::Right => col_x - dock.x,
+                };
+                assert!((moved - w * p).abs() < 1e-3, "{edge:?} {p}: {moved}");
+                let visible = ((col_x + w).min(frame.right()) - col_x.max(frame.x)).max(0.);
+                if p == 1. {
+                    assert_eq!(visible, 0., "{edge:?}: nothing of the rail shows");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_tuck_starts_900_ms_after_the_pointer_left() {
+        let clock = Clock::new();
+        let mut state = enabled(&clock);
+        state.set_hovered(true, clock.at(100), animated());
+        state.set_hovered(false, clock.at(1_000), animated());
+        assert!(!state.tick(clock.at(1_899), animated()), "899 ms: not yet");
+        assert_eq!(state.phase(), Phase::Shown);
+        state.tick(clock.at(1_900), animated());
+        assert_eq!(state.phase(), Phase::Tucking, "900 ms: it tucks");
     }
 }

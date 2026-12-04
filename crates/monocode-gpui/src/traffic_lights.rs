@@ -112,6 +112,14 @@ pub(crate) fn hide(window: &Window) {
         window.orderOut(None);
     }
 }
+/// The dock panel has no system shadow: it is one fill with the dock, so a
+/// shadow would outline it (the owner asked for openbot's look on 2026-12-05).
+#[cfg(not(test))]
+pub(crate) fn no_shadow(window: &Window) {
+    if let Some(window) = ns_window(window) {
+        window.setHasShadow(false);
+    }
+}
 /// mono_chat.rs's floating panel: GPUI's pop-up is already a non-activating
 /// panel on every Space. Like Tauri's, it hides the window buttons, resizes,
 /// and floats at the status level instead of above menus.
