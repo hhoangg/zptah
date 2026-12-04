@@ -296,6 +296,8 @@ mod tests {
             mascot: "cat".into(),
             color: "#6f84a3".into(),
             flags: SeatFlags::default(),
+            hidden: false,
+            open: false,
         };
         build_presentation(true, &[input], None)
     }

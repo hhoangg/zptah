@@ -104,6 +104,8 @@ fn wired_view(
         mascot: "cat".into(),
         color: "#6f84a3".into(),
         flags: SeatFlags::default(),
+        hidden: false,
+        open: false,
     };
     let presentation = build_presentation(true, &[input], None);
     let controller = dock.downgrade();
