@@ -40,6 +40,9 @@ fn shell_with_fakes(cx: &mut TestAppContext) -> (WindowHandle<Shell>, Fixture, i
         crate::input::bind(cx);
         crate::popover::bind(cx);
         cx.set_global(EnvOverride(env));
+        // Real dialogs are as tall as Mono settings (680px) and scroll. These tests read the
+        // whole long form at once, so they give the dialog room.
+        cx.set_global(crate::shell::project_settings::TestDialogHeight(1280.));
     });
     (window, fixture, active)
 }
@@ -231,10 +234,10 @@ fn emit_on_dialog(
     cx.refresh().unwrap();
 }
 
+/// A real Escape keystroke, routed as for the user (the dialog's key handlers, then the
+/// shell's `DismissMenu`).
 fn escape(window: &WindowHandle<Shell>, cx: &mut TestAppContext) {
-    window
-        .update(cx, |shell, w, cx| shell.project_settings_escape(w, cx))
-        .unwrap();
+    cx.simulate_keystrokes((*window).into(), "escape");
     cx.run_until_parked();
 }
 
@@ -1936,6 +1939,15 @@ fn remote_projects_have_no_cloud_section_and_never_open_on_it(cx: &mut TestAppCo
         section_of(&window, cx),
         Some(ProjectSettingsSection::Appearance)
     );
+    // The fallback is not a choice: the remembered section stays.
+    window
+        .read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.project_settings_section,
+                ProjectSettingsSection::Cloud
+            )
+        })
+        .unwrap();
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     assert!(visual.debug_bounds("project-settings-Appearance").is_some());
     assert!(visual.debug_bounds("project-settings-Cloud").is_none());
@@ -1979,18 +1991,14 @@ fn escape_closes_the_innermost_layer_then_the_dialog(cx: &mut TestAppContext) {
     click(visual, "project-background-effect");
     visual.refresh().unwrap();
     assert!(visual.debug_bounds("project-settings-Haze").is_some());
-    window
-        .update(visual, |shell, w, cx| shell.project_settings_escape(w, cx))
-        .unwrap();
+    escape(&window, visual);
     visual.refresh().unwrap();
     assert!(visual.debug_bounds("project-settings-Haze").is_none());
     assert_eq!(
         section_of(&window, visual),
         Some(ProjectSettingsSection::Appearance)
     );
-    window
-        .update(visual, |shell, w, cx| shell.project_settings_escape(w, cx))
-        .unwrap();
+    escape(&window, visual);
     assert_eq!(section_of(&window, visual), None);
     // Cloud: an open select first, then the dialog (the fix terminal, which stacks above
     // both, has its own test).
@@ -2046,4 +2054,45 @@ fn an_edit_in_one_appearance_part_keeps_the_others(cx: &mut TestAppContext) {
             assert_eq!(appearance.theme.as_ref().unwrap().workspace_theme, "harbor");
         })
         .unwrap();
+}
+
+#[gpui::test]
+fn the_header_project_settings_item_opens_the_dialog_directly(cx: &mut TestAppContext) {
+    let (window, _, _) = shell_with_fakes(cx);
+    window
+        .update(cx, |shell, w, cx| {
+            let (_, items, _, _) = shell.menu_items(&MenuTarget::Header, &mut Vec::new(), w, cx);
+            let Some(MenuItem::Action(item)) = items
+                .iter()
+                .find(|i| matches!(i, MenuItem::Action(a) if a.id == "project-settings"))
+            else {
+                panic!("no project-settings item in the header menu");
+            };
+            assert!(item.flyout.is_none(), "a plain action, not a flyout");
+            assert!(item.submenu.is_empty());
+            assert_eq!(item.label, "Project settings…");
+            let project = shell.workspace.project.clone();
+            shell.run_menu(MenuTarget::Header, "project-settings", None, w, cx);
+            let open = shell.project_settings.as_ref().expect("the dialog opened");
+            assert_eq!(open.path, project);
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn the_dialog_is_as_tall_as_mono_settings(cx: &mut TestAppContext) {
+    // No test override: the shared 680px card.
+    let (window, _, _) = crate::shell::tests::window(cx);
+    open_from_menu(&window, cx, "/work/monocode");
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_resize(gpui::size(gpui::px(1536.), gpui::px(1300.)));
+    visual.refresh().unwrap();
+    let dialog = bounds_of(visual, "project-settings-dialog");
+    assert_eq!(dialog.size.height + gpui::px(2.), gpui::px(680.));
+    assert_eq!(dialog.size.width + gpui::px(2.), gpui::px(880.));
+    // A small window clamps it the same way.
+    visual.simulate_resize(gpui::size(gpui::px(820.), gpui::px(520.)));
+    visual.refresh().unwrap();
+    let dialog = bounds_of(visual, "project-settings-dialog");
+    assert_eq!(dialog.size.height + gpui::px(2.), gpui::px(520. - 32.));
 }

@@ -27,7 +27,8 @@ pub(crate) struct NavItem {
     pub(crate) label: &'static str,
     pub(crate) icon: &'static str,
     pub(crate) selected: bool,
-    pub(crate) beta: bool,
+    /// The element id of a Beta badge after the label, if the row has one.
+    pub(crate) beta: Option<&'static str>,
     pub(crate) on_click: ClickHandler,
 }
 
@@ -42,13 +43,13 @@ impl NavItem {
             label,
             icon,
             selected,
-            beta: false,
+            beta: None,
             on_click: Rc::new(on_click),
         }
     }
 
-    pub(crate) fn beta(mut self, beta: bool) -> Self {
-        self.beta = beta;
+    pub(crate) fn beta(mut self, badge_id: Option<&'static str>) -> Self {
+        self.beta = badge_id;
         self
     }
 }
@@ -67,6 +68,7 @@ pub(crate) struct SectionedDialog {
     priority: usize,
     max_height: f32,
     classic: bool,
+    themed_scrim: bool,
     animate: bool,
     ignore: Vec<AnchorSlot>,
     on_dismiss: Option<DismissHandler>,
@@ -92,6 +94,7 @@ impl SectionedDialog {
             priority: 70,
             max_height: DIALOG_HEIGHT,
             classic: true,
+            themed_scrim: false,
             animate: false,
             ignore: Vec::new(),
             on_dismiss: None,
@@ -119,7 +122,8 @@ impl SectionedDialog {
         self.priority = priority;
         self
     }
-    /// The tallest the card grows when the window allows (the default is 680).
+    /// The tallest the card grows when the window allows. Only tests raise it above 680.
+    #[cfg(test)]
     pub(crate) fn max_height(mut self, height: f32) -> Self {
         self.max_height = height;
         self
@@ -127,6 +131,12 @@ impl SectionedDialog {
     /// The card style: true for the classic (boxy) layout.
     pub(crate) fn classic(mut self, classic: bool) -> Self {
         self.classic = classic;
+        self
+    }
+    /// The shared modal barrier (theme-aware color, fades in) instead of Mono settings' flat
+    /// black.
+    pub(crate) fn themed_scrim(mut self, themed: bool) -> Self {
+        self.themed_scrim = themed;
         self
     }
     pub(crate) fn animated(mut self, animate: bool) -> Self {
@@ -247,23 +257,32 @@ impl SectionedDialog {
                         }),
                 ),
             );
+        let scrim = if self.themed_scrim {
+            crate::modal::barrier(
+                SharedString::from(format!("{prefix}-scrim")),
+                self.priority,
+                window,
+            )
+            .into_any_element()
+        } else {
+            gpui::deferred(
+                gpui::anchored()
+                    .position(gpui::point(px(0.), px(0.)))
+                    .child(
+                        div()
+                            .w(size.width)
+                            .h(size.height)
+                            .bg(gpui::black().opacity(0.4))
+                            .occlude(),
+                    ),
+            )
+            .with_priority(self.priority.saturating_sub(1))
+            .into_any_element()
+        };
         div()
             .absolute()
             .size_full()
-            .child(
-                gpui::deferred(
-                    gpui::anchored()
-                        .position(gpui::point(px(0.), px(0.)))
-                        .child(
-                            div()
-                                .w(size.width)
-                                .h(size.height)
-                                .bg(gpui::black().opacity(0.4))
-                                .occlude(),
-                        ),
-                )
-                .with_priority(self.priority.saturating_sub(1)),
-            )
+            .child(scrim)
             .child(card.child(dialog))
             .into_any_element()
     }
@@ -283,7 +302,7 @@ fn nav_row(prefix: &'static str, item: NavItem) -> impl IntoElement {
         .id(SharedString::from(row_id.clone()))
         .debug_selector(move || row_id.clone())
         .role(Role::Button)
-        .aria_label(if beta {
+        .aria_label(if beta.is_some() {
             format!("{label}, Beta")
         } else {
             label.to_string()
@@ -321,9 +340,7 @@ fn nav_row(prefix: &'static str, item: NavItem) -> impl IntoElement {
                 .debug_selector(move || format!("{prefix}-label-{label}"))
                 .child(label),
         )
-        .when(beta, |d| {
-            d.child(crate::beta_badge::beta_badge("browser-tab"))
-        })
+        .when_some(beta, |d, id| d.child(crate::beta_badge::beta_badge(id)))
         .on_click(move |event, window, cx| on_click(event, window, cx))
 }
 

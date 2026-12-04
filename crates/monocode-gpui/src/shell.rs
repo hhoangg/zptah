@@ -6569,9 +6569,8 @@ impl Shell {
                                     surface: None,
                                 })
                                 .into(),
-                            MenuAction::new("project-settings", "Project settings")
+                            MenuAction::new("project-settings", "Project settings…")
                                 .icon("sliders")
-                                .flyout(self.project_settings_flyout(events, window, cx))
                                 .into(),
                             MenuAction::new("open-remote-project", "Open folder on a machine…")
                                 .icon("globe")
@@ -6773,7 +6772,7 @@ impl Shell {
                 }
             }
             MenuTarget::Header => {
-                // "Project settings" opens the project's menu beside its row.
+                // "Project settings…" opens the dialog for the current project.
                 if action == "settings" {
                     self.open_settings(crate::settings::Section::General, window, cx);
                 } else if action == "open-remote-project" {
@@ -6781,13 +6780,8 @@ impl Shell {
                 } else if action == "new-codespace-session" {
                     self.open_codespace_picker(window, cx);
                 } else if action == "project-settings" {
-                    let at = row
-                        .map_or_else(Point::default, |r| Point::new(r.right(), r.top() - px(8.)));
-                    let target = MenuTarget::Project {
-                        path: self.workspace.project.clone(),
-                        rail: false,
-                    };
-                    self.open_menu(target, Anchor::Point(at), window, cx);
+                    let path = self.workspace.project.clone();
+                    self.open_project_settings(path, None, None, window, cx);
                 }
             }
             MenuTarget::Project { path, .. } => {
@@ -11193,17 +11187,24 @@ mod tests {
             input::bind(cx);
             crate::popover::bind(cx);
             cx.set_reduce_motion(true);
+            // The whole Appearance page is read at once: give the card room.
+            cx.set_global(project_settings::TestDialogHeight(1900.));
         });
         window
             .update(cx, |shell, w, cx| {
-                let anchor = Anchor::Slot(shell.project_anchor.clone());
-                shell.open_menu(MenuTarget::Header, anchor, w, cx);
+                shell.open_menu(
+                    MenuTarget::Project {
+                        path: "/work/monocode".into(),
+                        rail: false,
+                    },
+                    Anchor::Point(gpui::point(px(300.), px(60.))),
+                    w,
+                    cx,
+                );
             })
             .unwrap();
         cx.run_until_parked();
-        // The settings flyout opens beside the header menu and focuses its name.
-        cx.simulate_keystrokes(window.into(), "down down right");
-        cx.run_until_parked();
+        // The project menu focuses the name of its appearance controls.
         cx.simulate_input(window.into(), "Small");
         cx.simulate_keystrokes(window.into(), "space");
         cx.simulate_input(window.into(), "Studio");
@@ -11217,7 +11218,7 @@ mod tests {
                     .unwrap()
                     .menu
                     .read(cx)
-                    .submenu_region()
+                    .surface_region()
                     .get()
                     .unwrap()
             })
@@ -11242,7 +11243,7 @@ mod tests {
         assert_eq!(flyout.right() - settings_item.right(), px(9.));
         let color = visual
             .debug_bounds("project-color-4")
-            .expect("appearance controls in the flyout");
+            .expect("appearance controls in the menu");
         visual.simulate_click(color.center(), Default::default());
         visual.run_until_parked();
         let mascot = visual.debug_bounds("project-mascot-3").unwrap();
@@ -11321,8 +11322,11 @@ mod tests {
             visual.debug_bounds("background-dialog-header").is_none(),
             "the section supplies the heading"
         );
+        // The body has no padding of its own: the page's card supplies it.
         assert_eq!(preview.size.height, px(162.));
-        assert!(preview.left() >= dialog.left());
+        assert_eq!(preview.left(), dialog.left());
+        assert_eq!(preview.size.width, dialog.size.width);
+        assert_eq!(preview.top(), dialog.top());
         assert_eq!(change.top() - preview.bottom(), px(8.));
         assert_eq!(change.size.height, px(32.));
         assert_eq!(effect.size.height, px(57.5));
@@ -11335,8 +11339,31 @@ mod tests {
         ] {
             assert_eq!(after.top() - before.bottom(), px(20.));
         }
+        assert_eq!(
+            dialog.bottom(),
+            remove.bottom(),
+            "the body ends at its last control"
+        );
         let effect_trigger = visual.debug_bounds("project-background-effect").unwrap();
         assert_eq!(effect_trigger.size, gpui::size(px(144.), px(36.)));
+        assert_eq!(effect_trigger.right(), preview.right());
+        window
+            .update(visual, |_, w, _| {
+                // The two opacity tracks of the background body (the theme sliders above
+                // draw their own).
+                assert_eq!(
+                    w.painted_quads()
+                        .iter()
+                        .filter(|q| q.background == content(0.15).into()
+                            && q.bounds.size.width.0 == 172. * w.scale_factor()
+                            && q.bounds.size.height.0 == 4. * w.scale_factor()
+                            && q.bounds.origin.y.0 >= dialog.top().as_f32() * w.scale_factor()
+                            && q.bounds.origin.y.0 <= dialog.bottom().as_f32() * w.scale_factor())
+                        .count(),
+                    2
+                );
+            })
+            .unwrap();
         visual.simulate_click(effect_trigger.center(), Default::default());
         visual.run_until_parked();
         visual.simulate_keystrokes("escape");
@@ -11421,6 +11448,7 @@ mod tests {
             input::bind(cx);
             crate::popover::bind(cx);
             cx.set_reduce_motion(true);
+            cx.set_global(project_settings::TestDialogHeight(1280.));
         });
         let project = window
             .update(cx, |shell, w, cx| {

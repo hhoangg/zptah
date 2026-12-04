@@ -11,9 +11,11 @@ use crate::{
 use monocode_core::cloud_sessions::project_cloud::DefaultBackend;
 use monocode_core::project_appearance::ProjectAppearance;
 
-/// Project settings is as wide as Mono settings but may grow taller than its 680px: the Cloud
-/// form is long, and the card still stops 32px short of the window.
-const PROJECT_SETTINGS_MAX_HEIGHT: f32 = 1280.;
+/// Tests that read a whole long form at once raise the dialog's height cap with this.
+#[cfg(test)]
+pub(crate) struct TestDialogHeight(pub f32);
+#[cfg(test)]
+impl gpui::Global for TestDialogHeight {}
 
 /// A page of the Project settings dialog. Add a variant here and to `ALL` to add a section.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -131,44 +133,6 @@ impl Shell {
         ));
         controls
     }
-    pub(super) fn project_settings_flyout(
-        &self,
-        events: &mut Vec<Subscription>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Flyout {
-        let target = MenuTarget::Project {
-            path: self.workspace.project.clone(),
-            rail: false,
-        };
-        let (label, items, width, style) = self.menu_items(&target, events, window, cx);
-        let menu = cx.new(|cx| Menu::embedded(label, items, cx).width(width).style(style));
-        let surface = menu.read(cx).surface_region();
-        let focus = menu.read(cx).content_focus();
-        events.push(cx.subscribe_in(
-            &menu,
-            window,
-            move |this, _, event: &MenuEvent, window, cx| {
-                this.close_menu(cx);
-                if let MenuEvent::Picked(action, row) = event {
-                    this.run_menu(target.clone(), action, *row, window, cx);
-                }
-                if this.project_settings.is_none() {
-                    this.focus_workspace(window, cx);
-                }
-                cx.notify();
-            },
-        ));
-        Flyout {
-            view: menu.into(),
-            width,
-            padding: 8.,
-            height: None,
-            max_height: Some(640.),
-            focus: Some(focus),
-            surface: Some(surface),
-        }
-    }
     /// Opens Project settings for `path` on `section`, or else on the section used last.
     /// `backend` picks the Cloud tab when the dialog lands on Cloud.
     pub(super) fn open_project_settings(
@@ -183,6 +147,7 @@ impl Shell {
         self.close_preview(cx);
         self.drop_project_settings(cx);
         let remote = path.starts_with(monocode_core::remote::REMOTE_PATH_PREFIX);
+        let explicit = section;
         let mut section = section.unwrap_or(self.project_settings_section);
         if !section.visible(remote) {
             section = ProjectSettingsSection::Appearance;
@@ -224,7 +189,10 @@ impl Shell {
             focus,
             _events: events,
         });
-        self.project_settings_section = section;
+        // Only a choice is remembered: the fallback for a remote project is not one.
+        if explicit.is_some_and(|asked| asked == section) {
+            self.project_settings_section = section;
+        }
         if section == ProjectSettingsSection::Cloud {
             self.ensure_cloud_view(backend, window, cx);
         }
@@ -427,14 +395,20 @@ impl Shell {
         let weak = cx.weak_entity();
         let weak_close = cx.weak_entity();
         let weak_key = cx.weak_entity();
+        let dialog = SectionedDialog::new("project-settings", "Project settings", &focus);
+        #[cfg(test)]
+        let dialog = match cx.try_global::<TestDialogHeight>() {
+            Some(height) => dialog.max_height(height.0),
+            None => dialog,
+        };
         Some(
-            SectionedDialog::new("project-settings", "Project settings", &focus)
+            dialog
                 .nav_title("Project settings")
                 .close_button("project-settings-close", "Close project settings")
                 .classic(self.workspace.boxy_layout())
                 .animated(true)
+                .themed_scrim(true)
                 .priority(SETTINGS_PRIORITY)
-                .max_height(PROJECT_SETTINGS_MAX_HEIGHT)
                 .ignore(popup_region)
                 .nav(nav)
                 .on_dismiss(move |window, cx| {

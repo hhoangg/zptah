@@ -1576,7 +1576,7 @@ impl Monos {
                     cx.notify();
                 }),
             )
-            .beta(tab == SettingsSection::Browser)
+            .beta((tab == SettingsSection::Browser).then_some("browser-tab"))
         });
         Some(
             SectionedDialog::new(
