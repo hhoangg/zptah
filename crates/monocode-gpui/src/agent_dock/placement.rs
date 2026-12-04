@@ -32,11 +32,19 @@ pub(crate) const SEAT_TOP: f32 = FLARE + SHAPE_PAD;
 pub(crate) const PADDING: f32 = FLARE + 2. * SHAPE_PAD + HANDLE_ZONE - SEAT_GAP;
 /// The dock panel: the chat card only (the tray panel adds a 56 pt Mono rail
 /// to its 384 pt, the dock panel has none: the dock is the rail), as in
-/// `monos/floating.rs`.
-pub(crate) const PANEL_WIDTH: f32 = 384.;
+/// `monos/floating.rs`. 380 by 560 with a 24 radius, like openbot's agent dock
+/// (the owner asked on 2026-12-05 for the dock to look and feel like it); the
+/// panel window's 370 pt minimum width does not force more.
+pub(crate) const PANEL_WIDTH: f32 = 380.;
 pub(crate) const PANEL_HEIGHT: f32 = 560.;
-/// Gap between seat and panel, and the inset kept from the work area.
+pub(crate) const PANEL_RADIUS: f32 = 24.;
+/// Gap between the rail's inner edge and the panel, which the neck bridges.
+pub(crate) const PANEL_GAP: f32 = 18.;
+/// The inset kept from the work area.
 pub(crate) const MARGIN: f32 = 12.;
+/// The first part of the open progress in which the droplet leaves the seat
+/// and slides to the panel's rail-facing edge; the rest grows it to full size.
+pub(crate) const SLIDE_END: f32 = 0.42;
 /// Gap between a seat and the hover card's window (the card itself sits
 /// `hover_card::CARD_PAD` further in, where its shadow is).
 pub(crate) const HOVER_GAP: f32 = 4.;
@@ -210,17 +218,18 @@ pub(crate) fn side_pad(seat: Rect) -> f32 {
     SIDE_PAD * seat.w / SLOT
 }
 
-/// The real panel's rect for a seat. `edge` is the dock's edge; the panel sits
-/// on the side facing the screen centre, centred on the seat vertically, with
-/// `MARGIN` between it and the shape's inner edge (the seat plus its side
-/// padding), and is kept inside the work area with `MARGIN`.
-pub(crate) fn panel_rect(work: Rect, seat: Rect, edge: Edge) -> Rect {
+/// The real panel's rect. `edge` is the dock's edge; the panel sits on the side
+/// facing the screen centre, `PANEL_GAP` from the shape's inner edge (the seat
+/// plus its side padding), centred vertically on the rail (`rail` is the
+/// shape's `(top, bottom)`), not on the seat: switching seats never moves it.
+/// It is kept inside the work area with `MARGIN`.
+pub(crate) fn panel_rect(work: Rect, rail: (f32, f32), seat: Rect, edge: Edge) -> Rect {
     let pad = side_pad(seat);
     let x = match edge {
-        Edge::Left => seat.right() + pad + MARGIN,
-        Edge::Right => seat.x - pad - MARGIN - PANEL_WIDTH,
+        Edge::Left => seat.right() + pad + PANEL_GAP,
+        Edge::Right => seat.x - pad - PANEL_GAP - PANEL_WIDTH,
     };
-    let y = seat.center().y - PANEL_HEIGHT / 2.;
+    let y = (rail.0 + rail.1) / 2. - PANEL_HEIGHT / 2.;
     Rect::new(
         clamp_lo(x, work.x + MARGIN, work.right() - MARGIN - PANEL_WIDTH),
         clamp_lo(y, work.y + MARGIN, work.bottom() - MARGIN - PANEL_HEIGHT),
@@ -233,16 +242,67 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
-/// The ghost frame at progress `t`: the seat rect at `t = 0` and the panel
-/// rect at `t = 1`. Each side moves linearly, so the side facing the seat
-/// starts on the seat and the width and height grow monotonically. `t` is not
-/// clamped: a wobbly spring may overshoot the end.
-pub(crate) fn ghost_rect(seat: Rect, panel: Rect, t: f32) -> Rect {
-    let left = lerp(seat.x, panel.x, t);
-    let top = lerp(seat.y, panel.y, t);
-    let right = lerp(seat.right(), panel.right(), t);
-    let bottom = lerp(seat.bottom(), panel.bottom(), t);
-    Rect::new(left, top, right - left, bottom - top)
+/// The shape's body while the panel opens or closes, and its corner radius.
+/// `p` is the spring progress (0 closed, 1 open, not clamped: a wobbly spring
+/// overshoots) and `mode` blends the open path (0) into the close path (1).
+///
+/// Two phases, like openbot's agent dock. Until `SLIDE_END` the droplet leaves
+/// the seat: its screen-side edge slides from the seat's to the panel's
+/// rail-facing edge with an ease-out, while the height grows from the seat's
+/// to the rail's `room` (the closing droplet stops at a seat-sized zone around
+/// the seat instead). After it the height grows to the full panel. The width
+/// is `seat + (panel - seat) * p^(1 + 0.7 * mode)`: linear when opening, and
+/// narrowing sooner when closing. The radius goes from the seat's half height
+/// (22) to `PANEL_RADIUS` as the height grows. At `p = 0` the body is the seat.
+pub(crate) fn drop_rect(
+    seat: Rect,
+    panel: Rect,
+    edge: Edge,
+    room: (f32, f32),
+    p: f32,
+    mode: f32,
+) -> (Rect, f32) {
+    let mode = mode.clamp(0., 1.);
+    let slide = (p / SLIDE_END).clamp(0., 1.);
+    let eased = 1. - (1. - slide) * (1. - slide);
+    let width = seat.w + (panel.w - seat.w) * p.max(0.).powf(1. + 0.7 * mode);
+    let (start, end) = match edge {
+        Edge::Right => (seat.right(), panel.right()),
+        Edge::Left => (seat.x, panel.x),
+    };
+    let screen_side = lerp(start, end, eased);
+    let x = match edge {
+        Edge::Right => screen_side - width,
+        Edge::Left => screen_side,
+    };
+    // The rail's room, never smaller than the seat, and the seat-sized zone.
+    let room_top = room.0.min(seat.y);
+    let room_bottom = room.1.max(seat.bottom());
+    let drop = seat.h * 1.1;
+    let drop_top = room_top.max(seat.center().y - drop);
+    let drop_bottom = room_bottom.min(seat.center().y + drop);
+    let middle_top = lerp(room_top, drop_top, mode);
+    let middle_bottom = lerp(room_bottom, drop_bottom, mode);
+    let staged = |from: f32, middle: f32, to: f32| {
+        if p <= SLIDE_END {
+            lerp(from, middle, eased)
+        } else {
+            let t = ((p - SLIDE_END) / (1. - SLIDE_END)).clamp(0., 1.);
+            lerp(middle, to, t * t * (3. - 2. * t))
+        }
+    };
+    let top = staged(seat.y, middle_top, panel.y);
+    let bottom = staged(seat.bottom(), middle_bottom, panel.bottom());
+    let grown = if panel.h > seat.h {
+        ((bottom - top - seat.h) / (panel.h - seat.h)).clamp(0., 1.)
+    } else {
+        1.
+    };
+    let radius = lerp(seat.h / 2., PANEL_RADIUS, grown);
+    (
+        Rect::new(x, top, width.max(0.), (bottom - top).max(0.)),
+        radius,
+    )
 }
 
 /// The hover card of a seat: beside the shape toward the screen centre,
@@ -487,16 +547,21 @@ mod tests {
         seat_rect(dock, index as f32, 1., 0.)
     }
 
+    /// The rail's `(top, bottom)` in these tests: the dock window.
+    fn rail_of(dock: Rect) -> (f32, f32) {
+        (dock.y, dock.bottom())
+    }
+
     #[test]
     fn panel_opens_toward_the_centre_from_the_right_edge() {
         let dock = dock_rect(WORK, Edge::Right, 0.5, 3, 1.);
         let seat = seat_of(dock, 1);
-        let p = panel_rect(WORK, seat, Edge::Right);
-        assert_eq!((p.w, p.h), (384., 560.));
+        let p = panel_rect(WORK, rail_of(dock), seat, Edge::Right);
+        assert_eq!((p.w, p.h), (380., 560.));
         assert_eq!(
             p.right(),
-            dock.x - MARGIN,
-            "MARGIN from the shape's inner edge"
+            dock.x - PANEL_GAP,
+            "PANEL_GAP from the shape's inner edge"
         );
         assert!(WORK.contains_rect(&p));
     }
@@ -505,11 +570,11 @@ mod tests {
     fn panel_opens_toward_the_centre_from_the_left_edge() {
         let dock = dock_rect(WORK, Edge::Left, 0.5, 3, 1.);
         let seat = seat_of(dock, 1);
-        let p = panel_rect(WORK, seat, Edge::Left);
+        let p = panel_rect(WORK, rail_of(dock), seat, Edge::Left);
         assert_eq!(
             p.x,
-            dock.right() + MARGIN,
-            "MARGIN from the shape's inner edge"
+            dock.right() + PANEL_GAP,
+            "PANEL_GAP from the shape's inner edge"
         );
         assert!(WORK.contains_rect(&p));
     }
@@ -520,31 +585,36 @@ mod tests {
             for edge in [Edge::Left, Edge::Right] {
                 let dock = dock_rect(WORK, edge, 0.5, 3, scale);
                 let seat = seat_rect(dock, 1., scale, 0.);
-                let p = panel_rect(WORK, seat, edge);
+                let p = panel_rect(WORK, rail_of(dock), seat, edge);
                 let c = hover_card_rect(WORK, seat, edge, CARD);
                 let (panel_gap, card_gap) = match edge {
                     Edge::Right => (dock.x - p.right(), dock.x - c.right()),
                     Edge::Left => (p.x - dock.right(), c.x - dock.right()),
                 };
-                assert!((panel_gap - MARGIN).abs() < 1e-3, "{edge:?} {scale}");
+                assert!((panel_gap - PANEL_GAP).abs() < 1e-3, "{edge:?} {scale}");
                 assert!((card_gap - HOVER_GAP).abs() < 1e-3, "{edge:?} {scale}");
             }
         }
     }
 
     #[test]
-    fn panel_is_centred_on_the_seat_when_there_is_room() {
+    fn panel_is_centred_on_the_rail_not_on_the_seat() {
         let dock = dock_rect(WORK, Edge::Right, 0.5, 3, 1.);
-        let seat = seat_of(dock, 1);
-        let p = panel_rect(WORK, seat, Edge::Right);
-        assert!((p.center().y - seat.center().y).abs() < 1e-3);
+        let rail = rail_of(dock);
+        let rail_centre = (rail.0 + rail.1) / 2.;
+        // Every seat gets the very same panel, so switching seats never moves it.
+        let first = panel_rect(WORK, rail, seat_of(dock, 0), Edge::Right);
+        assert!((first.center().y - rail_centre).abs() < 1e-3);
+        for i in 1..3 {
+            assert_eq!(panel_rect(WORK, rail, seat_of(dock, i), Edge::Right), first);
+        }
     }
 
     #[test]
     fn panel_is_clamped_near_the_top_corners() {
         for edge in [Edge::Left, Edge::Right] {
             let dock = dock_rect(WORK, edge, 0., 3, 1.);
-            let p = panel_rect(WORK, seat_of(dock, 0), edge);
+            let p = panel_rect(WORK, rail_of(dock), seat_of(dock, 0), edge);
             assert_eq!(p.y, WORK.y + MARGIN, "{edge:?}");
             assert!(WORK.contains_rect(&p), "{edge:?}");
         }
@@ -554,7 +624,7 @@ mod tests {
     fn panel_is_clamped_near_the_bottom_corners() {
         for edge in [Edge::Left, Edge::Right] {
             let dock = dock_rect(WORK, edge, 1., 3, 1.);
-            let p = panel_rect(WORK, seat_of(dock, 2), edge);
+            let p = panel_rect(WORK, rail_of(dock), seat_of(dock, 2), edge);
             assert_eq!(p.bottom(), WORK.bottom() - MARGIN, "{edge:?}");
             assert!(WORK.contains_rect(&p), "{edge:?}");
         }
@@ -564,8 +634,8 @@ mod tests {
     fn panel_is_clamped_horizontally_in_a_narrow_work_area() {
         let narrow = Rect::new(0., 0., 440., 800.);
         let seat = Rect::new(396., 100., AVATAR, AVATAR);
-        let p = panel_rect(narrow, seat, Edge::Right);
-        // The natural x (-10) is outside the inset, so it is pushed to the inset.
+        let p = panel_rect(narrow, (80., 380.), seat, Edge::Right);
+        // The natural x is outside the inset, so it is pushed to the inset.
         assert_eq!(p.x, MARGIN);
         assert!(narrow.contains_rect(&p));
     }
@@ -573,45 +643,85 @@ mod tests {
     #[test]
     fn panel_in_a_tiny_work_area_anchors_to_the_top_left_inset() {
         let tiny = Rect::new(0., 0., 300., 300.);
-        let p = panel_rect(tiny, Rect::new(250., 100., AVATAR, AVATAR), Edge::Right);
+        let seat = Rect::new(250., 100., AVATAR, AVATAR);
+        let p = panel_rect(tiny, (80., 380.), seat, Edge::Right);
         assert_eq!((p.x, p.y), (MARGIN, MARGIN));
     }
 
-    fn ghost_fixture(edge: Edge) -> (Rect, Rect) {
+    fn drop_fixture(edge: Edge) -> (Rect, Rect, (f32, f32)) {
         let dock = dock_rect(WORK, edge, 0.5, 3, 1.);
         let seat = seat_of(dock, 1);
-        (seat, panel_rect(WORK, seat, edge))
+        let rail = rail_of(dock);
+        let room = (rail.0 + SIDE_PAD, rail.1 - SIDE_PAD);
+        (seat, panel_rect(WORK, rail, seat, edge), room)
     }
 
     #[test]
-    fn ghost_starts_at_the_seat_and_ends_at_the_panel() {
+    fn the_droplet_starts_as_the_seat_and_ends_as_the_panel() {
         for edge in [Edge::Left, Edge::Right] {
-            let (seat, panel) = ghost_fixture(edge);
-            assert_eq!(ghost_rect(seat, panel, 0.), seat, "{edge:?}");
-            assert_eq!(ghost_rect(seat, panel, 1.), panel, "{edge:?}");
+            let (seat, panel, room) = drop_fixture(edge);
+            let (start, r0) = drop_rect(seat, panel, edge, room, 0., 0.);
+            assert!(rect_close(start, seat), "{edge:?} {start:?}");
+            assert!((r0 - SLOT / 2.).abs() < 1e-3, "{r0}");
+            let (end, r1) = drop_rect(seat, panel, edge, room, 1., 0.);
+            assert!(rect_close(end, panel), "{edge:?} {end:?}");
+            assert!((r1 - PANEL_RADIUS).abs() < 1e-3, "{r1}");
+            // A closing droplet also ends at the seat.
+            let (shut, _) = drop_rect(seat, panel, edge, room, 0., 1.);
+            assert!(rect_close(shut, seat), "{edge:?} {shut:?}");
         }
     }
 
+    fn rect_close(a: Rect, b: Rect) -> bool {
+        (a.x - b.x).abs() < 1e-3
+            && (a.y - b.y).abs() < 1e-3
+            && (a.w - b.w).abs() < 1e-3
+            && (a.h - b.h).abs() < 1e-3
+    }
+
     #[test]
-    fn ghost_grows_monotonically() {
+    fn the_droplet_reaches_the_panels_rail_side_edge_at_the_end_of_the_slide() {
+        let (seat, panel, room) = drop_fixture(Edge::Right);
+        let (g, _) = drop_rect(seat, panel, Edge::Right, room, SLIDE_END, 0.);
+        assert!((g.right() - panel.right()).abs() < 1e-3, "{g:?}");
+        // The height has reached the rail's room by then, not the panel's.
+        assert!((g.y - room.0).abs() < 1e-3 && (g.bottom() - room.1).abs() < 1e-3);
+        let (seat, panel, room) = drop_fixture(Edge::Left);
+        let (g, _) = drop_rect(seat, panel, Edge::Left, room, SLIDE_END, 0.);
+        assert!((g.x - panel.x).abs() < 1e-3, "{g:?}");
+    }
+
+    #[test]
+    fn the_droplet_grows_monotonically_while_opening() {
         for edge in [Edge::Left, Edge::Right] {
-            let (seat, panel) = ghost_fixture(edge);
-            let mut prev = ghost_rect(seat, panel, 0.);
-            for i in 1..=20 {
-                let g = ghost_rect(seat, panel, i as f32 / 20.);
-                assert!(g.w >= prev.w && g.h >= prev.h, "{edge:?} step {i}");
+            let (seat, panel, room) = drop_fixture(edge);
+            let mut prev = drop_rect(seat, panel, edge, room, 0., 0.).0;
+            for i in 1..=40 {
+                let (g, r) = drop_rect(seat, panel, edge, room, i as f32 / 40., 0.);
+                assert!(g.w >= prev.w - 1e-3 && g.h >= prev.h - 1e-3, "{edge:?} {i}");
+                assert!((SLOT / 2. - 1e-3..=PANEL_RADIUS + 1e-3).contains(&r), "{r}");
                 prev = g;
             }
         }
     }
 
     #[test]
-    fn ghost_keeps_the_seat_side_edge_between_seat_and_panel() {
-        let (seat, panel) = ghost_fixture(Edge::Right);
-        let g = ghost_rect(seat, panel, 0.5);
+    fn the_closing_droplet_stops_at_a_seat_sized_zone_and_narrows_sooner() {
+        let (seat, panel, room) = drop_fixture(Edge::Right);
+        let (open, _) = drop_rect(seat, panel, Edge::Right, room, SLIDE_END, 0.);
+        let (shut, _) = drop_rect(seat, panel, Edge::Right, room, SLIDE_END, 1.);
+        assert!((shut.h - 2.2 * seat.h).abs() < 1e-3, "{shut:?}");
+        assert!(shut.h < open.h);
+        assert!(shut.w < open.w, "p^1.7 narrows sooner than p");
+    }
+
+    #[test]
+    fn the_droplet_keeps_the_screen_side_edge_between_seat_and_panel() {
+        let (seat, panel, room) = drop_fixture(Edge::Right);
+        let (g, _) = drop_rect(seat, panel, Edge::Right, room, 0.2, 0.);
         assert!(g.right() <= seat.right() && g.right() >= panel.right());
-        let (seat, panel) = ghost_fixture(Edge::Left);
-        let g = ghost_rect(seat, panel, 0.5);
+        let (seat, panel, room) = drop_fixture(Edge::Left);
+        let (g, _) = drop_rect(seat, panel, Edge::Left, room, 0.2, 0.);
         assert!(g.x >= seat.x && g.x <= panel.x);
     }
 

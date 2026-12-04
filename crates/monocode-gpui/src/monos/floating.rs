@@ -3,7 +3,9 @@
 //! touching the workspace window's selection.
 use super::chief_ui::CHIEF_ID;
 use super::*;
-use gpui::{Bounds, WindowBounds, WindowKind, WindowOptions, point, size};
+use gpui::{
+    Bounds, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, point, size,
+};
 /// A 384pt conversation plus the 56pt Mono rail beside it (the dock panel is
 /// the conversation only: 384pt).
 const WIDTH: f32 = 440.;
@@ -519,7 +521,9 @@ impl gpui::Render for Floating {
         div()
             .id("floating-mono")
             .size_full()
-            .bg(shell_fill())
+            // The dock panel's window is transparent: its card paints the one
+            // dock fill with rounded corners and nothing around it.
+            .when(!docked, |d| d.bg(shell_fill()))
             .text_color(content(1.))
             .font_family(crate::fonts::UI)
             .on_action(
@@ -541,7 +545,7 @@ impl gpui::Render for Floating {
                 // around the chat, never the chat itself.
                 div()
                     .size_full()
-                    .bg(black(if light { 0.05 } else { 0.28 }))
+                    .when(!docked, |d| d.bg(black(if light { 0.05 } else { 0.28 })))
                     .flex()
                     .when(!docked, |d| d.child(self.rail(roster, cx)))
                     .child(
@@ -550,12 +554,17 @@ impl gpui::Render for Floating {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .my(px(6.))
-                            .mr(px(6.))
-                            .when(docked, |d| d.ml(px(6.)))
-                            .rounded(px(10.))
+                            // The dock panel is the dock's own fill with a 24 radius,
+                            // no frame and no lighter card (the owner asked on
+                            // 2026-12-05 for openbot's look).
+                            .when(!docked, |d| {
+                                d.my(px(6.)).mr(px(6.)).rounded(px(10.)).bg(floating_fill())
+                            })
+                            .when(docked, |d| {
+                                d.rounded(px(crate::agent_dock::placement::PANEL_RADIUS))
+                                    .bg(crate::agent_dock::look::dock_fill())
+                            })
                             .overflow_hidden()
-                            .bg(floating_fill())
                             .when_some(mono.clone(), |d, mono| {
                                 d.child(self.header(&mono, &state, busy, cx))
                             })
@@ -842,7 +851,8 @@ impl Monos {
             kind: WindowKind::PopUp,
             is_minimizable: false,
             display_id: dock.display,
-            window_background: crate::theme::window_backdrop(!is_light()),
+            // Transparent: the card's rounded corners show what is behind them.
+            window_background: WindowBackgroundAppearance::Transparent,
             app_id: Some("app.zptah.desktop.mono-chat".into()),
             ..Default::default()
         };
@@ -851,7 +861,10 @@ impl Monos {
             let window_owner = owner.clone();
             let result = cx.open_window(options, |window, cx| {
                 #[cfg(all(target_os = "macos", not(test)))]
-                crate::traffic_lights::floating_panel(window, true);
+                {
+                    crate::traffic_lights::floating_panel(window, true);
+                    crate::traffic_lights::no_shadow(window);
+                }
                 // Transparent from its first frame, so the swap with the ghost frame costs nothing.
                 if dock.start_hidden {
                     crate::agent_dock::platform::platform().set_alpha(window, 0.);

@@ -24,8 +24,8 @@ use super::placement::{
 use super::status::{Badge, DockState};
 use crate::monos::avatar::avatar_fill;
 use gpui::{
-    AnyElement, App, Context, Hsla, IntoElement, MouseButton, MouseDownEvent, ParentElement,
-    Render, ScrollHandle, Styled, Window, canvas, div, hsla, point, prelude::*, px, rgb,
+    AnyElement, App, Context, IntoElement, MouseButton, MouseDownEvent, ParentElement, Render,
+    ScrollHandle, Styled, Window, canvas, div, point, prelude::*, px, rgb,
 };
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -453,14 +453,6 @@ impl DockView {
 
 fn reduced_motion(cx: &App) -> Reduced {
     Reduced::new(cx.reduce_motion())
-}
-
-pub(crate) fn ring() -> Hsla {
-    if crate::theme::is_light() {
-        hsla(0., 0., 0., 0.18)
-    } else {
-        hsla(0., 0., 1., 0.22)
-    }
 }
 
 /// The pointer's y on the display: the window's own top plus the pointer's

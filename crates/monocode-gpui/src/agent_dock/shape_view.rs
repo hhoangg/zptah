@@ -4,24 +4,18 @@
 //! `platform::GHOST_LEVEL`), so the dock covers the neck's seat end and the
 //! panel's content is never clipped by the shape.
 //!
-//! One `canvas` paints everything. An outline is painted first, slightly
-//! larger than the shapes, and the fills go on top, so the outline shows only
-//! around the outside of the joined shape: no hairline between the body and the
-//! neck. The window is sized to the content (see `neck::scene`), so everything
-//! is drawn relative to the window's origin.
+//! One `canvas` paints everything, in the one fill, with no outline: the
+//! panel, the neck and the rail read as a single shape, like openbot's agent
+//! dock (the owner asked for that on 2026-12-05). The window is sized to the
+//! content (see `neck::scene`), so everything is drawn relative to the
+//! window's origin.
 use super::look;
 use super::neck::{Neck, Scene};
 use super::placement::{Point, Rect};
-use super::view::ring;
 use gpui::{
     Bounds, Context, Hsla, IntoElement, ParentElement, PathBuilder, Pixels, Render, Styled, Window,
     canvas, div, fill, point, prelude::*, px, size,
 };
-
-/// The body's corner radius, as the panel's card has.
-const BODY_RADIUS_PX: f32 = 12.;
-/// How far the outline reaches outside the fill.
-const OUTLINE_PX: f32 = 1.;
 
 /// The fill of the whole shape: `look::dock_fill()`, the single source of the
 /// dock's colour, forced opaque so the body and the neck overlap with no darker
@@ -86,46 +80,60 @@ impl Render for GhostView {
     }
 }
 
-/// Paints the outline, then the fills of the body and the neck.
+/// Paints the body and the neck, both in the shape's fill.
 fn paint_shape(scene: &Scene, origin: gpui::Point<Pixels>, ox: f32, oy: f32, window: &mut Window) {
     let at = |p: Point| origin + point(px(p.x - ox), px(p.y - oy));
-    for (grow, color) in [(OUTLINE_PX, ring()), (0., shape_fill())] {
-        if let Some(body) = scene.body {
-            let bounds = Bounds {
-                origin: at(Point {
-                    x: body.x - grow,
-                    y: body.y - grow,
-                }),
-                size: size(px(body.w + 2. * grow), px(body.h + 2. * grow)),
-            };
-            window.paint_quad(fill(bounds, color).corner_radii(px(BODY_RADIUS_PX + grow)));
-        }
-        if let Some(neck) = &scene.neck {
-            paint_neck(neck, grow, color, &at, window);
-        }
+    let color = shape_fill();
+    if let Some(body) = scene.body {
+        let bounds = Bounds {
+            origin: at(Point {
+                x: body.x,
+                y: body.y,
+            }),
+            size: size(px(body.w), px(body.h)),
+        };
+        window.paint_quad(fill(bounds, color).corner_radii(px(scene.radius)));
+    }
+    if let Some(neck) = &scene.neck {
+        paint_neck(neck, color, &at, window);
     }
 }
 
-/// Fills the neck's bridge in `color`, grown by `grow` px on its two curved
-/// sides (the ends stay put: one is under the seat, the other inside the body).
+/// Fills the neck's hourglass in `color`: its two ends run into the panel and
+/// into the rail, which are the same fill.
 fn paint_neck(
     neck: &Neck,
-    grow: f32,
     color: Hsla,
     at: &impl Fn(Point) -> gpui::Point<Pixels>,
     window: &mut Window,
 ) {
-    let lift = |p: Point, by: f32| Point {
-        x: p.x,
-        y: p.y + by,
-    };
-    let top = neck.top_curve().map(|p| lift(p, -grow));
-    let bottom = neck.bottom_curve().map(|p| lift(p, grow));
+    let [top_a, top_b] = neck.top_curves();
+    let [bottom_a, bottom_b] = neck.bottom_curves();
+    let (panel_in, rail_in) = (neck.panel_inner_x(), neck.rail_inner_x());
+    let (top_y, bottom_y) = (top_a[0].y, bottom_a[0].y);
     let mut path = PathBuilder::fill();
-    path.move_to(at(top[0]));
-    path.cubic_bezier_to(at(top[3]), at(top[1]), at(top[2]));
-    path.line_to(at(bottom[3]));
-    path.cubic_bezier_to(at(bottom[0]), at(bottom[2]), at(bottom[1]));
+    path.move_to(at(Point {
+        x: panel_in,
+        y: top_y,
+    }));
+    path.line_to(at(top_a[0]));
+    path.cubic_bezier_to(at(top_a[3]), at(top_a[1]), at(top_a[2]));
+    path.cubic_bezier_to(at(top_b[3]), at(top_b[1]), at(top_b[2]));
+    path.line_to(at(Point {
+        x: rail_in,
+        y: top_y,
+    }));
+    path.line_to(at(Point {
+        x: rail_in,
+        y: bottom_y,
+    }));
+    path.line_to(at(bottom_b[3]));
+    path.cubic_bezier_to(at(bottom_b[0]), at(bottom_b[2]), at(bottom_b[1]));
+    path.cubic_bezier_to(at(bottom_a[0]), at(bottom_a[2]), at(bottom_a[1]));
+    path.line_to(at(Point {
+        x: panel_in,
+        y: bottom_y,
+    }));
     path.close();
     if let Ok(path) = path.build() {
         window.paint_path(path, color);
