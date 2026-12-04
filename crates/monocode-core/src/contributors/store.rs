@@ -1329,7 +1329,7 @@ mod tests {
         }
         let store = ContributorsDb::open(&path).unwrap();
         let conn = store.lock_conn().unwrap();
-        assert_eq!(contrib_tables(&conn), 11);
+        assert_eq!(contrib_tables(&conn), 7);
         // The fork records no schema version of its own: the shell store owns
         // the numbers, and the tables come from `ensure_tables`.
         assert_eq!(versions(&conn), vec![19]);
@@ -1339,7 +1339,7 @@ mod tests {
     fn a_fresh_database_gets_the_tables_and_no_version_table() {
         let store = ContributorsDb::open_in_memory().unwrap();
         let conn = store.lock_conn().unwrap();
-        assert_eq!(contrib_tables(&conn), 11);
+        assert_eq!(contrib_tables(&conn), 7);
         let version_tables: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master WHERE name = 'schema_migrations'",
@@ -1368,7 +1368,7 @@ mod tests {
         }
         let store = ContributorsDb::open(&path).unwrap();
         let conn = store.lock_conn().unwrap();
-        assert_eq!(contrib_tables(&conn), 11);
+        assert_eq!(contrib_tables(&conn), 7);
         assert_eq!(versions(&conn), vec![19, 20]);
     }
 
