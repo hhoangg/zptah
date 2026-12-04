@@ -231,8 +231,14 @@ impl AgentDock {
 
     /// True once after a drag: the click that ends it is not a seat click.
     pub(crate) fn swallow_click(&mut self) -> bool {
-        let active = self.drag.session.as_ref().is_some_and(Drag::is_active);
-        std::mem::take(&mut self.drag.suppress_click) || active
+        // A drag still held counts; one already released (settling) does not,
+        // or the next real click would be swallowed too.
+        let held = self
+            .drag
+            .session
+            .as_ref()
+            .is_some_and(|d| d.is_active() && !d.is_released());
+        std::mem::take(&mut self.drag.suppress_click) || held
     }
 
     pub(crate) fn drag_press(&mut self, pointer_y: f32) {
@@ -465,8 +471,9 @@ mod tests {
     }
 
     /// Moves the pointer so the dock should rest `by` px from where it was
-    /// pressed, in `steps` equal moves, with the window following (the shown y
-    /// is what the next pointer position is measured against).
+    /// pressed, in `steps` equal moves, with the window following (its applied
+    /// top is what the next pointer position is measured against; the stretch
+    /// is left out here).
     fn drag_by(d: &mut Drag, grab: f32, by: f32, steps: usize) {
         let start = d.y();
         for i in 1..=steps {
@@ -474,6 +481,7 @@ mod tests {
             // Pointer in the window = where it is on the display minus the shown y.
             let pointer = want + grab - d.y();
             d.pointer_moved(pointer, FRAME, FULL);
+            d.set_frame_top(d.y());
         }
     }
 
