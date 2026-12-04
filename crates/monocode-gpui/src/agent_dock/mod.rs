@@ -1220,12 +1220,13 @@ fn open_seat(
     }
 }
 
-/// The dock shape's vertical extent: below the handle zone, down to the
-/// dock's bottom.
+/// The dock band's vertical extent: from its top end (below the top flare
+/// zone) to its bottom end (above the handle zone). The neck keeps clear of
+/// the rounded corners at both ends.
 fn shape_span(geometry: &Geometry) -> (f32, f32) {
     (
-        geometry.dock.y + placement::HANDLE_ZONE * geometry.scale,
-        geometry.dock.bottom(),
+        geometry.dock.y + placement::FLARE * geometry.scale,
+        geometry.dock.bottom() - placement::HANDLE_ZONE * geometry.scale,
     )
 }
 

@@ -5,12 +5,18 @@ use serde::{Deserialize, Serialize};
 /// One seat button (the slot) and its avatar at 100 percent.
 pub(crate) const SLOT: f32 = 44.;
 pub(crate) const AVATAR: f32 = 40.;
-/// The strip above the shape that holds the drag handle, at 100 percent.
-pub(crate) const HANDLE_ZONE: f32 = 16.;
-/// Padding inside the shape above the first seat and below the last one.
-pub(crate) const SHAPE_PAD: f32 = 8.;
-/// Space on each side of a seat inside the shape. It holds the open-seat
-/// indicator and room for the open avatar's 1.12 scale.
+/// The flare zone above the band's top end, at 100 percent: the concave
+/// fillet that melts the band into the screen edge, meeting it this far
+/// beyond the band end (the rail follows openbot's profile, see `look`).
+pub(crate) const FLARE: f32 = 24.;
+/// The strip below the band's bottom end, at 100 percent. It holds the bottom
+/// flare (`FLARE` of it) and the drag handle arc, which reaches 35 px below the
+/// band end (`look::HANDLE_CENTER_BELOW`) plus half of its widest stroke.
+pub(crate) const HANDLE_ZONE: f32 = 38.;
+/// Padding inside the band above the first seat and below the last one.
+pub(crate) const SHAPE_PAD: f32 = 10.;
+/// Space on each side of a seat inside the shape. It leaves room
+/// for the open avatar's 1.12 scale.
 pub(crate) const SIDE_PAD: f32 = 10.;
 /// The dock window's width at 100 percent.
 pub(crate) const DOCK_W: f32 = SLOT + 2. * SIDE_PAD;
@@ -19,10 +25,11 @@ pub(crate) const SEAT_GAP: f32 = 10.;
 /// Distance from one seat's top to the next one's.
 pub(crate) const PITCH: f32 = SLOT + SEAT_GAP;
 /// Where the first seat starts, from the top of the dock window.
-pub(crate) const SEAT_TOP: f32 = HANDLE_ZONE + SHAPE_PAD;
-/// The dock's height is `seats * PITCH + PADDING`: the handle zone plus the
-/// padding of the shape, top and bottom, minus the gap after the last seat.
-pub(crate) const PADDING: f32 = HANDLE_ZONE + 2. * SHAPE_PAD - SEAT_GAP;
+pub(crate) const SEAT_TOP: f32 = FLARE + SHAPE_PAD;
+/// The dock's height is `seats * PITCH + PADDING`: the top flare zone, the
+/// padding of the band top and bottom, and the bottom handle zone, minus the
+/// gap after the last seat.
+pub(crate) const PADDING: f32 = FLARE + 2. * SHAPE_PAD + HANDLE_ZONE - SEAT_GAP;
 /// The dock panel: the chat card only (the tray panel adds a 56 pt Mono rail
 /// to its 384 pt, the dock panel has none: the dock is the rail), as in
 /// `monos/floating.rs`.
@@ -97,25 +104,47 @@ pub(crate) fn clamp_offset(offset: f32) -> f32 {
     }
 }
 
+/// How far the window is moved down from the middle at the default offset, so
+/// the band (not the window) is centred there: the window has a flare zone
+/// above the band and a taller handle zone below it.
+pub(crate) fn centre_lean(scale: f32) -> f32 {
+    (HANDLE_ZONE - FLARE) / 2. * scale
+}
+
 /// The y of a dock of height `dock_h` for `offset`. With no travel room (the
-/// dock fills the work area, or is taller) the offset is ignored.
-pub(crate) fn offset_to_y(work: Rect, dock_h: f32, offset: f32) -> f32 {
+/// dock fills the work area, or is taller) the offset is ignored. The offset
+/// still runs `0..=1` from the work area's top to its bottom, but `0.5` lands
+/// `lean` px below the middle (see `centre_lean`): the two halves are linear.
+pub(crate) fn offset_to_y(work: Rect, dock_h: f32, lean: f32, offset: f32) -> f32 {
     let travel = work.h - dock_h;
     if travel <= 0. {
-        work.y
-    } else {
-        work.y + clamp_offset(offset) * travel
+        return work.y;
     }
+    let mid = travel / 2. + lean.clamp(0., travel / 2.);
+    let o = clamp_offset(offset);
+    work.y
+        + if o <= 0.5 {
+            2. * o * mid
+        } else {
+            mid + (2. * o - 1.) * (travel - mid)
+        }
 }
 
 /// The inverse of `offset_to_y`, clamped to `0..=1`. Used when a drag ends.
-pub(crate) fn y_to_offset(work: Rect, dock_h: f32, y: f32) -> f32 {
+pub(crate) fn y_to_offset(work: Rect, dock_h: f32, lean: f32, y: f32) -> f32 {
     let travel = work.h - dock_h;
     if travel <= 0. {
-        DEFAULT_OFFSET
-    } else {
-        clamp_offset((y - work.y) / travel)
+        return DEFAULT_OFFSET;
     }
+    let mid = travel / 2. + lean.clamp(0., travel / 2.);
+    let d = y - work.y;
+    clamp_offset(if d <= mid {
+        if mid <= 0. { 0. } else { d / mid / 2. }
+    } else if travel - mid <= 0. {
+        1.
+    } else {
+        0.5 + (d - mid) / (travel - mid) / 2.
+    })
 }
 
 /// The dock window rect. Height is `seats * PITCH + PADDING`, scaled, and at
@@ -127,13 +156,24 @@ pub(crate) fn dock_rect(
     seat_count: usize,
     scale: f32,
 ) -> Rect {
-    let w = (DOCK_W * scale).min(work.w);
+    // On the right edge the width is a whole number of points, rounded up: a
+    // fractional width (76.8 at 120 percent) puts the window's origin between
+    // pixels and leaves the fill short of the screen edge. The extra is on the
+    // screen side (the seats are placed from the window's left side), so the
+    // distance from the seats to the panel does not change. On the left edge
+    // the origin is the work area's, so the exact width is kept.
+    let exact = DOCK_W * scale;
+    let w = match edge {
+        Edge::Right => exact.ceil(),
+        Edge::Left => exact,
+    }
+    .min(work.w);
     let h = ((seat_count as f32 * PITCH + PADDING) * scale).min(work.h);
     let x = match edge {
         Edge::Left => work.x,
         Edge::Right => work.right() - w,
     };
-    Rect::new(x, offset_to_y(work, h, offset), w, h)
+    Rect::new(x, offset_to_y(work, h, centre_lean(scale), offset), w, h)
 }
 
 /// The rect of the seat at `index` in the dock window `dock`: the view puts the
@@ -141,12 +181,16 @@ pub(crate) fn dock_rect(
 /// `PITCH` per seat, minus how far the column is scrolled (`scroll`, px, 0 at
 /// the top; negative is treated as 0), and `SIDE_PAD` in from the side.
 /// `index` is fractional while a seat moves. A seat that the column has
-/// scrolled out of view is clamped to the shape, so the ghost still leaves
-/// from the dock's edge and never from the handle zone above it.
+/// scrolled out of view is clamped to the band, so the ghost still leaves
+/// from the band's end and never from the flare or handle zone beyond it.
 pub(crate) fn seat_rect(dock: Rect, index: f32, scale: f32, scroll: f32) -> Rect {
     let slot = SLOT * scale;
     let y = dock.y + SEAT_TOP * scale + index * PITCH * scale - scroll.max(0.);
-    let y = clamp_lo(y, dock.y + HANDLE_ZONE * scale, dock.bottom() - slot);
+    let y = clamp_lo(
+        y,
+        dock.y + FLARE * scale,
+        dock.bottom() - HANDLE_ZONE * scale - slot,
+    );
     Rect::new(
         dock.x + SIDE_PAD * scale,
         y,
@@ -230,9 +274,9 @@ mod tests {
         assert_eq!(seat_rect(dock, 2., 1., 0.).y, 100. + SEAT_TOP + 2. * PITCH);
         // The seat sits centered in the dock's width.
         assert_eq!(first.x - dock.x, dock.right() - first.right());
-        // A seat scrolled below the dock sits at its bottom edge.
+        // A seat scrolled below the dock sits at the band's bottom end.
         let far = seat_rect(dock, 50., 1., 0.);
-        assert_eq!(far.bottom(), dock.bottom());
+        assert_eq!(far.bottom(), dock.bottom() - HANDLE_ZONE);
         assert!(dock.contains_rect(&far));
         // Scaled.
         let big = Rect::new(900., 0., DOCK_W * 1.4, (3. * PITCH + PADDING) * 1.4);
@@ -253,20 +297,41 @@ mod tests {
             seat_rect(dock, 2., 1., 2. * PITCH).y,
             seat_rect(dock, 0., 1., 0.).y
         );
-        // Scrolled above the dock: clamped to the shape's top, not the handle zone.
-        assert_eq!(seat_rect(dock, 0., 1., 3. * PITCH).y, dock.y + HANDLE_ZONE);
+        // Scrolled above the dock: clamped to the band's top, not the flare zone.
+        assert_eq!(seat_rect(dock, 0., 1., 3. * PITCH).y, dock.y + FLARE);
         let big = Rect::new(900., 0., DOCK_W * 1.4, 800.);
         assert!(
-            (seat_rect(big, 0., 1.4, 1000.).y - HANDLE_ZONE * 1.4).abs() < 1e-3,
-            "scaled shape top"
+            (seat_rect(big, 0., 1.4, 1000.).y - FLARE * 1.4).abs() < 1e-3,
+            "scaled band top"
         );
-        // Below: clamped to the bottom edge.
-        assert_eq!(seat_rect(dock, 40., 1., 0.).bottom(), dock.bottom());
+        // Below: clamped to the band's bottom end.
+        assert_eq!(
+            seat_rect(dock, 40., 1., 0.).bottom(),
+            dock.bottom() - HANDLE_ZONE
+        );
         // Scaled.
         let got = seat_rect(big, 3., 1.4, 40.).y;
         assert!((got - (SEAT_TOP * 1.4 + 3. * PITCH * 1.4 - 40.)).abs() < 1e-3);
         // A negative scroll (overscroll) counts as 0.
         assert_eq!(seat_rect(dock, 1., 1., -10.), seat_rect(dock, 1., 1., 0.));
+    }
+
+    #[test]
+    fn the_rail_has_openbots_numbers_at_100_percent() {
+        // Pad 10, seat 44, pitch 54, width 64; the band is 54n + 10 tall and a
+        // 24 px flare zone sits above it, the handle zone below it.
+        assert_eq!((SHAPE_PAD, SLOT, PITCH, DOCK_W), (10., 44., 54., 64.));
+        assert_eq!(SEAT_TOP, FLARE + SHAPE_PAD);
+        for n in [1_usize, 3, 5] {
+            let dock = dock_rect(Rect::new(0., 0., 1440., 2000.), Edge::Right, 0., n, 1.);
+            let band = dock.h - FLARE - HANDLE_ZONE;
+            assert_eq!(band, 54. * n as f32 + 10.);
+            // The first seat is 10 below the band's top, the last 10 above its end.
+            let first = seat_rect(dock, 0., 1., 0.);
+            let last = seat_rect(dock, (n - 1) as f32, 1., 0.);
+            assert_eq!(first.y - (dock.y + FLARE), 10.);
+            assert_eq!(dock.bottom() - HANDLE_ZONE - last.bottom(), 10.);
+        }
     }
 
     #[test]
@@ -291,6 +356,23 @@ mod tests {
     }
 
     #[test]
+    fn the_right_window_is_a_whole_number_of_points_wide_and_touches_the_screen_edge() {
+        for scale in [0.7_f32, 1., 1.2, 1.4] {
+            let r = dock_rect(WORK, Edge::Right, 0.5, 3, scale);
+            assert_eq!(r.w, (DOCK_W * scale).ceil(), "{scale}");
+            assert_eq!(r.w.fract(), 0.);
+            assert_eq!(r.right(), WORK.right());
+            assert_eq!(r.x.fract(), 0., "an origin on a whole point");
+            // The seat keeps its pad from the inner side.
+            let seat = seat_rect(r, 0., scale, 0.);
+            assert!((seat.x - r.x - SIDE_PAD * scale).abs() < 1e-3);
+            let left = dock_rect(WORK, Edge::Left, 0.5, 3, scale);
+            assert_eq!((left.x, left.w), (WORK.x, DOCK_W * scale));
+        }
+        assert_eq!(dock_rect(WORK, Edge::Right, 0.5, 3, 1.2).w, 77.);
+    }
+
+    #[test]
     fn dock_sits_on_the_right_edge() {
         let r = dock_rect(WORK, Edge::Right, 0., 3, 1.);
         assert_eq!((r.x, r.right()), (1440. - DOCK_W, 1440.));
@@ -309,9 +391,19 @@ mod tests {
     }
 
     #[test]
-    fn an_offset_of_half_centres_the_dock() {
-        let r = dock_rect(WORK, Edge::Right, 0.5, 3, 1.);
-        assert_eq!(r.center().y, WORK.center().y);
+    fn an_offset_of_half_centres_the_band_not_the_window() {
+        for scale in [0.7_f32, 1., 1.2, 1.4] {
+            let r = dock_rect(WORK, Edge::Right, 0.5, 3, scale);
+            let band_top = r.y + FLARE * scale;
+            let band_bottom = r.bottom() - HANDLE_ZONE * scale;
+            let centre = (band_top + band_bottom) / 2.;
+            assert!((centre - WORK.center().y).abs() < 1e-3, "{scale}: {centre}");
+            // The ends of the range are unchanged.
+            assert_eq!(dock_rect(WORK, Edge::Right, 0., 3, scale).y, WORK.y);
+            assert!(
+                (dock_rect(WORK, Edge::Right, 1., 3, scale).bottom() - WORK.bottom()).abs() < 1e-3
+            );
+        }
     }
 
     #[test]
@@ -329,9 +421,9 @@ mod tests {
     fn the_dock_scales_with_the_size_setting() {
         let small = dock_rect(WORK, Edge::Right, 0.5, 4, 0.7);
         let big = dock_rect(WORK, Edge::Right, 0.5, 4, 1.4);
-        assert!((small.w - DOCK_W * 0.7).abs() < 1e-3);
+        assert_eq!(small.w, (DOCK_W * 0.7).ceil());
         assert!((small.h - (4. * PITCH + PADDING) * 0.7).abs() < 1e-3);
-        assert!((big.w - DOCK_W * 1.4).abs() < 1e-3);
+        assert_eq!(big.w, (DOCK_W * 1.4).ceil());
         assert!((big.h - (4. * PITCH + PADDING) * 1.4).abs() < 1e-3);
     }
 
@@ -380,12 +472,15 @@ mod tests {
     fn y_and_offset_round_trip() {
         let h = 140.;
         for offset in [0., 0.25, 0.5, 1.] {
-            let y = offset_to_y(WORK, h, offset);
-            assert!((y_to_offset(WORK, h, y) - offset).abs() < 1e-5);
+            let y = offset_to_y(WORK, h, 0., offset);
+            assert!((y_to_offset(WORK, h, 0., y) - offset).abs() < 1e-5);
+            let lean = centre_lean(1.);
+            let y = offset_to_y(WORK, h, lean, offset);
+            assert!((y_to_offset(WORK, h, lean, y) - offset).abs() < 1e-5);
         }
-        assert_eq!(y_to_offset(WORK, h, -500.), 0.);
-        assert_eq!(y_to_offset(WORK, h, 5000.), 1.);
-        assert_eq!(y_to_offset(WORK, WORK.h, 100.), 0.5);
+        assert_eq!(y_to_offset(WORK, h, 0., -500.), 0.);
+        assert_eq!(y_to_offset(WORK, h, 0., 5000.), 1.);
+        assert_eq!(y_to_offset(WORK, WORK.h, 0., 100.), 0.5);
     }
 
     fn seat_of(dock: Rect, index: usize) -> Rect {

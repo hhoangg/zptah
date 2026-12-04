@@ -1,24 +1,34 @@
-//! The look of the dock (spec 6, owner's visual rework): ONE solid shape in the
-//! window frame color, flush against the screen edge and rounded on the inner
-//! side, with the seats on it; a drag handle arc above it; a short marker
-//! above the first temporary seat (after the saved ones); an indicator on the open seat.
+//! The look of the dock (spec 6, 9): ONE solid shape in the dock fill, flush
+//! against the screen edge, with the seats on it. Its ends follow openbot's
+//! profile (behaviour and numbers only, no code): a convex shoulder of radius
+//! 20 on the inner side, then a concave reverse fillet that flares into the
+//! screen edge, meeting it 24 px beyond the band's end, at the top and at the
+//! bottom. The drag handle is a quarter-circle arc under the bottom flare. A
+//! short marker sits above the first temporary seat (after the saved ones).
 //!
 //! Everything here is pure, so the tests need no window and no clock. Values
 //! are in px of the dock window, y grows down. A function that takes `scale`
-//! returns scaled px. The shapes are derived from circles and one cubic
-//! bezier with the parameters below; the numbers (handle strokes, marker size
-//! and offset, scales) are the owner's starting values to tune on the real dock.
+//! returns scaled px.
 use super::model::Seat;
-use super::placement::{Edge, HANDLE_ZONE, Rect, SIDE_PAD};
-use gpui::{CursorStyle, Hsla};
+use super::placement::{Edge, FLARE, HANDLE_ZONE, Rect};
+use gpui::{CursorStyle, Hsla, rgb};
 
 /// Stroke width of the handle arc at rest, on hover and while dragging.
 pub(crate) const HANDLE_STROKE: f32 = 4.;
 pub(crate) const HANDLE_STROKE_HOVER: f32 = 5.5;
 pub(crate) const HANDLE_STROKE_DRAG: f32 = 6.;
-/// How far the arc rises on hover and while dragging.
+/// How far the arc moves toward the rail (up, the handle is below it) on
+/// hover and while dragging.
 const HANDLE_LIFT_HOVER: f32 = 2.;
 const HANDLE_LIFT_DRAG: f32 = 3.;
+/// The handle arc is a quarter of a circle of this radius ...
+pub(crate) const HANDLE_RADIUS: f32 = 24.;
+/// ... whose centre is this far in from the screen edge and this far below the
+/// band's end. The arc runs from the circle's top to its screen-side point.
+pub(crate) const HANDLE_CENTER_IN: f32 = 34.5;
+pub(crate) const HANDLE_CENTER_BELOW: f32 = 35.;
+/// The width of the invisible band around the arc that takes the pointer.
+pub(crate) const HANDLE_HIT: f32 = 20.;
 
 /// The temporary-start marker: a pill above the seat, centered on it.
 pub(crate) const MARKER_W: f32 = 24.;
@@ -28,22 +38,31 @@ pub(crate) const MARKER_RISE: f32 = 6.;
 /// Distance from the seat's left side (the seat is 44 wide, so it is centered).
 pub(crate) const MARKER_INSET: f32 = 10.;
 
-/// The open-seat indicator: a thin pill centered in the side padding on the
-/// inner side of the seat, so it never touches the (scaled) avatar.
-pub(crate) const INDICATOR_W: f32 = 3.;
-pub(crate) const INDICATOR_H: f32 = 16.;
-
-/// Radius of the shape's rounded inner corners.
+/// Radius of the convex shoulder on the band's inner corners.
 pub(crate) const SHAPE_RADIUS: f32 = 20.;
 /// Points per quarter circle when the outline is flattened.
 const ARC_STEPS: usize = 10;
 /// Points of the flattened handle arc.
 const HANDLE_STEPS: usize = 16;
 
-/// The fill of the dock shape and of the badge cut-outs: the window frame
-/// color of the theme (the shell surface, made opaque).
+/// The dock fill in a dark and in a light theme (openbot's two values).
+pub(crate) const DOCK_FILL_DARK: u32 = 0x0d0d0d;
+pub(crate) const DOCK_FILL_LIGHT: u32 = 0xe8e8eb;
+
+/// The fill of the dock shape, of the badge cut-outs and of the handle: one
+/// opaque color per theme kind.
 pub(crate) fn dock_fill() -> Hsla {
-    crate::theme::background_base()
+    fill_for(crate::theme::is_light())
+}
+
+/// The dock fill for a light or a dark theme.
+pub(crate) fn fill_for(light: bool) -> Hsla {
+    rgb(if light {
+        DOCK_FILL_LIGHT
+    } else {
+        DOCK_FILL_DARK
+    })
+    .into()
 }
 
 /// The handle's state, from the pointer and the drag.
@@ -73,7 +92,7 @@ pub(crate) fn handle_stroke(state: HandleState) -> f32 {
     }
 }
 
-/// How far the arc is lifted in px at 100 percent.
+/// How far the arc moves toward the rail (up) in px at 100 percent.
 pub(crate) fn handle_lift(state: HandleState) -> f32 {
     match state {
         HandleState::Rest => 0.,
@@ -91,16 +110,20 @@ pub(crate) fn handle_cursor(dragging: bool) -> CursorStyle {
     }
 }
 
-/// The handle's hit zone in the dock window of `width` px.
-pub(crate) fn handle_rect(width: f32, scale: f32) -> Rect {
-    Rect::new(0., 0., width, HANDLE_ZONE * scale)
+/// The handle's strip in the dock window of `width` by `height` px: the zone
+/// below the band's bottom end. Its y is where the band ends; `handle_polyline`
+/// and `handle_hit_rect` are in this strip's coordinates.
+pub(crate) fn handle_zone(width: f32, height: f32, scale: f32) -> Rect {
+    let h = (HANDLE_ZONE * scale).min(height);
+    Rect::new(0., height - h, width, h)
 }
 
-/// The shape in a dock window of `width` by `height` px: the whole window
-/// below the handle zone, so it touches the screen edge on its whole side.
+/// The shape in a dock window of `width` by `height` px: the band and a flare
+/// zone at each end, so it touches the screen edge on its whole side. Below
+/// it lies the rest of the handle zone.
 pub(crate) fn shape_rect(width: f32, height: f32, scale: f32) -> Rect {
-    let top = (HANDLE_ZONE * scale).min(height);
-    Rect::new(0., top, width, height - top)
+    let below = ((HANDLE_ZONE - FLARE) * scale).min(height);
+    Rect::new(0., 0., width, height - below)
 }
 
 fn mirror(x: f32, width: f32, edge: Edge) -> f32 {
@@ -110,24 +133,39 @@ fn mirror(x: f32, width: f32, edge: Edge) -> f32 {
     }
 }
 
-/// The outline of a shape `width` by `height` px: straight and flush on the
-/// screen-edge side, a quarter circle of `radius` on each inner corner. Points
-/// run around the shape, in local coordinates; the path closes by itself.
-pub(crate) fn shape_outline(width: f32, height: f32, radius: f32, edge: Edge) -> Vec<[f32; 2]> {
-    let r = radius.min(width).min(height / 2.).max(0.);
+/// The outline of a shape `width` by `height` px that includes a `flare` zone
+/// at each end: from the screen edge a concave quarter circle of radius
+/// `flare` curves in to the band's end line, the line runs to the inner side,
+/// a convex quarter circle of `radius` turns down the inner side, and the
+/// bottom end mirrors the top. Points run around the shape, in local
+/// coordinates; the path closes by itself along the screen edge.
+pub(crate) fn shape_outline(
+    width: f32,
+    height: f32,
+    radius: f32,
+    flare: f32,
+    edge: Edge,
+) -> Vec<[f32; 2]> {
+    let f = flare.min(width).min(height / 2.).max(0.);
+    let r = radius.min(width - f).min((height - 2. * f) / 2.).max(0.);
     // Built for the right edge (inner side on the left), then mirrored.
-    let mut points = vec![[width, 0.]];
-    let corner = |points: &mut Vec<[f32; 2]>, cx: f32, cy: f32, from_deg: f32| {
-        for i in 0..=ARC_STEPS {
-            let a = (from_deg - 90. * i as f32 / ARC_STEPS as f32).to_radians();
-            points.push([cx + r * a.cos(), cy + r * a.sin()]);
-        }
-    };
-    // Top inner corner: from the top side round to the inner side.
-    corner(&mut points, r, r, 270.);
-    // Bottom inner corner: from the inner side round to the bottom side.
-    corner(&mut points, r, height - r, 180.);
-    points.push([width, height]);
+    let mut points = Vec::new();
+    // A quarter circle around (cx, cy) of `rad`, from `from_deg` by `sweep`.
+    let arc =
+        |points: &mut Vec<[f32; 2]>, cx: f32, cy: f32, rad: f32, from_deg: f32, sweep: f32| {
+            for i in 0..=ARC_STEPS {
+                let a = (from_deg + sweep * i as f32 / ARC_STEPS as f32).to_radians();
+                points.push([cx + rad * a.cos(), cy + rad * a.sin()]);
+            }
+        };
+    // Top flare: from the screen edge at the window's top to the band's end.
+    arc(&mut points, width - f, 0., f, 0., 90.);
+    // Top shoulder: from the band's end line round to the inner side.
+    arc(&mut points, r, f + r, r, 270., -90.);
+    // Bottom shoulder: from the inner side round to the band's end line.
+    arc(&mut points, r, height - f - r, r, 180., -90.);
+    // Bottom flare: from the band's end line out to the screen edge.
+    arc(&mut points, width - f, height, f, 270., 90.);
     if edge == Edge::Left {
         for p in &mut points {
             p[0] = mirror(p[0], width, edge);
@@ -136,34 +174,83 @@ pub(crate) fn shape_outline(width: f32, height: f32, radius: f32, edge: Edge) ->
     points
 }
 
-/// Where the arch's two feet stand on the shape's top edge, as fractions of the
-/// width: the inner foot is past the rounded corner, the edge foot is far enough
-/// from the screen edge that its round cap is not clipped.
-const ARCH_INNER_FOOT: f32 = 0.4;
-const ARCH_EDGE_FOOT: f32 = 0.86;
-
-/// The control points of the handle arc in a zone `width` by `zone_h` px: an
-/// arch standing on the shape's top edge (both feet at `y = zone_h`), on the
-/// straight part of that edge, with its crest in the zone. `lift` raises the
-/// crest.
-pub(crate) fn handle_arc(width: f32, zone_h: f32, lift: f32, edge: Edge) -> [[f32; 2]; 4] {
-    let crest = zone_h * 0.25 - lift;
-    let (a, b) = (width * ARCH_INNER_FOOT, width * ARCH_EDGE_FOOT);
-    let pts = [[a, zone_h], [a, crest], [b, crest], [b, zone_h]];
-    pts.map(|p| [mirror(p[0], width, edge), p[1]])
-}
-
-/// The arc flattened into a polyline, for stroking.
-pub(crate) fn handle_polyline(arc: [[f32; 2]; 4]) -> Vec<[f32; 2]> {
+/// The handle arc flattened into a polyline for stroking, in the handle
+/// strip's coordinates (origin at the band's end line, see `handle_zone`), for
+/// a window `width` px wide. A quarter circle from its top to its screen-side
+/// point; `lift` (px at 100 percent) moves it toward the rail.
+pub(crate) fn handle_polyline(width: f32, scale: f32, lift: f32, edge: Edge) -> Vec<[f32; 2]> {
+    let (r, cy) = (HANDLE_RADIUS * scale, (HANDLE_CENTER_BELOW - lift) * scale);
+    let cx = width - HANDLE_CENTER_IN * scale;
     (0..=HANDLE_STEPS)
         .map(|i| {
-            let t = i as f32 / HANDLE_STEPS as f32;
-            let u = 1. - t;
-            let w = [u * u * u, 3. * u * u * t, 3. * u * t * t, t * t * t];
-            let mix = |k: usize| (0..4).map(|j| w[j] * arc[j][k]).sum::<f32>();
-            [mix(0), mix(1)]
+            let a = (-90. + 90. * i as f32 / HANDLE_STEPS as f32).to_radians();
+            [mirror(cx + r * a.cos(), width, edge), cy + r * a.sin()]
         })
         .collect()
+}
+
+/// The pointer's hit area of the handle in the strip's coordinates: the box
+/// of the resting arc widened by half of `HANDLE_HIT` on every side, kept
+/// inside the strip.
+pub(crate) fn handle_hit_rect(width: f32, zone_h: f32, scale: f32, edge: Edge) -> Rect {
+    let line = handle_polyline(width, scale, 0., edge);
+    let fold =
+        |k: usize, f: fn(f32, f32) -> f32, init: f32| line.iter().map(|p| p[k]).fold(init, f);
+    let pad = HANDLE_HIT / 2. * scale;
+    let x0 = (fold(0, f32::min, f32::MAX) - pad).max(0.);
+    let x1 = (fold(0, f32::max, f32::MIN) + pad).min(width);
+    let y0 = (fold(1, f32::min, f32::MAX) - pad).max(0.);
+    let y1 = (fold(1, f32::max, f32::MIN) + pad).min(zone_h);
+    Rect::new(x0, y0, (x1 - x0).max(0.), (y1 - y0).max(0.))
+}
+
+/// Whether `p` (strip coordinates, see `handle_polyline`) is within the
+/// handle's hit band: `HANDLE_HIT / 2` px of the arc on each side.
+pub(crate) fn handle_hit(width: f32, scale: f32, edge: Edge, p: [f32; 2]) -> bool {
+    let line = handle_polyline(width, scale, 0., edge);
+    let reach = HANDLE_HIT / 2. * scale;
+    line.windows(2)
+        .any(|seg| segment_distance(seg[0], seg[1], p) <= reach)
+}
+
+/// Distance from `p` to the segment `a`-`b`.
+fn segment_distance(a: [f32; 2], b: [f32; 2], p: [f32; 2]) -> f32 {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let len2 = dx * dx + dy * dy;
+    let t = if len2 <= 0. {
+        0.
+    } else {
+        (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2).clamp(0., 1.)
+    };
+    let (cx, cy) = (a[0] + t * dx, a[1] + t * dy);
+    ((p[0] - cx).powi(2) + (p[1] - cy).powi(2)).sqrt()
+}
+
+/// Whether `p` is inside the closed polygon `points` (even-odd rule).
+pub(crate) fn in_polygon(points: &[[f32; 2]], p: [f32; 2]) -> bool {
+    let mut inside = false;
+    let mut j = points.len().saturating_sub(1);
+    for i in 0..points.len() {
+        let (a, b) = (points[i], points[j]);
+        if (a[1] > p[1]) != (b[1] > p[1])
+            && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]
+        {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+/// Whether a press at `p` (window coordinates) in a dock window `width` by
+/// `height` px lands on the dock: on the drawn shape or on the handle's hit
+/// band. The corners of the window the shape does not cover are click-through
+/// for drags.
+pub(crate) fn hits_dock(width: f32, height: f32, scale: f32, edge: Edge, p: [f32; 2]) -> bool {
+    let shape = shape_rect(width, height, scale);
+    let outline = shape_outline(shape.w, shape.h, SHAPE_RADIUS * scale, FLARE * scale, edge);
+    let zone = handle_zone(width, height, scale);
+    in_polygon(&outline, p) || handle_hit(width, scale, edge, [p[0], p[1] - zone.y])
 }
 
 /// The marker above a seat whose slot is `slot`. Its top is `MARKER_RISE` above
@@ -180,21 +267,6 @@ pub(crate) fn marker_rect(slot: Rect, edge: Edge, scale: f32) -> Rect {
         MARKER_W * scale,
         MARKER_H * scale,
     )
-}
-
-/// The open-seat indicator for a seat whose slot is `slot`: a thin pill
-/// centered in the side padding on the inner side (the side facing the screen
-/// center), centered vertically on the seat. It lies outside the slot, so
-/// outside the avatar at any scale up to the open scale.
-pub(crate) fn indicator_rect(slot: Rect, edge: Edge, scale: f32) -> Rect {
-    let pad = SIDE_PAD * scale;
-    let w = INDICATOR_W * scale;
-    let x = match edge {
-        Edge::Right => slot.x - pad + (pad - w) / 2.,
-        Edge::Left => slot.right() + (pad - w) / 2.,
-    };
-    let h = INDICATOR_H * scale;
-    Rect::new(x, slot.y + (slot.h - h) / 2., w, h)
 }
 
 /// Index of the seat that carries the marker: the first temporary seat that
@@ -216,7 +288,6 @@ pub(crate) fn shows_marker(is_first_temporary: bool, dragging: bool) -> bool {
 mod tests {
     use super::*;
     use crate::agent_dock::model::{SeatId, SeatInput, build_presentation};
-    use crate::agent_dock::motion::OPEN_SCALE;
     use crate::agent_dock::placement::{AVATAR, DOCK_W, PADDING, PITCH, SLOT};
     use crate::agent_dock::status::SeatFlags;
 
@@ -233,41 +304,74 @@ mod tests {
     }
 
     #[test]
-    fn the_shape_is_the_window_below_the_handle_zone() {
-        let r = shape_rect(DOCK_W, 3. * PITCH + PADDING, 1.);
-        assert_eq!((r.x, r.y, r.w), (0., HANDLE_ZONE, DOCK_W));
-        assert_eq!(r.bottom(), 3. * PITCH + PADDING);
-        let big = shape_rect(DOCK_W * 1.4, (3. * PITCH + PADDING) * 1.4, 1.4);
-        assert!((big.y - HANDLE_ZONE * 1.4).abs() < 1e-3);
+    fn the_shape_is_the_window_above_the_bottom_handle_strip() {
+        let h = 3. * PITCH + PADDING;
+        let r = shape_rect(DOCK_W, h, 1.);
+        assert_eq!((r.x, r.y, r.w), (0., 0., DOCK_W));
+        assert_eq!(r.bottom(), h - (HANDLE_ZONE - FLARE));
+        // Band plus a flare at each end.
+        assert_eq!(r.h, 3. * PITCH + 10. + 2. * FLARE);
+        let big = shape_rect(DOCK_W * 1.4, h * 1.4, 1.4);
+        assert!((big.bottom() - (h - (HANDLE_ZONE - FLARE)) * 1.4).abs() < 1e-3);
+        let zone = handle_zone(DOCK_W, h, 1.);
+        assert_eq!((zone.y, zone.h), (h - HANDLE_ZONE, HANDLE_ZONE));
     }
 
     #[test]
-    fn the_outline_is_flush_on_the_right_edge_and_rounded_on_the_left() {
-        let (w, h) = (44., 200.);
-        let points = shape_outline(w, h, SHAPE_RADIUS, Edge::Right);
+    fn the_outline_has_a_convex_shoulder_then_a_concave_flare_into_the_right_edge() {
+        let (w, h) = (DOCK_W, 3. * PITCH + 10. + 2. * FLARE);
+        let points = shape_outline(w, h, SHAPE_RADIUS, FLARE, Edge::Right);
         let (lo, hi) = xs(&points);
         assert_eq!(hi, w, "touches the screen edge");
-        assert!((lo - 0.).abs() < 1e-3, "reaches the inner side");
-        // The edge side has square corners.
-        assert!(points.contains(&[w, 0.]) && points.contains(&[w, h]));
-        // The inner corners are cut: nothing at the inner top and bottom corners.
+        assert!(lo.abs() < 1e-3, "reaches the inner side");
+        assert!(points.iter().all(|p| p[1] >= -1e-3 && p[1] <= h + 1e-3));
+        // It meets the screen edge exactly at the window's top and bottom, 24
+        // beyond the band's ends, and nowhere above or below.
+        let first = points.first().unwrap();
+        let last = points.last().unwrap();
+        assert!((first[0] - w).abs() < 1e-3 && first[1].abs() < 1e-3);
+        assert!((last[0] - w).abs() < 1e-3 && (last[1] - h).abs() < 1e-3);
+        // The band's end lines run at y = FLARE and y = h - FLARE; the inner
+        // side is straight between the shoulders.
+        let end_top = points
+            .iter()
+            .find(|p| (p[1] - FLARE).abs() < 1e-3 && p[0] < w - FLARE - 1.)
+            .unwrap();
+        assert!((end_top[0] - SHAPE_RADIUS).abs() < 1e-3, "shoulder r 20");
+        assert!(points.contains(&[0., FLARE + SHAPE_RADIUS]));
+        let near_bottom = points
+            .iter()
+            .find(|p| p[0].abs() < 1e-3 && p[1] > h / 2.)
+            .unwrap();
+        assert!((near_bottom[1] - (h - FLARE - SHAPE_RADIUS)).abs() < 1e-3);
+        // The flare is a concave quarter circle of 24 centred on the screen
+        // edge's side of the band end: every flare point is 24 from (w - 24, 0).
+        for p in points.iter().take(ARC_STEPS + 1) {
+            let d = ((p[0] - (w - FLARE)).powi(2) + p[1].powi(2)).sqrt();
+            assert!(
+                (d - FLARE).abs() < 1e-2,
+                "{p:?} is {d} from the flare centre"
+            );
+        }
+        // Concave: the empty side is a quarter disc, so the curve's midpoint
+        // bows into the band, past the chord between its two ends.
+        let mid = points[ARC_STEPS / 2];
+        let chord_mid = [(w + w - FLARE) / 2., FLARE / 2.];
         assert!(
-            !points
-                .iter()
-                .any(|p| p[0] < 1. && (p[1] < 1. || p[1] > h - 1.))
+            mid[0] > chord_mid[0] && mid[1] > chord_mid[1],
+            "{mid:?} bows into the band"
         );
-        assert!(points.iter().all(|p| p[1] >= 0. && p[1] <= h));
     }
 
     #[test]
-    fn the_outline_is_flush_on_the_left_edge_and_rounded_on_the_right() {
-        let (w, h) = (44., 200.);
-        let left = shape_outline(w, h, SHAPE_RADIUS, Edge::Left);
-        let right = shape_outline(w, h, SHAPE_RADIUS, Edge::Right);
+    fn the_outline_mirrors_for_the_left_edge() {
+        let (w, h) = (DOCK_W, 200.);
+        let left = shape_outline(w, h, SHAPE_RADIUS, FLARE, Edge::Left);
+        let right = shape_outline(w, h, SHAPE_RADIUS, FLARE, Edge::Right);
         let (lo, hi) = xs(&left);
         assert_eq!(lo, 0., "touches the screen edge");
         assert!((hi - w).abs() < 1e-3);
-        assert!(left.contains(&[0., 0.]) && left.contains(&[0., h]));
+        assert!(left.first().unwrap()[0].abs() < 1e-3);
         for (l, r) in left.iter().zip(&right) {
             assert_eq!(l[0], w - r[0]);
             assert_eq!(l[1], r[1]);
@@ -276,12 +380,44 @@ mod tests {
 
     #[test]
     fn a_tiny_shape_keeps_its_outline_inside_its_box() {
-        let points = shape_outline(10., 12., SHAPE_RADIUS, Edge::Right);
+        let points = shape_outline(10., 12., SHAPE_RADIUS, FLARE, Edge::Right);
         assert!(
             points
                 .iter()
-                .all(|p| (0. ..=10.).contains(&p[0]) && (0. ..=12.).contains(&p[1]))
+                .all(|p| (-1e-3..=10. + 1e-3).contains(&p[0])
+                    && (-1e-3..=12. + 1e-3).contains(&p[1]))
         );
+    }
+
+    #[test]
+    fn the_fill_is_0d0d0d_dark_and_e8e8eb_light() {
+        assert_eq!(fill_for(false), Hsla::from(rgb(0x0d0d0d)));
+        assert_eq!(fill_for(true), Hsla::from(rgb(0xe8e8eb)));
+        // No theme is loaded in a unit test, which is the dark case.
+        assert_eq!(dock_fill(), fill_for(false));
+    }
+
+    #[test]
+    fn a_press_on_the_transparent_corners_misses_the_dock() {
+        let (w, h) = (DOCK_W, 3. * PITCH + PADDING);
+        for edge in [Edge::Right, Edge::Left] {
+            let at = |x: f32, y: f32| hits_dock(w, h, 1., edge, [mirror(x, w, edge), y]);
+            // On the band and on the flare near the screen edge.
+            assert!(at(32., h / 2.));
+            assert!(at(w - 2., FLARE - 4.), "inside the top flare");
+            assert!(at(w - 2., h - HANDLE_ZONE + 4.), "inside the bottom flare");
+            // Above the shoulder, beside the flare: outside the drawn shape.
+            assert!(!at(2., 2.), "top inner corner");
+            assert!(!at(20., 10.), "above the shoulder");
+            assert!(!at(2., FLARE + 2.), "outside the rounded shoulder");
+            // Below the band, away from the flare and the handle.
+            assert!(!at(2., h - 2.), "bottom inner corner");
+            assert!(!at(5., h - HANDLE_ZONE + 20.));
+            // The handle's arc takes presses.
+            let line = handle_polyline(w, 1., 0., Edge::Right);
+            let mid = line[line.len() / 2];
+            assert!(at(mid[0], h - HANDLE_ZONE + mid[1]), "{edge:?} on the arc");
+        }
     }
 
     #[test]
@@ -302,28 +438,86 @@ mod tests {
     }
 
     #[test]
-    fn the_handle_arc_stands_on_the_shape_unclipped_and_mirrors() {
-        let (w, zh) = (DOCK_W, HANDLE_ZONE);
+    fn the_handle_is_a_quarter_arc_of_24_under_the_bottom_flare_and_mirrors() {
+        let w = DOCK_W;
+        let line = handle_polyline(w, 1., 0., Edge::Right);
+        // From the circle's top (11 below the band end) to its screen-side
+        // point (35 below), centre 34.5 in from the screen edge.
+        let (cx, cy) = (w - 34.5, 35.);
+        let (top, end) = (line[0], *line.last().unwrap());
+        assert!((top[0] - cx).abs() < 1e-3 && (top[1] - (cy - 24.)).abs() < 1e-3);
+        assert!((end[0] - (cx + 24.)).abs() < 1e-3 && (end[1] - cy).abs() < 1e-3);
+        for p in &line {
+            let d = ((p[0] - cx).powi(2) + (p[1] - cy).powi(2)).sqrt();
+            assert!((d - HANDLE_RADIUS).abs() < 1e-3, "{p:?} is off the circle");
+        }
+        // Every stroke state keeps the arc and its round caps inside the strip.
         for state in [HandleState::Rest, HandleState::Hover, HandleState::Dragging] {
             let half = handle_stroke(state) / 2.;
-            let arc = handle_arc(w, zh, handle_lift(state), Edge::Right);
-            for p in handle_polyline(arc) {
-                assert!(p[1] - half >= -1e-3, "{state:?} {p:?} leaves the top");
-                assert!(p[1] <= zh + 1e-3, "{state:?} {p:?} sinks into the shape");
-            }
-            // Both feet stand on the shape's top edge, past its rounded corner,
-            // and their round caps stay inside the window.
-            for foot in [arc[0], arc[3]] {
-                assert_eq!(foot[1], zh);
-                assert!(foot[0] - half >= SHAPE_RADIUS, "{state:?} {foot:?}");
-                assert!(foot[0] + half <= w, "{state:?} {foot:?}");
-            }
-            let left = handle_arc(w, zh, handle_lift(state), Edge::Left);
-            for (a, b) in arc.iter().zip(&left) {
-                assert_eq!(b[0], w - a[0]);
-                assert_eq!(b[1], a[1]);
+            for p in handle_polyline(w, 1., handle_lift(state), Edge::Right) {
+                assert!(p[1] - half >= 0., "{state:?} {p:?} leaves the top");
+                assert!(
+                    p[1] + half <= HANDLE_ZONE,
+                    "{state:?} {p:?} leaves the strip"
+                );
+                assert!(p[0] - half >= 0. && p[0] + half <= w, "{state:?} {p:?}");
             }
         }
+        // Hover and drag move it toward the rail: up by 2 and 3.
+        let up = |state| handle_polyline(w, 1., handle_lift(state), Edge::Right)[0][1];
+        assert_eq!(up(HandleState::Rest) - up(HandleState::Hover), 2.);
+        assert_eq!(up(HandleState::Rest) - up(HandleState::Dragging), 3.);
+        // Mirrored for the left edge, and scaled.
+        let left = handle_polyline(w, 1., 0., Edge::Left);
+        for (a, b) in line.iter().zip(&left) {
+            assert_eq!(b[0], w - a[0]);
+            assert_eq!(b[1], a[1]);
+        }
+        let big = handle_polyline(w * 1.4, 1.4, 0., Edge::Right);
+        assert!((big[0][1] - (cy - 24.) * 1.4).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_handle_hit_area_is_a_10_px_band_around_the_arc() {
+        let w = DOCK_W;
+        for edge in [Edge::Right, Edge::Left] {
+            let line = handle_polyline(w, 1., 0., edge);
+            // The arc itself and points 9 px off it (outward along the radius).
+            let (cx, cy) = (mirror(w - HANDLE_CENTER_IN, w, edge), HANDLE_CENTER_BELOW);
+            let out = |from: [f32; 2], d: f32| {
+                let (dx, dy) = (from[0] - cx, from[1] - cy);
+                let len = (dx * dx + dy * dy).sqrt();
+                [from[0] + dx / len * d, from[1] + dy / len * d]
+            };
+            for p in &line[1..line.len() - 1] {
+                assert!(handle_hit(w, 1., edge, *p), "{edge:?} {p:?} on the arc");
+                assert!(handle_hit(w, 1., edge, out(*p, 9.)), "{edge:?} 9 out");
+                assert!(handle_hit(w, 1., edge, out(*p, -9.)), "{edge:?} 9 in");
+                assert!(!handle_hit(w, 1., edge, out(*p, 11.)), "{edge:?} 11 out");
+                assert!(!handle_hit(w, 1., edge, out(*p, -11.)), "{edge:?} 11 in");
+            }
+            // The bounding box used to place the element holds the whole band
+            // and is exactly the arc's box widened by 10 and kept in the strip.
+            let hit = handle_hit_rect(w, HANDLE_ZONE, 1., edge);
+            let (x0, x1) = xs(&line);
+            let ys: Vec<f32> = line.iter().map(|p| p[1]).collect();
+            let (y0, y1) = (
+                ys.iter().cloned().fold(f32::MAX, f32::min),
+                ys.iter().cloned().fold(f32::MIN, f32::max),
+            );
+            let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+            assert!(near(hit.x, (x0 - 10.).max(0.)), "{edge:?} {hit:?}");
+            assert!(near(hit.right(), (x1 + 10.).min(w)), "{edge:?} {hit:?}");
+            assert!(near(hit.y, (y0 - 10.).max(0.)), "{edge:?} {hit:?}");
+            assert!(
+                near(hit.bottom(), (y1 + 10.).min(HANDLE_ZONE)),
+                "{edge:?} {hit:?}"
+            );
+        }
+        // Scaled: the reach scales too.
+        let w = DOCK_W * 1.4;
+        let p = handle_polyline(w, 1.4, 0., Edge::Right)[8];
+        assert!(handle_hit(w, 1.4, Edge::Right, p));
     }
 
     #[test]
@@ -341,33 +535,6 @@ mod tests {
         }
         let big = marker_rect(Rect::new(0., 50., 44. * 1.5, 44. * 1.5), Edge::Right, 1.5);
         assert_eq!((big.w, big.h, big.y), (36., 3., 50. - 9.));
-    }
-
-    #[test]
-    fn the_open_indicator_sits_in_the_inner_pad_outside_the_avatar_and_mirrors() {
-        // The slot of a seat in a dock of `DOCK_W`, with the pad on both sides.
-        let dock = Rect::new(936., 100., DOCK_W, 200.);
-        let slot = Rect::new(dock.x + SIDE_PAD, 130., SLOT, SLOT);
-        let open_avatar_overhang = (SLOT * OPEN_SCALE - SLOT) / 2.;
-        let right = indicator_rect(slot, Edge::Right, 1.);
-        assert!(
-            right.x >= dock.x && right.right() <= slot.x,
-            "in the left pad"
-        );
-        assert!(
-            slot.x - right.right() > open_avatar_overhang,
-            "clear of the avatar"
-        );
-        let left = indicator_rect(slot, Edge::Left, 1.);
-        assert!(
-            left.x >= slot.right() && left.right() <= dock.right(),
-            "in the right pad"
-        );
-        assert!(left.x - slot.right() > open_avatar_overhang);
-        // Mirror images around the slot.
-        assert_eq!(slot.x - right.right(), left.x - slot.right());
-        assert_eq!(right.y, left.y);
-        assert_eq!(right.center().y, slot.center().y);
     }
 
     fn seats(temporary: &[bool]) -> Vec<Seat> {

@@ -8,7 +8,7 @@
 //! dock shape's inner edge (the seat plus its side padding), not on the seat,
 //! and its thickness there is capped so it stays on the straight part of that
 //! edge: it never fills the shape's rounded inner corner, never reaches up into
-//! the handle zone and never reaches the seat or its open-seat indicator. It
+//! the flare zones and never reaches the seat. It
 //! runs to just inside the seat-facing side of the target, so the dock and the
 //! shape read as one piece with no seam.
 //! It exists only while there is a gap to bridge, and its thickness grows with

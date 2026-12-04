@@ -582,6 +582,24 @@ Pure function `dock_rect(work_area, edge, offset, seat_count, scale) -> Bounds`.
 position is `offset * (work_height - dock_height)`, clamped, with `offset` in `0..=1` (default
 `0.5`). The x position is the work area's edge. Seat and slot sizes are in section 9.
 
+**Rail profile (follows openbot's numbers).** The window is `54 * seats + 72` px tall at 100 percent
+and 64 wide: a 24 px flare zone above the band, the band (`54 * seats + 10`: 10 px padding, seats at a
+54 px pitch), and a 38 px handle zone below it. The band's ends are a convex shoulder (radius 20) on
+the inner side and then a concave quarter-circle fillet (radius 24) that flares into the screen edge,
+meeting it 24 px beyond the band end, at both ends, mirrored on the left edge. The drag handle is a
+quarter-circle arc (radius 24, stroke 4, round caps, the dock fill) under the bottom flare: its circle
+is centred 34.5 px in from the screen edge and 35 px below the band end, and the arc runs from the
+circle's top to its screen-side point. Hover (stroke 5.5) and drag (stroke 6) move it 2 and 3 px
+toward the rail; its hit area is a band of 20 px around the arc (10 px each side). A drag starts from
+the drawn shape (7.3) or the handle band; a press on the window's transparent corners (above the
+shoulders, beside the flares) starts nothing. The window is a whole number of points wide (rounded up)
+so the fill reaches the screen edge at any size. At the default offset 0.5 the band, not the window,
+is centred (the window is 7 px lower than centred at 100 percent); offsets stay `0..=1`, the two
+halves of the range are linear. Auto-hide tucks 900 ms after the pointer left and slides the whole rail
+off screen; only the straight edge strip bar stays as the way back. The fill is `#0d0d0d` in a dark and `#e8e8eb` in a
+light theme. Badges sit at the avatar's bottom-right with a ring in the dock fill. The open seat has
+no extra indicator, only the 1.12 scale and the neck.
+
 ### 7.3 Drag
 
 A drag on a seat's grip (or a long press on any seat; the exact gesture is part of the view design,
@@ -757,8 +775,9 @@ owner (D7) and from openbot's published behavior; they are tuned on a real dock.
 | Waiting ring | slow amber pulse, one period about 2.4 s | canvas ring, not a lease at `Smooth` |
 | Idle blink | about 150 ms every 5.2 s | one-shot timer (C6) |
 
-Seat geometry: a 44 px slot with a 36 px avatar at 100 percent (the avatar is a square canvas,
-`avatar.rs:184`, scaled by the size setting). Pixel art is crisp at any integer multiple; the dock
+Seat geometry: a 44 px slot with a 40 px avatar at 100 percent (the dock draws the pixel art itself
+40 px wide, so it fills the avatar box; the shared `avatar()` leaves a quarter of its box empty and the
+sidebar keeps it), scaled by the size setting. Pixel art is crisp at any integer multiple; the dock
 chooses sizes so the 16-unit grid lands on whole pixels where it can.
 
 Dropped (D7): blur, goo, mask fade. Phase 2: neck (canvas path between panel and seat), stretch with
