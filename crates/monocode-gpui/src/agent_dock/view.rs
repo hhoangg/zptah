@@ -13,14 +13,12 @@ use super::feed::failure_key;
 use super::hover_card::HoverEvent;
 use super::model::{DockPresentation, Seat, SeatId};
 use super::motion::{Reduced, SeatMotions, SeatPose};
-use super::neck::{Neck, Scene};
-use super::placement::{AVATAR, PADDING, Point, Rect, SLOT};
+use super::placement::{AVATAR, PADDING, SLOT};
 use super::status::{Badge, DockState};
 use crate::monos::avatar::avatar;
 use gpui::{
     AnyElement, App, Context, Hsla, IntoElement, MouseButton, MouseDownEvent, ParentElement,
-    PathBuilder, Render, ScrollHandle, Styled, Window, canvas, div, hsla, point, prelude::*, px,
-    rgb,
+    Render, ScrollHandle, Styled, Window, div, hsla, prelude::*, px, rgb,
 };
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -335,7 +333,7 @@ fn reduced_motion(cx: &App) -> Reduced {
     Reduced::new(cx.reduce_motion())
 }
 
-fn face() -> Hsla {
+pub(crate) fn face() -> Hsla {
     if crate::theme::is_light() {
         hsla(0., 0., 1., 0.96)
     } else {
@@ -468,107 +466,6 @@ impl Render for DockView {
             )
             .into_any_element();
         self.tuck.wrap(column, window, cx)
-    }
-}
-
-/// The ghost window's content (8.2, D7 neck): the ghost's rounded rectangle in
-/// the panel's colors, with no chat inside, and the neck between the seat and
-/// it, drawn by one `canvas`. The window is sized to the content (see
-/// `neck::scene`), so everything is drawn relative to the window's origin.
-#[derive(Default)]
-pub(crate) struct GhostView {
-    scene: Option<Scene>,
-    /// The frame last applied to the window, to skip a `setFrame` under 1 px.
-    applied: Option<Rect>,
-}
-
-impl GhostView {
-    /// Takes the next scene. Returns the window frame to set, when it moved by
-    /// 1 px or more. Repaints only when something changed, so a resting panel
-    /// costs no frames.
-    pub(crate) fn set_scene(
-        &mut self,
-        scene: Option<Scene>,
-        cx: &mut Context<Self>,
-    ) -> Option<Rect> {
-        let frame = scene
-            .and_then(|s| super::ghost::needs_frame(self.applied, s.window).then_some(s.window));
-        if let Some(frame) = frame {
-            self.applied = Some(frame);
-        }
-        if scene.is_none() {
-            self.applied = None;
-        }
-        if self.scene != scene {
-            self.scene = scene;
-            cx.notify();
-        }
-        frame
-    }
-}
-
-impl Render for GhostView {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let root = div().id("dock-ghost").size_full().relative();
-        let Some(scene) = self.scene else {
-            return root;
-        };
-        // Relative to the frame the window really has: it keeps its last frame
-        // while a new one is under 1 px away.
-        let frame = self.applied.unwrap_or(scene.window);
-        let (ox, oy) = (frame.x, frame.y);
-        let neck = scene.neck.map(|neck| {
-            canvas(
-                |_, _, _| (),
-                move |bounds, _, window, _| paint_neck(&neck, bounds.origin, ox, oy, window),
-            )
-            .absolute()
-            .size_full()
-        });
-        let body = scene.body.map(|b| {
-            div()
-                .absolute()
-                .left(px(b.x - ox))
-                .top(px(b.y - oy))
-                .w(px(b.w))
-                .h(px(b.h))
-                .rounded(px(12.))
-                .bg(crate::theme::floating_fill())
-                .border_1()
-                .border_color(ring())
-        });
-        root.children(neck).children(body)
-    }
-}
-
-/// Paints the neck: a filled bridge in the panel's fill and a hairline along
-/// its two curved sides, in the panel's border color.
-fn paint_neck(
-    neck: &Neck,
-    origin: gpui::Point<gpui::Pixels>,
-    ox: f32,
-    oy: f32,
-    window: &mut Window,
-) {
-    let at = |p: Point| origin + point(px(p.x - ox), px(p.y - oy));
-    let top = neck.top_curve();
-    let bottom = neck.bottom_curve();
-    let mut fill_path = PathBuilder::fill();
-    fill_path.move_to(at(top[0]));
-    fill_path.cubic_bezier_to(at(top[3]), at(top[1]), at(top[2]));
-    fill_path.line_to(at(bottom[3]));
-    fill_path.cubic_bezier_to(at(bottom[0]), at(bottom[2]), at(bottom[1]));
-    fill_path.close();
-    if let Ok(path) = fill_path.build() {
-        window.paint_path(path, crate::theme::floating_fill());
-    }
-    for curve in [top, bottom] {
-        let mut line = PathBuilder::stroke(px(1.));
-        line.move_to(at(curve[0]));
-        line.cubic_bezier_to(at(curve[3]), at(curve[1]), at(curve[2]));
-        if let Ok(path) = line.build() {
-            window.paint_path(path, ring());
-        }
     }
 }
 

@@ -4,7 +4,8 @@
 use super::chief_ui::CHIEF_ID;
 use super::*;
 use gpui::{Bounds, WindowBounds, WindowKind, WindowOptions, point, size};
-/// A 384pt conversation plus the 56pt Mono rail beside it.
+/// A 384pt conversation plus the 56pt Mono rail beside it (the dock panel is
+/// the conversation only: 384pt).
 const WIDTH: f32 = 440.;
 const HEIGHT: f32 = 560.;
 const MARGIN: f32 = 12.;
@@ -510,6 +511,8 @@ impl gpui::Render for Floating {
             (c.mono_status().to_owned(), c.busy)
         });
         let light = is_light();
+        // The dock panel has no rail of its own: the dock is the Mono rail.
+        let docked = self.is_dock_panel(window, cx);
         div()
             .id("floating-mono")
             .size_full()
@@ -537,7 +540,7 @@ impl gpui::Render for Floating {
                     .size_full()
                     .bg(black(if light { 0.05 } else { 0.28 }))
                     .flex()
-                    .child(self.rail(roster, cx))
+                    .when(!docked, |d| d.child(self.rail(roster, cx)))
                     .child(
                         div()
                             .flex_1()
@@ -546,6 +549,7 @@ impl gpui::Render for Floating {
                             .flex_col()
                             .my(px(6.))
                             .mr(px(6.))
+                            .when(docked, |d| d.ml(px(6.)))
                             .rounded(px(10.))
                             .overflow_hidden()
                             .bg(floating_fill())

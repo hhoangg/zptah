@@ -60,8 +60,28 @@ pub(crate) const HOVER_SCALE: f32 = 1.06;
 pub(crate) const PRESS_SCALE: f32 = 0.92;
 /// Hover and press scale duration.
 pub(crate) const SCALE_MS: u64 = 160;
-/// Progress of the open spring at which the real panel fades in.
-pub(crate) const CONTENT_FADE_AT: f32 = 0.86;
+/// The real panel's content fades in between these progress values of the
+/// open spring (and out between them on close), so it is visibly arriving
+/// while the shape still grows (spec 8.2).
+pub(crate) const CONTENT_FADE_START: f32 = 0.4;
+pub(crate) const CONTENT_FADE_END: f32 = 0.85;
+/// How far, in px, the content sits from its place while it is transparent: it
+/// slides from the seat side towards its place as it fades in.
+pub(crate) const CONTENT_SLIDE_PX: f32 = 8.;
+/// A seat switch while a panel is open: the shape moves with this spring (no
+/// overshoot) from the old panel rect to the new one.
+pub(crate) const SWITCH: Spring = Spring {
+    stiffness: 260.,
+    damping: 26.,
+    mass: 1.,
+};
+/// Seat switch: how long the old content takes to fade out, and the new one to
+/// fade in, in seconds.
+pub(crate) const SWITCH_FADE_OUT_SECS: f32 = 0.1;
+pub(crate) const SWITCH_FADE_IN_SECS: f32 = 0.16;
+/// Seat switch: the new content starts to fade in once the shape has covered
+/// this fraction of the way to the new place.
+pub(crate) const SWITCH_FADE_IN_AT: f32 = 0.45;
 /// One period of the waiting ring pulse.
 pub(crate) const RING_PERIOD_SECS: f32 = 2.4;
 /// How long an idle blink lasts.
@@ -410,7 +430,8 @@ mod tests {
         assert_eq!(HOVER_SCALE, 1.06);
         assert_eq!(PRESS_SCALE, 0.92);
         assert_eq!(SCALE_MS, 160);
-        assert_eq!(CONTENT_FADE_AT, 0.86);
+        assert_eq!((CONTENT_FADE_START, CONTENT_FADE_END), (0.4, 0.85));
+        assert_eq!(CONTENT_SLIDE_PX, 8.);
         assert_eq!(RING_PERIOD_SECS, 2.4);
         assert_eq!(BLINK_MS, 150);
         assert_eq!(BLINK_PERIOD_SECS, 5.2);
