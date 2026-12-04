@@ -4,8 +4,10 @@
 //! clock, the OS or a window.
 //!
 //! `edge` is the dock's edge, as everywhere else in the dock: the panel sits on
-//! the opposite side, towards the screen centre. The neck runs from the seat's
-//! centre-facing side to the seat-facing side of the target.
+//! the opposite side, towards the screen centre. The neck runs from under the
+//! seat (its centre: the ghost window is below the dock, so the seat covers
+//! that end) to just inside the seat-facing side of the target, so the dock and
+//! the shape read as one piece with no seam.
 //! It exists only while there is a gap to bridge, and its thickness grows with
 //! that gap, so it is gone (`None`) when the ghost is the seat or overlaps it.
 //! Under reduced motion there is no ghost frame and so no neck (spec 8.2, 9).
@@ -25,6 +27,9 @@ const TARGET_THICKNESS_MAX: f32 = 96.;
 const MIN_TAPER: f32 = 1.5;
 /// Keeps the target end off the rounded corners of the panel.
 const CORNER_CLEARANCE: f32 = 12.;
+/// How far the target end reaches into the target's body, in px, so the two
+/// fills overlap and no hairline shows between them.
+pub(crate) const BODY_OVERLAP_PX: f32 = 2.;
 /// Extra room around the drawn shapes in the window, for antialiasing.
 const WINDOW_MARGIN: f32 = 4.;
 
@@ -106,9 +111,19 @@ pub(crate) fn neck(
     if reduce_motion || progress <= 0. {
         return None;
     }
+    // The gap is the visible distance between the seat's edge and the target;
+    // the ends sit under the seat and inside the target.
     let (seat_x, target_x, gap) = match edge {
-        Edge::Right => (seat.x, target.right(), seat.x - target.right()),
-        Edge::Left => (seat.right(), target.x, target.x - seat.right()),
+        Edge::Right => (
+            seat.center().x,
+            target.right() - BODY_OVERLAP_PX,
+            seat.x - target.right(),
+        ),
+        Edge::Left => (
+            seat.center().x,
+            target.x + BODY_OVERLAP_PX,
+            target.x - seat.right(),
+        ),
     };
     if gap < MIN_GAP_PX {
         return None;
@@ -219,13 +234,31 @@ mod tests {
     }
 
     #[test]
-    fn the_ends_touch_the_seat_edge_and_the_panel_edge_for_each_edge() {
+    fn the_neck_starts_under_the_seat_and_ends_just_inside_the_body_for_each_edge() {
+        // One shape with the dock: the seat end is under the seat (its centre)
+        // and the body end is inside the body, so there is no seam on either side.
         let (seat, panel, n) = rest(Edge::Right);
-        assert!(near(n.seat_top.x, seat.x) && near(n.seat_bottom.x, seat.x));
-        assert!(near(n.target_top.x, panel.right()) && near(n.target_bottom.x, panel.right()));
+        assert!(near(n.seat_top.x, seat.center().x) && near(n.seat_bottom.x, seat.center().x));
+        assert!(n.seat_top.x > seat.x && n.seat_top.x < seat.right());
+        let inside = panel.right() - BODY_OVERLAP_PX;
+        assert!(near(n.target_top.x, inside) && near(n.target_bottom.x, inside));
         let (seat, panel, n) = rest(Edge::Left);
-        assert!(near(n.seat_top.x, seat.right()) && near(n.seat_bottom.x, seat.right()));
-        assert!(near(n.target_top.x, panel.x) && near(n.target_bottom.x, panel.x));
+        assert!(near(n.seat_top.x, seat.center().x) && near(n.seat_bottom.x, seat.center().x));
+        assert!(n.seat_top.x > seat.x && n.seat_top.x < seat.right());
+        let inside = panel.x + BODY_OVERLAP_PX;
+        assert!(near(n.target_top.x, inside) && near(n.target_bottom.x, inside));
+    }
+
+    #[test]
+    fn the_neck_crosses_the_whole_gap_between_the_seat_edge_and_the_body_edge() {
+        for edge in [Edge::Left, Edge::Right] {
+            let (seat, panel, n) = rest(edge);
+            let b = n.bounds();
+            match edge {
+                Edge::Right => assert!(b.x <= panel.right() && b.right() >= seat.x),
+                Edge::Left => assert!(b.x <= seat.right() && b.right() >= panel.x),
+            }
+        }
     }
 
     #[test]
@@ -395,7 +428,7 @@ mod tests {
             false,
         )
         .unwrap();
-        assert!(near(a.seat_top.x, seat_a.x) && near(b.seat_top.x, seat_b.x));
+        assert!(near(a.seat_top.x, seat_a.center().x) && near(b.seat_top.x, seat_b.center().x));
         assert!(near(
             (a.seat_top.y + a.seat_bottom.y) / 2.,
             seat_a.center().y

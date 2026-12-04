@@ -23,8 +23,10 @@ pub(crate) const SEAT_TOP: f32 = HANDLE_ZONE + SHAPE_PAD;
 /// The dock's height is `seats * PITCH + PADDING`: the handle zone plus the
 /// padding of the shape, top and bottom, minus the gap after the last seat.
 pub(crate) const PADDING: f32 = HANDLE_ZONE + 2. * SHAPE_PAD - SEAT_GAP;
-/// The floating panel, as in `monos/floating.rs`.
-pub(crate) const PANEL_WIDTH: f32 = 440.;
+/// The dock panel: the chat card only (the tray panel adds a 56 pt Mono rail
+/// to its 384 pt, the dock panel has none: the dock is the rail), as in
+/// `monos/floating.rs`.
+pub(crate) const PANEL_WIDTH: f32 = 384.;
 pub(crate) const PANEL_HEIGHT: f32 = 560.;
 /// Gap between seat and panel, and the inset kept from the work area.
 pub(crate) const MARGIN: f32 = 12.;
@@ -395,7 +397,7 @@ mod tests {
         let dock = dock_rect(WORK, Edge::Right, 0.5, 3, 1.);
         let seat = seat_of(dock, 1);
         let p = panel_rect(WORK, seat, Edge::Right);
-        assert_eq!((p.w, p.h), (440., 560.));
+        assert_eq!((p.w, p.h), (384., 560.));
         assert_eq!(
             p.right(),
             dock.x - MARGIN,
@@ -465,10 +467,10 @@ mod tests {
 
     #[test]
     fn panel_is_clamped_horizontally_in_a_narrow_work_area() {
-        let narrow = Rect::new(0., 0., 500., 800.);
-        let seat = Rect::new(456., 100., AVATAR, AVATAR);
+        let narrow = Rect::new(0., 0., 440., 800.);
+        let seat = Rect::new(396., 100., AVATAR, AVATAR);
         let p = panel_rect(narrow, seat, Edge::Right);
-        // The natural x (about -5) is outside the inset, so it is pushed to the inset.
+        // The natural x (-10) is outside the inset, so it is pushed to the inset.
         assert_eq!(p.x, MARGIN);
         assert!(narrow.contains_rect(&p));
     }

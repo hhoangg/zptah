@@ -5748,6 +5748,10 @@ impl Window {
                 PlatformInput::MousePressure(mouse_pressure)
             }
             PlatformInput::MouseExited(mouse_exited) => {
+                // Monocode: remember where the pointer left. Without it every
+                // later draw hit-tests the stale last in-window position, which
+                // sets hover again right after the exit cleared it.
+                self.mouse_position = mouse_exited.position;
                 self.modifiers = mouse_exited.modifiers;
                 PlatformInput::MouseExited(mouse_exited)
             }
