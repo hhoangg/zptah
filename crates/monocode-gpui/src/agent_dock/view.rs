@@ -34,6 +34,8 @@ pub(crate) type DrawnSeats = Rc<std::cell::RefCell<HashMap<String, f32>>>;
 pub(crate) enum DockAction {
     /// A click on a seat opens (or switches to) its floating panel.
     OpenPanel(SeatId),
+    /// The seat column was scrolled: a resting neck follows its seat.
+    Scrolled,
 }
 
 /// Where the view sends its actions (the controller).
@@ -322,6 +324,10 @@ impl Render for DockView {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
+            .on_scroll_wheel({
+                let sink = self.sink.clone();
+                move |_, _, cx| sink(DockAction::Scrolled, cx)
+            })
             .child(
                 div()
                     .relative()

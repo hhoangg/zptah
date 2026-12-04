@@ -331,11 +331,7 @@ impl AgentDock {
             return;
         };
         let visible = scene.is_some();
-        let ghost_visible = (visible != self.ghost_shown)
-            .then_some(visible)
-            // While the dock is hidden for a full-screen app, so is the ghost.
-            .filter(|v| !(*v && self.fullscreen_hidden));
-        self.ghost_shown = visible;
+        let ghost_visible = self.ghost_visibility(visible);
         let step = Step {
             frame: Frame {
                 ghost: None,
@@ -354,6 +350,15 @@ impl AgentDock {
             finished: true,
         };
         cx.defer(move |cx| apply_step(&step, cx));
+    }
+
+    /// Records whether the ghost should be up and returns the show or hide to
+    /// apply, if it changed. It never shows the ghost while the dock is hidden
+    /// for a full-screen app; `set_dock_hidden` shows it again on restore.
+    fn ghost_visibility(&mut self, visible: bool) -> Option<bool> {
+        let change = (visible != self.ghost_shown).then_some(visible);
+        self.ghost_shown = visible;
+        change.filter(|v| !(*v && self.fullscreen_hidden))
     }
 
     /// The panel the dock opened is gone (another path closed it): no neck.
@@ -765,6 +770,7 @@ impl AgentDock {
     pub(crate) fn act(&mut self, action: DockAction, cx: &mut Context<Self>) {
         match action {
             DockAction::OpenPanel(seat) => self.toggle_panel(seat, cx),
+            DockAction::Scrolled => self.refresh_resting(cx),
         }
     }
 
@@ -809,6 +815,8 @@ impl AgentDock {
     /// A click on a seat (8.3): the seat's panel opens growing out of it, the
     /// open seat again closes it, another seat switches the one panel.
     fn toggle_panel(&mut self, seat: SeatId, cx: &mut Context<Self>) {
+        // Settings that changed without a sync (reduce motion) apply now.
+        self.refresh_resting(cx);
         let key = feed::failure_key(&seat);
         // The failed dot clears in `Monos::open_*`, on every open path.
         let Some(monos) = self.monos.upgrade() else {
@@ -1017,8 +1025,7 @@ impl AgentDock {
         }
         // The window also stays up for the static neck of a resting panel.
         let visible = frame.ghost_visible || frame.scene.is_some();
-        let ghost_visible = (visible != self.ghost_shown).then_some(visible);
-        self.ghost_shown = visible;
+        let ghost_visible = self.ghost_visibility(visible);
         Some(Step {
             frame,
             ghost: self.ghost,
