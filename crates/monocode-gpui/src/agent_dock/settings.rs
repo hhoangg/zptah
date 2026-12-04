@@ -233,9 +233,9 @@ pub(crate) fn display_from_value(value: &str, displays: &[DisplayInfo]) -> Optio
 /// The label of the tray item for the current preference.
 pub(crate) fn tray_title(shown: bool) -> &'static str {
     if shown {
-        "Hide Agent Dock"
+        super::strings::TRAY_HIDE
     } else {
-        "Show Agent Dock"
+        super::strings::TRAY_SHOW
     }
 }
 

@@ -11,12 +11,15 @@ pub(crate) mod edge_strip;
 pub(crate) mod feed;
 pub(crate) mod fullscreen;
 pub(crate) mod ghost;
+pub(crate) mod hover_card;
+pub(crate) mod menu;
 pub(crate) mod model;
 pub(crate) mod motion;
 pub(crate) mod placement;
 pub(crate) mod platform;
 pub(crate) mod settings;
 pub(crate) mod status;
+pub(crate) mod strings;
 pub(crate) mod view;
 
 use crate::monos::{DockOpen, DockPlacement, Monos, Placement};
@@ -126,6 +129,8 @@ pub(crate) struct AgentDock {
     /// The ghost frame's window (8.2), created and closed with the dock.
     ghost: Option<WindowHandle<view::GhostView>>,
     ghost_shown: bool,
+    /// The hover card (10.6): its machine and its helper window.
+    hover: hover_card::HoverCard,
     geometry: Option<Geometry>,
     panel: Option<OpenPanel>,
     /// A step loop is running (only while a panel animates).
@@ -209,6 +214,7 @@ impl AgentDock {
             drawn: Default::default(),
             ghost: None,
             ghost_shown: false,
+            hover: Default::default(),
             geometry: None,
             panel: None,
             driving: false,
@@ -273,6 +279,7 @@ impl AgentDock {
         if had_window {
             self.reset_panel(cx);
         }
+        self.close_hover_card(cx);
         if let Some(handle) = self.window.take() {
             // The window leaves the excluded set with it (11.1).
             crate::pulse::include_window(handle.window_id(), cx);
@@ -411,6 +418,9 @@ impl AgentDock {
                 self.sync(cx);
                 return;
             }
+            if capture_changed {
+                self.set_hover_card_capture(hide, cx);
+            }
             if capture_changed && let Some(ghost) = self.ghost {
                 let _ = ghost.update(cx, |_, window, _| {
                     platform::platform().set_capture_hidden(window, hide);
@@ -496,6 +506,9 @@ impl AgentDock {
         self.fullscreen_hidden = hidden;
         // Hidden or back, the pointer's place is unknown: start the delay over.
         self.autohide_pointer_gone(cx);
+        if hidden {
+            self.hover_hide(cx);
+        }
         // Ordering a window runs AppKit callbacks that update GPUI, so it
         // waits until no entity or window update is on the stack.
         cx.spawn(async move |_, cx| {
@@ -605,12 +618,11 @@ impl AgentDock {
                 self.window_display = display;
                 self.capture_hidden = prefs.agent_dock_hide_capture;
                 self.autohide_pointer_gone(cx);
-                self.open_ghost(
-                    display,
-                    bounds_of(plan.rect),
-                    prefs.agent_dock_hide_capture,
-                    cx,
-                );
+                // A tucked window is only the strip: the ghost and the hover
+                // card are placed against the full dock rect.
+                let dock_bounds = bounds_of(plan.rect);
+                self.open_ghost(display, dock_bounds, prefs.agent_dock_hide_capture, cx);
+                self.open_hover_card(display, dock_bounds, prefs.agent_dock_hide_capture, cx);
             }
             Err(error) => log::warn!("agent dock window failed to open: {error}"),
         }
@@ -680,6 +692,13 @@ impl AgentDock {
     pub(crate) fn act(&mut self, action: DockAction, cx: &mut Context<Self>) {
         match action {
             DockAction::OpenPanel(seat) => self.toggle_panel(seat, cx),
+            DockAction::Hover(event) => self.hover_event(event, cx),
+            DockAction::ShowMenu { seat, at } => self.show_menu(seat, at, cx),
+            DockAction::OpenMainWindow(seat) => self.open_in_main_window(seat, cx),
+            DockAction::HideDock => self.ask_monos(|monos, cx| monos.hide_agent_dock(cx), cx),
+            DockAction::OpenDockSettings => {
+                self.ask_monos(|monos, cx| monos.open_dock_settings(cx), cx)
+            }
         }
     }
 
@@ -846,6 +865,7 @@ impl AgentDock {
             return;
         }
         self.driving = true;
+        self.hover_panel_started(cx);
         self.drive_gen = self.drive_gen.wrapping_add(1);
         let generation = self.drive_gen;
         self.last_step = Some(cx.background_executor().now());
@@ -857,11 +877,13 @@ impl AgentDock {
                     break;
                 };
                 let Some(step) = step else {
+                    let _ = this.update(cx, |dock, cx| dock.hover_panel_stopped(generation, cx));
                     break;
                 };
                 let finished = step.finished;
                 cx.update(|cx| apply_step(&step, cx));
                 if finished {
+                    let _ = this.update(cx, |dock, cx| dock.hover_panel_stopped(generation, cx));
                     break;
                 }
             }

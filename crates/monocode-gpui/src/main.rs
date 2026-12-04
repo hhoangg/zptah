@@ -55,6 +55,8 @@ mod fix_terminal;
 mod fixtures;
 mod fonts;
 mod frame_log;
+#[cfg(test)]
+mod frame_loop_tests;
 mod fs_watch;
 mod git_cache;
 mod git_credential_panel;
