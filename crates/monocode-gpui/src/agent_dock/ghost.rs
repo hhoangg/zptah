@@ -122,15 +122,24 @@ pub(crate) struct Frame {
     /// stays `Some` (neck only) while the open panel rests, and is always
     /// `None` under reduced motion.
     pub scene: Option<Scene>,
-    /// `alphaValue` of the real panel.
+    /// `alphaValue` of the real panel window. A seat switch keeps it up: the
+    /// panel's fill stays visible and only the chat inside fades.
     pub panel_alpha: f32,
-    /// How far the real panel is translated from its place (x, y in px): the
-    /// content slides in from the seat side, a new chat rises from below, and
-    /// it is zero at rest.
+    /// The opacity of the chat inside the panel, on top of `panel_alpha`: 1
+    /// except while a new chat fades in after a seat switch (then the window
+    /// stays opaque and this goes from 0 to 1).
+    pub content_alpha: f32,
+    /// How far the chat is translated from its place (x, y in px): it slides
+    /// in from the seat side on open, a new chat rises from below on a switch,
+    /// and it is zero at rest. The chat moves inside the panel, never the
+    /// window, so the panel never hangs past the shape body under it; only
+    /// under reduced motion (`window_slide`, no shape) does the window move.
     pub panel_offset: (f32, f32),
-    /// Move the real panel to its place plus `panel_offset` now. False while
-    /// the content fades out (a close): it fades in place, so a panel the user
-    /// dragged away never jumps.
+    /// `panel_offset` moves the panel window instead of the chat (reduced
+    /// motion: there is no shape for the window to hang past).
+    pub window_slide: bool,
+    /// Apply `panel_offset` now. False while the content fades out (a close):
+    /// it fades in place, so a panel the user dragged away never jumps.
     pub move_panel: bool,
     /// The animation ended; nothing more to apply and no more ticks needed.
     pub done: bool,
@@ -401,7 +410,9 @@ impl PanelMotion {
             // An open panel keeps its neck, drawn statically; a closed one has none.
             scene: self.scene(None, target),
             panel_alpha: target,
+            content_alpha: 1.,
             panel_offset: (0., 0.),
+            window_slide: false,
             move_panel: target == 1.,
             done: true,
         }
@@ -454,10 +465,11 @@ impl PanelMotion {
         }
         let entering = self.direction == Direction::Opening;
         // A new chat fades in on its own clock; the open fades in on the spring's.
-        let (alpha, panel_offset) = match self.switch {
+        let (alpha, content_alpha, panel_offset) = match self.switch {
             Some(c) => {
-                let alpha = ease_out(c);
-                (alpha, (0., (1. - alpha) * CONTENT_SLIDE_PX))
+                // The window stays opaque, only the chat fades and rises.
+                let eased = ease_out(c);
+                (panel_alpha(p), eased, (0., (1. - eased) * CONTENT_SLIDE_PX))
             }
             None => {
                 let alpha = self.content_alpha_p();
@@ -466,7 +478,7 @@ impl PanelMotion {
                 } else {
                     (0., 0.)
                 };
-                (alpha, offset)
+                (alpha, 1., offset)
             }
         };
         Frame {
@@ -474,7 +486,9 @@ impl PanelMotion {
             ghost_visible: true,
             scene: self.scene(Some((rect, radius)), neck::free(p, self.mode.pos)),
             panel_alpha: alpha,
+            content_alpha,
             panel_offset,
+            window_slide: false,
             move_panel: entering,
             done: false,
         }
@@ -494,7 +508,9 @@ impl PanelMotion {
             ghost_visible: false,
             scene: None,
             panel_alpha: p,
+            content_alpha: 1.,
             panel_offset: self.offset(p),
+            window_slide: true,
             move_panel: true,
             done: p == self.target(),
         }
@@ -914,25 +930,31 @@ mod tests {
     fn a_seat_switch_fades_the_new_chat_in_from_below_in_340_ms() {
         let (_, frames) = switch_frames();
         let first = frames[0];
-        assert!(first.panel_alpha < 0.3, "{}", first.panel_alpha);
+        assert!(first.content_alpha < 0.3, "{}", first.content_alpha);
         assert!(first.panel_offset.1 > 4. && first.panel_offset.1 <= CONTENT_SLIDE_PX);
         let mut prev = 0.;
         for frame in &frames {
-            assert!(frame.panel_alpha >= prev - 1e-6, "alpha only rises");
-            prev = frame.panel_alpha;
+            // The window stays opaque and in place: only the chat fades and rises.
+            assert_eq!(frame.panel_alpha, 1., "the panel's fill never fades");
+            assert!(!frame.window_slide, "the window never moves");
+            assert!(frame.content_alpha >= prev - 1e-6, "alpha only rises");
+            prev = frame.content_alpha;
             assert!(frame.move_panel);
             assert!(
-                (frame.panel_offset.1 - (1. - frame.panel_alpha) * CONTENT_SLIDE_PX).abs() < 1e-3
+                (frame.panel_offset.1 - (1. - frame.content_alpha) * CONTENT_SLIDE_PX).abs() < 1e-3
             );
         }
         let full = frames
             .iter()
-            .position(|f| f.panel_alpha >= 1.)
+            .position(|f| f.content_alpha >= 1.)
             .expect("the chat is fully visible");
         // About 340 ms at 60 frames per second.
         assert!((20..=22).contains(&full), "full after {full} frames");
         let last = frames.last().unwrap();
-        assert_eq!((last.panel_alpha, last.panel_offset), (1., (0., 0.)));
+        assert_eq!(
+            (last.panel_alpha, last.content_alpha, last.panel_offset),
+            (1., 1., (0., 0.))
+        );
         assert!(last.done);
     }
 
@@ -959,7 +981,7 @@ mod tests {
         m.switch_to(third, panel());
         let first = m.advance(FRAME);
         assert!(
-            first.panel_alpha < 0.3,
+            first.content_alpha < 0.3,
             "the new chat fades in from nothing"
         );
         run(&mut m);
@@ -996,15 +1018,15 @@ mod tests {
         for _ in 0..3 {
             last = m.advance(FRAME);
         }
-        assert!(last.panel_alpha > 0. && last.panel_alpha < 1.);
+        assert!(last.content_alpha > 0. && last.content_alpha < 1.);
         m.retarget_seat(other_seat());
         m.retarget(Direction::Closing);
         assert!(m.cap < 1., "the content is held at what it was");
         let first = m.advance(FRAME);
         assert!(
-            first.panel_alpha <= last.panel_alpha + 1e-3,
+            first.panel_alpha <= last.content_alpha + 1e-3,
             "the content never jumps up: {} then {}",
-            last.panel_alpha,
+            last.content_alpha,
             first.panel_alpha
         );
         let frames = run(&mut m);

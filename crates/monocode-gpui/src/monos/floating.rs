@@ -58,6 +58,11 @@ pub(crate) struct Floating {
     /// Made by the dock for its panel, so the very first draw (before
     /// `Monos::dock_panel` is stored) already knows it has no rail.
     dock_window: bool,
+    /// The dock panel's chat: its opacity and its offset from its place, set by
+    /// the dock's animation (a new chat fades in after a seat switch, the chat
+    /// slides in while the panel opens). The panel's fill is not part of it, so
+    /// it never blinks.
+    content: (f32, (f32, f32)),
     _observe: Subscription,
 }
 fn hide(window: &mut Window) {
@@ -124,6 +129,17 @@ impl Floating {
     pub(super) fn hide_for_test(&mut self) {
         self.shown = false;
         self.focused = None;
+    }
+    /// Sets the chat's opacity and offset (the dock panel's animation).
+    pub(crate) fn set_content(&mut self, alpha: f32, offset: (f32, f32), cx: &mut Context<Self>) {
+        if self.content != (alpha, offset) {
+            self.content = (alpha, offset);
+            cx.notify();
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn content_for_test(&self) -> (f32, (f32, f32)) {
+        self.content
     }
     /// Whether this is the one panel the dock owns (8.3).
     fn is_dock_panel(&self, window: &Window, cx: &App) -> bool {
@@ -518,6 +534,7 @@ impl gpui::Render for Floating {
         let light = is_light();
         // The dock panel has no rail of its own: the dock is the Mono rail.
         let docked = self.dock_window || self.is_dock_panel(window, cx);
+        let (alpha, offset) = self.content;
         div()
             .id("floating-mono")
             .size_full()
@@ -565,43 +582,55 @@ impl gpui::Render for Floating {
                                     .bg(crate::agent_dock::look::dock_fill())
                             })
                             .overflow_hidden()
-                            .when_some(mono.clone(), |d, mono| {
-                                d.child(self.header(&mono, &state, busy, cx))
-                            })
-                            .map(|d| match (chat, mono) {
-                                (Some(chat), Some(_)) => {
-                                    d.child(div().flex_1().min_h_0().child(chat))
-                                }
-                                (_, mono) => d.child(
-                                    div()
-                                        .flex_1()
-                                        .min_h_0()
-                                        .px_8()
-                                        .flex()
-                                        .flex_col()
-                                        .items_center()
-                                        .justify_center()
-                                        .gap_4()
-                                        .when_some(mono, |d, mono| {
-                                            d.child(avatar::avatar(
-                                                &mono.mascot,
-                                                mono.color,
-                                                "idle",
-                                                48.,
-                                                true,
-                                            ))
-                                        })
-                                        .child(
+                            .child(
+                                // The chat: only this fades and moves, never the
+                                // card's fill (see `content`).
+                                div()
+                                    .size_full()
+                                    .flex()
+                                    .flex_col()
+                                    .when(offset != (0., 0.), |d| {
+                                        d.relative().left(px(offset.0)).top(px(offset.1))
+                                    })
+                                    .when(alpha < 1., |d| d.opacity(alpha))
+                                    .when_some(mono.clone(), |d, mono| {
+                                        d.child(self.header(&mono, &state, busy, cx))
+                                    })
+                                    .map(|d| match (chat, mono) {
+                                        (Some(chat), Some(_)) => {
+                                            d.child(div().flex_1().min_h_0().child(chat))
+                                        }
+                                        (_, mono) => d.child(
                                             div()
-                                                .text_size(px(13.))
-                                                .text_color(content(0.5))
-                                                .text_center()
-                                                .child(failure.unwrap_or_else(|| {
-                                                    "Loading conversation…".into()
-                                                })),
+                                                .flex_1()
+                                                .min_h_0()
+                                                .px_8()
+                                                .flex()
+                                                .flex_col()
+                                                .items_center()
+                                                .justify_center()
+                                                .gap_4()
+                                                .when_some(mono, |d, mono| {
+                                                    d.child(avatar::avatar(
+                                                        &mono.mascot,
+                                                        mono.color,
+                                                        "idle",
+                                                        48.,
+                                                        true,
+                                                    ))
+                                                })
+                                                .child(
+                                                    div()
+                                                        .text_size(px(13.))
+                                                        .text_color(content(0.5))
+                                                        .text_center()
+                                                        .child(failure.unwrap_or_else(|| {
+                                                            "Loading conversation…".into()
+                                                        })),
+                                                ),
                                         ),
-                                ),
-                            }),
+                                    }),
+                            ),
                     ),
             )
     }
@@ -877,6 +906,7 @@ impl Monos {
                         shown: true,
                         focused: None,
                         dock_window: true,
+                        content: (1., (0., 0.)),
                         _observe: observation,
                     }
                 })
@@ -995,6 +1025,7 @@ impl Monos {
                         shown: true,
                         focused: None,
                         dock_window: false,
+                        content: (1., (0., 0.)),
                         _observe: observation,
                     }
                 })

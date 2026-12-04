@@ -36,7 +36,7 @@ use gpui::{
 };
 use hover_card::HoverEvent;
 use model::{DockPresentation, SeatId, build_presentation};
-use motion::Reduced;
+use motion::{CONTENT_SLIDE_PX, Reduced};
 use placement::{Edge, Rect, panel_rect, seat_rect};
 
 /// How far a seat column is scrolled, in px, from its handle's offset (0 at
@@ -323,10 +323,11 @@ impl AgentDock {
         // Window updates wait until no update is on the stack.
         cx.defer(move |cx| {
             if let Some(panel) = panel {
-                let _ = panel.update(cx, |_, window, _| {
+                let _ = panel.update(cx, |view, window, cx| {
                     let platform = platform::platform();
                     platform.set_alpha(window, 1.);
                     platform.set_origin(window, place.x, place.y);
+                    view.set_content(1., (0., 0.), cx);
                 });
             }
         });
@@ -352,7 +353,9 @@ impl AgentDock {
                 ghost_visible: visible,
                 scene,
                 panel_alpha: 1.,
+                content_alpha: 1.,
                 panel_offset: (0., 0.),
+                window_slide: false,
                 move_panel: false,
                 done: true,
             },
@@ -922,14 +925,31 @@ impl AgentDock {
             // for openbot's behaviour): the panel does not move, it is centred
             // on the rail. Its chat swaps now and fades in from nothing, rising
             // a little, and the neck's height springs to this seat.
+            // The panel window stays opaque and where it is (`start_hidden`
+            // false): only the chat inside fades in, so the fill never blinks.
+            // The new chat starts at opacity 0 before it is swapped in.
+            let handle = monos.read(cx).dock_panel_handle();
+            if let Some(handle) = handle {
+                let _ = handle.update(cx, |view, _, cx| {
+                    view.set_content(0., (0., CONTENT_SLIDE_PX), cx)
+                });
+            }
+            let placement = DockPlacement {
+                start_hidden: false,
+                ..placement
+            };
             let placed = monos.update(cx, |monos, cx| {
                 open_seat(monos, &seat, Placement::Dock(placement), cx)
             });
             if placed != DockOpen::Placed {
                 // The Mono is gone or another panel took it: there is nothing to
-                // show. Settle to closed, hidden.
+                // show. Settle to closed, hidden, with its content back to 1 for
+                // the next open.
                 self.forget_panel(cx);
                 monos.update(cx, |monos, cx| monos.hide_dock_panel(cx));
+                if let Some(handle) = handle {
+                    let _ = handle.update(cx, |view, _, cx| view.set_content(1., (0., 0.), cx));
+                }
                 return;
             }
             if let Some(open) = &mut self.panel {
@@ -1220,15 +1240,25 @@ fn apply_step(step: &Step, cx: &mut App) {
         });
     }
     if let Some(panel) = step.panel {
-        let _ = panel.update(cx, |_, window, _| {
+        let _ = panel.update(cx, |view, window, cx| {
             platform.set_alpha(window, step.frame.panel_alpha);
-            // The content slides into place while it fades in (8 px, or 24 px
-            // under reduced motion): only the origin moves, never the size, so
-            // nothing relayouts. A fade out stays in place, so a panel the user
-            // moved by its header is never pulled back while it is visible.
-            if step.frame.move_panel {
-                let (dx, dy) = step.frame.panel_offset;
-                platform.set_origin(window, step.place.x + dx, step.place.y + dy);
+            // The chat slides into place while it fades in (8 px) inside the
+            // panel, so the window never hangs past the shape body under it,
+            // and a new chat after a seat switch fades and rises the same way.
+            // Under reduced motion there is no shape: the window itself slides
+            // (24 px), by its origin only, so nothing relayouts. A fade out
+            // stays in place, so a panel the user moved by its header is never
+            // pulled back while it is visible.
+            let (dx, dy) = step.frame.panel_offset;
+            if step.frame.window_slide {
+                view.set_content(1., (0., 0.), cx);
+                if step.frame.move_panel {
+                    platform.set_origin(window, step.place.x + dx, step.place.y + dy);
+                }
+            } else if step.frame.move_panel {
+                view.set_content(step.frame.content_alpha, (dx, dy), cx);
+            } else {
+                view.set_content(step.frame.content_alpha, (0., 0.), cx);
             }
         });
     }

@@ -35,7 +35,9 @@ listed in section 9 as a starting value to be tuned on the real dock, not as a r
 
 D3 and D7 ("grows out of the seat", open 190/19, close 280/33) are realized by the shape of
 section 8.2 (decision O9); section 9 uses the same springs. The "content after 86 percent" of D7 was
-replaced: the content now arrives between 40 and 85 percent (8.2), so no empty box shows.
+replaced on 2026-12-02 by 40 to 85 percent, and on 2026-12-05, when the owner asked for openbot's look and
+feel, put back: the content arrives between 86 and 100 percent (8.2), over a body that is already nearly
+the panel, so no empty box shows.
 
 ## Decisions on open items (2026-12-02)
 
@@ -660,16 +662,19 @@ Decided (O9): the panel really grows out of the seat, and the **ghost frame is t
     either side of the seat) instead of the rail's room. The corner radius goes from 22 to 24 as the
     height grows. At `p = 0` the body is the seat. There is no goo or blur (D7).
   - **The neck** (`neck.rs`) is an hourglass across the 18 pt gap at the open seat's height: 60 pt
-    tall where it meets the panel and the rail, 20 pt at the waist, running 12 pt into both, in the
-    same fill. Its centre is the neck spring's height (`NECK_SLIDE`, 210/13), clamped to the
+    tall where it meets the panel and the rail, 20 pt at the waist (both at 100 percent; they scale
+    with the dock size setting like the seats, the 18 pt gap does not), running 12 pt into both, in
+    the same fill. Its centre is the neck spring's height (`NECK_SLIDE`, 210/13), clamped to the
     straight part of the rail (off its rounded corners) and of the panel's edge. It appears from
     `p = 0.336` and is full at 0.636 on open, and stays while `p > 0.16` (full from 0.36) on close
     (`neck::free`).
   - **The content** of the real panel arrives only in the last part of the open: it fades in
     between 86 and 100 percent of the progress (`CONTENT_FADE_START`, `CONTENT_FADE_END`,
     smoothstep, as openbot's last 14 percent) and slides `CONTENT_SLIDE_PX` (8 px) from the seat
-    side into its place (`setFrameOrigin` only, on every tick, so no relayout). The 40 to 85
-    percent window of the first design is replaced: the ghost handoff is not broken, because by 86
+    side into its place. The slide moves the chat inside the panel (an offset of the chat subtree in
+    `Floating`), not the window, so the opaque window never hangs past the body under it; only
+    under reduced motion, which has no body, is the window's origin moved (`setFrameOrigin`, no
+    relayout). The 40 to 85 percent window of the first design is replaced: the ghost handoff is not broken, because by 86
     percent the body is within about 10 percent of the panel's size and has the same fill, and
     the content (no scale, since a window cannot scale its content) sits on it. The real panel is
     created (or moved, for a reused `dock_panel`) at its final size and place, transparent
@@ -694,10 +699,13 @@ Decided (O9): the panel really grows out of the seat, and the **ghost frame is t
     seat). Only the neck moves: its height springs to B with 210/13 (a wobble). The chat is swapped
     in at the click and fades in from opacity 0 while rising 8 px over 340 ms with an ease-out
     (`SWITCH_FADE_SECS`; openbot also blurs it by 4 px, which GPUI cannot do). The ghost body stays
-    under the panel, so the fade shows the fill and never the desktop. The open seat's scale goes
+    under the panel and the panel window stays opaque (`start_hidden` false, alpha 1, not moved): only
+    the chat subtree inside it fades (opacity 0 to 1) and rises, so the fill never blinks. The open seat's scale goes
     from 1.12 back to 1 for A and from 1 to 1.12 for B (the seat's own spring; the controller only
     changes which seat is open at the click). A click during an animation retargets; it never
-    queues. A click on A while it fades in closes the panel from the opacity the chat has.
+    queues. A click on B, the seat the panel now shows, while its chat fades in closes the panel from
+    the opacity the chat has; a click on A switches back. If the seat clicked is already shown in a
+    tray panel, that panel is focused and the dock panel closes at once, with no animation.
   - The shape window never takes key or focus; the real panel gets key with `activate_window` at
     the moment it is shown (the `floating.rs:671` call), so the first typed key reaches it (spike
     item 2).
@@ -797,7 +805,7 @@ owner (D7) and from openbot's published behavior; they are tuned on a real dock.
 | Press | scale 0.92, 160 ms | |
 | Panel open | spring 190/19 | two phases (8.2, O9, changed 2026-12-05): a seat-sized droplet slides to the panel's rail-facing edge until p 0.42, then grows to 380 by 560; radius 22 to 24; one fill with the rail |
 | Panel close | spring 280/33 | the reverse, the width narrows as `p^1.7`, to a seat-sized droplet; `mode` blends with a 170/19 spring |
-| Neck | hourglass 60 / 20 / 60 pt, 12 pt into each shape | appears from p 0.336 (full at 0.636) on open, stays while p > 0.16 on close |
+| Neck | hourglass 60 / 20 / 60 pt at 100 percent (scales with the dock size), 12 pt into each shape | appears from p 0.336 (full at 0.636) on open, stays while p > 0.16 on close |
 | Panel content | fades in between 86 and 100 percent progress and slides 8 px from the seat side | the last part only (openbot's 14 percent); the reverse on close |
 | Seat switch (panel open) | neck height spring 210/13; chat fades in 340 ms ease-out from opacity 0, 8 px down | the panel does not move; no blur (GPUI) |
 | Seat column scroll | wheel and trackpad deltas, clamped; keep-in-view uses the reorder spring | 6.1.1 |
