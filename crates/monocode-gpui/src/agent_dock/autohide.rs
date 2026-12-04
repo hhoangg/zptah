@@ -6,12 +6,12 @@
 //! a fake clock and never wait. The window is always exactly as large as what
 //! is visible (option C): the dock rect while shown, only the edge strip while
 //! tucked, so a click anywhere else reaches the app below.
+use super::AgentDock;
 use super::edge_strip::{HoverSink, TuckPose};
 use super::ghost::SpringState;
 use super::motion::{Reduced, Spring, step_spring};
 use super::placement::{Edge, Rect};
 use super::view::DockView;
-use super::{AgentDock, bounds_of};
 use gpui::{App, Context, WindowHandle};
 use std::time::{Duration, Instant};
 
@@ -275,7 +275,6 @@ pub(crate) fn window_look(
     edge: Edge,
     enabled: bool,
     progress: f32,
-    visible: bool,
 ) -> (Rect, TuckPose) {
     let frame = if enabled {
         tucked_frame(dock, edge, progress)
@@ -291,7 +290,6 @@ pub(crate) fn window_look(
         },
         edge,
         dock_w: dock.w,
-        visible,
     };
     (frame, pose)
 }
@@ -330,7 +328,7 @@ fn apply_tuck(next: &TuckApply, cx: &mut App) {
             cx.notify();
         }
         if let Some(frame) = frame {
-            super::platform::platform().set_frame(window, bounds_of(frame));
+            super::set_window_frame(window, frame, cx);
         }
     });
 }
@@ -358,13 +356,7 @@ impl AgentDock {
 
     fn look(&self, dock: Rect, edge: Edge) -> (Rect, TuckPose) {
         let state = &self.autohide.state;
-        window_look(
-            dock,
-            edge,
-            state.enabled(),
-            state.progress(),
-            !self.fullscreen_hidden,
-        )
+        window_look(dock, edge, state.enabled(), state.progress())
     }
 
     /// How the view should look now. `None` while the dock has no place.
@@ -627,6 +619,29 @@ mod tests {
     }
 
     #[test]
+    fn a_hovered_dock_tucks_after_the_leave_and_only_the_strip_brings_it_back() {
+        let clock = Clock::new();
+        let mut state = enabled(&clock);
+        let delay = TUCK_DELAY.as_millis() as u64;
+        assert!(state.set_hovered(true, clock.at(0), animated()));
+        let t = run(&mut state, &clock, 0, 2_000, animated());
+        assert_eq!(state.phase(), Phase::Shown, "hover keeps it shown");
+        assert!(state.set_hovered(false, clock.at(t), animated()));
+        let t = run(&mut state, &clock, t, t + delay + 5_000, animated());
+        assert_eq!(state.phase(), Phase::Tucked);
+        assert_eq!(state.progress(), 1.);
+        // Ticks alone never reveal it.
+        let t = run(&mut state, &clock, t, t + 5_000, animated());
+        assert_eq!(state.phase(), Phase::Tucked);
+        assert_eq!(state.progress(), 1.);
+        // Hovering the strip does.
+        assert!(state.set_hovered(true, clock.at(t), animated()));
+        assert_eq!(state.phase(), Phase::Untucking);
+        run(&mut state, &clock, t, t + 5_000, animated());
+        assert_eq!(state.phase(), Phase::Shown);
+    }
+
+    #[test]
     fn hovering_while_it_tucks_turns_it_around() {
         let clock = Clock::new();
         let mut state = enabled(&clock);
@@ -683,13 +698,12 @@ mod tests {
     #[test]
     fn a_reopened_tucked_dock_gets_the_strip_frame_and_an_enabled_pose() {
         let dock = Rect::new(1396., 300., 44., 600.);
-        let (frame, pose) = window_look(dock, Edge::Right, true, 1., true);
+        let (frame, pose) = window_look(dock, Edge::Right, true, 1.);
         assert_eq!(frame, tucked_frame(dock, Edge::Right, 1.));
         assert_eq!(frame.w, STRIP_WIDTH);
         assert!(pose.enabled && pose.progress == 1. && pose.dock_w == 44.);
-        assert!(pose.waves());
         // With the setting off the window is the dock and the pose is inert.
-        let (frame, pose) = window_look(dock, Edge::Right, false, 1., true);
+        let (frame, pose) = window_look(dock, Edge::Right, false, 1.);
         assert_eq!(frame, dock);
         assert!(!pose.enabled && pose.progress == 0.);
     }

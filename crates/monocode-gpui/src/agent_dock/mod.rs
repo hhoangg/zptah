@@ -497,7 +497,8 @@ impl AgentDock {
             self.geometry = Some(geometry);
         }
         // A tucked dock keeps only its strip as the window (10.3 option C).
-        let frame = bounds_of(self.autohide_frame(plan.rect));
+        let frame_rect = self.autohide_frame(plan.rect);
+        let frame = bounds_of(frame_rect);
         let scale = prefs.scale();
         let hide = prefs.agent_dock_hide_capture;
         if let Some(handle) = self.window {
@@ -537,8 +538,8 @@ impl AgentDock {
             if !self.drag_busy() {
                 cx.spawn(async move |_, cx| {
                     cx.update(|cx| {
-                        let _ = handle.update(cx, |_, window, _| {
-                            platform::platform().set_frame(window, frame)
+                        let _ = handle.update(cx, |_, window, cx| {
+                            set_window_frame(window, frame_rect, cx);
                         });
                     });
                 })
@@ -1173,6 +1174,17 @@ fn open_seat(
     match seat {
         SeatId::Chief => monos.open_chief_panel_at(placement, cx),
         SeatId::Mono(id) => monos.open_floating_at(id.clone(), placement, cx),
+    }
+}
+
+/// Moves and resizes the dock window, then tells GPUI about it. On macOS
+/// `setFrame:display:` calls the view's resize callback synchronously, but that
+/// callback cannot update the window while it is already being updated (as it
+/// is here), so GPUI would keep the old size, layout and pointer position.
+/// `bounds_changed` makes it re-read them and redraw.
+pub(super) fn set_window_frame(window: &mut gpui::Window, frame: Rect, cx: &mut gpui::App) {
+    if platform::platform().set_frame(window, bounds_of(frame)) {
+        window.bounds_changed(cx);
     }
 }
 
