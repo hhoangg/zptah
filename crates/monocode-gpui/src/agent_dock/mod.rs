@@ -16,6 +16,7 @@ pub(crate) mod hover_card;
 pub(crate) mod menu;
 pub(crate) mod model;
 pub(crate) mod motion;
+pub(crate) mod neck;
 pub(crate) mod placement;
 pub(crate) mod platform;
 pub(crate) mod settings;
@@ -337,6 +338,106 @@ impl AgentDock {
 
     /// Rebuilds the presentation and brings the window in line with it.
     fn sync(&mut self, cx: &mut Context<Self>) {
+        self.sync_inner(cx);
+        self.refresh_resting(cx);
+    }
+
+    /// Shows `scene` in the ghost window (`None` hides it) with one step, no
+    /// timer: the window is touched only now.
+    fn push_scene(&mut self, scene: Option<neck::Scene>, cx: &mut Context<Self>) {
+        let Some(ghost) = self.ghost else {
+            return;
+        };
+        let visible = scene.is_some();
+        let ghost_visible = self.ghost_visibility(visible);
+        let step = Step {
+            frame: Frame {
+                ghost: None,
+                ghost_visible: visible,
+                scene,
+                panel_alpha: 1.,
+                panel_offset: (0., 0.),
+                swapped: false,
+                done: true,
+            },
+            ghost: Some(ghost),
+            ghost_visible,
+            panel: None,
+            place: Rect::default(),
+            reduced: false,
+            finished: true,
+        };
+        cx.defer(move |cx| apply_step(&step, cx));
+    }
+
+    /// Records whether the ghost should be up and returns the show or hide to
+    /// apply, if it changed. It never shows the ghost while the dock is hidden
+    /// for a full-screen app; `set_dock_hidden` shows it again on restore.
+    fn ghost_visibility(&mut self, visible: bool) -> Option<bool> {
+        let change = (visible != self.ghost_shown).then_some(visible);
+        self.ghost_shown = visible;
+        change.filter(|v| !(*v && self.fullscreen_hidden))
+    }
+
+    /// The panel the dock opened is gone (another path closed it): no neck.
+    fn forget_panel(&mut self, cx: &mut Context<Self>) {
+        if self.panel.take().is_some() {
+            self.push_scene(None, cx);
+        }
+    }
+
+    /// Keeps the neck of a resting panel in line with its seat after a sync:
+    /// one scene push when something changed, nothing while nothing moved.
+    fn refresh_resting(&mut self, cx: &mut Context<Self>) {
+        if self.panel.is_none() || self.driving {
+            return;
+        }
+        let shown = self
+            .monos
+            .upgrade()
+            .and_then(|monos| monos.read(cx).dock_panel_shown(cx));
+        if shown.is_none() {
+            self.forget_panel(cx);
+            return;
+        }
+        let seat_now = self.panel.as_ref().and_then(|open| {
+            let geometry = self.geometry?;
+            let key = feed::failure_key(&open.seat);
+            let index = self
+                .presentation
+                .seats
+                .iter()
+                .position(|s| feed::failure_key(&s.id) == key)?;
+            let rect = drawn_seat_rect(
+                &geometry,
+                &self.drawn.borrow(),
+                &key,
+                index,
+                self.scroll_px(),
+            );
+            geometry.dock.contains_rect(&rect).then_some(rect)
+        });
+        let reduce = cx.reduce_motion();
+        let Some(open) = self.panel.as_mut() else {
+            return;
+        };
+        let moved = seat_now.is_none_or(|now| ghost::rect_distance(now, open.motion.seat()) >= 1.);
+        let hide = seat_now.is_none();
+        if !moved && hide == open.motion.neck_hidden() && !(reduce && !open.motion.is_reduced()) {
+            return;
+        }
+        if reduce {
+            open.motion.reduce();
+        }
+        if let Some(now) = seat_now {
+            open.motion.retarget_seat(now);
+        }
+        open.motion.set_neck_hidden(hide);
+        let scene = open.motion.resting_scene();
+        self.push_scene(scene, cx);
+    }
+
+    fn sync_inner(&mut self, cx: &mut Context<Self>) {
         if self.subscriptions.is_empty() {
             return;
         }
@@ -515,6 +616,19 @@ impl AgentDock {
         if hidden {
             self.hover_hide(cx);
         }
+        self.set_dock_hidden(handle, hidden, cx);
+    }
+
+    /// Orders the dock out or back in, and the ghost with it (a resting neck
+    /// must not stay over a full-screen app). The ghost comes back only if it
+    /// has something to show. Reusable by auto-hide.
+    fn set_dock_hidden(
+        &self,
+        handle: WindowHandle<DockView>,
+        hidden: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let ghost = self.ghost.filter(|_| hidden || self.ghost_shown);
         // Ordering a window runs AppKit callbacks that update GPUI, so it
         // waits until no entity or window update is on the stack.
         cx.spawn(async move |_, cx| {
@@ -522,6 +636,11 @@ impl AgentDock {
                 let _ = handle.update(cx, |_, window, _| {
                     platform::platform().set_visible(window, !hidden)
                 });
+                if let Some(ghost) = ghost {
+                    let _ = ghost.update(cx, |_, window, _| {
+                        platform::platform().set_visible(window, !hidden)
+                    });
+                }
             });
         })
         .detach();
@@ -663,7 +782,7 @@ impl AgentDock {
         let result = cx.open_window(options, |window, cx| {
             platform::platform().configure_ghost(window, capture_hidden);
             crate::pulse::exclude_window(window.window_handle().window_id(), cx);
-            cx.new(|_| view::GhostView)
+            cx.new(|_| view::GhostView::default())
         });
         match result {
             Ok(handle) => {
@@ -678,6 +797,7 @@ impl AgentDock {
         match action {
             DockAction::OpenPanel(seat) if self.swallow_click() => drop(seat),
             DockAction::OpenPanel(seat) => self.toggle_panel(seat, cx),
+            DockAction::Scrolled => self.refresh_resting(cx),
             DockAction::DragPress { pointer_y } => {
                 self.drag_press(pointer_y);
                 self.autohide_drag_changed(cx);
@@ -743,6 +863,8 @@ impl AgentDock {
     /// A click on a seat (8.3): the seat's panel opens growing out of it, the
     /// open seat again closes it, another seat switches the one panel.
     fn toggle_panel(&mut self, seat: SeatId, cx: &mut Context<Self>) {
+        // Settings that changed without a sync (reduce motion) apply now.
+        self.refresh_resting(cx);
         let key = feed::failure_key(&seat);
         // The failed dot clears in `Monos::open_*`, on every open path.
         let Some(monos) = self.monos.upgrade() else {
@@ -750,7 +872,7 @@ impl AgentDock {
         };
         let shown = monos.read(cx).dock_panel_shown(cx);
         if shown.is_none() {
-            self.panel = None;
+            self.forget_panel(cx);
         }
         if shown.as_deref() == Some(key.as_str()) {
             match &mut self.panel {
@@ -952,9 +1074,9 @@ impl AgentDock {
         if finished {
             self.driving = false;
         }
-        let visible = frame.ghost_visible;
-        let ghost_visible = (visible != self.ghost_shown).then_some(visible);
-        self.ghost_shown = visible;
+        // The window also stays up for the static neck of a resting panel.
+        let visible = frame.ghost_visible || frame.scene.is_some();
+        let ghost_visible = self.ghost_visibility(visible);
         Some(Step {
             frame,
             ghost: self.ghost,
@@ -970,6 +1092,7 @@ impl AgentDock {
     fn ended_step(&mut self, mut frame: Frame) -> Step {
         frame.done = true;
         frame.ghost_visible = false;
+        frame.scene = None;
         frame.panel_alpha = 1.;
         let ghost_visible = self.ghost_shown.then_some(false);
         self.ghost_shown = false;
@@ -1070,8 +1193,10 @@ fn bounds_of(rect: Rect) -> Bounds<gpui::Pixels> {
 fn apply_step(step: &Step, cx: &mut App) {
     let platform = platform::platform();
     if let Some(ghost) = step.ghost {
-        let _ = ghost.update(cx, |_, window, _| {
-            if let Some(rect) = step.frame.ghost {
+        let _ = ghost.update(cx, |view, window, cx| {
+            // The window is sized to the ghost, the neck and the seat; it gets
+            // a new frame only when that moved by 1 px or more.
+            if let Some(rect) = view.set_scene(step.frame.scene, cx) {
                 platform.set_frame(window, bounds_of(rect));
             }
             if let Some(visible) = step.ghost_visible {
