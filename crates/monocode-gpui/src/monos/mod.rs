@@ -20,7 +20,7 @@ mod chief_history;
 mod chief_main;
 mod dock_feed;
 mod dock_menu;
-pub(crate) use dock_menu::ShowDockSettings;
+pub(crate) use dock_menu::{ShowDockSettings, bring_app_forward};
 #[cfg(test)]
 mod dock_panel_tests;
 #[cfg(test)]

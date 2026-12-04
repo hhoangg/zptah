@@ -1695,6 +1695,9 @@ impl Shell {
             |_, _, _: &crate::monos::ShowDockSettings, cx| {
                 cx.spawn(async move |this, cx| {
                     let _ = this.update_in(cx, |this, window, cx| {
+                        // The dock never activates the app, so settings could
+                        // open behind another app.
+                        crate::monos::bring_app_forward(window, cx);
                         this.open_settings(crate::settings::Section::AgentDock, window, cx)
                     });
                 })

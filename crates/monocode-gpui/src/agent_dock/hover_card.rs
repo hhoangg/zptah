@@ -87,6 +87,15 @@ impl HoverMachine {
         self.shown.as_deref()
     }
 
+    /// Forgets the hover and the card but keeps `epoch` monotonic, so a timer
+    /// armed before the reset can never match a later wait.
+    fn reset(&mut self) {
+        *self = Self {
+            epoch: self.epoch + 1,
+            ..Self::default()
+        };
+    }
+
     fn can_show(&self) -> bool {
         self.hovered.is_some() && !self.blocked && !self.animating
     }
@@ -281,7 +290,7 @@ impl AgentDock {
 
     /// Closes the card's window and its pulse exclusion, and forgets the hover.
     pub(super) fn close_hover_card(&mut self, cx: &mut App) {
-        self.hover.machine = HoverMachine::default();
+        self.hover.machine.reset();
         self.hover.on_screen = false;
         if let Some(window) = self.hover.window.take() {
             crate::pulse::include_window(window.window_id(), cx);
@@ -449,6 +458,18 @@ mod tests {
         let (epoch, _) = enter(m, seat).arm.expect("a wait starts");
         assert!(m.timer_fired(epoch).changed);
         assert_eq!(m.visible(), Some(seat));
+    }
+
+    #[test]
+    fn a_timer_armed_before_a_reset_does_not_show_after_reopen() {
+        let mut m = HoverMachine::default();
+        let (stale, _) = enter(&mut m, "a").arm.unwrap();
+        m.reset();
+        let (fresh, _) = enter(&mut m, "a").arm.unwrap();
+        assert_ne!(stale, fresh);
+        assert_eq!(m.timer_fired(stale), Outcome::default());
+        assert_eq!(m.visible(), None);
+        assert!(m.timer_fired(fresh).changed);
     }
 
     #[test]

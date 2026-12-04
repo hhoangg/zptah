@@ -7,6 +7,13 @@ use super::*;
 pub(crate) struct ShowDockSettings;
 impl EventEmitter<ShowDockSettings> for Monos {}
 
+/// Brings zptah and `window` to the front. The dock never activates the app,
+/// so another app may be frontmost. Activation is not observable in Linux tests.
+pub(crate) fn bring_app_forward(window: &mut Window, cx: &mut App) {
+    cx.activate(true);
+    window.activate_window();
+}
+
 impl Monos {
     /// "Hide dock": asks for `agent_dock = false`. The shell stores it where
     /// Settings and the tray read it, so the dock stays hidden after relaunch.
@@ -28,10 +35,8 @@ impl Monos {
         let weak = cx.weak_entity();
         let app: &mut App = cx;
         app.defer(move |cx| {
-            // The dock never activates the app, so another app may be frontmost.
-            cx.activate(true);
             let _ = handle.update(cx, |_, window, cx| {
-                window.activate_window();
+                bring_app_forward(window, cx);
                 if let Some(id) = id {
                     let _ = weak.update(cx, |this, cx| this.open(&id, window, cx));
                 }
