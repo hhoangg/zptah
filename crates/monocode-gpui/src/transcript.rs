@@ -61,6 +61,17 @@ use std::{
     sync::Arc,
     time::Instant,
 };
+/// Per-thread call counts that tests read to prove what a draw does.
+#[cfg(test)]
+pub(crate) mod counters {
+    use std::cell::Cell;
+    thread_local! {
+        /// Calls to `response_text`, which every completed response makes per render.
+        pub(crate) static RESPONSE_TEXTS: Cell<usize> = const { Cell::new(0) };
+        /// Calls to `response_rows`, which deep-copies the source.
+        pub(crate) static RESPONSE_ROW_COPIES: Cell<usize> = const { Cell::new(0) };
+    }
+}
 /// Animates the transcript on the first display frame at or after `due`.
 fn motion_frame(view: gpui::WeakEntity<TranscriptView>, due: Option<Instant>, window: &Window) {
     window.on_next_frame(move |window, cx| {
@@ -1226,15 +1237,21 @@ impl TranscriptView {
     /// The text "Copy response", "Save as note" and "Quote response" hand out. A Mono's
     /// emoji is a picture, not text, so none of its tokens are in it.
     pub(crate) fn response_text(&self, turn: usize) -> String {
-        let (rows, _) = self.response_rows(turn);
-        let text = monocode_core::response::prose(&rows);
+        #[cfg(test)]
+        counters::RESPONSE_TEXTS.with(|c| c.set(c.get() + 1));
+        // Borrow the turn's rows: this runs for every completed response on
+        // every render, so copying the source here made a draw cost O(chat).
+        let (start, end) = self.response_span(turn);
+        let text = monocode_core::response::prose(&self.source[start..end]);
         if self.mono {
             monocode_core::mono::emoji::token::strip(&text)
         } else {
             text
         }
     }
-    pub(crate) fn response_rows(&self, turn: usize) -> (Vec<Row>, Vec<Row>) {
+    /// The source range of the response `turn` belongs to: from the start of
+    /// its prompt's group to the next prompt.
+    fn response_span(&self, turn: usize) -> (usize, usize) {
         let end = (turn..self.source.len())
             .find(|&i| {
                 self.source[i].is_prompt() && !(self.mono && self.mono_next_run_continues(turn, i))
@@ -1247,6 +1264,14 @@ impl TranscriptView {
         while start > 0 && !self.source[start].first {
             start -= 1;
         }
+        (start, end)
+    }
+    /// Owned copies of the response and of everything up to its end, for the
+    /// click paths that hand them to another task. Never call it per render.
+    pub(crate) fn response_rows(&self, turn: usize) -> (Vec<Row>, Vec<Row>) {
+        #[cfg(test)]
+        counters::RESPONSE_ROW_COPIES.with(|c| c.set(c.get() + 1));
+        let (start, end) = self.response_span(turn);
         (
             self.source[start..end].to_vec(),
             self.source[..end].to_vec(),

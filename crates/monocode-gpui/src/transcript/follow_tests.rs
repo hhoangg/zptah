@@ -354,6 +354,18 @@ fn mono_steered_bubbles_align_and_stay_together_after_the_answer_and_reload(
             );
             assert_eq!(view.mono_group_start(3), 1);
             let (response, _) = view.response_rows(1);
+            // The per-render text path borrows the same rows the owned copy holds.
+            let (start, end) = view.response_span(1);
+            assert_eq!(&view.source[start..end], &response[..]);
+            let prose = monocode_core::response::prose(&response);
+            assert_eq!(
+                view.response_text(1),
+                if view.mono {
+                    monocode_core::mono::emoji::token::strip(&prose)
+                } else {
+                    prose
+                }
+            );
             assert!(
                 response
                     .iter()
@@ -3097,4 +3109,99 @@ fn a_round_trip_between_windows_is_not_alternation_and_a_ping_pong_is() {
     assert!(!view.host_warned);
     assert!(view.note_host(panel, at(20_016)));
     assert!(view.host_warned);
+}
+
+/// What four shimmer ticks cost a chat of `turns` completed Mono responses
+/// plus one working turn: (renders, rows measured, layout epochs, response
+/// texts built, source copies).
+fn shimmer_tick_costs(cx: &mut TestAppContext, turns: usize) -> (usize, usize, u64, usize, usize) {
+    cx.update(|cx| cx.set_reduce_motion(false));
+    let window = chat(cx);
+    window
+        .update(cx, |view, _, cx| {
+            for turn in 0..turns {
+                view.patch(
+                    turn * 2,
+                    vec![
+                        row("user", &format!("Question {turn}")),
+                        row("assistant", &format!("Answer {turn}")),
+                    ],
+                    cx,
+                );
+            }
+        })
+        .unwrap();
+    render(window, cx);
+    window
+        .update(cx, |view, _, cx| view.streaming(true, cx))
+        .unwrap();
+    render(window, cx);
+    window
+        .update(cx, |view, _, cx| {
+            view.patch(
+                view.source.len(),
+                vec![row("user", "Working question"), row("assistant", "")],
+                cx,
+            );
+            view.entrances.clear();
+        })
+        .unwrap();
+    render(window, cx);
+    render(window, cx);
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    assert!(
+        visual.debug_bounds("mono-turn-ticker").is_some(),
+        "a live shimmer is on screen"
+    );
+    let stats = |window: gpui::WindowHandle<TranscriptView>, cx: &mut gpui::VisualTestContext| {
+        window
+            .update(cx, |view, _, _| {
+                (
+                    view.render_passes,
+                    view.measurements.fresh,
+                    view.measurements.layout_epoch,
+                    counters::RESPONSE_TEXTS.with(|c| c.get()),
+                    counters::RESPONSE_ROW_COPIES.with(|c| c.get()),
+                )
+            })
+            .unwrap()
+    };
+    let before = stats(window, visual);
+    for _ in 0..4 {
+        // The shimmer's lease is Half rate: two clock ticks make it due.
+        for _ in 0..2 {
+            visual.update(|_, cx| {
+                crate::pulse::tick_for_test(cx);
+            });
+        }
+        visual.run_until_parked();
+    }
+    let after = stats(window, visual);
+    (
+        after.0 - before.0,
+        after.1 - before.1,
+        after.2 - before.2,
+        after.3 - before.3,
+        after.4 - before.4,
+    )
+}
+
+#[gpui::test]
+fn a_shimmer_tick_redraws_the_chat_without_relayout_or_copying_rows(cx: &mut TestAppContext) {
+    let (passes, measured, epochs, texts, copies) = shimmer_tick_costs(cx, 10);
+    assert!(
+        passes > 0,
+        "the tick redraws the transcript, so the checks below are not vacuous"
+    );
+    assert_eq!(epochs, 0, "a paint-only tick leaves layout clean");
+    assert!(texts > 0, "completed responses still build their text");
+    assert_eq!(copies, 0, "a draw never copies the source rows");
+    // Rows kept by `retention` are not measured again; only the few
+    // unretained visible rows are, and not more of them in a longer chat.
+    let (_, measured_long, _, _, copies_long) = shimmer_tick_costs(cx, 40);
+    assert_eq!(copies_long, 0);
+    assert_eq!(
+        measured_long, measured,
+        "ticks measure the same rows however long the chat is"
+    );
 }

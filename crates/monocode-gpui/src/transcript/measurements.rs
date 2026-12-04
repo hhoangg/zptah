@@ -22,7 +22,7 @@ pub(super) struct Measurements {
     /// Advances on every frame that may have resized rows for reasons their
     /// own content doesn't show: anything but animation steps notified the
     /// transcript or a view inside it, or rows or panels are moving.
-    layout_epoch: u64,
+    pub(super) layout_epoch: u64,
     #[cfg(test)]
     pub(super) fresh: usize,
     #[cfg(test)]
