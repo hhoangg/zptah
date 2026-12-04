@@ -375,7 +375,10 @@ impl Render for GhostView {
         let Some(scene) = self.scene else {
             return root;
         };
-        let (ox, oy) = (scene.window.x, scene.window.y);
+        // Relative to the frame the window really has: it keeps its last frame
+        // while a new one is under 1 px away.
+        let frame = self.applied.unwrap_or(scene.window);
+        let (ox, oy) = (frame.x, frame.y);
         let neck = scene.neck.map(|neck| {
             canvas(
                 |_, _, _| (),

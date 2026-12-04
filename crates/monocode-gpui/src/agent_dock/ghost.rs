@@ -101,6 +101,8 @@ pub(crate) struct Frame {
 pub(crate) struct PanelMotion {
     /// Fade and translate instead of the ghost frame (10.2).
     reduced: bool,
+    /// The resting neck is not drawn: the seat is gone or scrolled out.
+    neck_hidden: bool,
     direction: Direction,
     seat: Rect,
     panel: Rect,
@@ -117,6 +119,7 @@ impl PanelMotion {
     pub(crate) fn open(seat: Rect, panel: Rect, edge: Edge, motion: Reduced) -> Self {
         Self {
             reduced: !motion.ghost_frame(),
+            neck_hidden: false,
             direction: Direction::Opening,
             seat,
             panel,
@@ -159,6 +162,29 @@ impl PanelMotion {
         self.seat = seat;
     }
 
+    /// The scene of a panel that rests open: the static neck, no body.
+    pub(crate) fn resting_scene(&self) -> Option<Scene> {
+        self.scene(self.panel, 1., false)
+    }
+
+    pub(crate) fn seat(&self) -> Rect {
+        self.seat
+    }
+
+    /// The seat is gone or scrolled out of the dock: no resting neck.
+    pub(crate) fn set_neck_hidden(&mut self, hidden: bool) {
+        self.neck_hidden = hidden;
+    }
+
+    pub(crate) fn neck_hidden(&self) -> bool {
+        self.neck_hidden
+    }
+
+    /// Reduce motion turned on while the panel rests: there is no neck then.
+    pub(crate) fn reduce(&mut self) {
+        self.reduced = true;
+    }
+
     /// The same panel moved to another seat with no animation in between
     /// (the dock moved, or the display changed): only the geometry changes.
     pub(crate) fn set_geometry(&mut self, seat: Rect, panel: Rect, edge: Edge) {
@@ -196,7 +222,7 @@ impl PanelMotion {
     /// into the seat on close. `body` is false once the real panel is there.
     /// Nothing under reduced motion (no ghost frame, so no neck either).
     fn scene(&self, rect: Rect, p: f32, body: bool) -> Option<Scene> {
-        if self.reduced {
+        if self.reduced || (!body && self.neck_hidden) {
             return None;
         }
         let neck = neck::neck(self.seat, rect, self.edge, p, false);
@@ -809,5 +835,33 @@ mod tests {
             }
         }
         assert!(swapped);
+    }
+
+    #[test]
+    fn retargeting_the_seat_re_anchors_the_resting_neck() {
+        let mut m = PanelMotion::open(seat(), panel(), Edge::Right, Reduced::new(false));
+        run(&mut m);
+        let before = m.resting_scene().unwrap().neck.unwrap();
+        m.retarget_seat(other_seat());
+        let after = m.resting_scene().unwrap();
+        let neck = after.neck.unwrap();
+        let mid = (neck.seat_top.y + neck.seat_bottom.y) / 2.;
+        assert!((mid - other_seat().center().y).abs() < 1e-3);
+        assert_ne!(before, neck);
+        assert!(after.window.contains_rect(&other_seat()));
+        assert!(after.window.contains_rect(&neck.bounds()));
+    }
+
+    #[test]
+    fn a_hidden_or_reduced_resting_neck_has_no_scene() {
+        let mut m = PanelMotion::open(seat(), panel(), Edge::Right, Reduced::new(false));
+        run(&mut m);
+        assert!(m.resting_scene().is_some());
+        m.set_neck_hidden(true);
+        assert!(m.resting_scene().is_none());
+        m.set_neck_hidden(false);
+        assert!(m.resting_scene().is_some());
+        m.reduce();
+        assert!(m.resting_scene().is_none());
     }
 }

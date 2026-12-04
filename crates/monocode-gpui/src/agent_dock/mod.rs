@@ -320,6 +320,101 @@ impl AgentDock {
 
     /// Rebuilds the presentation and brings the window in line with it.
     fn sync(&mut self, cx: &mut Context<Self>) {
+        self.sync_inner(cx);
+        self.refresh_resting(cx);
+    }
+
+    /// Shows `scene` in the ghost window (`None` hides it) with one step, no
+    /// timer: the window is touched only now.
+    fn push_scene(&mut self, scene: Option<neck::Scene>, cx: &mut Context<Self>) {
+        let Some(ghost) = self.ghost else {
+            return;
+        };
+        let visible = scene.is_some();
+        let ghost_visible = (visible != self.ghost_shown)
+            .then_some(visible)
+            // While the dock is hidden for a full-screen app, so is the ghost.
+            .filter(|v| !(*v && self.fullscreen_hidden));
+        self.ghost_shown = visible;
+        let step = Step {
+            frame: Frame {
+                ghost: None,
+                ghost_visible: visible,
+                scene,
+                panel_alpha: 1.,
+                panel_offset: (0., 0.),
+                swapped: false,
+                done: true,
+            },
+            ghost: Some(ghost),
+            ghost_visible,
+            panel: None,
+            place: Rect::default(),
+            reduced: false,
+            finished: true,
+        };
+        cx.defer(move |cx| apply_step(&step, cx));
+    }
+
+    /// The panel the dock opened is gone (another path closed it): no neck.
+    fn forget_panel(&mut self, cx: &mut Context<Self>) {
+        if self.panel.take().is_some() {
+            self.push_scene(None, cx);
+        }
+    }
+
+    /// Keeps the neck of a resting panel in line with its seat after a sync:
+    /// one scene push when something changed, nothing while nothing moved.
+    fn refresh_resting(&mut self, cx: &mut Context<Self>) {
+        if self.panel.is_none() || self.driving {
+            return;
+        }
+        let shown = self
+            .monos
+            .upgrade()
+            .and_then(|monos| monos.read(cx).dock_panel_shown(cx));
+        if shown.is_none() {
+            self.forget_panel(cx);
+            return;
+        }
+        let seat_now = self.panel.as_ref().and_then(|open| {
+            let geometry = self.geometry?;
+            let key = feed::failure_key(&open.seat);
+            let index = self
+                .presentation
+                .seats
+                .iter()
+                .position(|s| feed::failure_key(&s.id) == key)?;
+            let rect = drawn_seat_rect(
+                &geometry,
+                &self.drawn.borrow(),
+                &key,
+                index,
+                self.scroll_px(),
+            );
+            geometry.dock.contains_rect(&rect).then_some(rect)
+        });
+        let reduce = cx.reduce_motion();
+        let Some(open) = self.panel.as_mut() else {
+            return;
+        };
+        let moved = seat_now.is_none_or(|now| ghost::rect_distance(now, open.motion.seat()) >= 1.);
+        let hide = seat_now.is_none();
+        if !moved && hide == open.motion.neck_hidden() && !(reduce && !open.motion.is_reduced()) {
+            return;
+        }
+        if reduce {
+            open.motion.reduce();
+        }
+        if let Some(now) = seat_now {
+            open.motion.retarget_seat(now);
+        }
+        open.motion.set_neck_hidden(hide);
+        let scene = open.motion.resting_scene();
+        self.push_scene(scene, cx);
+    }
+
+    fn sync_inner(&mut self, cx: &mut Context<Self>) {
         if self.subscriptions.is_empty() {
             return;
         }
@@ -482,6 +577,19 @@ impl AgentDock {
             return;
         };
         self.fullscreen_hidden = hidden;
+        self.set_dock_hidden(handle, hidden, cx);
+    }
+
+    /// Orders the dock out or back in, and the ghost with it (a resting neck
+    /// must not stay over a full-screen app). The ghost comes back only if it
+    /// has something to show. Reusable by auto-hide.
+    fn set_dock_hidden(
+        &self,
+        handle: WindowHandle<DockView>,
+        hidden: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let ghost = self.ghost.filter(|_| hidden || self.ghost_shown);
         // Ordering a window runs AppKit callbacks that update GPUI, so it
         // waits until no entity or window update is on the stack.
         cx.spawn(async move |_, cx| {
@@ -489,6 +597,11 @@ impl AgentDock {
                 let _ = handle.update(cx, |_, window, _| {
                     platform::platform().set_visible(window, !hidden)
                 });
+                if let Some(ghost) = ghost {
+                    let _ = ghost.update(cx, |_, window, _| {
+                        platform::platform().set_visible(window, !hidden)
+                    });
+                }
             });
         })
         .detach();
@@ -703,7 +816,7 @@ impl AgentDock {
         };
         let shown = monos.read(cx).dock_panel_shown(cx);
         if shown.is_none() {
-            self.panel = None;
+            self.forget_panel(cx);
         }
         if shown.as_deref() == Some(key.as_str()) {
             match &mut self.panel {
