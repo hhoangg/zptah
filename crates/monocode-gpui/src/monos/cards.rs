@@ -540,6 +540,8 @@ impl Monos {
     pub(super) fn card_action(&mut self, mono: &str, value: &Value, cx: &mut Context<Self>) {
         if value["type"] != "choice" {
             self.active = Some(mono.into());
+            // The card brings the Mono up in the main window: it counts as seen (6.2.1).
+            self.acknowledge_dock_failures(mono, cx);
             if let Some(handle) = self.parent_window {
                 let app: &mut App = cx;
                 app.defer(move |cx| {
