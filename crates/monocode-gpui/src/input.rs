@@ -3359,6 +3359,7 @@ mod native_input_tests {
             gpui::PlatformInput::MouseMove(MouseMoveEvent {
                 position: to,
                 pressed_button: Some(MouseButton::Left),
+                synthetic: false,
                 modifiers: Default::default(),
             }),
         );
@@ -3383,6 +3384,7 @@ mod native_input_tests {
             gpui::PlatformInput::MouseMove(MouseMoveEvent {
                 position: at,
                 pressed_button: None,
+                synthetic: false,
                 modifiers: Default::default(),
             }),
         );
@@ -3400,6 +3402,7 @@ mod native_input_tests {
             gpui::PlatformInput::MouseMove(MouseMoveEvent {
                 position: away,
                 pressed_button: None,
+                synthetic: false,
                 modifiers: Default::default(),
             }),
         );

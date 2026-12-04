@@ -301,6 +301,7 @@ pub(crate) unsafe fn platform_input_from_native(
                 window_height.map(|window_height| {
                     PlatformInput::MouseMove(MouseMoveEvent {
                         pressed_button: Some(pressed_button),
+                        synthetic: false,
                         position: point(
                             px(native_event.locationInWindow().x as f32),
                             window_height - px(native_event.locationInWindow().y as f32),
@@ -316,6 +317,7 @@ pub(crate) unsafe fn platform_input_from_native(
                         window_height - px(native_event.locationInWindow().y as f32),
                     ),
                     pressed_button: None,
+                    synthetic: false,
                     modifiers: read_modifiers(native_event),
                 })
             }),

@@ -43,9 +43,9 @@ pub(crate) enum DockAction {
     OpenPanel(SeatId),
     /// The seat column was scrolled: a resting neck follows its seat.
     Scrolled,
-    /// The button went down on the dock; `pointer_y` is in the window (7.3).
+    /// The button went down on the dock; `pointer_y` is on the display (7.3).
     DragPress { pointer_y: f32 },
-    /// The pointer moved with the button held.
+    /// The pointer moved with the button held; `pointer_y` is on the display.
     DragMove { pointer_y: f32 },
     /// The button went up.
     DragEnd,
@@ -428,6 +428,64 @@ pub(crate) fn ring() -> Hsla {
     }
 }
 
+/// The pointer's y on the display: the window's own top plus the pointer's
+/// place in it. Measured at the event, so it does not depend on where the
+/// window was a moment ago while the dock moves under the pointer.
+fn display_y(window: &Window, pointer_y: f32) -> f32 {
+    window.bounds().origin.y.as_f32() + pointer_y
+}
+
+/// The pointer's y on the display for a drag move, or `None` for a synthetic
+/// replay. The platform re-sends the last move every 16 ms while the button is
+/// held; it is no motion, and against a window that has since moved its display
+/// y would be wrong. A real move is never dropped, even at the same window
+/// position as the one before (the window follows the pointer).
+fn drag_move_y(event: &gpui::MouseMoveEvent, window_top: f32) -> Option<f32> {
+    if event.synthetic {
+        return None;
+    }
+    Some(window_top + event.position.y.as_f32())
+}
+
+impl DockView {
+    /// Reports every pointer move of the window, hovered or not. While the
+    /// button is held the dock window lags behind the pointer, which is then
+    /// outside the window, and a hover-gated `on_mouse_move` would drop those
+    /// moves (the dock froze, then jumped, and a release stopped short of the
+    /// edge).
+    fn drag_moves(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity();
+        canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, cx| {
+                    if phase != gpui::DispatchPhase::Bubble {
+                        return;
+                    }
+                    let window_top = window.bounds().origin.y.as_f32();
+                    let pressed = event.pressed_button == Some(MouseButton::Left);
+                    view.update(cx, |this, cx| {
+                        if pressed && this.pressing {
+                            let Some(pointer_y) = drag_move_y(event, window_top) else {
+                                return;
+                            };
+                            (this.sink)(DockAction::DragMove { pointer_y }, cx);
+                        } else if this.pressing {
+                            // The button-up never reached the dock (it went up
+                            // over another window): a move with no button held
+                            // ends the press.
+                            this.pressing = false;
+                            (this.sink)(DockAction::DragEnd, cx);
+                        }
+                    });
+                });
+            },
+        )
+        .absolute()
+        .size_full()
+    }
+}
+
 impl Render for DockView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let reduced = reduced_motion(cx);
@@ -596,23 +654,12 @@ impl Render for DockView {
             .when(self.dragging, |d| d.cursor(gpui::CursorStyle::ClosedHand))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
                     this.pressing = true;
-                    let pointer_y = event.position.y.as_f32();
+                    let pointer_y = display_y(window, event.position.y.as_f32());
                     (this.sink)(DockAction::DragPress { pointer_y }, cx);
                 }),
             )
-            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
-                if event.pressed_button == Some(MouseButton::Left) {
-                    let pointer_y = event.position.y.as_f32();
-                    (this.sink)(DockAction::DragMove { pointer_y }, cx);
-                } else if this.pressing {
-                    // The button-up never reached the dock (it went up over
-                    // another window): a move with no button held ends the press.
-                    this.pressing = false;
-                    (this.sink)(DockAction::DragEnd, cx);
-                }
-            }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -644,6 +691,7 @@ impl Render for DockView {
             .child(shape)
             .child(handle)
             .child(column)
+            .child(self.drag_moves(cx))
             .into_any_element();
         self.tuck.wrap(body, window, cx)
     }
@@ -658,6 +706,21 @@ mod tests {
     use crate::agent_dock::status::SeatFlags;
     use gpui::TestAppContext;
     use std::cell::RefCell;
+
+    #[test]
+    fn a_real_move_at_the_same_window_position_counts_and_a_replay_does_not() {
+        let at = |synthetic: bool| gpui::MouseMoveEvent {
+            position: gpui::point(px(10.), px(5.)),
+            pressed_button: Some(MouseButton::Left),
+            synthetic,
+            ..Default::default()
+        };
+        assert_eq!(drag_move_y(&at(false), 100.), Some(105.));
+        // The window caught up with the pointer: the same window position, a
+        // new display y, and it is a real move.
+        assert_eq!(drag_move_y(&at(false), 140.), Some(145.));
+        assert_eq!(drag_move_y(&at(true), 140.), None, "a replay is no motion");
+    }
 
     fn input(id: &str, flags: SeatFlags) -> SeatInput {
         SeatInput {

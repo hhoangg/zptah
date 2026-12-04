@@ -3,9 +3,7 @@ use crate::agent_dock::settings as dock;
 use crate::settings::{
     Section, SettingsEvent, SettingsView, SliderKind, widgets::secondary_button,
 };
-use gpui::{AnyElement, Context, SharedString, Window, div, prelude::*, px};
-
-use crate::theme::*;
+use gpui::{AnyElement, Context, SharedString, Window, prelude::*, px};
 
 impl SettingsView {
     pub(super) fn agent_dock_page(
@@ -28,9 +26,14 @@ impl SettingsView {
         let displays_for_value = displays.clone();
         let displays_for_change = displays.clone();
         let reset = secondary_button("agent-dock-reset", "Reset position", false, false)
+            .child("Reset position")
+            // Centered on the title's line, like the toggle (26 px tall, the line is 19.5).
+            .mt(px(-3.))
             .debug_selector(|| "settings-agent-dock-reset".into())
             .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::ResetDockPosition)));
         let link = secondary_button("agent-dock-open-monos", "Open Monos", false, false)
+            .child("Open Monos")
+            .mt(px(-3.))
             .debug_selector(|| "settings-agent-dock-monos".into())
             .on_click(cx.listener(|this, _, _, cx| {
                 this.select_section(Section::Monos, cx);
@@ -138,19 +141,13 @@ impl SettingsView {
                 ),
                 vec![reset.into_any_element()],
             ),
-            div()
-                .px_4()
-                .py(px(14.))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_4()
-                .text_size(px(12.))
-                .line_height(px(16.))
-                .text_color(content(0.45))
-                .child("Seats follow the Mono list in the sidebar.")
-                .child(link)
-                .into_any_element(),
+            self.row(
+                Some("agent-dock-monos"),
+                false,
+                "Seats",
+                Some("Seats follow the Mono list in the sidebar.".into()),
+                vec![link.into_any_element()],
+            ),
         ]
     }
 }

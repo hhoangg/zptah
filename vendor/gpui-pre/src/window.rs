@@ -5788,6 +5788,7 @@ impl Window {
                     PlatformInput::MouseMove(MouseMoveEvent {
                         position,
                         pressed_button: Some(MouseButton::Left),
+                        synthetic: false,
                         modifiers: Modifiers::default(),
                     })
                 }
@@ -5796,6 +5797,7 @@ impl Window {
                     PlatformInput::MouseMove(MouseMoveEvent {
                         position,
                         pressed_button: Some(MouseButton::Left),
+                        synthetic: false,
                         modifiers: Modifiers::default(),
                     })
                 }
@@ -7423,6 +7425,7 @@ impl Window {
             position,
             modifiers: self.modifiers,
             pressed_button: None,
+            synthetic: false,
         });
         let _ = self.dispatch_event(event, cx);
     }
@@ -8851,6 +8854,7 @@ mod tests {
                     MouseMoveEvent {
                         position: point(px(20.), px(20.)),
                         pressed_button: Some(MouseButton::Left),
+                        synthetic: false,
                         modifiers: Default::default(),
                     }
                     .to_platform_input(),
@@ -8879,6 +8883,7 @@ mod tests {
                 MouseMoveEvent {
                     position: outside_position,
                     pressed_button: Some(MouseButton::Left),
+                    synthetic: false,
                     modifiers: Default::default(),
                 }
                 .to_platform_input(),
@@ -9059,6 +9064,7 @@ mod tests {
                 MouseMoveEvent {
                     position: outside_position,
                     pressed_button: Some(MouseButton::Left),
+                    synthetic: false,
                     modifiers: Default::default(),
                 }
                 .to_platform_input(),
@@ -9096,6 +9102,7 @@ mod tests {
                 MouseMoveEvent {
                     position: outside_position,
                     pressed_button: Some(MouseButton::Left),
+                    synthetic: false,
                     modifiers: Default::default(),
                 }
                 .to_platform_input(),
@@ -9118,6 +9125,7 @@ mod tests {
                     MouseMoveEvent {
                         position: point(px(x_position), px(20.)),
                         pressed_button: Some(MouseButton::Left),
+                        synthetic: false,
                         modifiers: Default::default(),
                     }
                     .to_platform_input(),

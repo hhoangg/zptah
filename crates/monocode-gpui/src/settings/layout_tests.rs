@@ -933,3 +933,48 @@ fn the_default_badge_follows_the_account_chosen_with_the_pin_button(cx: &mut Tes
     assert!(has(visual, pin(DEFAULT)));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[gpui::test]
+fn agent_dock_buttons_have_labels_titled_rows_and_line_up_with_the_toggle(cx: &mut TestAppContext) {
+    let window = window(Section::AgentDock, cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    let bounds = |visual: &mut VisualTestContext, id: &'static str| {
+        visual
+            .debug_bounds(id)
+            .unwrap_or_else(|| panic!("{id} is drawn"))
+    };
+    let reset = bounds(visual, "settings-agent-dock-reset");
+    let monos = bounds(visual, "settings-agent-dock-monos");
+    // A button with no text child is only its padding and border (about 22 px).
+    for (name, button, text_min) in [("reset", reset, 70.), ("monos", monos, 60.)] {
+        assert!(
+            button.size.width.as_f32() > text_min,
+            "{name} shows its label: {:?}",
+            button.size
+        );
+        assert!(
+            button.size.height.as_f32() >= 24.,
+            "{name} is a full-size button: {:?}",
+            button.size
+        );
+    }
+    // The last row is a titled row like the others, with its own rule on top.
+    let row = bounds(visual, "settings-row-agent-dock-monos");
+    assert!(row.contains(&monos.center()));
+    let title_row = bounds(visual, "settings-row-agent-dock-reset");
+    assert_eq!(row.size.height, title_row.size.height);
+    // The controls sit on the title line, the way the toggle does.
+    let toggle = bounds(visual, "settings-toggle-agent-dock-autohide");
+    let autohide = bounds(visual, "settings-row-agent-dock-autohide");
+    let offset = |inner: Bounds<gpui::Pixels>, outer: Bounds<gpui::Pixels>| {
+        (inner.center().y - outer.origin.y).as_f32()
+    };
+    let expected = offset(toggle, autohide);
+    for (name, button, outer) in [("reset", reset, title_row), ("monos", monos, row)] {
+        assert!(
+            (offset(button, outer) - expected).abs() < 1.5,
+            "{name}: {} vs the toggle's {expected}",
+            offset(button, outer)
+        );
+    }
+}

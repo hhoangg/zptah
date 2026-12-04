@@ -391,6 +391,13 @@ impl DragRelease {
         self.target = to;
     }
 
+    /// Puts the dock at `pos` moving at `velocity` and resting there: it
+    /// follows the pointer exactly while the button is held.
+    pub(crate) fn track(&mut self, pos: f32, velocity: f32) {
+        self.state = SpringState { pos, vel: velocity };
+        self.target = pos;
+    }
+
     /// Where the dock is now.
     pub(crate) fn position(&self) -> f32 {
         self.state.pos

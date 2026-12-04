@@ -2428,6 +2428,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                         position,
                         pressed_button: None,
                         modifiers,
+                        synthetic: false,
                     }));
                 }
             }
@@ -2496,6 +2497,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                         position: state.mouse_location.unwrap(),
                         pressed_button: state.button_pressed,
                         modifiers: state.modifiers,
+                        synthetic: false,
                     });
                     drop(state);
                     window.handle_input(input);
