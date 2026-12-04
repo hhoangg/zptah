@@ -12,7 +12,7 @@
 use super::motion::{DragRelease, Reduced};
 use super::placement::{Rect, y_to_offset};
 use super::{AgentDock, MAX_STEP_SECS, STEP};
-use gpui::{Bounds, Context, point, px, size};
+use gpui::Context;
 use std::time::Instant;
 
 /// Pixels of stretch per 1000 px/s of dock speed (spec 9 `STRETCH_PER_SPEED`).
@@ -472,10 +472,6 @@ impl AgentDock {
         let Some(handle) = self.window else {
             return;
         };
-        let bounds = Bounds {
-            origin: point(px(frame.x), px(frame.y)),
-            size: size(px(frame.w), px(frame.h)),
-        };
         let dragging = self
             .drag
             .session
@@ -490,8 +486,8 @@ impl AgentDock {
         // Resizing runs AppKit callbacks, so it waits until no update is on the stack.
         cx.spawn(async move |_, cx| {
             cx.update(|cx| {
-                let _ = handle.update(cx, |_, window, _| {
-                    super::platform::platform().set_frame(window, bounds)
+                let _ = handle.update(cx, |_, window, cx| {
+                    super::set_window_frame(window, frame, cx);
                 });
             });
         })

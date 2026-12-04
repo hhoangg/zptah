@@ -84,6 +84,8 @@ mod metal_tests;
 mod mobile;
 mod modal;
 mod monos;
+#[cfg(test)]
+mod mouse_exit_tests;
 #[cfg(target_os = "macos")]
 mod native_log;
 mod notes;

@@ -419,12 +419,20 @@ impl AgentDock {
             geometry.dock.contains_rect(&rect).then_some(rect)
         });
         let reduce = cx.reduce_motion();
+        let span = self.geometry.as_ref().map(shape_span);
         let Some(open) = self.panel.as_mut() else {
             return;
         };
+        // A new span (a seat below was deleted) changes the neck's thickness
+        // even when the open seat did not move.
+        let span_changed = span.is_some_and(|span| open.motion.set_shape_span(span));
         let moved = seat_now.is_none_or(|now| ghost::rect_distance(now, open.motion.seat()) >= 1.);
         let hide = seat_now.is_none();
-        if !moved && hide == open.motion.neck_hidden() && !(reduce && !open.motion.is_reduced()) {
+        if !moved
+            && !span_changed
+            && hide == open.motion.neck_hidden()
+            && !(reduce && !open.motion.is_reduced())
+        {
             return;
         }
         if reduce {
@@ -936,9 +944,13 @@ impl AgentDock {
             return;
         }
         let reduced = Reduced::new(cx.reduce_motion());
+        let mut motion = PanelMotion::open(seat_rect, panel, edge, reduced);
+        if let Some(geometry) = &self.geometry {
+            let _ = motion.set_shape_span(shape_span(geometry));
+        }
         self.panel = Some(OpenPanel {
             seat,
-            motion: PanelMotion::open(seat_rect, panel, edge, reduced),
+            motion,
             place: panel,
             pending: None,
         });
@@ -1057,10 +1069,17 @@ impl AgentDock {
                 })
             });
             if placed != Some(DockOpen::Placed) {
-                // Another panel took the Mono: there is nothing to grow.
+                // The Mono is gone (deleted during the switch) or another panel
+                // took it: there is nothing to grow. The panel faded to alpha 0
+                // for the switch, so settle it to closed: hidden, and with its
+                // alpha back at 1 so the next open is not invisible.
                 self.panel = None;
                 self.driving = false;
-                return Some(self.ended_step(frame));
+                let panel = monos.as_ref().and_then(|monos| {
+                    monos.update(cx, |monos, cx| monos.hide_dock_panel(cx));
+                    monos.read(cx).dock_panel_handle()
+                });
+                return Some(self.ended_step(frame, panel));
             }
         }
         let open = self.panel.as_ref()?;
@@ -1092,18 +1111,24 @@ impl AgentDock {
     }
 
     /// The step that ends an animation which cannot go on.
-    fn ended_step(&mut self, mut frame: Frame) -> Step {
+    fn ended_step(
+        &mut self,
+        mut frame: Frame,
+        panel: Option<WindowHandle<crate::monos::Floating>>,
+    ) -> Step {
         frame.done = true;
         frame.ghost_visible = false;
         frame.scene = None;
         frame.panel_alpha = 1.;
+        // `place` is empty here: never move the hidden panel.
+        frame.move_panel = false;
         let ghost_visible = self.ghost_shown.then_some(false);
         self.ghost_shown = false;
         Step {
             frame,
             ghost: self.ghost,
             ghost_visible,
-            panel: None,
+            panel,
             place: Rect::default(),
             finished: true,
         }
@@ -1139,6 +1164,20 @@ impl AgentDock {
         self.advance_by(dt, cx).map(|step| {
             apply_step(&step, cx);
             step.frame
+        })
+    }
+
+    /// Like `advance_for_test`, also telling whether the step carries the
+    /// panel's window (it must, for the alpha to be restored).
+    #[cfg(test)]
+    pub(crate) fn advance_step_for_test(
+        &mut self,
+        dt: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<(Frame, bool)> {
+        self.advance_by(dt, cx).map(|step| {
+            apply_step(&step, cx);
+            (step.frame, step.panel.is_some())
         })
     }
 
@@ -1181,12 +1220,21 @@ fn open_seat(
     }
 }
 
+/// The dock shape's vertical extent: below the handle zone, down to the
+/// dock's bottom.
+fn shape_span(geometry: &Geometry) -> (f32, f32) {
+    (
+        geometry.dock.y + placement::HANDLE_ZONE * geometry.scale,
+        geometry.dock.bottom(),
+    )
+}
+
 /// Moves and resizes the dock window, then tells GPUI about it. On macOS
 /// `setFrame:display:` calls the view's resize callback synchronously, but that
 /// callback cannot update the window while it is already being updated (as it
 /// is here), so GPUI would keep the old size, layout and pointer position.
 /// `bounds_changed` makes it re-read them and redraw.
-pub(super) fn set_window_frame(window: &mut gpui::Window, frame: Rect, cx: &mut gpui::App) {
+pub(crate) fn set_window_frame(window: &mut gpui::Window, frame: Rect, cx: &mut gpui::App) {
     if platform::platform().set_frame(window, bounds_of(frame)) {
         window.bounds_changed(cx);
     }
@@ -1210,7 +1258,7 @@ fn apply_step(step: &Step, cx: &mut App) {
             // The window is sized to the ghost, the neck and the seat; it gets
             // a new frame only when that moved by 1 px or more.
             if let Some(rect) = view.set_scene(step.frame.scene, cx) {
-                platform.set_frame(window, bounds_of(rect));
+                set_window_frame(window, rect, cx);
             }
             if let Some(visible) = step.ghost_visible {
                 platform.set_visible(window, visible);

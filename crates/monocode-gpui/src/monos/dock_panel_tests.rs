@@ -416,6 +416,49 @@ fn another_seat_switches_the_one_panel_after_the_old_content_fades(cx: &mut Test
 }
 
 #[gpui::test]
+fn a_mono_deleted_during_a_seat_switch_settles_the_panel_to_closed(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let other = new_mono(cx, &s.manager);
+    cx.run_until_parked();
+    let dock = placed_dock(&s, cx);
+    click(&dock, &s.id, cx);
+    run_to_end(&dock, cx);
+    click(&dock, &other, cx);
+    // The switch started: the old content fades out and the Mono it goes to
+    // is deleted before the panel moves there.
+    s.manager.update(cx, |m, cx| m.remove_mono(&other, cx));
+    cx.run_until_parked();
+    let mut last = None;
+    for _ in 0..600 {
+        let step = dock.update(cx, |d, cx| d.advance_step_for_test(1. / 60., cx));
+        cx.run_until_parked();
+        let Some((frame, has_panel)) = step else {
+            break;
+        };
+        last = Some((frame, has_panel));
+        if frame.done {
+            break;
+        }
+    }
+    let (last, has_panel) = last.expect("the switch ran");
+    assert!(
+        has_panel,
+        "the ending step must carry the panel so its alpha is restored"
+    );
+    assert!(last.done, "the switch must end");
+    // Settled: no panel kept by the dock, nothing shown, alpha back at 1 (not
+    // left at 0 with old content), and the hidden panel was not moved.
+    assert!(dock.read_with(cx, |d, _| d.panel_direction()).is_none());
+    assert_eq!(shown(&s.manager, cx), None);
+    assert_eq!(last.panel_alpha, 1.);
+    assert!(!last.move_panel && last.scene.is_none());
+    // And it can open again from the remaining seat.
+    click(&dock, &s.id, cx);
+    run_to_end(&dock, cx);
+    assert_eq!(shown(&s.manager, cx).as_deref(), Some(s.id.as_str()));
+}
+
+#[gpui::test]
 fn reduced_motion_uses_no_ghost_frame_for_open_and_close(cx: &mut TestAppContext) {
     let s = setup(cx);
     cx.update(|cx| cx.set_reduce_motion(true));

@@ -6,7 +6,7 @@ use super::autohide::{STRIP_WIDTH, content_offset};
 use super::placement::{DOCK_W, Edge, HANDLE_ZONE};
 use gpui::{
     AnyElement, App, Hsla, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    StatefulInteractiveElement, Styled, Window, div, hsla, px,
 };
 use std::rc::Rc;
 
@@ -52,6 +52,19 @@ fn strip_color(alpha: f32) -> Hsla {
     color.a = alpha.clamp(0., 1.);
     color
 }
+
+/// The hairline along the strip's inner side. The strip has the dock's opaque
+/// fill, which on a dark theme over a dark wallpaper (or a light one over a
+/// light wallpaper) nearly vanishes, and it is the only way to bring the dock
+/// back. The line contrasts with the fill: light on a dark fill, dark on a
+/// light one, and fades in with the tuck like the fill does.
+pub(crate) fn strip_edge_color(fill: Hsla, alpha: f32) -> Hsla {
+    let (lightness, line_alpha) = if fill.l >= 0.5 { (0., 0.45) } else { (1., 0.5) };
+    hsla(0., 0., lightness, line_alpha * alpha.clamp(0., 1.))
+}
+
+/// How wide the hairline is, in px.
+const STRIP_EDGE_PX: f32 = 1.;
 
 /// Where the strip starts, from the top of the window: below the handle zone,
 /// like the shape it stands for. `dock_w` is the full dock width, `DOCK_W` at
@@ -108,10 +121,11 @@ impl TuckLayer {
                 .top(px(strip_top(pose.dock_w)))
                 .bottom(px(0.))
                 .w(px(STRIP_THICKNESS))
-                .bg(strip_color(progress));
+                .bg(strip_color(progress))
+                .border_color(strip_edge_color(super::look::dock_fill(), progress));
             strip = match pose.edge {
-                Edge::Left => strip.left(px(0.)),
-                Edge::Right => strip.right(px(0.)),
+                Edge::Left => strip.left(px(0.)).border_r(px(STRIP_EDGE_PX)),
+                Edge::Right => strip.right(px(0.)).border_l(px(STRIP_EDGE_PX)),
             };
             root = root.child(strip);
         }
@@ -131,6 +145,23 @@ mod tests {
     use crate::agent_dock::view::{ActionSink, DockAction, DockView};
     use gpui::{Modifiers, MouseExitEvent, TestAppContext, point};
     use std::cell::RefCell;
+
+    #[test]
+    fn the_strip_hairline_contrasts_with_the_fill_on_light_and_dark() {
+        let dark = hsla(0.6, 0.1, 0.1, 1.);
+        let light = hsla(0.6, 0.1, 0.95, 1.);
+        let on_dark = strip_edge_color(dark, 1.);
+        let on_light = strip_edge_color(light, 1.);
+        // Light line on a dark fill, dark line on a light one, visibly opaque.
+        assert!(on_dark.l > 0.9 && on_dark.a >= 0.4, "{on_dark:?}");
+        assert!(on_light.l < 0.1 && on_light.a >= 0.4, "{on_light:?}");
+        assert!((on_dark.l - dark.l).abs() > 0.5);
+        assert!((on_light.l - light.l).abs() > 0.5);
+        // It fades in with the tuck and is gone when there is none.
+        assert_eq!(strip_edge_color(dark, 0.).a, 0.);
+        assert!(strip_edge_color(dark, 0.5).a < on_dark.a);
+        assert_eq!(strip_edge_color(dark, 7.), on_dark);
+    }
 
     #[test]
     fn the_strip_has_the_shape_fill_and_starts_below_the_handle_zone() {
