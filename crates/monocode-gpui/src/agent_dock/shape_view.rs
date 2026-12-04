@@ -9,9 +9,10 @@
 //! around the outside of the joined shape: no hairline between the body and the
 //! neck. The window is sized to the content (see `neck::scene`), so everything
 //! is drawn relative to the window's origin.
+use super::look;
 use super::neck::{Neck, Scene};
 use super::placement::{Point, Rect};
-use super::view::{face, ring};
+use super::view::ring;
 use gpui::{
     Bounds, Context, Hsla, IntoElement, ParentElement, PathBuilder, Pixels, Render, Styled, Window,
     canvas, div, fill, point, prelude::*, px, size,
@@ -22,11 +23,11 @@ const BODY_RADIUS_PX: f32 = 12.;
 /// How far the outline reaches outside the fill.
 const OUTLINE_PX: f32 = 1.;
 
-/// The fill of the whole shape: the dock's colour, made opaque so the body and
-/// the neck overlap with no darker seam where two translucent fills would
-/// stack.
+/// The fill of the whole shape: `look::dock_fill()`, the single source of the
+/// dock's colour, forced opaque so the body and the neck overlap with no darker
+/// seam where two translucent fills would stack.
 fn shape_fill() -> Hsla {
-    let mut color = face();
+    let mut color = look::dock_fill();
     color.a = 1.;
     color
 }

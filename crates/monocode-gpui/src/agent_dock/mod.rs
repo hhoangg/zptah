@@ -13,6 +13,7 @@ pub(crate) mod feed;
 pub(crate) mod fullscreen;
 pub(crate) mod ghost;
 pub(crate) mod hover_card;
+pub(crate) mod look;
 pub(crate) mod menu;
 pub(crate) mod model;
 pub(crate) mod motion;
@@ -501,6 +502,7 @@ impl AgentDock {
         let frame = bounds_of(frame_rect);
         let scale = prefs.scale();
         let hide = prefs.agent_dock_hide_capture;
+        let edge = prefs.agent_dock_edge;
         if let Some(handle) = self.window {
             let presentation = self.presentation.clone();
             let capture_changed = hide != self.capture_hidden;
@@ -509,7 +511,7 @@ impl AgentDock {
                     if capture_changed {
                         platform::platform().set_capture_hidden(window, hide);
                     }
-                    if view.set(&presentation, scale) {
+                    if view.set(&presentation, scale) | view.set_edge(edge) {
                         cx.notify();
                     }
                 })
@@ -716,6 +718,7 @@ impl AgentDock {
         });
         let presentation = self.presentation.clone();
         let scale = prefs.scale();
+        let edge = prefs.agent_dock_edge;
         let scroll = self.scroll.clone();
         let drawn = self.drawn.clone();
         let hover = self.hover_sink(cx);
@@ -730,6 +733,7 @@ impl AgentDock {
                 let mut view = DockView::new(sink, presentation, scale)
                     .with_scroll_handle(scroll)
                     .with_drawn_seats(drawn)
+                    .with_edge(edge)
                     .with_autohide(hover);
                 // Born tucked when it reopens tucked: no full-size flash.
                 if let Some(pose) = pose {
@@ -1231,11 +1235,11 @@ fn apply_step(step: &Step, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use placement::{PADDING, SLOT};
+    use placement::{DOCK_W, PITCH, SEAT_TOP, SLOT};
 
     fn geometry() -> Geometry {
         Geometry {
-            dock: Rect::new(1396., 300., 44., 600.),
+            dock: Rect::new(1440. - DOCK_W, 300., DOCK_W, 600.),
             work: Rect::new(0., 25., 1440., 1200.),
             edge: Edge::Right,
             scale: 1.,
@@ -1259,15 +1263,15 @@ mod tests {
         // that sits at that index in an unscrolled column.
         let g = geometry();
         let (top_seat, top_panel) = seat_and_panel(&g, 5., 0.);
-        let (seat, panel) = seat_and_panel(&g, 5., 2. * SLOT);
-        assert_eq!(top_seat.y - seat.y, 2. * SLOT);
-        assert_eq!(seat.y, g.dock.y + PADDING * 0.5 + 3. * SLOT);
+        let (seat, panel) = seat_and_panel(&g, 5., 2. * PITCH);
+        assert_eq!(top_seat.y - seat.y, 2. * PITCH);
+        assert_eq!(seat.y, g.dock.y + SEAT_TOP + 3. * PITCH);
         // The panel is centred on the seat that is shown.
         assert!((panel.center().y - seat.center().y).abs() < 1e-3);
         assert_ne!(panel.y, top_panel.y);
         // The seat scrolled to the top is the first one's rect.
         let (first, _) = seat_and_panel(&g, 0., 0.);
-        assert_eq!(seat_and_panel(&g, 2., 2. * SLOT).0, first);
+        assert_eq!(seat_and_panel(&g, 2., 2. * PITCH).0, first);
     }
 
     #[test]
@@ -1278,7 +1282,7 @@ mod tests {
         let (at_old, _) = seat_and_panel(&g, 4., 0.);
         let (at_new, _) = seat_and_panel(&g, 2., 0.);
         let (between, panel) = seat_and_panel(&g, 3.25, 0.);
-        assert_eq!(between.y, at_old.y - 0.75 * SLOT);
+        assert_eq!(between.y, at_old.y - 0.75 * PITCH);
         assert!(between.y > at_new.y && between.y < at_old.y);
         assert!((panel.center().y - between.center().y).abs() < 1e-3);
     }

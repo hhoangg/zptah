@@ -189,7 +189,7 @@ pub(crate) fn plan(
 mod tests {
     use super::*;
     use crate::agent_dock::displays::DisplayKey;
-    use crate::agent_dock::placement::{Edge, PADDING, SLOT};
+    use crate::agent_dock::placement::{DOCK_W, Edge, PADDING, PITCH};
     use crate::agent_dock::status::SeatFlags;
 
     fn snap(id: &str) -> SeatSnapshot {
@@ -436,8 +436,8 @@ mod tests {
         let prefs = DockPrefs::default();
         let p = plan(&prefs, &[display(1, true)], Some(1), 3).unwrap();
         assert_eq!(p.display, 1);
-        assert_eq!(p.rect.w, SLOT);
-        assert_eq!(p.rect.h, 3. * SLOT + PADDING);
+        assert_eq!(p.rect.w, DOCK_W);
+        assert_eq!(p.rect.h, 3. * PITCH + PADDING);
         assert_eq!(p.rect.right(), 1000.);
         assert!(prefs.agent_dock_edge == Edge::Right);
     }

@@ -127,6 +127,7 @@ impl Monos {
     /// included (the presentation drops them unless they need the owner). The
     /// failed flags are not set. Nothing here carries a title or an error text.
     fn dock_snapshot_raw(&self, cx: &App) -> DockSnapshot {
+        let shown = self.dock_panel_shown(cx);
         let chief = self.chief_enabled().then(|| {
             let chief = self.roster.chief.as_ref();
             let chat = self.chief_chat();
@@ -141,7 +142,7 @@ impl Monos {
                         ..Default::default()
                     },
                     hidden: false,
-                    open: false,
+                    open: shown.as_deref() == Some(super::CHIEF_ID),
                 },
                 outbox_errors: BTreeSet::new(),
                 working: chat.is_some_and(|c| c.read(cx).responding()),
@@ -151,7 +152,6 @@ impl Monos {
                 failed_launches: BTreeSet::new(),
             }
         });
-        let shown = self.dock_panel_shown(cx);
         let monos = self
             .roster
             .monos

@@ -39,6 +39,11 @@ pub(crate) struct Seat {
     pub color: String,
     pub state: DockState,
     pub badge: Badge,
+    /// A hidden Mono that has a seat only because it needs the owner or its
+    /// panel is open: drawn after a marker, not part of the permanent roster.
+    pub temporary: bool,
+    /// The seat's panel is open from the dock now.
+    pub open: bool,
     /// The generic status line under the name; `None` shows the name only.
     /// Built from `state` alone.
     pub hover: Option<&'static str>,
@@ -70,15 +75,18 @@ fn seat(input: &SeatInput, is_chief: bool) -> Seat {
         color: input.color.clone(),
         state,
         badge,
+        temporary: input.hidden,
+        open: input.open,
         hover: hover_text(state),
     }
 }
 
-/// Seats are the Chief (when on), then every Mono in roster order except a
-/// hidden one that does not need the owner: a hidden Mono that is waiting or
-/// has an unseen failure keeps a temporary seat until it is handled. No cap and
-/// no "+N". Nothing shows while `monos_enabled` (the `prefs.monos` setting)
-/// is off, or when there is no seat. `inputs` must be Mono seats; an input
+/// Seats are the Chief (when on), then every Mono in roster order (the saved
+/// ones first, then the temporary ones) except a hidden one that does not need
+/// the owner: a hidden Mono that is waiting or has an unseen failure keeps a
+/// temporary seat until it is handled. No cap and no "+N". Nothing shows
+/// while `monos_enabled` (the `prefs.monos` setting) is off, or when there is
+/// no seat. `inputs` must be Mono seats; an input
 /// carrying `SeatId::Chief` is skipped so the Chief cannot appear twice.
 pub(crate) fn build_presentation(
     monos_enabled: bool,
@@ -92,16 +100,16 @@ pub(crate) fn build_presentation(
         id: SeatId::Chief,
         ..c
     });
+    let (temporary, saved): (Vec<&SeatInput>, Vec<&SeatInput>) = inputs
+        .iter()
+        .filter(|i| i.id != SeatId::Chief)
+        .filter(|i| !i.hidden || i.open || needs_owner(i.flags))
+        .partition(|i| i.hidden);
+    // Temporary seats come after the saved ones, each group in roster order.
     let seats = chief
         .iter()
         .map(|c| seat(c, true))
-        .chain(
-            inputs
-                .iter()
-                .filter(|i| i.id != SeatId::Chief)
-                .filter(|i| !i.hidden || i.open || needs_owner(i.flags))
-                .map(|i| seat(i, false)),
-        )
+        .chain(saved.into_iter().chain(temporary).map(|i| seat(i, false)))
         .collect();
     DockPresentation { seats }
 }
@@ -187,6 +195,35 @@ mod tests {
         );
         assert_eq!(p.seats[1].state, DockState::Waiting);
         assert_eq!(p.seats[2].state, DockState::Failed);
+    }
+
+    #[test]
+    fn temporary_seats_come_after_the_saved_ones_each_in_roster_order() {
+        let waiting = SeatFlags {
+            waiting: true,
+            ..Default::default()
+        };
+        let inputs = vec![
+            hidden_mono("t1", waiting),
+            mono("a"),
+            hidden_mono("t2", waiting),
+            mono("b"),
+        ];
+        let p = build_presentation(true, &inputs, Some(chief(0)));
+        assert_eq!(
+            ids(&p),
+            vec![
+                SeatId::Chief,
+                SeatId::Mono("a".into()),
+                SeatId::Mono("b".into()),
+                SeatId::Mono("t1".into()),
+                SeatId::Mono("t2".into()),
+            ]
+        );
+        assert_eq!(
+            p.seats.iter().map(|s| s.temporary).collect::<Vec<_>>(),
+            vec![false, false, false, true, true]
+        );
     }
 
     #[test]
