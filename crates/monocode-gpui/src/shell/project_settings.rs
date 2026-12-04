@@ -1,21 +1,78 @@
+use super::project_cloud::{Child, SETTINGS_PRIORITY};
 use super::*;
+use crate::cloud_settings::CloudSettings;
+use crate::fix_terminal::FixTerminal;
 use crate::{
     project_background::ProjectBackground,
     project_settings::{AppearanceControls, BackgroundDialog, Event, project_icon},
     project_theme::ThemeDialog,
+    sectioned_dialog::{NavItem, SectionedDialog, card, heading},
 };
+use monocode_core::cloud_sessions::project_cloud::DefaultBackend;
 use monocode_core::project_appearance::ProjectAppearance;
 
-/// A project dialog from the project menu: its background or theme colors.
-pub(super) struct OpenBackground {
-    view: ProjectDialog,
-    _events: Subscription,
+/// Project settings is as wide as Mono settings but may grow taller than its 680px: the Cloud
+/// form is long, and the card still stops 32px short of the window.
+const PROJECT_SETTINGS_MAX_HEIGHT: f32 = 1280.;
+
+/// A page of the Project settings dialog. Add a variant here and to `ALL` to add a section.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ProjectSettingsSection {
+    #[default]
+    Appearance,
+    Cloud,
+    /// Reserved: the section is hidden until it has a page (`visible`).
+    GitIdentity,
 }
-#[derive(Clone)]
-enum ProjectDialog {
-    Background(Entity<BackgroundDialog>),
-    Theme(Entity<ThemeDialog>),
+
+impl ProjectSettingsSection {
+    pub(crate) const ALL: [Self; 3] = [Self::Appearance, Self::Cloud, Self::GitIdentity];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Appearance => "Appearance",
+            Self::Cloud => "Cloud",
+            Self::GitIdentity => "Git identity",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Appearance => "palette",
+            Self::Cloud => "cloud-upload",
+            Self::GitIdentity => "settings",
+        }
+    }
+
+    /// Whether the dialog lists the section for a project. Remote folders have no Cloud.
+    pub(crate) fn visible(self, remote: bool) -> bool {
+        match self {
+            Self::Appearance => true,
+            Self::Cloud => !remote,
+            Self::GitIdentity => false,
+        }
+    }
 }
+
+/// The views of the sections that have one.
+pub(super) struct ProjectSettingsViews {
+    pub(super) appearance: Entity<AppearanceControls>,
+    pub(super) theme: Entity<ThemeDialog>,
+    pub(super) background: Entity<BackgroundDialog>,
+    /// Created the first time the Cloud section is shown.
+    pub(super) cloud: Option<Child<CloudSettings>>,
+}
+
+/// The open Project settings dialog of one project.
+pub(super) struct OpenProjectSettings {
+    pub(super) path: String,
+    pub(super) section: ProjectSettingsSection,
+    pub(super) views: ProjectSettingsViews,
+    pub(super) fix: Option<Child<FixTerminal>>,
+    focus: FocusHandle,
+    _events: Vec<Subscription>,
+}
+
 impl Shell {
     pub(super) fn appearance(&self, path: &str) -> ProjectAppearance {
         self.workspace
@@ -96,7 +153,7 @@ impl Shell {
                 if let MenuEvent::Picked(action, row) = event {
                     this.run_menu(target.clone(), action, *row, window, cx);
                 }
-                if this.background_dialog.is_none() && this.cloud_settings.is_none() {
+                if this.project_settings.is_none() {
                     this.focus_workspace(window, cx);
                 }
                 cx.notify();
@@ -112,19 +169,29 @@ impl Shell {
             surface: Some(surface),
         }
     }
-    /// The Theme colors dialog for `path`. Its colors show live, so the
-    /// project opens first.
-    pub(super) fn open_project_theme(
+    /// Opens Project settings for `path` on `section`, or else on the section used last.
+    /// `backend` picks the Cloud tab when the dialog lands on Cloud.
+    pub(super) fn open_project_settings(
         &mut self,
         path: String,
+        section: Option<ProjectSettingsSection>,
+        backend: Option<DefaultBackend>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.workspace.project != path {
-            self.select_project(path.clone(), window, cx);
-        }
         self.close_menu(cx);
         self.close_preview(cx);
+        self.drop_project_settings(cx);
+        let remote = path.starts_with(monocode_core::remote::REMOTE_PATH_PREFIX);
+        let mut section = section.unwrap_or(self.project_settings_section);
+        if !section.visible(remote) {
+            section = ProjectSettingsSection::Appearance;
+        }
+        // The theme shows live, so the project opens first.
+        if section == ProjectSettingsSection::Appearance && self.workspace.project != path {
+            self.select_project(path.clone(), window, cx);
+        }
+        let appearance = self.appearance(&path);
         let prefs = &self.workspace.preferences;
         let light = prefs.theme == "light"
             || (prefs.theme == "system"
@@ -133,121 +200,313 @@ impl Shell {
                     gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight
                 ));
         let app = prefs.project_theme();
-        let appearance = self.appearance(&path);
-        let view = cx.new(|cx| ThemeDialog::new(path.clone(), appearance, app, light, cx));
-        let events = self.project_dialog_events(&view, path, window, cx);
-        window.focus(&view.focus_handle(cx), cx);
-        self.background_dialog = Some(OpenBackground {
-            view: ProjectDialog::Theme(view),
+        let mut events = Vec::new();
+        let controls = cx.new(|cx| AppearanceControls::new(path.clone(), appearance.clone(), cx));
+        let theme = cx.new(|cx| {
+            ThemeDialog::new(path.clone(), appearance.clone(), app, light, cx).embedded()
+        });
+        let background =
+            cx.new(|cx| BackgroundDialog::new(path.clone(), appearance, cx).embedded());
+        events.push(self.project_settings_events(&controls, &path, false, window, cx));
+        events.push(self.project_settings_events(&theme, &path, true, window, cx));
+        events.push(self.project_settings_events(&background, &path, true, window, cx));
+        let focus = cx.focus_handle();
+        self.project_settings = Some(OpenProjectSettings {
+            path,
+            section,
+            views: ProjectSettingsViews {
+                appearance: controls,
+                theme,
+                background,
+                cloud: None,
+            },
+            fix: None,
+            focus,
             _events: events,
         });
+        self.project_settings_section = section;
+        if section == ProjectSettingsSection::Cloud {
+            self.ensure_cloud_view(backend, window, cx);
+        }
+        self.focus_project_settings(window, cx);
         cx.notify();
     }
-    fn project_dialog_events<T: gpui::EventEmitter<Event>>(
+
+    /// Saves what a section view changed and tells the other views, which each hold a copy.
+    fn project_settings_events<T: gpui::EventEmitter<Event>>(
         &mut self,
         view: &Entity<T>,
-        path: String,
+        path: &str,
+        closes: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Subscription {
+        let path = path.to_owned();
         cx.subscribe_in(
             view,
             window,
             move |this, _, event: &Event, window, cx| match event {
                 Event::Changed(appearance) => {
-                    this.save_project_appearance(path.clone(), appearance.clone(), cx)
+                    this.save_project_appearance(path.clone(), appearance.clone(), cx);
+                    this.sync_project_settings_appearance(appearance, cx);
                 }
-                Event::Close => this.close_background_dialog(window, cx),
+                // Enter in the name field keeps the dialog open.
+                Event::Close if !closes => {}
+                Event::Close => this.close_project_settings(window, cx),
             },
         )
     }
-    pub(super) fn open_background_dialog(
+
+    fn sync_project_settings_appearance(
         &mut self,
-        path: String,
+        appearance: &ProjectAppearance,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = &self.project_settings else {
+            return;
+        };
+        let views = (
+            open.views.appearance.clone(),
+            open.views.theme.clone(),
+            open.views.background.clone(),
+        );
+        views
+            .0
+            .update(cx, |v, _| v.set_appearance(appearance.clone()));
+        views
+            .1
+            .update(cx, |v, _| v.set_appearance(appearance.clone()));
+        views
+            .2
+            .update(cx, |v, _| v.set_appearance(appearance.clone()));
+    }
+
+    /// Gives the keyboard to the section on show.
+    fn focus_project_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.project_settings else {
+            return;
+        };
+        let handle = match (open.section, &open.views.cloud) {
+            (ProjectSettingsSection::Cloud, Some(cloud)) => cloud.view.focus_handle(cx),
+            _ => open.focus.clone(),
+        };
+        window.focus(&handle, cx);
+    }
+
+    pub(super) fn set_project_settings_section(
+        &mut self,
+        section: ProjectSettingsSection,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.close_menu(cx);
-        self.close_preview(cx);
-        let view = cx.new(|cx| BackgroundDialog::new(path.clone(), self.appearance(&path), cx));
-        let events = self.project_dialog_events(&view, path, window, cx);
-        window.focus(&view.focus_handle(cx), cx);
-        self.background_dialog = Some(OpenBackground {
-            view: ProjectDialog::Background(view),
-            _events: events,
+        let Some(open) = &self.project_settings else {
+            return;
+        };
+        let remote = open
+            .path
+            .starts_with(monocode_core::remote::REMOTE_PATH_PREFIX);
+        if open.section == section || !section.visible(remote) {
+            return;
+        }
+        let (path, background) = (open.path.clone(), open.views.background.clone());
+        // An effect list left open would reappear when the section comes back.
+        background.update(cx, |dialog, cx| {
+            dialog.close_transient(window, cx);
         });
+        if section == ProjectSettingsSection::Appearance && self.workspace.project != path {
+            self.select_project(path, window, cx);
+        }
+        if let Some(open) = &mut self.project_settings {
+            open.section = section;
+        }
+        self.project_settings_section = section;
+        if section == ProjectSettingsSection::Cloud {
+            self.ensure_cloud_view(None, window, cx);
+        }
+        self.focus_project_settings(window, cx);
         cx.notify();
     }
-    /// Escape on the open project dialog: its inner list first, then the dialog.
-    pub(super) fn dismiss_background_dialog(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        match self
-            .background_dialog
-            .as_ref()
-            .map(|open| open.view.clone())
-        {
-            Some(ProjectDialog::Background(view)) => view.update(cx, |v, cx| v.dismiss(window, cx)),
-            Some(ProjectDialog::Theme(view)) => view.update(cx, |_, cx| cx.emit(Event::Close)),
-            None => return false,
+
+    /// Ends everything the dialog and its children run, and forgets them.
+    fn drop_project_settings(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(open) = self.project_settings.take() else {
+            return false;
+        };
+        if let Some(fix) = open.fix {
+            fix.view.update(cx, |view, cx| view.shutdown(cx));
+        }
+        if let Some(cloud) = open.views.cloud {
+            cloud.view.update(cx, |view, cx| view.shutdown(cx));
         }
         true
     }
-    fn close_background_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.background_dialog = None;
-        self.focus_workspace(window, cx);
-        cx.notify();
+
+    pub(super) fn close_project_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.drop_project_settings(cx) {
+            self.focus_workspace(window, cx);
+            cx.notify();
+        }
     }
-    pub(super) fn background_modal(
-        &self,
-        window: &Window,
+
+    /// Escape closes the innermost layer first: the fix terminal, then what the open section
+    /// has up (a select, the Git credential panel, the effect list), then the dialog. A
+    /// terminal with the keyboard keeps Escape for its program.
+    pub(super) fn project_settings_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.project_settings else {
+            return;
+        };
+        if let Some(fix) = &open.fix {
+            if !fix.view.read(cx).terminal_focused(window, cx) {
+                self.close_fix_terminal(window, cx);
+            }
+            return;
+        }
+        match open.section {
+            ProjectSettingsSection::Cloud => {
+                let Some(cloud) = open.views.cloud.as_ref().map(|cloud| cloud.view.clone()) else {
+                    return self.close_project_settings(window, cx);
+                };
+                if cloud.read(cx).terminal_focused(window, cx) {
+                    return;
+                }
+                if cloud.update(cx, |dialog, cx| dialog.dismiss_transient(Some(window), cx)) {
+                    return;
+                }
+            }
+            _ => {
+                let background = open.views.background.clone();
+                if background.update(cx, |dialog, cx| dialog.close_transient(window, cx)) {
+                    return;
+                }
+            }
+        }
+        self.close_project_settings(window, cx);
+    }
+
+    pub(super) fn project_settings_modal(
+        &mut self,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let view = self.background_dialog.as_ref()?.view.clone();
-        let viewport = window.viewport_size();
-        let width = 420f32.min(viewport.width.as_f32() - 24.);
-        let (measured, popup_region, view): (_, _, gpui::AnyView) = match view {
-            ProjectDialog::Background(view) => (
-                view.read(cx).measured_height().unwrap_or(622.),
-                view.read(cx).popup_region(),
-                view.into(),
-            ),
-            ProjectDialog::Theme(view) => (
-                view.read(cx).measured_height().unwrap_or(490.),
-                Default::default(),
-                view.into(),
-            ),
+        let open = self.project_settings.as_ref()?;
+        let section = open.section;
+        let remote = open
+            .path
+            .starts_with(monocode_core::remote::REMOTE_PATH_PREFIX);
+        let focus = open.focus.clone();
+        let popup_region = open.views.background.read(cx).popup_region();
+        let label = self.project_label(&open.path);
+        let body = match section {
+            ProjectSettingsSection::Appearance => self.appearance_section(&label),
+            ProjectSettingsSection::Cloud => match &open.views.cloud {
+                Some(cloud) => div()
+                    .id("project-settings-cloud")
+                    .debug_selector(|| "project-settings-cloud".into())
+                    .flex_1()
+                    .min_h_0()
+                    .child(cloud.view.clone())
+                    .into_any_element(),
+                None => div().into_any_element(),
+            },
+            ProjectSettingsSection::GitIdentity => div().into_any_element(),
         };
-        let height = (measured + 2.).min(viewport.height.as_f32() - 32.);
-        let anchor = Anchor::Point(gpui::point(
-            px((viewport.width.as_f32() - width) / 2.),
-            px((viewport.height.as_f32() - height) / 2.),
-        ));
-        let weak = cx.weak_entity();
-        Some(
-            div()
-                .absolute()
-                .size_full()
-                .child(crate::modal::scrim("project-background-scrim"))
-                .child(
-                    popover("project-background-modal", anchor)
-                        .modal_surface(self.workspace.boxy_layout())
-                        .width(width)
-                        .gap(0.)
-                        .max_height(viewport.height.as_f32() - 32.)
-                        .ignore(popup_region)
-                        .priority(60)
-                        .on_dismiss(move |window, cx| {
-                            let _ = weak
-                                .update(cx, |this, cx| this.close_background_dialog(window, cx));
-                        })
-                        .child(view),
+        let nav = ProjectSettingsSection::ALL
+            .into_iter()
+            .filter(|tab| tab.visible(remote))
+            .map(|tab| {
+                NavItem::new(
+                    tab.label(),
+                    tab.icon(),
+                    tab == section,
+                    cx.listener(move |this, _, window, cx| {
+                        this.set_project_settings_section(tab, window, cx)
+                    }),
                 )
-                .into_any_element(),
+            })
+            .collect::<Vec<_>>();
+        let weak = cx.weak_entity();
+        let weak_close = cx.weak_entity();
+        let weak_key = cx.weak_entity();
+        Some(
+            SectionedDialog::new("project-settings", "Project settings", &focus)
+                .nav_title("Project settings")
+                .close_button("project-settings-close", "Close project settings")
+                .classic(self.workspace.boxy_layout())
+                .animated(true)
+                .priority(SETTINGS_PRIORITY)
+                .max_height(PROJECT_SETTINGS_MAX_HEIGHT)
+                .ignore(popup_region)
+                .nav(nav)
+                .on_dismiss(move |window, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        // A press outside the dialog that also dismisses an open select's
+                        // list (the list's own listener handles it in the same press) closes
+                        // only the list.
+                        let list_open = this.project_settings.as_ref().is_some_and(|open| {
+                            open.views
+                                .cloud
+                                .as_ref()
+                                .is_some_and(|cloud| cloud.view.read(cx).select_open())
+                        });
+                        if !list_open {
+                            this.close_project_settings(window, cx);
+                        }
+                    });
+                })
+                .on_close(move |_, window, cx| {
+                    let _ =
+                        weak_close.update(cx, |this, cx| this.close_project_settings(window, cx));
+                })
+                .on_key_down(move |event, window, cx| {
+                    if event.keystroke.key == "escape" {
+                        let _ = weak_key
+                            .update(cx, |this, cx| this.project_settings_escape(window, cx));
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    }
+                })
+                .body(body)
+                .render(window),
         )
     }
+
+    /// The Appearance page: the project's name, logo, color and mascot, then its theme
+    /// colors and background image. Every change is saved as it is made.
+    fn appearance_section(&self, label: &str) -> AnyElement {
+        let Some(open) = &self.project_settings else {
+            return div().into_any_element();
+        };
+        let views = &open.views;
+        div()
+            .id("project-settings-appearance")
+            .debug_selector(|| "project-settings-appearance".into())
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px_8()
+            .pt_6()
+            .pb_8()
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child("Appearance"),
+            )
+            .child(heading("Project", Some(label)))
+            .child(div().max_w(px(360.)).child(views.appearance.clone()))
+            .child(heading(
+                "Theme colors",
+                Some("Used while this project is open."),
+            ))
+            .child(card().p_4().child(views.theme.clone()))
+            .child(heading(
+                "Background image",
+                Some("Overrides the app background for this project."),
+            ))
+            .child(card().p_4().child(views.background.clone()))
+            .into_any_element()
+    }
+
     pub(super) fn chat_with_background(
         &mut self,
         id: i64,

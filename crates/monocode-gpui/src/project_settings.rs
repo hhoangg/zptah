@@ -239,6 +239,11 @@ impl AppearanceControls {
     pub(crate) fn focus(&self, cx: &App) -> FocusHandle {
         self.name.focus_handle(cx)
     }
+    /// The appearance changed elsewhere (theme, background). The name and color fields are
+    /// this view's own.
+    pub(crate) fn set_appearance(&mut self, appearance: ProjectAppearance) {
+        self.appearance = appearance;
+    }
     fn save(&mut self, cx: &mut Context<Self>) {
         self.appearance.normalize();
         cx.emit(Event::Changed(self.appearance.clone()));
@@ -505,13 +510,14 @@ pub(crate) struct BackgroundDialog {
     dragging: Option<bool>,
     busy: bool,
     error: Option<String>,
-    bounds: AnchorSlot,
     effect_anchor: AnchorSlot,
     effect_region: AnchorSlot,
     effect_open: bool,
     effect_active: usize,
     effect_focus: FocusHandle,
     effect_trigger_focus: FocusHandle,
+    /// Drawn as a section of a larger dialog: the body alone, without its own header.
+    embedded: bool,
     _preview_events: Subscription,
 }
 impl EventEmitter<Event> for BackgroundDialog {}
@@ -535,7 +541,6 @@ impl BackgroundDialog {
             background,
             preview,
             _preview_events: preview_events,
-            bounds: AnchorSlot::default(),
             effect_anchor: AnchorSlot::default(),
             effect_region: AnchorSlot::default(),
             effect_open: false,
@@ -547,7 +552,17 @@ impl BackgroundDialog {
             dragging: None,
             busy: false,
             error: None,
+            embedded: false,
         }
+    }
+    /// The dialog's body alone, for a section of Project settings.
+    pub(crate) fn embedded(mut self) -> Self {
+        self.embedded = true;
+        self
+    }
+    /// The appearance changed elsewhere (name, logo, theme). The background is this dialog's own.
+    pub(crate) fn set_appearance(&mut self, appearance: ProjectAppearance) {
+        self.appearance = appearance;
     }
     fn save(&mut self, cx: &mut Context<Self>) {
         self.background.normalize();
@@ -613,19 +628,22 @@ impl BackgroundDialog {
         }
         self.save(cx);
     }
-    pub(crate) fn measured_height(&self) -> Option<f32> {
-        self.bounds.get().map(|bounds| bounds.size.height.as_f32())
-    }
     pub(crate) fn popup_region(&self) -> AnchorSlot {
         self.effect_region.clone()
     }
     /// Escape: the open effect list first, then the dialog itself.
     pub(crate) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.effect_open {
-            self.close_effect(window, cx);
-        } else {
+        if !self.close_transient(window, cx) {
             cx.emit(Event::Close);
         }
+    }
+    /// Closes the open effect list; true when there was one.
+    pub(crate) fn close_transient(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.effect_open {
+            return false;
+        }
+        self.close_effect(window, cx);
+        true
     }
     fn close_effect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.effect_open = false;
@@ -1050,11 +1068,57 @@ impl Render for BackgroundDialog {
             .error
             .clone()
             .or_else(|| self.preview.read(cx).error.clone());
+        let embedded = self.embedded;
+        let header = div()
+            .debug_selector(|| "background-dialog-header".into())
+            .flex_shrink_0()
+            .flex()
+            .items_start()
+            .gap_2()
+            .px_4()
+            .pt_3()
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .pt(px(2.))
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .debug_selector(|| "background-dialog-title".into())
+                            .text_size(px(16.))
+                            .line_height(px(20.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Background Image"),
+                    )
+                    .child(
+                        div()
+                            .mt(px(2.))
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.))
+                            .line_height(px(16.5))
+                            .text_color(content(0.5))
+                            .child(format!(
+                                "Choose a background image for {}",
+                                self.appearance.label(&self.project)
+                            )),
+                    ),
+            )
+            .child(
+                icon_button(
+                    "close-project-background",
+                    "Close background settings",
+                    "close",
+                )
+                .size(px(28.))
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Close))),
+            );
         div().id("project-background-dialog").debug_selector(||"project-background-dialog".into())
             .role(Role::Dialog).aria_label("Background Image").track_focus(&self.focus)
-            .relative().min_h_0().max_h(px(window.viewport_size().height.as_f32()-34.))
+            .relative().when(!embedded,|d|d.min_h_0().max_h(px(window.viewport_size().height.as_f32()-34.)))
             .flex().flex_col().text_color(content(1.))
-            .child(self.bounds.layout_probe())
             .on_key_down(cx.listener(|this,event:&gpui::KeyDownEvent,window,cx| {
                 if event.keystroke.key=="escape" {
                     this.dismiss(window,cx);
@@ -1062,13 +1126,9 @@ impl Render for BackgroundDialog {
                 }
             }))
             .on_mouse_up(MouseButton::Left,cx.listener(|this,_,_,_|this.dragging=None))
-            .child(div().debug_selector(||"background-dialog-header".into()).flex_shrink_0().flex().items_start().gap_2().px_4().pt_3()
-                .child(div().min_w_0().flex_1().pt(px(2.)).flex().flex_col()
-                    .child(div().debug_selector(||"background-dialog-title".into()).text_size(px(16.)).line_height(px(20.)).font_weight(gpui::FontWeight::SEMIBOLD).child("Background Image"))
-                    .child(div().mt(px(2.)).min_w_0().truncate().text_size(px(12.)).line_height(px(16.5)).text_color(content(0.5)).child(format!("Choose a background image for {}",self.appearance.label(&self.project)))))
-                .child(icon_button("close-project-background","Close background settings","close").size(px(28.)).on_click(cx.listener(|_,_,_,cx|cx.emit(Event::Close)))))
+            .when(!embedded,|d|d.child(header))
             .child(div().id("background-dialog-body").debug_selector(||"background-dialog-body".into())
-                .min_h_0().overflow_y_scroll().flex().flex_col().gap_5().p_4()
+                .flex().flex_col().gap_5().when(!embedded,|d|d.min_h_0().overflow_y_scroll().p_4())
                 .child(div().flex_shrink_0().flex().flex_col()
                     .child(div().debug_selector(||"background-dialog-preview".into()).h(px(162.)).flex_shrink_0().overflow_hidden().rounded(px(12.)).border_1().border_color(content(0.1))
                         .bg(if self.background.effect==Effect::GradientBlur {rgb(0x171717).into()} else {content(0.05)})

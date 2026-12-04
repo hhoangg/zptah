@@ -19,6 +19,8 @@ pub(crate) const DIALOG_HEIGHT: f32 = 680.;
 pub(crate) const NAV_WIDTH: f32 = 192.;
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+type DismissHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+type KeyHandler = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App)>;
 
 /// One row of the left navigation.
 pub(crate) struct NavItem {
@@ -63,12 +65,13 @@ pub(crate) struct SectionedDialog {
     nav: Vec<NavItem>,
     focus: FocusHandle,
     priority: usize,
+    max_height: f32,
     classic: bool,
     animate: bool,
     ignore: Vec<AnchorSlot>,
-    on_dismiss: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    on_dismiss: Option<DismissHandler>,
     on_close: Option<ClickHandler>,
-    on_key_down: Option<Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App)>>,
+    on_key_down: Option<KeyHandler>,
     body: Option<AnyElement>,
 }
 
@@ -87,6 +90,7 @@ impl SectionedDialog {
             nav: Vec::new(),
             focus: focus.clone(),
             priority: 70,
+            max_height: DIALOG_HEIGHT,
             classic: true,
             animate: false,
             ignore: Vec::new(),
@@ -113,6 +117,11 @@ impl SectionedDialog {
     /// The modal's draw priority; the scrim sits one below.
     pub(crate) fn priority(mut self, priority: usize) -> Self {
         self.priority = priority;
+        self
+    }
+    /// The tallest the card grows when the window allows (the default is 680).
+    pub(crate) fn max_height(mut self, height: f32) -> Self {
+        self.max_height = height;
         self
     }
     /// The card style: true for the classic (boxy) layout.
@@ -157,7 +166,7 @@ impl SectionedDialog {
         let prefix = self.prefix;
         let size = window.viewport_size();
         let width = DIALOG_WIDTH.min(size.width.as_f32() - 24.);
-        let height = DIALOG_HEIGHT.min(size.height.as_f32() - 32.);
+        let height = self.max_height.min(size.height.as_f32() - 32.);
         let mut card = popover(
             SharedString::from(format!("{prefix}-modal")),
             Anchor::Point(gpui::point(
@@ -204,6 +213,7 @@ impl SectionedDialog {
             )
             .children(self.nav.into_iter().map(|item| nav_row(prefix, item)));
         let close = self.on_close;
+        let close_id = self.close_id;
         let dialog = div()
             .id(SharedString::from(format!("{prefix}-dialog")))
             .debug_selector(move || format!("{prefix}-dialog"))
@@ -230,6 +240,7 @@ impl SectionedDialog {
             .child(
                 div().absolute().right_3().top_1p5().child(
                     icon_button(self.close_id, self.close_label, "close")
+                        .debug_selector(move || close_id.to_string())
                         .size(px(28.))
                         .when_some(close, |button, close| {
                             button.on_click(move |event, window, cx| close(event, window, cx))

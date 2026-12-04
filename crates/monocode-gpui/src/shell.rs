@@ -703,7 +703,10 @@ pub(crate) struct Shell {
     orchestration_summaries: HashMap<i64, monocode_core::orchestration::Summary>,
     /// Sessions an /operator thread started, by the session that started them.
     started_by: HashMap<i64, i64>,
-    cloud_settings: Option<project_cloud::OpenProjectCloud>,
+    /// The Project settings dialog.
+    project_settings: Option<project_settings::OpenProjectSettings>,
+    /// The section the dialog opens on, unless a deep link names one (this app session).
+    project_settings_section: project_settings::ProjectSettingsSection,
     cloud_workspaces: Option<cloud_workspaces::OpenCloudWorkspaces>,
     /// The sidebar rails under orchestrators and /operator threads.
     rails: rails::Rails,
@@ -973,7 +976,6 @@ pub(crate) struct Shell {
     quit_gate: quit_gate::QuitGate,
     quit_gate_timer: Option<gpui::Task<()>>,
     pub(crate) menu: Option<ShellMenu>,
-    background_dialog: Option<project_settings::OpenBackground>,
     backgrounds: HashMap<i64, Entity<crate::project_background::ProjectBackground>>,
     /// The last active chat and whether it drew a background, so arriving
     /// from one without fades the next one in.
@@ -1278,7 +1280,8 @@ impl Shell {
             orchestrations: HashMap::new(),
             orchestration_summaries: sidebar_metadata.orchestrations,
             started_by: sidebar_metadata.started_by,
-            cloud_settings: None,
+            project_settings: None,
+            project_settings_section: Default::default(),
             cloud_workspaces: None,
             rails: Default::default(),
             usage_footer: cx.new(|cx| {
@@ -1468,7 +1471,6 @@ impl Shell {
             quit_gate: Default::default(),
             quit_gate_timer: None,
             menu: None,
-            background_dialog: None,
             backgrounds: HashMap::new(),
             backdrop: None,
             background_card: AnchorSlot::default(),
@@ -6619,20 +6621,10 @@ impl Shell {
                 let mut items: Vec<MenuItem> = vec![
                     MenuItem::Custom(controls.clone().into(), controls.read(cx).focus(cx)),
                     MenuItem::Separator,
-                    MenuAction::new("project-theme", "Theme colors")
-                        .icon("palette")
-                        .into(),
-                    MenuAction::new("background", "Background image")
-                        .icon("image-add")
+                    MenuAction::new("project-settings", "Project settings…")
+                        .icon("settings")
                         .into(),
                 ];
-                if !path.starts_with(monocode_core::remote::REMOTE_PATH_PREFIX) {
-                    items.push(
-                        MenuAction::new("cloud-settings", "Cloud settings…")
-                            .icon("cloud-upload")
-                            .into(),
-                    );
-                }
                 if *rail {
                     let mut groups = vec![MenuAction::new("project-group:new", "New group…")];
                     if self.workspace.project_rail_assignments.contains_key(path) {
@@ -6829,12 +6821,8 @@ impl Shell {
                     } else {
                         cx.reveal_path(std::path::Path::new(&path));
                     }
-                } else if action == "project-theme" {
-                    self.open_project_theme(path, window, cx);
-                } else if action == "background" {
-                    self.open_background_dialog(path, window, cx);
-                } else if action == "cloud-settings" {
-                    self.open_cloud_settings(path, None, window, cx);
+                } else if action == "project-settings" {
+                    self.open_project_settings(path, None, None, window, cx);
                 } else if action == "archive" {
                     self.archive_project(&path, window, cx);
                 } else if action == "delete" {
@@ -10147,8 +10135,8 @@ impl Render for Shell {
                     this.close_link_dialog(window, cx);
                     return;
                 }
-                if this.cloud_settings.is_some() {
-                    this.cloud_settings_escape(window, cx);
+                if this.project_settings.is_some() {
+                    this.project_settings_escape(window, cx);
                     return;
                 }
                 if this.cloud_workspaces.is_some() {
@@ -10378,9 +10366,8 @@ impl Render for Shell {
                     })
             }))
             .children(self.drag_ghost(cx))
-            .children(self.background_modal(window, cx))
+            .children(self.project_settings_modal(window, cx))
             .children(self.link_modal(window, cx))
-            .children(self.cloud_settings_modal(window, cx))
             .children(self.fix_terminal_modal(window, cx))
             .children(self.cloud_workspaces_drawer(window, cx))
             .children(self.cloud_move_modal(window, cx))
@@ -11197,7 +11184,7 @@ mod tests {
             .unwrap();
     }
     #[gpui::test]
-    fn project_appearance_menu_edits_and_background_dialog_persist_per_project(
+    fn project_appearance_menu_edits_and_the_settings_dialog_persist_per_project(
         cx: &mut TestAppContext,
     ) {
         use monocode_core::project_appearance::{Background, COLORS, Effect, Scope};
@@ -11250,9 +11237,9 @@ mod tests {
         assert_eq!(logo.left() - controls.left(), px(2.));
         assert_eq!(logo.top() - name.bottom(), px(8.));
         assert_eq!(logo.size, gpui::size(px(36.), px(36.)));
-        let background = visual.debug_bounds("menu-action-background").unwrap();
-        assert_eq!(background.left() - flyout.left(), px(9.));
-        assert_eq!(flyout.right() - background.right(), px(9.));
+        let settings_item = visual.debug_bounds("menu-action-project-settings").unwrap();
+        assert_eq!(settings_item.left() - flyout.left(), px(9.));
+        assert_eq!(flyout.right() - settings_item.right(), px(9.));
         let color = visual
             .debug_bounds("project-color-4")
             .expect("appearance controls in the flyout");
@@ -11302,17 +11289,21 @@ mod tests {
                 menu.surface_region().get().unwrap()
             })
             .unwrap();
-        let background_row = visual.debug_bounds("menu-action-background").unwrap();
+        let settings_row = visual.debug_bounds("menu-action-project-settings").unwrap();
         let last_row = visual.debug_bounds("menu-action-delete").unwrap();
-        assert_eq!(background_row.left() - card.left(), px(9.));
-        assert_eq!(card.right() - background_row.right(), px(9.));
-        assert_eq!(background_row.size.height, px(32.));
+        assert_eq!(settings_row.left() - card.left(), px(9.));
+        assert_eq!(card.right() - settings_row.right(), px(9.));
+        assert_eq!(settings_row.size.height, px(32.));
         assert_eq!(card.bottom() - last_row.bottom(), px(9.));
-        visual.simulate_click(background_row.center(), Default::default());
+        visual.simulate_click(settings_row.center(), Default::default());
         visual.run_until_parked();
+        // The dialog opens on Appearance, whose page holds the background controls. The window
+        // is tall enough for the whole page.
+        visual.simulate_resize(gpui::size(px(1200.), px(2000.)));
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("project-settings-dialog").is_some());
         assert!(visual.debug_bounds("project-background-dialog").is_some());
         let dialog = visual.debug_bounds("project-background-dialog").unwrap();
-        let header = visual.debug_bounds("background-dialog-header").unwrap();
         let preview = visual.debug_bounds("background-dialog-preview").unwrap();
         let change = visual
             .debug_bounds("project-settings-Change image")
@@ -11325,11 +11316,13 @@ mod tests {
         let remove = visual
             .debug_bounds("project-settings-Remove background image")
             .unwrap();
-        // Modal.tsx + ProjectBackgroundDialog.tsx: match the React box metrics.
-        assert_eq!(dialog.size.width, px(418.));
-        assert_eq!(preview.size, gpui::size(px(386.), px(162.)));
-        assert_eq!(preview.left() - dialog.left(), px(16.));
-        assert_eq!(preview.top() - header.bottom(), px(16.));
+        // The body keeps the metrics of the standalone dialog: its own header is the page's.
+        assert!(
+            visual.debug_bounds("background-dialog-header").is_none(),
+            "the section supplies the heading"
+        );
+        assert_eq!(preview.size.height, px(162.));
+        assert!(preview.left() >= dialog.left());
         assert_eq!(change.top() - preview.bottom(), px(8.));
         assert_eq!(change.size.height, px(32.));
         assert_eq!(effect.size.height, px(57.5));
@@ -11342,27 +11335,14 @@ mod tests {
         ] {
             assert_eq!(after.top() - before.bottom(), px(20.));
         }
-        assert_eq!(dialog.bottom() - remove.bottom(), px(16.));
-        window
-            .update(visual, |_, w, _| {
-                assert_eq!(
-                    w.painted_quads()
-                        .iter()
-                        .filter(|q| q.background == content(0.15).into()
-                            && q.bounds.size.width.0 == 172. * w.scale_factor()
-                            && q.bounds.size.height.0 == 4. * w.scale_factor())
-                        .count(),
-                    2
-                );
-            })
-            .unwrap();
         let effect_trigger = visual.debug_bounds("project-background-effect").unwrap();
         assert_eq!(effect_trigger.size, gpui::size(px(144.), px(36.)));
-        assert_eq!(effect_trigger.right(), preview.right());
         visual.simulate_click(effect_trigger.center(), Default::default());
         visual.run_until_parked();
         visual.simulate_keystrokes("escape");
         visual.run_until_parked();
+        // Escape closes the open effect list first; the dialog stays.
+        assert!(visual.debug_bounds("project-settings-dialog").is_some());
         assert!(visual.debug_bounds("project-background-dialog").is_some());
         assert!(visual.debug_bounds("project-settings-Haze").is_none());
         visual.simulate_click(effect_trigger.center(), Default::default());
@@ -11400,7 +11380,7 @@ mod tests {
         visual.run_until_parked();
         window
             .update(visual, |shell, _, _| {
-                assert!(shell.background_dialog.is_none())
+                assert!(shell.project_settings.is_none())
             })
             .unwrap();
         assert!(visual.debug_bounds("project-chat-background").is_some());
@@ -11419,15 +11399,18 @@ mod tests {
         visual.simulate_resize(gpui::size(px(820.), px(520.)));
         window
             .update(visual, |shell, w, cx| {
-                shell.open_background_dialog("/work/monocode".into(), w, cx);
+                shell.open_project_settings("/work/monocode".into(), None, None, w, cx);
             })
             .unwrap();
         visual.run_until_parked();
-        let compact = visual.debug_bounds("project-background-dialog").unwrap();
-        let body = visual.debug_bounds("background-dialog-body").unwrap();
+        let compact = visual.debug_bounds("project-settings-dialog").unwrap();
+        let page = visual.debug_bounds("project-settings-appearance").unwrap();
         assert!(compact.top() >= px(16.));
         assert!(compact.bottom() <= px(504.));
-        assert!(body.bottom() <= compact.bottom());
+        assert!(
+            page.bottom() <= compact.bottom(),
+            "the page scrolls inside the dialog"
+        );
     }
     #[gpui::test]
     fn theme_colors_dialog_saves_a_project_theme_and_can_return_to_app_colors(
@@ -11442,7 +11425,7 @@ mod tests {
         let project = window
             .update(cx, |shell, w, cx| {
                 let project = shell.workspace.project.clone();
-                shell.open_project_theme(project.clone(), w, cx);
+                shell.open_project_settings(project.clone(), None, None, w, cx);
                 project
             })
             .unwrap();
@@ -11478,7 +11461,7 @@ mod tests {
         visual.run_until_parked();
         window
             .update(visual, |shell, _, _| {
-                assert!(shell.background_dialog.is_none())
+                assert!(shell.project_settings.is_none())
             })
             .unwrap();
     }

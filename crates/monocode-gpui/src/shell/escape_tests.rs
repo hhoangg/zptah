@@ -335,11 +335,11 @@ fn a_press_on_the_whats_new_scrim_dismisses_it_and_a_press_on_the_card_does_not(
 }
 
 #[gpui::test]
-fn project_background_dialog_escape_does_not_stop_the_session(cx: &mut TestAppContext) {
+fn project_settings_dialog_escape_does_not_stop_the_session(cx: &mut TestAppContext) {
     overlay_case(
         cx,
-        |shell, w, cx| shell.open_background_dialog("/work/monocode".into(), w, cx),
-        |shell, _| shell.background_dialog.is_some(),
+        |shell, w, cx| shell.open_project_settings("/work/monocode".into(), None, None, w, cx),
+        |shell, _| shell.project_settings.is_some(),
     );
 }
 
