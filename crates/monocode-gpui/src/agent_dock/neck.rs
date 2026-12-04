@@ -166,13 +166,15 @@ pub(crate) fn neck(
     if (rail_x - panel_x).abs() < MIN_GAP_PX {
         return None;
     }
-    let reach = NECK_REACH * size;
+    // The neck scales with the dock's size setting, like the seats.
+    let scale = seat.w / SLOT;
+    let reach = NECK_REACH * size * scale;
     let (mut lo, mut hi) = (
         panel.y + PANEL_RADIUS + reach,
         panel.bottom() - PANEL_RADIUS - reach,
     );
     if let Some((top, bottom)) = shape_span {
-        let r = SHAPE_RADIUS * seat.w / SLOT;
+        let r = SHAPE_RADIUS * scale;
         lo = lo.max(top + r + reach);
         hi = hi.min(bottom - r - reach);
     }
@@ -186,7 +188,7 @@ pub(crate) fn neck(
         rail_x,
         y,
         reach,
-        waist: NECK_WAIST * size,
+        waist: NECK_WAIST * size * scale,
     })
 }
 
@@ -318,6 +320,93 @@ mod tests {
                         + 3. * u * t * t * curve[2].y
                         + t * t * t * curve[3].y;
                     assert!((y - n.y).abs() >= 10. - 1e-3, "{edge:?} y {y}");
+                }
+            }
+        }
+    }
+
+    /// The neck's outline as a polygon, in the order the ghost window paints it.
+    fn flatten(n: &Neck) -> Vec<Point> {
+        let cubic = |c: [Point; 4]| {
+            (1..=24).map(move |i| {
+                let t = i as f32 / 24.;
+                let u = 1. - t;
+                let f = |a: f32, b: f32, c2: f32, d: f32| {
+                    u * u * u * a + 3. * u * u * t * b + 3. * u * t * t * c2 + t * t * t * d
+                };
+                pt(
+                    f(c[0].x, c[1].x, c[2].x, c[3].x),
+                    f(c[0].y, c[1].y, c[2].y, c[3].y),
+                )
+            })
+        };
+        let [top_a, top_b] = n.top_curves();
+        let [bottom_a, bottom_b] = n.bottom_curves();
+        let rev = |c: [Point; 4]| [c[3], c[2], c[1], c[0]];
+        let mut pts = vec![pt(n.panel_inner_x(), top_a[0].y), top_a[0]];
+        pts.extend(cubic(top_a));
+        pts.extend(cubic(top_b));
+        pts.push(pt(n.rail_inner_x(), top_b[3].y));
+        pts.push(pt(n.rail_inner_x(), bottom_b[3].y));
+        pts.push(bottom_b[3]);
+        pts.extend(cubic(rev(bottom_b)));
+        pts.extend(cubic(rev(bottom_a)));
+        pts.push(pt(n.panel_inner_x(), bottom_a[0].y));
+        pts
+    }
+
+    /// Even-odd point in polygon.
+    fn inside(poly: &[Point], x: f32, y: f32) -> bool {
+        let mut inside = false;
+        for i in 0..poly.len() {
+            let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+            if (a.y > y) != (b.y > y) && x < a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x) {
+                inside = !inside;
+            }
+        }
+        inside
+    }
+
+    #[test]
+    fn the_waist_is_filled_and_the_neck_is_one_piece_across_the_gap() {
+        for edge in [Edge::Left, Edge::Right] {
+            for scale in [1_f32, 1.19, 1.4] {
+                let seat0 = seat_for(edge);
+                let seat = Rect::new(seat0.x, seat0.y, 44. * scale, 44. * scale);
+                let seat = match edge {
+                    Edge::Right => Rect::new(1000. - 10. * scale - seat.w, seat.y, seat.w, seat.h),
+                    Edge::Left => Rect::new(10. * scale, seat.y, seat.w, seat.h),
+                };
+                let panel = panel_for(seat, edge);
+                let n = neck(seat, panel, edge, seat.center().y, 1., None).unwrap();
+                assert!(near(n.reach, 30. * scale) && near(n.waist, 10. * scale));
+                let poly = flatten(&n);
+                let (a, b) = (n.panel_x.min(n.rail_x), n.panel_x.max(n.rail_x));
+                for i in 0..=40 {
+                    let x = a + (b - a) * i as f32 / 40.;
+                    // The whole centre line across the gap, and just inside the
+                    // waist's width, is filled.
+                    for dy in [0., 0.9 * n.waist, -0.9 * n.waist] {
+                        assert!(
+                            inside(&poly, x, n.y + dy),
+                            "{edge:?} {scale} hole at {x} {dy}"
+                        );
+                    }
+                    // Past the reach it is empty.
+                    assert!(!inside(&poly, x, n.y + n.reach + 1.));
+                    assert!(!inside(&poly, x, n.y - n.reach - 1.));
+                }
+                // The gap is empty right above and below the waist at mid-gap.
+                let mid = (a + b) / 2.;
+                assert!(!inside(&poly, mid, n.y + n.waist * 1.3));
+                assert!(!inside(&poly, mid, n.y - n.waist * 1.3));
+                // And it is filled out to the reach where it runs into the
+                // panel and into the rail.
+                let into_panel = (n.panel_x + n.panel_inner_x()) / 2.;
+                let into_rail = (n.rail_x + n.rail_inner_x()) / 2.;
+                for x in [into_panel, into_rail] {
+                    assert!(inside(&poly, x, n.y + 0.95 * n.reach));
+                    assert!(inside(&poly, x, n.y - 0.95 * n.reach));
                 }
             }
         }
