@@ -1,19 +1,110 @@
 //! Direct presentation port of AgentTranscript's ActivityPhaseGroup and PhaseStep.
 use gpui::{
-    AnyElement, App, Bounds, ContentMask, Element, ElementId, GlobalElementId, InspectorElementId,
-    LayoutId, Pixels, StyledText, Window, point, prelude::*,
+    AnyElement, App, Bounds, ContentMask, Context, Element, ElementId, GlobalElementId,
+    InspectorElementId, LayoutId, Pixels, Render, StyledText, Window, point, prelude::*,
 };
 use monocode_core::tool::{ToolCall, ToolState};
 use std::collections::HashSet;
 
+thread_local! {
+    /// Renders of any `ShimmerView`, for tests.
+    #[cfg(test)]
+    pub(crate) static SHIMMER_RENDERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The shimmer views that are alive, by the view that draws them, the call
+/// site and the row's slot. A view the clock ticks must outlive the frame that made
+/// it, and a cached row that is not built again cannot hold it, so they live
+/// here and are dropped once nothing has asked for them for a while.
+#[derive(Default)]
+struct Hub {
+    live: std::collections::HashMap<HubKey, (gpui::Entity<ShimmerView>, std::time::Instant)>,
+}
+type HubKey = (gpui::EntityId, &'static std::panic::Location<'static>, u64);
+impl gpui::Global for Hub {}
+/// How long an unused shimmer view is kept.
+const HUB_KEEP: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Shade a fixed glyph layout. Animated StyledText highlights change font-run
 /// boundaries (and kerning/ligatures) as neighboring colors become equal.
-pub(crate) fn shimmer(text: String, elapsed: f32) -> AnyElement {
-    Shimmer {
-        text: StyledText::new(text),
-        elapsed,
+///
+/// The sweep lives in its own view: the clock's ticks notify the view being
+/// drawn, so a shimmer drawn straight into a transcript would make every tick
+/// build the whole transcript again. As a view of its own, a tick builds this
+/// text, and the cached rows around it are reused. `owner` is the view whose
+/// render asks for it, `slot` tells its rows apart and `elapsed` is where the
+/// sweep stands the first time.
+#[track_caller]
+pub(crate) fn shimmer(
+    text: String,
+    elapsed: f32,
+    owner: gpui::EntityId,
+    slot: impl std::hash::Hash,
+    cx: &mut App,
+) -> AnyElement {
+    let site = std::panic::Location::caller();
+    let now = std::time::Instant::now();
+    let hub = cx.default_global::<Hub>();
+    if hub.live.len() > 32 {
+        hub.live
+            .retain(|_, (_, used)| now.duration_since(*used) < HUB_KEEP);
     }
-    .into_any_element()
+    // One view per slot: a row's label may change ("Working 12s", then 13s),
+    // and two rows of one call site never share a view.
+    let slot = {
+        use std::hash::Hasher;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        slot.hash(&mut hasher);
+        hasher.finish()
+    };
+    if let Some((view, used)) = hub.live.get_mut(&(owner, site, slot)) {
+        *used = now;
+        let view = view.clone();
+        view.update(cx, |view, _| view.text = text);
+        return gpui::AnyView::from(view).into_any_element();
+    }
+    let view = cx.new(|_| ShimmerView {
+        text: text.clone(),
+        base: elapsed,
+        born: now,
+    });
+    cx.global_mut::<Hub>()
+        .live
+        .insert((owner, site, slot), (view.clone(), now));
+    gpui::AnyView::from(view).into_any_element()
+}
+
+/// The text of every live shimmer view, sorted, for tests.
+#[cfg(test)]
+pub(crate) fn live_texts(cx: &App) -> Vec<String> {
+    let mut texts: Vec<String> = cx
+        .try_global::<Hub>()
+        .map(|hub| {
+            hub.live
+                .values()
+                .map(|(view, _)| view.read(cx).text.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    texts.sort();
+    texts
+}
+
+struct ShimmerView {
+    text: String,
+    /// Seconds into the sweep when this view was made.
+    base: f32,
+    born: std::time::Instant,
+}
+impl Render for ShimmerView {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        SHIMMER_RENDERS.with(|c| c.set(c.get() + 1));
+        Shimmer {
+            text: StyledText::new(self.text.clone()),
+            elapsed: self.base + self.born.elapsed().as_secs_f32(),
+        }
+    }
 }
 
 struct Shimmer {
