@@ -83,6 +83,88 @@ fn click(dock: &Entity<AgentDock>, id: &str, cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
+/// A dock window view wired to `dock` the way the app wires it: the action is
+/// handled after the mouse event is over. In GPUI the seat's click (a child)
+/// runs before the column's button-up that sends `DragEnd`.
+fn wired_view(
+    dock: &Entity<AgentDock>,
+    id: &str,
+    cx: &mut TestAppContext,
+) -> (
+    Entity<crate::agent_dock::view::DockView>,
+    gpui::VisualTestContext,
+) {
+    use crate::agent_dock::model::{SeatInput, build_presentation};
+    use crate::agent_dock::status::SeatFlags;
+    use crate::agent_dock::view::{ActionSink, DockView};
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let input = SeatInput {
+        id: SeatId::Mono(id.into()),
+        name: "a".into(),
+        mascot: "cat".into(),
+        color: "#6f84a3".into(),
+        flags: SeatFlags::default(),
+    };
+    let presentation = build_presentation(true, &[input], None);
+    let controller = dock.downgrade();
+    let sink: ActionSink = std::rc::Rc::new(move |action, cx| {
+        let controller = controller.clone();
+        cx.defer(move |cx| {
+            let _ = controller.update(cx, |dock, cx| dock.act(action, cx));
+        });
+    });
+    let (view, vcx) = cx.add_window_view(|_, _| DockView::new(sink, presentation, 1.));
+    let vcx = vcx.clone();
+    (view, vcx)
+}
+
+#[gpui::test]
+fn the_click_that_ends_a_drag_is_swallowed_once_and_the_next_one_opens_the_panel(
+    cx: &mut TestAppContext,
+) {
+    use gpui::{MouseButton, point, px};
+    let s = setup(cx);
+    let dock = placed_dock(&s, cx);
+    let (_view, mut vcx) = wired_view(&dock, &s.id, cx);
+    let selector: &'static str = Box::leak(format!("dock-seat-{}", s.id).into_boxed_str());
+    let start = vcx.debug_bounds(selector).unwrap().center();
+    let moved = point(start.x, start.y + px(8.));
+    vcx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+    vcx.run_until_parked();
+    vcx.simulate_mouse_move(moved, MouseButton::Left, Default::default());
+    vcx.run_until_parked();
+    vcx.simulate_mouse_up(moved, MouseButton::Left, Default::default());
+    vcx.run_until_parked();
+    assert_eq!(
+        shown(&s.manager, cx),
+        None,
+        "the click ending a drag is swallowed"
+    );
+    // The next click is a real one. No press comes before it here (as with a
+    // keyboard activation), so only the swallow bookkeeping can decide.
+    click(&dock, &s.id, cx);
+    assert_eq!(shown(&s.manager, cx).as_deref(), Some(s.id.as_str()));
+}
+
+#[gpui::test]
+fn a_swallow_after_the_button_up_also_covers_only_one_click(cx: &mut TestAppContext) {
+    use crate::agent_dock::view::DockAction;
+    let s = setup(cx);
+    let dock = placed_dock(&s, cx);
+    let act = |action: DockAction, cx: &mut TestAppContext| {
+        dock.update(cx, |d, cx| d.act(action, cx));
+        cx.run_until_parked();
+    };
+    // The other order: the button-up is handled before the click.
+    act(DockAction::DragPress { pointer_y: 20. }, cx);
+    act(DockAction::DragMove { pointer_y: 60. }, cx);
+    act(DockAction::DragEnd, cx);
+    click(&dock, &s.id, cx);
+    assert_eq!(shown(&s.manager, cx), None, "swallowed");
+    click(&dock, &s.id, cx);
+    assert_eq!(shown(&s.manager, cx).as_deref(), Some(s.id.as_str()));
+}
+
 /// Steps the animation until it reports done; the number of steps it took.
 fn run_to_end(dock: &Entity<AgentDock>, cx: &mut TestAppContext) -> usize {
     for n in 1..=600 {

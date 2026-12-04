@@ -7,6 +7,7 @@
 
 pub(crate) mod autohide;
 pub(crate) mod displays;
+pub(crate) mod drag;
 pub(crate) mod edge_strip;
 pub(crate) mod feed;
 pub(crate) mod fullscreen;
@@ -30,6 +31,7 @@ use gpui::{
     App, AppContext, Bounds, Context, Entity, ScrollHandle, Subscription, WeakEntity, WindowBounds,
     WindowHandle, WindowKind, WindowOptions, point, px, size,
 };
+use hover_card::HoverEvent;
 use model::{DockPresentation, SeatId, build_presentation};
 use motion::Reduced;
 use placement::{Edge, Rect, panel_rect, seat_rect};
@@ -156,6 +158,8 @@ pub(crate) struct AgentDock {
     sync_queued: bool,
     chat_subscriptions: std::collections::HashMap<String, Subscription>,
     subscriptions: Vec<Subscription>,
+    /// A drag along the edge, from the press until the dock rests (7.3).
+    drag: drag::DragState,
 }
 
 fn rect_of(bounds: Bounds<gpui::Pixels>) -> Rect {
@@ -230,6 +234,7 @@ impl AgentDock {
             sync_queued: false,
             chat_subscriptions: Default::default(),
             subscriptions: vec![displays, observe],
+            drag: Default::default(),
         }
     }
 
@@ -428,15 +433,18 @@ impl AgentDock {
             }
             self.capture_hidden = hide;
             // Resizing runs AppKit callbacks that update GPUI, so it waits
-            // until no entity or window update is on the stack.
-            cx.spawn(async move |_, cx| {
-                cx.update(|cx| {
-                    let _ = handle.update(cx, |_, window, _| {
-                        platform::platform().set_frame(window, frame)
+            // until no entity or window update is on the stack. A drag places
+            // the window itself while it runs.
+            if !self.drag_busy() {
+                cx.spawn(async move |_, cx| {
+                    cx.update(|cx| {
+                        let _ = handle.update(cx, |_, window, _| {
+                            platform::platform().set_frame(window, frame)
+                        });
                     });
-                });
-            })
-            .detach();
+                })
+                .detach();
+            }
             self.update_fullscreen(cx);
             return;
         }
@@ -691,7 +699,22 @@ impl AgentDock {
 
     pub(crate) fn act(&mut self, action: DockAction, cx: &mut Context<Self>) {
         match action {
+            DockAction::OpenPanel(seat) if self.swallow_click() => drop(seat),
             DockAction::OpenPanel(seat) => self.toggle_panel(seat, cx),
+            DockAction::DragPress { pointer_y } => {
+                self.drag_press(pointer_y);
+                self.autohide_drag_changed(cx);
+            }
+            DockAction::DragMove { pointer_y } => self.drag_move(pointer_y, cx),
+            DockAction::DragEnd => {
+                self.drag_end(cx);
+                // A press that never became a drag is over now; a settling drag
+                // keeps the block until its sync.
+                self.autohide_drag_changed(cx);
+            }
+            // A seat that slides under the pointer while the dock is dragged
+            // must not show the hover card again; leaving and clicks still count.
+            DockAction::Hover(HoverEvent::Enter(_)) if self.drag_busy() => {}
             DockAction::Hover(event) => self.hover_event(event, cx),
             DockAction::ShowMenu { seat, at } => self.show_menu(seat, at, cx),
             DockAction::OpenMainWindow(seat) => self.open_in_main_window(seat, cx),

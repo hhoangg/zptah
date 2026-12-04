@@ -1692,6 +1692,12 @@ impl Shell {
         ));
         this.observations.push(cx.subscribe(
             &monos,
+            |this, _, event: &crate::monos::AgentDockMoved, cx| {
+                this.save_dock_offset(event.display.clone(), event.offset, cx);
+            },
+        ));
+        this.observations.push(cx.subscribe(
+            &monos,
             |_, _, _: &crate::monos::ShowDockSettings, cx| {
                 cx.spawn(async move |this, cx| {
                     let _ = this.update_in(cx, |this, window, cx| {

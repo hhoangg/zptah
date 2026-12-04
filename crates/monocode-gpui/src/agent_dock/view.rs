@@ -7,6 +7,7 @@
 //! seat's current scale, and its slot is placed at the spring's current y. The
 //! view asks for another frame only while a spring still moves, and never under
 //! reduced motion, where every value jumps to its end.
+use super::drag::seat_spread;
 use super::edge_strip::{HoverSink, TuckLayer, TuckPose};
 use super::feed::failure_key;
 use super::hover_card::HoverEvent;
@@ -35,6 +36,12 @@ pub(crate) type DrawnSeats = Rc<std::cell::RefCell<HashMap<String, f32>>>;
 pub(crate) enum DockAction {
     /// A click on a seat opens (or switches to) its floating panel.
     OpenPanel(SeatId),
+    /// The button went down on the dock; `pointer_y` is in the window (7.3).
+    DragPress { pointer_y: f32 },
+    /// The pointer moved with the button held.
+    DragMove { pointer_y: f32 },
+    /// The button went up.
+    DragEnd,
     /// A right click: the menu of 10.6, at `at` in the dock window's own
     /// coordinates. `seat` is the seat under the pointer, if any.
     ShowMenu {
@@ -69,6 +76,10 @@ pub(crate) struct DockView {
     /// moves), published each frame for the controller (8.2).
     drawn: DrawnSeats,
     last_frame: Option<Instant>,
+    /// How far the dock is stretched by a drag, in px (spec 9, phase 2).
+    stretch: f32,
+    /// The button went down on the column and its up has not been seen.
+    pressing: bool,
     /// Auto-hide: the tucked look and the hover hook (spec 9).
     tuck: TuckLayer,
 }
@@ -100,6 +111,8 @@ impl DockView {
             known: HashMap::new(),
             drawn: DrawnSeats::default(),
             last_frame: None,
+            stretch: 0.,
+            pressing: false,
             tuck: TuckLayer::default(),
         }
     }
@@ -125,6 +138,15 @@ impl DockView {
     pub(crate) fn with_scroll_handle(mut self, scroll: ScrollHandle) -> Self {
         self.scroll = scroll;
         self
+    }
+
+    /// Sets the drag stretch in px; returns whether it changed.
+    pub(crate) fn set_stretch(&mut self, stretch: f32) -> bool {
+        if self.stretch == stretch {
+            return false;
+        }
+        self.stretch = stretch;
+        true
     }
 
     /// Returns whether anything changed, so the caller notifies only then.
@@ -217,7 +239,9 @@ impl DockView {
                 ))
                 .children(Self::badge(seat, k))
         });
-        let top = PADDING * 0.5 * s + pose.index * SLOT * s;
+        let count = self.presentation.seats.len();
+        let spread = seat_spread(self.stretch, pose.index.round().max(0.) as usize, count);
+        let top = PADDING * 0.5 * s + pose.index * SLOT * s + spread;
         let slot = div()
             .id(gpui::SharedString::from(selector.clone()))
             .debug_selector(move || selector.clone())
@@ -376,6 +400,39 @@ impl Render for DockView {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                    this.pressing = true;
+                    let pointer_y = event.position.y.as_f32();
+                    (this.sink)(DockAction::DragPress { pointer_y }, cx);
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
+                if event.pressed_button == Some(MouseButton::Left) {
+                    let pointer_y = event.position.y.as_f32();
+                    (this.sink)(DockAction::DragMove { pointer_y }, cx);
+                } else if this.pressing {
+                    // The button-up never reached the dock (it went up over
+                    // another window): a move with no button held ends the press.
+                    this.pressing = false;
+                    (this.sink)(DockAction::DragEnd, cx);
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.pressing = false;
+                    (this.sink)(DockAction::DragEnd, cx)
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.pressing = false;
+                    (this.sink)(DockAction::DragEnd, cx)
+                }),
+            )
             .on_scroll_wheel(cx.listener(|this, _, _, cx| {
                 (this.sink.clone())(DockAction::Hover(HoverEvent::Scroll), cx);
             }))
@@ -448,7 +505,16 @@ mod tests {
     fn sink() -> (ActionSink, Rc<RefCell<Vec<DockAction>>>) {
         let seen = Rc::new(RefCell::new(Vec::new()));
         let log = seen.clone();
-        let sink: ActionSink = Rc::new(move |action, _| log.borrow_mut().push(action));
+        // The drag actions are left out here: a click is also a press and a
+        // release, and the tests of the menu, hover and click look at the rest.
+        let sink: ActionSink = Rc::new(move |action, _| {
+            if !matches!(
+                action,
+                DockAction::DragPress { .. } | DockAction::DragMove { .. } | DockAction::DragEnd
+            ) {
+                log.borrow_mut().push(action);
+            }
+        });
         (sink, seen)
     }
 
@@ -507,6 +573,58 @@ mod tests {
         cx.update(|cx| cx.set_reduce_motion(true));
         let (_view, cx) = cx.add_window_view(|_, _| DockView::new(sink, p, 1.));
         assert!(cx.debug_bounds("dock-badge-failed").is_none());
+    }
+
+    #[gpui::test]
+    fn pressing_moving_and_releasing_on_a_seat_sends_the_drag_actions(cx: &mut TestAppContext) {
+        let p = presentation(&[input("a", SeatFlags::default())]);
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let log = seen.clone();
+        let sink: ActionSink = Rc::new(move |action, _| log.borrow_mut().push(action));
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (_view, cx) = cx.add_window_view(|_, _| DockView::new(sink, p, 1.));
+        let start = cx.debug_bounds("dock-seat-a").unwrap().center();
+        let moved = gpui::point(start.x, start.y + px(30.));
+        cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(moved, MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(moved, MouseButton::Left, Default::default());
+        let actions = seen.borrow();
+        // The seat's own mouse down (the hover card steps aside) comes first.
+        assert_eq!(
+            actions
+                .iter()
+                .find(|a| matches!(a, DockAction::DragPress { .. })),
+            Some(&DockAction::DragPress {
+                pointer_y: start.y.as_f32()
+            })
+        );
+        assert!(actions.contains(&DockAction::DragMove {
+            pointer_y: moved.y.as_f32()
+        }));
+        assert!(actions.contains(&DockAction::DragEnd));
+    }
+
+    #[gpui::test]
+    fn a_move_with_no_button_after_a_lost_mouse_up_ends_the_press(cx: &mut TestAppContext) {
+        let p = presentation(&[input("a", SeatFlags::default())]);
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let log = seen.clone();
+        let sink: ActionSink = Rc::new(move |action, _| log.borrow_mut().push(action));
+        let (_view, cx) = cx.add_window_view(|_, _| DockView::new(sink, p, 1.));
+        let start = cx.debug_bounds("dock-seat-a").unwrap().center();
+        cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+        // The up went elsewhere: the next move arrives with no button.
+        cx.simulate_mouse_move(
+            gpui::point(start.x, start.y + px(30.)),
+            None,
+            Default::default(),
+        );
+        assert_eq!(seen.borrow().last(), Some(&DockAction::DragEnd));
+        let ends = |s: &Vec<DockAction>| s.iter().filter(|a| **a == DockAction::DragEnd).count();
+        assert_eq!(ends(&seen.borrow()), 1);
+        // Hovering afterwards sends nothing more.
+        cx.simulate_mouse_move(start, None, Default::default());
+        assert_eq!(ends(&seen.borrow()), 1);
     }
 
     #[gpui::test]

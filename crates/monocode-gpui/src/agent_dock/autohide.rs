@@ -299,7 +299,8 @@ pub(crate) fn window_look(
 /// One frame to apply to the dock window.
 pub(crate) struct TuckApply {
     handle: WindowHandle<DockView>,
-    frame: Rect,
+    /// `None` while a drag places the window itself: only the pose changes.
+    frame: Option<Rect>,
     pose: TuckPose,
 }
 
@@ -309,6 +310,8 @@ pub(crate) struct Driver {
     state: AutoHide,
     /// Bumped on every kick; a loop of an older generation ends.
     generation: u64,
+    /// A panel opened from a seat is open (from the last sync).
+    panel_open: bool,
 }
 
 /// Applies a frame and a pose to the dock window.
@@ -326,7 +329,9 @@ fn apply_tuck(next: &TuckApply, cx: &mut App) {
         if view.set_tuck(pose) {
             cx.notify();
         }
-        super::platform::platform().set_frame(window, bounds_of(frame));
+        if let Some(frame) = frame {
+            super::platform::platform().set_frame(window, bounds_of(frame));
+        }
     });
 }
 
@@ -374,7 +379,9 @@ impl AgentDock {
         let (frame, pose) = self.look(geometry.dock, geometry.edge);
         Some(TuckApply {
             handle,
-            frame,
+            // A drag (or its settle) owns the window frame; a tuck frame would
+            // fight it. The sync that ends the drag applies the final frame.
+            frame: (!self.drag_busy()).then_some(frame),
             pose,
         })
     }
@@ -419,9 +426,21 @@ impl AgentDock {
     pub(crate) fn autohide_panel(&mut self, open: bool, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
         let reduced = Self::reduced_now(cx);
-        if self.autohide.state.set_blocked(open, now, reduced) {
+        self.autohide.panel_open = open;
+        // A dock being dragged stays shown, like one with a panel open.
+        if self
+            .autohide
+            .state
+            .set_blocked(open || self.drag_busy(), now, reduced)
+        {
             self.autohide_changed(cx);
         }
+    }
+
+    /// A drag started or ended its press: it blocks the tuck like a panel.
+    pub(crate) fn autohide_drag_changed(&mut self, cx: &mut Context<Self>) {
+        let open = self.autohide.panel_open;
+        self.autohide_panel(open, cx);
     }
 
     /// An input changed the state: show the result and start a loop for what

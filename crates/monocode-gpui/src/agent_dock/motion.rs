@@ -84,7 +84,7 @@ pub(crate) struct Reduced {
 }
 
 impl Reduced {
-    pub(crate) fn new(reduce_motion: bool) -> Self {
+    pub(crate) const fn new(reduce_motion: bool) -> Self {
         Self { reduce_motion }
     }
     /// The working avatar hop.
@@ -336,6 +336,22 @@ impl DragRelease {
             },
             target: to,
         }
+    }
+
+    /// Moves the rest position, keeping the position and velocity (the pointer
+    /// moved on while the dock was still following it).
+    pub(crate) fn retarget(&mut self, to: f32) {
+        self.target = to;
+    }
+
+    /// Where the dock is now.
+    pub(crate) fn position(&self) -> f32 {
+        self.state.pos
+    }
+
+    /// How fast the dock is moving now, in units per second.
+    pub(crate) fn velocity(&self) -> f32 {
+        self.state.vel
     }
 
     /// Steps by `dt`; the new position and whether it is still moving. Under
