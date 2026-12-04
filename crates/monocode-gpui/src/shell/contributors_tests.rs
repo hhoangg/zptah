@@ -125,6 +125,10 @@ fn the_sidebar_entry_opens_the_page_on_the_default_project(cx: &mut TestAppConte
         assert!(open(window, visual), "{name}");
         assert_eq!(page(window, visual), None, "{name}");
         assert!(visual.debug_bounds("contributors-page").is_some(), "{name}");
+        assert!(
+            visual.debug_bounds("contributors-github").is_some(),
+            "{name}"
+        );
     }
 }
 

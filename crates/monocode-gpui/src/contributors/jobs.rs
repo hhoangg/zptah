@@ -32,8 +32,8 @@ impl EventSink for SyncSink {
     }
 }
 
-/// Every sync job of every project (`SyncJobStore`), fed by the core's sink. One per app, so a sync started on the
-/// Contributors page is still visible in the footer afterwards.
+/// Every sync job of every project (`SyncJobStore`), fed by the core's sink. One per app, so a sync
+/// started on the Contributors page is still visible in the footer afterwards.
 pub(crate) struct SyncJobs {
     store: SyncJobStore,
     sync_tx: async_channel::Sender<SyncEvent>,

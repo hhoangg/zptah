@@ -215,7 +215,7 @@ fn built(which: usize) {
 
 /// The calendar. It notifies itself when the hovered day changes, not on every
 /// mouse move and not the page, and is drawn from a cache otherwise. `D` is a
-/// day (the GitHub page's, or the ClickUp tab's).
+/// day (the GitHub page's).
 pub(super) struct CalendarView<D: Active + PartialEq + 'static = Cell> {
     pub(super) days: Arc<Vec<D>>,
     pub(super) tint: Hsla,
