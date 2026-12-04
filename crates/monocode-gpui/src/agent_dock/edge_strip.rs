@@ -6,7 +6,7 @@
 //! rate, only while the dock is tucked, and not at all under reduced motion,
 //! where the strip is drawn flat (spec 10.2).
 use super::autohide::{STRIP_WIDTH, content_offset};
-use super::placement::{Edge, HANDLE_ZONE, SLOT};
+use super::placement::{DOCK_W, Edge, HANDLE_ZONE};
 use crate::pulse::{self, Rate};
 use gpui::{
     AnyElement, App, Hsla, InteractiveElement, IntoElement, ParentElement,
@@ -126,13 +126,13 @@ fn strip_color(alpha: f32) -> Hsla {
 }
 
 /// Where the strip starts, from the top of the window: below the handle zone,
-/// like the shape it stands for. `dock_w` is the full dock width, `SLOT` at
+/// like the shape it stands for. `dock_w` is the full dock width, `DOCK_W` at
 /// 100 percent, so it also gives the scale.
 pub(crate) fn strip_top(dock_w: f32) -> f32 {
     if dock_w <= 0. {
         return 0.;
     }
-    HANDLE_ZONE * dock_w / SLOT
+    HANDLE_ZONE * dock_w / DOCK_W
 }
 
 impl TuckLayer {
@@ -248,8 +248,8 @@ mod tests {
         let c = strip_color(1.);
         assert_eq!((c.h, c.s, c.l, c.a), (fill.h, fill.s, fill.l, 1.));
         assert_eq!(strip_color(0.5).a, 0.5);
-        assert_eq!(strip_top(SLOT), HANDLE_ZONE);
-        assert!((strip_top(SLOT * 1.4) - HANDLE_ZONE * 1.4).abs() < 1e-3);
+        assert_eq!(strip_top(DOCK_W), HANDLE_ZONE);
+        assert!((strip_top(DOCK_W * 1.4) - HANDLE_ZONE * 1.4).abs() < 1e-3);
         assert_eq!(strip_top(0.), 0.);
     }
 
@@ -343,7 +343,7 @@ mod tests {
             enabled: true,
             progress: 1.,
             edge: Edge::Right,
-            dock_w: 44.,
+            dock_w: DOCK_W,
             visible: true,
         }
     }

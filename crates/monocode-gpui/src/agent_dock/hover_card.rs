@@ -86,10 +86,19 @@ pub(crate) fn card_style() -> CardStyle {
     }
 }
 
+/// The shadow's blur is a Gaussian sigma: it reaches about `3 * sigma` past the
+/// card, plus the vertical offset. Both together must fit in `CARD_PAD`, or
+/// the window would cut the shadow off with a hard edge.
+const SHADOW_BLUR: f32 = 2.;
+const SHADOW_DY: f32 = 2.;
+
 /// The soft shadow under the card; it fits in `CARD_PAD`.
 fn card_shadow() -> Vec<gpui::BoxShadow> {
     let alpha = if crate::theme::is_light() { 0.16 } else { 0.45 };
-    vec![gpui::BoxShadow::new(px(0.), px(3.), crate::theme::black(alpha)).blur_radius(px(10.))]
+    vec![
+        gpui::BoxShadow::new(px(0.), px(SHADOW_DY), crate::theme::black(alpha))
+            .blur_radius(px(SHADOW_BLUR)),
+    ]
 }
 
 /// What the dock window reports about the pointer. `Enter` and `Leave` carry
@@ -693,6 +702,11 @@ mod tests {
         assert_eq!((long.w, long.h), (MAX_W, WITH_STATUS_H));
         let mid = card_size("Researcher", Some("Waiting for you"));
         assert!(mid.w > MIN_W && mid.w < MAX_W);
+    }
+
+    #[test]
+    fn the_shadow_fits_in_the_room_around_the_card() {
+        const { assert!(3. * SHADOW_BLUR + SHADOW_DY <= CARD_PAD) };
     }
 
     #[test]

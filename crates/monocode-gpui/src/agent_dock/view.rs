@@ -17,7 +17,9 @@ use super::look;
 use super::model::{DockPresentation, Seat, SeatId};
 use super::motion::{Reduced, SeatMotions, SeatPose};
 use super::neck::{Neck, Scene};
-use super::placement::{AVATAR, Edge, HANDLE_ZONE, Point, Rect, SHAPE_PAD, SLOT};
+use super::placement::{
+    AVATAR, Edge, HANDLE_ZONE, PADDING, PITCH, Point, Rect, SHAPE_PAD, SIDE_PAD, SLOT,
+};
 use super::status::{Badge, DockState};
 use crate::monos::avatar::avatar;
 use gpui::{
@@ -324,12 +326,12 @@ impl DockView {
         });
         let count = self.presentation.seats.len();
         let spread = seat_spread(self.stretch, pose.index.round().max(0.) as usize, count);
-        let top = SHAPE_PAD * s + pose.index * SLOT * s + spread;
+        let top = SHAPE_PAD * s + pose.index * PITCH * s + spread;
         let slot = div()
             .id(gpui::SharedString::from(selector.clone()))
             .debug_selector(move || selector.clone())
             .absolute()
-            .left(px(0.))
+            .left(px(SIDE_PAD * s))
             .top(px(top))
             .w(px(SLOT * s))
             .h(px(SLOT * s))
@@ -481,7 +483,7 @@ impl Render for DockView {
             .collect();
         let s = self.scale;
         let zone = HANDLE_ZONE * s;
-        let content_h = (keys.len() as f32 * SLOT + 2. * SHAPE_PAD) * s;
+        let content_h = (keys.len() as f32 * PITCH + PADDING - HANDLE_ZONE).max(0.) * s;
         let edge = self.edge;
         let radius = look::SHAPE_RADIUS * s;
         // The one shape: the window below the handle zone, in the frame color.
@@ -556,8 +558,10 @@ impl Render for DockView {
             .h(px(zone))
             .cursor(look::handle_cursor(self.dragging))
             .on_hover(cx.listener(|this, hovering: &bool, _, cx| {
-                this.handle_hover = *hovering;
-                cx.notify();
+                if this.handle_hover != *hovering {
+                    this.handle_hover = *hovering;
+                    cx.notify();
+                }
             }))
             .child(arc);
         // The column scrolls inside the window when the seats do not fit the
@@ -752,7 +756,8 @@ fn paint_neck(
 mod tests {
     use super::*;
     use crate::agent_dock::model::{SeatInput, build_presentation};
-    use crate::agent_dock::placement::{Rect, SEAT_TOP, seat_rect};
+    use crate::agent_dock::motion::OPEN_SCALE;
+    use crate::agent_dock::placement::{DOCK_W, Rect, SEAT_TOP, seat_rect};
     use crate::agent_dock::status::SeatFlags;
     use gpui::TestAppContext;
     use std::cell::RefCell;
@@ -1058,15 +1063,16 @@ mod tests {
             DockView::new(sink, presentation(&inputs), 1.).with_scroll_handle(handle)
         });
         let window_h = cx.update(|window, _| window.viewport_size().height.as_f32());
-        let dock = Rect::new(0., 0., SLOT, window_h);
+        let dock = Rect::new(0., 0., DOCK_W, window_h);
         let at_top = cx.debug_bounds("dock-seat-3").unwrap();
         assert_eq!(at_top.origin.y.as_f32(), seat_rect(dock, 3., 1., 0.).y);
-        assert!(scroll.max_offset().y.as_f32() > 2. * SLOT);
-        scroll.set_offset(gpui::point(px(0.), px(-2. * SLOT)));
+        assert_eq!(at_top.origin.x.as_f32(), seat_rect(dock, 3., 1., 0.).x);
+        assert!(scroll.max_offset().y.as_f32() > 2. * PITCH);
+        scroll.set_offset(gpui::point(px(0.), px(-2. * PITCH)));
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
         let amount = -scroll.offset().y.as_f32();
-        assert_eq!(amount, 2. * SLOT);
+        assert_eq!(amount, 2. * PITCH);
         let scrolled = cx.debug_bounds("dock-seat-3").unwrap();
         assert_eq!(
             scrolled.origin.y.as_f32(),
@@ -1141,11 +1147,19 @@ mod tests {
         let p = presentation(&[input("a", SeatFlags::default())]);
         cx.update(|cx| cx.set_reduce_motion(false));
         let (sink1, _) = sink();
-        let (view, _) = cx.add_window_view(|_, _| DockView::new(sink1, p.clone(), 1.));
-        view.update(cx, |view, _| {
-            // The test window's pointer rests over the handle, which repaints once
-            // with a zero-length step: the seat is still at (almost exactly) 0.
-            assert!(view.motion.pose("a").unwrap().scale < 1e-3);
+        // Start with no seat and the pointer away from the handle, so no repaint
+        // steps a spring with a real time delta before the seat arrives.
+        let (view, vcx) =
+            cx.add_window_view(|_, _| DockView::new(sink1, DockPresentation::default(), 1.));
+        vcx.simulate_mouse_move(gpui::point(px(500.), px(500.)), None, Default::default());
+        vcx.run_until_parked();
+        view.update(vcx, |view, cx| {
+            assert!(view.set(&p, 1.));
+            cx.notify();
+        });
+        // One render: the first frame of the appear has a zero time step.
+        view.update(vcx, |view, _| {
+            assert_eq!(view.motion.pose("a").unwrap().scale, 0.);
         });
         cx.update(|cx| cx.set_reduce_motion(true));
         let (sink2, _) = sink();
@@ -1252,13 +1266,13 @@ mod tests {
         );
         assert!(outline.iter().any(|p| p[0] == 0.));
         assert!(!outline.iter().any(|p| p[0] < 0.));
-        // The open indicator is on the inner side, which is the right here.
+        // The open indicator is on the inner side, which is the right here, in
+        // the padding beside the seat.
         let seat = cx.debug_bounds("dock-seat-a").unwrap();
         let indicator = cx.debug_bounds("dock-open-indicator").unwrap();
-        assert_eq!(
-            seat.right().as_f32() - indicator.right().as_f32(),
-            look::INDICATOR_INSET
-        );
+        assert!(indicator.origin.x >= seat.right());
+        assert!(indicator.right() <= shape.right());
+        assert_eq!(seat.origin.x.as_f32(), SIDE_PAD, "pad on the edge side too");
     }
 
     #[gpui::test]
@@ -1291,16 +1305,21 @@ mod tests {
             cx.debug_bounds(key).unwrap().size.width.as_f32()
         };
         // Layout bounds are whole pixels: 44.8 is reported as 45.
-        let open = side(cx, "dock-avatar-b");
-        assert!((open - 40. * 1.12).abs() <= 0.5, "{open}");
-        assert_eq!(side(cx, "dock-avatar-a"), 40.);
-        let seat = cx.debug_bounds("dock-seat-b").unwrap();
-        let indicator = cx.debug_bounds("dock-open-indicator").unwrap();
         assert_eq!(
-            indicator.origin.x.as_f32() - seat.origin.x.as_f32(),
-            look::INDICATOR_INSET
+            side(cx, "dock-avatar-b"),
+            (AVATAR * OPEN_SCALE).round(),
+            "the open seat is 1.12 times larger"
         );
-        assert!(seat.contains(&indicator.origin) && seat.contains(&indicator.bottom_right()));
+        assert_eq!(side(cx, "dock-avatar-a"), AVATAR);
+        let seat = cx.debug_bounds("dock-seat-b").unwrap();
+        let avatar = cx.debug_bounds("dock-avatar-b").unwrap();
+        let indicator = cx.debug_bounds("dock-open-indicator").unwrap();
+        // Right dock: the inner side is the left; the indicator is in the pad,
+        // clear of the seat and of the larger avatar.
+        assert!(indicator.right() <= seat.origin.x);
+        assert!(indicator.right() <= avatar.origin.x);
+        assert!(indicator.origin.x.as_f32() >= 0.);
+        assert!((indicator.center().y.as_f32() - seat.center().y.as_f32()).abs() <= 1.);
     }
 
     #[gpui::test]
@@ -1361,6 +1380,17 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(cx.debug_bounds("dock-temporary-marker").is_some());
+    }
+
+    #[gpui::test]
+    fn no_marker_on_a_temporary_seat_with_no_saved_seat_above_it(cx: &mut TestAppContext) {
+        let (_view, cx) = view_with(
+            cx,
+            &[mono("a", true, false), mono("b", true, false)],
+            Edge::Right,
+        );
+        assert!(cx.debug_bounds("dock-seat-a").is_some());
+        assert!(cx.debug_bounds("dock-temporary-marker").is_none());
     }
 
     #[gpui::test]

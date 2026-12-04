@@ -1222,11 +1222,11 @@ fn apply_step(step: &Step, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use placement::{SEAT_TOP, SLOT};
+    use placement::{DOCK_W, PITCH, SEAT_TOP, SLOT};
 
     fn geometry() -> Geometry {
         Geometry {
-            dock: Rect::new(1396., 300., 44., 600.),
+            dock: Rect::new(1440. - DOCK_W, 300., DOCK_W, 600.),
             work: Rect::new(0., 25., 1440., 1200.),
             edge: Edge::Right,
             scale: 1.,
@@ -1250,15 +1250,15 @@ mod tests {
         // that sits at that index in an unscrolled column.
         let g = geometry();
         let (top_seat, top_panel) = seat_and_panel(&g, 5., 0.);
-        let (seat, panel) = seat_and_panel(&g, 5., 2. * SLOT);
-        assert_eq!(top_seat.y - seat.y, 2. * SLOT);
-        assert_eq!(seat.y, g.dock.y + SEAT_TOP + 3. * SLOT);
+        let (seat, panel) = seat_and_panel(&g, 5., 2. * PITCH);
+        assert_eq!(top_seat.y - seat.y, 2. * PITCH);
+        assert_eq!(seat.y, g.dock.y + SEAT_TOP + 3. * PITCH);
         // The panel is centred on the seat that is shown.
         assert!((panel.center().y - seat.center().y).abs() < 1e-3);
         assert_ne!(panel.y, top_panel.y);
         // The seat scrolled to the top is the first one's rect.
         let (first, _) = seat_and_panel(&g, 0., 0.);
-        assert_eq!(seat_and_panel(&g, 2., 2. * SLOT).0, first);
+        assert_eq!(seat_and_panel(&g, 2., 2. * PITCH).0, first);
     }
 
     #[test]
@@ -1269,7 +1269,7 @@ mod tests {
         let (at_old, _) = seat_and_panel(&g, 4., 0.);
         let (at_new, _) = seat_and_panel(&g, 2., 0.);
         let (between, panel) = seat_and_panel(&g, 3.25, 0.);
-        assert_eq!(between.y, at_old.y - 0.75 * SLOT);
+        assert_eq!(between.y, at_old.y - 0.75 * PITCH);
         assert!(between.y > at_new.y && between.y < at_old.y);
         assert!((panel.center().y - between.center().y).abs() < 1e-3);
     }

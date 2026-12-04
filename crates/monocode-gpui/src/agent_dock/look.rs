@@ -1,7 +1,7 @@
 //! The look of the dock (spec 6, owner's visual rework): ONE solid shape in the
 //! window frame color, flush against the screen edge and rounded on the inner
 //! side, with the seats on it; a drag handle arc above it; a short marker
-//! above the first temporary seat; an indicator on the open seat.
+//! above the first temporary seat (after the saved ones); an indicator on the open seat.
 //!
 //! Everything here is pure, so the tests need no window and no clock. Values
 //! are in px of the dock window, y grows down. A function that takes `scale`
@@ -9,7 +9,7 @@
 //! bezier with the parameters below; the numbers (handle strokes, marker size
 //! and offset, scales) are the owner's starting values to tune on the real dock.
 use super::model::Seat;
-use super::placement::{Edge, HANDLE_ZONE, Rect};
+use super::placement::{Edge, HANDLE_ZONE, Rect, SIDE_PAD};
 use gpui::{CursorStyle, Hsla};
 
 /// Stroke width of the handle arc at rest, on hover and while dragging.
@@ -28,10 +28,10 @@ pub(crate) const MARKER_RISE: f32 = 6.;
 /// Distance from the seat's left side (the seat is 44 wide, so it is centered).
 pub(crate) const MARKER_INSET: f32 = 10.;
 
-/// The open-seat indicator: a thin pill on the inner side of the seat.
+/// The open-seat indicator: a thin pill centered in the side padding on the
+/// inner side of the seat, so it never touches the (scaled) avatar.
 pub(crate) const INDICATOR_W: f32 = 3.;
 pub(crate) const INDICATOR_H: f32 = 16.;
-pub(crate) const INDICATOR_INSET: f32 = 1.;
 
 /// Radius of the shape's rounded inner corners.
 pub(crate) const SHAPE_RADIUS: f32 = 20.;
@@ -136,18 +136,20 @@ pub(crate) fn shape_outline(width: f32, height: f32, radius: f32, edge: Edge) ->
     points
 }
 
-/// The control points of the handle arc in a zone `width` by `zone_h` px: it
-/// leaves the top of the shape on the inner side, climbs, and runs toward the
-/// screen edge, where it meets the shape. `lift` raises its crest.
+/// Where the arch's two feet stand on the shape's top edge, as fractions of the
+/// width: the inner foot is past the rounded corner, the edge foot is far enough
+/// from the screen edge that its round cap is not clipped.
+const ARCH_INNER_FOOT: f32 = 0.4;
+const ARCH_EDGE_FOOT: f32 = 0.86;
+
+/// The control points of the handle arc in a zone `width` by `zone_h` px: an
+/// arch standing on the shape's top edge (both feet at `y = zone_h`), on the
+/// straight part of that edge, with its crest in the zone. `lift` raises the
+/// crest.
 pub(crate) fn handle_arc(width: f32, zone_h: f32, lift: f32, edge: Edge) -> [[f32; 2]; 4] {
-    let crest = zone_h * 0.4 - lift;
-    let start = width * 0.22;
-    let pts = [
-        [start, zone_h],
-        [start, crest],
-        [width * 0.5, crest],
-        [width, crest],
-    ];
+    let crest = zone_h * 0.25 - lift;
+    let (a, b) = (width * ARCH_INNER_FOOT, width * ARCH_EDGE_FOOT);
+    let pts = [[a, zone_h], [a, crest], [b, crest], [b, zone_h]];
     pts.map(|p| [mirror(p[0], width, edge), p[1]])
 }
 
@@ -180,20 +182,29 @@ pub(crate) fn marker_rect(slot: Rect, edge: Edge, scale: f32) -> Rect {
     )
 }
 
-/// The open-seat indicator for a seat whose slot is `slot`: a thin pill on the
-/// inner side (the side facing the screen center), centered vertically.
+/// The open-seat indicator for a seat whose slot is `slot`: a thin pill
+/// centered in the side padding on the inner side (the side facing the screen
+/// center), centered vertically on the seat. It lies outside the slot, so
+/// outside the avatar at any scale up to the open scale.
 pub(crate) fn indicator_rect(slot: Rect, edge: Edge, scale: f32) -> Rect {
+    let pad = SIDE_PAD * scale;
+    let w = INDICATOR_W * scale;
     let x = match edge {
-        Edge::Right => slot.x + INDICATOR_INSET * scale,
-        Edge::Left => slot.right() - (INDICATOR_INSET + INDICATOR_W) * scale,
+        Edge::Right => slot.x - pad + (pad - w) / 2.,
+        Edge::Left => slot.right() + (pad - w) / 2.,
     };
     let h = INDICATOR_H * scale;
-    Rect::new(x, slot.y + (slot.h - h) / 2., INDICATOR_W * scale, h)
+    Rect::new(x, slot.y + (slot.h - h) / 2., w, h)
 }
 
-/// Index of the first temporary seat, the one that carries the marker.
+/// Index of the seat that carries the marker: the first temporary seat that
+/// follows saved seats. A temporary seat at index 0 has nothing above it to
+/// mark off, so it gets none.
 pub(crate) fn first_temporary(seats: &[Seat]) -> Option<usize> {
-    seats.iter().position(|seat| seat.temporary)
+    seats
+        .iter()
+        .position(|seat| seat.temporary)
+        .filter(|index| *index > 0)
 }
 
 /// The marker shows on the first temporary seat, and not while dragging.
@@ -205,7 +216,8 @@ pub(crate) fn shows_marker(is_first_temporary: bool, dragging: bool) -> bool {
 mod tests {
     use super::*;
     use crate::agent_dock::model::{SeatId, SeatInput, build_presentation};
-    use crate::agent_dock::placement::{AVATAR, PADDING, SLOT};
+    use crate::agent_dock::motion::OPEN_SCALE;
+    use crate::agent_dock::placement::{AVATAR, DOCK_W, PADDING, PITCH, SLOT};
     use crate::agent_dock::status::SeatFlags;
 
     fn xs(points: &[[f32; 2]]) -> (f32, f32) {
@@ -222,10 +234,10 @@ mod tests {
 
     #[test]
     fn the_shape_is_the_window_below_the_handle_zone() {
-        let r = shape_rect(44., 3. * SLOT + PADDING, 1.);
-        assert_eq!((r.x, r.y, r.w), (0., HANDLE_ZONE, 44.));
-        assert_eq!(r.bottom(), 3. * SLOT + PADDING);
-        let big = shape_rect(44. * 1.4, (3. * SLOT + PADDING) * 1.4, 1.4);
+        let r = shape_rect(DOCK_W, 3. * PITCH + PADDING, 1.);
+        assert_eq!((r.x, r.y, r.w), (0., HANDLE_ZONE, DOCK_W));
+        assert_eq!(r.bottom(), 3. * PITCH + PADDING);
+        let big = shape_rect(DOCK_W * 1.4, (3. * PITCH + PADDING) * 1.4, 1.4);
         assert!((big.y - HANDLE_ZONE * 1.4).abs() < 1e-3);
     }
 
@@ -290,19 +302,22 @@ mod tests {
     }
 
     #[test]
-    fn the_handle_arc_stays_in_its_zone_in_every_state_and_mirrors() {
-        let (w, zh) = (44., HANDLE_ZONE);
+    fn the_handle_arc_stands_on_the_shape_unclipped_and_mirrors() {
+        let (w, zh) = (DOCK_W, HANDLE_ZONE);
         for state in [HandleState::Rest, HandleState::Hover, HandleState::Dragging] {
             let half = handle_stroke(state) / 2.;
             let arc = handle_arc(w, zh, handle_lift(state), Edge::Right);
             for p in handle_polyline(arc) {
-                assert!(p[0] >= 0. && p[0] <= w, "{state:?} {p:?}");
                 assert!(p[1] - half >= -1e-3, "{state:?} {p:?} leaves the top");
-                assert!(p[1] <= zh + 1e-3);
+                assert!(p[1] <= zh + 1e-3, "{state:?} {p:?} sinks into the shape");
             }
-            // It meets the shape at the screen edge, and starts on the inner side.
-            assert_eq!(arc[3][0], w);
-            assert!(arc[0][0] < w / 2.);
+            // Both feet stand on the shape's top edge, past its rounded corner,
+            // and their round caps stay inside the window.
+            for foot in [arc[0], arc[3]] {
+                assert_eq!(foot[1], zh);
+                assert!(foot[0] - half >= SHAPE_RADIUS, "{state:?} {foot:?}");
+                assert!(foot[0] + half <= w, "{state:?} {foot:?}");
+            }
             let left = handle_arc(w, zh, handle_lift(state), Edge::Left);
             for (a, b) in arc.iter().zip(&left) {
                 assert_eq!(b[0], w - a[0]);
@@ -329,16 +344,28 @@ mod tests {
     }
 
     #[test]
-    fn the_open_indicator_sits_on_the_inner_side_and_mirrors() {
-        let slot = Rect::new(956., 100., SLOT, SLOT);
+    fn the_open_indicator_sits_in_the_inner_pad_outside_the_avatar_and_mirrors() {
+        // The slot of a seat in a dock of `DOCK_W`, with the pad on both sides.
+        let dock = Rect::new(936., 100., DOCK_W, 200.);
+        let slot = Rect::new(dock.x + SIDE_PAD, 130., SLOT, SLOT);
+        let open_avatar_overhang = (SLOT * OPEN_SCALE - SLOT) / 2.;
         let right = indicator_rect(slot, Edge::Right, 1.);
-        assert_eq!(
-            right.x,
-            slot.x + INDICATOR_INSET,
-            "left side of a right dock"
+        assert!(
+            right.x >= dock.x && right.right() <= slot.x,
+            "in the left pad"
+        );
+        assert!(
+            slot.x - right.right() > open_avatar_overhang,
+            "clear of the avatar"
         );
         let left = indicator_rect(slot, Edge::Left, 1.);
-        assert_eq!(left.right(), slot.right() - INDICATOR_INSET);
+        assert!(
+            left.x >= slot.right() && left.right() <= dock.right(),
+            "in the right pad"
+        );
+        assert!(left.x - slot.right() > open_avatar_overhang);
+        // Mirror images around the slot.
+        assert_eq!(slot.x - right.right(), left.x - slot.right());
         assert_eq!(right.y, left.y);
         assert_eq!(right.center().y, slot.center().y);
     }
@@ -363,10 +390,13 @@ mod tests {
     }
 
     #[test]
-    fn only_the_first_temporary_seat_is_found() {
+    fn only_the_first_temporary_seat_after_saved_seats_is_found() {
         assert_eq!(first_temporary(&seats(&[false, false])), None);
         assert_eq!(first_temporary(&seats(&[false, true, true])), Some(1));
-        assert_eq!(first_temporary(&seats(&[true, false, true])), Some(0));
+        // Temporary seats go after the saved ones, so a leading one moves down.
+        assert_eq!(first_temporary(&seats(&[true, false, true])), Some(1));
+        // With no saved seat the first temporary one is at index 0: no marker.
+        assert_eq!(first_temporary(&seats(&[true, true])), None);
     }
 
     #[test]

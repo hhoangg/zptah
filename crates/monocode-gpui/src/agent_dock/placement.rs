@@ -9,11 +9,20 @@ pub(crate) const AVATAR: f32 = 40.;
 pub(crate) const HANDLE_ZONE: f32 = 16.;
 /// Padding inside the shape above the first seat and below the last one.
 pub(crate) const SHAPE_PAD: f32 = 8.;
+/// Space on each side of a seat inside the shape. It holds the open-seat
+/// indicator and room for the open avatar's 1.12 scale.
+pub(crate) const SIDE_PAD: f32 = 10.;
+/// The dock window's width at 100 percent.
+pub(crate) const DOCK_W: f32 = SLOT + 2. * SIDE_PAD;
+/// Space between two seats; the temporary-start marker falls in it.
+pub(crate) const SEAT_GAP: f32 = 10.;
+/// Distance from one seat's top to the next one's.
+pub(crate) const PITCH: f32 = SLOT + SEAT_GAP;
 /// Where the first seat starts, from the top of the dock window.
 pub(crate) const SEAT_TOP: f32 = HANDLE_ZONE + SHAPE_PAD;
-/// Total vertical space of the dock that is not seats (handle zone plus the
-/// padding of the shape, top and bottom) at 100 percent.
-pub(crate) const PADDING: f32 = HANDLE_ZONE + 2. * SHAPE_PAD;
+/// The dock's height is `seats * PITCH + PADDING`: the handle zone plus the
+/// padding of the shape, top and bottom, minus the gap after the last seat.
+pub(crate) const PADDING: f32 = HANDLE_ZONE + 2. * SHAPE_PAD - SEAT_GAP;
 /// The floating panel, as in `monos/floating.rs`.
 pub(crate) const PANEL_WIDTH: f32 = 440.;
 pub(crate) const PANEL_HEIGHT: f32 = 560.;
@@ -107,7 +116,7 @@ pub(crate) fn y_to_offset(work: Rect, dock_h: f32, y: f32) -> f32 {
     }
 }
 
-/// The dock window rect. Height is `seats * slot + padding`, scaled, and at
+/// The dock window rect. Height is `seats * PITCH + PADDING`, scaled, and at
 /// most the work area's height (the seat column scrolls beyond that).
 pub(crate) fn dock_rect(
     work: Rect,
@@ -116,8 +125,8 @@ pub(crate) fn dock_rect(
     seat_count: usize,
     scale: f32,
 ) -> Rect {
-    let w = (SLOT * scale).min(work.w);
-    let h = ((seat_count as f32 * SLOT + PADDING) * scale).min(work.h);
+    let w = (DOCK_W * scale).min(work.w);
+    let h = ((seat_count as f32 * PITCH + PADDING) * scale).min(work.h);
     let x = match edge {
         Edge::Left => work.x,
         Edge::Right => work.right() - w,
@@ -126,16 +135,22 @@ pub(crate) fn dock_rect(
 }
 
 /// The rect of the seat at `index` in the dock window `dock`: the view puts the
-/// first seat `SEAT_TOP` below the top (handle zone plus shape padding), one slot per seat, minus how far
-/// the column is scrolled (`scroll`, px, 0 at the top; negative is treated as
-/// 0). `index` is fractional while a seat moves. A seat that the column has
-/// scrolled out of view is clamped to the dock, so the ghost still leaves from
-/// the dock's edge.
+/// first seat `SEAT_TOP` below the top (handle zone plus shape padding), one
+/// `PITCH` per seat, minus how far the column is scrolled (`scroll`, px, 0 at
+/// the top; negative is treated as 0), and `SIDE_PAD` in from the side.
+/// `index` is fractional while a seat moves. A seat that the column has
+/// scrolled out of view is clamped to the shape, so the ghost still leaves
+/// from the dock's edge and never from the handle zone above it.
 pub(crate) fn seat_rect(dock: Rect, index: f32, scale: f32, scroll: f32) -> Rect {
     let slot = SLOT * scale;
-    let y = dock.y + SEAT_TOP * scale + index * slot - scroll.max(0.);
-    let y = clamp_lo(y, dock.y, dock.bottom() - slot);
-    Rect::new(dock.x, y, dock.w.min(slot), slot.min(dock.h))
+    let y = dock.y + SEAT_TOP * scale + index * PITCH * scale - scroll.max(0.);
+    let y = clamp_lo(y, dock.y + HANDLE_ZONE * scale, dock.bottom() - slot);
+    Rect::new(
+        dock.x + SIDE_PAD * scale,
+        y,
+        (dock.w - 2. * SIDE_PAD * scale).clamp(0., slot),
+        slot.min(dock.h),
+    )
 }
 
 /// `value` clamped to `lo..=hi`; when the range is empty, `lo` wins.
@@ -196,42 +211,55 @@ pub(crate) fn hover_card_rect(work: Rect, seat: Rect, edge: Edge, card: Size) ->
 mod tests {
     #[test]
     fn seat_rect_follows_the_view_layout_and_stays_in_the_dock() {
-        let dock = Rect::new(956., 100., 44., 3. * SLOT + PADDING);
+        let dock = Rect::new(956., 100., DOCK_W, 3. * PITCH + PADDING);
         let first = seat_rect(dock, 0., 1., 0.);
-        assert_eq!((first.x, first.y), (956., 100. + SEAT_TOP));
+        assert_eq!((first.x, first.y), (956. + SIDE_PAD, 100. + SEAT_TOP));
         assert_eq!((first.w, first.h), (SLOT, SLOT));
-        assert_eq!(seat_rect(dock, 2., 1., 0.).y, 100. + SEAT_TOP + 2. * SLOT);
+        assert_eq!(seat_rect(dock, 2., 1., 0.).y, 100. + SEAT_TOP + 2. * PITCH);
+        // The seat sits centered in the dock's width.
+        assert_eq!(first.x - dock.x, dock.right() - first.right());
         // A seat scrolled below the dock sits at its bottom edge.
         let far = seat_rect(dock, 50., 1., 0.);
         assert_eq!(far.bottom(), dock.bottom());
         assert!(dock.contains_rect(&far));
         // Scaled.
-        let big = Rect::new(900., 0., 44. * 1.4, (3. * SLOT + PADDING) * 1.4);
-        assert!((seat_rect(big, 1., 1.4, 0.).y - (SEAT_TOP * 1.4 + SLOT * 1.4)).abs() < 1e-3);
+        let big = Rect::new(900., 0., DOCK_W * 1.4, (3. * PITCH + PADDING) * 1.4);
+        let seat = seat_rect(big, 1., 1.4, 0.);
+        assert!((seat.y - (SEAT_TOP * 1.4 + PITCH * 1.4)).abs() < 1e-3);
+        assert!((seat.x - (900. + SIDE_PAD * 1.4)).abs() < 1e-3);
     }
 
     #[test]
     fn seat_rect_follows_the_scroll_offset() {
         // Regression: the ghost opened beside the wrong seat in a scrolled column.
-        let dock = Rect::new(956., 100., 44., 800.);
+        let dock = Rect::new(956., 100., DOCK_W, 800.);
         let top = seat_rect(dock, 5., 1., 0.);
-        let scrolled = seat_rect(dock, 5., 1., 2. * SLOT);
-        assert_eq!(top.y - scrolled.y, 2. * SLOT);
+        let scrolled = seat_rect(dock, 5., 1., 2. * PITCH);
+        assert_eq!(top.y - scrolled.y, 2. * PITCH);
         // The seat that scrolled to the top is the one that was two below it.
         assert_eq!(
-            seat_rect(dock, 2., 1., 2. * SLOT).y,
+            seat_rect(dock, 2., 1., 2. * PITCH).y,
             seat_rect(dock, 0., 1., 0.).y
         );
-        // Scrolled above the dock: clamped to the dock's top edge.
-        assert_eq!(seat_rect(dock, 0., 1., 3. * SLOT).y, dock.y);
+        // Scrolled above the dock: clamped to the shape's top, not the handle zone.
+        assert_eq!(seat_rect(dock, 0., 1., 3. * PITCH).y, dock.y + HANDLE_ZONE);
+        let big = Rect::new(900., 0., DOCK_W * 1.4, 800.);
+        assert!(
+            (seat_rect(big, 0., 1.4, 1000.).y - HANDLE_ZONE * 1.4).abs() < 1e-3,
+            "scaled shape top"
+        );
         // Below: clamped to the bottom edge.
         assert_eq!(seat_rect(dock, 40., 1., 0.).bottom(), dock.bottom());
         // Scaled.
-        let big = Rect::new(900., 0., 44. * 1.4, 800.);
         let got = seat_rect(big, 3., 1.4, 40.).y;
-        assert!((got - (SEAT_TOP * 1.4 + 3. * SLOT * 1.4 - 40.)).abs() < 1e-3);
+        assert!((got - (SEAT_TOP * 1.4 + 3. * PITCH * 1.4 - 40.)).abs() < 1e-3);
         // A negative scroll (overscroll) counts as 0.
         assert_eq!(seat_rect(dock, 1., 1., -10.), seat_rect(dock, 1., 1., 0.));
+    }
+
+    #[test]
+    fn a_marker_fits_in_the_gap_between_two_seats() {
+        const { assert!(SEAT_GAP >= crate::agent_dock::look::MARKER_RISE + 2.) };
     }
 
     use super::*;
@@ -247,13 +275,13 @@ mod tests {
     #[test]
     fn dock_sits_on_the_left_edge() {
         let r = dock_rect(WORK, Edge::Left, 0., 3, 1.);
-        assert_eq!((r.x, r.w, r.h), (0., 44., 3. * 44. + PADDING));
+        assert_eq!((r.x, r.w, r.h), (0., DOCK_W, 3. * PITCH + PADDING));
     }
 
     #[test]
     fn dock_sits_on_the_right_edge() {
         let r = dock_rect(WORK, Edge::Right, 0., 3, 1.);
-        assert_eq!((r.x, r.right()), (1440. - 44., 1440.));
+        assert_eq!((r.x, r.right()), (1440. - DOCK_W, 1440.));
     }
 
     #[test]
@@ -289,10 +317,10 @@ mod tests {
     fn the_dock_scales_with_the_size_setting() {
         let small = dock_rect(WORK, Edge::Right, 0.5, 4, 0.7);
         let big = dock_rect(WORK, Edge::Right, 0.5, 4, 1.4);
-        assert!((small.w - 44. * 0.7).abs() < 1e-3);
-        assert!((small.h - (4. * 44. + PADDING) * 0.7).abs() < 1e-3);
-        assert!((big.w - 44. * 1.4).abs() < 1e-3);
-        assert!((big.h - (4. * 44. + PADDING) * 1.4).abs() < 1e-3);
+        assert!((small.w - DOCK_W * 0.7).abs() < 1e-3);
+        assert!((small.h - (4. * PITCH + PADDING) * 0.7).abs() < 1e-3);
+        assert!((big.w - DOCK_W * 1.4).abs() < 1e-3);
+        assert!((big.h - (4. * PITCH + PADDING) * 1.4).abs() < 1e-3);
     }
 
     #[test]
