@@ -90,6 +90,9 @@ pub(crate) struct DockPrefs {
     pub agent_dock_hide_fullscreen: bool,
     #[serde(deserialize_with = "read_false")]
     pub agent_dock_hide_capture: bool,
+    /// Tuck the dock against its edge while the pointer is away (spec 9, 10.3).
+    #[serde(deserialize_with = "read_false")]
+    pub agent_dock_autohide: bool,
     #[serde(deserialize_with = "read_offsets")]
     pub agent_dock_offsets: Vec<DisplayOffset>,
 }
@@ -103,6 +106,7 @@ impl Default for DockPrefs {
             agent_dock_size: SIZE_DEFAULT,
             agent_dock_hide_fullscreen: true,
             agent_dock_hide_capture: false,
+            agent_dock_autohide: false,
             agent_dock_offsets: Vec::new(),
         }
     }
@@ -271,6 +275,7 @@ mod tests {
         assert_eq!(p.agent_dock_size, 100);
         assert!(p.agent_dock_hide_fullscreen);
         assert!(!p.agent_dock_hide_capture);
+        assert!(!p.agent_dock_autohide);
         assert!(p.agent_dock_offsets.is_empty());
     }
 
@@ -323,10 +328,22 @@ mod tests {
         let p: DockPrefs = serde_json::from_str(
             r#"{"agent_dock": 1, "agent_dock_display": "nowhere", "agent_dock_edge": 7,
                 "agent_dock_size": [], "agent_dock_hide_fullscreen": "yes",
-                "agent_dock_hide_capture": "no", "agent_dock_offsets": {"a": 1}}"#,
+                "agent_dock_hide_capture": "no", "agent_dock_autohide": 3,
+                "agent_dock_offsets": {"a": 1}}"#,
         )
         .unwrap();
         assert_eq!(p, DockPrefs::default());
+    }
+
+    #[test]
+    fn autohide_is_off_by_default_and_round_trips() {
+        assert!(!DockPrefs::default().agent_dock_autohide);
+        let on: DockPrefs = serde_json::from_str(r#"{"agent_dock_autohide": true}"#).unwrap();
+        assert!(on.agent_dock_autohide);
+        let json = serde_json::to_value(&on).unwrap();
+        assert_eq!(json["agent_dock_autohide"], serde_json::Value::Bool(true));
+        let bad: DockPrefs = serde_json::from_str(r#"{"agent_dock_autohide": "yes"}"#).unwrap();
+        assert!(!bad.agent_dock_autohide);
     }
 
     #[test]

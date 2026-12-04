@@ -7,6 +7,7 @@
 //! seat's current scale, and its slot is placed at the spring's current y. The
 //! view asks for another frame only while a spring still moves, and never under
 //! reduced motion, where every value jumps to its end.
+use super::edge_strip::{HoverSink, TuckLayer, TuckPose};
 use super::feed::failure_key;
 use super::hover_card::HoverEvent;
 use super::model::{DockPresentation, Seat, SeatId};
@@ -68,6 +69,8 @@ pub(crate) struct DockView {
     /// moves), published each frame for the controller (8.2).
     drawn: DrawnSeats,
     last_frame: Option<Instant>,
+    /// Auto-hide: the tucked look and the hover hook (spec 9).
+    tuck: TuckLayer,
 }
 
 const AMBER: u32 = 0xf5a524;
@@ -97,7 +100,19 @@ impl DockView {
             known: HashMap::new(),
             drawn: DrawnSeats::default(),
             last_frame: None,
+            tuck: TuckLayer::default(),
         }
+    }
+
+    /// Reports the pointer entering and leaving the window, for auto-hide.
+    pub(crate) fn with_autohide(mut self, sink: HoverSink) -> Self {
+        self.tuck.set_sink(sink);
+        self
+    }
+
+    /// How tucked the dock is. Returns whether it changed.
+    pub(crate) fn set_tuck(&mut self, pose: TuckPose) -> bool {
+        self.tuck.set_pose(pose)
     }
 
     /// Publishes the drawn slot of every seat into `drawn`.
@@ -356,7 +371,7 @@ impl Render for DockView {
         let content_h = (keys.len() as f32 * SLOT + PADDING) * self.scale;
         // The column scrolls inside the window when the seats do not fit the
         // work area (6.1.1). The window never grows past the work area.
-        div()
+        let column = div()
             .id("dock-column")
             .size_full()
             .overflow_y_scroll()
@@ -386,6 +401,8 @@ impl Render for DockView {
                     .flex_none()
                     .children(seats),
             )
+            .into_any_element();
+        self.tuck.wrap(column, window, cx)
     }
 }
 

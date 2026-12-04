@@ -632,6 +632,12 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "dock scale bigger smaller seats",
     ),
     (
+        "agent-dock-autohide",
+        Section::AgentDock,
+        "Agent Dock auto-hide",
+        "dock hide tuck edge strip hover pointer away",
+    ),
+    (
         "agent-dock-reset",
         Section::AgentDock,
         "Reset Agent Dock position",
