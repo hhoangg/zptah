@@ -1375,6 +1375,7 @@ impl X11Client {
                         position,
                         pressed_button,
                         modifiers,
+                        synthetic: false,
                     }));
                 }
 
