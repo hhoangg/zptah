@@ -1,7 +1,7 @@
 //! Platforms without a dock window layer (Windows and Linux, phase 3): the
 //! setting is hidden and every method does nothing.
-use super::{DockWindowOptions, DockWindowPlatform};
-use gpui::{Bounds, Pixels, Window};
+use super::{DockMenuItem, DockWindowOptions, DockWindowPlatform};
+use gpui::{Bounds, Pixels, Point, Window};
 use std::any::Any;
 
 pub(super) struct StubDock;
@@ -29,6 +29,16 @@ impl DockWindowPlatform for StubDock {
         false
     }
     fn set_origin(&self, _: &Window, _: f32, _: f32) -> bool {
+        false
+    }
+    fn configure_hover_card(&self, _: &Window, _: bool) {}
+    fn show_context_menu(
+        &self,
+        _: &Window,
+        _: Point<Pixels>,
+        _: &[DockMenuItem],
+        _: Box<dyn FnOnce(&str)>,
+    ) -> bool {
         false
     }
 }

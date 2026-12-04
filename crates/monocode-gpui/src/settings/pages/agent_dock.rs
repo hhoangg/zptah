@@ -112,6 +112,23 @@ impl SettingsView {
                 )],
             ),
             self.row(
+                Some("agent-dock-autohide"),
+                false,
+                "Auto-hide",
+                Some(
+                    "Tuck the dock against the edge while the pointer is away. Point at the edge strip to bring it back."
+                        .into(),
+                ),
+                vec![self.toggle(
+                    "agent-dock-autohide",
+                    "Auto-hide",
+                    prefs.agent_dock_autohide,
+                    false,
+                    cx,
+                    |this, on, cx| this.update(cx, |p| p.dock.agent_dock_autohide = on),
+                )],
+            ),
+            self.row(
                 Some("agent-dock-reset"),
                 false,
                 "Reset position",

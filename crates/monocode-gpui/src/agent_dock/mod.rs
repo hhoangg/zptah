@@ -5,17 +5,22 @@
 // Some pure helpers wait for the later steps; until then only the tests use them.
 #![allow(dead_code)]
 
+pub(crate) mod autohide;
 pub(crate) mod displays;
 pub(crate) mod drag;
+pub(crate) mod edge_strip;
 pub(crate) mod feed;
 pub(crate) mod fullscreen;
 pub(crate) mod ghost;
+pub(crate) mod hover_card;
+pub(crate) mod menu;
 pub(crate) mod model;
 pub(crate) mod motion;
 pub(crate) mod placement;
 pub(crate) mod platform;
 pub(crate) mod settings;
 pub(crate) mod status;
+pub(crate) mod strings;
 pub(crate) mod view;
 
 use crate::monos::{DockOpen, DockPlacement, Monos, Placement};
@@ -26,6 +31,7 @@ use gpui::{
     App, AppContext, Bounds, Context, Entity, ScrollHandle, Subscription, WeakEntity, WindowBounds,
     WindowHandle, WindowKind, WindowOptions, point, px, size,
 };
+use hover_card::HoverEvent;
 use model::{DockPresentation, SeatId, build_presentation};
 use motion::Reduced;
 use placement::{Edge, Rect, panel_rect, seat_rect};
@@ -125,6 +131,8 @@ pub(crate) struct AgentDock {
     /// The ghost frame's window (8.2), created and closed with the dock.
     ghost: Option<WindowHandle<view::GhostView>>,
     ghost_shown: bool,
+    /// The hover card (10.6): its machine and its helper window.
+    hover: hover_card::HoverCard,
     geometry: Option<Geometry>,
     panel: Option<OpenPanel>,
     /// A step loop is running (only while a panel animates).
@@ -139,6 +147,8 @@ pub(crate) struct AgentDock {
     /// Keeps the Space and app change notifications; present only while the
     /// dock window is open and the setting is on. No timer runs for it.
     fullscreen_watch: Option<Box<dyn std::any::Any>>,
+    /// Auto-hide: the tuck state machine and its loop (spec 9, 10.3).
+    autohide: autohide::Driver,
     /// The display the window was opened on; a change reopens it.
     window_display: Option<gpui::DisplayId>,
     /// What the last placement was computed from.
@@ -208,6 +218,7 @@ impl AgentDock {
             drawn: Default::default(),
             ghost: None,
             ghost_shown: false,
+            hover: Default::default(),
             geometry: None,
             panel: None,
             driving: false,
@@ -216,6 +227,7 @@ impl AgentDock {
             capture_hidden: false,
             fullscreen_hidden: false,
             fullscreen_watch: None,
+            autohide: Default::default(),
             window_display: None,
             last_displays: Vec::new(),
             last_main: None,
@@ -272,12 +284,16 @@ impl AgentDock {
         if had_window {
             self.reset_panel(cx);
         }
+        self.close_hover_card(cx);
         if let Some(handle) = self.window.take() {
             // The window leaves the excluded set with it (11.1).
             crate::pulse::include_window(handle.window_id(), cx);
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         }
         self.window_display = None;
+        // No leave event comes for a closed window: the pointer is not over it.
+        let now = cx.background_executor().now();
+        self.autohide.pointer_gone(now);
         // A new window opens visible, and nothing is watched while there is none.
         self.fullscreen_hidden = false;
         self.fullscreen_watch = None;
@@ -331,6 +347,8 @@ impl AgentDock {
             return;
         };
         self.watch_chats(&monos, cx);
+        let panel_open = self.panel.is_some() || monos.read(cx).dock_panel_shown(cx).is_some();
+        self.autohide_panel(panel_open, cx);
         let snapshot = monos.read(cx).dock_snapshot(cx);
         let (ids, infos) = display_infos(cx);
         if self.last.as_ref() == Some(&snapshot)
@@ -358,7 +376,7 @@ impl AgentDock {
             return;
         };
         let display = ids.get(plan.display as usize).copied();
-        self.geometry = Some(Geometry {
+        let geometry = Geometry {
             dock: plan.rect,
             work: infos
                 .iter()
@@ -367,17 +385,20 @@ impl AgentDock {
             edge: prefs.agent_dock_edge,
             scale: prefs.scale(),
             display,
-        });
+        };
+        self.geometry = Some(geometry);
+        self.autohide_enable(prefs.agent_dock_autohide, cx);
         // The rect is relative to its display, so another display reopens.
         if self.window.is_some() && self.window_display != display {
             self.close(cx);
             self.last_displays = infos;
             self.last_main = self.main_display;
+            // Closing the window cleared the place: the reopened window needs it
+            // for its frame and its tuck pose.
+            self.geometry = Some(geometry);
         }
-        let bounds = Bounds {
-            origin: point(px(plan.rect.x), px(plan.rect.y)),
-            size: size(px(plan.rect.w), px(plan.rect.h)),
-        };
+        // A tucked dock keeps only its strip as the window (10.3 option C).
+        let frame = bounds_of(self.autohide_frame(plan.rect));
         let scale = prefs.scale();
         let hide = prefs.agent_dock_hide_capture;
         if let Some(handle) = self.window {
@@ -402,6 +423,9 @@ impl AgentDock {
                 self.sync(cx);
                 return;
             }
+            if capture_changed {
+                self.set_hover_card_capture(hide, cx);
+            }
             if capture_changed && let Some(ghost) = self.ghost {
                 let _ = ghost.update(cx, |_, window, _| {
                     platform::platform().set_capture_hidden(window, hide);
@@ -415,7 +439,7 @@ impl AgentDock {
                 cx.spawn(async move |_, cx| {
                     cx.update(|cx| {
                         let _ = handle.update(cx, |_, window, _| {
-                            platform::platform().set_frame(window, bounds)
+                            platform::platform().set_frame(window, frame)
                         });
                     });
                 })
@@ -424,7 +448,7 @@ impl AgentDock {
             self.update_fullscreen(cx);
             return;
         }
-        self.open(&plan, display, bounds, cx);
+        self.open(&plan, display, frame, cx);
         self.update_fullscreen(cx);
     }
 
@@ -488,6 +512,11 @@ impl AgentDock {
             return;
         };
         self.fullscreen_hidden = hidden;
+        // Hidden or back, the pointer's place is unknown: start the delay over.
+        self.autohide_pointer_gone(cx);
+        if hidden {
+            self.hover_hide(cx);
+        }
         // Ordering a window runs AppKit callbacks that update GPUI, so it
         // waits until no entity or window update is on the stack.
         cx.spawn(async move |_, cx| {
@@ -532,7 +561,7 @@ impl AgentDock {
 
     fn open(
         &mut self,
-        _plan: &Plan,
+        plan: &Plan,
         display: Option<gpui::DisplayId>,
         bounds: Bounds<gpui::Pixels>,
         cx: &mut Context<Self>,
@@ -571,6 +600,8 @@ impl AgentDock {
         let scale = prefs.scale();
         let scroll = self.scroll.clone();
         let drawn = self.drawn.clone();
+        let hover = self.hover_sink(cx);
+        let pose = self.tuck_pose();
         let window_options = DockWindowOptions::new(prefs.agent_dock_hide_capture);
         let result = cx.open_window(options, |window, cx| {
             platform::platform().configure(window, window_options);
@@ -578,9 +609,15 @@ impl AgentDock {
             // clock's visibility and focus checks (C8).
             crate::pulse::exclude_window(window.window_handle().window_id(), cx);
             cx.new(|_| {
-                DockView::new(sink, presentation, scale)
+                let mut view = DockView::new(sink, presentation, scale)
                     .with_scroll_handle(scroll)
                     .with_drawn_seats(drawn)
+                    .with_autohide(hover);
+                // Born tucked when it reopens tucked: no full-size flash.
+                if let Some(pose) = pose {
+                    view.set_tuck(pose);
+                }
+                view
             })
         });
         match result {
@@ -588,7 +625,12 @@ impl AgentDock {
                 self.window = Some(handle);
                 self.window_display = display;
                 self.capture_hidden = prefs.agent_dock_hide_capture;
-                self.open_ghost(display, bounds, prefs.agent_dock_hide_capture, cx);
+                self.autohide_pointer_gone(cx);
+                // A tucked window is only the strip: the ghost and the hover
+                // card are placed against the full dock rect.
+                let dock_bounds = bounds_of(plan.rect);
+                self.open_ghost(display, dock_bounds, prefs.agent_dock_hide_capture, cx);
+                self.open_hover_card(display, dock_bounds, prefs.agent_dock_hide_capture, cx);
             }
             Err(error) => log::warn!("agent dock window failed to open: {error}"),
         }
@@ -659,9 +701,27 @@ impl AgentDock {
         match action {
             DockAction::OpenPanel(seat) if self.swallow_click() => drop(seat),
             DockAction::OpenPanel(seat) => self.toggle_panel(seat, cx),
-            DockAction::DragPress { pointer_y } => self.drag_press(pointer_y),
+            DockAction::DragPress { pointer_y } => {
+                self.drag_press(pointer_y);
+                self.autohide_drag_changed(cx);
+            }
             DockAction::DragMove { pointer_y } => self.drag_move(pointer_y, cx),
-            DockAction::DragEnd => self.drag_end(cx),
+            DockAction::DragEnd => {
+                self.drag_end(cx);
+                // A press that never became a drag is over now; a settling drag
+                // keeps the block until its sync.
+                self.autohide_drag_changed(cx);
+            }
+            // A seat that slides under the pointer while the dock is dragged
+            // must not show the hover card again; leaving and clicks still count.
+            DockAction::Hover(HoverEvent::Enter(_)) if self.drag_busy() => {}
+            DockAction::Hover(event) => self.hover_event(event, cx),
+            DockAction::ShowMenu { seat, at } => self.show_menu(seat, at, cx),
+            DockAction::OpenMainWindow(seat) => self.open_in_main_window(seat, cx),
+            DockAction::HideDock => self.ask_monos(|monos, cx| monos.hide_agent_dock(cx), cx),
+            DockAction::OpenDockSettings => {
+                self.ask_monos(|monos, cx| monos.open_dock_settings(cx), cx)
+            }
         }
     }
 
@@ -828,6 +888,7 @@ impl AgentDock {
             return;
         }
         self.driving = true;
+        self.hover_panel_started(cx);
         self.drive_gen = self.drive_gen.wrapping_add(1);
         let generation = self.drive_gen;
         self.last_step = Some(cx.background_executor().now());
@@ -839,11 +900,13 @@ impl AgentDock {
                     break;
                 };
                 let Some(step) = step else {
+                    let _ = this.update(cx, |dock, cx| dock.hover_panel_stopped(generation, cx));
                     break;
                 };
                 let finished = step.finished;
                 cx.update(|cx| apply_step(&step, cx));
                 if finished {
+                    let _ = this.update(cx, |dock, cx| dock.hover_panel_stopped(generation, cx));
                     break;
                 }
             }

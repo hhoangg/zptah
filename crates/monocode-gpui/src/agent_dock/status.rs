@@ -52,10 +52,7 @@ pub(crate) struct SeatFlags {
     pub count: u32,
 }
 
-pub(crate) const TEXT_WAITING: &str = "Waiting for you";
-pub(crate) const TEXT_FAILED: &str = "Error";
-pub(crate) const TEXT_LIMIT: &str = "Usage limit reached";
-pub(crate) const TEXT_WORKING: &str = "Working";
+pub(crate) use super::strings::{TEXT_FAILED, TEXT_LIMIT, TEXT_WAITING, TEXT_WORKING};
 
 pub(crate) fn state_of(flags: SeatFlags) -> DockState {
     if flags.waiting {

@@ -8,15 +8,17 @@
 //! view asks for another frame only while a spring still moves, and never under
 //! reduced motion, where every value jumps to its end.
 use super::drag::seat_spread;
+use super::edge_strip::{HoverSink, TuckLayer, TuckPose};
 use super::feed::failure_key;
+use super::hover_card::HoverEvent;
 use super::model::{DockPresentation, Seat, SeatId};
 use super::motion::{Reduced, SeatMotions, SeatPose};
 use super::placement::{AVATAR, PADDING, SLOT};
 use super::status::{Badge, DockState};
 use crate::monos::avatar::avatar;
 use gpui::{
-    AnyElement, App, Context, Hsla, IntoElement, MouseButton, ParentElement, Render, ScrollHandle,
-    Styled, Window, div, hsla, prelude::*, px, rgb,
+    AnyElement, App, Context, Hsla, IntoElement, MouseButton, MouseDownEvent, ParentElement,
+    Render, ScrollHandle, Styled, Window, div, hsla, prelude::*, px, rgb,
 };
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -40,6 +42,20 @@ pub(crate) enum DockAction {
     DragMove { pointer_y: f32 },
     /// The button went up.
     DragEnd,
+    /// A right click: the menu of 10.6, at `at` in the dock window's own
+    /// coordinates. `seat` is the seat under the pointer, if any.
+    ShowMenu {
+        seat: Option<SeatId>,
+        at: gpui::Point<gpui::Pixels>,
+    },
+    /// Menu item "Open in main window".
+    OpenMainWindow(Option<SeatId>),
+    /// Menu item "Hide dock": also turns the preference off.
+    HideDock,
+    /// Menu item "Dock settings".
+    OpenDockSettings,
+    /// The pointer or a click changed what the hover card does (10.6).
+    Hover(HoverEvent),
 }
 
 /// Where the view sends its actions (the controller).
@@ -64,6 +80,8 @@ pub(crate) struct DockView {
     stretch: f32,
     /// The button went down on the column and its up has not been seen.
     pressing: bool,
+    /// Auto-hide: the tucked look and the hover hook (spec 9).
+    tuck: TuckLayer,
 }
 
 const AMBER: u32 = 0xf5a524;
@@ -95,7 +113,19 @@ impl DockView {
             last_frame: None,
             stretch: 0.,
             pressing: false,
+            tuck: TuckLayer::default(),
         }
+    }
+
+    /// Reports the pointer entering and leaving the window, for auto-hide.
+    pub(crate) fn with_autohide(mut self, sink: HoverSink) -> Self {
+        self.tuck.set_sink(sink);
+        self
+    }
+
+    /// How tucked the dock is. Returns whether it changed.
+    pub(crate) fn set_tuck(&mut self, pose: TuckPose) -> bool {
+        self.tuck.set_pose(pose)
     }
 
     /// Publishes the drawn slot of every seat into `drawn`.
@@ -231,10 +261,17 @@ impl DockView {
         }
         let hover_key = key.clone();
         let down_key = key.clone();
+        let menu_id = id.clone();
         let up_key = key.clone();
         let out_key = key;
         slot.cursor_pointer()
             .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
+                let event = if *hovering {
+                    HoverEvent::Enter(hover_key.clone())
+                } else {
+                    HoverEvent::Leave(hover_key.clone())
+                };
+                (this.sink.clone())(DockAction::Hover(event), cx);
                 this.motion
                     .set_hover(&hover_key, *hovering, reduced_motion(cx));
                 if !*hovering {
@@ -246,8 +283,26 @@ impl DockView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
+                    // A click or the start of a drag: the card steps aside.
+                    (this.sink.clone())(DockAction::Hover(HoverEvent::Click), cx);
                     this.motion.set_pressed(&down_key, true, reduced_motion(cx));
                     cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    let sink = this.sink.clone();
+                    sink(DockAction::Hover(HoverEvent::Click), cx);
+                    sink(
+                        DockAction::ShowMenu {
+                            seat: Some(menu_id.clone()),
+                            at: event.position,
+                        },
+                        cx,
+                    );
+                    // The column behind the seat does not open a second menu.
+                    cx.stop_propagation();
                 }),
             )
             .on_mouse_up(
@@ -340,7 +395,7 @@ impl Render for DockView {
         let content_h = (keys.len() as f32 * SLOT + PADDING) * self.scale;
         // The column scrolls inside the window when the seats do not fit the
         // work area (6.1.1). The window never grows past the work area.
-        div()
+        let column = div()
             .id("dock-column")
             .size_full()
             .overflow_y_scroll()
@@ -378,6 +433,23 @@ impl Render for DockView {
                     (this.sink)(DockAction::DragEnd, cx)
                 }),
             )
+            .on_scroll_wheel(cx.listener(|this, _, _, cx| {
+                (this.sink.clone())(DockAction::Hover(HoverEvent::Scroll), cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    let sink = this.sink.clone();
+                    sink(DockAction::Hover(HoverEvent::Click), cx);
+                    sink(
+                        DockAction::ShowMenu {
+                            seat: None,
+                            at: event.position,
+                        },
+                        cx,
+                    );
+                }),
+            )
             .child(
                 div()
                     .relative()
@@ -386,6 +458,8 @@ impl Render for DockView {
                     .flex_none()
                     .children(seats),
             )
+            .into_any_element();
+        self.tuck.wrap(column, window, cx)
     }
 }
 
@@ -431,9 +505,13 @@ mod tests {
     fn sink() -> (ActionSink, Rc<RefCell<Vec<DockAction>>>) {
         let seen = Rc::new(RefCell::new(Vec::new()));
         let log = seen.clone();
-        // Only seat clicks are logged here; `all_actions` logs the drag actions too.
+        // The drag actions are left out here: a click is also a press and a
+        // release, and the tests of the menu, hover and click look at the rest.
         let sink: ActionSink = Rc::new(move |action, _| {
-            if matches!(action, DockAction::OpenPanel(_)) {
+            if !matches!(
+                action,
+                DockAction::DragPress { .. } | DockAction::DragMove { .. } | DockAction::DragEnd
+            ) {
                 log.borrow_mut().push(action);
             }
         });
@@ -511,8 +589,11 @@ mod tests {
         cx.simulate_mouse_move(moved, MouseButton::Left, Default::default());
         cx.simulate_mouse_up(moved, MouseButton::Left, Default::default());
         let actions = seen.borrow();
+        // The seat's own mouse down (the hover card steps aside) comes first.
         assert_eq!(
-            actions.first(),
+            actions
+                .iter()
+                .find(|a| matches!(a, DockAction::DragPress { .. })),
             Some(&DockAction::DragPress {
                 pointer_y: start.y.as_f32()
             })
@@ -556,10 +637,109 @@ mod tests {
         cx.update(|cx| cx.set_reduce_motion(true));
         let (_view, cx) = cx.add_window_view(|_, _| DockView::new(sink, p, 1.));
         let bounds = cx.debug_bounds("dock-seat-b").unwrap();
+        cx.simulate_mouse_move(bounds.center(), None, Default::default());
         cx.simulate_click(bounds.center(), Default::default());
+        // The pointer arrives first; the mouse down tells the hover card to step
+        // aside, then the click opens.
         assert_eq!(
             *seen.borrow(),
-            vec![DockAction::OpenPanel(SeatId::Mono("b".into()))]
+            vec![
+                DockAction::Hover(HoverEvent::Enter("b".into())),
+                DockAction::Hover(HoverEvent::Click),
+                DockAction::OpenPanel(SeatId::Mono("b".into()))
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn a_right_click_on_a_seat_asks_for_the_menu_of_that_seat_and_opens_no_panel(
+        cx: &mut TestAppContext,
+    ) {
+        let p = presentation(&[
+            input("a", SeatFlags::default()),
+            input("b", SeatFlags::default()),
+        ]);
+        let (sink, seen) = sink();
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (_view, cx) = cx.add_window_view(|_, _| DockView::new(sink, p, 1.));
+        let at = cx.debug_bounds("dock-seat-b").unwrap().center();
+        cx.simulate_mouse_move(at, None, Default::default());
+        cx.simulate_mouse_down(at, MouseButton::Right, Default::default());
+        cx.simulate_mouse_up(at, MouseButton::Right, Default::default());
+        assert_eq!(
+            *seen.borrow(),
+            vec![
+                DockAction::Hover(HoverEvent::Enter("b".into())),
+                DockAction::Hover(HoverEvent::Click),
+                DockAction::ShowMenu {
+                    seat: Some(SeatId::Mono("b".into())),
+                    at,
+                }
+            ],
+            "one menu, for the seat, and no OpenPanel"
+        );
+    }
+
+    #[gpui::test]
+    fn a_right_click_below_the_seats_asks_for_the_menu_with_no_seat(cx: &mut TestAppContext) {
+        let p = presentation(&[input("a", SeatFlags::default())]);
+        let (sink, seen) = sink();
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (_view, cx) = cx.add_window_view(|_, _| DockView::new(sink, p, 1.));
+        let at = gpui::point(px(5.), px(SLOT * 4.));
+        cx.simulate_mouse_down(at, MouseButton::Right, Default::default());
+        assert_eq!(
+            *seen.borrow(),
+            vec![
+                DockAction::Hover(HoverEvent::Click),
+                DockAction::ShowMenu { seat: None, at }
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn hovering_a_seat_reports_enter_and_leave_with_its_key(cx: &mut TestAppContext) {
+        let p = presentation(&[
+            input("a", SeatFlags::default()),
+            input("b", SeatFlags::default()),
+        ]);
+        let (sink, seen) = sink();
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (_view, cx) = cx.add_window_view(|_, _| DockView::new(sink, p, 1.));
+        let on_b = cx.debug_bounds("dock-seat-b").unwrap().center();
+        cx.simulate_mouse_move(on_b, None, Default::default());
+        assert_eq!(
+            *seen.borrow(),
+            vec![DockAction::Hover(HoverEvent::Enter("b".into()))]
+        );
+        let away = gpui::point(px(5.), px(SLOT * 6.));
+        cx.simulate_mouse_move(away, None, Default::default());
+        assert_eq!(
+            seen.borrow().last(),
+            Some(&DockAction::Hover(HoverEvent::Leave("b".into())))
+        );
+    }
+
+    #[gpui::test]
+    fn scrolling_the_column_reports_a_scroll(cx: &mut TestAppContext) {
+        let inputs: Vec<SeatInput> = (0..40)
+            .map(|i| input(&i.to_string(), SeatFlags::default()))
+            .collect();
+        let (sink, seen) = sink();
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (_view, cx) = cx.add_window_view(|_, _| DockView::new(sink, presentation(&inputs), 1.));
+        let at = cx.debug_bounds("dock-seat-1").unwrap().center();
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-30.))),
+            modifiers: Default::default(),
+            touch_phase: gpui::TouchPhase::Moved,
+        });
+        assert!(
+            seen.borrow()
+                .contains(&DockAction::Hover(HoverEvent::Scroll)),
+            "{:?}",
+            seen.borrow()
         );
     }
 

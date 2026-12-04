@@ -1,26 +1,66 @@
 //! The AppKit implementation of the dock window layer. It reaches the
 //! `NSWindow` through the raw handle, like `traffic_lights::floating_panel`.
 use super::super::fullscreen::{self, ScreenWindow};
-use super::{DockWindowOptions, DockWindowPlatform, PANEL_LEVEL};
+use super::{DOCK_LEVEL, DockMenuItem, DockWindowOptions, DockWindowPlatform, PANEL_LEVEL};
 use crate::traffic_lights::ns_window;
 use block2::RcBlock;
-use gpui::{Bounds, Pixels, Window};
+use gpui::{Bounds, Pixels, Point, Window};
 use objc2::{
-    MainThreadMarker,
+    DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained,
     runtime::{AnyObject, ProtocolObject},
+    sel,
 };
 use objc2_app_kit::{
-    NSScreen, NSWindowButton, NSWindowCollectionBehavior, NSWindowSharingType, NSWorkspace,
-    NSWorkspaceActiveSpaceDidChangeNotification, NSWorkspaceDidActivateApplicationNotification,
+    NSMenu, NSMenuItem, NSScreen, NSWindowButton, NSWindowCollectionBehavior, NSWindowSharingType,
+    NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification,
+    NSWorkspaceDidActivateApplicationNotification,
 };
 use objc2_foundation::{
     NSNotification, NSNotificationCenter, NSObjectProtocol, NSOperationQueue, NSPoint, NSRect,
-    NSSize,
+    NSSize, NSString,
 };
-use std::{any::Any, ptr::NonNull, sync::Arc};
+use std::{any::Any, cell::Cell, cell::RefCell, ptr::NonNull, rc::Rc, sync::Arc};
 
 pub(super) struct MacosDock;
+
+/// What a menu item reports when it is chosen: its id goes to `run`.
+struct MenuAction {
+    key: &'static str,
+    run: Rc<dyn Fn(&str)>,
+}
+
+// The same shape as the tray's menu item (`monos/status.rs`): one closure and an id.
+define_class!(
+    #[unsafe(super(NSMenuItem))]
+    #[name="ZptahDockMenuItem"]
+    #[thread_kind=MainThreadOnly]
+    #[ivars=MenuAction]
+    struct DockMenuEntry;
+    impl DockMenuEntry{
+        #[unsafe(method(runDockAction:))]
+        fn run(&self,_:Option<&AnyObject>){(self.ivars().run)(self.ivars().key);}
+    }
+);
+
+impl DockMenuEntry {
+    fn new(
+        mtm: MainThreadMarker,
+        title: &str,
+        key: &'static str,
+        run: Rc<dyn Fn(&str)>,
+    ) -> Retained<Self> {
+        let this = mtm.alloc().set_ivars(MenuAction { key, run });
+        let item: Retained<Self> = unsafe {
+            msg_send![super(this),initWithTitle:&*NSString::from_str(title),action:Some(sel!(runDockAction:)),keyEquivalent:&*NSString::from_str("")]
+        };
+        // The menu retains each item for as long as it can be invoked.
+        unsafe {
+            item.setTarget(Some(&item));
+        }
+        item
+    }
+}
 
 /// The screen of a window that is ordered out and so reports none.
 fn main_screen() -> Option<objc2::rc::Retained<NSScreen>> {
@@ -178,6 +218,27 @@ impl Drop for Observation {
     }
 }
 
+impl MacosDock {
+    /// A never-key, mouse-transparent window with no shadow, ordered out: the
+    /// style of the ghost frame and of the hover card.
+    fn configure_overlay(&self, window: &Window, level: isize, capture_hidden: bool) {
+        let Some(ns) = ns_window(window) else {
+            return;
+        };
+        ns.setLevel(level);
+        ns.setCollectionBehavior(
+            NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::FullScreenAuxiliary
+                | NSWindowCollectionBehavior::IgnoresCycle,
+        );
+        ns.setHasShadow(false);
+        // Clicks go through the window to whatever is below it, for its whole life.
+        ns.setIgnoresMouseEvents(true);
+        self.set_capture_hidden(window, capture_hidden);
+        ns.orderOut(None);
+    }
+}
+
 impl DockWindowPlatform for MacosDock {
     fn supported(&self) -> bool {
         true
@@ -292,20 +353,7 @@ impl DockWindowPlatform for MacosDock {
     }
 
     fn configure_ghost(&self, window: &Window, capture_hidden: bool) {
-        let Some(ns) = ns_window(window) else {
-            return;
-        };
-        ns.setLevel(PANEL_LEVEL);
-        ns.setCollectionBehavior(
-            NSWindowCollectionBehavior::CanJoinAllSpaces
-                | NSWindowCollectionBehavior::FullScreenAuxiliary
-                | NSWindowCollectionBehavior::IgnoresCycle,
-        );
-        ns.setHasShadow(false);
-        // Clicks go through the ghost to whatever is below it, for its whole life.
-        ns.setIgnoresMouseEvents(true);
-        self.set_capture_hidden(window, capture_hidden);
-        ns.orderOut(None);
+        self.configure_overlay(window, PANEL_LEVEL, capture_hidden);
     }
 
     fn set_visible(&self, window: &Window, visible: bool) {
@@ -341,6 +389,53 @@ impl DockWindowPlatform for MacosDock {
             area.origin.x + f64::from(x),
             area.origin.y + area.size.height - f64::from(y) - height,
         ));
+        true
+    }
+
+    fn configure_hover_card(&self, window: &Window, capture_hidden: bool) {
+        self.configure_overlay(window, DOCK_LEVEL, capture_hidden);
+    }
+
+    fn show_context_menu(
+        &self,
+        window: &Window,
+        at: Point<Pixels>,
+        items: &[DockMenuItem],
+        on_pick: Box<dyn FnOnce(&str)>,
+    ) -> bool {
+        let (Some(ns), Some(mtm)) = (ns_window(window), MainThreadMarker::new()) else {
+            return false;
+        };
+        // `at` is in the window's top-left space; the menu wants screen
+        // coordinates, which run up from the bottom of the global space.
+        let frame = ns.frame();
+        let location = NSPoint::new(
+            frame.origin.x + f64::from(at.x.as_f32()),
+            frame.origin.y + frame.size.height - f64::from(at.y.as_f32()),
+        );
+        let pick = Rc::new(RefCell::new(Some(on_pick)));
+        let run: Rc<dyn Fn(&str)> = Rc::new(move |id| {
+            if let Some(on_pick) = pick.borrow_mut().take() {
+                on_pick(id);
+            }
+        });
+        let menu = NSMenu::new(mtm);
+        menu.setAutoenablesItems(false);
+        for item in items {
+            menu.addItem(&DockMenuEntry::new(mtm, item.title, item.id, run.clone()));
+        }
+        // The menu tracks events in a loop of its own and returns when it
+        // closes. The caller is inside a GPUI update, so the loop starts from
+        // the main queue, where no update is on the stack.
+        let menu = Cell::new(Some(menu));
+        let block = RcBlock::new(move || {
+            if let Some(menu) = menu.take() {
+                let _ = menu.popUpMenuPositioningItem_atLocation_inView(None, location, None);
+            }
+        });
+        // SAFETY: the block runs on the main queue, the thread that built the
+        // menu and the items it captures.
+        unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&block) };
         true
     }
 }

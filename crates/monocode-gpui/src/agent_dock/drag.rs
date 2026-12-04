@@ -321,6 +321,7 @@ impl AgentDock {
         if !was_active {
             // A panel beside the old position would be left behind.
             self.close_panel(cx);
+            self.hover_event(super::hover_card::HoverEvent::DragStart, cx);
         }
         self.apply_drag_frame(false, cx);
     }
