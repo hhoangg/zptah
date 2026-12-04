@@ -265,11 +265,13 @@ fn a_hidden_mono_shows_a_temporary_seat_only_while_it_needs_the_owner(cx: &mut T
     cx.run_until_parked();
     assert!(!has_seat(cx), "seen: the temporary seat goes");
     // A question gives it a seat until answered.
-    s.manager.update(cx, |m, cx| {
+    let provider = s.manager.update(cx, |m, cx| {
         m.chats[&s.id].update(cx, |chat, cx| {
+            let provider = chat.mono_test_listen();
             chat.push_question(question("q1"), cx);
             cx.notify();
-        });
+            provider
+        })
     });
     cx.run_until_parked();
     assert_eq!(seat(&dock, &s.id, cx).0, DockState::Waiting);
@@ -281,6 +283,7 @@ fn a_hidden_mono_shows_a_temporary_seat_only_while_it_needs_the_owner(cx: &mut T
         });
     });
     cx.run_until_parked();
+    assert!(provider.try_recv().is_ok(), "the provider got the answer");
     assert!(!has_seat(cx), "answered: the temporary seat goes");
 }
 
