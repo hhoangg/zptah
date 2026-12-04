@@ -676,6 +676,29 @@ mod tests {
     }
 
     #[test]
+    fn a_tucked_dock_still_shows_on_hover_after_its_window_was_reopened() {
+        // A display change closes the window and opens another one: the state
+        // keeps the tuck, and the first hover of the strip brings the dock back.
+        let clock = Clock::new();
+        let mut state = enabled(&clock);
+        let delay = TUCK_DELAY.as_millis() as u64;
+        state.tick(clock.at(delay), animated());
+        let t = run(&mut state, &clock, delay, delay + 5_000, animated());
+        assert_eq!(state.phase(), Phase::Tucked);
+        // Close, then open: the pointer is not known to be over the new window.
+        state.pointer_gone(clock.at(t));
+        state.pointer_gone(clock.at(t));
+        assert!(state.enabled());
+        assert_eq!(state.phase(), Phase::Tucked);
+        assert_eq!(state.progress(), 1.);
+        assert_eq!(state.next_wake(clock.at(t)), None, "still at rest");
+        assert!(state.set_hovered(true, clock.at(t + 1), animated()));
+        assert_eq!(state.phase(), Phase::Untucking);
+        run(&mut state, &clock, t + 1, t + 5_000, animated());
+        assert_eq!(state.phase(), Phase::Shown);
+    }
+
+    #[test]
     fn a_dock_hidden_while_hovered_tucks_after_it_returns() {
         let clock = Clock::new();
         let mut state = enabled(&clock);
