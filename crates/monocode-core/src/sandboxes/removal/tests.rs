@@ -265,3 +265,28 @@ fn a_record_added_after_the_confirmation_is_not_forgotten_by_a_plain_removal() {
     );
     assert!(installed.accounts.get(&id).is_ok());
 }
+
+#[test]
+fn a_project_moved_to_another_account_after_the_confirmation_keeps_it() {
+    let installed = Installed::new();
+    let id = installed.add("alice");
+    let other = installed.add("bob");
+    let store = store();
+    let sbx = AccountSbx::new();
+    project_using(&store, "/code/app", &id);
+    project_using(&store, "/code/kept", &id);
+    let confirmed = plan(&store, &sbx, &id).unwrap();
+    assert_eq!(confirmed.projects.len(), 2);
+    // The user switches one project to bob while the dialog is open.
+    project_using(&store, "/code/app", &other);
+
+    let report = done(apply(&store, &installed.accounts, &sbx, &id, false, &confirmed).unwrap());
+
+    assert_eq!(report.projects_reset, 1);
+    let configs = docker_config::load_all(&store.lock().unwrap()).unwrap();
+    assert_eq!(
+        configs["/code/app"].docker_account.as_deref(),
+        Some(other.as_str())
+    );
+    assert_eq!(configs["/code/kept"].docker_account, None);
+}

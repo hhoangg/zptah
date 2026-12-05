@@ -195,7 +195,11 @@ pub fn apply(
         let store = locked(store)?;
         let mut configs = docker_config::load_all(&store)?;
         for cwd in &confirmed.projects {
+            // A project switched to another account meanwhile keeps that choice.
             if let Some(mut config) = configs.remove(cwd) {
+                if config.docker_account.as_deref() != Some(account_id) {
+                    continue;
+                }
                 config.docker_account = None;
                 docker_config::save(&store, cwd, &config)?;
                 report.projects_reset += 1;
