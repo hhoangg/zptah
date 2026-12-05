@@ -1,8 +1,6 @@
-//! Direct, mutually authenticated QUIC used by desktop and the Expo native module.
+//! Direct, mutually authenticated QUIC used by the desktop and the web companion.
 mod duplex;
-mod ffi;
 mod tls;
-mod transcript;
 mod transport;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
