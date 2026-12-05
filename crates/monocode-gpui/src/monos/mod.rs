@@ -1175,7 +1175,9 @@ impl Monos {
     /// a message that failed on the old route, such as an account its organization refused, is
     /// tried again on the new one instead of silently holding back what the user sends next.
     fn route_observed(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(route) = self.chats.get(id).map(|v| v.read(cx).mono_route()) else {
+        // A chat still loading has not applied its saved model and account: that is no route to
+        // compare against, and the load itself must not look like a change.
+        let Some(route) = self.chats.get(id).and_then(|v| v.read(cx).mono_route()) else {
             return;
         };
         let changed = self

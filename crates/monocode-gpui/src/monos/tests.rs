@@ -1194,6 +1194,101 @@ fn a_new_account_or_model_retries_the_failed_message_that_held_the_queue(cx: &mu
 }
 
 #[gpui::test]
+fn opening_a_chat_does_not_retry_a_failed_message_but_a_change_after_the_load_does(
+    cx: &mut TestAppContext,
+) {
+    let s = setup(cx);
+    // The saved model differs from what the chat holds before its load applies it.
+    {
+        let db = locked(&s.store).unwrap();
+        let mut saved = db.agent_settings(s.session).unwrap().unwrap_or_default();
+        saved.model = Some("saved-model".into());
+        db.save_agent_settings(s.session, &saved).unwrap();
+    }
+    s.manager.update(cx, |m, cx| {
+        held_queue(m, &s.id, cx);
+        m.dispatch_limit = Some(50);
+        // The app starts: the chat is not open and nothing has been observed yet.
+        m.chats.remove(&s.id);
+        m.routes.remove(&s.id);
+        m.ensure_chat(&s.id, cx);
+    });
+    cx.run_until_parked();
+    s.manager.update(cx, |m, cx| {
+        let chat = m.chats[&s.id].clone();
+        assert_eq!(
+            chat.read(cx).mono_route().and_then(|r| r.model).as_deref(),
+            Some("saved-model"),
+            "the load applied the saved model"
+        );
+        assert_eq!(
+            errors(m, &s.id)[0].1.as_deref(),
+            Some("oauth_org_not_allowed"),
+            "opening the chat is not a route change: the failed message stays failed"
+        );
+        assert!(m.next_message(&s.id, false).is_none(), "still held");
+        // The user now picks another model: the failed message runs again.
+        chat.update(cx, |chat, cx| {
+            // A model change from the picker reaches the route the same way.
+            chat.settings.account.id = "another-account".into();
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    s.manager.update(cx, |m, _| {
+        assert_eq!(errors(m, &s.id)[0], ("failed".to_owned(), None));
+    });
+}
+
+fn mono_update(s: &Setup, subsessions: Value, cx: &mut TestAppContext) -> Result<Value, String> {
+    s.manager.update(cx, |m, cx| {
+        m.mobile_update(&s.id, &json!({"subsessions": subsessions}), cx)
+    })
+}
+
+#[gpui::test]
+fn mono_update_accepts_the_default_account_of_the_harness_it_names(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    // Every provider lists a "default" (CLI login) row: it belongs to the named harness, not
+    // to the first provider whose list holds that id.
+    for harness in ["codex", "claude"] {
+        assert_eq!(
+            mono_update(&s, json!({"harness": harness, "account": "default"}), cx),
+            Ok(Value::Null),
+            "{harness}"
+        );
+    }
+}
+
+#[gpui::test]
+fn mono_update_checks_the_account_against_the_provider_of_a_mono_whose_chat_is_not_open(
+    cx: &mut TestAppContext,
+) {
+    let s = setup(cx);
+    let (work, _home, codex) = add_accounts(&s, cx);
+    let own = s.manager.update(cx, |m, cx| {
+        let own = Kind::from_id(&m.own_provider_of(&s.id, None, cx));
+        // Closed: the provider can only come from the saved conversation.
+        m.chats.remove(&s.id);
+        own
+    });
+    let (foreign, own_account) = if own == Kind::Claude {
+        (codex, work)
+    } else {
+        (work, codex)
+    };
+    let refused = mono_update(&s, json!({"account": foreign}), cx);
+    assert!(
+        refused.as_ref().is_err_and(|e| e.starts_with("That is a ")),
+        "{refused:?}"
+    );
+    assert_eq!(
+        mono_update(&s, json!({"account": own_account}), cx),
+        Ok(Value::Null)
+    );
+}
+
+#[gpui::test]
 fn a_phone_send_behind_a_failed_message_retries_it_instead_of_waiting_silently(
     cx: &mut TestAppContext,
 ) {

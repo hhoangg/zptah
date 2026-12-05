@@ -347,22 +347,28 @@ impl Monos {
         };
         if let Some(account) = params["subsessions"]["account"].as_str() {
             // An account belongs to one provider: the harness named with it, else the Mono's
-            // own. One of another provider (a Codex account for Claude sessions) would start
-            // every sub-session on credentials its CLI cannot use. Without the accounts center
-            // (nothing loaded) no account can be named.
+            // own (from its open chat, else its saved conversation). One of another provider (a
+            // Codex account for Claude sessions) would start every sub-session on credentials
+            // its CLI cannot use. When the Mono's provider cannot be read at all (no chat and
+            // no saved conversation), only the account's existence is checked. Without the
+            // accounts center (nothing loaded) no account can be named.
             let provider = match params["subsessions"]["harness"].as_str() {
                 Some(harness) => Some(Kind::parse(harness).ok_or("Unknown provider")?),
                 None => self
-                    .chats
-                    .get(id)
-                    .map(|view| Kind::from_id(&view.read(cx).summary.provider)),
+                    .known_provider_of(id, None, cx)
+                    .map(|provider| Kind::from_id(&provider)),
             };
+            // Every provider's list starts with its own "default" row, so an id can belong to
+            // several providers: look in the target provider's list first.
             let owner = crate::accounts::get(cx).and_then(|center| {
                 let book = &center.read(cx).book;
-                Kind::ALL
-                    .iter()
-                    .copied()
-                    .find(|kind| book.list(*kind).iter().any(|a| a.id == account))
+                match provider {
+                    Some(kind) if book.list(kind).iter().any(|a| a.id == account) => Some(kind),
+                    _ => Kind::ALL
+                        .iter()
+                        .copied()
+                        .find(|kind| book.list(*kind).iter().any(|a| a.id == account)),
+                }
             });
             match (owner, provider) {
                 (None, _) => return Err("Unknown account".into()),

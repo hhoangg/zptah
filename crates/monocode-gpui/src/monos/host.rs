@@ -2392,6 +2392,17 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.set_enabled
     /// what its saved conversation says, so a Mono whose chat is not loaded (a habit or
     /// heartbeat run) is not taken for a Codex one.
     pub(super) fn own_provider_of(&self, mono: &str, caller: Option<i64>, cx: &App) -> String {
+        self.known_provider_of(mono, caller, cx)
+            .unwrap_or_else(|| "codex".into())
+    }
+    /// `own_provider_of` without the Codex fallback: `None` when neither a chat nor the saved
+    /// conversation says what the Mono runs on.
+    pub(super) fn known_provider_of(
+        &self,
+        mono: &str,
+        caller: Option<i64>,
+        cx: &App,
+    ) -> Option<String> {
         self.chats
             .get(mono)
             .or_else(|| caller.and_then(|c| self.running.get(&c)).map(|r| &r.view))
@@ -2405,7 +2416,6 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.set_enabled
                     .flatten()
                     .map(|s| s.provider)
             })
-            .unwrap_or_else(|| "codex".into())
     }
     /// What the open sessions say about their usage limit now. The limit is set in memory when
     /// a turn ends and saved in the background, so a report must not read the saved copy of a

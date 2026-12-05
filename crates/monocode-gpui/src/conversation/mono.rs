@@ -896,13 +896,15 @@ impl Conversation {
         }
         self.mono_ui.failed.push((id, error));
     }
-    /// The provider, model and account the next turn runs on.
-    pub(crate) fn mono_route(&self) -> MonoRoute {
-        MonoRoute {
+    /// The provider, model and account the next turn runs on. `None` until the chat has loaded:
+    /// its saved model and account are applied by the load, so what is in memory before it is
+    /// not yet the route.
+    pub(crate) fn mono_route(&self) -> Option<MonoRoute> {
+        self.loaded.then(|| MonoRoute {
             provider: self.summary.provider.clone(),
             model: self.model.clone(),
             account: self.settings.account.id.clone(),
-        }
+        })
     }
     pub(crate) fn mono_take_failures(&mut self) -> Vec<(String, String)> {
         std::mem::take(&mut self.mono_ui.failed)

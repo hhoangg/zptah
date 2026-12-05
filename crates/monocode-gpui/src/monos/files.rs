@@ -284,6 +284,7 @@ impl Monos {
         if let Some(view) = self.chats.remove(id) {
             view.update(cx, |v, cx| v.mono_stop(cx));
         }
+        self.routes.remove(id);
         for run in self.running.values().filter(|r| r.mono == id) {
             run.view.update(cx, |v, cx| v.mono_stop(cx));
         }
