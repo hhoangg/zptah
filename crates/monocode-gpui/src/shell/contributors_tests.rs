@@ -202,7 +202,10 @@ fn the_project_menu_has_no_contributors_item(cx: &mut TestAppContext) {
                     labels.iter().all(|l| !l.starts_with("Contributors")),
                     "{labels:?}"
                 );
-                assert!(labels.iter().any(|l| l == "Background image"), "{labels:?}");
+                assert!(
+                    labels.iter().any(|l| l == "Project settings…"),
+                    "{labels:?}"
+                );
                 assert!(labels.iter().any(|l| l == "Archive"), "{labels:?}");
             }
         })
