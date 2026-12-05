@@ -155,8 +155,73 @@ pub(crate) fn y_to_offset(work: Rect, dock_h: f32, lean: f32, y: f32) -> f32 {
     })
 }
 
-/// The dock window rect. Height is `seats * PITCH + PADDING`, scaled, and at
-/// most the work area's height (the seat column scrolls beyond that).
+/// How far the seat column fades out at an end it can still scroll past, at
+/// 100 percent (openbot's `SEAT_FADE`). Also the margin kept around a seat that
+/// is scrolled into view.
+pub(crate) const SEAT_FADE: f32 = 24.;
+
+/// The dock window's height: `seats * PITCH + PADDING`, scaled, at most the
+/// height of the panel that opens for a seat (`PANEL_HEIGHT`, not scaled: the
+/// panel does not follow the dock's size setting) and at most the work area's
+/// height (the seat column scrolls beyond that).
+pub(crate) fn dock_height(seat_count: usize, scale: f32, work_h: f32) -> f32 {
+    ((seat_count as f32 * PITCH + PADDING) * scale)
+        .min(PANEL_HEIGHT)
+        .min(work_h)
+}
+
+/// The full height of the seat column's content: every seat and the shape
+/// padding above the first and below the last one, scaled.
+pub(crate) fn seat_content_height(seat_count: usize, scale: f32) -> f32 {
+    (seat_count as f32 * PITCH + PADDING - FLARE - HANDLE_ZONE).max(0.) * scale
+}
+
+/// The height of the visible part of the seat column in a dock window of height
+/// `dock_h`: the window minus the top flare zone and the bottom handle zone.
+pub(crate) fn seat_view_height(dock_h: f32, scale: f32) -> f32 {
+    (dock_h - (FLARE + HANDLE_ZONE) * scale).max(0.)
+}
+
+/// The largest scroll of a column of `content_h` seen through `view_h`.
+pub(crate) fn max_scroll(content_h: f32, view_h: f32) -> f32 {
+    (content_h - view_h).max(0.)
+}
+
+/// `scroll` clamped to `0..=max` (an empty range gives 0).
+pub(crate) fn clamp_scroll(scroll: f32, max: f32) -> f32 {
+    if scroll.is_nan() {
+        return 0.;
+    }
+    scroll.clamp(0., max.max(0.))
+}
+
+/// The scroll that shows the seat at slot `index`: the smallest change from
+/// `current` that leaves the seat plus a `SEAT_FADE` margin visible on both
+/// sides, clamped to `0..=max` (openbot's `revealScroll`). The seat's top in
+/// the column is `SHAPE_PAD + index * PITCH`.
+pub(crate) fn scroll_to_reveal(
+    current: f32,
+    index: usize,
+    scale: f32,
+    view_h: f32,
+    max: f32,
+) -> f32 {
+    let top = (SHAPE_PAD + index as f32 * PITCH) * scale;
+    let fade = SEAT_FADE * scale;
+    let target = (top - fade).min(current.max(top + SLOT * scale + fade - view_h));
+    clamp_scroll(target, max)
+}
+
+/// Scroll distances below this many px do not count as scrollable.
+const FADE_EPSILON: f32 = 0.5;
+
+/// Whether the top and the bottom of the seat column fade: the top while it
+/// can scroll up, the bottom while it can scroll down (by more than half a px).
+pub(crate) fn fade_ends(scroll: f32, max: f32) -> (bool, bool) {
+    (scroll > FADE_EPSILON, scroll < max - FADE_EPSILON)
+}
+
+/// The dock window rect (height: see `dock_height`).
 pub(crate) fn dock_rect(
     work: Rect,
     edge: Edge,
@@ -176,7 +241,7 @@ pub(crate) fn dock_rect(
         Edge::Left => exact,
     }
     .min(work.w);
-    let h = ((seat_count as f32 * PITCH + PADDING) * scale).min(work.h);
+    let h = dock_height(seat_count, scale, work.h);
     let x = match edge {
         Edge::Left => work.x,
         Edge::Right => work.right() - w,
@@ -488,19 +553,128 @@ mod tests {
     }
 
     #[test]
-    fn height_is_capped_at_the_work_area_at_every_scale() {
+    fn height_is_capped_at_the_panel_height_at_every_scale() {
         for scale in [0.7, 1.0, 1.4] {
-            let r = dock_rect(WORK, Edge::Right, 0.3, 100, scale);
-            assert_eq!(r.h, WORK.h, "scale {scale}");
+            let r = dock_rect(WORK, Edge::Right, 0.3, 17, scale);
+            assert_eq!(r.h, PANEL_HEIGHT, "scale {scale}");
             assert!(WORK.contains_rect(&r), "scale {scale}");
+            let few = dock_rect(WORK, Edge::Right, 0.3, 3, scale);
+            assert!((few.h - (3. * PITCH + PADDING) * scale).abs() < 1e-3);
         }
     }
 
     #[test]
-    fn offset_is_ignored_when_the_dock_fills_the_work_area() {
+    fn the_dock_height_is_capped_by_the_panel_height_then_the_work_area() {
+        assert_eq!(dock_height(17, 1., 2000.), PANEL_HEIGHT);
+        assert_eq!(dock_height(3, 1., 2000.), 3. * PITCH + PADDING);
+        // The largest count that still fits uncapped.
+        assert_eq!(dock_height(9, 1., 2000.), 9. * PITCH + PADDING);
+        assert_eq!(dock_height(10, 1., 2000.), PANEL_HEIGHT);
+        // A small work area wins over the panel height.
+        assert_eq!(dock_height(17, 1., 300.), 300.);
+        assert_eq!(dock_height(17, 1.5, 400.), 400.);
+        // The cap does not follow the size setting: the panel does not.
+        assert_eq!(dock_height(17, 0.7, 2000.), PANEL_HEIGHT);
+        assert_eq!(dock_height(17, 1.4, 2000.), PANEL_HEIGHT);
+    }
+
+    #[test]
+    fn the_seat_view_and_the_scroll_range_follow_the_capped_height() {
+        let h = dock_height(17, 1., 2000.);
+        let view = seat_view_height(h, 1.);
+        assert_eq!(view, PANEL_HEIGHT - FLARE - HANDLE_ZONE);
+        let content = seat_content_height(17, 1.);
+        assert_eq!(content, 17. * PITCH + 2. * SHAPE_PAD - SEAT_GAP);
+        let max = max_scroll(content, view);
+        assert_eq!(max, content - view);
+        assert!(max > 0.);
+        // The seats fit: nothing to scroll.
+        let few = dock_height(3, 1., 2000.);
+        assert_eq!(
+            max_scroll(seat_content_height(3, 1.), seat_view_height(few, 1.)),
+            0.
+        );
+    }
+
+    #[test]
+    fn scroll_is_clamped_to_zero_and_the_maximum() {
+        assert_eq!(clamp_scroll(-5., 100.), 0.);
+        assert_eq!(clamp_scroll(40., 100.), 40.);
+        assert_eq!(clamp_scroll(150., 100.), 100.);
+        assert_eq!(clamp_scroll(10., 0.), 0.);
+        assert_eq!(clamp_scroll(10., -3.), 0.);
+        assert_eq!(clamp_scroll(f32::NAN, 100.), 0.);
+    }
+
+    #[test]
+    fn a_seat_below_the_view_scrolls_in_with_the_fade_margin() {
+        let (view, max) = (400., 600.);
+        // Seat 12 sits at 130 + 12 * 54 = 778 .. 822 from the content's top.
+        let got = scroll_to_reveal(0., 12, 1., view, max);
+        assert_eq!(got, SHAPE_PAD + 12. * PITCH + SLOT + SEAT_FADE - view);
+        // The seat's bottom plus the margin now sits at the view's bottom.
+        assert!(got <= max);
+    }
+
+    #[test]
+    fn a_seat_above_the_view_scrolls_in_with_the_fade_margin() {
+        let (view, max) = (400., 600.);
+        let got = scroll_to_reveal(500., 3, 1., view, max);
+        assert_eq!(got, SHAPE_PAD + 3. * PITCH - SEAT_FADE);
+        // The first seat cannot go below 0.
+        assert_eq!(scroll_to_reveal(500., 0, 1., view, max), 0.);
+    }
+
+    #[test]
+    fn a_seat_already_in_view_does_not_scroll() {
+        let (view, max) = (400., 600.);
+        // Seat 5: top 280, bottom 324, inside 100..500 with a 24 margin.
+        assert_eq!(scroll_to_reveal(100., 5, 1., view, max), 100.);
+        // The last seat at the end clamps to the maximum.
+        assert_eq!(scroll_to_reveal(0., 100, 1., view, max), max);
+    }
+
+    #[test]
+    fn the_reveal_scroll_scales_with_the_dock() {
+        let got = scroll_to_reveal(0., 12, 1.5, 600., 900.);
+        let want = (SHAPE_PAD + 12. * PITCH + SLOT + SEAT_FADE) * 1.5 - 600.;
+        assert!((got - want).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_column_fades_only_at_an_end_it_can_scroll_past() {
+        assert_eq!(fade_ends(0., 200.), (false, true));
+        assert_eq!(fade_ends(80., 200.), (true, true));
+        assert_eq!(fade_ends(200., 200.), (true, false));
+        // Nothing to scroll: no fade at all.
+        assert_eq!(fade_ends(0., 0.), (false, false));
+        // Under half a px from an end is that end.
+        assert_eq!(fade_ends(0.4, 200.), (false, true));
+        assert_eq!(fade_ends(199.6, 200.), (true, false));
+    }
+
+    #[test]
+    fn a_seat_in_a_capped_dock_follows_the_scroll_on_screen() {
+        let dock = dock_rect(WORK, Edge::Right, 0.5, 17, 1.);
+        let scroll = scroll_to_reveal(0., 12, 1., seat_view_height(dock.h, 1.), 1000.);
+        assert!(scroll > 0.);
+        let shown = seat_rect(dock, 12., 1., scroll);
+        assert_eq!(shown.y, dock.y + SEAT_TOP + 12. * PITCH - scroll);
+        // After revealing, the seat lies inside the band with its margin.
+        assert!(shown.bottom() + SEAT_FADE <= dock.bottom() - HANDLE_ZONE + 1e-3);
+        assert!(shown.y >= dock.y + FLARE);
+    }
+
+    #[test]
+    fn offset_moves_a_capped_dock_along_the_work_area() {
+        let top = dock_rect(WORK, Edge::Left, 0., 100, 1.);
+        let bottom = dock_rect(WORK, Edge::Left, 1., 100, 1.);
+        assert_eq!(top.y, WORK.y);
+        assert_eq!(bottom.bottom(), WORK.bottom());
+        let short = Rect::new(0., 25., 1440., 300.);
         for offset in [0., 0.5, 1.] {
-            let r = dock_rect(WORK, Edge::Left, offset, 100, 1.);
-            assert_eq!(r.y, WORK.y, "offset {offset}");
+            let r = dock_rect(short, Edge::Left, offset, 100, 1.);
+            assert_eq!((r.y, r.h), (25., 300.), "offset {offset}");
         }
     }
 
