@@ -70,6 +70,7 @@ pub(crate) use mobile::MobileApproval;
 pub(crate) use mobile::{
     Waiting as MobileWaiting, mobile_access_modes, usage_state as mobile_usage_state,
 };
+pub(crate) use mono::MonoRoute;
 pub(crate) use mono::QueueChanged as MonoQueueChanged;
 pub(crate) use mono::Submitted as MonoSubmitted;
 pub(crate) use mono::{FollowUpStatus, TurnEnd, WorkflowTurn};

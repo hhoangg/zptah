@@ -346,16 +346,40 @@ impl Monos {
             None => None,
         };
         if let Some(account) = params["subsessions"]["account"].as_str() {
-            // The accounts the desktop lists, for any provider. Without the accounts center
-            // (nothing loaded) no account can be named.
-            let known = crate::accounts::get(cx).is_some_and(|center| {
+            // An account belongs to one provider: the harness named with it, else the Mono's
+            // own (from its open chat, else its saved conversation). One of another provider (a
+            // Codex account for Claude sessions) would start every sub-session on credentials
+            // its CLI cannot use. When the Mono's provider cannot be read at all (no chat and
+            // no saved conversation), only the account's existence is checked. Without the
+            // accounts center (nothing loaded) no account can be named.
+            let provider = match params["subsessions"]["harness"].as_str() {
+                Some(harness) => Some(Kind::parse(harness).ok_or("Unknown provider")?),
+                None => self
+                    .known_provider_of(id, None, cx)
+                    .map(|provider| Kind::from_id(&provider)),
+            };
+            // Every provider's list starts with its own "default" row, so an id can belong to
+            // several providers: look in the target provider's list first.
+            let owner = crate::accounts::get(cx).and_then(|center| {
                 let book = &center.read(cx).book;
-                Kind::ALL
-                    .iter()
-                    .any(|kind| book.list(*kind).iter().any(|a| a.id == account))
+                match provider {
+                    Some(kind) if book.list(kind).iter().any(|a| a.id == account) => Some(kind),
+                    _ => Kind::ALL
+                        .iter()
+                        .copied()
+                        .find(|kind| book.list(*kind).iter().any(|a| a.id == account)),
+                }
             });
-            if !known {
-                return Err("Unknown account".into());
+            match (owner, provider) {
+                (None, _) => return Err("Unknown account".into()),
+                (Some(owner), Some(kind)) if owner != kind => {
+                    return Err(format!(
+                        "That is a {} account; choose a {} account",
+                        owner.label(),
+                        kind.label()
+                    ));
+                }
+                _ => {}
             }
         }
         let mono = self

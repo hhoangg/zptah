@@ -285,6 +285,8 @@ impl Monos {
             .unwrap_or_default();
         delivered.extend(taken);
         self.chats.remove(id);
+        // The fresh chat records its own route once it has loaded.
+        self.routes.remove(id);
         if let Some(old) = old {
             monocode_core::mono::browser::gate::end_conversation_everywhere(old);
             let _ = self
