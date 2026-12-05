@@ -108,7 +108,33 @@ impl CloudSessions {
         cancel: &AtomicBool,
     ) -> Result<(), String> {
         self.reconnect_sandbox_typed(session_id, progress, cancel)
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        // zptah brought the sandbox back: it is no longer "stopped by the user". The archive
+        // flow uses the typed call and leaves the flag alone.
+        self.clear_user_stop_of_session(session_id);
+        Ok(())
+    }
+
+    /// The automatic reconnect after a lost link: connects only a sandbox that is already
+    /// running. A stopped one is never resumed (`Err` with
+    /// [`super::super::auto_reconnect::NOT_RUNNING`]). BLOCKS.
+    pub fn reconnect_sandbox_connect_only(
+        &self,
+        session_id: i64,
+        progress: &mut dyn FnMut(&str),
+        cancel: &AtomicBool,
+    ) -> Result<(), String> {
+        let cloud = self
+            .store()
+            .ok()
+            .and_then(|store| store.remote_session(session_id).ok().flatten())
+            .and_then(|session| session.project.cloud());
+        self.reconnect_sandbox_inner(session_id, progress, cancel, false)
+            .map_err(|e| e.to_string())?;
+        if let Some(cloud) = cloud {
+            self.flush_host_queue(&cloud);
+        }
+        Ok(())
     }
 
     /// [`Self::reconnect_sandbox`] with a typed error. Same rules: explicit callers only.
@@ -125,7 +151,7 @@ impl CloudSessions {
             .ok()
             .and_then(|store| store.remote_session(session_id).ok().flatten())
             .and_then(|session| session.project.cloud());
-        self.reconnect_sandbox_inner(session_id, progress, cancel)?;
+        self.reconnect_sandbox_inner(session_id, progress, cancel, true)?;
         if let Some(cloud) = cloud {
             self.flush_host_queue(&cloud);
         }
@@ -143,6 +169,7 @@ impl CloudSessions {
         session_id: i64,
         progress: &mut dyn FnMut(&str),
         cancel: &AtomicBool,
+        resume: bool,
     ) -> Result<(), ReconnectError> {
         let deps = self.sandbox_deps()?;
         let (session, config) = {
@@ -202,7 +229,12 @@ impl CloudSessions {
                 )
                 .into());
             }
-            CloudState::Available | CloudState::Starting | CloudState::Stopped => {}
+            CloudState::Available => {}
+            // Connect-only (the automatic reconnect): a sandbox that is not running is left alone.
+            CloudState::Starting | CloudState::Stopped if !resume => {
+                return Err(super::super::auto_reconnect::NOT_RUNNING.into());
+            }
+            CloudState::Starting | CloudState::Stopped => {}
         }
         // The reconnect really goes ahead, so the user is bringing it back on purpose: what was
         // said about its last Stop is history. (A refused or duplicate reconnect leaves it.)

@@ -23,6 +23,8 @@ pub(super) struct State {
     pub(super) app_prompt_waiting: bool,
     app_draft_launched: bool,
     pub(super) waking: bool,
+    /// Set by the shell while it reconnects this session's instance by itself.
+    auto_reconnect: Option<AutoReconnect>,
     /// Stops the reconnect that is running (set by the Cancel button).
     wake_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     error: Option<String>,
@@ -41,6 +43,45 @@ impl State {
 /// refreshes the cached cloud state.
 pub(crate) struct CloudResumed;
 impl EventEmitter<CloudResumed> for Conversation {}
+
+/// Emitted when a cloud session's link to its Host failed (a poll or a reconnect), so the shell's
+/// auto reconnect can take over. It carries the error text.
+pub(crate) struct CloudLinkLost(pub(crate) String);
+impl EventEmitter<CloudLinkLost> for Conversation {}
+
+/// Emitted when a refresh of a remote session succeeded after the link was down: the instance
+/// answers again, so the shell's auto reconnect for it is over.
+pub(crate) struct CloudOnline;
+impl EventEmitter<CloudOnline> for Conversation {}
+
+/// Emitted when the user pressed Cancel on a running reconnect: the shell stops reconnecting
+/// this instance by itself.
+pub(crate) struct CloudReconnectCancelled;
+impl EventEmitter<CloudReconnectCancelled> for Conversation {}
+
+/// What the shell's auto reconnect is doing for this session's instance, shown as a neutral
+/// line instead of the red connection error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AutoReconnect {
+    /// The machine has no network; waiting for it to come back.
+    Offline,
+    /// Waiting for the next attempt (number `attempt`).
+    Waiting { attempt: u32 },
+    /// An attempt is running.
+    Reconnecting { attempt: u32 },
+}
+
+impl AutoReconnect {
+    /// The one line of status text, `noun` being "sandbox" or "codespace".
+    pub(crate) fn text(self, noun: &str) -> String {
+        match self {
+            Self::Offline => "Offline, waiting for network".into(),
+            Self::Waiting { attempt } | Self::Reconnecting { attempt } => {
+                format!("Reconnecting the {noun} (attempt {attempt})")
+            }
+        }
+    }
+}
 
 impl Conversation {
     /// Everything that decides whether a remote view can send, for live-debugging tests.
@@ -421,9 +462,69 @@ impl Conversation {
         if self.is_remote() && !self.busy {
             self.remote_state.online = false;
             self.remote_state.error = Some(error.into());
-            self.status = error.into();
+            self.status = match (self.remote_state.auto_reconnect, self.cloud_noun()) {
+                (Some(auto), Some(noun)) => auto.text(noun),
+                _ => error.into(),
+            };
+            if self.is_cloud_session() {
+                cx.emit(CloudLinkLost(error.into()));
+            }
             cx.notify();
         }
+    }
+    /// The shell's auto reconnect tells what it is doing for this session's instance (`None`:
+    /// nothing, so a connection error shows as an error again).
+    pub(crate) fn set_auto_reconnect(
+        &mut self,
+        auto: Option<AutoReconnect>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.remote_state.auto_reconnect == auto {
+            return;
+        }
+        self.remote_state.auto_reconnect = auto;
+        if self.remote_state.error.is_some() {
+            // The status line follows: the neutral text while it works, the error again after.
+            self.status = match (auto, self.cloud_noun()) {
+                (Some(auto), Some(noun)) => auto.text(noun),
+                _ => self.remote_state.error.clone().unwrap_or_default(),
+            };
+        }
+        cx.notify();
+    }
+    /// Reloads after the instance was reconnected through another session of it (this view's
+    /// own history may still be unloaded). Does not start a reconnect.
+    pub(crate) fn reload_after_reconnect(&mut self, cx: &mut Context<Self>) {
+        if self.remote_state.waking || self.busy {
+            return;
+        }
+        self.remote_state.epoch += 1;
+        self.remote_state.refreshing = false;
+        self.load_remote(cx);
+        self.refresh_remote_snapshot(cx);
+    }
+    /// The instance was found stopped from outside (not by the user from zptah): show the
+    /// stopped banner with Resume instead of the connection error. Never wakes anything.
+    pub(crate) fn show_cloud_stopped(&mut self, cx: &mut Context<Self>) {
+        self.remote_state.auto_reconnect = None;
+        if !self.remote_state.pending && self.remote_state.legacy_recovery_error().is_none() {
+            self.remote_state.error = None;
+        }
+        self.set_cloud_stopped(true, cx);
+        self.status = format!("{} stopped", self.cloud_noun().unwrap_or("codespace"));
+        cx.notify();
+    }
+    /// A reconnect (the button's, a send's or the auto one) is running.
+    pub(crate) fn cloud_reconnect_running(&self) -> bool {
+        self.remote_state.waking
+    }
+    #[cfg(test)]
+    pub(crate) fn status_for_test(&self) -> &str {
+        &self.status
+    }
+    #[cfg(test)]
+    pub(crate) fn auto_reconnect_for_test(&self) -> Option<AutoReconnect> {
+        self.remote_state.auto_reconnect
     }
     /// Reconnects the codespace of a cloud session off the UI thread, then reloads. Background
     /// loads never open a tunnel, so after an app restart the history stays unloaded until a
@@ -432,8 +533,19 @@ impl Conversation {
     ///
     /// Wakes a codespace and a Docker sandbox alike: sending is an explicit act whoever performs
     /// it (the user, a Mono, a workflow or the app API). Drafts and background loads never come
-    /// here.
+    /// here. The one background caller is the shell's auto reconnect after a lost link
+    /// (`reconnect_cloud_auto`), which only connects an instance that is already running and
+    /// never wakes or starts one.
     pub(crate) fn reconnect_cloud(&mut self, cx: &mut Context<Self>) -> bool {
+        self.start_reconnect(false, cx)
+    }
+    /// The shell's automatic reconnect after a lost link: connects only an instance that is
+    /// already running and never starts one (a stopped one ends in `NOT_RUNNING`, which the
+    /// shell shows as the stopped banner). Same flag, status line and Cancel as the button.
+    pub(crate) fn reconnect_cloud_auto(&mut self, cx: &mut Context<Self>) -> bool {
+        self.start_reconnect(true, cx)
+    }
+    fn start_reconnect(&mut self, connect_only: bool, cx: &mut Context<Self>) -> bool {
         if !self.is_cloud_session() {
             return false;
         }
@@ -468,7 +580,11 @@ impl Conversation {
         })
         .detach();
         cx.spawn(async move |this, cx| {
-            let result = crate::cloud_wake::reconnect(store, id, cancel, lines, cx).await;
+            let result = if connect_only {
+                crate::cloud_wake::connect_if_running(store, id, cancel, lines, cx).await
+            } else {
+                crate::cloud_wake::reconnect(store, id, cancel, lines, cx).await
+            };
             let _ = this.update(cx, |this, cx| {
                 this.remote_state.waking = false;
                 this.remote_state.wake_cancel = None;
@@ -655,6 +771,9 @@ impl Conversation {
                         if let Some(queue) = queue {
                             this.adopt_stored_queue(queue);
                         }
+                        if !this.remote_state.online {
+                            cx.emit(CloudOnline);
+                        }
                         this.remote_state.online = true;
                         this.remote_state.was_online = true;
                         this.remote_state.error = remote
@@ -781,6 +900,7 @@ impl Conversation {
         if let Some(cancel) = &self.remote_state.wake_cancel {
             cancel.store(true, std::sync::atomic::Ordering::Relaxed);
             self.status = "Cancelling the reconnect...".into();
+            cx.emit(CloudReconnectCancelled);
             cx.notify();
         }
     }
@@ -1184,6 +1304,10 @@ impl Conversation {
         let dead = legacy.is_none() && !pending && self.sandbox_unrecoverable();
         let rejected = self.remote_state.rejected.is_some();
         let waking = self.remote_state.waking;
+        // The shell is reconnecting by itself: a connection problem reads as a neutral status.
+        let auto = self.remote_state.auto_reconnect.filter(|_| {
+            legacy.is_none() && !pending && !rejected && !dead && !stopped && !reconnecting
+        });
         let noun = match self.cloud_noun() {
             Some("sandbox") => "Sandbox",
             _ => "Codespace",
@@ -1219,6 +1343,18 @@ impl Conversation {
                     content(0.45)
                 },
                 if waking { "loader" } else { "queue-pause" },
+            )
+        } else if let Some(auto) = auto {
+            let offline = auto == AutoReconnect::Offline;
+            (
+                if offline {
+                    "Offline".to_owned()
+                } else {
+                    format!("Reconnecting {}", noun.to_lowercase())
+                },
+                auto.text(&noun.to_lowercase()),
+                content(0.45),
+                if offline { "queue-pause" } else { "loader" },
             )
         } else if reconnecting {
             (

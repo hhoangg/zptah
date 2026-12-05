@@ -91,6 +91,7 @@ mod monos;
 mod mouse_exit_tests;
 #[cfg(target_os = "macos")]
 mod native_log;
+mod network_monitor;
 mod notes;
 mod notifications;
 mod os_reduce_motion;

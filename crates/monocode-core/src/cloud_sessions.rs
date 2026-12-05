@@ -1723,12 +1723,17 @@ impl CloudSessions {
                 Err(error)
             };
         }
+        // Every caller of this shared path is the user's own Stop (see `auto_reconnect`), so the
+        // flag is set BEFORE the backend call: no look that still reads Running while the stop
+        // runs can reconnect and clear it. A stop that did not happen takes it back.
+        self.note_user_stopped(cloud, true);
         let connection = self.close_connections_before_stop(cloud, None);
         let stopped = match backend.stop(&cloud.name) {
             // An instance that no longer exists (deleted by another process or by hand) is
             // as stopped as it can be, so this is not an error. The delete follows the same
             // rule; every caller of the shared stop path gets it.
             Err(error) if backend.is_missing_error(&error) => {
+                self.note_user_stopped(cloud, false);
                 self.mark_gone(cloud);
                 self.forget_stop(cloud);
                 Ok(None)
@@ -1738,12 +1743,15 @@ impl CloudSessions {
                 self.note_stop_accepted(cloud, connection);
                 Ok(warning)
             }
-            Err(error) => Err(match connection {
-                stopping::Connection::Closed(_) => format!(
-                    "{error} Its connection was closed first, so its sessions need Reconnect."
-                ),
-                _ => error,
-            }),
+            Err(error) => {
+                self.note_user_stopped(cloud, false);
+                Err(match connection {
+                    stopping::Connection::Closed(_) => format!(
+                        "{error} Its connection was closed first, so its sessions need Reconnect."
+                    ),
+                    _ => error,
+                })
+            }
         };
         self.invalidate_ref(cloud);
         // Whatever the outcome, an overview loaded before this call no longer says what is there.
@@ -2368,6 +2376,7 @@ impl StartupSummary {
     }
 }
 
+pub mod auto_reconnect;
 pub mod auto_stop;
 pub mod backend;
 pub mod claude_pin;
@@ -2409,6 +2418,8 @@ pub use startup::{
 };
 
 // These fixtures execute the Linux host scripts against local Unix paths.
+#[cfg(test)]
+mod auto_reconnect_tests;
 #[cfg(test)]
 mod auto_stop_tests;
 #[cfg(test)]

@@ -22,6 +22,9 @@ mod cloud_location_tests;
 mod cloud_move;
 mod cloud_move_api;
 mod cloud_picker;
+mod cloud_reconnect;
+#[cfg(test)]
+mod cloud_reconnect_tests;
 mod cloud_return_cleanup;
 mod cloud_start;
 #[cfg(test)]
@@ -836,6 +839,9 @@ pub(crate) struct Shell {
     auto_stop: monocode_core::cloud_sessions::auto_stop::AutoStop,
     auto_stop_epoch: std::time::Instant,
     _auto_stop_clock: gpui::Task<()>,
+    /// Cloud auto reconnect after a network loss, see `shell/cloud_reconnect.rs`.
+    auto_reconnect: cloud_reconnect::State,
+    _auto_reconnect_clock: gpui::Task<()>,
     /// Workspaces (`CloudRef::key`) whose auto-stop worker runs now.
     auto_stop_running: cloud_auto_stop::StoppingWorkspaces,
     /// Workspaces whose last automatic stop failed and was already shown in the error line.
@@ -1163,6 +1169,7 @@ impl Shell {
         let cloud = cloud::service(gh.clone(), remote.clone(), store.clone());
         let cloud_clock = cloud::refresh_loop(cx);
         let auto_stop_clock = cloud_auto_stop::clock(cx);
+        let auto_reconnect_clock = cloud_reconnect::clock(cx);
         let metadata: Vec<_> = summaries.iter().map(|s| (s.id, s.cwd.clone())).collect();
         let workspace = Workspace::restore(saved.as_deref(), &metadata, &cwd);
         monocode_core::cli::initialize(&workspace.preferences.binary_paths);
@@ -1374,6 +1381,8 @@ impl Shell {
             auto_stop: Default::default(),
             auto_stop_epoch: std::time::Instant::now(),
             _auto_stop_clock: auto_stop_clock,
+            auto_reconnect: cloud_reconnect::State::new(),
+            _auto_reconnect_clock: auto_reconnect_clock,
             auto_stop_running: cloud_auto_stop::StoppingWorkspaces::default(),
             auto_stop_failed: HashSet::new(),
             cloud_terminals: Vec::new(),
@@ -1954,7 +1963,28 @@ impl Shell {
         });
         self.observations.push(cx.subscribe(
             &view,
-            move |this, _, _: &crate::conversation::CloudResumed, cx| this.cloud_resumed(id, cx),
+            move |this, _, _: &crate::conversation::CloudResumed, cx| {
+                this.cloud_resumed(id, cx);
+                this.auto_reconnect_resumed(id, cx);
+            },
+        ));
+        self.observations.push(cx.subscribe(
+            &view,
+            move |this, _, _: &crate::conversation::CloudOnline, cx| {
+                this.auto_reconnect_online(id, cx)
+            },
+        ));
+        self.observations.push(cx.subscribe(
+            &view,
+            move |this, _, _: &crate::conversation::CloudReconnectCancelled, cx| {
+                this.auto_reconnect_cancelled(id, cx)
+            },
+        ));
+        self.observations.push(cx.subscribe(
+            &view,
+            move |this, _, event: &crate::conversation::CloudLinkLost, cx| {
+                this.auto_reconnect_lost(id, &event.0, cx)
+            },
         ));
         self.observations.push(cx.subscribe(
             &view,

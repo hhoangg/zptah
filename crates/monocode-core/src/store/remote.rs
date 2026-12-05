@@ -356,6 +356,8 @@ impl Store {
         crate::cloud_sessions::startup::forget_cloud_starts(self, cloud)?;
         // Updates for a Host that no longer exists would never be sent.
         self.clear_host_queue(cloud)?;
+        // A forgotten instance has no user stop to remember (best effort, the name is unique).
+        let _ = crate::cloud_sessions::auto_reconnect::clear_user_stopped(self, cloud);
         // The sandbox is gone: so is the record of the Docker account it lived in.
         if cloud.kind == CloudBackendKind::DockerSandbox {
             // A stale pin of a deleted sandbox is harmless, so a failure here is not an error.

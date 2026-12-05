@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 const MIN: u64 = 60;
 
-fn sandbox() -> CloudRef {
+pub(super) fn sandbox() -> CloudRef {
     CloudRef::sandbox("monoptah-1")
 }
 fn session(id: i64) -> SessionFacts {
@@ -323,13 +323,16 @@ impl Host for NoHost {
 }
 
 /// A sandbox backend that remembers its state and every call.
-struct Scripted {
+pub(super) struct Scripted {
     /// Set when `state` is read: the app gets busy while the backend answers.
     on_state: Mutex<Option<Arc<AtomicBool>>>,
     state: Mutex<String>,
     calls: Mutex<Vec<String>>,
     /// When set, `stop` fails with this text and the workspace keeps running.
     stop_error: Mutex<Option<String>>,
+    /// The store `stop` reads the user-stop flag from, and what it saw there.
+    pub(super) store: Mutex<Option<Arc<Mutex<Store>>>>,
+    pub(super) flag_at_stop: Mutex<Option<bool>>,
 }
 impl Scripted {
     fn new(state: &str) -> Arc<Self> {
@@ -338,18 +341,20 @@ impl Scripted {
             state: Mutex::new(state.into()),
             calls: Mutex::new(vec![]),
             stop_error: Mutex::new(None),
+            store: Mutex::new(None),
+            flag_at_stop: Mutex::new(None),
         })
     }
-    fn fail_stop(&self, error: &str) {
+    pub(super) fn fail_stop(&self, error: &str) {
         *self.stop_error.lock().unwrap() = Some(error.into());
     }
     fn on_state(&self, flag: Arc<AtomicBool>) {
         *self.on_state.lock().unwrap() = Some(flag);
     }
-    fn calls(&self) -> Vec<String> {
+    pub(super) fn calls(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
     }
-    fn stops(&self) -> usize {
+    pub(super) fn stops(&self) -> usize {
         self.calls()
             .iter()
             .filter(|c| c.starts_with("stop"))
@@ -388,6 +393,13 @@ impl CloudBackend for Scripted {
     }
     fn stop(&self, name: &str) -> Result<(), String> {
         self.calls.lock().unwrap().push(format!("stop {name}"));
+        if let Some(store) = self.store.lock().unwrap().as_ref() {
+            let seen = super::auto_reconnect::is_user_stopped(
+                &store.lock().unwrap(),
+                &CloudRef::sandbox(name),
+            );
+            *self.flag_at_stop.lock().unwrap() = Some(seen);
+        }
         if let Some(error) = self.stop_error.lock().unwrap().clone() {
             return Err(error);
         }
@@ -414,11 +426,12 @@ impl CloudBackend for Scripted {
     }
 }
 
-fn world(state: &str, with_session: bool) -> (CloudSessions, Arc<Scripted>) {
+pub(super) fn world(state: &str, with_session: bool) -> (CloudSessions, Arc<Scripted>) {
     let store = Arc::new(Mutex::new(
         Store::open(std::path::Path::new(":memory:")).unwrap(),
     ));
     let backend = Scripted::new(state);
+    *backend.store.lock().unwrap() = Some(store.clone());
     let svc =
         CloudSessions::new(Arc::new(NoGh), Arc::new(NoHost), store).with_backend(backend.clone());
     if with_session {

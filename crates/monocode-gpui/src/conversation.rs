@@ -36,7 +36,9 @@ pub(crate) use cloud_move::{CancelCloudMove, ContinueInCloud, MOVE_PAUSED, MoveO
 mod cloud_panel;
 pub(crate) mod cloud_usage;
 mod remote;
-pub(crate) use remote::CloudResumed;
+pub(crate) use remote::{
+    AutoReconnect, CloudLinkLost, CloudOnline, CloudReconnectCancelled, CloudResumed,
+};
 pub(crate) mod remote_plans;
 mod response_menu;
 #[cfg(test)]

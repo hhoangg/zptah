@@ -59,6 +59,32 @@ pub(crate) async fn reconnect(
         .await
 }
 
+/// The automatic reconnect: like [`reconnect`] but only for an instance that is already
+/// running (`CloudApi::connect_if_running`); a stopped one is `Err(NOT_RUNNING)` and nothing
+/// is started. `Ok(true)` when connected.
+pub(crate) async fn connect_if_running(
+    store: Database,
+    id: i64,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    progress: async_channel::Sender<String>,
+    cx: &mut AsyncApp,
+) -> Result<bool, String> {
+    cx.background_executor()
+        .spawn(async move {
+            let api = CloudApi::shared(&store)?;
+            api.connect_if_running(
+                id,
+                &store,
+                &mut |line| {
+                    let _ = progress.send_blocking(line.to_string());
+                },
+                &cancel,
+            )
+            .map(|()| true)
+        })
+        .await
+}
+
 /// [`reconnect`] for a worker thread: BLOCKS, for minutes. It goes through the shared
 /// [`CloudApi`], whose in-flight set is the one the Reconnect button uses, so two callers never
 /// run the sandbox flow of the same sandbox at once.

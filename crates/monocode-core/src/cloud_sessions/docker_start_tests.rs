@@ -2953,6 +2953,46 @@ fn a_user_reconnect_resumes_a_stopped_sandbox_and_restores_everything() {
 }
 
 #[test]
+fn the_automatic_connect_never_resumes_a_stopped_sandbox_and_a_running_one_connects() {
+    use super::auto_reconnect::NOT_RUNNING;
+    let (fx, id, name) = started();
+    fx.sbx.set_state(&sandbox_id(&fx), "stopped");
+    fx.reset();
+    let error = fx
+        .svc
+        .reconnect_sandbox_connect_only(id, &mut |_| {}, &AtomicBool::new(false))
+        .unwrap_err();
+    assert_eq!(error, NOT_RUNNING);
+    // Nothing was run in the sandbox, nothing resumed, no tunnel paired.
+    assert!(fx.shell.calls().is_empty());
+    assert_eq!(
+        fx.sbx.count("create") + fx.sbx.count("stop") + fx.sbx.count("rm"),
+        0
+    );
+    assert!(fx
+        .host
+        .log
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|l| !l.starts_with("connect")));
+    // The same call on a running sandbox connects, and a user stop recorded before is kept.
+    fx.sbx.set_state(&sandbox_id(&fx), "running");
+    let cloud = super::CloudRef::sandbox(name);
+    fx.svc.note_user_stopped(&cloud, true);
+    fx.svc
+        .reconnect_sandbox_connect_only(id, &mut |_| {}, &AtomicBool::new(false))
+        .unwrap();
+    assert!(
+        fx.svc.user_stopped(&cloud),
+        "an automatic connect is not the user's resume"
+    );
+    // The user's own reconnect clears it.
+    fx.reconnect(id).0.unwrap();
+    assert!(!fx.svc.user_stopped(&cloud));
+}
+
+#[test]
 fn a_reconnect_of_a_running_sandbox_works_too_and_a_public_repo_skips_the_credential() {
     let (fx, id, _) = started();
     let mut public = config();
