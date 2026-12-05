@@ -19,7 +19,7 @@ use super::look;
 use super::model::{DockPresentation, Seat, SeatId};
 use super::motion::{Reduced, SeatMotions, SeatPose};
 use super::placement::{
-    AVATAR, DOCK_W, Edge, FLARE, HANDLE_ZONE, PADDING, PITCH, Rect, SHAPE_PAD, SIDE_PAD, SLOT,
+    self, AVATAR, DOCK_W, Edge, FLARE, HANDLE_ZONE, PITCH, Rect, SHAPE_PAD, SIDE_PAD, SLOT,
 };
 use super::status::{Badge, DockState};
 use crate::monos::avatar::avatar_fill;
@@ -567,7 +567,7 @@ impl Render for DockView {
         let s = self.scale;
         let flare = FLARE * s;
         let zone = HANDLE_ZONE * s;
-        let content_h = (keys.len() as f32 * PITCH + PADDING - FLARE - HANDLE_ZONE).max(0.) * s;
+        let content_h = placement::seat_content_height(keys.len(), s);
         let edge = self.edge;
         let radius = look::SHAPE_RADIUS * s;
         // The one shape: the band with a flare at each end, in the dock fill.
@@ -670,7 +670,7 @@ impl Render for DockView {
                 }),
             );
         // The column scrolls inside the window when the seats do not fit the
-        // work area (6.1.1). The window never grows past the work area.
+        // work area (6.1.1). The window is capped at the panel's height and the work area.
         let column = div()
             .id("dock-column")
             .absolute()
@@ -695,6 +695,66 @@ impl Render for DockView {
                     .flex_none()
                     .children(seats),
             );
+        // The seats fade into the dock fill at an end that can scroll further.
+        // A bare canvas has no hitbox, so the pointer passes through to the seats.
+        let view_h = placement::seat_view_height(window.viewport_size().height.as_f32(), s);
+        let max = placement::max_scroll(content_h, view_h);
+        let scroll = placement::clamp_scroll(-self.scroll.offset().y.as_f32(), max);
+        let (fade_top, fade_bottom) = placement::fade_ends(scroll, max);
+        let fade_h = placement::SEAT_FADE * s;
+        // The inner side (away from the screen edge) has the shape's rounded
+        // corners right at the ends of the band, so the overlay rounds the same
+        // corner and never paints fill into the empty area outside it.
+        // The width comes from the paint bounds (the shape's width), not the
+        // window, which is narrower than the shape while auto-hide slides it.
+        let corner_h = (window.viewport_size().height.as_f32() - 2. * flare) / 2.;
+        let fade = |top: bool| {
+            let solid = look::dock_fill();
+            let clear = gpui::Hsla { a: 0., ..solid };
+            let (from, to) = if top { (solid, clear) } else { (clear, solid) };
+            let paint = canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let corner = px(radius
+                        .min(bounds.size.width.as_f32() - flare)
+                        .min(corner_h)
+                        .max(0.));
+                    let mut corners = gpui::Corners::<gpui::Pixels>::default();
+                    match (top, edge) {
+                        (true, Edge::Right) => corners.top_left = corner,
+                        (true, Edge::Left) => corners.top_right = corner,
+                        (false, Edge::Right) => corners.bottom_left = corner,
+                        (false, Edge::Left) => corners.bottom_right = corner,
+                    }
+                    window.paint_quad(
+                        gpui::fill(
+                            bounds,
+                            gpui::linear_gradient(
+                                180.,
+                                gpui::linear_color_stop(from, 0.),
+                                gpui::linear_color_stop(to, 1.),
+                            ),
+                        )
+                        .corner_radii(corners),
+                    );
+                },
+            )
+            .size_full();
+            let name = if top {
+                "dock-fade-top"
+            } else {
+                "dock-fade-bottom"
+            };
+            div()
+                .debug_selector(move || name.into())
+                .absolute()
+                .left(px(0.))
+                .right(px(0.))
+                .h(px(fade_h))
+                .when(top, |d| d.top(px(flare)))
+                .when(!top, |d| d.bottom(px(zone)))
+                .child(paint)
+        };
         // The press, drag and menu belong to the whole dock, handle included.
         let body = div()
             .id("dock-body")
@@ -749,6 +809,8 @@ impl Render for DockView {
             .child(shape)
             .child(arc_zone)
             .child(column)
+            .when(fade_top, |d| d.child(fade(true)))
+            .when(fade_bottom, |d| d.child(fade(false)))
             .child(handle)
             .child(self.drag_moves(cx))
             .into_any_element();
@@ -1062,6 +1124,33 @@ mod tests {
         let (_view, cx) = cx.add_window_view(|_, _| DockView::new(sink, presentation(&inputs), 1.));
         let first = cx.debug_bounds("dock-seat-0").unwrap();
         assert_eq!(first.size.height, gpui::px(SLOT));
+    }
+
+    #[gpui::test]
+    fn the_edge_fades_show_only_at_an_end_that_can_scroll(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let inputs: Vec<SeatInput> = (0..40)
+            .map(|i| input(&i.to_string(), SeatFlags::default()))
+            .collect();
+        let (sink, _) = sink();
+        let scroll = ScrollHandle::new();
+        let handle = scroll.clone();
+        let (_view, cx) = cx.add_window_view(|_, _| {
+            DockView::new(sink, presentation(&inputs), 1.).with_scroll_handle(handle)
+        });
+        assert!(cx.debug_bounds("dock-fade-top").is_none());
+        assert!(cx.debug_bounds("dock-fade-bottom").is_some());
+        scroll.set_offset(gpui::point(px(0.), px(-2. * PITCH)));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("dock-fade-top").is_some());
+        assert!(cx.debug_bounds("dock-fade-bottom").is_some());
+        let max = scroll.max_offset().y.as_f32();
+        scroll.set_offset(gpui::point(px(0.), px(-max)));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("dock-fade-top").is_some());
+        assert!(cx.debug_bounds("dock-fade-bottom").is_none());
     }
 
     #[gpui::test]

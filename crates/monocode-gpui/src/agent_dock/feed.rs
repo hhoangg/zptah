@@ -189,7 +189,7 @@ pub(crate) fn plan(
 mod tests {
     use super::*;
     use crate::agent_dock::displays::DisplayKey;
-    use crate::agent_dock::placement::{DOCK_W, Edge, PADDING, PITCH};
+    use crate::agent_dock::placement::{DOCK_W, Edge, PADDING, PANEL_HEIGHT, PITCH};
     use crate::agent_dock::status::SeatFlags;
 
     fn snap(id: &str) -> SeatSnapshot {
@@ -450,9 +450,9 @@ mod tests {
     }
 
     #[test]
-    fn plan_caps_the_height_at_the_work_area() {
+    fn plan_caps_the_height_at_the_panel_height() {
         let prefs = DockPrefs::default();
         let p = plan(&prefs, &[display(1, true)], Some(1), 100).unwrap();
-        assert_eq!(p.rect.h, 776.);
+        assert_eq!(p.rect.h, PANEL_HEIGHT);
     }
 }
