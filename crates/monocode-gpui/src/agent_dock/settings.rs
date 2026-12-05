@@ -93,6 +93,11 @@ pub(crate) struct DockPrefs {
     /// Tuck the dock against its edge while the pointer is away (spec 9, 10.3).
     #[serde(deserialize_with = "read_false")]
     pub agent_dock_autohide: bool,
+    /// Keep a thin strip at the edge while the dock is tucked (macOS). Off: the
+    /// tucked dock is fully hidden and the pointer resting at the edge brings
+    /// it back.
+    #[serde(deserialize_with = "read_false")]
+    pub agent_dock_edge_strip: bool,
     #[serde(deserialize_with = "read_offsets")]
     pub agent_dock_offsets: Vec<DisplayOffset>,
 }
@@ -107,6 +112,7 @@ impl Default for DockPrefs {
             agent_dock_hide_fullscreen: true,
             agent_dock_hide_capture: false,
             agent_dock_autohide: false,
+            agent_dock_edge_strip: false,
             agent_dock_offsets: Vec::new(),
         }
     }
@@ -333,6 +339,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(p, DockPrefs::default());
+    }
+
+    #[test]
+    fn the_edge_strip_is_off_by_default_and_round_trips() {
+        assert!(!DockPrefs::default().agent_dock_edge_strip);
+        let on: DockPrefs = serde_json::from_str(r#"{"agent_dock_edge_strip": true}"#).unwrap();
+        assert!(on.agent_dock_edge_strip);
+        let json = serde_json::to_value(&on).unwrap();
+        assert_eq!(json["agent_dock_edge_strip"], serde_json::Value::Bool(true));
+        let bad: DockPrefs = serde_json::from_str(r#"{"agent_dock_edge_strip": 1}"#).unwrap();
+        assert!(!bad.agent_dock_edge_strip);
     }
 
     #[test]

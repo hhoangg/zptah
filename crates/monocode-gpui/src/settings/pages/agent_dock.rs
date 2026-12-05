@@ -132,6 +132,23 @@ impl SettingsView {
                 )],
             ),
             self.row(
+                Some("agent-dock-edge-strip"),
+                false,
+                "Show edge strip when hidden",
+                Some(
+                    "Keep a thin strip at the edge while the dock is tucked. Off: the dock disappears completely and comes back when the pointer rests at the edge."
+                        .into(),
+                ),
+                vec![self.toggle(
+                    "agent-dock-edge-strip",
+                    "Show edge strip when hidden",
+                    prefs.agent_dock_edge_strip,
+                    false,
+                    cx,
+                    |this, on, cx| this.update(cx, |p| p.dock.agent_dock_edge_strip = on),
+                )],
+            ),
+            self.row(
                 Some("agent-dock-reset"),
                 false,
                 "Reset position",
