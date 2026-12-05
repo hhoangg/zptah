@@ -84,11 +84,6 @@ pub fn plan(
     Ok(plan)
 }
 
-/// True when the cloud listing names sandbox `name` and it is not already deleted.
-pub fn is_listed(listed: &[SandboxInfo], name: &str) -> bool {
-    find(listed, name).is_some()
-}
-
 fn find<'a>(listed: &'a [SandboxInfo], name: &str) -> Option<&'a SandboxInfo> {
     listed
         .iter()

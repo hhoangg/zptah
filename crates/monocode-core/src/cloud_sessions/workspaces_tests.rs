@@ -1426,40 +1426,39 @@ fn sandboxes_are_listed_as_the_projects_docker_account_not_the_machine_login() {
 }
 
 #[test]
-fn a_recorded_sandbox_the_cloud_no_longer_lists_is_forgotten_but_only_after_a_good_listing() {
+fn a_good_listing_without_a_recorded_sandbox_deletes_none_of_its_records() {
     let fx = full();
     use_account(&fx, "acctone");
-    let gone = CloudRef::sandbox("monoptah-fix-login-a1b2c3");
+    let missing = CloudRef::sandbox("monoptah-fix-login-a1b2c3");
     let kept = CloudRef::sandbox("monoptah-acct-a11111");
-    {
-        let store = fx.store.lock().unwrap();
-        for name in [&gone.name, &kept.name] {
-            crate::sandboxes::account::pin(&store, name, Some("acctone")).unwrap();
-        }
-    }
+    crate::sandboxes::account::pin(&fx.store.lock().unwrap(), &missing.name, Some("acctone"))
+        .unwrap();
+    crate::sandboxes::account::pin(&fx.store.lock().unwrap(), &kept.name, Some("acctone")).unwrap();
+    add_session(&fx.store, PROJECT, &missing);
     add_session(&fx.store, PROJECT, &kept);
     {
         let mut boxes = fx.sbx.boxes.lock().unwrap();
         boxes.clear();
         boxes.push(bx_in("acctone", "sbx_a", &kept.name, "running"));
     }
-    // The listing fails: nothing is known, nothing is dropped.
-    fx.sbx.ls_fail.lock().unwrap().insert(
-        Some("acctone".to_owned()),
-        sbx_fail("network is unreachable"),
+    let before = (
+        fx.svc.cloud_sessions_for(PROJECT).unwrap().len(),
+        fx.store.lock().unwrap().remote_projects().unwrap().len(),
     );
     fx.svc.workspaces_overview(PROJECT, true);
-    let pinned = |name: &str| {
-        crate::sandboxes::account::pinned_names(&fx.store.lock().unwrap(), "acctone")
-            .unwrap()
-            .contains(&name.to_owned())
-    };
-    assert!(pinned(&gone.name) && pinned(&kept.name));
-    // A good listing without the sandbox drops its records and leaves the listed one.
-    fx.sbx.ls_fail.lock().unwrap().clear();
-    fx.svc.workspaces_overview(PROJECT, true);
-    assert!(!pinned(&gone.name));
-    assert!(pinned(&kept.name));
+    let store = fx.store.lock().unwrap();
+    let pinned = crate::sandboxes::account::pinned_names(&store, "acctone").unwrap();
+    assert!(pinned.contains(&missing.name) && pinned.contains(&kept.name));
+    drop(store);
+    let after = (
+        fx.svc.cloud_sessions_for(PROJECT).unwrap().len(),
+        fx.store.lock().unwrap().remote_projects().unwrap().len(),
+    );
+    assert_eq!(
+        before, after,
+        "the listing must not delete projects or sessions"
+    );
+    assert!(before.0 >= 2);
 }
 
 #[test]
