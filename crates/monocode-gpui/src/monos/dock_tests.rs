@@ -232,6 +232,167 @@ mod hidden_edge {
         assert!(!dock.read_with(cx, |d, _| d.dock_visible_for_test()));
     }
 
+    /// A world whose dock tucks by the leave delay and the spring, on the
+    /// executor clock, on a platform that hides a tucked dock iff `hides`.
+    fn tucking(hides: bool, cx: &mut TestAppContext) -> (Entity<AgentDock>, FakeEdge) {
+        let w = world(cx, "codex");
+        let dock = start(&w, on(), cx);
+        let fake = FakeEdge::default();
+        fake.hides.set(hides);
+        let platform = fake.platform();
+        dock.update(cx, |d, cx| d.tuck_animated_for_test(platform, cx));
+        cx.run_until_parked();
+        (dock, fake)
+    }
+
+    #[gpui::test]
+    fn on_macos_the_dock_goes_the_frame_it_slides_out_and_never_draws_a_strip(
+        cx: &mut TestAppContext,
+    ) {
+        let (dock, fake) = tucking(true, cx);
+        let mut first_out = None;
+        for frame in 0..600 {
+            run_for(FRAME, cx);
+            let (progress, hidden, strip) = dock.read_with(cx, |d, _| {
+                (
+                    d.progress_for_test(),
+                    d.edge_hidden_for_test(),
+                    d.strip_for_test(),
+                )
+            });
+            assert!(!strip, "no strip frame is ever drawn (frame {frame})");
+            if first_out.is_none() && progress >= 1. {
+                first_out = Some(frame);
+                assert_eq!(phase(&dock, cx), Phase::Tucking, "still settling");
+                assert!(hidden, "ordered out on the frame the slide ends");
+                assert!(!dock.read_with(cx, |d, _| d.dock_visible_for_test()));
+                assert_eq!(fake.installs.get(), 1);
+            } else if first_out.is_none() {
+                assert!(!hidden, "visible while it slides (frame {frame})");
+            } else {
+                assert!(hidden, "stays hidden through the settle");
+            }
+        }
+        assert!(first_out.is_some(), "the dock slid out");
+        assert_eq!(phase(&dock, cx), Phase::Tucked);
+    }
+
+    #[gpui::test]
+    fn on_a_platform_that_does_not_hide_the_dock_keeps_its_strip_and_is_never_ordered_out(
+        cx: &mut TestAppContext,
+    ) {
+        let (dock, fake) = tucking(false, cx);
+        let mut drawn_at_one = false;
+        for _ in 0..600 {
+            run_for(FRAME, cx);
+            assert!(dock.read_with(cx, |d, _| d.strip_for_test()));
+            assert!(!dock.read_with(cx, |d, _| d.edge_hidden_for_test()));
+            drawn_at_one |= dock.read_with(cx, |d, _| d.progress_for_test()) >= 1.;
+        }
+        assert!(drawn_at_one);
+        assert_eq!(phase(&dock, cx), Phase::Tucked);
+        assert!(dock.read_with(cx, |d, _| d.dock_visible_for_test()));
+        assert_eq!(fake.installs.get(), 0);
+    }
+
+    #[gpui::test]
+    fn a_dock_hidden_on_macos_slides_back_in_on_reveal(cx: &mut TestAppContext) {
+        let (dock, fake) = tucking(true, cx);
+        run_for(Duration::from_secs(3), cx);
+        assert_eq!(phase(&dock, cx), Phase::Tucked);
+        assert!(dock.read_with(cx, |d, _| d.edge_hidden_for_test()));
+        fake.feed(INSIDE.0, INSIDE.1);
+        cx.run_until_parked();
+        run_for(REVEAL_DWELL + Duration::from_millis(32), cx);
+        assert_ne!(phase(&dock, cx), Phase::Tucked);
+        assert!(!dock.read_with(cx, |d, _| d.edge_hidden_for_test()));
+        assert!(dock.read_with(cx, |d, _| d.dock_visible_for_test()));
+        assert!(!dock.read_with(cx, |d, _| d.strip_for_test()), "slides in");
+        assert!(dock.read_with(cx, |d, _| d.progress_for_test()) < 1.);
+    }
+
+    #[gpui::test]
+    fn on_macos_a_watch_that_cannot_install_leaves_the_strip_and_a_visible_dock(
+        cx: &mut TestAppContext,
+    ) {
+        let w = world(cx, "codex");
+        let dock = start(&w, on(), cx);
+        let fake = FakeEdge::default();
+        fake.fail_watch.set(true);
+        let platform = fake.platform();
+        dock.update(cx, |d, cx| d.tuck_animated_for_test(platform, cx));
+        cx.run_until_parked();
+        for _ in 0..300 {
+            run_for(FRAME, cx);
+        }
+        assert_eq!(phase(&dock, cx), Phase::Tucked);
+        assert!(dock.read_with(cx, |d, _| d.strip_for_test()), "fallback");
+        assert!(!dock.read_with(cx, |d, _| d.edge_hidden_for_test()));
+        assert!(dock.read_with(cx, |d, _| d.dock_visible_for_test()));
+        assert_eq!(fake.installs.get(), 0);
+    }
+
+    #[gpui::test]
+    fn a_failed_install_is_not_retried_on_every_spring_step(cx: &mut TestAppContext) {
+        let w = world(cx, "codex");
+        let dock = start(&w, on(), cx);
+        let fake = FakeEdge::default();
+        fake.fail_watch.set(true);
+        let platform = fake.platform();
+        dock.update(cx, |d, cx| d.tuck_animated_for_test(platform, cx));
+        cx.run_until_parked();
+        for _ in 0..300 {
+            run_for(FRAME, cx);
+        }
+        // One attempt over the whole settle, not one per spring step.
+        assert_eq!(fake.attempts.get(), 1, "the failure is remembered");
+        // Nothing was installed: a later change of the zone (the key) is what
+        // tries again.
+        fake.fail_watch.set(false);
+        run_for(Duration::from_secs(1), cx);
+        assert_eq!(fake.installs.get(), 0, "no retry for the same key");
+        assert_eq!(fake.attempts.get(), 1);
+        fake.layout.set((
+            crate::agent_dock::placement::Rect::new(0., -180., 1440., 900.),
+            1080.,
+        ));
+        dock.update(cx, |d, cx| d.edge_sync(cx));
+        assert_eq!(fake.installs.get(), 1, "a new key tries again");
+        assert!(dock.read_with(cx, |d, _| d.edge_hidden_for_test()));
+    }
+
+    #[gpui::test]
+    fn a_rearm_that_fails_after_a_layout_change_pushes_the_strip_pose(cx: &mut TestAppContext) {
+        let w = world(cx, "codex");
+        let dock = start(&w, on(), cx);
+        let fake = FakeEdge::default();
+        let platform = fake.platform();
+        dock.update(cx, |d, cx| d.tuck_animated_for_test(platform, cx));
+        cx.run_until_parked();
+        for _ in 0..300 {
+            run_for(FRAME, cx);
+        }
+        assert!(dock.read_with(cx, |d, _| d.edge_hidden_for_test()));
+        assert!(!dock.read_with(cx, |d, _| d.strip_for_test()));
+        let before = dock.read_with(cx, |d, _| d.pushed_poses_for_test().len());
+        // The layout changes and the new watch cannot be installed.
+        fake.fail_watch.set(true);
+        fake.layout.set((
+            crate::agent_dock::placement::Rect::new(0., -180., 1440., 900.),
+            1080.,
+        ));
+        fake.fire_screens();
+        cx.run_until_parked();
+        assert!(!dock.read_with(cx, |d, _| d.edge_hidden_for_test()));
+        assert!(dock.read_with(cx, |d, _| d.dock_visible_for_test()));
+        let pushed = dock.read_with(cx, |d, _| d.pushed_poses_for_test());
+        assert_eq!(pushed.len(), before + 1, "the flip pushed the pose");
+        assert!(
+            pushed.last().unwrap().strip,
+            "the pushed pose has the strip"
+        );
+    }
+
     #[gpui::test]
     fn pointer_moves_outside_the_zone_wake_nothing(cx: &mut TestAppContext) {
         let (dock, fake) = tucked(cx);

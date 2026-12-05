@@ -516,7 +516,7 @@ impl AgentDock {
         };
         self.geometry = Some(geometry);
         self.autohide_enable(prefs.agent_dock_autohide, cx);
-        // The strip setting or the geometry may have changed with no tuck change.
+        // The geometry may have changed with no tuck change.
         self.edge_sync(cx);
         // The rect is relative to its display, so another display reopens.
         if self.window.is_some() && self.window_display != display {

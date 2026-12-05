@@ -28,6 +28,9 @@ pub(crate) struct TuckPose {
     pub edge: Edge,
     /// The full dock width, which the column keeps while the window shrinks.
     pub dock_w: f32,
+    /// Draw the edge strip while tucked. Off when the dock slides straight off
+    /// the screen edge and its window is ordered out, so no strip frame shows.
+    pub strip: bool,
 }
 
 impl Default for TuckPose {
@@ -37,6 +40,7 @@ impl Default for TuckPose {
             progress: 0.,
             edge: Edge::Right,
             dock_w: 0.,
+            strip: true,
         }
     }
 }
@@ -123,7 +127,7 @@ impl TuckLayer {
                     .child(column),
             );
         }
-        if progress > 0. {
+        if progress > 0. && pose.strip {
             let mut strip = div()
                 .debug_selector(|| "dock-strip".into())
                 .absolute()
@@ -221,6 +225,7 @@ mod tests {
             progress: 1.,
             edge: Edge::Right,
             dock_w: DOCK_W,
+            strip: true,
         }
     }
 
@@ -237,6 +242,22 @@ mod tests {
         assert_eq!(*seen.borrow(), vec![true]);
         cx.simulate_mouse_move(point(px(-50.), px(-50.)), None, Modifiers::default());
         assert_eq!(*seen.borrow(), vec![true, false]);
+    }
+
+    #[gpui::test]
+    fn without_the_strip_pose_no_strip_bar_is_drawn_at_any_progress(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        for progress in [0.4, 1.] {
+            let pose = TuckPose {
+                progress,
+                strip: false,
+                ..tucked()
+            };
+            let (_, mut cx) = view(pose, cx);
+            assert!(cx.debug_bounds("dock-strip").is_none(), "{progress}");
+        }
+        let (_, mut cx) = view(tucked(), cx);
+        assert!(cx.debug_bounds("dock-strip").is_some(), "strip on: drawn");
     }
 
     #[gpui::test]
