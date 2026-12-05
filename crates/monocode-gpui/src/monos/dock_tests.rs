@@ -345,6 +345,16 @@ mod hidden_edge {
         assert_eq!(fake.installs.get(), 2, "converted again");
         assert_eq!(fake.removals.get(), 1, "the old monitors are gone");
         assert!(dock.read_with(cx, |d, _| d.edge_hidden_for_test()));
+        // The zone is now at AppKit y 360..=960: the old place does not enter.
+        fake.feed(INSIDE.0, INSIDE.1);
+        cx.run_until_parked();
+        run_for(REVEAL_DWELL + Duration::from_millis(32), cx);
+        assert_eq!(phase(&dock, cx), Phase::Tucked, "the old zone is dead");
+        // A move into the new zone enters, and the dwell reveals the dock.
+        fake.feed(INSIDE.0, 500.);
+        cx.run_until_parked();
+        run_for(REVEAL_DWELL + Duration::from_millis(32), cx);
+        assert_ne!(phase(&dock, cx), Phase::Tucked, "the new zone reveals");
     }
 
     #[gpui::test]
