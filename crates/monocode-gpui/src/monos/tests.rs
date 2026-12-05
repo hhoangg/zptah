@@ -1119,6 +1119,104 @@ fn errored_user_message_still_blocks_later_messages(cx: &mut TestAppContext) {
     });
 }
 
+/// A user message and a report that both failed, then a typed one behind them, on a chat whose
+/// account no longer exists (so nothing here starts a provider).
+fn held_queue(m: &mut Monos, id: &str, cx: &mut Context<Monos>) {
+    m.chats[id].update(cx, |chat, _| {
+        chat.settings.account.id = "gone-account".into();
+    });
+    let outbox = &mut m.roster.get_mut(id).unwrap().outbox;
+    for (key, internal, error) in [
+        ("failed", false, Some("oauth_org_not_allowed")),
+        ("report", true, Some("Codex exited")),
+        ("continue", false, None),
+    ] {
+        outbox.push(Message {
+            id: key.into(),
+            text: key.into(),
+            internal,
+            sent_at: None,
+            error: error.map(Into::into),
+            attachments: Vec::new(),
+        });
+        m.persisted_messages.insert(key.into());
+    }
+}
+
+fn errors(m: &Monos, id: &str) -> Vec<(String, Option<String>)> {
+    let outbox = &m.roster.get(id).unwrap().outbox;
+    outbox
+        .iter()
+        .map(|q| (q.id.clone(), q.error.clone()))
+        .collect()
+}
+
+#[gpui::test]
+fn a_new_account_or_model_retries_the_failed_message_that_held_the_queue(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    s.manager.update(cx, |m, cx| {
+        held_queue(m, &s.id, cx);
+        m.dispatch_limit = Some(50);
+        // The first sight of a chat only records its route.
+        m.routes.remove(&s.id);
+        m.route_observed(&s.id, cx);
+        assert!(
+            m.next_message(&s.id, false).is_none(),
+            "held behind the failure"
+        );
+        // Seen again on the same route: nothing to retry.
+        m.route_observed(&s.id, cx);
+        assert_eq!(
+            errors(m, &s.id)[0].1.as_deref(),
+            Some("oauth_org_not_allowed")
+        );
+        // The user picks another account (or model): the failed message runs again.
+        m.chats[&s.id].update(cx, |chat, _| {
+            chat.settings.account.id = "other-account".into();
+        });
+        m.route_observed(&s.id, cx);
+        assert_eq!(
+            errors(m, &s.id),
+            [
+                ("failed".to_owned(), None),
+                ("report".to_owned(), Some("Codex exited".to_owned())),
+                ("continue".to_owned(), None),
+            ],
+            "the user's failed message is retried; a failed report keeps its Retry"
+        );
+        assert_eq!(
+            m.next_message(&s.id, false).map(|q| q.id).as_deref(),
+            Some("failed"),
+            "retried first, in order"
+        );
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_phone_send_behind_a_failed_message_retries_it_instead_of_waiting_silently(
+    cx: &mut TestAppContext,
+) {
+    let s = setup(cx);
+    s.manager.update(cx, |m, cx| {
+        held_queue(m, &s.id, cx);
+        m.dispatch_limit = Some(50);
+        m.mobile_send(&s.id, "go on".into(), Vec::new(), cx)
+            .unwrap();
+        let queue = errors(m, &s.id);
+        assert_eq!(queue.len(), 4, "{queue:?}");
+        assert_eq!(queue[0], ("failed".to_owned(), None));
+        assert_eq!(queue[1].1.as_deref(), Some("Codex exited"));
+    });
+    cx.run_until_parked();
+    s.manager.update(cx, |m, _| {
+        assert_eq!(
+            m.next_message(&s.id, false).map(|q| q.id).as_deref(),
+            Some("failed")
+        );
+    });
+}
+
 #[gpui::test]
 fn dispatch_to_a_missing_account_settles_instead_of_looping(cx: &mut TestAppContext) {
     let s = setup(cx);

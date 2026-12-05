@@ -5939,6 +5939,61 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_remote_edit_refuses_an_account_of_another_provider(cx: &mut gpui::TestAppContext) {
+        use monocode_core::provider::Kind;
+        let (window, _, _) = super::super::tests::window(cx);
+        let (id, _) = new_mono(&window, cx);
+        let (claude, codex) = cx.update(|cx| {
+            if crate::accounts::get(cx).is_none() {
+                let store: crate::runtime::Database = std::sync::Arc::new(std::sync::Mutex::new(
+                    monocode_core::store::Store::open(std::path::Path::new(":memory:")).unwrap(),
+                ));
+                crate::accounts::install(store, cx);
+            }
+            crate::accounts::get(cx).unwrap().update(cx, |center, _| {
+                (
+                    center.book.add(Kind::Claude, "Work").unwrap().id,
+                    center.book.add(Kind::Codex, "Personal").unwrap().id,
+                )
+            })
+        });
+        let update = |cx: &mut gpui::TestAppContext, subsessions: Value| {
+            window
+                .update(cx, |shell, window, cx| {
+                    ask(
+                        shell,
+                        window,
+                        cx,
+                        &web(None, None),
+                        "mono.update",
+                        json!({"monoId": id, "subsessions": subsessions}),
+                    )
+                })
+                .unwrap()
+        };
+        assert_eq!(
+            update(cx, json!({"harness": "claude", "account": codex})),
+            Some(Err(Failure::from(
+                "That is a Codex account; choose a Claude Code account"
+            )))
+        );
+        let kept = |cx: &mut gpui::TestAppContext| {
+            window
+                .update(cx, |shell, _, cx| {
+                    let monos = shell.monos.clone().unwrap();
+                    monos.read(cx).roster.get(&id).unwrap().subsessions.clone()
+                })
+                .unwrap()
+        };
+        assert_eq!(kept(cx), None, "nothing was written");
+        assert_eq!(
+            update(cx, json!({"harness": "claude", "account": claude})),
+            Some(Ok(Value::Null))
+        );
+        assert_eq!(kept(cx).and_then(|s| s.account), Some(claude));
+    }
+
+    #[gpui::test]
     fn the_mono_profile_reports_the_new_settings_and_a_browser_that_names_no_path_or_id(
         cx: &mut gpui::TestAppContext,
     ) {

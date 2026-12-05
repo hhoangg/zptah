@@ -374,6 +374,9 @@ pub(crate) struct Monos {
     #[cfg(test)]
     dispatch_limit: Option<usize>,
     inflight: HashMap<String, Message>,
+    /// Each chat's provider, model and account as last seen: a change retries the user's
+    /// failed messages on the new route (see `route_observed`).
+    routes: HashMap<String, crate::conversation::MonoRoute>,
     /// This desktop as a primary: its links to the owner's other desktops.
     pub(crate) peer: peer_primary::PeerPrimary,
     /// What this desktop, as an executor, has pushed to its peers (memory only).
@@ -896,6 +899,7 @@ impl Monos {
             #[cfg(test)]
             dispatch_limit: None,
             inflight: HashMap::new(),
+            routes: HashMap::new(),
             peer: peer_primary::PeerPrimary::load(&store_for_peers),
             peer_push: peer_exec::PeerPushState::default(),
             peer_sends: HashMap::new(),
@@ -1146,9 +1150,42 @@ impl Monos {
         if self.roster.get(id).is_none() {
             return Err("Mono is no longer available".into());
         }
+        // The phone has no Retry button: a message it sends behind one that failed is the
+        // user going on, so the failed ones are tried again first, in order. Left failed, they
+        // would hold this one back with nothing on the phone saying so.
+        self.retry_held(id);
         self.ensure_chat(id, cx);
         self.enqueue(id, text, attachments, false, cx);
         Ok(())
+    }
+    /// Clears the error of the user's failed messages, which hold back every later one (see
+    /// `next_message`), as Retry does. Failed reports do not hold anything back and keep theirs.
+    /// Whether anything changed.
+    fn retry_held(&mut self, id: &str) -> bool {
+        let Some(mono) = self.roster.get_mut(id) else {
+            return false;
+        };
+        let mut changed = false;
+        for message in mono.outbox.iter_mut().filter(|m| !m.internal) {
+            changed |= message.error.take().is_some();
+        }
+        changed
+    }
+    /// A chat moved to another provider, model or account (on the desktop or from the phone):
+    /// a message that failed on the old route, such as an account its organization refused, is
+    /// tried again on the new one instead of silently holding back what the user sends next.
+    fn route_observed(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(route) = self.chats.get(id).map(|v| v.read(cx).mono_route()) else {
+            return;
+        };
+        let changed = self
+            .routes
+            .insert(id.to_owned(), route.clone())
+            .is_some_and(|before| before != route);
+        if changed && self.retry_held(id) {
+            self.save(cx);
+            self.configure_chat(id, cx);
+        }
     }
     pub(crate) fn account_changed(
         &mut self,
@@ -1404,6 +1441,7 @@ impl Monos {
                         if this.active.as_ref() == Some(&source) {
                             cx.notify();
                         }
+                        this.route_observed(&source, cx);
                         this.dispatch(&source, cx);
                     }));
                 let source = id.clone();
