@@ -357,7 +357,7 @@ export function Transcript({
     // Several assignments can queue several events for one position, so the mark stays until a different
     // position shows up (the reader moved) or the component assigns again.
     if (!isProgrammatic) programmaticTop.current = undefined;
-    syncScroll(isProgrammatic);
+    syncScroll(isProgrammatic === true);
     // A page landing mid-jump would reset the offset the jump is heading to.
     if (scroller && !jumping.current && scroller.scrollTop < OLDER_TRIGGER_PX) requestOlder();
   }, [scroller, endJump, settleJump, syncScroll, requestOlder]);
