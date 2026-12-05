@@ -20,7 +20,6 @@ pub(super) mod mobile;
 mod monos;
 mod providers;
 mod skills;
-mod ticket_scoring;
 mod web_activity;
 pub(super) mod web_app;
 mod worktrees;
@@ -36,7 +35,6 @@ pub(super) use import::ImportState;
 pub(crate) use keybindings::command_shortcut;
 pub(super) use mobile::MobileState;
 pub(super) use monos::EMOJI_LIBRARY;
-pub(super) use ticket_scoring::ScoringState;
 pub(super) use web_app::WebAppState;
 
 use super::{Section, SettingsView};

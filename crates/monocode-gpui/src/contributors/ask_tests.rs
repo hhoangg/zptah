@@ -97,7 +97,6 @@ fn rig(cx: &mut TestAppContext, fake: Arc<Fake>, choices: AskChoices) -> Rig {
                 .borrow_mut()
                 .push((project.clone(), (**request).clone(), *start)),
             Event::Close => count.set(count.get() + 1),
-            Event::OpenSettings => {}
         })
     });
     Rig {
@@ -669,7 +668,7 @@ fn an_answer_after_the_dialog_is_gone_touches_nothing(cx: &mut TestAppContext) {
     click(&mut rig.v, "ask-start");
     // The page was left and shown again before the session came up.
     let page = rig.page.clone();
-    page.update(&mut rig.v, |page, cx| page.show(None, None, cx));
+    page.update(&mut rig.v, |page, cx| page.show(None, cx));
     settle(&mut rig.v);
     assert!(rig.dialog().is_none());
     rig.finished(Ok(()));
@@ -684,7 +683,7 @@ fn showing_the_page_again_drops_the_dialog_with_its_events(cx: &mut TestAppConte
     click(&mut rig.v, "contributors-ask");
     rig.type_text("q");
     let page = rig.page.clone();
-    page.update(&mut rig.v, |page, cx| page.show(None, None, cx));
+    page.update(&mut rig.v, |page, cx| page.show(None, cx));
     settle(&mut rig.v);
     assert!(rig.dialog().is_none());
     assert!(
@@ -703,9 +702,7 @@ fn the_answer_of_an_old_start_does_not_land_on_a_newer_dialog(cx: &mut TestAppCo
     // The page is shown again while the first session is still starting; a new
     // dialog is opened and started.
     let page = rig.page.clone();
-    page.update(&mut rig.v, |page, cx| {
-        page.show(Some(crate::contributors::Tab::Github), None, cx)
-    });
+    page.update(&mut rig.v, |page, cx| page.show(None, cx));
     settle(&mut rig.v);
     click(&mut rig.v, "contributors-ask");
     rig.type_text("second");

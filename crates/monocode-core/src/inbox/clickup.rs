@@ -25,7 +25,6 @@ const MAX_COMMENT_PAGES: usize = 5;
 const DEFAULT_BACKOFF: Duration = Duration::from_secs(60);
 const MAX_BACKOFF: Duration = Duration::from_secs(120);
 /// The error every ClickUp call returns while a rate-limit backoff is running.
-/// Recognise it with `is_rate_limited`, not by matching text.
 pub(crate) const RATE_LIMITED: &str = "ClickUp rate limited, retry shortly";
 
 // Shared by every call so a 429 pauses background Inbox polling too.
@@ -359,14 +358,6 @@ fn clickup_post(token: &str, path: &str, body: &Value) -> Result<Value, String> 
         .set("Content-Type", "application/json")
         .send_string(&payload);
     read_clickup_response(result)
-}
-
-/// Whether `error` came from a ClickUp rate limit (a 429, or a call made while
-/// the backoff after one is running). Such an error is transient.
-// Reused by the ticket contributors jobs; nothing calls it before that lands.
-#[allow(dead_code)]
-pub(crate) fn is_rate_limited(error: &str) -> bool {
-    error == RATE_LIMITED
 }
 
 fn wait_for_backoff() -> Result<(), String> {
@@ -1393,13 +1384,6 @@ mod tests {
         );
         assert!(clickup_http_error(403, "").contains("denied access"));
         assert_eq!(clickup_http_error(500, ""), "ClickUp request failed (500)");
-    }
-
-    #[test]
-    fn rate_limit_errors_are_recognised_by_their_constant() {
-        assert!(is_rate_limited(RATE_LIMITED));
-        assert!(!is_rate_limited("ClickUp could not find that item"));
-        assert!(!is_rate_limited("Could not reach ClickUp"));
     }
 
     #[test]

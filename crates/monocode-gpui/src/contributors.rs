@@ -1,12 +1,11 @@
-//! The Contributors page: a Ticket tab and a GitHub tab over the core's
-//! `Contributors` handle. `mod jobs` is the app-wide event model that outlives
-//! the page; `github` is the GitHub tab (one `GithubView` per project, kept
-//! while the page lives so coming back is instant).
+//! The Contributors page: the GitHub view over the core's `Contributors`
+//! handle. `mod jobs` is the app-wide event model that outlives the page;
+//! `github` is the view (one `GithubView` per project, kept while the page
+//! lives so coming back is instant).
 //!
-//! Where the tab tasks plug in (see the 6.7 report):
+//! Where the view tasks plug in (see the 6.7 report):
 //! - Stats, Leaderboard, Identities: `stats.rs`, `leaderboard.rs`, `identities.rs`
 //!   (an `impl GithubView` method each, called with the built model).
-//! - Ticket: `ticket.rs` (`ContributorsPage::ticket_body`).
 //! - Ask Agent: `ask.rs`. The view's `GithubEvent::Ask(scope)` becomes `Event::Ask`;
 //!   the shell answers with `open_ask` (the providers it offers) and, on
 //!   "Start session", starts the chat and answers `ask_finished`.
@@ -54,7 +53,6 @@ mod perf_tests;
 mod stats;
 #[cfg(test)]
 mod stats_tests;
-mod ticket;
 mod ui;
 
 pub(crate) use ask::AskChoices;
@@ -62,37 +60,9 @@ use ask::{AskDialog, AskEvent};
 use backend::{Backend, CoreBackend};
 pub(crate) use github::{GithubEvent, GithubView};
 pub(crate) use jobs::SyncJobs;
-use ticket::{TicketEvent, TicketView};
 
 /// Views kept so returning to a project is instant; the oldest goes first.
 const VIEW_LIMIT: usize = 6;
-
-/// The page's two views. Opening the page from the sidebar always starts on Ticket.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Tab {
-    #[default]
-    Ticket,
-    Github,
-}
-impl Tab {
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Ticket => "Ticket",
-            Self::Github => "GitHub",
-        }
-    }
-    fn id(self) -> &'static str {
-        match self {
-            Self::Ticket => "ticket",
-            Self::Github => "github",
-        }
-    }
-    fn from_id(id: &str) -> Option<Self> {
-        [Self::Ticket, Self::Github]
-            .into_iter()
-            .find(|tab| tab.id() == id)
-    }
-}
 
 pub(crate) enum Event {
     /// Escape, or the page's own close: the shell leaves the app view.
@@ -113,8 +83,6 @@ pub(crate) enum Event {
         /// so the answer of an old start cannot land on a newer dialog.
         start: u64,
     },
-    /// "Open Settings" on a ClickUp problem: the shell opens Settings > Inbox.
-    OpenSettings,
 }
 
 use monocode_core::files::{looks_like_project, path_key};
@@ -127,7 +95,7 @@ fn same_path(a: &str, b: &str) -> bool {
     path_key(a) == path_key(b)
 }
 
-/// The project the GitHub tab shows: the chosen one, else the active project,
+/// The project the page shows: the chosen one, else the active project,
 /// else the first local project; `None` when the app knows no project at all.
 pub(crate) fn resolve_project(
     chosen: Option<&str>,
@@ -180,8 +148,7 @@ pub(crate) fn project_options(
 }
 
 pub(crate) struct ContributorsPage {
-    tab: Tab,
-    /// The project the GitHub tab shows; `None` leaves it to the page's default.
+    /// The project the page shows; `None` leaves it to the page's default.
     project: Option<String>,
     /// The rail's projects and the active one, for the project selector.
     projects: Vec<String>,
@@ -198,9 +165,6 @@ pub(crate) struct ContributorsPage {
     /// The Ask Agent dialog, a layer over the page while it is open.
     ask: Option<Entity<AskDialog>>,
     _ask_events: Vec<Subscription>,
-    /// The Ticket tab, kept for the page's life; opening the tab mounts it.
-    ticket: Entity<TicketView>,
-    _ticket_events: Subscription,
     /// Starts handed out so far, and the one the open dialog waits for.
     starts: u64,
     ask_start: Option<u64>,
@@ -220,12 +184,7 @@ impl Focusable for ContributorsPage {
 impl ContributorsPage {
     pub(crate) fn new(jobs: Entity<SyncJobs>, cx: &mut Context<Self>) -> Self {
         let clock = data::system_clock();
-        let ticket = cx.new(|cx| TicketView::new(jobs.clone(), clock.clone(), cx));
-        let ticket_events = cx.subscribe(&ticket, |_, _, event: &TicketEvent, cx| match event {
-            TicketEvent::OpenSettings => cx.emit(Event::OpenSettings),
-        });
         Self {
-            tab: Tab::default(),
             project: None,
             projects: Vec::new(),
             active_project: String::new(),
@@ -238,8 +197,6 @@ impl ContributorsPage {
             view_events: Vec::new(),
             ask: None,
             _ask_events: Vec::new(),
-            ticket,
-            _ticket_events: ticket_events,
             starts: 0,
             ask_start: None,
             refocus: false,
@@ -249,51 +206,21 @@ impl ContributorsPage {
         }
     }
 
-    /// Opens on `tab` (Ticket when `None`) showing `project` (the page's default when `None`).
-    pub(crate) fn show(
-        &mut self,
-        tab: Option<Tab>,
-        project: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
-        self.tab = tab.unwrap_or_default();
+    /// Opens the page showing `project` (the page's default when `None`).
+    pub(crate) fn show(&mut self, project: Option<String>, cx: &mut Context<Self>) {
         self.project = project;
         // A dialog left over goes with its events and any start it still waits for.
         self.close_ask(false, cx);
         self.sync_view(cx);
-        self.mount_ticket(cx);
         cx.notify();
     }
 
-    /// Opening the Ticket tab mounts its view: the rules start over, the
-    /// windows fetched in this session stay fetched.
-    fn mount_ticket(&mut self, cx: &mut Context<Self>) {
-        if self.tab == Tab::Ticket {
-            self.ticket.update(cx, |ticket, cx| ticket.mount(cx));
-        } else {
-            self.unmount_ticket(cx);
-        }
-    }
-
-    /// The Ticket tab is not shown (the other tab, the page closed): React
-    /// unmounts it, so it must not listen, reload or queue ClickUp fetches.
-    fn unmount_ticket(&mut self, cx: &mut Context<Self>) {
-        self.ticket.update(cx, |ticket, cx| ticket.unmount(cx));
-    }
-
-    /// The page is not on screen any more (another view, Settings): the Ticket
-    /// tab goes with it. [`Self::reveal`] brings it back.
+    /// The page is not on screen any more (another view, Settings): its views
+    /// close what they had open.
     pub(crate) fn hide(&mut self, cx: &mut Context<Self>) {
         for (_, view) in &self.views {
             view.update(cx, |view, cx| view.leave(cx));
         }
-        self.unmount_ticket(cx);
-    }
-
-    /// The page is on screen again after [`Self::hide`] without being opened
-    /// anew (Settings closed over it): the Ticket tab mounts afresh.
-    pub(crate) fn reveal(&mut self, cx: &mut Context<Self>) {
-        self.mount_ticket(cx);
     }
 
     pub(crate) fn set_context(
@@ -327,9 +254,6 @@ impl ContributorsPage {
                 self.core_error = None;
                 if fresh {
                     self.core = Some(core.clone());
-                    let tickets =
-                        ticket::backend::CoreTicketBackend::new(core.clone(), self.store.clone());
-                    self.set_ticket_backend(Arc::new(tickets), cx);
                     self.set_backend(Arc::new(CoreBackend::new(core, self.store.clone())), cx);
                 }
             }
@@ -348,29 +272,14 @@ impl ContributorsPage {
         cx.notify();
     }
 
-    /// What the Ticket tab reads and writes through. The tests give a fake one.
-    pub(crate) fn set_ticket_backend(
-        &mut self,
-        backend: Arc<dyn ticket::backend::TicketBackend>,
-        cx: &mut Context<Self>,
-    ) {
-        self.ticket
-            .update(cx, |ticket, cx| ticket.set_backend(backend, cx));
-    }
-
-    /// The window came back to the front: the open tab revalidates (the Ticket
-    /// tab looks again at the ClickUp connection, which Settings may have changed).
+    /// The window came back to the front: the open view revalidates.
     pub(crate) fn window_activated(&mut self, cx: &mut Context<Self>) {
-        if self.tab == Tab::Ticket {
-            self.ticket.update(cx, |ticket, cx| ticket.resume(cx));
-            return;
-        }
         if let Some(view) = self.current_view() {
             view.update(cx, |view, cx| view.resume(cx));
         }
     }
 
-    /// The project the GitHub tab shows now.
+    /// The project the page shows now.
     pub(crate) fn selected_project(&self) -> Option<String> {
         resolve_project(
             self.project.as_deref(),
@@ -379,17 +288,11 @@ impl ContributorsPage {
         )
     }
 
-    /// Closes the topmost layer of the open tab; whether there was one. Tabs with
-    /// layers of their own (the ClickUp detail) add their arm here.
+    /// Closes the topmost layer of the open view; whether there was one.
     fn close_top_layer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        match (self.tab, self.current_view()) {
-            (Tab::Github, Some(view)) => {
-                view.update(cx, |view, cx| view.close_top_layer(window, cx))
-            }
-            (Tab::Ticket, _) => self
-                .ticket
-                .update(cx, |ticket, cx| ticket.close_top_layer(window, cx)),
-            _ => false,
+        match self.current_view() {
+            Some(view) => view.update(cx, |view, cx| view.close_top_layer(window, cx)),
+            None => false,
         }
     }
 
@@ -405,9 +308,7 @@ impl ContributorsPage {
     /// Makes sure the selected project has a GitHub view (made when the tab is
     /// opened, like the React view mounts) and marks it the most recent.
     fn sync_view(&mut self, cx: &mut Context<Self>) {
-        let selected = (self.tab == Tab::Github)
-            .then(|| self.selected_project())
-            .flatten();
+        let selected = self.selected_project();
         // A view that is not shown any more closes what it had open.
         for (project, view) in &self.views {
             if selected.as_deref().is_none_or(|s| !same_path(project, s)) {
@@ -520,16 +421,8 @@ impl ContributorsPage {
         self.ask.clone()
     }
 
-    /// Whether the Ticket tab is mounted (listening, reloading, fetching).
     #[cfg(test)]
-    pub(crate) fn ticket_mounted(&self, cx: &App) -> bool {
-        self.ticket.read(cx).is_mounted()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_clock(mut self, clock: data::Clock, cx: &mut Context<Self>) -> Self {
-        self.ticket
-            .update(cx, |ticket, _| ticket.set_clock(clock.clone()));
+    pub(crate) fn with_clock(mut self, clock: data::Clock) -> Self {
         self.clock = clock;
         self
     }
@@ -538,10 +431,6 @@ impl ContributorsPage {
 /// What the page tasks read and set (the shell tests read them too).
 #[allow(dead_code)]
 impl ContributorsPage {
-    pub(crate) fn tab(&self) -> Tab {
-        self.tab
-    }
-
     pub(crate) fn project(&self) -> Option<&str> {
         self.project.as_deref()
     }
@@ -569,16 +458,6 @@ impl ContributorsPage {
         &self.jobs
     }
 
-    /// The segmented control calls this, so "remember the last tab" reads it.
-    pub(crate) fn set_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
-        if self.tab != tab {
-            self.tab = tab;
-            self.sync_view(cx);
-            self.mount_ticket(cx);
-            cx.notify();
-        }
-    }
-
     pub(crate) fn set_project(&mut self, project: Option<String>, cx: &mut Context<Self>) {
         if self.project != project {
             self.project = project;
@@ -589,7 +468,7 @@ impl ContributorsPage {
 }
 
 impl ContributorsPage {
-    fn tab_strip(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn project_bar(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let options = project_options(&self.projects, self.selected_project().as_deref());
         let selected = self.selected_project();
         let value = options
@@ -614,22 +493,7 @@ impl ContributorsPage {
                     .flex_wrap()
                     .items_center()
                     .gap(px(10.))
-                    .child(ui::segmented(
-                        "page-tab",
-                        "Contributors sources",
-                        self.tab.id(),
-                        &[
-                            (Tab::Ticket.id(), Tab::Ticket.label()),
-                            (Tab::Github.id(), Tab::Github.label()),
-                        ],
-                        cx,
-                        |this: &mut Self, id, cx| {
-                            if let Some(tab) = Tab::from_id(id) {
-                                this.set_tab(tab, cx);
-                            }
-                        },
-                    ))
-                    .when(self.tab == Tab::Github && !options.is_empty(), |d| {
+                    .when(!options.is_empty(), |d| {
                         d.child(div().ml_auto().child(ui::select_trigger(
                             "project",
                             "Project",
@@ -686,21 +550,20 @@ impl Render for ContributorsPage {
         if std::mem::take(&mut self.refocus) {
             window.focus(&self.focus, cx);
         }
-        let body = match (self.tab, &self.core_error) {
-            (_, Some(error)) => div()
+        let body = match &self.core_error {
+            Some(error) => div()
                 .debug_selector(|| "contributors-unavailable".into())
                 .p_4()
                 .text_size(px(12.))
                 .text_color(content(0.5))
                 .child(format!("Contributors is unavailable: {error}"))
                 .into_any_element(),
-            (Tab::Ticket, None) => self.ticket_body(cx),
-            (Tab::Github, None) => match self.current_view() {
+            None => match self.current_view() {
                 Some(view) => view.into_any_element(),
                 None => self.no_projects(),
             },
         };
-        let project_list = (self.project_dd.open && self.tab == Tab::Github).then(|| {
+        let project_list = self.project_dd.open.then(|| {
             let options = project_options(&self.projects, self.selected_project().as_deref());
             let value = self.selected_project().and_then(|selected| {
                 options
@@ -763,7 +626,7 @@ impl Render for ContributorsPage {
                             .child("Contributors"),
                     ),
             )
-            .child(self.tab_strip(cx))
+            .child(self.project_bar(cx))
             .child(
                 div()
                     .id("contributors-panel-host")

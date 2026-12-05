@@ -1,8 +1,8 @@
 //! The app-wide model of the Contributors background work. The core reports
-//! sync and ticket jobs through sinks that run on worker threads, sometimes
-//! while the job manager holds its lock; the sinks only push into unbounded
-//! channels (so no event is ever dropped and the sinks never block or call
-//! back), and one task per channel feeds this model on the UI thread. The
+//! sync jobs through a sink that runs on worker threads, sometimes
+//! while the job manager holds its lock; the sink only pushes into an unbounded
+//! channel (so no event is ever dropped and the sink never blocks or calls
+//! back), and one task feeds this model on the UI thread. The
 //! footer chip reads `summary`; the page follows `JobsEvent`.
 use gpui::{Context, EventEmitter, Task};
 use monocode_core::contributors::{
@@ -12,7 +12,6 @@ use monocode_core::contributors::{
         sync_indicator::{SyncIndicatorSummary, summarize_sync},
         sync_jobs::{ReconcileTicket, StartJob, SyncJobStore},
     },
-    ticket_jobs::{TicketJobEvent, TicketSink},
 };
 use std::sync::Arc;
 
@@ -23,8 +22,6 @@ pub(crate) enum JobsEvent {
     /// A sync ended (done, cancelled or failed; `Cancelled` also for an entry
     /// a reconcile dropped): whoever stored its result can read it.
     Ended(SyncEvent),
-    /// Every ticket job event, in order.
-    Ticket(TicketJobEvent),
 }
 
 struct SyncSink(async_channel::Sender<SyncEvent>);
@@ -35,29 +32,18 @@ impl EventSink for SyncSink {
     }
 }
 
-struct TicketChannel(async_channel::Sender<TicketJobEvent>);
-impl TicketSink for TicketChannel {
-    fn emit(&self, event: &TicketJobEvent) {
-        let _ = self.0.try_send(event.clone());
-    }
-}
-
-/// Every sync job of every project (`SyncJobStore`) and the last ticket job
-/// event, fed by the core's sinks. One per app, so a sync started on the
-/// Contributors page is still visible in the footer afterwards.
+/// Every sync job of every project (`SyncJobStore`), fed by the core's sink. One per app, so a sync
+/// started on the Contributors page is still visible in the footer afterwards.
 pub(crate) struct SyncJobs {
     store: SyncJobStore,
-    ticket: Option<TicketJobEvent>,
     sync_tx: async_channel::Sender<SyncEvent>,
-    ticket_tx: async_channel::Sender<TicketJobEvent>,
-    _drain: [Task<()>; 2],
+    _drain: Task<()>,
 }
 impl EventEmitter<JobsEvent> for SyncJobs {}
 
 impl SyncJobs {
     pub(crate) fn new(cx: &mut Context<Self>) -> Self {
         let (sync_tx, sync_rx) = async_channel::unbounded::<SyncEvent>();
-        let (ticket_tx, ticket_rx) = async_channel::unbounded::<TicketJobEvent>();
         let sync = cx.spawn(async move |this, cx| {
             while let Ok(event) = sync_rx.recv().await {
                 if this
@@ -68,33 +54,16 @@ impl SyncJobs {
                 }
             }
         });
-        let ticket = cx.spawn(async move |this, cx| {
-            while let Ok(event) = ticket_rx.recv().await {
-                if this
-                    .update(cx, |this, cx| this.apply_ticket(event, cx))
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        });
         Self {
             store: SyncJobStore::new(),
-            ticket: None,
             sync_tx,
-            ticket_tx,
-            _drain: [sync, ticket],
+            _drain: sync,
         }
     }
 
     /// The sink to hand to `Contributors::open`.
     pub(crate) fn sync_sink(&self) -> Arc<dyn EventSink> {
         Arc::new(SyncSink(self.sync_tx.clone()))
-    }
-
-    /// The ticket sink to hand to `Contributors::open`.
-    pub(crate) fn ticket_sink(&self) -> Arc<dyn TicketSink> {
-        Arc::new(TicketChannel(self.ticket_tx.clone()))
     }
 
     /// What the footer chip shows; `None` when nothing runs or failed.
@@ -110,13 +79,6 @@ impl SyncJobs {
         if let Some(ended) = applied.ended {
             cx.emit(JobsEvent::Ended(ended));
         }
-    }
-
-    pub(crate) fn apply_ticket(&mut self, event: TicketJobEvent, cx: &mut Context<Self>) {
-        // No notify: the footer chip reads no ticket data, so the shell must not
-        // redraw for every progress event. The page follows `JobsEvent::Ticket`.
-        self.ticket = Some(event.clone());
-        cx.emit(JobsEvent::Ticket(event));
     }
 
     /// Drops a failed job's entry once the user has seen it; a running job stays.
@@ -184,12 +146,6 @@ impl SyncJobs {
 
     pub(crate) fn job(&self, key: &str) -> Option<&SyncEvent> {
         self.store.get(key)
-    }
-
-    /// The latest ticket job event, if any came in.
-    #[cfg(test)]
-    pub(crate) fn ticket_event(&self) -> Option<&TicketJobEvent> {
-        self.ticket.as_ref()
     }
 
     /// A requested job shows as queued at once; returns its key. Follow with
@@ -281,9 +237,8 @@ mod tests {
         let seen = ended.clone();
         let _watch = cx.update(|cx| {
             cx.subscribe(&jobs, move |_, e: &JobsEvent, _| {
-                if let JobsEvent::Ended(event) = e {
-                    seen.borrow_mut().push(event.state);
-                }
+                let JobsEvent::Ended(event) = e;
+                seen.borrow_mut().push(event.state);
             })
         });
         cx.run_until_parked();
@@ -363,9 +318,8 @@ mod tests {
         let seen = cancelled.clone();
         let _watch = cx.update(|cx| {
             cx.subscribe(&jobs, move |_, e: &JobsEvent, _| {
-                if let JobsEvent::Ended(event) = e {
-                    seen.borrow_mut().push((event.root.clone(), event.state));
-                }
+                let JobsEvent::Ended(event) = e;
+                seen.borrow_mut().push((event.root.clone(), event.state));
             })
         });
         jobs.update(cx, |jobs, cx| {
@@ -393,66 +347,5 @@ mod tests {
             jobs.finish_reconcile(ticket, &[running], cx);
         });
         assert!(jobs.read_with(cx, |jobs, _| jobs.summary()).is_none());
-    }
-
-    #[gpui::test]
-    fn ticket_events_reach_subscribers_and_are_remembered(cx: &mut TestAppContext) {
-        let jobs = cx.new(SyncJobs::new);
-        let sink = jobs.read_with(cx, |jobs, _| jobs.ticket_sink());
-        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        let log = seen.clone();
-        let _watch = cx.update(|cx| {
-            cx.subscribe(&jobs, move |_, e: &JobsEvent, _| {
-                if let JobsEvent::Ticket(event) = e {
-                    log.borrow_mut().push((event.kind.clone(), event.done));
-                }
-            })
-        });
-        for done in [1, 2, 3] {
-            sink.emit(&monocode_core::contributors::ticket_jobs::TicketJobEvent {
-                kind: "fetch".into(),
-                state: "running".into(),
-                done,
-                total: 3,
-                failed: 0,
-                error: None,
-                job_id: 1,
-                pending_fetches: 1,
-            });
-        }
-        cx.run_until_parked();
-        assert_eq!(
-            *seen.borrow(),
-            vec![
-                ("fetch".into(), 1),
-                ("fetch".into(), 2),
-                ("fetch".into(), 3)
-            ]
-        );
-        let last = jobs.read_with(cx, |jobs, _| jobs.ticket_event().cloned());
-        assert_eq!(last.unwrap().done, 3);
-    }
-
-    #[gpui::test]
-    fn ticket_events_do_not_wake_job_list_observers(cx: &mut TestAppContext) {
-        let jobs = cx.new(SyncJobs::new);
-        let notified = std::rc::Rc::new(std::cell::Cell::new(0));
-        let count = notified.clone();
-        let _watch = cx.update(|cx| cx.observe(&jobs, move |_, _| count.set(count.get() + 1)));
-        let sink = jobs.read_with(cx, |jobs, _| jobs.ticket_sink());
-        sink.emit(&monocode_core::contributors::ticket_jobs::TicketJobEvent {
-            kind: "fetch".into(),
-            state: "running".into(),
-            done: 1,
-            total: 3,
-            failed: 0,
-            error: None,
-            job_id: 1,
-            pending_fetches: 1,
-        });
-        cx.run_until_parked();
-        assert_eq!(notified.get(), 0);
-        jobs.update(cx, |jobs, cx| jobs.apply_sync(event("/work/alpha", 5), cx));
-        assert_eq!(notified.get(), 1);
     }
 }

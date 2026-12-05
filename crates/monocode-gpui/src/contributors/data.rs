@@ -1458,9 +1458,7 @@ impl GithubView {
 
     /// A job of this project ended: whatever it stored is read again.
     pub(super) fn job_ended(&mut self, event: &JobsEvent, cx: &mut Context<Self>) {
-        let JobsEvent::Ended(event) = event else {
-            return;
-        };
+        let JobsEvent::Ended(event) = event;
         if event.root != self.cwd {
             return;
         }

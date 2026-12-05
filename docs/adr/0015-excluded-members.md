@@ -2,6 +2,7 @@
 
 Date: 2026-10-18
 Status: Accepted
+Removed in this fork: ticket scoring no longer exists in zptah.
 
 ## Context
 

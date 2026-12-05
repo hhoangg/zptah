@@ -923,8 +923,6 @@ pub(crate) struct Shell {
     sync_jobs: Entity<crate::contributors::SyncJobs>,
     contributors_core: Option<std::sync::Arc<monocode_core::contributors::api::Contributors>>,
     contributors_opening: bool,
-    /// Keeps an in-memory store's private data folder alive with the core.
-    contributors_scratch: Option<contributors::ScratchDir>,
     active_app_view: Option<app_views::AppView>,
     /// The app data folder, `None` for an in-memory store.
     data_dir: Option<std::path::PathBuf>,
@@ -1104,6 +1102,11 @@ impl Shell {
         let data_dir = locked(&store)
             .ok()
             .and_then(|store| store.data_dir().map(std::path::Path::to_path_buf));
+        if let Some(dir) = &data_dir
+            && let Err(error) = monocode_core::contributors::retired_ai_config::remove(dir)
+        {
+            log::warn!("could not remove the retired contributors-ai.json: {error}");
+        }
         crate::emoji_library::install(
             store.clone(),
             &data_dir.clone().unwrap_or_else(|| {
@@ -1430,7 +1433,6 @@ impl Shell {
             sync_jobs: cx.new(crate::contributors::SyncJobs::new),
             contributors_core: None,
             contributors_opening: false,
-            contributors_scratch: None,
             active_app_view: None,
             data_dir,
             app_view_events: Vec::new(),

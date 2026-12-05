@@ -123,7 +123,7 @@ mod tests {
             .unwrap()
     }
 
-    const EXPECTED: [&str; 11] = [
+    const EXPECTED: [&str; 7] = [
         "contrib_commit_prs",
         "contrib_commits",
         "contrib_coverage",
@@ -131,10 +131,6 @@ mod tests {
         "contrib_repos",
         "contrib_reviews",
         "contrib_survival",
-        "contrib_ticket_assessments",
-        "contrib_ticket_coverage",
-        "contrib_ticket_rows",
-        "contrib_tickets",
     ];
 
     #[test]
