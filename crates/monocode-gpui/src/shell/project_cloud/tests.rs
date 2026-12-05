@@ -1813,6 +1813,7 @@ fn the_dialog_opens_on_appearance_with_its_sections_and_no_cloud_view_yet(cx: &m
         "project-settings-navigation",
         "project-settings-Appearance",
         "project-settings-Cloud",
+        "project-settings-Git identity",
         "project-settings-close",
         "project-appearance-controls",
         "project-theme-dialog",
@@ -1820,12 +1821,7 @@ fn the_dialog_opens_on_appearance_with_its_sections_and_no_cloud_view_yet(cx: &m
     ] {
         assert!(visual.debug_bounds(selector).is_some(), "{selector}");
     }
-    // The Git identity slot is reserved and hidden; the Cloud view is built on first use.
-    assert!(
-        visual
-            .debug_bounds("project-settings-Git identity")
-            .is_none()
-    );
+    // The Git identity page is built on first use, like the Cloud view.
     assert!(visual.debug_bounds("cloud-settings").is_none());
     assert!(visual.debug_bounds("background-dialog-header").is_none());
     window

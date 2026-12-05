@@ -21,6 +21,7 @@ pub mod files;
 pub mod follow_up;
 pub mod git;
 pub mod git_credentials;
+pub mod git_identity;
 pub mod github_star;
 pub mod goal;
 pub mod harness_updates;
