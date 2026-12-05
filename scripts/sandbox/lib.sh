@@ -23,6 +23,12 @@
 : "${BOX_NEXTEST_CONFIG:=crates/monocode-gpui/.config/nextest.toml}"
 : "${BOX_NEXTEST_PROFILE:=ci}"
 : "${BOX_JOBS:=4}"                  # CARGO_BUILD_JOBS; keeps the peak memory inside 16 GB
+: "${BOX_INCREMENTAL:=1}"           # CARGO_INCREMENTAL in the box; 0 = off (smaller target dir, slower edit loop)
+: "${BOX_INCREMENTAL_MAX_AGE_DAYS:=14}" # incremental crate dirs untouched this long are removed before a build
+: "${BOX_MIN_FREE_GB:=6}"           # below this much free disk a build runs without incremental
+case $BOX_INCREMENTAL in 0|1) ;; *) printf 'error: BOX_INCREMENTAL must be 0 or 1, got "%s"\n' "$BOX_INCREMENTAL" >&2; exit 1 ;; esac
+case $BOX_INCREMENTAL_MAX_AGE_DAYS in ''|*[!0-9]*) printf 'error: BOX_INCREMENTAL_MAX_AGE_DAYS must be a non-negative integer, got "%s"\n' "$BOX_INCREMENTAL_MAX_AGE_DAYS" >&2; exit 1 ;; esac
+case $BOX_MIN_FREE_GB in ''|*[!0-9]*) printf 'error: BOX_MIN_FREE_GB must be a non-negative integer, got "%s"\n' "$BOX_MIN_FREE_GB" >&2; exit 1 ;; esac
 : "${BOX_NODE_TEST_CMD:=npm run native:test:dev}"   # empty: no node step at all (no node, no npm ci)
 : "${BOX_NODE_VERSION:=22.12.0}"
 # Empty means: read it from the repo checkout (.devcontainer/Dockerfile ARG RUST_VERSION and the
@@ -115,7 +121,7 @@ write_env_file() { # write_env_file PATH [EXTRA_VAR ...]
   local v
   : > "$out"
   for v in BOX_REPO_URL BOX_REF BOX_MANIFEST BOX_PACKAGES BOX_CARGO_PROFILE BOX_NEXTEST_CONFIG \
-           BOX_NEXTEST_PROFILE BOX_JOBS BOX_NODE_TEST_CMD BOX_NODE_VERSION BOX_RUST_VERSION \
+           BOX_NEXTEST_PROFILE BOX_JOBS BOX_INCREMENTAL BOX_INCREMENTAL_MAX_AGE_DAYS BOX_MIN_FREE_GB BOX_NODE_TEST_CMD BOX_NODE_VERSION BOX_RUST_VERSION \
            BOX_NEXTEST_VERSION BOX_NODE_SHA256 BOX_NEXTEST_SHA256 BOX_APT_PACKAGES "$@"; do
     printf '%s=%q\n' "$v" "${!v:-}" >> "$out"
   done

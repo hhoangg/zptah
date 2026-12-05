@@ -95,6 +95,16 @@ edit-loop pass is about 0.30 USD and a whole ticket of about an hour about 2.2 U
   tests. Cargo rebuilds the workspace crates whenever the `-p` set changes, and the two
   packages on their own invalidate each other (78 to 90 s, then 340 to 360 s, on every
   switch). The scripts use the combined set; set `BOX_PACKAGES` only for another project.
+- **Incremental compilation is on in the box** (`CARGO_INCREMENTAL=1`, set by `inner.sh`; the
+  box used to force `0`). Measured: the edit loop drops from 4.2 to about 1.5 min and its peak
+  RAM from 8.8 to 5.5 GB. Costs: about 4 min once per box (`warm.sh` and `refresh.sh` prime it,
+  so the first `check.sh` does not pay) and a target dir of about 18 GB on the 30 GB disk. Before
+  each build `inner.sh` keeps only the newest session per `<crate>-<hash>` dir under
+  `target/*/incremental` and removes crate dirs untouched for `BOX_INCREMENTAL_MAX_AGE_DAYS`
+  (default 14). When free disk is below `BOX_MIN_FREE_GB` (default 6) it removes all incremental
+  data, measures again, and sets `CARGO_INCREMENTAL=0` for that build only if the disk is still
+  low. This limits the growth, it is not a cap. `BOX_INCREMENTAL=0` restores the old behavior. The CI workflows and
+  `.devcontainer` still use `0`, because they start from a cache restore.
 - **One large sandbox per ticket.** A shared build box gains nothing: cargo's build-directory
   lock serializes builds, two tickets at once took 874 s against 830 s one after the other, and
   two worktrees do not share the workspace-crate artifacts.
@@ -190,6 +200,7 @@ Every setting is an environment variable with a Monoptah default (see the top of
 | `BOX_NEXTEST_CONFIG`, `BOX_NEXTEST_PROFILE` | the repo's `.config/nextest.toml`, `ci` | nextest settings. |
 | `BOX_CPUS`, `BOX_MEMORY` | `8`, `16g` | Shape; only billable shapes (1/2g, 2/4g, 4/8g, 8/16g, 16/32g). |
 | `BOX_TTL`, `BOX_ON_TIMEOUT` | `2h`, `stop` | Lifetime and what happens at the end. |
+| `BOX_INCREMENTAL`, `BOX_INCREMENTAL_MAX_AGE_DAYS`, `BOX_MIN_FREE_GB` | `1`, `14`, `6` | `CARGO_INCREMENTAL` in the box (0 or 1); incremental crate dirs untouched for this many days are removed before a build; free disk in whole GB below which all incremental data is removed (and, if still low, that build runs without incremental). |
 | `BOX_NODE_TEST_CMD` | `npm run native:test:dev` | Node step of `--full` and of Rust-free patches; empty means no Node at all. |
 | `BOX_RUST_VERSION`, `BOX_NEXTEST_VERSION` | read from the repo | Override the toolchain pins. |
 | `BOX_NODE_VERSION`, `BOX_NODE_SHA256`, `BOX_NEXTEST_SHA256` | `22.12.0`, empty, empty | Node version; the sha256 a downloaded Node or nextest archive must have when its version is not pinned in `inner.sh` (see "Downloads are verified"). |

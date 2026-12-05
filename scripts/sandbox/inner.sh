@@ -17,7 +17,13 @@ ts() { printf '[%s] %s\n' "$(date +%T)" "$*"; }
 env_rust() {
   export RUSTUP_HOME=/opt/rust/rustup CARGO_HOME=/opt/rust/cargo
   export PATH=/opt/rust/cargo/bin:/opt/node/bin:$PATH
-  export CARGO_TERM_COLOR=never CARGO_TERM_PROGRESS_WHEN=never CARGO_INCREMENTAL=0
+  export CARGO_TERM_COLOR=never CARGO_TERM_PROGRESS_WHEN=never
+  # Incremental is ON for the box (warm, refresh and the check edit loop): measured, an edit loop
+  # of 4.2 min drops to about 1.5 min and its peak RAM from 8.8 to 5.5 GB. The price is about
+  # +4 min once per box (warm primes it, so the first check does not pay) and a target dir of
+  # about 18 GB on the 30 GB disk, which incremental_guard limits but does not cap. BOX_INCREMENTAL=0
+  # turns it off (the old behavior); incremental_guard may also turn it off when the disk is low.
+  case ${BOX_INCREMENTAL:-1} in 0) export CARGO_INCREMENTAL=0 ;; *) export CARGO_INCREMENTAL=1 ;; esac
   export CARGO_BUILD_JOBS=$BOX_JOBS
 }
 
@@ -85,7 +91,7 @@ do_rust() {
   cat <<ENV | sudo tee /etc/profile.d/rust.sh >/dev/null
 export RUSTUP_HOME=/opt/rust/rustup CARGO_HOME=/opt/rust/cargo
 export PATH=/opt/rust/cargo/bin:/opt/node/bin:\$PATH
-export CARGO_TERM_COLOR=never CARGO_INCREMENTAL=0
+export CARGO_TERM_COLOR=never
 ENV
   grep -q profile.d/rust.sh "$HOME/.bashrc" 2>/dev/null || echo '. /etc/profile.d/rust.sh' >> "$HOME/.bashrc"
   rustc --version
@@ -149,10 +155,63 @@ do_node() {
   /opt/node/bin/node --version
 }
 
+# incremental_guard: run before a build. Bounds the incremental data of the target dir:
+# (1) per <crate>-<hash> dir under target/<profile>/incremental and target/<triple>/<profile>/incremental,
+#     removes every s-* session except the newest (rustc reads only the newest) with its .lock, never a
+#     *-working session; and removes whole <crate>-<hash> dirs not modified for BOX_INCREMENTAL_MAX_AGE_DAYS
+#     (default 14), which belong to hashes that are no longer built;
+# (2) when free disk is below BOX_MIN_FREE_GB (default 6), removes ALL incremental crate dirs (a cache, the
+#     next build only gets slower), measures again, and only if the disk is still low sets
+#     CARGO_INCREMENTAL=0 for this run.
+# It reduces the growth, it does not cap it. A bad BOX_MIN_FREE_GB falls back to the default.
+incremental_guard() {
+  local target; target="$(dirname "$BOX_MANIFEST")/target"
+  [ "${CARGO_INCREMENTAL:-0}" = 1 ] || return 0
+  local min_gb=${BOX_MIN_FREE_GB:-6} max_days=${BOX_INCREMENTAL_MAX_AGE_DAYS:-14}
+  case $min_gb in ''|*[!0-9]*) min_gb=6 ;; esac
+  case $max_days in ''|*[!0-9]*) max_days=14 ;; esac
+  local crate_dir session first
+  if [ -d "$target" ]; then
+    for crate_dir in "$target"/*/incremental/* "$target"/*/*/incremental/*; do
+      [ -d "$crate_dir" ] || continue
+      if [ -n "$(find "$crate_dir" -maxdepth 0 -mtime "+$((10#$max_days))" 2>/dev/null)" ]; then
+        rm -rf "${crate_dir:?}"; continue
+      fi
+      first=1
+      # ls -t: newest first. Session names (s-<time>-<hash>-<hash>) contain no whitespace.
+      for session in $(cd "$crate_dir" && ls -1dt s-* 2>/dev/null); do
+        case $session in *.lock|*-working) continue ;; esac
+        [ -d "$crate_dir/$session" ] || continue
+        if [ "$first" = 1 ]; then first=0; continue; fi
+        rm -rf "${crate_dir:?}/$session" "${crate_dir:?}/${session%-*}.lock"
+      done
+    done
+  fi
+  local free_kb min_kb
+  min_kb=$(( 10#$min_gb * 1024 * 1024 ))
+  free_kb=$(df -Pk "$REPO" 2>/dev/null | awk 'NR==2 { print $4 }')
+  case $free_kb in ''|*[!0-9]*) return 0 ;; esac
+  if [ "$free_kb" -lt "$min_kb" ]; then
+    ts "only $((free_kb / 1024 / 1024)) GB free: removing all incremental data"
+    if [ -d "$target" ]; then
+      for crate_dir in "$target"/*/incremental/* "$target"/*/*/incremental/*; do
+        [ -d "$crate_dir" ] && rm -rf "${crate_dir:?}"
+      done
+    fi
+    free_kb=$(df -Pk "$REPO" 2>/dev/null | awk 'NR==2 { print $4 }')
+    case $free_kb in ''|*[!0-9]*) return 0 ;; esac
+    if [ "$free_kb" -lt "$min_kb" ]; then
+      ts "still only $((free_kb / 1024 / 1024)) GB free: building without incremental this run"
+      export CARGO_INCREMENTAL=0
+    fi
+  fi
+}
+
 # The warm build: dependencies, then clippy and the test binaries for the ONE combined -p set.
 do_build() {
   env_rust; load_pkgs
   cd "$REPO" || return 1
+  incremental_guard
   if [ -n "$BOX_NODE_TEST_CMD" ] && [ -f package-lock.json ]; then
     step npm-ci npm ci --silent || return 1
   fi
@@ -222,6 +281,7 @@ cmd_check() {
   git checkout -q --detach "$BOX_BASE_SHA" || { ts "base $BOX_BASE_SHA is not on $BOX_REPO_URL: push or rebase onto the remote main first"; return 1; }
   git apply --index "$patch" || { ts "patch does not apply to $BOX_BASE_SHA"; return 1; }
   git diff --cached --stat | tail -n 1
+  incremental_guard
 
   if ! rust_changed; then
     ts "no Rust files changed (base $BOX_BASE_SHA): skipping fmt, clippy and tests"
