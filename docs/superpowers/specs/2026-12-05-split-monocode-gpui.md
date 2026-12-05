@@ -1,10 +1,22 @@
 # Split `monocode-gpui` into several crates - plan
 
-Status: plan for review, not scheduled. Date: 2026-12-05. Native app only. No code in this PR.
+Status: spec only, approved by the owner for phases 0 to 5. **No implementation starts until the
+owner says so.** Phases 6 to 8 are decided after phase 5 is measured. Date: 2026-12-05. Native app
+only. No code in this PR.
 Measured on `origin/main` of 2026-12-05 (`0559fbf6`). Abbreviations: `GPUI` = `crates/monocode-gpui/src`,
 `CORE` = `crates/monocode-core/src`. Build numbers come from the build-performance investigation of
 2026-12-05 (local measurement log kept outside the repo, commit `cf239c6a`, M1 Pro, profile
 `native-dev`); "report item N" refers to its recommendation table.
+
+## Owner decisions (2026-12-05)
+
+| # | Decision |
+|---|---|
+| D1 | Crate names are `zptah-*`, in `crates/` next to the others (easier for the later rename). |
+| D2 | The `mobile-link` FFI (staticlib/cdylib for the removed Expo app) is no longer used. Phase 0 deletes it; no wrapper crate. |
+| D3 | Stop after phase 5, measure, then decide on phases 6 to 8. |
+| D4 | Spec only for now; no implementation until the owner says so. |
+| D5 | The "After every merge from upstream" rules are removed from CLAUDE.md (done in the PR of this spec). Upstream merges do not resume, so move PRs need not stay merge-compatible with upstream. |
 
 ## Why now
 
@@ -246,34 +258,35 @@ Effort is agent-days of implementation plus review, assuming one agent per phase
 
 | Phase | PRs | What | Effort |
 |---|---|---|---|
-| 0 | 1 | `mobile-link` rlib-only (report item 4) | 0.5 d |
+| 0 | 1 | `mobile-link` rlib-only, FFI deleted (report item 4) | 0.25-0.5 d |
 | 1 | 2 | `lib.rs` plus thin `main.rs` (report item 8), drop the integration test (item 3), the layer checker | 1-1.5 d |
 | 2 | 3-4 | Cuts B0 to B5 and the base and widgets parts of B9 (base and widgets back-edges) | 2.5-3.5 d |
 | 3 | 1 | Move: `zptah-base` | 1.5-2 d |
 | 4 | 1 | Move: `zptah-widgets` | 1.5 d |
 | 5 | 1 | Move: `zptah-contributors` | 0.5 d |
-| 6 | 3-4 | Cuts B6 to B11, then move `zptah-conversation` | 4-5 d |
-| 7 | 5 | Cut B12, move Shell-driven tests, then three separate moves: `zptah-monos`, `zptah-settings`, `zptah-shell` | 6-8 d |
-| 8 | 2 | Cut B13 (settings page registry), make `zptah-settings` a sibling of `zptah-monos` | 1.5-2 d |
+| 6 (after decision) | 3-4 | Cuts B6 to B11, then move `zptah-conversation` | 4-5 d |
+| 7 (after decision) | 5 | Cut B12, move Shell-driven tests, then three separate moves: `zptah-monos`, `zptah-settings`, `zptah-shell` | 6-8 d |
+| 8 (after decision) | 2 | Cut B13 (settings page registry), make `zptah-settings` a sibling of `zptah-monos` | 1.5-2 d |
 | 9 | optional | Split `zptah-conversation` further, only if phase 6 numbers say so | 2-4 d |
 
-Total for phases 0 to 8: about 20 to 26 agent-days. Phases 0 to 5 (about 8 days) are cheap and
-low-risk and already take about 110k lines out of the hot crate; the owner can stop there and
-decide on 6 to 8 with numbers in hand.
+Phases 0 to 5 (about 8 agent-days) are the approved scope (D3): cheap, low-risk, and they take
+about 110k lines out of the hot crate. After phase 5 the measurements of "How to measure" go to
+the owner, who decides on phases 6 to 8 (about 12 to 18 more agent-days). Nothing starts before
+the owner's go (D4).
 
-### Phase 0: `mobile-link` rlib-only (report item 4)
+### Phase 0: `mobile-link` rlib-only, FFI deleted (report item 4, decision D2)
 
 Problem: `crates/mobile-link` has `crate-type = ["rlib", "staticlib", "cdylib"]`. After `ntest`, a
 no-op `nbuild` rebuilt it (`Dirty monocode-mobile-link: info of dependency quinn changed`) and
 with it `monocode-core` and `monocode-gpui`, 10-35 s per switch.
 
-- New crate `crates/mobile-link-ffi` (member of the root workspace, next to `mobile-link`) with
-  `crate-type = ["staticlib", "cdylib"]`, holding today's `src/ffi.rs` (the C entry points
-  `monocode_link_call`/`monocode_link_free`, the Android JNI entry and its test). It depends on
-  `monocode-mobile-link` and the `jni` target dependency moves with it.
-- `crates/mobile-link` drops `[lib] crate-type` (rlib only) and `mod ffi`. Items `ffi.rs` uses
-  that are private today (`crate::Watch`, `crate::transcript::Transcript`, `exchange`, `watch`;
-  `REQUEST_LIMIT` is already `pub`) become `pub` or get a small public facade.
+- Delete `crates/mobile-link/src/ffi.rs` (the C entry points `monocode_link_call`/
+  `monocode_link_free`, the Android JNI entry and its test) and `mod ffi;` in `lib.rs`.
+- `crates/mobile-link/Cargo.toml` drops `[lib] crate-type` (rlib only) and the
+  `[target.'cfg(target_os = "android")'.dependencies] jni` entry. No wrapper crate.
+- Items only `ffi.rs` used (for example parts of `Watch`, `exchange`, `watch`, the transcript
+  handle) may become dead code; remove what clippy reports as unused, keep what `monocode-core`
+  uses. Remove any doc line that mentions the FFI (for example in `CONTRIBUTING.md`) if present.
 - First confirm the cause: run `CARGO_LOG=cargo::core::compiler::fingerprint=info` on the
   no-op `nbuild` after `ntest`, before and after the change. If the dirty reason stays, the cause
   is feature unification of `quinn`/`tokio` between the test and build graphs, not the crate
@@ -281,9 +294,7 @@ with it `monocode-core` and `monocode-gpui`, 10-35 s per switch.
   enable the same features where the other graph declares `quinn`/`tokio`. Report that in the PR
   either way.
 - Verify: no-op `nbuild` after `ntest` takes under 2 s; `cargo test -p monocode-mobile-link`
-  and `-p monocode-mobile-link-ffi` pass; root `Cargo.lock` updated.
-- Owner question Q2: is the FFI still needed at all (the Expo mobile app was removed with
-  `mobile/`)? If not, delete `ffi.rs` and the crate types instead of creating the wrapper.
+  and the `monocode-core` tests that use it pass; root `Cargo.lock` updated (`jni` gone).
 
 ### Phase 1: `lib.rs`, thin `main.rs`, layer checker
 
@@ -527,13 +538,12 @@ The measurement harness of the 2026-12-05 report (a shell script with `/usr/bin/
 | Asset paths break after a move | Missing icons at runtime, not at compile time for `env!` paths | `include_bytes!` fails at compile time; the `env!` image paths get a test that the file exists |
 | Effort overruns in phase 7 | Long-lived split branch | 7b (test move) lands alone first; phases 0-6 already give most of the gain and can be the stopping point |
 
-## Questions for the owner
+## Open questions
+
+Q1 (names), Q2 (FFI), Q3 (scope), Q5 (upstream rules) are answered by D1, D2, D3 and D5.
+Still open, with the default used if there is no answer:
 
 | # | Question | Default if no answer |
 |---|---|---|
-| Q1 | Crate names: `zptah-*` (as proposed) or `monocode-*` like `monocode-core`? Directory `crates/zptah-*` next to the others? | `zptah-*` in `crates/` |
-| Q2 | Is the `mobile-link` FFI (staticlib/cdylib for the removed Expo app) still needed? | Keep it in a wrapper crate |
-| Q3 | Stop after phase 5 and decide with numbers, or plan straight through phase 8? | Stop after 5, then decide |
 | Q4 | May move PRs land at announced times when other agents must rebase, and should long-running native branches land before phase 3? | Yes, land long branches first |
-| Q5 | Now that upstream is no longer merged, should the "After every merge from upstream" rules in CLAUDE.md and the upstream gates be retired, or kept in case merges resume? This plan assumes merges do not resume; a resumed merge after phase 3 would conflict on every moved file. | Keep the text, mark it inactive |
 | Q6 | Is `tests/review_wheel_tmp.rs` a probe that can be deleted, or a test to keep (moved to `vendor/gpui-pre`)? | Move it to `vendor/gpui-pre` |

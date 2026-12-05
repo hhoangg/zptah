@@ -16,68 +16,30 @@ Full rules and examples: [`docs/git-conventions.md`](docs/git-conventions.md).
 - PR: title in the commit format; the body fills every section of `.github/pull_request_template.md`, keeping its headings. Merge with squash, except upstream-sync PRs, which use a merge commit.
 - Never commit to `main`, never force-push a branch with an open PR, never commit secrets or realistic-looking fake tokens.
 
-## After every merge from upstream
+## Fork facts
 
-**Historical (merge procedure only):** upstream merges have stopped, so the branding re-check after a merge and the "keep the deletion" modify/delete rules below apply again only if merging from upstream resumes. Facts about the fork (`assets/native`, `assets/native/updater.pub`, the pruned `src/`, Automations removed) stay current.
-
-Upstream keeps adding links, menu items, dialog copy and docs that say "MonoCode" and
-point at `hardbeat920/monocode`. Every merge can therefore quietly reintroduce the
-upstream identity into a build called zptah. **Re-check after each merge** — do not
-rely on remembering which files were fixed last time, because the next merge will touch
-different ones.
-
-Run this and resolve every hit before the merge is considered done:
-
-```bash
-./scripts/check-fork-branding.sh
-```
-
-It exits non-zero while anything remains, so it can gate a merge. It looks only at
-string literals and links, so an identifier like `MonoCodeMark` does not trip it, and
-it carries an ALLOW list of deliberate keeps with the reason for each. When you decide
-a new hit should stay, add it to that list **with its reason** — never loosen the
-pattern, because a checker that passes by looking away is worse than no checker.
-
-For each hit, decide:
-
-- **A link to upstream** → point it at this fork (`hhoangg/zptah`), except the
-  Website menu item, which goes to `https://zptah.app`.
-- **Text a user can read** (dialog titles, tray tooltip, window title, button labels,
-  "What's new in …", error copy) → say zptah.
-- **A test asserting old copy** → update the assertion. A test that still passes only
-  because it asserts "MonoCode" is a failure, not coverage.
-
-Automations were removed in favor of Workflows. When a merge reports a modify/delete conflict
-on a removed Automations path, keep the deletion, as for the Tauri paths below. The removed
-paths are `crates/monocode-core/src/automations.rs`, `crates/monocode-gpui/src/automations.rs`,
-`crates/monocode-gpui/src/automations/`, `crates/monocode-gpui/src/shell/automation_runs.rs`,
-`crates/monocode-gpui/src/shell/automation_runs/` and `crates/monocode-core/src/store/managed_sessions.rs`.
-Ticket scoring was removed from Contributors the same way. When a merge reports a modify/delete
-conflict on `crates/monocode-core/src/contributors/{assessor,ticket_jobs,clickup_tickets,ticket_store,rubric}.rs`,
-`crates/monocode-core/src/contributors/tickets/`, `crates/monocode-gpui/src/contributors/ticket.rs`,
-`crates/monocode-gpui/src/contributors/ticket/` or `crates/monocode-gpui/src/settings/pages/ticket_scoring.rs`,
-keep the deletion, and drop any new call site of `ticket_jobs`, `ticket_store`, `TicketJobEvent`, `Tab::Ticket`
-or `ai_config_*`. The `contrib_ticket*` tables and `native-ticket-contributors-*` setting keys stay in existing
-databases (not created for new ones).
-
-New upstream call sites of the removed APIs, such as `automation_state`, `automation_surface`,
-`AppView::Automations`, `set_automation_id`, `automation_session_ids`, `monocode_core::automations`
-and `open_automations`, must be ported to Workflows or
-dropped. The legacy TS `src/features/automations/` stays (`monoHabits.ts` imports it) and so does
-the `sessions.automation_id` column (shared schema).
-
-The Tauri app (`src-tauri/`, most of `src/`, `mobile/`, root `index.html`, `vite.config.ts`
-and the Tauri workflows) was removed from this fork. When a merge reports a modify/delete
-conflict on one of those paths, keep the deletion. `src/` was pruned to what `host/`, the
-generators in `scripts/native-editor` and `scripts/native-settings`, and the
-`crates/monocode-core` provider/kind.rs tests use, plus code kept alongside it. It is not
-the exact import closure; a follow-up should prune it to that closure and decouple `host/`. Native assets that used to live in `src-tauri/` now live in
-`assets/native/` (icons, `Entitlements.plist`, `Assets.car`, `updater.pub`); confirm that
-`assets/native/updater.pub` still holds the fork's updater public key after a merge.
-
-If upstream changed `host/`, bump `host/VERSION` and cut a Host release (see "Releasing the
-Host"). Give any new upstream Host workflow job the
-`if: github.repository == 'hardbeat920/monocode'` gate.
+- Automations were removed in favor of Workflows. The removed paths are
+  `crates/monocode-core/src/automations.rs`, `crates/monocode-gpui/src/automations.rs`,
+  `crates/monocode-gpui/src/automations/`, `crates/monocode-gpui/src/shell/automation_runs.rs`,
+  `crates/monocode-gpui/src/shell/automation_runs/` and `crates/monocode-core/src/store/managed_sessions.rs`.
+  The legacy TS `src/features/automations/` stays (`monoHabits.ts` imports it) and so does the
+  `sessions.automation_id` column (shared schema).
+- Ticket scoring was removed from Contributors (`crates/monocode-core/src/contributors/{assessor,ticket_jobs,clickup_tickets,ticket_store,rubric}.rs`,
+  `crates/monocode-core/src/contributors/tickets/`, `crates/monocode-gpui/src/contributors/ticket.rs`,
+  `crates/monocode-gpui/src/contributors/ticket/`, `crates/monocode-gpui/src/settings/pages/ticket_scoring.rs`).
+  The `contrib_ticket*` tables and `native-ticket-contributors-*` setting keys stay in existing
+  databases (not created for new ones).
+- The Tauri app (`src-tauri/`, most of `src/`, `mobile/`, root `index.html`, `vite.config.ts`
+  and the Tauri workflows) was removed from this fork. `src/` was pruned to what `host/`, the
+  generators in `scripts/native-editor` and `scripts/native-settings`, and the
+  `crates/monocode-core` provider/kind.rs tests use, plus code kept alongside it. It is not
+  the exact import closure; a follow-up should prune it to that closure and decouple `host/`.
+  Native assets that used to live in `src-tauri/` now live in `assets/native/` (icons,
+  `Entitlements.plist`, `Assets.car`, `updater.pub`); `assets/native/updater.pub` holds the
+  fork's updater public key.
+- `./scripts/check-fork-branding.sh` flags user-visible "MonoCode" copy and links to
+  `hardbeat920/monocode` (string literals and links only). When a hit should stay, add it to its
+  ALLOW list **with its reason**; never loosen the pattern.
 
 ## Never rename these
 
