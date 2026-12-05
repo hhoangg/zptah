@@ -2,6 +2,7 @@ use super::project_cloud::{Child, SETTINGS_PRIORITY};
 use super::*;
 use crate::cloud_settings::CloudSettings;
 use crate::fix_terminal::FixTerminal;
+use crate::git_identity_settings::{Env as GitIdentityEnv, GitIdentitySettings};
 use crate::{
     project_background::ProjectBackground,
     project_settings::{AppearanceControls, BackgroundDialog, Event, project_icon},
@@ -10,6 +11,9 @@ use crate::{
 };
 use monocode_core::cloud_sessions::project_cloud::DefaultBackend;
 use monocode_core::project_appearance::ProjectAppearance;
+
+#[cfg(test)]
+mod git_identity_tests;
 
 /// Tests that read a whole long form at once raise the dialog's height cap with this.
 #[cfg(test)]
@@ -23,7 +27,6 @@ pub(crate) enum ProjectSettingsSection {
     #[default]
     Appearance,
     Cloud,
-    /// Reserved: the section is hidden until it has a page (`visible`).
     GitIdentity,
 }
 
@@ -46,12 +49,13 @@ impl ProjectSettingsSection {
         }
     }
 
-    /// Whether the dialog lists the section for a project. Remote folders have no Cloud.
+    /// Whether the dialog lists the section for a project. Remote folders have no Cloud. Git
+    /// identity stays listed for them and says it is not available there.
     pub(crate) fn visible(self, remote: bool) -> bool {
         match self {
             Self::Appearance => true,
             Self::Cloud => !remote,
-            Self::GitIdentity => false,
+            Self::GitIdentity => true,
         }
     }
 }
@@ -63,6 +67,8 @@ pub(super) struct ProjectSettingsViews {
     pub(super) background: Entity<BackgroundDialog>,
     /// Created the first time the Cloud section is shown.
     pub(super) cloud: Option<Child<CloudSettings>>,
+    /// Created the first time the Git identity section is shown.
+    pub(super) git_identity: Option<Entity<GitIdentitySettings>>,
 }
 
 /// The open Project settings dialog of one project.
@@ -184,6 +190,7 @@ impl Shell {
                 theme,
                 background,
                 cloud: None,
+                git_identity: None,
             },
             fix: None,
             focus,
@@ -196,8 +203,26 @@ impl Shell {
         if section == ProjectSettingsSection::Cloud {
             self.ensure_cloud_view(backend, window, cx);
         }
+        if section == ProjectSettingsSection::GitIdentity {
+            self.ensure_git_identity_view(cx);
+        }
         self.focus_project_settings(window, cx);
         cx.notify();
+    }
+
+    fn ensure_git_identity_view(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &self.project_settings else {
+            return;
+        };
+        if open.views.git_identity.is_some() {
+            return;
+        }
+        let path = open.path.clone();
+        let env = GitIdentityEnv::for_shell(self.store.clone(), cx);
+        let view = cx.new(|cx| GitIdentitySettings::new(path, env, cx));
+        if let Some(open) = &mut self.project_settings {
+            open.views.git_identity = Some(view);
+        }
     }
 
     /// Saves what a section view changed and tells the other views, which each hold a copy.
@@ -291,6 +316,9 @@ impl Shell {
         if section == ProjectSettingsSection::Cloud {
             self.ensure_cloud_view(None, window, cx);
         }
+        if section == ProjectSettingsSection::GitIdentity {
+            self.ensure_git_identity_view(cx);
+        }
         self.focus_project_settings(window, cx);
         cx.notify();
     }
@@ -341,6 +369,13 @@ impl Shell {
                     return;
                 }
             }
+            ProjectSettingsSection::GitIdentity => {
+                if let Some(view) = open.views.git_identity.clone()
+                    && view.update(cx, |page, cx| page.dismiss_transient(Some(window), cx))
+                {
+                    return;
+                }
+            }
             _ => {
                 let background = open.views.background.clone();
                 if background.update(cx, |dialog, cx| dialog.close_transient(window, cx)) {
@@ -376,7 +411,16 @@ impl Shell {
                     .into_any_element(),
                 None => div().into_any_element(),
             },
-            ProjectSettingsSection::GitIdentity => div().into_any_element(),
+            ProjectSettingsSection::GitIdentity => match &open.views.git_identity {
+                Some(view) => div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(view.clone())
+                    .into_any_element(),
+                None => div().into_any_element(),
+            },
         };
         let nav = ProjectSettingsSection::ALL
             .into_iter()
@@ -421,6 +465,11 @@ impl Shell {
                                 .cloud
                                 .as_ref()
                                 .is_some_and(|cloud| cloud.view.read(cx).select_open())
+                                || open
+                                    .views
+                                    .git_identity
+                                    .as_ref()
+                                    .is_some_and(|view| view.read(cx).select_open())
                         });
                         if !list_open {
                             this.close_project_settings(window, cx);
