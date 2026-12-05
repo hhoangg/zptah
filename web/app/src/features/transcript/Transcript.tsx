@@ -105,6 +105,7 @@ export function Transcript({
   const [viewport, setViewport] = useState<number | undefined>(undefined);
   const following = useRef(true);
   const adjustments = useRef<number | undefined>(undefined);
+  const programmaticTop = useRef<number | undefined>(undefined);
   // True from the jump button's press until the scroller rests at the real end or the reader takes over.
   const jumping = useRef(false);
   const jumpTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -162,11 +163,14 @@ export function Transcript({
   const total = measuredTotal + blank;
 
   // Re-evaluates the end-follow state and the jump button from the scroller's geometry.
-  const syncScroll = useCallback(() => {
+  const syncScroll = useCallback((programmatic = false) => {
     if (!scroller) return;
     // Scroll events of the jump's own smooth scroll are far from the end: they must not turn following off.
     if (jumping.current) return;
-    following.current = !isAwayFromBottom(scroller, FOLLOW_PX);
+    // A scroll event from a position this component assigned is not the reader leaving the end: content may
+    // have grown since the assignment, so the geometry looks "away" without the reader having moved. Keep the
+    // follow flag as it is, and still refresh the jump button.
+    if (!programmatic) following.current = !isAwayFromBottom(scroller, FOLLOW_PX);
     visibility.setVisible(isAwayFromBottom(scroller));
   }, [scroller, visibility]);
 
@@ -175,8 +179,13 @@ export function Transcript({
       if (!scroller) return;
       const target = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
       adjustments.current = target;
-      if (smooth && !prefersReducedMotion() && typeof scroller.scrollTo === "function") scroller.scrollTo({ top: target, behavior: "smooth" });
-      else scroller.scrollTop = target;
+      if (smooth && !prefersReducedMotion() && typeof scroller.scrollTo === "function") {
+        programmaticTop.current = undefined;
+        scroller.scrollTo({ top: target, behavior: "smooth" });
+      } else {
+        programmaticTop.current = target;
+        scroller.scrollTop = target;
+      }
     },
     [scroller],
   );
@@ -329,6 +338,7 @@ export function Transcript({
     );
     if (top === null) return;
     adjustments.current = top;
+    programmaticTop.current = top;
     scroller.scrollTop = top;
   }, [rows, scroller, virtualizer]);
 
@@ -342,7 +352,12 @@ export function Transcript({
       if (Math.abs(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop) < 1) endJump();
       else settleJump();
     }
-    syncScroll();
+    const isProgrammatic =
+      scroller && programmaticTop.current !== undefined && Math.abs(scroller.scrollTop - programmaticTop.current) < 1;
+    // Several assignments can queue several events for one position, so the mark stays until a different
+    // position shows up (the reader moved) or the component assigns again.
+    if (!isProgrammatic) programmaticTop.current = undefined;
+    syncScroll(isProgrammatic === true);
     // A page landing mid-jump would reset the offset the jump is heading to.
     if (scroller && !jumping.current && scroller.scrollTop < OLDER_TRIGGER_PX) requestOlder();
   }, [scroller, endJump, settleJump, syncScroll, requestOlder]);
