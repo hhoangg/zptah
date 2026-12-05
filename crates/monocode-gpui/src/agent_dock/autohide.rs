@@ -318,6 +318,32 @@ pub(crate) fn content_offset(dock_w: f32, edge: Edge, progress: f32) -> f32 {
     }
 }
 
+/// The progress at which a dock that hides when tucked has its column fully
+/// outside the window. The spring reaches 1 only at its first crossing, so the
+/// column is gone a few frames earlier and a stalled main thread between the
+/// last slide frame and the order-out never leaves a sliver on screen.
+pub(crate) const OUT_AT: f32 = 0.85;
+
+/// Extra px the column goes past the window's inner side once fully out, as a
+/// safety margin, so rounding or a slightly late frame still shows no pixel.
+pub(crate) const HIDE_MARGIN_PX: f32 = 2.;
+
+/// Where the seat column sits for a dock with no strip (the window is ordered
+/// out when tucked): the visible part of the column shrinks like
+/// `dock_w * (1 - q)` on both edges, with q = min(1, p / OUT_AT), so it is
+/// entirely outside the window from `OUT_AT` on. On the right edge the window
+/// itself shrinks to `dock_w - travel * p`, so the offset is measured from that
+/// width; `HIDE_MARGIN_PX * q` (at most 2 px less visible than the left edge)
+/// leaves a clear margin once out.
+pub(crate) fn hidden_content_offset(dock_w: f32, edge: Edge, progress: f32) -> f32 {
+    let p = clamp_progress(progress);
+    let q = (p / OUT_AT).min(1.);
+    match edge {
+        Edge::Left => -dock_w * q,
+        Edge::Right => dock_w * q - tuck_travel(dock_w) * p + HIDE_MARGIN_PX * q,
+    }
+}
+
 /// The window frame and the view pose for a dock planned at `dock`. One place
 /// computes both, so a reopened window gets the same pair as a live one.
 pub(crate) fn window_look(
@@ -1092,10 +1118,10 @@ mod tests {
         assert!(!pose.strip);
         // The column keeps its dock width; at the end it starts at or past the
         // window's right side, so none of it is inside the window.
-        let left = content_offset(pose.dock_w, Edge::Right, 1.);
-        assert!(left >= frame.w, "{left} {}", frame.w);
+        let left = hidden_content_offset(pose.dock_w, Edge::Right, 1.);
+        assert!(left >= frame.w + 1., "{left} {}", frame.w);
         let (frame, pose) = window_look(dock, Edge::Left, true, 1., false);
-        let left = content_offset(pose.dock_w, Edge::Left, 1.);
+        let left = hidden_content_offset(pose.dock_w, Edge::Left, 1.);
         assert!(left + pose.dock_w <= 0., "{left} {}", frame.w);
         let (_, with_strip) = window_look(dock, Edge::Right, true, 1., true);
         assert!(with_strip.strip);
@@ -1321,6 +1347,108 @@ mod tests {
                     assert_eq!(visible, 0., "{edge:?}: nothing of the rail shows");
                 }
             }
+        }
+    }
+
+    const TEST_SAMPLES_BEFORE_OUT_AT: usize = 50;
+
+    /// How much of the column shows inside the window (px).
+    fn visible_column(dock_w: f32, frame: Rect, off: f32) -> f32 {
+        let col_x = frame.x + off;
+        ((col_x + dock_w).min(frame.right()) - col_x.max(frame.x)).max(0.)
+    }
+
+    fn dock_at(edge: Edge, w: f32) -> Rect {
+        Rect::new(if edge == Edge::Left { 0. } else { 1440. - w }, 0., w, 100.)
+    }
+
+    #[test]
+    fn without_a_strip_the_column_is_fully_outside_the_window_from_out_at_on() {
+        for edge in [Edge::Left, Edge::Right] {
+            for scale in [0.7_f32, 1., 1.4] {
+                let w = crate::agent_dock::placement::DOCK_W * scale;
+                let dock = dock_at(edge, w);
+                assert_eq!(hidden_content_offset(w, edge, 0.), 0.);
+                for i in 0..=100 {
+                    let p = OUT_AT + (1. - OUT_AT) * i as f32 / 100.;
+                    let frame = tucked_frame(dock, edge, p);
+                    let off = hidden_content_offset(w, edge, p);
+                    assert_eq!(visible_column(w, frame, off), 0., "{edge:?} {scale} {p}");
+                }
+                // Up to OUT_AT it slides monotonically and never past out (after it the
+                // right offset follows the shrinking window, checked above).
+                let mut last = 0.;
+                for i in 0..=100 {
+                    let off = hidden_content_offset(w, edge, OUT_AT * i as f32 / 100.).abs();
+                    assert!(off + 1e-3 >= last && off <= w + HIDE_MARGIN_PX + 1e-3);
+                    last = off;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn with_a_strip_the_column_offsets_are_unchanged() {
+        let w = 64.;
+        let travel = tuck_travel(w);
+        for p in [0., 0.3, 0.6, 1.] {
+            assert_eq!(content_offset(w, Edge::Left, p), -w * p);
+            assert_eq!(content_offset(w, Edge::Right, p), (w - travel) * p);
+        }
+    }
+
+    #[test]
+    fn the_column_is_fully_out_on_every_spring_step_from_out_at_to_the_latch() {
+        for edge in [Edge::Left, Edge::Right] {
+            for scale in [0.7_f32, 0.85, 1., 1.2, 1.4] {
+                let w = crate::agent_dock::placement::DOCK_W * scale;
+                let dock = dock_at(edge, w);
+                let mut s = SpringState { pos: 0., vel: 0. };
+                let mut out_steps = 0;
+                let mut steps = 0;
+                // Each step is one drawn frame; the loop ends at the latch
+                // (progress first reaching 1), whose own frame is not drawn.
+                loop {
+                    s = super::super::ghost::spring_step(s, 1., TUCK, 0.016);
+                    steps += 1;
+                    assert!(steps < 200, "the spring never reached 1");
+                    if s.pos >= 1. {
+                        break;
+                    }
+                    let frame = tucked_frame(dock, edge, s.pos);
+                    let off = hidden_content_offset(w, edge, s.pos);
+                    if s.pos >= OUT_AT {
+                        out_steps += 1;
+                        let seen = visible_column(w, frame, off);
+                        assert_eq!(seen, 0., "{edge:?} {scale} {}", s.pos);
+                    }
+                }
+                assert!(out_steps >= 2, "{edge:?} {scale}: {out_steps}");
+            }
+        }
+    }
+
+    #[test]
+    fn both_edges_show_the_same_column_width_within_the_margin_before_out_at() {
+        for scale in [0.7_f32, 1., 1.4] {
+            let w = crate::agent_dock::placement::DOCK_W * scale;
+            for i in 0..TEST_SAMPLES_BEFORE_OUT_AT {
+                let p = OUT_AT * i as f32 / TEST_SAMPLES_BEFORE_OUT_AT as f32;
+                let seen = |edge| {
+                    let dock = dock_at(edge, w);
+                    let frame = tucked_frame(dock, edge, p);
+                    visible_column(w, frame, hidden_content_offset(w, edge, p))
+                };
+                let (l, r) = (seen(Edge::Left), seen(Edge::Right));
+                assert!(
+                    (l - r).abs() <= HIDE_MARGIN_PX + 1e-3,
+                    "{scale} {p}: {l} {r}"
+                );
+            }
+            // Once out, the right edge has at least 1 px of margin.
+            let frame = tucked_frame(dock_at(Edge::Right, w), Edge::Right, OUT_AT);
+            let off = hidden_content_offset(w, Edge::Right, OUT_AT);
+            assert!(off >= frame.w + 1., "{scale}: {off} {}", frame.w);
         }
     }
 

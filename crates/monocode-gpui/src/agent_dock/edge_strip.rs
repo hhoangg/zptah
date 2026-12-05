@@ -2,7 +2,7 @@
 //! toward its edge (it only slides, it does not fade), the straight edge strip,
 //! and the hover hook that brings the dock back. Used by `DockView` through one
 //! `wrap` call.
-use super::autohide::{STRIP_WIDTH, content_offset};
+use super::autohide::{STRIP_WIDTH, content_offset, hidden_content_offset};
 use super::placement::{DOCK_W, Edge, FLARE, HANDLE_ZONE};
 use gpui::{
     AnyElement, App, Hsla, InteractiveElement, IntoElement, ParentElement,
@@ -121,7 +121,11 @@ impl TuckLayer {
                 div()
                     .absolute()
                     .top(px(0.))
-                    .left(px(content_offset(pose.dock_w, pose.edge, progress)))
+                    .left(px(if pose.strip {
+                        content_offset(pose.dock_w, pose.edge, progress)
+                    } else {
+                        hidden_content_offset(pose.dock_w, pose.edge, progress)
+                    }))
                     .w(px(pose.dock_w))
                     .h_full()
                     .child(column),
@@ -258,6 +262,29 @@ mod tests {
         }
         let (_, mut cx) = view(tucked(), cx);
         assert!(cx.debug_bounds("dock-strip").is_some(), "strip on: drawn");
+    }
+
+    #[gpui::test]
+    fn without_a_strip_the_column_is_outside_the_shrunken_window_at_0_9(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let progress = 0.9;
+        for edge in [Edge::Left, Edge::Right] {
+            let pose = TuckPose {
+                edge,
+                progress,
+                strip: false,
+                ..tucked()
+            };
+            let (_, mut cx) = view(pose, cx);
+            let shape = cx.debug_bounds("dock-shape").unwrap();
+            // The dock window at this progress is `dock_w - travel * p` wide;
+            // the test window is wider, so compare with that width.
+            let window_w = DOCK_W - crate::agent_dock::autohide::tuck_travel(DOCK_W) * progress;
+            match edge {
+                Edge::Left => assert!(shape.right().as_f32() <= 0., "{shape:?}"),
+                Edge::Right => assert!(shape.origin.x.as_f32() >= window_w, "{shape:?} {window_w}"),
+            }
+        }
     }
 
     #[gpui::test]
