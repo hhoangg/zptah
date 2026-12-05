@@ -2,7 +2,7 @@
 //! hands its pointer sensor to the test, and the controller hooks that put an
 //! `AgentDock` in a tucked state without a real window.
 use super::autohide::Phase;
-use super::edge_watch::{EdgeSensor, EdgeWatch, EdgeZone, Transition};
+use super::edge_watch::{AtomicEdgeWatch, EdgeSensor, EdgeZone, Transition};
 use super::placement::{Edge, Rect};
 use super::platform::{DockMenuItem, DockWindowOptions, DockWindowPlatform};
 use super::{AgentDock, Geometry};
@@ -10,6 +10,7 @@ use gpui::{Bounds, Context, DisplayId, Pixels, Point, Window};
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// The callback `observe_screens` receives.
@@ -137,12 +138,12 @@ impl DockWindowPlatform for FakeEdge {
         &self,
         _: DisplayId,
         zone: Rect,
-        notify: Rc<dyn Fn(Transition)>,
+        notify: Arc<dyn Fn(Transition) + Send + Sync>,
     ) -> Option<Box<dyn Any>> {
         let (global, primary_h) = self.layout.get();
         let zone = EdgeZone::from_display(zone, global, f64::from(primary_h));
         let sensor = Rc::new(EdgeSensor::new(
-            EdgeWatch::new(zone, OUTSIDE.0, OUTSIDE.1),
+            AtomicEdgeWatch::new(zone, OUTSIDE.0, OUTSIDE.1),
             notify,
         ));
         self.installs.set(self.installs.get() + 1);

@@ -20,7 +20,7 @@ use super::placement::{Edge, Rect};
 use super::view::DockView;
 use gpui::{App, Context, DisplayId, WindowHandle};
 use std::any::Any;
-use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// The tuck spring (reference constants from the spec, tuned on a real dock).
@@ -562,7 +562,7 @@ impl AgentDock {
         }
     }
 
-    /// Installs the mouse monitors for the current zone, or keeps the ones
+    /// Installs the pointer watch for the current zone, or keeps the ones
     /// running when nothing changed. The zone is the rect the strip occupies.
     fn edge_arm(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(geometry) = self.geometry else {
@@ -587,7 +587,7 @@ impl AgentDock {
         self.autohide.disarm();
         let (tx, rx) = async_channel::unbounded::<EdgeMsg>();
         let pointer_tx = tx.clone();
-        let notify: Rc<dyn Fn(Transition)> = Rc::new(move |transition| {
+        let notify: Arc<dyn Fn(Transition) + Send + Sync> = Arc::new(move |transition| {
             let _ = pointer_tx.try_send(EdgeMsg::Pointer(transition));
         });
         let Some(guard) = self.platform.watch_edge(display, zone, notify) else {

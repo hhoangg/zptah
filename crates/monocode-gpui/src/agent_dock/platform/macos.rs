@@ -1,6 +1,6 @@
 //! The AppKit implementation of the dock window layer. It reaches the
 //! `NSWindow` through the raw handle, like `traffic_lights::floating_panel`.
-use super::super::edge_watch::{EdgeSensor, EdgeWatch, EdgeZone, Transition};
+use super::super::edge_watch::{AtomicEdgeWatch, EdgeSensor, EdgeZone, Transition};
 use super::super::fullscreen::{self, ScreenWindow};
 use super::super::placement::Rect;
 use super::{DOCK_LEVEL, DockMenuItem, DockWindowOptions, DockWindowPlatform, GHOST_LEVEL};
@@ -68,6 +68,273 @@ impl DockMenuEntry {
 /// The screen of a window that is ordered out and so reports none.
 fn main_screen() -> Option<objc2::rc::Retained<NSScreen>> {
     NSScreen::mainScreen(MainThreadMarker::new()?)
+}
+
+/// The hidden edge's pointer watch as a listen-only `CGEventTap` on a dedicated
+/// thread. Unlike an `NSEvent` monitor it never wakes the main thread: the tap
+/// callback only compares the location with the zone and calls `notify` on a
+/// crossing. Quartz reports global top-left coordinates (y down).
+mod edge_tap {
+    use super::super::super::edge_watch::{AtomicEdgeWatch, EdgeZone, Transition};
+    use block2::{Block, RcBlock};
+    use std::ffi::c_void;
+    use std::ptr;
+    use std::sync::atomic::{AtomicPtr, Ordering};
+    use std::sync::{Arc, mpsc};
+    use std::thread::JoinHandle;
+
+    type CFTypeRef = *const c_void;
+    /// `CGEventTapCallBack`: proxy, event type, event, user info.
+    type TapCallback = extern "C" fn(*mut c_void, u32, *mut c_void, *mut c_void) -> *mut c_void;
+
+    #[repr(C)]
+    struct CGPoint {
+        x: f64,
+        y: f64,
+    }
+
+    const SESSION_EVENT_TAP: u32 = 1;
+    const HEAD_INSERT_EVENT_TAP: u32 = 0;
+    const LISTEN_ONLY: u32 = 1;
+    const MOUSE_MOVED: u32 = 5;
+    const LEFT_MOUSE_DRAGGED: u32 = 6;
+    const RIGHT_MOUSE_DRAGGED: u32 = 7;
+    const OTHER_MOUSE_DRAGGED: u32 = 27;
+    const TAP_DISABLED_BY_TIMEOUT: u32 = 0xFFFF_FFFE;
+    const TAP_DISABLED_BY_USER_INPUT: u32 = 0xFFFF_FFFF;
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventTapCreate(
+            tap: u32,
+            place: u32,
+            options: u32,
+            events_of_interest: u64,
+            callback: TapCallback,
+            user_info: *mut c_void,
+        ) -> CFTypeRef;
+        fn CGEventTapEnable(tap: CFTypeRef, enable: bool);
+        fn CGEventGetLocation(event: *mut c_void) -> CGPoint;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        static kCFRunLoopCommonModes: CFTypeRef;
+        fn CFMachPortCreateRunLoopSource(
+            allocator: CFTypeRef,
+            port: CFTypeRef,
+            order: isize,
+        ) -> CFTypeRef;
+        fn CFMachPortInvalidate(port: CFTypeRef);
+        fn CFRunLoopGetCurrent() -> CFTypeRef;
+        fn CFRunLoopAddSource(run_loop: CFTypeRef, source: CFTypeRef, mode: CFTypeRef);
+        fn CFRunLoopRemoveSource(run_loop: CFTypeRef, source: CFTypeRef, mode: CFTypeRef);
+        fn CFRunLoopRun();
+        fn CFRunLoopStop(run_loop: CFTypeRef);
+        fn CFRunLoopWakeUp(run_loop: CFTypeRef);
+        fn CFRunLoopPerformBlock(run_loop: CFTypeRef, mode: CFTypeRef, block: *const c_void);
+        fn CFRelease(value: CFTypeRef);
+        fn CFRetain(value: CFTypeRef) -> CFTypeRef;
+    }
+
+    /// What the tap callback reaches through `user_info`. It is shared by the
+    /// guard and the tap thread, and the guard drops its handle only after the
+    /// thread is joined, so the raw pointer the callback gets never dangles.
+    struct Shared {
+        watch: AtomicEdgeWatch,
+        notify: Arc<dyn Fn(Transition) + Send + Sync>,
+        /// The tap port, so the callback can re-enable it.
+        tap: AtomicPtr<c_void>,
+    }
+
+    /// Run-loop and port handles handed back to the guard. A run loop may be
+    /// stopped and woken from any thread.
+    struct Started(CFTypeRef);
+    // SAFETY: `CFRunLoopPerformBlock`, `CFRunLoopWakeUp` and `CFRunLoopStop`
+    // are documented as thread safe, and the loop is retained for the guard,
+    // so it stays valid even if the thread ended on its own.
+    unsafe impl Send for Started {}
+
+    pub(super) struct EdgeTap {
+        run_loop: CFTypeRef,
+        thread: Option<JoinHandle<()>>,
+        /// Dropped after the join, see `Shared`.
+        _shared: Arc<Shared>,
+    }
+
+    // The guard is only held and dropped (from the main thread); `run_loop`
+    // is not touched concurrently.
+    impl EdgeTap {
+        /// Starts the tap thread. `zone` is in global top-left coordinates and
+        /// `x`, `y` is the pointer now in the same space. `None` when the
+        /// system refuses the tap (checked synchronously).
+        pub(super) fn start(
+            zone: EdgeZone,
+            x: f64,
+            y: f64,
+            notify: Arc<dyn Fn(Transition) + Send + Sync>,
+        ) -> Option<Self> {
+            let shared = Arc::new(Shared {
+                watch: AtomicEdgeWatch::new(zone, x, y),
+                notify,
+                tap: AtomicPtr::new(ptr::null_mut()),
+            });
+            let (ready_tx, ready_rx) = mpsc::sync_channel::<Option<Started>>(1);
+            let thread_shared = shared.clone();
+            let thread = std::thread::Builder::new()
+                .name("agent-dock-edge".into())
+                .spawn(move || run(thread_shared, ready_tx))
+                .ok()?;
+            match ready_rx.recv() {
+                Ok(Some(Started(run_loop))) => Some(Self {
+                    run_loop,
+                    thread: Some(thread),
+                    _shared: shared,
+                }),
+                _ => {
+                    let _ = thread.join();
+                    None
+                }
+            }
+        }
+    }
+
+    impl Drop for EdgeTap {
+        fn drop(&mut self) {
+            // The thread disables the tap itself once its loop returns, so the
+            // port (which it may already have released) is not touched here.
+            // Queued on the thread's loop, so it runs once the loop runs even
+            // when the thread has not entered `CFRunLoopRun` yet.
+            let stop = RcBlock::new(|| {
+                // SAFETY: runs on the tap thread, inside its run loop.
+                unsafe { CFRunLoopStop(CFRunLoopGetCurrent()) };
+            });
+            // SAFETY: `run_loop` is retained by `run`, so it is live even when
+            // the thread already ended (the block then never runs); the block
+            // is copied by the call.
+            unsafe {
+                CFRunLoopPerformBlock(
+                    self.run_loop,
+                    kCFRunLoopCommonModes,
+                    &*stop as *const Block<dyn Fn()> as *const c_void,
+                );
+                CFRunLoopWakeUp(self.run_loop);
+            }
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+            // SAFETY: the retain taken in `run`, released once.
+            unsafe { CFRelease(self.run_loop) };
+        }
+    }
+
+    /// The tap thread: creates the tap, reports the outcome, runs the loop
+    /// and releases everything when the loop stops.
+    fn run(shared: Arc<Shared>, ready: mpsc::SyncSender<Option<Started>>) {
+        let mask: u64 = (1 << MOUSE_MOVED)
+            | (1 << LEFT_MOUSE_DRAGGED)
+            | (1 << RIGHT_MOUSE_DRAGGED)
+            | (1 << OTHER_MOUSE_DRAGGED);
+        let user_info = Arc::as_ptr(&shared) as *mut c_void;
+        // SAFETY: `callback` has the `CGEventTapCallBack` signature, and
+        // `user_info` outlives the tap (see `Shared`).
+        let tap = unsafe {
+            CGEventTapCreate(
+                SESSION_EVENT_TAP,
+                HEAD_INSERT_EVENT_TAP,
+                LISTEN_ONLY,
+                mask,
+                callback,
+                user_info,
+            )
+        };
+        if tap.is_null() {
+            let _ = ready.send(None);
+            return;
+        }
+        // SAFETY: `tap` is a live mach port; a null allocator is the default.
+        let source = unsafe { CFMachPortCreateRunLoopSource(ptr::null(), tap, 0) };
+        if source.is_null() {
+            // SAFETY: `tap` was created above and is not shared yet.
+            unsafe {
+                CFMachPortInvalidate(tap);
+                CFRelease(tap);
+            }
+            let _ = ready.send(None);
+            return;
+        }
+        shared.tap.store(tap as *mut c_void, Ordering::SeqCst);
+        // SAFETY: both are live, on this thread's loop.
+        let run_loop = unsafe {
+            // Retained for the guard: the loop is freed when this thread ends
+            // (also when the system invalidates the port and the loop returns
+            // on its own), and the guard still stops and wakes it on drop.
+            let run_loop = CFRetain(CFRunLoopGetCurrent());
+            CFRunLoopAddSource(run_loop, source, kCFRunLoopCommonModes);
+            CGEventTapEnable(tap, true);
+            run_loop
+        };
+        if ready.send(Some(Started(run_loop))).is_err() {
+            // The starter is gone: nothing will stop this loop, so end it here.
+            // SAFETY: the same objects as above.
+            unsafe {
+                CGEventTapEnable(tap, false);
+                CFRunLoopRemoveSource(run_loop, source, kCFRunLoopCommonModes);
+                CFMachPortInvalidate(tap);
+                CFRelease(source);
+                CFRelease(tap);
+                CFRelease(run_loop);
+            }
+            return;
+        }
+        // SAFETY: returns when the guard's stop block runs, or when the system
+        // invalidated the port and the loop has no source left. In that case the
+        // watch is dead (the thread ends, no spinning) and the strip logic is
+        // rebuilt with the next display or autohide change.
+        unsafe {
+            CFRunLoopRun();
+            // The callback runs on this thread only, so nothing re-enables the
+            // tap after this.
+            shared.tap.store(ptr::null_mut(), Ordering::SeqCst);
+            CGEventTapEnable(tap, false);
+            CFRunLoopRemoveSource(run_loop, source, kCFRunLoopCommonModes);
+            CFMachPortInvalidate(tap);
+            CFRelease(source);
+            CFRelease(tap);
+        }
+        drop(shared);
+    }
+
+    /// No allocation, no lock: a location read, a few atomics and, on a
+    /// crossing only, the notify (a channel send).
+    extern "C" fn callback(
+        _: *mut c_void,
+        kind: u32,
+        event: *mut c_void,
+        user_info: *mut c_void,
+    ) -> *mut c_void {
+        // SAFETY: `user_info` is the `Shared` the guard keeps alive until the
+        // thread has stopped.
+        let shared = unsafe { &*(user_info as *const Shared) };
+        match kind {
+            TAP_DISABLED_BY_TIMEOUT | TAP_DISABLED_BY_USER_INPUT => {
+                let tap = shared.tap.load(Ordering::SeqCst);
+                if !tap.is_null() {
+                    // SAFETY: the port lives until the thread ends.
+                    unsafe { CGEventTapEnable(tap, true) };
+                }
+            }
+            _ => {
+                // SAFETY: `event` is the live event of this callback.
+                let at = unsafe { CGEventGetLocation(event) };
+                if let Some(transition) = shared.watch.moved(at.x, at.y) {
+                    (shared.notify)(transition);
+                }
+            }
+        }
+        // A listen-only tap ignores the return value; the event goes on unchanged.
+        event
+    }
 }
 
 /// The window server's list of on-screen windows, through
@@ -228,7 +495,9 @@ impl Drop for Observation {
     }
 }
 
-/// The two mouse monitors of the hidden edge. Dropping it removes both.
+/// The two mouse monitors of the hidden edge. Dropping it removes both. Only the
+/// fallback when the event tap (`edge_tap`) cannot start: every event wakes the
+/// main thread run loop, which costs a few percent of CPU while the pointer moves.
 ///
 /// The global monitor sees the pointer while another app is active, the local
 /// one while this app is. Mouse events need no Accessibility permission to be
@@ -242,9 +511,12 @@ struct EdgeMonitors {
 }
 
 impl EdgeMonitors {
-    fn install(zone: EdgeZone, notify: Rc<dyn Fn(Transition)>) -> Option<Self> {
+    fn install(zone: EdgeZone, notify: Arc<dyn Fn(Transition) + Send + Sync>) -> Option<Self> {
         let at = NSEvent::mouseLocation();
-        let sensor = Rc::new(EdgeSensor::new(EdgeWatch::new(zone, at.x, at.y), notify));
+        let sensor = Rc::new(EdgeSensor::new(
+            AtomicEdgeWatch::new(zone, at.x, at.y),
+            notify,
+        ));
         let feed = {
             let sensor = sensor.clone();
             move || {
@@ -565,10 +837,21 @@ impl DockWindowPlatform for MacosDock {
         &self,
         display: gpui::DisplayId,
         zone: Rect,
-        notify: Rc<dyn Fn(Transition)>,
+        notify: Arc<dyn Fn(Transition) + Send + Sync>,
     ) -> Option<Box<dyn Any>> {
         // Converted once here, not per event.
         let (global, primary_h) = self.display_global(display)?;
+        // The preferred watch: a listen-only event tap on its own thread, which
+        // never wakes the main thread. It needs the system to allow the tap.
+        let top_left = EdgeZone::from_display_top_left(zone, global);
+        let at = NSEvent::mouseLocation();
+        let pointer_y = f64::from(primary_h) - at.y;
+        if let Some(tap) = edge_tap::EdgeTap::start(top_left, at.x, pointer_y, notify.clone()) {
+            return Some(Box::new(tap));
+        }
+        // The tap was refused (no permission, or the system gave none): fall
+        // back to NSEvent monitors so the reveal keeps working, at a higher
+        // idle cost.
         let zone = EdgeZone::from_display(zone, global, f64::from(primary_h));
         let monitors = EdgeMonitors::install(zone, notify)?;
         Some(Box::new(monitors))

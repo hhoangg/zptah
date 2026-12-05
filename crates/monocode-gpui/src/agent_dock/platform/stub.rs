@@ -5,7 +5,7 @@ use super::super::placement::Rect;
 use super::{DockMenuItem, DockWindowOptions, DockWindowPlatform};
 use gpui::{Bounds, Pixels, Point, Window};
 use std::any::Any;
-use std::rc::Rc;
+use std::sync::Arc;
 
 pub(super) struct StubDock;
 
@@ -60,7 +60,7 @@ impl DockWindowPlatform for StubDock {
         &self,
         _: gpui::DisplayId,
         _: Rect,
-        _: Rc<dyn Fn(Transition)>,
+        _: Arc<dyn Fn(Transition) + Send + Sync>,
     ) -> Option<Box<dyn Any>> {
         None
     }

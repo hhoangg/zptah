@@ -5,7 +5,7 @@ use super::edge_watch::Transition;
 use super::placement::Rect;
 use gpui::{Bounds, Pixels, Point, Window};
 use std::any::Any;
-use std::rc::Rc;
+use std::sync::Arc;
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -114,14 +114,16 @@ pub(crate) trait DockWindowPlatform {
     /// observation when dropped; `None` when it cannot be observed.
     fn observe_screens(&self, notify: Box<dyn Fn() + Send + Sync>) -> Option<Box<dyn Any>>;
     /// Watches the pointer for the hidden edge. `zone` is the rect the strip
-    /// occupies, relative to the top-left of `display`. `notify` is called (on the main thread) only when the
-    /// pointer enters or leaves the zone. The guard ends the watch when
-    /// dropped; `None` when the platform cannot watch (the strip stays).
+    /// occupies, relative to the top-left of `display`. `notify` is called only
+    /// when the pointer enters or leaves the zone, and may be called from any
+    /// thread, so it must only hand the transition over
+    /// (a channel send). The guard ends the watch when dropped; `None` when the
+    /// platform cannot watch (the strip stays).
     fn watch_edge(
         &self,
         display: gpui::DisplayId,
         zone: Rect,
-        notify: Rc<dyn Fn(Transition)>,
+        notify: Arc<dyn Fn(Transition) + Send + Sync>,
     ) -> Option<Box<dyn Any>>;
 }
 
