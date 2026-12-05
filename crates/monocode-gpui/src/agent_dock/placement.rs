@@ -504,6 +504,20 @@ mod tests {
     }
 
     #[test]
+    fn the_window_outer_edge_is_the_work_area_edge_at_every_scale_and_edge() {
+        let work = Rect::new(1440., 25., 1920., 1055.);
+        for scale in [0.7_f32, 1., 1.15, 1.2, 1.4] {
+            for offset in [0., 0.5, 1.] {
+                let right = dock_rect(work, Edge::Right, offset, 3, scale);
+                assert_eq!(right.right(), work.right(), "right {scale} {offset}");
+                assert!(right.w >= DOCK_W * scale, "never narrower than the shape");
+                let left = dock_rect(work, Edge::Left, offset, 3, scale);
+                assert_eq!(left.x, work.x, "left {scale} {offset}");
+            }
+        }
+    }
+
+    #[test]
     fn an_offset_of_0_is_the_top_of_the_work_area() {
         let r = dock_rect(WORK, Edge::Right, 0., 3, 1.);
         assert_eq!(r.y, 25.);

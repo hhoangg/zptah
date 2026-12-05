@@ -379,6 +379,43 @@ mod tests {
     }
 
     #[test]
+    fn both_flare_ends_lie_on_the_screen_edge_and_leave_it_tangentially_at_every_scale() {
+        for edge in [Edge::Right, Edge::Left] {
+            for scale in [0.7_f32, 1., 1.15, 1.4] {
+                let w = (DOCK_W * scale).ceil();
+                let h = (3. * PITCH + 10. + 2. * FLARE) * scale;
+                let f = FLARE * scale;
+                let points = shape_outline(w, h, SHAPE_RADIUS * scale, f, edge);
+                let edge_x = match edge {
+                    Edge::Right => w,
+                    Edge::Left => 0.,
+                };
+                let inward = match edge {
+                    Edge::Right => -1.,
+                    Edge::Left => 1.,
+                };
+                let n = points.len();
+                let (first, last) = (points[0], points[n - 1]);
+                let ctx = format!("{edge:?} {scale}");
+                assert_eq!((first[0], first[1]), (edge_x, 0.), "{ctx}: top end");
+                assert_eq!((last[0], last[1]), (edge_x, h), "{ctx}: bottom end");
+                // Tangent: the next point is on the inner side and the end
+                // segment is near parallel to the edge (a 9 degree step).
+                for (end, next, down) in [(first, points[1], 1.), (last, points[n - 2], -1.)] {
+                    let (dx, dy) = ((next[0] - end[0]) * inward, (next[1] - end[1]) * down);
+                    assert!(
+                        dx > 0. && dy > 0.,
+                        "{ctx}: leaves inward and along the edge"
+                    );
+                    assert!(dx < 0.1 * dy, "{ctx}: near parallel to the edge, {dx} {dy}");
+                }
+                // No point passes the edge.
+                assert!(points.iter().all(|p| (p[0] - edge_x) * inward >= -1e-3));
+            }
+        }
+    }
+
+    #[test]
     fn a_tiny_shape_keeps_its_outline_inside_its_box() {
         let points = shape_outline(10., 12., SHAPE_RADIUS, FLARE, Edge::Right);
         assert!(

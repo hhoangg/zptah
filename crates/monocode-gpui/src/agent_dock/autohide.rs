@@ -1126,6 +1126,26 @@ mod tests {
     }
 
     #[test]
+    fn a_tucked_window_keeps_its_outer_edge_on_the_screen_edge_at_every_scale() {
+        use super::super::placement::dock_rect;
+        let work = Rect::new(0., 25., 1440., 805.);
+        for scale in [0.7_f32, 1., 1.15, 1.4] {
+            for p in [0., 0.3, 1.] {
+                let right = dock_rect(work, Edge::Right, 0.5, 3, scale);
+                let frame = tucked_frame(right, Edge::Right, p);
+                assert_eq!(frame.right(), work.right(), "right {scale} {p}");
+                assert_eq!((frame.y, frame.h), (right.y, right.h));
+                let left = dock_rect(work, Edge::Left, 0.5, 3, scale);
+                assert_eq!(
+                    tucked_frame(left, Edge::Left, p).x,
+                    work.x,
+                    "left {scale} {p}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn the_column_keeps_its_width_and_slides_fully_out_of_the_window() {
         let w = 64.;
         assert_eq!(content_offset(w, Edge::Left, 0.), 0.);
