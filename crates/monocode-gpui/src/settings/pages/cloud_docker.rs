@@ -28,7 +28,7 @@ use monocode_core::{
     docker_accounts::{DockerAccountStatus, DockerAccountSummary, DockerAccounts, Secret},
     sandboxes::{
         account::sandboxes_pinned_to,
-        removal::{self, RemovalPlan, RemovalReport},
+        removal::{self, RemovalOutcome, RemovalPlan},
     },
 };
 use std::path::Path;
@@ -165,7 +165,8 @@ fn users_of(store: &Database, id: &str) -> Result<Vec<String>, String> {
 const SANDBOX_USER_PREFIX: &str = "sandbox ";
 
 /// What removing the account does, one line each, from what the plan found. Sandboxes whose
-/// records are stale (gone from the cloud) are not mentioned: they are dropped silently.
+/// records are stale (gone from the cloud) are counted with the others in the line that says
+/// their records and sessions are removed.
 fn consequences(docker_id: &str, plan: &RemovalPlan) -> Vec<String> {
     let mut lines = Vec::new();
     if !plan.projects.is_empty() {
@@ -192,6 +193,13 @@ fn consequences(docker_id: &str, plan: &RemovalPlan) -> Vec<String> {
                 .as_deref()
                 .map(|e| format!(" ({e})"))
                 .unwrap_or_default()
+        ));
+    }
+    let records = plan.live.len() + plan.unchecked.len() + plan.stale.len();
+    if records > 0 {
+        lines.push(format!(
+            "{} and their sessions are removed from zptah.",
+            count(records, "sandbox record")
         ));
     }
     lines.push(format!("The stored token of {docker_id} is deleted."));
@@ -608,9 +616,10 @@ impl SettingsView {
         let Some(removal) = &self.cloud.docker.removal else {
             return;
         };
-        if !matches!(removal.stage, RemoveStage::Confirm(_)) {
+        let RemoveStage::Confirm(confirmed) = &removal.stage else {
             return;
-        }
+        };
+        let confirmed = confirmed.clone();
         let id = removal.id.clone();
         let Some(epoch) = self.begin_docker_action() else {
             return;
@@ -622,7 +631,14 @@ impl SettingsView {
         let asked = id.clone();
         let work = cx.background_executor().spawn(async move {
             let accounts = accounts_of(&store)?;
-            removal::apply(&store, &accounts, &*runner, &asked, delete_sandboxes)
+            removal::apply(
+                &store,
+                &accounts,
+                &*runner,
+                &asked,
+                delete_sandboxes,
+                &confirmed,
+            )
         });
         self.cloud.docker.action = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -636,7 +652,7 @@ impl SettingsView {
         &mut self,
         epoch: u64,
         id: String,
-        result: Result<RemovalReport, String>,
+        result: Result<RemovalOutcome, String>,
         cx: &mut Context<Self>,
     ) {
         if !self.end_docker_action(epoch, cx) {
@@ -650,7 +666,14 @@ impl SettingsView {
             .is_some_and(|removal| removal.id == id)
         {
             match result {
-                Ok(_) => self.cloud.docker.removal = None,
+                Ok(RemovalOutcome::Done(_)) => self.cloud.docker.removal = None,
+                // Something the user was not shown appeared meanwhile: nothing was changed,
+                // so ask again with what is there now.
+                Ok(RemovalOutcome::Changed(plan)) => {
+                    if let Some(removal) = &mut self.cloud.docker.removal {
+                        removal.stage = RemoveStage::Confirm(plan);
+                    }
+                }
                 Err(error) => {
                     if let Some(removal) = &mut self.cloud.docker.removal {
                         removal.stage = RemoveStage::Failed(error);

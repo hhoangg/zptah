@@ -892,6 +892,11 @@ fn remove_is_never_blocked_and_resets_projects_and_drops_stale_sandbox_records(
     assert_eq!(plan.projects, ["/work/app", "/work/second"]);
     assert_eq!(plan.stale, ["box-1", "box-2"]);
     assert!(plan.live.is_empty());
+    let lines = pages::cloud_docker::consequences_for_test("octo-dev", &plan).join("\n");
+    assert!(
+        lines.contains("2 sandbox records and their sessions are removed from zptah."),
+        "{lines}"
+    );
     click(visual, "docker-remove-confirm");
     assert!(account_ids(&window, visual).is_empty());
     assert!(!has(visual, "docker-remove-dialog"));
@@ -942,6 +947,54 @@ fn a_sandbox_still_on_the_cloud_is_warned_about_and_can_be_deleted_first(cx: &mu
     assert!(warning.contains("keep running and billing"), "{warning}");
     click(visual, "docker-remove-delete-confirm");
     assert_eq!(*world.sbx.removed.lock().unwrap(), ["sbx_live1"]);
+    assert!(account_ids(&window, visual).is_empty());
+}
+
+#[gpui::test]
+fn a_sandbox_that_appears_while_the_dialog_is_open_is_not_deleted_without_being_shown(
+    cx: &mut TestAppContext,
+) {
+    let world = World::new();
+    let window = open(&world, cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.refresh().unwrap();
+    add_account(&window, visual, "octo-dev", PAT);
+    let id = first_id(&window, visual);
+    world.pin_sandbox("box-live", &id);
+    world
+        .sbx
+        .boxes
+        .lock()
+        .unwrap()
+        .push(("sbx_live1".into(), "box-live".into()));
+    window
+        .update(visual, |view, _, cx| view.refresh_cloud(cx))
+        .unwrap();
+    settle(visual);
+    click(visual, "docker-remove-octo-dev");
+    assert_eq!(removal_plan(&window, visual).live.len(), 1);
+    // Another window creates box-b on the same account while the dialog is open.
+    world.pin_sandbox("box-b", &id);
+    world
+        .sbx
+        .boxes
+        .lock()
+        .unwrap()
+        .push(("sbx_b".into(), "box-b".into()));
+    click(visual, "docker-remove-delete-confirm");
+    assert!(world.sbx.removed.lock().unwrap().is_empty());
+    assert_eq!(account_ids(&window, visual), ["octo-dev"]);
+    assert!(has(visual, "docker-remove-dialog"));
+    assert_eq!(removal_plan(&window, visual).live.len(), 2);
+    assert_eq!(
+        monocode_core::sandboxes::account::pinned_names(&world.store.lock().unwrap(), &id)
+            .unwrap()
+            .len(),
+        2
+    );
+    // Confirming what is shown now goes ahead.
+    click(visual, "docker-remove-delete-confirm");
+    assert_eq!(world.sbx.removed.lock().unwrap().len(), 2);
     assert!(account_ids(&window, visual).is_empty());
 }
 
@@ -1389,7 +1442,14 @@ fn a_removal_result_for_another_row_is_ignored(cx: &mut TestAppContext) {
         .update(visual, |view, _, cx| {
             let epoch = view.cloud.docker.epoch;
             view.cloud.docker.busy = true;
-            view.docker_removed(epoch, other.clone(), Ok(Default::default()), cx);
+            view.docker_removed(
+                epoch,
+                other.clone(),
+                Ok(monocode_core::sandboxes::removal::RemovalOutcome::Done(
+                    Default::default(),
+                )),
+                cx,
+            );
             let removal = view.cloud.docker.removal.as_ref().expect("still open");
             assert_eq!(removal.docker_id, "octo-dev");
             assert!(matches!(

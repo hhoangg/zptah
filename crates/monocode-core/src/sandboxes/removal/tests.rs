@@ -8,6 +8,13 @@ fn store() -> Mutex<Store> {
     Mutex::new(Store::open(Path::new(":memory:")).unwrap())
 }
 
+fn done(outcome: RemovalOutcome) -> RemovalReport {
+    match outcome {
+        RemovalOutcome::Done(report) => report,
+        RemovalOutcome::Changed(plan) => panic!("expected the removal to go ahead: {plan:?}"),
+    }
+}
+
 fn project_using(store: &Mutex<Store>, cwd: &str, account: &str) {
     let config = DockerProjectConfig {
         repo_url: "https://github.com/example/repo.git".into(),
@@ -87,7 +94,9 @@ fn apply_resets_projects_drops_records_and_wipes_the_token_but_keeps_live_sandbo
     project_using(&store, "/code/app", &id);
     project_using(&store, "/code/other", &other);
 
-    let report = apply(&store, &installed.accounts, &sbx, &id, false).unwrap();
+    let confirmed = plan(&store, &sbx, &id).unwrap();
+
+    let report = done(apply(&store, &installed.accounts, &sbx, &id, false, &confirmed).unwrap());
 
     assert!(report.deleted.is_empty());
     assert_eq!(report.forgotten, 2);
@@ -129,7 +138,9 @@ fn apply_can_delete_the_live_sandboxes_first() {
     record(&store, "box-live", &id);
     record(&store, "box-gone", &id);
 
-    let report = apply(&store, &installed.accounts, &sbx, &id, true).unwrap();
+    let confirmed = plan(&store, &sbx, &id).unwrap();
+
+    let report = done(apply(&store, &installed.accounts, &sbx, &id, true, &confirmed).unwrap());
 
     assert_eq!(report.deleted, ["box-live"]);
     assert!(!sbx.exists("sbx_live1"));
@@ -145,8 +156,10 @@ fn deleting_stops_before_any_change_when_the_cloud_cannot_be_listed() {
     record(&store, "box-a", &id);
     project_using(&store, "/code/app", &id);
     sbx.make_next_ls_fail();
+    let confirmed = plan(&store, &sbx, &id).unwrap();
+    sbx.make_next_ls_fail();
 
-    let error = apply(&store, &installed.accounts, &sbx, &id, true).unwrap_err();
+    let error = apply(&store, &installed.accounts, &sbx, &id, true, &confirmed).unwrap_err();
 
     assert!(error.contains("none were deleted"), "{error}");
     assert!(installed.accounts.get(&id).is_ok());
@@ -170,11 +183,85 @@ fn removing_without_deleting_works_when_the_cloud_cannot_be_listed() {
     let sbx = AccountSbx::new();
     record(&store, "box-a", &id);
     sbx.make_next_ls_fail();
+    let confirmed = plan(&store, &sbx, &id).unwrap();
+    sbx.make_next_ls_fail();
 
-    apply(&store, &installed.accounts, &sbx, &id, false).unwrap();
+    done(apply(&store, &installed.accounts, &sbx, &id, false, &confirmed).unwrap());
 
     assert!(installed.accounts.get(&id).is_err());
     assert!(account::pinned_names(&store.lock().unwrap(), &id)
         .unwrap()
         .is_empty());
+}
+
+#[test]
+fn a_sandbox_that_appeared_after_the_confirmation_is_neither_deleted_nor_forgotten() {
+    let installed = Installed::new();
+    let id = installed.add("alice");
+    let store = store();
+    let sbx = AccountSbx::new();
+    sbx.add("sbx_live1", "box-live", "running", Some(&id));
+    record(&store, "box-live", &id);
+    let confirmed = plan(&store, &sbx, &id).unwrap();
+    // Another window creates box-b on the same account while the dialog is open.
+    sbx.add("sbx_b", "box-b", "running", Some(&id));
+    record(&store, "box-b", &id);
+
+    let outcome = apply(&store, &installed.accounts, &sbx, &id, true, &confirmed).unwrap();
+
+    let RemovalOutcome::Changed(fresh) = outcome else {
+        panic!("expected to go back to the confirmation");
+    };
+    assert_eq!(fresh.live.len(), 2);
+    assert!(sbx.exists("sbx_live1") && sbx.exists("sbx_b"));
+    assert!(installed.accounts.get(&id).is_ok());
+    assert_eq!(
+        account::pinned_names(&store.lock().unwrap(), &id).unwrap(),
+        ["box-b", "box-live"]
+    );
+}
+
+#[test]
+fn a_record_the_listing_omitted_but_that_reappears_is_not_deleted() {
+    let installed = Installed::new();
+    let id = installed.add("alice");
+    let store = store();
+    let sbx = AccountSbx::new();
+    record(&store, "box-a", &id);
+    // One listing omitted box-a, so the dialog showed it as a stale record.
+    let confirmed = plan(&store, &sbx, &id).unwrap();
+    assert_eq!(confirmed.stale, ["box-a"]);
+    sbx.add("sbx_a", "box-a", "running", Some(&id));
+
+    let outcome = apply(&store, &installed.accounts, &sbx, &id, true, &confirmed).unwrap();
+
+    assert!(matches!(outcome, RemovalOutcome::Changed(_)));
+    assert!(sbx.exists("sbx_a"));
+    assert_eq!(
+        account::pinned_names(&store.lock().unwrap(), &id).unwrap(),
+        ["box-a"]
+    );
+    assert!(installed.accounts.get(&id).is_ok());
+}
+
+#[test]
+fn a_record_added_after_the_confirmation_is_not_forgotten_by_a_plain_removal() {
+    let installed = Installed::new();
+    let id = installed.add("alice");
+    let store = store();
+    let sbx = AccountSbx::new();
+    record(&store, "box-a", &id);
+    let confirmed = plan(&store, &sbx, &id).unwrap();
+    record(&store, "box-new", &id);
+
+    let outcome = apply(&store, &installed.accounts, &sbx, &id, false, &confirmed).unwrap();
+
+    assert!(matches!(outcome, RemovalOutcome::Changed(_)));
+    assert_eq!(
+        account::pinned_names(&store.lock().unwrap(), &id)
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(installed.accounts.get(&id).is_ok());
 }

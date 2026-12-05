@@ -108,18 +108,63 @@ pub struct RemovalReport {
     pub projects_reset: usize,
 }
 
-/// Removes account `account_id`. With `delete_sandboxes` the sandboxes the cloud still lists
-/// are deleted first; one that fails to delete stops everything before anything is changed,
-/// so the account stays and the user can try again. Then: projects reset, sandbox records
-/// dropped, stored token wiped (last, so a failure leaves a state a retry completes).
+/// The answer of [`apply`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RemovalOutcome {
+    /// The account was removed.
+    Done(RemovalReport),
+    /// What the removal would touch now differs from what the user confirmed in a way that
+    /// would act on something never shown. Nothing was changed: this is the plan to confirm
+    /// instead.
+    Changed(RemovalPlan),
+}
+
+/// Every sandbox name a plan records, whatever its state.
+fn recorded_names(plan: &RemovalPlan) -> Vec<&str> {
+    plan.live
+        .iter()
+        .map(|s| s.name.as_str())
+        .chain(plan.unchecked.iter().map(String::as_str))
+        .chain(plan.stale.iter().map(String::as_str))
+        .collect()
+}
+
+/// True when acting on `fresh` would touch something `confirmed` did not show: a project, a
+/// recorded sandbox or a live sandbox that is new.
+fn shows_something_new(confirmed: &RemovalPlan, fresh: &RemovalPlan) -> bool {
+    let known = recorded_names(confirmed);
+    fresh
+        .projects
+        .iter()
+        .any(|p| !confirmed.projects.contains(p))
+        || recorded_names(fresh).iter().any(|n| !known.contains(n))
+        || fresh.live.iter().any(|s| {
+            !confirmed
+                .live
+                .iter()
+                .any(|c| c.name == s.name && c.id == s.id)
+        })
+}
+
+/// Removes account `account_id`, acting only on what `confirmed` (the plan the user saw)
+/// named. The state is read again first; when it holds a project, a recorded sandbox or a live
+/// sandbox the user was not shown, nothing is changed and the new plan is returned so it can be
+/// confirmed. With `delete_sandboxes` the confirmed sandboxes the cloud still lists are
+/// deleted first; one that fails to delete stops everything before anything is changed, so the
+/// account stays and the user can try again. Then: confirmed projects reset, confirmed sandbox
+/// records dropped, stored token wiped (last, so a failure leaves a state a retry completes).
 pub fn apply(
     store: &Mutex<Store>,
     accounts: &DockerAccounts,
     runner: &dyn SbxRunner,
     account_id: &str,
     delete_sandboxes: bool,
-) -> Result<RemovalReport, String> {
+    confirmed: &RemovalPlan,
+) -> Result<RemovalOutcome, String> {
     let current = plan(store, runner, account_id)?;
+    if shows_something_new(confirmed, &current) {
+        return Ok(RemovalOutcome::Changed(current));
+    }
     let mut report = RemovalReport::default();
     if delete_sandboxes {
         if current.check_error.is_some() {
@@ -129,6 +174,7 @@ pub fn apply(
             );
         }
         let bound = as_account(runner, Some(account_id));
+        // `current.live` holds nothing outside `confirmed.live` here.
         for sandbox in &current.live {
             match super::delete(&bound, &sandbox.id) {
                 Ok(()) => report.deleted.push(sandbox.name.clone()),
@@ -148,23 +194,29 @@ pub fn apply(
     {
         let store = locked(store)?;
         let mut configs = docker_config::load_all(&store)?;
-        for cwd in &current.projects {
+        for cwd in &confirmed.projects {
             if let Some(mut config) = configs.remove(cwd) {
                 config.docker_account = None;
                 docker_config::save(&store, cwd, &config)?;
                 report.projects_reset += 1;
             }
         }
-        for name in account::pinned_names(&store, account_id)? {
-            store.forget_cloud(&CloudRef::sandbox(&name))?;
+        // A name pinned meanwhile was caught above; one that was unpinned meanwhile is
+        // skipped, so only still-recorded confirmed names are forgotten.
+        let pinned = account::pinned_names(&store, account_id)?;
+        for name in recorded_names(confirmed) {
+            if !pinned.iter().any(|p| p == name) {
+                continue;
+            }
+            store.forget_cloud(&CloudRef::sandbox(name))?;
             // forget_cloud clears the pin best effort; a pin that stays would keep the
             // account "in use" for the sandbox, so make sure.
-            account::clear_pin(&store, &name)?;
+            account::clear_pin(&store, name)?;
             report.forgotten += 1;
         }
     }
     accounts.remove(account_id)?;
-    Ok(report)
+    Ok(RemovalOutcome::Done(report))
 }
 
 #[cfg(test)]
