@@ -557,8 +557,36 @@ impl Shell {
             // Another session of this same delete is not "another user".
             t.shared.retain(|user| !ids.contains(&user.id));
         }
+        // The instance is only asked about when these are the last live sessions on it and it
+        // is not stopped or gone. Otherwise the delete is local and never contacts it; a note
+        // says so when others still use it.
+        let mut keeps_running: Vec<String> = Vec::new();
+        cloud_targets.retain(|t| {
+            if !t.shared.is_empty() {
+                keeps_running.push(format!(
+                    "The {} {} keeps running for {} other {}.",
+                    t.target.noun(),
+                    t.target.name,
+                    t.shared.len(),
+                    if t.shared.len() == 1 {
+                        "session"
+                    } else {
+                        "sessions"
+                    }
+                ));
+                return false;
+            }
+            !self.instance_is_down(&t.target)
+        });
+        let cloud_notice = [
+            provider_cleanup::cloud_delete_notice(&clouds, unreadable),
+            (!keeps_running.is_empty()).then(|| keeps_running.join(" ")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
         let dialog = DeleteDialog {
-            cloud_notice: provider_cleanup::cloud_delete_notice(&clouds, unreadable),
+            cloud_notice: (!cloud_notice.is_empty()).then(|| cloud_notice.join(" ")),
             cloud_targets,
             instance: InstanceAction::Stop,
             ids,
@@ -818,11 +846,31 @@ impl Shell {
         let mut stop_notes =
             vec!["Keeps its files; a new message in another session wakes it again.".to_string()];
         stop_notes.extend(super::cloud::stop_shared_note(&shared, noun));
-        let delete_notes = vec![
-            blocked
-                .clone()
-                .unwrap_or_else(|| format!("Removes the {noun} and everything in it for good.")),
-        ];
+        let on_instances = self
+            .cloud_marks
+            .values()
+            .filter(|mark| {
+                dialog
+                    .cloud_targets
+                    .iter()
+                    .any(|t| t.target == mark.cloud())
+            })
+            .count();
+        let delete_notes = match &blocked {
+            Some(note) => vec![note.clone()],
+            None => vec![
+                format!("Removes the {noun} and everything in it for good."),
+                format!(
+                    "Removes {on_instances} {} on it from zptah, archived ones included. \
+                     Nothing is copied locally.",
+                    if on_instances == 1 {
+                        "session"
+                    } else {
+                        "sessions"
+                    }
+                ),
+            ],
+        };
         let delete_row = crate::modal::radio_row(
             "delete-instance-delete",
             !stopping,

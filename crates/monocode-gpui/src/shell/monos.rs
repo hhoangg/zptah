@@ -326,4 +326,50 @@ impl Shell {
             self.toggle_archive_now(id, cx);
         }
     }
+
+    /// `sessions.archive` of a Mono: archives `id` and answers with how the store write really
+    /// ended, instead of before it ran. Never contacts a cloud instance.
+    pub(crate) fn mono_archive(
+        &mut self,
+        id: i64,
+        reply: async_channel::Sender<Result<serde_json::Value, super::ArchiveFailure>>,
+        cx: &mut Context<Self>,
+    ) {
+        let failure = |message: &str| super::ArchiveFailure {
+            message: message.into(),
+            archived: false,
+        };
+        if !self.session_summaries.contains_key(&id) {
+            let _ = reply.try_send(Err(failure("Session not found")));
+            return;
+        }
+        if self.session_metadata(id, cx).summary.archived {
+            let _ = reply.try_send(Ok(serde_json::json!({"sessionId": id, "archived": true})));
+            return;
+        }
+        if self.archiving.contains(&id) {
+            // Another archive of this session is under way: it stays dismissed for the Mono.
+            let _ = reply.try_send(Err(super::ArchiveFailure {
+                message: "This session is already being archived. Check sessions.list".into(),
+                archived: true,
+            }));
+            return;
+        }
+        let (done, written) = async_channel::bounded(1);
+        self.toggle_archive_reporting(id, Some(done), cx);
+        cx.spawn(async move |_, _| {
+            let outcome = match written.recv().await {
+                Ok(Ok(())) => Ok(serde_json::json!({"sessionId": id, "archived": true})),
+                Ok(Err(message)) => Err(super::ArchiveFailure {
+                    message,
+                    archived: false,
+                }),
+                Err(_) => Err(failure(
+                    "The outcome of the archive is unknown. Check sessions.list before retrying",
+                )),
+            };
+            let _ = reply.try_send(outcome);
+        })
+        .detach();
+    }
 }

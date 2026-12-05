@@ -1008,7 +1008,7 @@ fn deletion_fixture() -> (Store, i64) {
 }
 
 #[test]
-fn failed_codespace_lookups_preserve_the_session_without_contacting_the_host() {
+fn failed_codespace_lookups_delete_locally_and_queue_without_contacting_the_host() {
     for response in [
         fail("HTTP 401: Bad credentials"),
         fail("HTTP 403: Resource not accessible"),
@@ -1029,9 +1029,8 @@ fn failed_codespace_lookups_preserve_the_session_without_contacting_the_host() {
         ]);
         let host = FakeHost::with_machine("octo-abc");
         let (store, id) = deletion_fixture();
-        assert!(store.delete_remote_session_with(id, &*gh, &*host).is_err());
-        assert!(store.remote_session(id).unwrap().is_some());
-        assert!(host.log().is_empty());
+        store.delete_remote_session_with(id, &*gh, &*host).unwrap();
+        assert_unknown_instance_delete(&store, id, &host);
     }
     for response in [
         ok(AUTH_NO_SCOPE),
@@ -1041,39 +1040,348 @@ fn failed_codespace_lookups_preserve_the_session_without_contacting_the_host() {
         let gh = FakeGh::new(vec![("auth status", response)]);
         let host = FakeHost::with_machine("octo-abc");
         let (store, id) = deletion_fixture();
-        assert!(store.delete_remote_session_with(id, &*gh, &*host).is_err());
-        assert!(store.remote_session(id).unwrap().is_some());
-        assert!(host.log().is_empty());
+        store.delete_remote_session_with(id, &*gh, &*host).unwrap();
+        assert_unknown_instance_delete(&store, id, &host);
     }
 }
 
-#[test]
-fn live_codespace_deletion_still_requires_the_host_to_accept_the_delete() {
-    let gh = FakeGh::new(vec![
+/// An instance whose existence could not be told: the session is gone locally, the Host was
+/// not contacted, the Host delete is queued, and the instance itself (its project and pins)
+/// was NOT forgotten.
+fn assert_unknown_instance_delete(store: &Store, id: i64, host: &FakeHost) {
+    assert!(store.remote_session(id).unwrap().is_none());
+    assert!(host.log().is_empty(), "{:?}", host.log());
+    let cloud = CloudRef::codespace("octo-abc");
+    let queued = store.queued_host_ops(&cloud).unwrap();
+    assert_eq!(
+        queued,
+        vec![crate::store::HostOp {
+            environment_id: "env-octo-abc".into(),
+            project_id: "project".into(),
+            session_id: "host-session".into(),
+            kind: crate::store::HostOpKind::Delete,
+        }]
+    );
+    assert!(
+        store
+            .setting("remote-projects.v2")
+            .unwrap()
+            .is_some_and(|projects| projects.contains("octo-abc")),
+        "an unknown instance must not be forgotten"
+    );
+}
+
+const LIVE_CODESPACE: &str = r#"[{"total_count":2,"codespaces":[{"name":"other"}]},{"total_count":2,"codespaces":[{"name":"octo-abc"}]}]"#;
+
+fn live_codespace_gh() -> Arc<FakeGh> {
+    FakeGh::new(vec![
         ("auth status", ok(AUTH_OK)),
-        (
-            "user/codespaces",
-            ok(
-                r#"[{"total_count":2,"codespaces":[{"name":"other"}]},{"total_count":2,"codespaces":[{"name":"octo-abc"}]}]"#,
-            ),
-        ),
-    ]);
+        ("user/codespaces", ok(LIVE_CODESPACE)),
+    ])
+}
+
+#[test]
+fn deleting_a_session_of_a_live_codespace_that_is_not_connected_forgets_it_and_queues_the_host_delete(
+) {
+    let gh = live_codespace_gh();
+    // No machine is connected: nothing is woken, the delete waits for the next connection.
     let host = FakeHost::default();
     let (store, id) = deletion_fixture();
-    assert!(store.delete_remote_session_with(id, &*gh, &host).is_err());
-    assert!(
-        store.remote_session(id).unwrap().is_some(),
-        "disconnected live host must retain the row"
+    store.delete_remote_session_with(id, &*gh, &host).unwrap();
+    assert!(store.remote_session(id).unwrap().is_none());
+    assert!(host.log().is_empty());
+    assert_eq!(
+        store
+            .queued_host_ops(&CloudRef::codespace("octo-abc"))
+            .unwrap()
+            .len(),
+        1
     );
+    // The instance exists, so it is kept.
+    assert!(store
+        .setting("remote-projects.v2")
+        .unwrap()
+        .is_some_and(|projects| projects.contains("octo-abc")));
+}
+
+#[test]
+fn a_connected_codespace_must_still_accept_the_host_delete_unless_it_is_unreachable() {
+    let gh = live_codespace_gh();
+    let host = FakeHost::default();
+    let (store, id) = deletion_fixture();
     host.machines.lock().unwrap().push(machine("octo-abc"));
+    // The Host refuses (not a connection problem): the session is kept and the error shown.
     *host.request_error.lock().unwrap() = Some("host API failed".into());
     assert!(store.delete_remote_session_with(id, &*gh, &host).is_err());
     assert!(store.remote_session(id).unwrap().is_some());
+    assert!(store
+        .queued_host_ops(&CloudRef::codespace("octo-abc"))
+        .unwrap()
+        .is_empty());
+    // The Host accepts: gone, nothing queued.
     *host.request_error.lock().unwrap() = None;
     store.delete_remote_session_with(id, &*gh, &host).unwrap();
     assert!(store.remote_session(id).unwrap().is_none());
     assert_eq!(host.log().len(), 2);
     assert!(host.log()[0].contains("sessions.delete"));
+    assert!(store
+        .queued_host_ops(&CloudRef::codespace("octo-abc"))
+        .unwrap()
+        .is_empty());
+    // A tunnel that is down: forgotten locally, queued.
+    let (store, id) = deletion_fixture();
+    *host.request_error.lock().unwrap() = Some("Codespace is not connected".into());
+    store.delete_remote_session_with(id, &*gh, &host).unwrap();
+    assert!(store.remote_session(id).unwrap().is_none());
+    assert_eq!(
+        store
+            .queued_host_ops(&CloudRef::codespace("octo-abc"))
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn deleting_a_session_of_a_gone_codespace_forgets_the_instance_and_drops_its_queue() {
+    let gh = FakeGh::new(vec![
+        ("auth status", ok(AUTH_OK)),
+        (
+            "user/codespaces",
+            ok(r#"[{"total_count":0,"codespaces":[]}]"#),
+        ),
+    ]);
+    let host = FakeHost::default();
+    let (store, id) = deletion_fixture();
+    let cloud = CloudRef::codespace("octo-abc");
+    // An earlier archive left an update waiting for this instance.
+    store
+        .queue_host_op(
+            &cloud,
+            crate::store::HostOp {
+                environment_id: "env-octo-abc".into(),
+                project_id: "project".into(),
+                session_id: "older".into(),
+                kind: crate::store::HostOpKind::Archived(true),
+            },
+        )
+        .unwrap();
+    store.delete_remote_session_with(id, &*gh, &host).unwrap();
+    assert!(store.remote_session(id).unwrap().is_none());
+    assert!(store.queued_host_ops(&cloud).unwrap().is_empty());
+    assert!(host.log().is_empty());
+}
+
+fn queued_archive(store: &Store, flag: bool) -> crate::store::HostOp {
+    let op = crate::store::HostOp {
+        environment_id: "env-octo-abc".into(),
+        project_id: "project".into(),
+        session_id: "host-session".into(),
+        kind: crate::store::HostOpKind::Archived(flag),
+    };
+    store
+        .queue_host_op(&CloudRef::codespace("octo-abc"), op.clone())
+        .unwrap();
+    op
+}
+
+#[test]
+fn archiving_a_cloud_session_saves_the_flag_locally_and_queues_when_the_host_is_unreachable() {
+    let (store, id) = deletion_fixture();
+    // No machine at all: the instance is stopped or gone. The archive still happens.
+    let host = FakeHost::default();
+    store
+        .patch_remote_session_with(id, json!({"archived": true}), Some(&host))
+        .unwrap();
+    assert!(store.remote_session(id).unwrap().unwrap().summary.archived);
+    assert!(host.log().is_empty());
+    assert_eq!(
+        store
+            .queued_host_ops(&CloudRef::codespace("octo-abc"))
+            .unwrap(),
+        vec![crate::store::HostOp {
+            environment_id: "env-octo-abc".into(),
+            project_id: "project".into(),
+            session_id: "host-session".into(),
+            kind: crate::store::HostOpKind::Archived(true),
+        }]
+    );
+    // A connected Host gets the update at once and leaves nothing queued; the newer flag
+    // replaces the queued one.
+    host.machines.lock().unwrap().push(machine("octo-abc"));
+    store
+        .patch_remote_session_with(id, json!({"archived": false}), Some(&host))
+        .unwrap();
+    assert!(!store.remote_session(id).unwrap().unwrap().summary.archived);
+    assert!(host.log()[0].contains("sessions.update"));
+    assert!(store
+        .queued_host_ops(&CloudRef::codespace("octo-abc"))
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn flushing_sends_the_queued_updates_and_clears_them_but_never_wakes() {
+    let (store, id) = deletion_fixture();
+    let cloud = CloudRef::codespace("octo-abc");
+    let op = queued_archive(&store, true);
+    let store = Mutex::new(store);
+    // Not connected: kept, and nothing was woken.
+    let host = FakeHost::default();
+    assert_eq!(
+        crate::store::flush_host_queue(&store, &cloud, &host).unwrap(),
+        0
+    );
+    assert_eq!(
+        store.lock().unwrap().queued_host_ops(&cloud).unwrap(),
+        vec![op]
+    );
+    // Connected but the tunnel is down: kept.
+    host.machines.lock().unwrap().push(machine("octo-abc"));
+    *host.request_error.lock().unwrap() = Some("Codespace is not connected".into());
+    assert_eq!(
+        crate::store::flush_host_queue(&store, &cloud, &host).unwrap(),
+        0
+    );
+    assert_eq!(
+        store.lock().unwrap().queued_host_ops(&cloud).unwrap().len(),
+        1
+    );
+    // Connected: sent and cleared.
+    *host.request_error.lock().unwrap() = None;
+    host.log.lock().unwrap().clear();
+    assert_eq!(
+        crate::store::flush_host_queue(&store, &cloud, &host).unwrap(),
+        1
+    );
+    assert!(store
+        .lock()
+        .unwrap()
+        .queued_host_ops(&cloud)
+        .unwrap()
+        .is_empty());
+    assert_eq!(host.log().len(), 1);
+    assert!(host.log()[0].contains("sessions.update"));
+    assert!(!host.log().iter().any(|line| line.starts_with("ensure")));
+    let _ = id;
+}
+
+#[test]
+fn flushing_drops_only_an_op_the_host_rejected_and_keeps_every_other_failure() {
+    let (store, _) = deletion_fixture();
+    let cloud = CloudRef::codespace("octo-abc");
+    let op = queued_archive(&store, true);
+    let store = Mutex::new(store);
+    let host = FakeHost::default();
+    host.machines.lock().unwrap().push(machine("octo-abc"));
+    for error in [
+        "The host request did not complete: no answer within 30 s (the host may still be working). Retry to confirm its result.",
+        "HTTP 502: bad gateway",
+        "Connection store is locked",
+        "Codespace is not connected",
+    ] {
+        *host.request_error.lock().unwrap() = Some(error.into());
+        assert_eq!(crate::store::flush_host_queue(&store, &cloud, &host).unwrap(), 0);
+        assert_eq!(
+            store.lock().unwrap().queued_host_ops(&cloud).unwrap(),
+            vec![op.clone()],
+            "{error}"
+        );
+    }
+    *host.request_error.lock().unwrap() = Some("Host rejected request: no such session".into());
+    crate::store::flush_host_queue(&store, &cloud, &host).unwrap();
+    assert!(store
+        .lock()
+        .unwrap()
+        .queued_host_ops(&cloud)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn an_archive_never_overtakes_a_flush_that_is_sending_and_the_newer_flag_wins() {
+    let (store, id) = deletion_fixture();
+    let cloud = CloudRef::codespace("octo-abc");
+    let host = FakeHost::default();
+    host.machines.lock().unwrap().push(machine("octo-abc"));
+    // A flush is sending (it holds the instance's lock): the new archive only queues.
+    let lock = crate::store::host_queue_lock(&cloud);
+    let turn = lock.lock().unwrap();
+    store
+        .patch_remote_session_with(id, json!({"archived": true}), Some(&host))
+        .unwrap();
+    store
+        .patch_remote_session_with(id, json!({"archived": false}), Some(&host))
+        .unwrap();
+    assert!(host.log().is_empty(), "{:?}", host.log());
+    let queued = store.queued_host_ops(&cloud).unwrap();
+    assert_eq!(queued.len(), 1, "the newer flag replaced the older one");
+    assert_eq!(queued[0].kind, crate::store::HostOpKind::Archived(false));
+    drop(turn);
+    // The flush that follows sends the newest flag only.
+    let store = Mutex::new(store);
+    assert_eq!(
+        crate::store::flush_host_queue(&store, &cloud, &host).unwrap(),
+        1
+    );
+    assert_eq!(host.log().len(), 1);
+}
+
+#[test]
+fn a_gone_instance_loses_its_queue_even_while_archived_sessions_still_refer_to_it() {
+    let gh = FakeGh::new(vec![
+        ("auth status", ok(AUTH_OK)),
+        (
+            "user/codespaces",
+            ok(r#"[{"total_count":0,"codespaces":[]}]"#),
+        ),
+    ]);
+    let host = FakeHost::default();
+    let (store, id) = deletion_fixture();
+    let cloud = CloudRef::codespace("octo-abc");
+    let project = store.remote_session(id).unwrap().unwrap().project;
+    let other = store.create("claude", &project.key).unwrap();
+    store.set_archived(other.id, true).unwrap();
+    queued_archive(&store, true);
+    store.delete_remote_session_with(id, &*gh, &host).unwrap();
+    assert!(store.queued_host_ops(&cloud).unwrap().is_empty());
+}
+
+#[test]
+fn a_queued_archive_survives_a_host_snapshot_and_a_queued_delete_blocks_re_registering() {
+    let (store, id) = deletion_fixture();
+    let remote = store.remote_session(id).unwrap().unwrap();
+    let project = remote.project.clone();
+    let snapshot = json!({"projectId":"project","revision":1,"status":"idle","updatedAt":5,
+        "archived":false,
+        "session":{"id":"host-session","harness":"claude","title":"t","blocks":[]}});
+    queued_archive(&store, true);
+    let summary = store.register_remote_summary(&project, &snapshot).unwrap();
+    assert!(summary.archived, "the Host's old flag must not un-archive");
+    // Once the queue is empty the Host's flag applies again.
+    store
+        .clear_host_queue(&CloudRef::codespace("octo-abc"))
+        .unwrap();
+    let summary = store.register_remote_summary(&project, &snapshot).unwrap();
+    assert!(!summary.archived);
+    // A queued delete keeps the session from coming back from a listing.
+    store
+        .queue_host_op(
+            &CloudRef::codespace("octo-abc"),
+            crate::store::HostOp {
+                environment_id: "env-octo-abc".into(),
+                project_id: "project".into(),
+                session_id: "host-session".into(),
+                kind: crate::store::HostOpKind::Delete,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .register_remote_summary(&project, &snapshot)
+            .unwrap_err(),
+        crate::store::DELETED
+    );
 }
 
 /// Records the calls of a backend registered as the Docker sandbox one.

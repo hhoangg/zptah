@@ -8,7 +8,7 @@ use super::cloud::{
 use super::*;
 use monocode_core::cloud_sessions::{CloudBackendKind, CloudRef, CloudState};
 use serde_json::{Value, json};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 /// Why an app archive did not finish, and whether the session got archived anyway (its local
 /// copy was saved), so a caller undoes its own bookkeeping only when nothing was archived.
@@ -75,13 +75,15 @@ impl Shell {
     }
 
     /// Archives cloud session `id` and applies `choice` ("keep", "stop" or "delete") to its
-    /// workspace. Nothing is stopped or deleted unless the local copy is complete. `reply` gets
+    /// workspace. `backup` is accepted for compatibility and ignored for a session archive: it
+    /// never waits for a local copy before the stop or delete (use "continue locally" for
+    /// that), and the archive itself is local first and never wakes the instance. `reply` gets
     /// the result, or why the workspace was left as it was.
     pub(crate) fn app_archive_cloud(
         &mut self,
         id: i64,
         choice: &str,
-        backup: bool,
+        _backup: bool,
         reply: async_channel::Sender<Result<Value, ArchiveFailure>>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -164,22 +166,18 @@ impl Shell {
         let key = target.key();
         self.cloud_workspaces_busy.insert(key.clone());
         self.lock_cloud_composer(&locked_ids, true, cx);
-        // A copy without the conversation never reaches the stop or delete: the conversion
-        // trips `cancel`, which `archive_groups` checks before the workspace call.
+        // Local first: the session is archived before the instance is touched, so a failed
+        // stop or delete never leaves it unarchived. No copy is made, so `cancel` stays unset.
+        // Idempotent: an archived session is never toggled back. The write's real outcome is
+        // folded into the reply below.
+        let (done, written) = async_channel::bounded(1);
+        if self.session_metadata(id, cx).summary.archived {
+            let _ = done.try_send(Ok(()));
+        } else {
+            self.toggle_archive_reporting(id, Some(done), cx);
+        }
         let cancel = Arc::new(AtomicBool::new(false));
-        let lost_history = Arc::new(AtomicBool::new(false));
-        let inner = self.cloud_convert.clone();
-        let convert: ConvertFn = {
-            let (cancel, lost) = (cancel.clone(), lost_history.clone());
-            Arc::new(move |cloud, session, files_only, progress| {
-                let converted = inner(cloud, session, files_only, progress)?;
-                if !converted.history_saved && choice != ArchiveChoice::Keep {
-                    lost.store(true, Ordering::Relaxed);
-                    cancel.store(true, Ordering::Relaxed);
-                }
-                Ok(converted)
-            })
-        };
+        let convert: ConvertFn = self.cloud_convert.clone();
         let cloud = self.cloud.clone();
         let work_group = group.clone();
         let work = cx.background_executor().spawn(async move {
@@ -187,7 +185,8 @@ impl Shell {
                 &cloud,
                 vec![work_group],
                 choice,
-                backup,
+                // Never a copy: see the doc of this function.
+                false,
                 &convert,
                 &cancel,
                 &[],
@@ -197,14 +196,27 @@ impl Shell {
         });
         cx.spawn_in(window, async move |this, cx| {
             let outcomes = work.await;
-            let lost = lost_history.load(Ordering::Relaxed);
+            let written =
+                written.recv().await.unwrap_or_else(|_| {
+                    Err("The outcome of the archive is unknown. Check sessions.list before retrying"
+                    .into())
+                });
             let _ = this.update_in(cx, |this, window, cx| {
                 this.lock_cloud_composer(&locked_ids, false, cx);
                 this.cloud_workspaces_busy.remove(&key);
                 let report = outcomes
                     .first()
-                    .map(|outcome| archive_report(id, choice, lost, outcome))
+                    .map(|outcome| archive_report(id, choice, outcome))
                     .unwrap_or_else(|| Err(ArchiveFailure::untouched("Nothing was archived")));
+                // A store write that failed means the session is not archived, whatever
+                // happened to the instance.
+                let report = match written {
+                    Ok(()) => report,
+                    Err(message) => Err(ArchiveFailure {
+                        message,
+                        archived: false,
+                    }),
+                };
                 // Never through the dialog: the user may have one of their own open.
                 this.settle_cloud_archive(choice, locked_ids, outcomes, window, cx);
                 this.invalidate_chrome(cx);
@@ -220,16 +232,12 @@ impl Shell {
 fn archive_report(
     id: i64,
     choice: ArchiveChoice,
-    lost_history: bool,
     outcome: &GroupOutcome,
 ) -> Result<Value, ArchiveFailure> {
     let group = &outcome.group;
     let noun = group.kind.noun();
     let kept = format!("The {noun} {} was kept.", group.codespace);
     let saved = outcome.converted.iter().find(|c| c.cloud_id == id);
-    let copy = saved.map_or(String::new(), |c| {
-        format!(" The local copy is archived as session {}.", c.local_id)
-    });
     let report = |action: &str, done: bool, warning: Option<String>, archived: bool| {
         let mut value = json!({
             "sessionId": id,
@@ -275,52 +283,25 @@ fn archive_report(
                 choice.word(),
                 true,
                 (!warning.is_empty()).then_some(warning),
-                saved.is_some(),
+                true,
             ))
         }
         Err(error) => {
-            // What was done decides the wording and the undo: the target counts as archived
-            // only when its local copy was saved, whatever stopped the rest.
-            let failed = |message: String| {
-                Err(ArchiveFailure {
-                    message,
-                    archived: saved.is_some(),
-                })
-            };
-            let nothing = if saved.is_some() {
-                String::new()
-            } else {
-                " Nothing was archived.".to_string()
-            };
-            if error == CANCELLED && lost_history {
-                failed(format!(
-                    "The conversation of the session could not be saved (only its code was), so the {noun} {} was not stopped or deleted.{copy}",
-                    group.codespace
-                ))
-            } else if error == CANCELLED {
-                failed(format!("Cancelled.{nothing} {kept}{copy}"))
-            } else if error == NEEDS_FILES_ONLY {
-                failed(format!(
-                    "The conversation of a session in the {noun} could not be reached.{nothing} {kept}{copy} Retry later."
-                ))
-            } else if error == NEEDS_REVIEW {
-                failed(format!(
-                    "The {noun} holds files the local copy lacks ({}), so it was not deleted. The user must review them in the app (the session menu offers Delete {noun}), then delete it there. {kept}{copy}",
+            // The session was archived before the instance call, whatever went wrong with
+            // the instance: say so, and that the instance was left as it is.
+            let message = if error == NEEDS_REVIEW {
+                format!(
+                    "The {noun} holds files that only exist there ({}), so it was not deleted. The user must review them in the app (the session menu offers Delete {noun}), then delete it there. {kept}",
                     outcome.risky.join("; ")
-                ))
-            } else if saved.is_some() {
-                Ok(report(
-                    choice.word(),
-                    false,
-                    Some(format!(
-                        "{error}. The session is archived; the {noun} {} is still there.",
-                        group.codespace
-                    )),
-                    true,
-                ))
+                )
+            } else if error == NEEDS_FILES_ONLY || error == CANCELLED {
+                format!("The {noun} was not changed. {kept}")
             } else {
-                failed(format!("{error}.{nothing} {kept}"))
-            }
+                format!("{error}. {kept}")
+            };
+            let mut value = report(choice.word(), false, Some(message.clone()), true);
+            value["cloud"]["error"] = json!(message);
+            Ok(value)
         }
     }
 }

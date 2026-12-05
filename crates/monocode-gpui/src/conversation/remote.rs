@@ -581,6 +581,12 @@ impl Conversation {
             }
             let client = client.ok_or("Remote connections are unavailable")?;
             let machine = remote.machine(&client)?;
+            // Host updates queued while this instance was away (archives and deletes done
+            // locally) go out BEFORE the snapshot is read, so the Host's old flags cannot
+            // undo them. Best effort and never a wake: an unreachable instance keeps them.
+            if let Some(cloud) = remote.project.cloud() {
+                let _ = monocode_core::store::flush_host_queue(&store, &cloud, &client);
+            }
             let host = if initial {
                 Some(client.describe_host(&machine.id)?)
             } else {

@@ -86,11 +86,19 @@ impl FakeHost {
                         "name":"Fake","providers":["codex"],"capabilities":["sessions.sync"]}})
                     }
                     "sessions.list" => json!({"result":state.rows.clone()}),
+                    "sessions.update" => json!({"result":{}}),
+                    // A host that fails without rejecting: the queued delete must stay.
+                    "sessions.delete" => json!({}),
                     other => json!({"error":format!("not served: {other}")}),
                 }
                 .to_string();
+                let status = if request["method"] == "sessions.delete" {
+                    "502 Bad Gateway"
+                } else {
+                    "200 OK"
+                };
                 drop(state);
-                write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+                write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
             }
         });
         let client = Arc::new(monocode_core::remote::Connections::new(&directory));
@@ -138,13 +146,22 @@ struct Ui {
 
 /// A Shell over one host conversation, open in a background tab of its project.
 fn open(cx: &mut TestAppContext, host: &FakeHost) -> Ui {
+    open_with(cx, host, false)
+}
+
+/// [`open`], with the project bound to a cloud instance when `cloud` is set.
+fn open_with(cx: &mut TestAppContext, host: &FakeHost, cloud: bool) -> Ui {
     let store = Store::open(std::path::Path::new(":memory:")).unwrap();
-    let project = store
-        .remember_remote_project(
-            &host.environment,
-            &json!({"id":"p","cwd":"/host/ws","name":"WS"}),
-        )
-        .unwrap();
+    let described = json!({"id":"p","cwd":"/host/ws","name":"WS"});
+    let project = if cloud {
+        store
+            .remember_cloud_project(&host.environment, &described, "/work/local", "octo-abc")
+            .unwrap()
+    } else {
+        store
+            .remember_remote_project(&host.environment, &described)
+            .unwrap()
+    };
     let values = host.state.lock().unwrap().rows.clone();
     let chat = store
         .register_remote_summary(&project, &values[0])
@@ -289,4 +306,64 @@ fn a_busy_view_keeps_its_title_when_the_host_has_not_changed_it(cx: &mut TestApp
         assert_eq!(view.summary.updated_at, 5555);
     });
     assert_eq!(host.sent("sessions.update"), 0);
+}
+
+#[gpui::test]
+fn a_refresh_flushes_the_queue_first_and_skips_a_session_whose_delete_is_still_queued(
+    cx: &mut TestAppContext,
+) {
+    use monocode_core::cloud_sessions::CloudRef;
+    use monocode_core::store::{HostOp, HostOpKind};
+    let host = FakeHost::new(vec![
+        host_row("chat", "Chat"),
+        host_row("gone", "Deleted here"),
+    ]);
+    let ui = open_with(cx, &host, true);
+    let cloud = CloudRef::codespace("octo-abc");
+    let op = |session: &str, kind| HostOp {
+        environment_id: host.environment.clone(),
+        project_id: "p".into(),
+        session_id: session.into(),
+        kind,
+    };
+    read(&ui, cx, |shell, _| {
+        let store = locked(&shell.store).unwrap();
+        store
+            .queue_host_op(&cloud, op("chat", HostOpKind::Archived(true)))
+            .unwrap();
+        store
+            .queue_host_op(&cloud, op("gone", HostOpKind::Delete))
+            .unwrap();
+    });
+    refresh(&ui, cx);
+    let order: Vec<String> = host
+        .state
+        .lock()
+        .unwrap()
+        .requests
+        .iter()
+        .filter_map(|r| r["method"].as_str().map(str::to_owned))
+        .filter(|m| m.starts_with("sessions."))
+        .collect();
+    assert_eq!(
+        order,
+        ["sessions.update", "sessions.delete", "sessions.list"],
+        "the queue goes out before the listing"
+    );
+    read(&ui, cx, |shell, _| {
+        // The refresh did not fail on the deleted session, which stays out of the window.
+        assert!(
+            shell
+                .session_summaries
+                .values()
+                .all(|s| s.title != "Deleted here")
+        );
+        assert!(shell.session_summaries.contains_key(&ui.chat));
+        // The update was sent and left the queue; the delete (HTTP 502) is still queued.
+        let queued = locked(&shell.store)
+            .unwrap()
+            .queued_host_ops(&cloud)
+            .unwrap();
+        assert_eq!(queued, vec![op("gone", HostOpKind::Delete)]);
+    });
 }
