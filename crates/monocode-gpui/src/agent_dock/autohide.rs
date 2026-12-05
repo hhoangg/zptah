@@ -66,6 +66,9 @@ pub(crate) struct AutoHide {
     due: Option<Instant>,
     /// When the spring was last stepped; `None` while at rest.
     last: Option<Instant>,
+    /// The tuck has slid the dock fully out (progress reached 1) and not been
+    /// retargeted toward shown since. Sticky through the spring's settle.
+    slid_out: bool,
 }
 
 impl Default for AutoHide {
@@ -78,6 +81,7 @@ impl Default for AutoHide {
             target: 0.,
             due: None,
             last: None,
+            slid_out: false,
         }
     }
 }
@@ -106,9 +110,19 @@ impl AutoHide {
         }
     }
 
+    /// The dock has slid fully off its edge: true from the first step where the
+    /// progress reaches 1 (before the spring is at rest) until the dock is sent
+    /// back toward shown, disabled or revealed. At rest tucked it is also true.
+    pub(crate) fn slid_out(&self) -> bool {
+        self.enabled && self.target >= 0.5 && (self.slid_out || !self.moving())
+    }
+
     /// Moves toward `target`. Without springs the dock jumps there.
     fn retarget(&mut self, target: f32, now: Instant, reduced: Reduced) {
         self.target = target;
+        if target < 0.5 {
+            self.slid_out = false;
+        }
         if reduced.springs() {
             if self.moving() && self.last.is_none() {
                 self.last = Some(now);
@@ -144,6 +158,7 @@ impl AutoHide {
             self.target = 0.;
             self.pos = SpringState { pos: 0., vel: 0. };
             self.last = None;
+            self.slid_out = false;
         }
         true
     }
@@ -245,6 +260,9 @@ impl AutoHide {
         } else {
             self.last = None;
         }
+        if self.target >= 0.5 && self.pos.pos >= 1. {
+            self.slid_out = true;
+        }
         self.pos.pos != before.pos
     }
 
@@ -307,6 +325,7 @@ pub(crate) fn window_look(
     edge: Edge,
     enabled: bool,
     progress: f32,
+    strip: bool,
 ) -> (Rect, TuckPose) {
     let frame = if enabled {
         tucked_frame(dock, edge, progress)
@@ -322,6 +341,7 @@ pub(crate) fn window_look(
         },
         edge,
         dock_w: dock.w,
+        strip,
     };
     (frame, pose)
 }
@@ -353,13 +373,23 @@ pub(crate) struct Driver {
     /// The dock was brought back by the monitor and no hover has come from the
     /// window since: the pointer may rest on it without the window knowing.
     revealed: bool,
+    /// The watch key whose install failed, so a tucked dock does not retry the
+    /// install on every spring step. Cleared when the dock leaves the tuck.
+    edge_failed: Option<WatchKey>,
+    /// The poses `edge_sync` pushed to the window when it flipped the hidden edge.
+    #[cfg(test)]
+    pub(super) pushed: Vec<TuckPose>,
 }
+
+/// The display, the zone relative to it, and the display's global rect with the
+/// primary height.
+type WatchKey = (DisplayId, Rect, Rect, f32);
 
 /// A running watch of the edge zone, and what it was built for.
 pub(super) struct EdgeInstall {
     /// The display, the zone relative to it, and the display's global rect with
     /// the primary height: a layout change makes a new key and so a new watch.
-    key: (DisplayId, Rect, Rect, f32),
+    key: WatchKey,
     _guard: Box<dyn Any>,
     /// The screen-parameters observation, held only while the watch is.
     _screens: Box<dyn Any>,
@@ -430,7 +460,25 @@ impl AgentDock {
 
     fn look(&self, dock: Rect, edge: Edge) -> (Rect, TuckPose) {
         let state = &self.autohide.state;
-        window_look(dock, edge, state.enabled(), state.progress())
+        window_look(
+            dock,
+            edge,
+            state.enabled(),
+            state.progress(),
+            self.strip_shown(),
+        )
+    }
+
+    /// Whether the view draws the edge strip while tucked. Only a platform that
+    /// hides a tucked dock (macOS) slides straight off the edge with no
+    /// strip. The exception is a dock that slid out but could not
+    /// be hidden (the watch failed to install): the strip is its fallback, so
+    /// the dock never becomes invisible and unreachable.
+    fn strip_shown(&self) -> bool {
+        if !self.platform.hides_when_tucked() {
+            return true;
+        }
+        self.autohide.state.slid_out() && !self.autohide.edge_hidden
     }
 
     /// How the view should look now. `None` while the dock has no place.
@@ -528,37 +576,50 @@ impl AgentDock {
         !self.fullscreen_hidden && !self.autohide.edge_hidden
     }
 
-    /// Whether the user wants the strip kept while tucked.
-    fn edge_strip_pref(&self) -> bool {
-        self.last
-            .as_ref()
-            .is_some_and(|s| s.prefs.agent_dock_edge_strip)
-    }
-
     /// Brings the hidden edge in line with the state: orders the window out
     /// when the dock rests tucked and the pointer watch runs, in when it does
     /// not, and installs or removes the mouse monitors. It is cheap and
     /// idempotent, so every input that may change the answer calls it.
     pub(crate) fn edge_sync(&mut self, cx: &mut Context<Self>) {
         let state = &self.autohide.state;
-        let tucked = self.platform.hides_when_tucked()
-            && !self.edge_strip_pref()
-            && state.enabled()
-            && state.phase() == Phase::Tucked;
+        // The window goes as soon as the slide ends; the spring may still be
+        // settling then.
+        let tucked = self.platform.hides_when_tucked() && state.enabled() && state.slid_out();
         // The watch runs while tucked, unless another app's full screen already
         // hides the dock. It never runs while the dock is shown.
         let armed = tucked && !self.fullscreen_hidden && self.edge_arm(cx);
         if !armed {
             self.autohide.disarm();
         }
+        if !tucked {
+            self.autohide.edge_failed = None;
+        }
         // Hidden only while something can bring it back: a watch that failed to
         // install leaves the strip, never an unreachable dock.
         let hidden = tucked && (armed || self.fullscreen_hidden);
         if hidden != self.autohide.edge_hidden {
             self.autohide.edge_hidden = hidden;
+            // The pose depends on the hidden edge (the strip is the fallback
+            // when the dock cannot be hidden), and callers of this sync do not
+            // all reapply it: push it first. Both go through the executor in
+            // order, so the pose is in place before the window is ordered in.
+            self.push_pose(cx);
             if let Some(handle) = self.window {
                 self.set_dock_hidden(handle, !self.dock_visible(), cx);
             }
+        }
+    }
+
+    /// Sends the current pose and frame to the window, deferred like the other
+    /// window updates.
+    fn push_pose(&mut self, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        if let Some(pose) = self.tuck_pose() {
+            self.autohide.pushed.push(pose);
+        }
+        if let Some(apply) = self.tuck_apply() {
+            cx.spawn(async move |_, cx| cx.update(|cx| apply_tuck(&apply, cx)))
+                .detach();
         }
     }
 
@@ -576,6 +637,9 @@ impl AgentDock {
             return false;
         };
         let key = (display, zone, global, primary_h);
+        if self.autohide.edge_failed == Some(key) {
+            return false;
+        }
         if self
             .autohide
             .edge
@@ -591,6 +655,7 @@ impl AgentDock {
             let _ = pointer_tx.try_send(EdgeMsg::Pointer(transition));
         });
         let Some(guard) = self.platform.watch_edge(display, zone, notify) else {
+            self.autohide.edge_failed = Some(key);
             return false;
         };
         // Without the layout observer a rearranged display would leave the zone
@@ -598,6 +663,7 @@ impl AgentDock {
         let Some(screens) = self.platform.observe_screens(Box::new(move || {
             let _ = tx.try_send(EdgeMsg::Screens);
         })) else {
+            self.autohide.edge_failed = Some(key);
             return false;
         };
         self.autohide.edge_gen = self.autohide.edge_gen.wrapping_add(1);
@@ -952,14 +1018,98 @@ mod tests {
     }
 
     #[test]
+    fn the_slid_out_latch_sets_when_progress_first_reaches_one_and_outlives_the_settle() {
+        let clock = Clock::new();
+        let mut state = enabled(&clock);
+        let delay = TUCK_DELAY.as_millis() as u64;
+        assert!(!state.slid_out());
+        state.tick(clock.at(delay), animated());
+        let mut t = delay;
+        let mut first = None;
+        while state.phase() != Phase::Tucked {
+            t += 16;
+            state.tick(clock.at(t), animated());
+            if first.is_none() && state.progress() >= 1. {
+                first = Some(t);
+                // The spring is still settling, yet the dock is out.
+                assert_eq!(state.phase(), Phase::Tucking);
+                assert!(state.slid_out());
+            } else if first.is_none() {
+                assert!(!state.slid_out(), "not before progress reaches 1");
+            } else {
+                assert!(state.slid_out(), "it stays through the settle");
+            }
+            assert!(t < delay + 10_000, "the spring settles");
+        }
+        assert!(first.is_some_and(|f| f < t), "it latched before rest");
+        assert!(state.slid_out());
+        // A reveal clears it at once, and so does turning auto-hide off.
+        assert!(state.reveal(clock.at(t), animated()));
+        assert!(!state.slid_out());
+        // Untucking: well inside the leave delay it is still not slid out.
+        let t = run(&mut state, &clock, t, t + 500, animated());
+        assert!(!state.slid_out());
+        state.set_hovered(true, clock.at(t), animated());
+        let t = run(&mut state, &clock, t, t + 5_000, animated());
+        assert_eq!(state.phase(), Phase::Shown);
+        state.set_hovered(false, clock.at(t), animated());
+        let t = run(&mut state, &clock, t, t + delay + 5_000, animated());
+        assert!(state.slid_out());
+        state.set_enabled(false, clock.at(t));
+        assert!(!state.slid_out());
+    }
+
+    #[test]
+    fn hover_clears_the_slid_out_latch_while_the_spring_still_settles() {
+        let clock = Clock::new();
+        let mut state = enabled(&clock);
+        let delay = TUCK_DELAY.as_millis() as u64;
+        state.tick(clock.at(delay), animated());
+        let mut t = delay;
+        while state.progress() < 1. {
+            t += 16;
+            state.tick(clock.at(t), animated());
+        }
+        assert!(state.slid_out() && state.phase() == Phase::Tucking);
+        state.set_hovered(true, clock.at(t), animated());
+        assert!(!state.slid_out());
+    }
+
+    #[test]
+    fn with_reduced_motion_the_tuck_is_slid_out_at_once() {
+        let clock = Clock::new();
+        let mut state = enabled(&clock);
+        let delay = TUCK_DELAY.as_millis() as u64;
+        state.tick(clock.at(delay), instant());
+        assert_eq!(state.phase(), Phase::Tucked);
+        assert!(state.slid_out());
+    }
+
+    #[test]
+    fn a_dock_without_a_strip_slides_its_column_fully_out_of_the_window() {
+        let dock = Rect::new(1396., 300., 44., 600.);
+        let (frame, pose) = window_look(dock, Edge::Right, true, 1., false);
+        assert!(!pose.strip);
+        // The column keeps its dock width; at the end it starts at or past the
+        // window's right side, so none of it is inside the window.
+        let left = content_offset(pose.dock_w, Edge::Right, 1.);
+        assert!(left >= frame.w, "{left} {}", frame.w);
+        let (frame, pose) = window_look(dock, Edge::Left, true, 1., false);
+        let left = content_offset(pose.dock_w, Edge::Left, 1.);
+        assert!(left + pose.dock_w <= 0., "{left} {}", frame.w);
+        let (_, with_strip) = window_look(dock, Edge::Right, true, 1., true);
+        assert!(with_strip.strip);
+    }
+
+    #[test]
     fn a_reopened_tucked_dock_gets_the_strip_frame_and_an_enabled_pose() {
         let dock = Rect::new(1396., 300., 44., 600.);
-        let (frame, pose) = window_look(dock, Edge::Right, true, 1.);
+        let (frame, pose) = window_look(dock, Edge::Right, true, 1., true);
         assert_eq!(frame, tucked_frame(dock, Edge::Right, 1.));
         assert_eq!(frame.w, STRIP_WIDTH);
         assert!(pose.enabled && pose.progress == 1. && pose.dock_w == 44.);
         // With the setting off the window is the dock and the pose is inert.
-        let (frame, pose) = window_look(dock, Edge::Right, false, 1.);
+        let (frame, pose) = window_look(dock, Edge::Right, false, 1., true);
         assert_eq!(frame, dock);
         assert!(!pose.enabled && pose.progress == 0.);
     }

@@ -27,7 +27,7 @@ listed in section 9 as a starting value to be tuned on the real dock, not as a r
 | D3 | Click a seat: that Mono's floating panel opens, growing out of the seat toward the screen centre. One panel at a time from the dock: another seat switches, the open seat again or Esc closes. The panel stays open when the user clicks elsewhere (as today). The Chief seat opens the Chief chat the same way. Hover: Mono name and a generic one-line status. Right click: small menu "Open in main window", "Hide dock", "Dock settings". No quick actions on the avatar. |
 | D4 | Status and badges: idle = still with an occasional blink; working = the existing working animation; waiting for you (question, approval card, session needs input from #148) = slow amber glow ring and "!" badge; failed = red dot; usage limit = dimmed and clock badge; unread replies = count badge; the Chief = count of commands waiting for Send. Priority: waiting > failed > limit > unread. No new sounds or system notifications. Respect macOS "Reduce motion" (no hop, no pulsing ring, static badges only): wire `reduce_motion` to the OS. |
 | D5 | macOS only in phase 1: an overlay floating outside the app. On Windows and Linux the setting is hidden. The platform window layer is isolated so Windows and Linux can be added later without touching the UI. Settings > Agent Dock carries the existing `BetaBadge`. |
-| D6 | ONE dock at a time. Display: "Follow the main window" (default; the display holding the main zptah window, moving with it and following resize and full screen), "Main display", or "A specific display" from the list. No "all displays". An unplugged chosen display falls back to the main window's display. Edge left or right (default right), inside the work area. Drag along the edge; offset 0..1 saved per display, recognized again by bounds when a display returns with a new id. Size 70 to 140 percent (default 100). Auto-hide and edge strip are phase 2 (on macOS a tucked dock is fully hidden and comes back when the pointer rests at its edge, 10.7; the strip stays on Windows and Linux until phase 3). Toggle: "Show/Hide Agent Dock" in the tray menu next to Quick Composer; no new hotkey. Shown on all Spaces like the floating panel; hides while another app is full screen (setting) and returns after. |
+| D6 | ONE dock at a time. Display: "Follow the main window" (default; the display holding the main zptah window, moving with it and following resize and full screen), "Main display", or "A specific display" from the list. No "all displays". An unplugged chosen display falls back to the main window's display. Edge left or right (default right), inside the work area. Drag along the edge; offset 0..1 saved per display, recognized again by bounds when a display returns with a new id. Size 70 to 140 percent (default 100). Auto-hide and edge strip are phase 2 (on macOS a tucked dock never shows a strip: it slides fully off screen, its window is ordered out at the end of the slide, and it comes back when the pointer rests at its edge, 10.7; the strip stays on Windows and Linux until phase 3). Toggle: "Show/Hide Agent Dock" in the tray menu next to Quick Composer; no new hotkey. Shown on all Spaces like the floating panel; hides while another app is full screen (setting) and returns after. |
 | D7 | Phase 1 animation with GPUI springs (openbot constants as reference): seat appear (WOBBLY 210/13) and disappear (scale to 0); reorder slides seats with a spring; hover scale 1.06, press 0.92, 160 ms; the panel grows out of the seat (open 190/19, close 280/33), content fades in after 86 percent progress; drag follows the pointer with a light spring on release; avatars: existing working animation, idle blink, waiting glow. Dropped (not possible in GPUI): blur, goo, mask fade. Phase 2: the "neck" between panel and seat (canvas), stretch with drag velocity, tuck for auto-hide, a straight edge strip bar. |
 | D8 | Settings > Agent Dock (Beta): Show Agent Dock (default OFF after updating), Display, Edge, Size slider 70 to 140, "Hide when an app is full screen" (default ON, only if the spike shows it can be detected), "Hide from screen sharing and screenshots" (default OFF, only if the spike shows it works), Reset position, and a line saying seats follow the sidebar's Mono list, with a link to manage Monos. There is no seat cap (O2). |
 | D9 | Privacy: hover shows only the Mono name and a generic status ("Working", "Waiting for you", "Error", "Usage limit reached"), never a task title, question text or error text. The capture exclusion applies to the dock only; the existing floating panel is unchanged. |
@@ -951,15 +951,17 @@ key events or the app's in-window popover dismissal.
 
 ### 10.7 Hidden edge: a tucked dock leaves nothing on screen (macOS)
 
-Once auto-hide has tucked the dock and it rests (progress 1), the dock window is ordered out
-(`set_visible(false)`), so nothing shows at the screen edge. The strip is still drawn while the dock
-moves (progress between 0 and 1); it is only the resting window that goes. `AgentDock::dock_visible`
-is the one place that decides whether the window is in: it is false while another app is full screen
-(10.5) or while the dock rests hidden, and every path that orders the window (full screen, the hidden
-edge, a window that reopens tucked) goes through `set_dock_hidden` with that answer. The setting
-"Show edge strip when hidden" (`agent_dock_edge_strip`, default off) keeps today's behavior on macOS:
-the window stays as the strip and its own hover brings the dock back. Windows and Linux keep the
-visible strip until phase 3 (`DockWindowPlatform::hides_when_tucked` is false there).
+The tuck slides the dock straight off the screen edge in one continuous motion: no strip bar is
+drawn on macOS (`TuckPose.strip` is false there) unless the edge watch cannot be installed (below). The window is ordered out
+(`set_visible(false)`) as soon as the slide ends, that is on the first spring step where the
+progress reaches 1, without waiting for the underdamped tuck spring to settle (`AutoHide::slid_out`,
+a latch cleared by any move back toward shown). `AgentDock::dock_visible` is the one place that
+decides whether the window is in: it is false while another app is full screen (10.5) or while the
+dock rests hidden, and every path that orders the window (full screen, the hidden edge, a window that
+reopens tucked) goes through `set_dock_hidden` with that answer. There is no setting for a strip on
+macOS (the former `agent_dock_edge_strip` value is ignored when read). Windows and Linux always keep
+the visible strip until phase 3 (`DockWindowPlatform::hides_when_tucked` is false there). If the edge
+watch cannot be installed on macOS, the strip is drawn as the fallback so the dock stays reachable.
 
 **Reveal by pointer.** A window that is ordered out gets no hover, so the way back is a pair of
 `NSEvent` mouse monitors: `addGlobalMonitorForEventsMatchingMask:handler:` (pointer over another
@@ -973,8 +975,8 @@ closed or hidden for a full-screen app, or the controller is dropped. They are r
 display layout changes: GPUI's display observer does not report a rearrangement or a primary change
 (its bounds origin is always 0), so an `NSApplicationDidChangeScreenParametersNotification` observer
 lives with the monitors and re-runs the sync, and the zone's global rect is part of what the watch
-was built for. If the monitors or that observer cannot be installed the window stays as the strip,
-never an unreachable dock.
+was built for. If the monitors or that observer cannot be installed the window stays as the strip
+(drawn as the fallback), never an unreachable dock.
 
 **Edge zone.** The rect the strip used to occupy, `tucked_frame(dock, edge, 1.)`: `STRIP_WIDTH` wide at
 the dock's screen edge, along the dock's vertical span. It is converted once, when the monitors are
@@ -1081,7 +1083,6 @@ serde defaults, so an update leaves existing users at the defaults:
 | `agent_dock_size` | u32 70..=140 | `100` | slider, step 1 |
 | `agent_dock_hide_fullscreen` | bool | `true` | only if spike item 4 passes |
 | `agent_dock_hide_capture` | bool | `false` | only if spike item 5 passes |
-| `agent_dock_edge_strip` | bool | `false` | "Show edge strip when hidden": on macOS keeps a tucked dock as the thin strip (10.7) instead of hiding it completely |
 | `agent_dock_offsets` | list (7.4) | empty | not shown; "Reset position" clears the current one |
 
 Plus an explanatory line "Seats follow the Mono list in the sidebar" with a link that opens Monos.
@@ -1263,9 +1264,9 @@ helper windows are excluded from `pulse`; `pulse` ignores the dock window for `a
     motion on, only a short fade and slide. Right click: the native menu, Esc and an outside click
     close it, and typing in the open panel still works afterwards.
 20. Auto-hide on: when the dock rests tucked nothing shows at the edge. Rest the pointer at the
-    dock's edge for 200 ms: it returns; sweep across the edge quickly: it stays hidden. Turn on
-    "Show edge strip when hidden": the strip shows and hovering it brings the dock back. No
-    Accessibility prompt appears at any point.
+    dock's edge for 200 ms: it slides back in; sweep across the edge quickly: it stays hidden. The
+    tuck never shows a strip, not even for a moment before the window goes. No Accessibility
+    prompt appears at any point.
 
 ## 16. GPUI vendor patches
 

@@ -28,6 +28,12 @@ pub(crate) struct FakeEdge {
     pub screens: Rc<RefCell<Option<ScreensCallback>>>,
     /// The display's global rect and the primary height, as a test moves them.
     pub layout: Rc<Cell<(Rect, f32)>>,
+    /// Makes `watch_edge` fail, as a system that refuses the monitors would.
+    pub fail_watch: Rc<Cell<bool>>,
+    /// How many times `watch_edge` was called, failed or not.
+    pub attempts: Rc<Cell<usize>>,
+    /// Whether the platform hides a tucked dock (macOS); off is Windows and Linux.
+    pub hides: Rc<Cell<bool>>,
 }
 
 impl Default for FakeEdge {
@@ -39,6 +45,9 @@ impl Default for FakeEdge {
             pointer: Default::default(),
             screens: Default::default(),
             layout: Rc::new(Cell::new((Rect::new(0., 0., 1440., 900.), 900.))),
+            fail_watch: Default::default(),
+            attempts: Default::default(),
+            hides: Rc::new(Cell::new(true)),
         }
     }
 }
@@ -122,7 +131,7 @@ impl DockWindowPlatform for FakeEdge {
         false
     }
     fn hides_when_tucked(&self) -> bool {
-        true
+        self.hides.get()
     }
     fn display_global(&self, _: DisplayId) -> Option<(Rect, f32)> {
         Some(self.layout.get())
@@ -140,6 +149,10 @@ impl DockWindowPlatform for FakeEdge {
         zone: Rect,
         notify: Arc<dyn Fn(Transition) + Send + Sync>,
     ) -> Option<Box<dyn Any>> {
+        self.attempts.set(self.attempts.get() + 1);
+        if self.fail_watch.get() {
+            return None;
+        }
         let (global, primary_h) = self.layout.get();
         let zone = EdgeZone::from_display(zone, global, f64::from(primary_h));
         let sensor = Rc::new(EdgeSensor::new(
@@ -163,6 +176,33 @@ impl AgentDock {
         platform: Box<dyn DockWindowPlatform>,
         cx: &mut Context<Self>,
     ) {
+        let now = self.place_for_test(platform, cx);
+        // Reduce motion: the tuck jumps to its end once the delay is up.
+        let later = now + super::autohide::TUCK_DELAY;
+        self.autohide
+            .state
+            .tick(later, super::motion::Reduced::new(true));
+        assert_eq!(self.autohide_phase(), Phase::Tucked);
+        self.autohide_changed(cx);
+    }
+
+    /// Like `tuck_for_test`, but the tuck is left to run: the leave delay and
+    /// the spring play out on the executor clock, as in the app.
+    pub(crate) fn tuck_animated_for_test(
+        &mut self,
+        platform: Box<dyn DockWindowPlatform>,
+        cx: &mut Context<Self>,
+    ) {
+        self.place_for_test(platform, cx);
+        self.autohide_changed(cx);
+    }
+
+    /// Swaps in `platform`, gives the dock a place and turns auto-hide on.
+    fn place_for_test(
+        &mut self,
+        platform: Box<dyn DockWindowPlatform>,
+        cx: &mut Context<Self>,
+    ) -> std::time::Instant {
         // No window: on macOS the test app opens a real one, whose own hover
         // would move the state. The state machine and the watch are what is tested.
         self.close(cx);
@@ -179,13 +219,21 @@ impl AgentDock {
         });
         let now = cx.background_executor().now();
         self.autohide.state.set_enabled(true, now);
-        // Reduce motion: the tuck jumps to its end once the delay is up.
-        let later = now + super::autohide::TUCK_DELAY;
-        self.autohide
-            .state
-            .tick(later, super::motion::Reduced::new(true));
-        assert_eq!(self.autohide_phase(), Phase::Tucked);
-        self.autohide_changed(cx);
+        now
+    }
+
+    pub(crate) fn progress_for_test(&self) -> f32 {
+        self.autohide.state.progress()
+    }
+
+    /// Whether the view would draw the strip now.
+    pub(crate) fn strip_for_test(&self) -> bool {
+        self.tuck_pose().is_some_and(|pose| pose.strip)
+    }
+
+    /// The poses `edge_sync` pushed to the window when the hidden edge flipped.
+    pub(crate) fn pushed_poses_for_test(&self) -> Vec<super::edge_strip::TuckPose> {
+        self.autohide.pushed.clone()
     }
 
     pub(crate) fn close_for_test(&mut self, cx: &mut Context<Self>) {
