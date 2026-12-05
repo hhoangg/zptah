@@ -479,9 +479,10 @@ fn shell_with_cloud(cx: &mut TestAppContext) -> (gpui::WindowHandle<Shell>, i64,
                     kind: CloudBackendKind::Codespaces,
                 },
             );
+            // Running, so archiving the last live session asks about the instance.
             shell
                 .cloud_states
-                .insert("octo-abc".into(), CloudState::Stopped);
+                .insert("octo-abc".into(), CloudState::Available);
             id
         })
         .unwrap();
@@ -524,10 +525,11 @@ fn archiving_a_cloud_session_opens_the_dialog_and_stop_calls_gh_then_archives(
             assert!(!shell.session_summaries[&id].archived, "not archived yet");
         })
         .unwrap();
-    // Radio and checkbox rows, and exactly two footer buttons: Close and Archive.
+    // Radio rows (no backup checkbox, no keep radio), and exactly two footer buttons: Close and
+    // Archive.
     assert!(visual.debug_bounds("cloud-archive-stop").is_some());
     assert!(visual.debug_bounds("cloud-archive-delete").is_some());
-    assert!(visual.debug_bounds("cloud-archive-backup").is_some());
+    assert!(visual.debug_bounds("cloud-archive-backup").is_none());
     assert!(visual.debug_bounds("cloud-archive-keep").is_none());
     assert!(visual.debug_bounds("cloud-archive-cancel").is_none());
     let tops: Vec<_> = ["cloud-archive-close", "cloud-archive-go"]
@@ -548,50 +550,9 @@ fn archiving_a_cloud_session_opens_the_dialog_and_stop_calls_gh_then_archives(
     window
         .update(visual, |shell, _, _| {
             assert!(shell.cloud_archive.is_none());
-            // The cloud row is replaced by an archived local copy.
-            assert!(!shell.session_summaries.contains_key(&id));
-            assert!(!shell.is_cloud(id));
-            assert_eq!(archived_locals(shell).len(), 1);
-        })
-        .unwrap();
-}
-
-#[gpui::test]
-fn keep_running_archives_without_touching_the_codespace_and_counts_other_sessions(
-    cx: &mut TestAppContext,
-) {
-    let (window, id, gh) = shell_with_cloud(cx);
-    window
-        .update(cx, |shell, window, cx| {
-            let other = add_cloud_session(&shell.store, "/work/monocode", "octo-abc");
-            let summary = locked(&shell.store)
-                .unwrap()
-                .sessions()
-                .unwrap()
-                .into_iter()
-                .find(|s| s.id == other)
-                .unwrap();
-            shell.session_summaries.insert(other, summary);
-            shell.order.push(other);
-            shell.cloud_marks.insert(
-                other,
-                CloudMark {
-                    local_project: "/work/monocode".into(),
-                    codespace: "octo-abc".into(),
-                    kind: CloudBackendKind::Codespaces,
-                },
-            );
-            shell.open_cloud_archive(vec![id], window, cx);
-            assert_eq!(shell.cloud_archive.as_ref().unwrap().shared.len(), 1);
-            shell.confirm_cloud_archive(ArchiveChoice::Keep, window, cx);
-        })
-        .unwrap();
-    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-    visual.run_until_parked();
-    assert!(gh.calls().is_empty());
-    window
-        .update(visual, |shell, _, cx| {
-            assert!(shell.session_metadata(id, cx).summary.archived)
+            // Archived in place (no local copy), and the instance was stopped.
+            assert!(shell.session_summaries[&id].archived);
+            assert!(archived_locals(shell).is_empty());
         })
         .unwrap();
 }
@@ -612,142 +573,8 @@ fn delete_codespace_removes_its_sessions_from_the_window(cx: &mut TestAppContext
         .update(visual, |shell, _, _| {
             assert!(!shell.session_summaries.contains_key(&id));
             assert!(!shell.is_cloud(id));
-            // The copy was saved before the codespace went away.
-            assert_eq!(archived_locals(shell).len(), 1);
-        })
-        .unwrap();
-}
-
-#[gpui::test]
-fn a_failed_copy_leaves_the_codespace_alone_and_offers_retry_anyway_or_cancel(
-    cx: &mut TestAppContext,
-) {
-    let (window, id, gh) = shell_with_cloud(cx);
-    window
-        .update(cx, |shell, window, cx| {
-            shell.cloud_convert = fake_convert(shell.store.clone(), Some("ssh dropped"));
-            shell.open_cloud_archive(vec![id], window, cx);
-            shell.confirm_cloud_archive(ArchiveChoice::Delete, window, cx);
-        })
-        .unwrap();
-    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-    visual.run_until_parked();
-    assert!(
-        gh.archive_calls().is_empty(),
-        "nothing deleted: {:?}",
-        gh.archive_calls()
-    );
-    window
-        .update(visual, |shell, _, _| {
-            let dialog = shell.cloud_archive.as_ref().expect("dialog stays open");
-            match &dialog.phase {
-                cloud::Phase::Failed { choice, error } => {
-                    assert_eq!(*choice, ArchiveChoice::Delete);
-                    assert!(error.contains("ssh dropped"), "{error}");
-                }
-                _ => panic!("expected the failed phase"),
-            }
-            assert!(shell.is_cloud(id) && archived_locals(shell).is_empty());
-            assert!(shell.cloud_busy.is_empty());
-        })
-        .unwrap();
-    for id in ["cloud-archive-close", "cloud-archive-retry"] {
-        assert!(visual.debug_bounds(id).is_some(), "{id}");
-    }
-    // Retry once the problem is gone: copy first, then delete.
-    window
-        .update(visual, |shell, window, cx| {
-            shell.cloud_convert = fake_convert(shell.store.clone(), None);
-            shell.run_cloud_archive(ArchiveChoice::Delete, true, Vec::new(), window, cx);
-        })
-        .unwrap();
-    visual.run_until_parked();
-    assert_eq!(gh.archive_calls(), ["codespace delete -c octo-abc --force"]);
-    window
-        .update(visual, |shell, _, _| {
-            assert!(shell.cloud_archive.is_none() && !shell.is_cloud(id));
-            assert_eq!(archived_locals(shell).len(), 1);
-        })
-        .unwrap();
-}
-
-#[gpui::test]
-fn stop_anyway_skips_the_copy_and_archives_the_cloud_session_as_before(cx: &mut TestAppContext) {
-    let (window, id, gh) = shell_with_cloud(cx);
-    window
-        .update(cx, |shell, window, cx| {
-            shell.cloud_convert = fake_convert(shell.store.clone(), Some("copy failed"));
-            shell.open_cloud_archive(vec![id], window, cx);
-            shell.confirm_cloud_archive(ArchiveChoice::Stop, window, cx);
-        })
-        .unwrap();
-    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-    visual.run_until_parked();
-    assert!(gh.calls().is_empty());
-    window
-        .update(visual, |shell, window, cx| {
-            shell.run_cloud_archive(ArchiveChoice::Stop, false, Vec::new(), window, cx)
-        })
-        .unwrap();
-    visual.run_until_parked();
-    assert_eq!(gh.calls(), ["codespace stop -c octo-abc"]);
-    window
-        .update(visual, |shell, _, cx| {
-            assert!(shell.cloud_archive.is_none());
-            assert!(shell.session_metadata(id, cx).summary.archived);
+            // Nothing was copied: the sessions went with the codespace.
             assert!(archived_locals(shell).is_empty());
-        })
-        .unwrap();
-}
-
-#[gpui::test]
-fn a_session_converted_by_an_earlier_attempt_is_not_converted_twice(cx: &mut TestAppContext) {
-    let (window, a, gh) = shell_with_cloud(cx);
-    let b = window
-        .update(cx, |shell, _, _| cloud_row(shell, "octo-abc"))
-        .unwrap();
-    let calls = Arc::new(Mutex::new(Vec::<i64>::new()));
-    window
-        .update(cx, |shell, window, cx| {
-            // Converting `b` fails; `a` works.
-            let inner = fake_convert(shell.store.clone(), None);
-            let log = calls.clone();
-            shell.cloud_convert = Arc::new(move |cloud, id, files, progress| {
-                log.lock().unwrap().push(id);
-                if id == b {
-                    Err(ConvertError::Failed("disk full".into()))
-                } else {
-                    inner(cloud, id, files, progress)
-                }
-            });
-            shell.open_cloud_archive(vec![a, b], window, cx);
-            shell.confirm_cloud_archive(ArchiveChoice::Stop, window, cx);
-        })
-        .unwrap();
-    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-    visual.run_until_parked();
-    assert!(gh.calls().is_empty());
-    window
-        .update(visual, |shell, window, cx| {
-            // `a` is already a local copy; the dialog only has `b` left.
-            assert_eq!(archived_locals(shell).len(), 1);
-            assert_eq!(shell.cloud_archive.as_ref().unwrap().ids(), vec![b]);
-            let inner = fake_convert(shell.store.clone(), None);
-            let log = calls.clone();
-            shell.cloud_convert = Arc::new(move |cloud, id, files, progress| {
-                log.lock().unwrap().push(id);
-                inner(cloud, id, files, progress)
-            });
-            shell.run_cloud_archive(ArchiveChoice::Stop, true, Vec::new(), window, cx);
-        })
-        .unwrap();
-    visual.run_until_parked();
-    assert_eq!(*calls.lock().unwrap(), vec![a, b, b]);
-    assert_eq!(gh.calls(), ["codespace stop -c octo-abc"]);
-    window
-        .update(visual, |shell, _, _| {
-            assert_eq!(archived_locals(shell).len(), 2);
-            assert!(shell.cloud_archive.is_none());
         })
         .unwrap();
 }
@@ -887,9 +714,9 @@ fn multi_select_archives_locals_now_and_asks_once_for_every_cloud_session(cx: &m
     window
         .update(visual, |shell, _, _| {
             for id in [a, b, c] {
-                assert!(!shell.is_cloud(id));
+                assert!(shell.session_summaries[&id].archived);
             }
-            assert_eq!(archived_locals(shell).len(), 3 + 1);
+            assert_eq!(archived_locals(shell).len(), 1, "only the local one");
         })
         .unwrap();
 }
@@ -910,38 +737,6 @@ fn non_interactive_archives_never_show_the_dialog_or_touch_the_codespace(cx: &mu
             assert!(shell.session_metadata(id, cx).summary.archived);
         })
         .unwrap();
-}
-
-#[gpui::test]
-fn a_conversion_warning_is_a_notice_and_not_an_error(cx: &mut TestAppContext) {
-    let (window, id, _) = shell_with_cloud(cx);
-    window
-        .update(cx, |shell, window, cx| {
-            let inner = fake_convert(shell.store.clone(), None);
-            shell.cloud_convert = Arc::new(move |svc, id, files, progress| {
-                let mut done = inner(svc, id, files, progress)?;
-                done.warnings =
-                    vec!["1 ignored files or folders (about 1 MB) were not saved.".into()];
-                Ok(done)
-            });
-            shell.open_cloud_archive(vec![id], window, cx);
-            shell.confirm_cloud_archive(ArchiveChoice::Stop, window, cx);
-        })
-        .unwrap();
-    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-    visual.run_until_parked();
-    window
-        .update(visual, |shell, _, _| {
-            assert!(!shell.is_cloud(id));
-            assert_eq!(shell.error, None);
-            assert_eq!(
-                shell.notice.as_deref(),
-                Some("1 ignored files or folders (about 1 MB) were not saved.")
-            );
-        })
-        .unwrap();
-    assert!(visual.debug_bounds("app-notice").is_some());
-    assert!(visual.debug_bounds("app-error").is_none());
 }
 
 /// A conversion like `fake_convert` whose result `tweak` adjusts.
@@ -1052,12 +847,17 @@ fn deleting_pauses_for_files_that_only_exist_on_the_codespace_but_stopping_never
 #[gpui::test]
 fn a_delete_with_unsaved_files_asks_then_delete_anyway_or_stop_instead(cx: &mut TestAppContext) {
     for stop_instead in [false, true] {
-        let (window, id, gh) = shell_with_cloud(cx);
+        let (window, _, gh) = shell_with_cloud(cx);
         window
             .update(cx, |shell, window, cx| {
                 shell.cloud_convert = tweaked_convert(shell.store.clone(), with_env_file);
-                shell.open_cloud_archive(vec![id], window, cx);
-                shell.confirm_cloud_archive(ArchiveChoice::Delete, window, cx);
+                shell.run_workspace_action(
+                    CloudRef::codespace("octo-abc"),
+                    ArchiveChoice::Delete,
+                    window,
+                    cx,
+                );
+                shell.run_cloud_archive(ArchiveChoice::Delete, true, Vec::new(), window, cx);
             })
             .unwrap();
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
@@ -1121,12 +921,17 @@ fn env_per_session(done: &mut Converted) {
 
 #[gpui::test]
 fn every_later_delete_asks_again_until_the_user_confirmed_the_list(cx: &mut TestAppContext) {
-    let (window, id, gh) = shell_with_cloud(cx);
+    let (window, _, gh) = shell_with_cloud(cx);
     window
         .update(cx, |shell, window, cx| {
             shell.cloud_convert = tweaked_convert(shell.store.clone(), env_per_session);
-            shell.open_cloud_archive(vec![id], window, cx);
-            shell.confirm_cloud_archive(ArchiveChoice::Delete, window, cx);
+            shell.run_workspace_action(
+                CloudRef::codespace("octo-abc"),
+                ArchiveChoice::Delete,
+                window,
+                cx,
+            );
+            shell.run_cloud_archive(ArchiveChoice::Delete, true, Vec::new(), window, cx);
         })
         .unwrap();
     let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
@@ -1245,26 +1050,24 @@ fn a_session_that_appeared_while_the_dialog_was_open_blocks_the_delete(cx: &mut 
     let (window, id, gh) = shell_with_cloud(cx);
     window
         .update(cx, |shell, window, cx| {
-            shell.cloud_convert = tweaked_convert(shell.store.clone(), env_per_session);
             shell.open_cloud_archive(vec![id], window, cx);
-            shell.confirm_cloud_archive(ArchiveChoice::Delete, window, cx);
+            shell.set_archive_instance(monocode_core::cloud_sessions::InstanceAction::Delete, cx);
         })
         .unwrap();
-    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-    visual.run_until_parked();
     // A second session starts in the codespace while the dialog waits.
     let late = window
-        .update(visual, |shell, _, _| {
+        .update(cx, |shell, _, _| {
             add_cloud_session(&shell.store, "/work/monocode", "octo-abc")
         })
         .unwrap();
     // Another live session now uses the codespace: the delete is refused before anything is
-    // saved or deleted, and the late session is left alone.
+    // deleted, and the late session is left alone. The chosen session stays archived.
     window
-        .update(visual, |shell, window, cx| {
-            shell.run_cloud_archive(ArchiveChoice::Delete, true, Vec::new(), window, cx);
+        .update(cx, |shell, window, cx| {
+            shell.submit_cloud_archive(window, cx)
         })
         .unwrap();
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
     assert!(gh.archive_calls().is_empty(), "{:?}", gh.archive_calls());
     window
@@ -1276,7 +1079,8 @@ fn a_session_that_appeared_while_the_dialog_was_open_blocks_the_delete(cx: &mut 
                     .unwrap()
                     .is_some()
             );
-            assert_eq!(archived_locals(shell).len(), 1, "only the first pass saved");
+            assert!(shell.session_summaries[&id].archived);
+            assert!(archived_locals(shell).is_empty());
             match shell.cloud_archive.as_ref().map(|d| &d.phase) {
                 Some(cloud::Phase::Failed { error, .. }) => {
                     assert!(error.contains("not deleted"), "{error}")
@@ -2180,9 +1984,7 @@ fn the_restore_action_is_only_offered_for_converted_sessions(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn delete_saves_every_session_of_the_codespace_but_stop_only_the_selected_ones(
-    cx: &mut TestAppContext,
-) {
+fn a_whole_workspace_delete_saves_every_session_of_the_codespace(cx: &mut TestAppContext) {
     let (window, a, gh) = shell_with_cloud(cx);
     let b = window
         .update(cx, |shell, _, _| cloud_row(shell, "octo-abc"))
@@ -2203,10 +2005,14 @@ fn delete_saves_every_session_of_the_codespace_but_stop_only_the_selected_ones(
                 log.lock().unwrap().push(id);
                 inner(cloud, id, files, progress)
             });
-            shell.open_cloud_archive(vec![a], window, cx);
-            let dialog = shell.cloud_archive.as_ref().unwrap();
-            assert!(cloud::delete_note(&dialog.groups).contains("all 2 sessions"));
-            shell.confirm_cloud_archive(ArchiveChoice::Delete, window, cx);
+            // Only a whole-workspace delete saves a copy of every session in the instance.
+            shell.run_workspace_action(
+                CloudRef::codespace("octo-abc"),
+                ArchiveChoice::Delete,
+                window,
+                cx,
+            );
+            shell.run_cloud_archive(ArchiveChoice::Delete, true, Vec::new(), window, cx);
         })
         .unwrap();
     let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
@@ -2632,7 +2438,7 @@ fn deleting_an_already_missing_codespace_skips_backup_and_forgets_its_sessions(
 }
 
 #[gpui::test]
-fn failed_inventory_keeps_shell_sessions_and_never_attempts_backup_or_host_deletion(
+fn failed_inventory_never_attempts_backup_or_host_deletion_and_a_delete_still_takes_effect_locally(
     cx: &mut TestAppContext,
 ) {
     for response in [
@@ -2682,26 +2488,39 @@ fn failed_inventory_keeps_shell_sessions_and_never_attempts_backup_or_host_delet
             cx.run_until_parked();
             window
                 .update(cx, |shell, _, _| {
-                    assert!(shell.session_summaries.contains_key(&id));
-                    assert!(
-                        locked(&shell.store)
-                            .unwrap()
-                            .remote_session(id)
-                            .unwrap()
-                            .is_some()
-                    );
                     if archive {
+                        // The instance call failed: the session was archived first and stays
+                        // archived; the dialog offers Retry.
+                        assert!(shell.session_summaries[&id].archived);
+                        assert!(
+                            locked(&shell.store)
+                                .unwrap()
+                                .remote_session(id)
+                                .unwrap()
+                                .is_some()
+                        );
                         assert!(matches!(
                             shell.cloud_archive.as_ref().unwrap().phase,
                             cloud::Phase::Failed { .. }
                         ));
                     } else {
+                        // A delete is local first: the session is gone although the lookup
+                        // failed. The Stop that follows then learns the codespace is gone
+                        // (this fake gh says so), which drops its queued Host delete.
+                        assert!(!shell.session_summaries.contains_key(&id));
+                        let store = locked(&shell.store).unwrap();
+                        assert!(store.remote_session(id).unwrap().is_none());
                         assert!(
-                            shell
-                                .error
-                                .as_ref()
+                            store
+                                .queued_host_ops(&CloudRef::codespace("octo-abc"))
                                 .unwrap()
-                                .starts_with("Could not delete the session:")
+                                .is_empty()
+                        );
+                        assert!(
+                            store
+                                .setting("remote-projects.v2")
+                                .unwrap()
+                                .is_some_and(|p| p.contains("octo-abc"))
                         );
                     }
                 })
@@ -2972,23 +2791,10 @@ fn the_archive_copy_names_the_sandbox_and_keeps_the_codespace_text_byte_identica
         cloud::words(std::slice::from_ref(&codespace)).cost(),
         "A running codespace keeps costing money until it idles out."
     );
-    // Delete note, one and several.
-    assert_eq!(
-        cloud::delete_note(std::slice::from_ref(&sandbox)),
-        "Delete sandbox saves a local copy of all 1 session in the sandbox."
-    );
-    assert_eq!(
-        cloud::delete_note(std::slice::from_ref(&codespace)),
-        "Delete codespace saves a local copy of all 1 session in the codespace."
-    );
     let two = [
         group(CloudBackendKind::DockerSandbox, "a-box", vec![1], 1),
         group(CloudBackendKind::DockerSandbox, "b-box", vec![2, 3], 2),
     ];
-    assert_eq!(
-        cloud::delete_note(&two),
-        "Delete sandbox saves a local copy of all 3 sessions in the sandboxes."
-    );
     assert_eq!(
         cloud::archive_summary("x", &two),
         "3 cloud sessions run in: a-box (1 session), b-box (2 sessions). The choice applies to each sandbox."
@@ -2996,10 +2802,6 @@ fn the_archive_copy_names_the_sandbox_and_keeps_the_codespace_text_byte_identica
     // A mixed selection uses neutral words.
     let mixed = [sandbox.clone(), codespace.clone()];
     assert_eq!(cloud::words(&mixed).noun, "workspace");
-    assert_eq!(
-        cloud::delete_note(&mixed),
-        "Delete workspace saves a local copy of all 2 sessions in the workspaces."
-    );
     // Other users, review, failure and confirm text.
     let (sb, cs) = (cloud::words(&[sandbox]), cloud::words(&[codespace]));
     assert_eq!(
@@ -3012,23 +2814,21 @@ fn the_archive_copy_names_the_sandbox_and_keeps_the_codespace_text_byte_identica
     );
     assert_eq!(
         cloud::review_note(&sb),
-        "The local copy is saved without them. Deleting the sandbox removes them for good; \
-         stopping it keeps them. Keep running leaves it as it is: stop or delete it later \
-         from the session menu."
+        "No local copy has them. Deleting the sandbox removes them for good; stopping it keeps \
+         them. Stop instead, or leave it as it is and decide later from the workspace list."
     );
     assert_eq!(
         cloud::review_note(&cs),
-        "The local copy is saved without them. Deleting the codespace removes them for good; \
-         stopping it keeps them. Keep running leaves it as it is: stop or delete it later \
-         from the session menu."
+        "No local copy has them. Deleting the codespace removes them for good; stopping it keeps \
+         them. Stop instead, or leave it as it is and decide later from the workspace list."
     );
     assert_eq!(
-        cloud::failed_note(&sb, ArchiveChoice::Delete),
-        "The sandbox was not deleted. To archive without a backup, close this and untick the backup box."
+        cloud::failed_note(&sb, ArchiveChoice::Delete, false),
+        "The sandbox was not deleted: it was left as it is. The session is archived. Retry, or stop or delete the sandbox later from the workspace list in the footer."
     );
     assert_eq!(
-        cloud::failed_note(&cs, ArchiveChoice::Stop),
-        "The codespace was not stopped. To archive without a backup, close this and untick the backup box."
+        cloud::failed_note(&cs, ArchiveChoice::Stop, false),
+        "The codespace was not stopped: it was left as it is. The session is archived. Retry, or stop or delete the codespace later from the workspace list in the footer."
     );
     assert_eq!(
         crate::panel_root::cloud_banner(&CloudRef::sandbox("box")),
@@ -3063,10 +2863,10 @@ fn archiving_a_sandbox_session_offers_sandbox_buttons_and_stop_calls_sbx_stop(
         "cloud-archive-go",
         "cloud-archive-stop",
         "cloud-archive-delete",
-        "cloud-archive-backup",
     ] {
         assert!(visual.debug_bounds(button).is_some(), "{button}");
     }
+    assert!(visual.debug_bounds("cloud-archive-backup").is_none());
     window
         .update(visual, |shell, window, cx| {
             shell.confirm_cloud_archive(ArchiveChoice::Stop, window, cx)
@@ -3085,11 +2885,9 @@ fn archiving_a_sandbox_session_offers_sandbox_buttons_and_stop_calls_sbx_stop(
     window
         .update(visual, |shell, _, _| {
             assert!(shell.cloud_archive.is_none());
-            assert!(!shell.is_cloud(id));
-            assert_eq!(archived_locals(shell).len(), 1);
-            // Origins are codespace-only: the archived copy offers no codespace actions.
-            let local = archived_locals(shell)[0];
-            assert!(shell.live_origin_codespace(local).is_none());
+            // Archived in place, with no local copy.
+            assert!(shell.session_summaries[&id].archived);
+            assert!(archived_locals(shell).is_empty());
         })
         .unwrap();
 }
@@ -3439,94 +3237,6 @@ fn the_sandbox_terminal_args_carry_the_connection_options_and_the_delete_note_is
 }
 
 #[gpui::test]
-fn a_failed_group_never_drags_an_unreachable_one_into_delete_anyway(cx: &mut TestAppContext) {
-    let (window, sandbox_session, sbx) =
-        shell_with_sandbox(cx, "running", CloudState::Available, true);
-    let codespace_session = window
-        .update(cx, |shell, _, _| {
-            let id = add_cloud_session(&shell.store, "/work/monocode", "octo-abc");
-            let summary = locked(&shell.store)
-                .unwrap()
-                .sessions()
-                .unwrap()
-                .into_iter()
-                .find(|s| s.id == id)
-                .unwrap();
-            shell.session_summaries.insert(
-                id,
-                Session {
-                    has_messages: true,
-                    ..summary
-                },
-            );
-            shell.order.push(id);
-            shell.cloud_marks.insert(
-                id,
-                CloudMark {
-                    local_project: "/work/monocode".into(),
-                    codespace: "octo-abc".into(),
-                    kind: CloudBackendKind::Codespaces,
-                },
-            );
-            id
-        })
-        .unwrap();
-    window
-        .update(cx, |shell, window, cx| {
-            let inner = fake_convert(shell.store.clone(), None);
-            shell.cloud_convert = Arc::new(move |svc, id, agreed, progress| {
-                if id == codespace_session {
-                    Err(ConvertError::Failed("disk full".into()))
-                } else if !agreed {
-                    Err(ConvertError::NeedsFilesOnlyConfirm {
-                        reason: "the Host did not answer".into(),
-                    })
-                } else {
-                    inner(svc, id, agreed, progress)
-                }
-            });
-            shell.open_cloud_archive(vec![codespace_session, sandbox_session], window, cx);
-            shell.confirm_cloud_archive(ArchiveChoice::Stop, window, cx);
-        })
-        .unwrap();
-    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-    visual.run_until_parked();
-    window
-        .update(visual, |shell, _, _| {
-            let dialog = shell.cloud_archive.as_ref().unwrap();
-            assert!(matches!(dialog.phase, cloud::Phase::Failed { .. }));
-            // "Stop anyway" would reach only the failed group.
-            assert_eq!(dialog.groups.len(), 1);
-            assert_eq!(dialog.groups[0].kind, CloudBackendKind::Codespaces);
-        })
-        .unwrap();
-    window
-        .update(visual, |shell, window, cx| {
-            shell.run_cloud_archive(ArchiveChoice::Stop, false, Vec::new(), window, cx)
-        })
-        .unwrap();
-    visual.run_until_parked();
-    assert!(
-        sbx.changes().is_empty(),
-        "the unreachable sandbox was not touched"
-    );
-    window
-        .update(visual, |shell, _, _| {
-            let dialog = shell.cloud_archive.as_ref().expect("files-only step");
-            match &dialog.phase {
-                cloud::Phase::FilesOnly { id, reason, .. } => {
-                    assert_eq!(*id, sandbox_session);
-                    assert_eq!(reason, "the Host did not answer");
-                }
-                _ => panic!("expected the files-only step"),
-            }
-            assert_eq!(dialog.groups.len(), 1);
-            assert!(shell.is_cloud(sandbox_session));
-        })
-        .unwrap();
-}
-
-#[gpui::test]
 fn a_dead_sandbox_session_can_be_archived_from_its_banner_action(cx: &mut TestAppContext) {
     let (window, id, _) = shell_with_sandbox(cx, "running", CloudState::Available, true);
     window
@@ -3657,79 +3367,19 @@ fn the_files_only_text_quotes_the_title_and_the_rebuild_text_follows_the_backend
 }
 
 #[gpui::test]
-fn an_unreachable_conversation_asks_before_archiving_files_only_then_continues(
-    cx: &mut TestAppContext,
-) {
-    let (window, id, sbx) = shell_with_sandbox(cx, "running", CloudState::Available, true);
-    window
-        .update(cx, |shell, window, cx| {
-            shell.cloud_convert = history_lost_convert(shell.store.clone(), true);
-            shell.open_cloud_archive(vec![id], window, cx);
-            shell.confirm_cloud_archive(ArchiveChoice::Stop, window, cx);
-        })
-        .unwrap();
-    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-    visual.run_until_parked();
-    window
-        .update(visual, |shell, _, _| {
-            let dialog = shell.cloud_archive.as_ref().expect("dialog stays open");
-            match &dialog.phase {
-                cloud::Phase::FilesOnly { reason, .. } => {
-                    assert_eq!(reason, "the Host did not answer")
-                }
-                _ => panic!("expected the files-only step"),
-            }
-            assert!(shell.is_cloud(id), "nothing was archived yet");
-        })
-        .unwrap();
-    for button in [
-        "cloud-archive-cancel",
-        "cloud-archive-files-retry",
-        "cloud-archive-files-only-go",
-    ] {
-        assert!(visual.debug_bounds(button).is_some(), "{button}");
-    }
-    assert!(sbx.changes().is_empty(), "{:?}", sbx.calls());
-    // Retry asks again (the convert still cannot reach it).
-    window
-        .update(visual, |shell, window, cx| {
-            shell.run_cloud_archive(ArchiveChoice::Stop, true, Vec::new(), window, cx)
-        })
-        .unwrap();
-    visual.run_until_parked();
-    window
-        .update(visual, |shell, _, _| {
-            assert!(matches!(
-                shell.cloud_archive.as_ref().unwrap().phase,
-                cloud::Phase::FilesOnly { .. }
-            ))
-        })
-        .unwrap();
-    window
-        .update(visual, |shell, window, cx| {
-            shell.confirm_files_only(ArchiveChoice::Stop, id, window, cx)
-        })
-        .unwrap();
-    visual.run_until_parked();
-    assert_eq!(sbx.changes().len(), 1, "{:?}", sbx.calls());
-    window
-        .update(visual, |shell, _, _| {
-            assert!(shell.cloud_archive.is_none());
-            assert!(!shell.is_cloud(id));
-            let notice = shell.notice.clone().expect("history note");
-            assert!(notice.contains("could not be saved"), "{notice}");
-        })
-        .unwrap();
-}
-
-#[gpui::test]
 fn deleting_after_files_only_goes_through_the_not_saved_review(cx: &mut TestAppContext) {
     let (window, id, sbx) = shell_with_sandbox(cx, "running", CloudState::Available, true);
     window
         .update(cx, |shell, window, cx| {
             shell.cloud_convert = history_lost_convert(shell.store.clone(), true);
-            shell.open_cloud_archive(vec![id], window, cx);
-            shell.confirm_cloud_archive(ArchiveChoice::Delete, window, cx);
+            // A whole-workspace delete is the flow that saves copies.
+            shell.run_workspace_action(
+                CloudRef::sandbox(SBX_NAME),
+                ArchiveChoice::Delete,
+                window,
+                cx,
+            );
+            shell.run_cloud_archive(ArchiveChoice::Delete, true, Vec::new(), window, cx);
         })
         .unwrap();
     let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
@@ -3755,39 +3405,6 @@ fn deleting_after_files_only_goes_through_the_not_saved_review(cx: &mut TestAppC
         sbx.changes().is_empty(),
         "nothing deleted before the review"
     );
-}
-
-#[gpui::test]
-fn a_recreated_container_archives_files_only_without_asking_and_says_so(cx: &mut TestAppContext) {
-    let (window, id, sbx) = shell_with_sandbox(cx, "running", CloudState::Available, true);
-    window
-        .update(cx, |shell, window, cx| {
-            // Core archives a recreated container files-only without a question.
-            shell.cloud_convert = history_lost_convert(shell.store.clone(), false);
-            shell.cloud_start_action(
-                id,
-                crate::cloud_start_view::StartAction::ArchiveSession,
-                window,
-                cx,
-            );
-            assert!(shell.cloud_archive.is_some());
-            shell.confirm_cloud_archive(ArchiveChoice::Stop, window, cx);
-        })
-        .unwrap();
-    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-    visual.run_until_parked();
-    window
-        .update(visual, |shell, _, _| {
-            assert!(shell.cloud_archive.is_none(), "no question was asked");
-            assert!(!shell.is_cloud(id));
-            let notice = shell.notice.clone().expect("history note");
-            assert!(
-                notice.contains("The conversation of") && notice.contains("could not be saved"),
-                "{notice}"
-            );
-        })
-        .unwrap();
-    assert_eq!(sbx.changes().len(), 1);
 }
 
 // ---- "RUN ON CLOUD" from the new-session composer ----
@@ -4046,6 +3663,9 @@ fn a_live_codespace_menu_stops_without_converting_and_hides_the_entry_when_stopp
     // Stopped: no entry.
     window
         .update(cx, |shell, _, cx| {
+            shell
+                .cloud_states
+                .insert("octo-abc".into(), CloudState::Stopped);
             let labels = menu_labels(shell, id, cx);
             assert!(
                 !labels.iter().any(|l| l.starts_with("Stop codespace")),
@@ -4495,35 +4115,39 @@ fn counting_convert(
 }
 
 #[gpui::test]
-fn app_archive_of_a_codespace_session_converts_then_acts_once(cx: &mut TestAppContext) {
+fn app_archive_of_a_codespace_session_acts_once_and_never_makes_a_copy(cx: &mut TestAppContext) {
     for (choice, expected) in [
         ("keep", vec![]),
         ("stop", vec!["codespace stop -c octo-abc"]),
         ("delete", vec!["codespace delete -c octo-abc --force"]),
     ] {
         let (window, id, gh) = shell_with_cloud(cx);
-        let (convert, count) = window
+        let count = window
             .update(cx, |shell, _, _| {
                 let (convert, count) = counting_convert(shell.store.clone(), None);
-                shell.cloud_convert = convert.clone();
-                (convert, count)
+                shell.cloud_convert = convert;
+                count
             })
             .unwrap();
-        drop(convert);
+        // `backup: true` is still accepted, and still no copy is made.
         let value = app_archive(window, cx, id, choice).unwrap();
-        assert_eq!(*count.lock().unwrap(), 1, "{choice}");
+        assert_eq!(*count.lock().unwrap(), 0, "{choice}");
         assert_eq!(gh.archive_calls(), expected, "{choice}");
         assert_eq!(value["sessionId"], id);
-        assert_eq!(value["archived"], true);
+        // A successful delete reports archived too: the session is gone with the workspace.
+        assert_eq!(value["archived"], true, "{choice}");
         assert_eq!(value["cloud"]["kind"], "codespace");
         assert_eq!(value["cloud"]["name"], "octo-abc");
         assert_eq!(value["cloud"]["action"], choice);
         assert_eq!(value["cloud"]["done"], true);
         window
             .update(cx, |shell, _, _| {
-                // The cloud row is replaced by one archived local copy, as the dialog does.
-                assert!(!shell.is_cloud(id), "{choice}");
-                assert_eq!(archived_locals(shell).len(), 1, "{choice}");
+                assert!(archived_locals(shell).is_empty(), "{choice}");
+                if choice == "delete" {
+                    assert!(!shell.is_cloud(id), "{choice}");
+                } else {
+                    assert!(shell.session_summaries[&id].archived, "{choice}");
+                }
                 assert!(shell.cloud_busy.is_empty());
             })
             .unwrap();
@@ -4531,7 +4155,7 @@ fn app_archive_of_a_codespace_session_converts_then_acts_once(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn app_archive_of_a_sandbox_session_converts_then_acts_once(cx: &mut TestAppContext) {
+fn app_archive_of_a_sandbox_session_acts_once_and_never_makes_a_copy(cx: &mut TestAppContext) {
     for (choice, verb) in [
         ("keep", None),
         ("stop", Some(" stop ")),
@@ -4546,7 +4170,7 @@ fn app_archive_of_a_sandbox_session_converts_then_acts_once(cx: &mut TestAppCont
             })
             .unwrap();
         let value = app_archive(window, cx, id, choice).unwrap();
-        assert_eq!(*count.lock().unwrap(), 1, "{choice}");
+        assert_eq!(*count.lock().unwrap(), 0, "{choice}");
         let changes = sbx.changes();
         match verb {
             None => assert!(changes.is_empty(), "{changes:?}"),
@@ -4559,71 +4183,261 @@ fn app_archive_of_a_sandbox_session_converts_then_acts_once(cx: &mut TestAppCont
         assert_eq!(value["cloud"]["name"], SBX_NAME);
         assert_eq!(value["cloud"]["action"], choice);
         assert_eq!(value["cloud"]["done"], true);
-        assert_eq!(value["archived"], true);
+        assert_eq!(value["archived"], true, "{choice}");
     }
 }
 
 #[gpui::test]
-fn app_archive_keeps_the_workspace_when_the_conversion_fails(cx: &mut TestAppContext) {
+fn a_failing_copy_cannot_hold_back_an_app_archive_because_none_is_made(cx: &mut TestAppContext) {
     let (window, id, gh) = shell_with_cloud(cx);
     window
         .update(cx, |shell, _, _| {
             shell.cloud_convert = fake_convert(shell.store.clone(), Some("copy failed"));
         })
         .unwrap();
-    for choice in ["stop", "delete"] {
-        let error = app_archive(window, cx, id, choice).unwrap_err();
-        assert!(error.contains("copy failed"), "{error}");
-        assert!(error.contains("was kept"), "{error}");
-        assert!(gh.archive_calls().is_empty(), "{choice}");
-    }
+    let value = app_archive(window, cx, id, "stop").unwrap();
+    assert_eq!(value["archived"], true);
+    assert_eq!(gh.archive_calls(), ["codespace stop -c octo-abc"]);
     window
         .update(cx, |shell, _, _| {
-            assert!(shell.is_cloud(id) && shell.cloud_busy.is_empty());
+            assert!(shell.cloud_busy.is_empty());
             assert!(archived_locals(shell).is_empty());
         })
         .unwrap();
 }
 
 #[gpui::test]
-fn app_archive_keeps_the_sandbox_when_its_conversation_cannot_be_reached(cx: &mut TestAppContext) {
-    let (window, id, sbx) = shell_with_sandbox(cx, "running", CloudState::Available, true);
+fn app_archive_delete_archives_first_and_reports_a_review_stop_as_an_instance_error(
+    cx: &mut TestAppContext,
+) {
+    let (window, id, gh) = shell_with_cloud(cx);
+    // Files that only exist in the codespace were recorded earlier (a workspace copy).
     window
         .update(cx, |shell, _, _| {
-            shell.cloud_convert = history_lost_convert(shell.store.clone(), true);
+            shell
+                .cloud
+                .record_unsaved_cloud(
+                    &CloudRef::codespace("octo-abc"),
+                    &[".env.local was not saved".to_string()],
+                )
+                .unwrap();
         })
         .unwrap();
-    let error = app_archive(window, cx, id, "delete").unwrap_err();
-    assert!(error.contains("could not be reached"), "{error}");
+    let value = app_archive_full(window, cx, id, "delete").unwrap();
+    // The session is archived; only the instance was left alone, and the reply says so.
+    assert_eq!(value["archived"], true);
+    assert_eq!(value["cloud"]["done"], false);
+    let error = value["cloud"]["error"].as_str().unwrap();
+    assert!(error.contains("review them in the app"), "{error}");
     assert!(error.contains("was kept"), "{error}");
-    assert!(sbx.changes().is_empty(), "{:?}", sbx.calls());
+    assert!(gh.archive_calls().is_empty());
     window
-        .update(cx, |shell, _, _| assert!(shell.is_cloud(id)))
+        .update(cx, |shell, _, _| {
+            assert!(shell.session_summaries[&id].archived)
+        })
         .unwrap();
 }
 
 #[gpui::test]
-fn app_archive_does_not_stop_or_delete_after_a_copy_without_the_conversation(
+fn app_archive_of_an_already_archived_session_never_toggles_it_back(cx: &mut TestAppContext) {
+    let (window, id, gh) = shell_with_cloud(cx);
+    window
+        .update(cx, |shell, _, _| {
+            locked(&shell.store)
+                .unwrap()
+                .set_archived(id, true)
+                .unwrap();
+            shell.session_summaries.get_mut(&id).unwrap().archived = true;
+        })
+        .unwrap();
+    // Only the instance is acted on; the reply still says archived and it stays archived.
+    let value = app_archive(window, cx, id, "stop").unwrap();
+    assert_eq!(value["archived"], true);
+    assert_eq!(gh.archive_calls(), ["codespace stop -c octo-abc"]);
+    window
+        .update(cx, |shell, _, _| {
+            assert!(shell.session_summaries[&id].archived);
+            assert!(
+                locked(&shell.store)
+                    .unwrap()
+                    .sessions()
+                    .unwrap()
+                    .iter()
+                    .any(|s| s.id == id && s.archived)
+            );
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn a_whole_workspace_delete_with_a_failed_copy_never_deletes_and_offers_retry(
     cx: &mut TestAppContext,
 ) {
-    for choice in ["stop", "delete"] {
-        let (window, id, sbx) = shell_with_sandbox(cx, "running", CloudState::Available, true);
-        window
-            .update(cx, |shell, _, _| {
-                shell.cloud_convert = history_lost_convert(shell.store.clone(), false);
-            })
-            .unwrap();
-        let error = app_archive(window, cx, id, choice).unwrap_err();
-        assert!(error.contains("conversation"), "{error}");
-        assert!(error.contains("not stopped or deleted"), "{error}");
-        assert!(sbx.changes().is_empty(), "{choice}: {:?}", sbx.calls());
-        window
-            .update(cx, |shell, _, _| {
-                assert!(!shell.is_cloud(id), "the code copy is archived");
-                assert_eq!(archived_locals(shell).len(), 1);
-            })
-            .unwrap();
+    let (window, id, gh) = shell_with_cloud(cx);
+    window
+        .update(cx, |shell, window, cx| {
+            shell.cloud_convert = fake_convert(shell.store.clone(), Some("ssh dropped"));
+            shell.run_workspace_action(
+                CloudRef::codespace("octo-abc"),
+                ArchiveChoice::Delete,
+                window,
+                cx,
+            );
+            shell.run_cloud_archive(ArchiveChoice::Delete, true, Vec::new(), window, cx);
+        })
+        .unwrap();
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    assert!(gh.archive_calls().is_empty(), "{:?}", gh.archive_calls());
+    window
+        .update(visual, |shell, _, _| {
+            match &shell
+                .cloud_archive
+                .as_ref()
+                .expect("dialog stays open")
+                .phase
+            {
+                cloud::Phase::Failed { choice, error } => {
+                    assert_eq!(*choice, ArchiveChoice::Delete);
+                    assert!(error.contains("ssh dropped"), "{error}");
+                }
+                _ => panic!("expected the failed phase"),
+            }
+            assert!(shell.is_cloud(id) && archived_locals(shell).is_empty());
+            assert!(shell.cloud_busy.is_empty());
+        })
+        .unwrap();
+    for button in ["cloud-archive-close", "cloud-archive-retry"] {
+        assert!(visual.debug_bounds(button).is_some(), "{button}");
     }
+    // Retry once the problem is gone: copy first, then delete.
+    window
+        .update(visual, |shell, window, cx| {
+            shell.cloud_convert = fake_convert(shell.store.clone(), None);
+            shell.run_cloud_archive(ArchiveChoice::Delete, true, Vec::new(), window, cx);
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert_eq!(gh.archive_calls(), ["codespace delete -c octo-abc --force"]);
+    window
+        .update(visual, |shell, _, _| {
+            assert!(shell.cloud_archive.is_none() && !shell.is_cloud(id));
+            assert_eq!(archived_locals(shell).len(), 1);
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn a_whole_workspace_retry_does_not_convert_an_already_converted_session_again(
+    cx: &mut TestAppContext,
+) {
+    let (window, a, gh) = shell_with_cloud(cx);
+    let b = window
+        .update(cx, |shell, _, _| cloud_row(shell, "octo-abc"))
+        .unwrap();
+    let calls = Arc::new(Mutex::new(Vec::<i64>::new()));
+    window
+        .update(cx, |shell, window, cx| {
+            // The first conversion works, the second fails (whichever session is second).
+            let inner = fake_convert(shell.store.clone(), None);
+            let log = calls.clone();
+            shell.cloud_convert = Arc::new(move |cloud, id, files, progress| {
+                let mut log = log.lock().unwrap();
+                log.push(id);
+                if log.len() == 2 {
+                    Err(ConvertError::Failed("disk full".into()))
+                } else {
+                    drop(log);
+                    inner(cloud, id, files, progress)
+                }
+            });
+            shell.run_workspace_action(
+                CloudRef::codespace("octo-abc"),
+                ArchiveChoice::Delete,
+                window,
+                cx,
+            );
+            shell.run_cloud_archive(ArchiveChoice::Delete, true, Vec::new(), window, cx);
+        })
+        .unwrap();
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    assert!(gh.archive_calls().is_empty());
+    let (first, second) = {
+        let seen = calls.lock().unwrap();
+        assert_eq!(seen.len(), 2, "{seen:?}");
+        (seen[0], seen[1])
+    };
+    assert!([a, b].contains(&first) && [a, b].contains(&second) && first != second);
+    window
+        .update(visual, |shell, window, cx| {
+            // The first is already a local copy; only the second is left in the codespace.
+            assert_eq!(archived_locals(shell).len(), 1);
+            assert!(!shell.is_cloud(first) && shell.is_cloud(second));
+            let inner = fake_convert(shell.store.clone(), None);
+            let log = calls.clone();
+            shell.cloud_convert = Arc::new(move |cloud, id, files, progress| {
+                log.lock().unwrap().push(id);
+                inner(cloud, id, files, progress)
+            });
+            shell.run_cloud_archive(ArchiveChoice::Delete, true, Vec::new(), window, cx);
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert_eq!(
+        *calls.lock().unwrap(),
+        vec![first, second, second],
+        "the converted session is not converted again"
+    );
+    assert_eq!(gh.archive_calls(), ["codespace delete -c octo-abc --force"]);
+    window
+        .update(visual, |shell, _, _| {
+            assert_eq!(archived_locals(shell).len(), 2);
+            assert!(shell.cloud_archive.is_none());
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn a_whole_workspace_delete_asks_before_archiving_files_only(cx: &mut TestAppContext) {
+    let (window, _, sbx) = shell_with_sandbox(cx, "running", CloudState::Available, true);
+    window
+        .update(cx, |shell, window, cx| {
+            shell.cloud_convert = history_lost_convert(shell.store.clone(), true);
+            shell.run_workspace_action(
+                CloudRef::sandbox(SBX_NAME),
+                ArchiveChoice::Delete,
+                window,
+                cx,
+            );
+            shell.run_cloud_archive(ArchiveChoice::Delete, true, Vec::new(), window, cx);
+        })
+        .unwrap();
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    window
+        .update(visual, |shell, _, _| {
+            match &shell
+                .cloud_archive
+                .as_ref()
+                .expect("dialog stays open")
+                .phase
+            {
+                cloud::Phase::FilesOnly { reason, .. } => {
+                    assert_eq!(reason, "the Host did not answer")
+                }
+                _ => panic!("expected the files-only step"),
+            }
+        })
+        .unwrap();
+    for button in [
+        "cloud-archive-cancel",
+        "cloud-archive-files-retry",
+        "cloud-archive-files-only-go",
+    ] {
+        assert!(visual.debug_bounds(button).is_some(), "{button}");
+    }
+    assert!(sbx.changes().is_empty(), "{:?}", sbx.calls());
 }
 
 #[gpui::test]
@@ -4676,7 +4490,7 @@ fn app_archive_keep_does_not_mark_the_workspace_as_stopping(cx: &mut TestAppCont
         .update(cx, |shell, _, _| {
             assert_eq!(
                 shell.cloud_states.get("octo-abc"),
-                Some(&CloudState::Stopped)
+                Some(&CloudState::Available)
             );
         })
         .unwrap();
@@ -4735,7 +4549,7 @@ fn a_second_archive_of_a_busy_workspace_is_refused_everywhere(cx: &mut TestAppCo
     assert!(!refused.archived);
     visual.run_until_parked();
     assert!(answer_a.try_recv().unwrap().is_ok());
-    assert_eq!(*count.lock().unwrap(), 1);
+    assert_eq!(*count.lock().unwrap(), 0, "no copy is made");
     assert_eq!(gh.archive_calls(), ["codespace stop -c octo-abc"]);
     window
         .update(visual, |shell, _, _| {
@@ -4791,64 +4605,6 @@ fn messages_to_a_session_being_archived_are_refused(cx: &mut TestAppContext) {
             assert!(!shell.cloud_archive_in_progress(id))
         })
         .unwrap();
-}
-
-#[gpui::test]
-fn a_partly_saved_archive_reports_the_session_as_archived(cx: &mut TestAppContext) {
-    // Delete converts the target first, then its sibling; the sibling fails.
-    let (window, a, gh) = shell_with_cloud(cx);
-    let b = window
-        .update(cx, |shell, _, _| {
-            let b = cloud_row(shell, "octo-abc");
-            // Archived, so it does not block the delete but is still converted.
-            locked(&shell.store).unwrap().set_archived(b, true).unwrap();
-            if let Some(summary) = shell.session_summaries.get_mut(&b) {
-                summary.archived = true;
-            }
-            let inner = fake_convert(shell.store.clone(), None);
-            shell.cloud_convert = Arc::new(move |svc, id, files, progress| {
-                if id == b {
-                    return Err(ConvertError::Failed("sibling copy failed".into()));
-                }
-                inner(svc, id, files, progress)
-            });
-            b
-        })
-        .unwrap();
-    let _ = b;
-    let result = app_archive_full(window, cx, a, "delete");
-    // The target was saved: whatever the outcome, it is not reported as untouched.
-    match result {
-        Ok(value) => {
-            assert_eq!(value["archived"], true);
-            assert_eq!(value["cloud"]["done"], false);
-        }
-        Err(failure) => assert!(failure.archived, "{}", failure.message),
-    }
-    assert!(gh.archive_calls().is_empty(), "{:?}", gh.archive_calls());
-}
-
-#[gpui::test]
-fn app_archive_delete_review_error_tells_the_user_to_review_in_the_app(cx: &mut TestAppContext) {
-    let (window, id, gh) = shell_with_cloud(cx);
-    window
-        .update(cx, |shell, _, _| {
-            let inner = fake_convert(shell.store.clone(), None);
-            shell.cloud_convert = Arc::new(move |svc, session, files, progress| {
-                let mut done = inner(svc, session, files, progress)?;
-                done.ignored = vec![(4, ".env.local".into())];
-                Ok(done)
-            });
-        })
-        .unwrap();
-    let failure = app_archive_full(window, cx, id, "delete").unwrap_err();
-    assert!(
-        failure.message.contains("review them in the app"),
-        "{}",
-        failure.message
-    );
-    assert!(failure.archived);
-    assert!(gh.archive_calls().is_empty());
 }
 
 fn archive_focused(shell: &Shell, window: &Window, cx: &App) -> bool {
@@ -4953,30 +4709,11 @@ fn the_archive_choice_takes_enter_and_escape_through_the_gate_and_frees_the_wind
     visual.refresh().unwrap();
     assert_restored(window, visual, at);
 
-    // With an idle session sharing the codespace the default is still Stop: Enter backs up and
-    // stops it.
+    // The default is Stop: Enter stops the instance and archives the session, with no local copy.
     window
         .update(visual, |shell, window, cx| {
-            let other = add_cloud_session(&shell.store, "/work/monocode", "octo-abc");
-            let summary = locked(&shell.store)
-                .unwrap()
-                .sessions()
-                .unwrap()
-                .into_iter()
-                .find(|s| s.id == other)
-                .unwrap();
-            shell.session_summaries.insert(other, summary);
-            shell.order.push(other);
-            shell.cloud_marks.insert(
-                other,
-                CloudMark {
-                    local_project: "/work/monocode".into(),
-                    codespace: "octo-abc".into(),
-                    kind: CloudBackendKind::Codespaces,
-                },
-            );
             shell.open_cloud_archive(vec![id], window, cx);
-            assert_eq!(shell.cloud_archive.as_ref().unwrap().shared.len(), 1);
+            assert!(shell.cloud_archive.as_ref().unwrap().shared.is_empty());
         })
         .unwrap();
     visual.run_until_parked();
@@ -4985,9 +4722,8 @@ fn the_archive_choice_takes_enter_and_escape_through_the_gate_and_frees_the_wind
     window
         .update(visual, |shell, _, _| {
             assert!(shell.cloud_archive.is_none());
-            // Backed up and stopped: the cloud row is replaced by an archived local copy.
-            assert!(!shell.session_summaries.contains_key(&id));
-            assert_eq!(archived_locals(shell).len(), 1);
+            assert!(shell.session_summaries[&id].archived);
+            assert!(archived_locals(shell).is_empty());
         })
         .unwrap();
     assert_eq!(gh.calls(), ["codespace stop -c octo-abc"]);
@@ -5084,7 +4820,7 @@ fn a_cloud_session_is_marked_beside_its_title_and_a_local_one_is_not(cx: &mut Te
     window
         .update(visual, |shell, _, cx| {
             let badge = shell.cloud_badge_of(cloud_id).unwrap();
-            assert_eq!(badge.status(), "Codespace \u{b7} Stopped");
+            assert_eq!(badge.status(), "Codespace \u{b7} Available");
             assert_eq!(badge.tooltip(None), "Codespace \u{b7} octo-abc");
             assert!(shell.cloud_badge_of(local_id).is_none());
             assert_eq!(
@@ -5714,7 +5450,9 @@ fn saved_project_settings_and_changed_cloud_sessions_make_the_menu_read_again(
 }
 
 #[gpui::test]
-fn the_archive_dialog_defaults_to_stop_with_backup_on(cx: &mut TestAppContext) {
+fn the_archive_dialog_defaults_to_stop_and_asks_only_about_the_last_live_session(
+    cx: &mut TestAppContext,
+) {
     let (window, id, _) = shell_with_cloud(cx);
     window
         .update(cx, |shell, window, cx| {
@@ -5724,65 +5462,274 @@ fn the_archive_dialog_defaults_to_stop_with_backup_on(cx: &mut TestAppContext) {
                 dialog.instance,
                 monocode_core::cloud_sessions::InstanceAction::Stop
             );
-            assert!(dialog.backup);
+            assert!(dialog.local_only.is_empty());
             assert!(dialog.shared.is_empty());
         })
         .unwrap();
 }
 
 #[gpui::test]
-fn a_shared_instance_cannot_be_switched_to_delete_and_never_deletes(cx: &mut TestAppContext) {
+fn a_shared_instance_is_not_asked_about_and_archiving_never_touches_it(cx: &mut TestAppContext) {
     let (window, id, gh) = shell_with_cloud(cx);
     window
         .update(cx, |shell, window, cx| {
             let other = cloud_row(shell, "octo-abc");
             assert_ne!(other, id);
+            // Another live session uses the instance: no dialog, no radio, just the archive.
             shell.open_cloud_archive(vec![id], window, cx);
-            assert_eq!(shell.cloud_archive.as_ref().unwrap().shared.len(), 1);
-            shell.set_archive_instance(monocode_core::cloud_sessions::InstanceAction::Delete, cx);
-            assert_eq!(
-                shell.cloud_archive.as_ref().unwrap().instance,
-                monocode_core::cloud_sessions::InstanceAction::Stop
+            assert!(shell.cloud_archive.is_none());
+            assert!(
+                shell
+                    .notice
+                    .as_deref()
+                    .is_some_and(|n| n.contains("keeps running for 1 other session")),
+                "{:?}",
+                shell.notice
             );
         })
         .unwrap();
     let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
     assert!(gh.archive_calls().is_empty());
+    window
+        .update(visual, |shell, _, _| {
+            assert!(shell.session_summaries[&id].archived);
+        })
+        .unwrap();
 }
 
 #[gpui::test]
-fn unticking_backup_archives_without_a_local_copy_and_a_failed_backup_never_stops(
+fn a_stopped_or_gone_instance_is_not_asked_about(cx: &mut TestAppContext) {
+    for gone in [false, true] {
+        let (window, id, gh) = shell_with_cloud(cx);
+        window
+            .update(cx, |shell, window, cx| {
+                let key = CloudRef::codespace("octo-abc").key();
+                if gone {
+                    shell.cloud_gone.insert(key);
+                } else {
+                    shell.cloud_states.insert(key, CloudState::Stopped);
+                }
+                shell.open_cloud_archive(vec![id], window, cx);
+                assert!(shell.cloud_archive.is_none(), "no instance question");
+            })
+            .unwrap();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        assert!(gh.archive_calls().is_empty(), "{:?}", gh.archive_calls());
+        window
+            .update(visual, |shell, _, _| {
+                assert!(shell.session_summaries[&id].archived)
+            })
+            .unwrap();
+    }
+}
+
+#[gpui::test]
+fn an_archived_session_does_not_count_as_a_user_of_the_instance(cx: &mut TestAppContext) {
+    let (window, id, _) = shell_with_cloud(cx);
+    window
+        .update(cx, |shell, window, cx| {
+            let other = cloud_row(shell, "octo-abc");
+            shell.session_summaries.get_mut(&other).unwrap().archived = true;
+            shell.open_cloud_archive(vec![id], window, cx);
+            let dialog = shell
+                .cloud_archive
+                .as_ref()
+                .expect("last live session asks");
+            assert!(dialog.shared.is_empty());
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn archiving_never_makes_a_local_copy_before_the_instance_call(cx: &mut TestAppContext) {
+    // Neither the stop nor the delete waits for a copy: the conversion must not run at all.
+    for action in [
+        monocode_core::cloud_sessions::InstanceAction::Stop,
+        monocode_core::cloud_sessions::InstanceAction::Delete,
+    ] {
+        let (window, id, gh) = shell_with_cloud(cx);
+        window
+            .update(cx, |shell, window, cx| {
+                shell.cloud_convert = fake_convert(shell.store.clone(), Some("must not run"));
+                shell.open_cloud_archive(vec![id], window, cx);
+                shell.set_archive_instance(action, cx);
+                shell.submit_cloud_archive(window, cx);
+            })
+            .unwrap();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        let expected = match action {
+            monocode_core::cloud_sessions::InstanceAction::Stop => "codespace stop -c octo-abc",
+            monocode_core::cloud_sessions::InstanceAction::Delete => {
+                "codespace delete -c octo-abc --force"
+            }
+        };
+        assert!(
+            gh.archive_calls().contains(&expected.to_string()),
+            "{:?}",
+            gh.archive_calls()
+        );
+    }
+}
+
+#[gpui::test]
+fn deleting_asks_about_the_instance_only_for_the_last_live_session_on_a_running_instance(
     cx: &mut TestAppContext,
 ) {
-    // Backup fails: the instance is not touched and the dialog offers Retry only.
+    // Alone on a running instance: the radio's target is there.
+    let (window, id, _) = shell_with_cloud(cx);
+    window
+        .update(cx, |shell, w, cx| {
+            shell.request_delete_sessions(vec![id], w, cx);
+            assert_eq!(shell.delete_dialog.as_ref().unwrap().cloud_targets.len(), 1);
+        })
+        .unwrap();
+    // Another live session uses it: no radio, a note instead.
+    let (window, id, _) = shell_with_cloud(cx);
+    window
+        .update(cx, |shell, w, cx| {
+            cloud_row(shell, "octo-abc");
+            shell.request_delete_sessions(vec![id], w, cx);
+            let dialog = shell.delete_dialog.as_ref().unwrap();
+            assert!(dialog.cloud_targets.is_empty());
+            assert!(
+                dialog
+                    .cloud_notice
+                    .as_deref()
+                    .is_some_and(|n| n.contains("keeps running for 1 other session")),
+                "{:?}",
+                dialog.cloud_notice
+            );
+        })
+        .unwrap();
+    // An archived neighbour is not a user.
+    let (window, id, _) = shell_with_cloud(cx);
+    window
+        .update(cx, |shell, w, cx| {
+            let other = cloud_row(shell, "octo-abc");
+            shell.session_summaries.get_mut(&other).unwrap().archived = true;
+            shell.request_delete_sessions(vec![id], w, cx);
+            assert_eq!(shell.delete_dialog.as_ref().unwrap().cloud_targets.len(), 1);
+        })
+        .unwrap();
+    // Stopped or gone: no radio either.
+    for gone in [false, true] {
+        let (window, id, _) = shell_with_cloud(cx);
+        window
+            .update(cx, |shell, w, cx| {
+                let key = CloudRef::codespace("octo-abc").key();
+                if gone {
+                    shell.cloud_gone.insert(key);
+                } else {
+                    shell.cloud_states.insert(key, CloudState::Stopped);
+                }
+                shell.request_delete_sessions(vec![id], w, cx);
+                assert!(
+                    shell
+                        .delete_dialog
+                        .as_ref()
+                        .unwrap()
+                        .cloud_targets
+                        .is_empty()
+                );
+            })
+            .unwrap();
+    }
+}
+
+#[gpui::test]
+fn a_mono_archive_answers_after_the_store_write_with_its_real_outcome(cx: &mut TestAppContext) {
+    let (window, id, gh) = shell_with_cloud(cx);
+    let (reply, answer) = async_channel::bounded(1);
+    window
+        .update(cx, |shell, _, cx| shell.mono_archive(id, reply, cx))
+        .unwrap();
+    assert!(answer.try_recv().is_err(), "not answered before the write");
+    cx.run_until_parked();
+    let value = answer.try_recv().expect("answered").unwrap();
+    assert_eq!(value["sessionId"], id);
+    assert_eq!(value["archived"], true);
+    assert!(
+        locked(&window.update(cx, |s, _, _| s.store.clone()).unwrap())
+            .unwrap()
+            .sessions()
+            .unwrap()
+            .iter()
+            .any(|s| s.id == id && s.archived)
+    );
+    // No instance was contacted.
+    assert!(gh.calls().is_empty(), "{:?}", gh.calls());
+    // Archived already: the same truthful answer. Unknown session: an error.
+    let (reply, answer) = async_channel::bounded(1);
+    window
+        .update(cx, |shell, _, cx| shell.mono_archive(id, reply, cx))
+        .unwrap();
+    assert_eq!(answer.try_recv().unwrap().unwrap()["archived"], true);
+    let (reply, answer) = async_channel::bounded(1);
+    window
+        .update(cx, |shell, _, cx| shell.mono_archive(i64::MAX, reply, cx))
+        .unwrap();
+    assert!(answer.try_recv().unwrap().is_err());
+    // Another archive of the session is under way: not a failure that undoes the dismissal.
+    let (other, _) = (
+        window
+            .update(cx, |s, _, _| cloud_row(s, "octo-abc"))
+            .unwrap(),
+        0,
+    );
+    let (reply, answer) = async_channel::bounded(1);
+    window
+        .update(cx, |shell, _, cx| {
+            shell.archiving.insert(other);
+            shell.mono_archive(other, reply, cx)
+        })
+        .unwrap();
+    let failure = answer.try_recv().unwrap().unwrap_err();
+    assert!(failure.archived, "{}", failure.message);
+}
+
+#[gpui::test]
+fn archiving_a_session_of_a_stopped_instance_is_local_and_leaves_a_queued_host_update(
+    cx: &mut TestAppContext,
+) {
     let (window, id, gh) = shell_with_cloud(cx);
     window
         .update(cx, |shell, window, cx| {
-            shell.cloud_convert = fake_convert(shell.store.clone(), Some("ssh dropped"));
+            shell
+                .cloud_states
+                .insert(CloudRef::codespace("octo-abc").key(), CloudState::Stopped);
+            {
+                let store = locked(&shell.store).unwrap();
+                let mut remote = store.remote_session(id).unwrap().unwrap();
+                remote.session_id = Some("host-session".into());
+                store.save_remote_session(&remote).unwrap();
+            }
             shell.open_cloud_archive(vec![id], window, cx);
-            shell.set_archive_instance(monocode_core::cloud_sessions::InstanceAction::Delete, cx);
-            shell.submit_cloud_archive(window, cx);
+            assert!(
+                shell.cloud_archive.is_none(),
+                "no question for a stopped instance"
+            );
         })
         .unwrap();
-    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-    visual.run_until_parked();
-    assert!(gh.archive_calls().is_empty(), "{:?}", gh.archive_calls());
-    assert!(visual.debug_bounds("cloud-archive-anyway").is_none());
-    assert!(visual.debug_bounds("cloud-archive-retry").is_some());
-    // Without a backup the copy step is skipped.
-    let (window, id, gh) = shell_with_cloud(cx);
+    cx.run_until_parked();
     window
-        .update(cx, |shell, window, cx| {
-            shell.cloud_convert = fake_convert(shell.store.clone(), Some("must not run"));
-            shell.open_cloud_archive(vec![id], window, cx);
-            shell.cloud_archive.as_mut().unwrap().backup = false;
-            shell.submit_cloud_archive(window, cx);
+        .update(cx, |shell, _, _| {
+            assert!(shell.session_summaries[&id].archived);
+            let store = locked(&shell.store).unwrap();
+            assert!(store.remote_session(id).unwrap().unwrap().summary.archived);
+            // No Host is connected here, so the update waits for the next connection.
+            assert_eq!(
+                store
+                    .queued_host_ops(&CloudRef::codespace("octo-abc"))
+                    .unwrap()
+                    .len(),
+                1
+            );
         })
         .unwrap();
-    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-    visual.run_until_parked();
-    assert_eq!(gh.calls(), ["codespace stop -c octo-abc"]);
+    assert!(gh.calls().is_empty(), "{:?}", gh.calls());
 }
 
 #[gpui::test]

@@ -3270,7 +3270,8 @@ fn a_recreated_container_is_detected_before_anything_local_changes() {
 }
 
 #[test]
-fn deleting_a_stopped_sandbox_session_never_resumes_it_and_can_be_removed_locally() {
+fn deleting_a_stopped_sandbox_session_never_resumes_it_and_is_forgotten_locally_with_the_host_delete_queued(
+) {
     let (fx, id, name) = started();
     let store = fx.store.lock().unwrap();
     let mut remote = store.remote_session(id).unwrap().unwrap();
@@ -3278,20 +3279,20 @@ fn deleting_a_stopped_sandbox_session_never_resumes_it_and_can_be_removed_locall
     store.save_remote_session(&remote).unwrap();
     *fx.host.delete_offline.lock().unwrap() = true;
     fx.reset();
-    let error = store
+    store
         .delete_remote_session_with_sbx(id, &NoGh, &*fx.sbx, &*fx.host)
-        .unwrap_err();
-    assert_eq!(error, crate::store::SANDBOX_STOPPED_DELETE);
+        .unwrap();
+    // Nothing was run in the sandbox (no resume), the session is gone locally, and the
+    // Host delete waits for the next connection of the sandbox.
     assert!(fx.shell.calls().is_empty());
-    assert!(store.remote_session(id).unwrap().is_some());
-    // The explicit local removal forgets the record and says the sandbox remains.
-    let warning = store.remove_cloud_session_locally(id).unwrap();
-    assert!(
-        warning.contains(&name) && warning.contains("sbx --cloud rm"),
-        "{warning}"
-    );
     assert!(store.remote_session(id).unwrap().is_none());
     assert_eq!(fx.sbx.count("rm"), 0);
+    let queued = store
+        .queued_host_ops(&crate::cloud_sessions::CloudRef::sandbox(&name))
+        .unwrap();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].session_id, "host-session");
+    assert_eq!(queued[0].kind, crate::store::HostOpKind::Delete);
 }
 
 // ------------------------------------------------ sessions without a devcontainer
@@ -5088,13 +5089,29 @@ mod docker_accounts {
         let expected = format!(
             "Sandbox {name} was created with Docker account alice, which was removed. Add a token for alice again in Settings > Cloud."
         );
-        let error = fx
-            .store
+        // The account cannot be used to ask whether the sandbox exists, so it is unknown: the
+        // session is deleted locally and the Host delete queued, but the sandbox itself is
+        // NOT forgotten (it may still bill) and nothing ran as another login.
+        fx.store
             .lock()
             .unwrap()
             .delete_remote_session_with_sbx(id, &NoGh, &sbx, &*fx.host)
-            .unwrap_err();
-        assert_eq!(error, expected);
+            .unwrap();
+        {
+            let store = fx.store.lock().unwrap();
+            assert!(store.remote_session(id).unwrap().is_none());
+            assert_eq!(
+                store
+                    .queued_host_ops(&crate::cloud_sessions::CloudRef::sandbox(&name))
+                    .unwrap()
+                    .len(),
+                1
+            );
+            assert!(store
+                .setting(&crate::sandboxes::account::pin_key(&name))
+                .unwrap()
+                .is_some());
+        }
         assert!(
             sbx.accounts_of("ls").is_empty(),
             "nothing ran as another login"

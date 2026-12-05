@@ -1526,6 +1526,11 @@ impl CloudSessions {
         if let Ok(mut gone) = self.gone.lock() {
             gone.insert(cloud.key());
         }
+        // Host updates queued for an instance that is gone can never be sent. Never waits: a
+        // caller may hold the store (the delete path clears the queue itself).
+        if let Ok(store) = self.store.try_lock() {
+            let _ = store.clear_host_queue(cloud);
+        }
     }
 
     /// Converted local sessions and the codespace each one came from.
@@ -1616,22 +1621,25 @@ impl CloudSessions {
         // it is not asked twice, and an instance that is gone is remembered as such, so the
         // instance action that follows a delete does not call a backend for nothing.
         let hosted = self.store()?.hosted_cloud_of_session(id);
+        // A lookup that fails (offline, `gh` or `sbx` failing, a removed Docker account) is
+        // "unknown": the delete still takes effect locally and the Host delete is queued.
         let exists = match &hosted {
             Some(cloud) if cloud.kind == CloudBackendKind::DockerSandbox => {
-                let account = self.try_sandbox_account(&cloud.name)?;
                 let runner: Arc<dyn crate::sandboxes::SbxRunner> = match &self.sandbox {
                     Some(deps) => deps.runner.clone(),
                     None => Arc::new(crate::sandboxes::SystemSbx),
                 };
-                Some(
-                    crate::sandboxes::find_by_name(
-                        &crate::sandboxes::as_account(&*runner, account.as_deref()),
-                        &cloud.name,
-                    )?
-                    .is_some(),
-                )
+                self.try_sandbox_account(&cloud.name)
+                    .and_then(|account| {
+                        crate::sandboxes::find_by_name(
+                            &crate::sandboxes::as_account(&*runner, account.as_deref()),
+                            &cloud.name,
+                        )
+                    })
+                    .ok()
+                    .map(|found| found.is_some())
             }
-            Some(cloud) => Some(codespaces::exists(&*self.gh, &cloud.name)?),
+            Some(cloud) => codespaces::exists(&*self.gh, &cloud.name).ok(),
             None => None,
         };
         // Only a sandbox lookup is proof: it runs as the account the sandbox lives in. The
@@ -1643,8 +1651,12 @@ impl CloudSessions {
                 self.mark_gone(cloud);
             }
         }
-        self.store()?
-            .delete_with_remote_known(id, &*self.gh, &*self.host, exists)
+        self.store()?.delete_with_remote_known(
+            id,
+            &*self.gh,
+            &*self.host,
+            hosted.as_ref().map(|_| exists),
+        )
     }
 
     /// Fresh, read-only inventory check before an archive/delete can attempt a

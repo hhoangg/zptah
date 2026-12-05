@@ -11,15 +11,19 @@ pub use location::{
 mod cloud_rows;
 pub use cloud_rows::{AppendOutcome, RowAnchor};
 mod automation_cleanup;
+mod host_queue;
 mod monocode_import;
 pub mod monoptah_import;
 mod monos;
 mod notes;
+#[cfg(test)]
+pub(crate) use host_queue::cloud_lock as host_queue_lock;
+pub use host_queue::{flush as flush_host_queue, HostOp, HostOpKind};
 mod remote;
 mod remote_legacy;
 pub use remote::{
     is_pending_cloud_environment, pending_cloud_project, RemoteProject, RemoteSession,
-    RemoteUpload, CONVERTED, MISSING_HOST, SANDBOX_STOPPED_DELETE,
+    RemoteUpload, CONVERTED, DELETED, MISSING_HOST,
 };
 pub(crate) use shared::handle as desktop_session_handle;
 mod session_metadata;
@@ -1368,14 +1372,14 @@ impl Store {
     }
 
     /// [`Self::delete_with_remote`] where the caller already asked whether the session's
-    /// Docker sandbox still exists (`Some`), so no `sbx` call (and no Docker Hub exchange)
-    /// runs while the caller holds the store. `None` asks here, as before.
+    /// instance still exists (`Some`, where `Some(None)` is a lookup that failed), so no `sbx`
+    /// call (and no Docker Hub exchange) runs while the caller holds the store. `None` asks here.
     pub fn delete_with_remote_known(
         &mut self,
         id: i64,
         gh: &dyn crate::codespaces::GhRunner,
         host: &dyn crate::cloud_sessions::Host,
-        exists_known: Option<bool>,
+        exists_known: Option<Option<bool>>,
     ) -> Result<(), String> {
         self.delete_using(id, |store| {
             if store.remote_session(id)?.is_some() {

@@ -287,26 +287,40 @@ fn quoted_title_single(title: &str) -> String {
     format!("\u{2018}{}\u{2026}\u{2019}", clipped.trim_end())
 }
 
-/// The note under the list of files the local copy lacks.
+/// What a Delete does to the sessions: every session of the instance, archived ones included,
+/// is removed from zptah, and nothing is copied locally.
+pub(super) fn delete_removes_note(groups: &[CodespaceGroup]) -> String {
+    let total: usize = groups.iter().map(|g| g.total.max(g.ids.len())).sum();
+    format!(
+        "Removes {total} {} on it from zptah, archived ones included. Nothing is copied \
+         locally: use Continue locally first to keep work.",
+        if total == 1 { "session" } else { "sessions" }
+    )
+}
+
+/// The note under the list of files that only exist in the instance.
 pub(super) fn review_note(words: &Words) -> String {
     format!(
-        "The local copy is saved without them. Deleting the {} removes them for good; \
-         stopping it keeps them. Keep running leaves it as it is: stop or delete it later \
-         from the session menu.",
+        "No local copy has them. Deleting the {} removes them for good; stopping it keeps \
+         them. Stop instead, or leave it as it is and decide later from the workspace list.",
         words.noun
     )
 }
 
-/// The line under a failed backup or instance call: nothing was lost, and how to go on.
-pub(super) fn failed_note(words: &Words, choice: ArchiveChoice) -> String {
+/// The line under a failed instance call (or a failed whole-workspace backup): nothing was
+/// lost, and how to go on.
+pub(super) fn failed_note(words: &Words, choice: ArchiveChoice, whole_workspace: bool) -> String {
     let left = match choice {
         ArchiveChoice::Delete => "was not deleted",
         ArchiveChoice::Stop => "was not stopped",
         ArchiveChoice::Keep => "was left as it is",
     };
+    if whole_workspace {
+        return format!("The {} {left}. Retry, or close this.", words.noun);
+    }
     format!(
-        "The {} {left}. To archive without a backup, close this and untick the backup box.",
-        words.noun
+        "The {} {left}: it was left as it is. The session is archived. Retry, or stop or delete the {} later from the workspace list in the footer.",
+        words.noun, words.noun
     )
 }
 
@@ -520,7 +534,9 @@ pub(super) use monocode_core::cloud_sessions::unsaved_lines;
 
 /// The worker side of Stop/Delete: for each codespace, save a local copy of every selected
 /// cloud session that still exists, and only when all of them are saved stop or delete the
-/// codespace. With `save_copy` false (the user chose "anyway") the copy is skipped. A failed
+/// codespace. With `save_copy` false the copy is skipped: a session archive or delete never
+/// saves one (its instance call never waits for a copy; the user continues locally from
+/// the session menu instead), see [`Shell::dialog_saves_copies`]. A failed
 /// copy leaves the codespace alone. Sessions that were already converted by an earlier
 /// attempt are skipped, so a retry never duplicates them.
 #[allow(clippy::too_many_arguments)]
@@ -729,22 +745,6 @@ pub(super) fn restored_message(done: &Restored) -> String {
     }
 }
 
-/// How many sessions "Delete codespace" saves: every session in the codespace.
-pub(super) fn delete_note(groups: &[CodespaceGroup]) -> String {
-    let total: usize = groups.iter().map(|g| g.total.max(g.ids.len())).sum();
-    let words = words(groups);
-    format!(
-        "Delete {} saves a local copy of all {total} {} in the {}.",
-        words.noun,
-        if total == 1 { "session" } else { "sessions" },
-        if groups.len() == 1 {
-            words.noun
-        } else {
-            words.plural
-        },
-    )
-}
-
 /// `ssh -t <id>@sbx_cloud <devcontainer exec ... bash -l>`: an interactive shell in a
 /// sandbox's container (a sandbox without a devcontainer: `cd <workspace> && bash -l`). The
 /// remote command is one word, as the start flow sends it.
@@ -938,9 +938,9 @@ pub(super) struct ArchiveDialog {
     /// What to do with the instance: the radio of the Choose step. Stop is the default because
     /// it is recoverable (the next message wakes the instance) while a delete is not.
     pub(super) instance: InstanceAction,
-    /// Back the session up to this computer before touching the instance: the checkbox of the
-    /// Choose step, on by default.
-    pub(super) backup: bool,
+    /// Sessions of the dialog whose instance is not asked about (others still use it, or it
+    /// is stopped or gone): they are archived locally when the user confirms.
+    pub(super) local_only: Vec<i64>,
     /// Other live sessions that use the same instance(s). While there are any, Delete is not
     /// offered, and a Stop is held back for the busy ones.
     pub(super) shared: Vec<SharedUser>,
@@ -1831,6 +1831,45 @@ impl Shell {
         found
     }
 
+    /// Whether archiving or deleting `selected` has to ask what to do with the instance
+    /// `target`: only when no other live (not archived) session uses it and it is not stopped,
+    /// stopping or gone already. An unknown state counts as running.
+    pub(super) fn asks_about_instance(
+        &self,
+        target: &CloudRef,
+        selected: &[i64],
+        cx: &App,
+    ) -> bool {
+        self.shared_users_of(target, selected, cx).is_empty() && !self.instance_is_down(target)
+    }
+
+    /// True when the cached state says `target` is stopped, stopping or deleted.
+    pub(super) fn instance_is_down(&self, target: &CloudRef) -> bool {
+        self.cloud_gone.contains(&target.key())
+            || matches!(
+                self.cloud_states.get(&target.key()),
+                Some(CloudState::Stopped | CloudState::Stopping)
+            )
+    }
+
+    /// "The sandbox X keeps running for 2 other sessions." for each of `groups` that others use.
+    pub(super) fn keeps_running_notes(&self, groups: &[CodespaceGroup], cx: &App) -> Vec<String> {
+        groups
+            .iter()
+            .filter_map(|group| {
+                let others = self.shared_users_of(&group.cloud(), &group.ids, cx).len();
+                (others > 0).then(|| {
+                    format!(
+                        "The {} {} keeps running for {others} other {}.",
+                        group.kind.noun(),
+                        group.codespace,
+                        if others == 1 { "session" } else { "sessions" }
+                    )
+                })
+            })
+            .collect()
+    }
+
     /// Archiving cloud sessions asks what to do with their codespaces first: one
     /// dialog for all of `ids`, grouped by codespace.
     pub(super) fn open_cloud_archive(
@@ -1854,6 +1893,25 @@ impl Shell {
         let groups = group_by_codespace(&ids, &self.cloud_marks, |target, selected| {
             self.other_users_of(target, selected)
         });
+        // The instance is only asked about when these sessions are the last live ones on it
+        // and it is not stopped or gone already. Otherwise archiving is a purely local act
+        // that never contacts the instance (the Host update is queued, see core `host_queue`).
+        let (asked, quiet): (Vec<CodespaceGroup>, Vec<CodespaceGroup>) = groups
+            .into_iter()
+            .partition(|group| self.asks_about_instance(&group.cloud(), &group.ids, cx));
+        let local_only: Vec<i64> = quiet.iter().flat_map(|g| g.ids.clone()).collect();
+        let notes = self.keeps_running_notes(&quiet, cx);
+        if asked.is_empty() {
+            for id in local_only {
+                self.toggle_archive_now(id, cx);
+            }
+            if !notes.is_empty() {
+                self.notice = Some(notes.join(" "));
+            }
+            cx.notify();
+            return;
+        }
+        let groups = asked;
         self.close_preview(cx);
         let title = match ids.as_slice() {
             [id] => self.session_metadata(*id, cx).display_title(),
@@ -1867,7 +1925,7 @@ impl Shell {
             files_only: Vec::new(),
             deferred: Vec::new(),
             instance: InstanceAction::Stop,
-            backup: true,
+            local_only,
             shared,
             focus: cx.focus_handle(),
         };
@@ -1936,7 +1994,7 @@ impl Shell {
             files_only: Vec::new(),
             deferred: Vec::new(),
             instance: InstanceAction::Stop,
-            backup: true,
+            local_only: Vec::new(),
             shared: Vec::new(),
             focus: cx.focus_handle(),
         });
@@ -1958,6 +2016,15 @@ impl Shell {
             return;
         }
         self.run_cloud_archive(choice, false, Vec::new(), window, cx);
+    }
+
+    /// Whether the open dialog saves local copies before it touches the instance: only an
+    /// action on a whole workspace (footer, workspace menu) does. Archiving or deleting
+    /// sessions never does.
+    pub(super) fn dialog_saves_copies(&self) -> bool {
+        self.cloud_archive
+            .as_ref()
+            .is_some_and(|d| d.groups.iter().any(|g| g.whole_workspace))
     }
 
     /// Whether any session living in `target` has an agent turn running, waits for input or
@@ -2016,7 +2083,7 @@ impl Shell {
     }
 
     /// The Archive button (and Enter): archives with what the Choose step shows, the instance
-    /// action of its radio and the backup checkbox.
+    /// action of its radio. It never saves a local copy.
     pub(super) fn submit_cloud_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(dialog) = self.cloud_archive.as_ref() else {
             return;
@@ -2028,8 +2095,30 @@ impl Shell {
         if dialog.instance == InstanceAction::Delete && !dialog.shared.is_empty() {
             return;
         }
-        let (choice, backup) = (ArchiveChoice::of(dialog.instance), dialog.backup);
-        self.run_cloud_archive(choice, backup, Vec::new(), window, cx);
+        let choice = ArchiveChoice::of(dialog.instance);
+        self.archive_locally_first(cx);
+        self.run_cloud_archive(choice, false, Vec::new(), window, cx);
+    }
+
+    /// Archives the sessions of the open dialog LOCALLY, before any instance call: the
+    /// archive never depends on the instance, and a failed Stop or Delete leaves the sessions
+    /// archived. A whole-workspace action has no sessions of its own.
+    fn archive_locally_first(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<i64> = match self.cloud_archive.as_mut() {
+            Some(dialog) => {
+                let mut ids = std::mem::take(&mut dialog.local_only);
+                ids.extend(dialog.ids());
+                ids
+            }
+            None => return,
+        };
+        for id in ids {
+            // Never un-archive by toggling: an archived session is left as it is.
+            if self.session_summaries.get(&id).is_some_and(|s| s.archived) {
+                continue;
+            }
+            self.toggle_archive_now(id, cx);
+        }
     }
 
     #[cfg(test)]
@@ -2061,12 +2150,16 @@ impl Shell {
             cx.notify();
             return;
         }
-        self.run_cloud_archive(choice, true, Vec::new(), window, cx);
+        // As in production: sessions are archived first, and only a whole-workspace dialog
+        // saves copies.
+        let copies = self.dialog_saves_copies();
+        self.archive_locally_first(cx);
+        self.run_cloud_archive(choice, copies, Vec::new(), window, cx);
     }
 
     /// Saves a local copy of every session (unless `save_copy` is false), then stops or
     /// deletes the codespace. The dialog stays open and shows the progress; a failure turns
-    /// it into the Retry / anyway / Cancel prompt.
+    /// it into the Retry / Close prompt.
     pub(super) fn run_cloud_archive(
         &mut self,
         choice: ArchiveChoice,
@@ -2176,6 +2269,7 @@ impl Shell {
         {
             dialog.files_only.push(id);
         }
+        // The step only exists because a copy was being made.
         self.run_cloud_archive(choice, true, Vec::new(), window, cx);
     }
 
@@ -2251,9 +2345,7 @@ impl Shell {
                                 self.cloud_states
                                     .insert(group.cloud().key(), CloudState::Stopping);
                             }
-                            for id in group.ids {
-                                self.toggle_archive_now(id, cx);
-                            }
+                            // The sessions were archived before the instance call.
                         }
                         Then::Forget => {
                             self.cloud_gone.insert(group.cloud().key());
@@ -2526,7 +2618,7 @@ impl Shell {
             files_only: Vec::new(),
             deferred: Vec::new(),
             instance: InstanceAction::Stop,
-            backup: true,
+            local_only: Vec::new(),
             shared: Vec::new(),
             focus: cx.focus_handle(),
         };
@@ -2621,27 +2713,12 @@ impl Shell {
                         .to_string(),
                 ];
                 stop_notes.extend(stop_shared_note(&dialog.shared, words.noun));
-                let mut delete_notes = match &blocked {
+                let delete_notes = match &blocked {
                     Some(note) => vec![note.clone()],
-                    None => vec![format!(
-                        "Removes the {} and everything in it for good.",
-                        words.noun
-                    )],
-                };
-                if blocked.is_none() && dialog.backup {
-                    delete_notes.push(delete_note(&dialog.groups));
-                }
-                if blocked.is_none() && !dialog.backup {
-                    delete_notes
-                        .push("Without a backup, work that only exists there is lost.".into());
-                }
-                let backup_note = if dialog.backup {
-                    "Saves an archived local copy with the conversation, evidence and code \
-                     (branches, the stash and uncommitted changes; ignored files are listed but \
-                     not saved). The instance is only stopped or deleted once it succeeded."
-                        .to_string()
-                } else {
-                    "The session is archived as it is, without a local copy.".to_string()
+                    None => vec![
+                        format!("Removes the {} and everything in it for good.", words.noun),
+                        delete_removes_note(&dialog.groups),
+                    ],
                 };
                 let go_label = "Archive";
                 let go = if dialog.instance == InstanceAction::Delete {
@@ -2702,21 +2779,6 @@ impl Shell {
                                         }))
                                     }
                                 }),
-                        )
-                        .child(
-                            crate::modal::check_row(
-                                "cloud-archive-backup",
-                                dialog.backup,
-                                false,
-                                "Back up this session to local",
-                                vec![backup_note],
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(d) = this.cloud_archive.as_mut() {
-                                    d.backup = !d.backup;
-                                    cx.notify();
-                                }
-                            })),
                         ),
                     footer.child(close).child(
                         go.debug_selector(|| "cloud-archive-go".into())
@@ -2728,7 +2790,12 @@ impl Shell {
                 )
             }
             Phase::Working { progress, .. } => (
-                "Saving a local copy".to_string(),
+                if dialog.groups.iter().any(|g| g.whole_workspace) {
+                    "Saving a local copy"
+                } else {
+                    "Updating the workspace"
+                }
+                .to_string(),
                 div().child(text(
                     "cloud-archive-progress",
                     format!(
@@ -2856,7 +2923,8 @@ impl Shell {
                                 .debug_selector(|| "cloud-archive-files-retry".into())
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.run_cloud_archive(choice, true, Vec::new(), window, cx)
+                                    let copies = this.dialog_saves_copies();
+                                    this.run_cloud_archive(choice, copies, Vec::new(), window, cx)
                                 })),
                         )
                         .child(
@@ -2904,9 +2972,10 @@ impl Shell {
                                 move |this, _, window, cx| {
                                     // Copies any session that appeared meanwhile, then asks again
                                     // if that found more to lose.
+                                    let copies = this.dialog_saves_copies();
                                     this.run_cloud_archive(
                                         ArchiveChoice::Delete,
-                                        true,
+                                        copies,
                                         seen.clone(),
                                         window,
                                         cx,
@@ -2946,17 +3015,20 @@ impl Shell {
                         .child(text("cloud-archive-error", error.clone(), false))
                         .child(text(
                             "cloud-archive-warning",
-                            failed_note(&words, choice),
+                            failed_note(
+                                &words,
+                                choice,
+                                dialog.groups.iter().any(|g| g.whole_workspace),
+                            ),
                             true,
                         )),
-                    // No "anyway": a failed backup never reaches the instance. Skipping the
-                    // backup is the checkbox of the first step.
                     footer.child(close).child(
                         crate::modal::primary_button("cloud-archive-retry", "Retry")
                             .debug_selector(|| "cloud-archive-retry".into())
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.run_cloud_archive(choice, true, Vec::new(), window, cx)
+                                let copies = this.dialog_saves_copies();
+                                this.run_cloud_archive(choice, copies, Vec::new(), window, cx)
                             })),
                     ),
                 )

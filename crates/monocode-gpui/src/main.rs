@@ -76,6 +76,8 @@ mod image_memory;
 mod inbox;
 mod ink_field;
 mod input;
+#[cfg(test)]
+mod list_wheel_tests;
 mod markdown;
 mod markdown_model;
 #[cfg(target_os = "macos")]

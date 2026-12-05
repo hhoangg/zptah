@@ -17,6 +17,8 @@ const SESSIONS: &str = "remote-sessions.v1";
 /// Why a Cloud-located session cannot run: its Host record is gone or not linked.
 pub const MISSING_HOST: &str =
     "This conversation is in the cloud, but its cloud session is missing. Reconnect it first.";
+/// `register_remote_summary` refuses a host session whose delete is still queued.
+pub const DELETED: &str = "This session was deleted.";
 /// `register_remote_summary` refuses a host session that was saved as a local copy.
 pub const CONVERTED: &str = "This session was saved as a local copy.";
 
@@ -52,10 +54,6 @@ impl RemoteProject {
         }
     }
 }
-
-/// Why deleting the conversation of a stopped sandbox is refused; see
-/// [`Store::remove_cloud_session_locally`].
-pub const SANDBOX_STOPPED_DELETE: &str = "This sandbox is stopped, so its conversation can not be deleted without resuming it. Reconnect the session first, or remove it from zptah only.";
 
 /// Prefix of the provisional environment id of a cloud session whose codespace is still
 /// starting (see [`CloudRef::pending_env`]). It never names a connected machine.
@@ -356,6 +354,8 @@ impl Store {
             &serde_json::to_string(&projects).map_err(|e| e.to_string())?,
         )?;
         crate::cloud_sessions::startup::forget_cloud_starts(self, cloud)?;
+        // Updates for a Host that no longer exists would never be sent.
+        self.clear_host_queue(cloud)?;
         // The sandbox is gone: so is the record of the Docker account it lived in.
         if cloud.kind == CloudBackendKind::DockerSandbox {
             // A stale pin of a deleted sandbox is harmless, so a failure here is not an error.
@@ -744,6 +744,15 @@ impl Store {
         if self.is_cloud_converted(&project.environment_id, host_id)? {
             return Err(CONVERTED.into());
         }
+        let queued = match project.cloud() {
+            Some(cloud) => {
+                if self.delete_queued(&cloud, &project.environment_id, host_id)? {
+                    return Err(DELETED.into());
+                }
+                self.queued_archived(&cloud, &project.environment_id, host_id)?
+            }
+            None => None,
+        };
         let mut sessions = self.remote_sessions()?;
         let id = sessions
             .values()
@@ -767,7 +776,8 @@ impl Store {
                 .and_then(Value::as_array)
                 .is_none_or(|b| !b.is_empty()),
             updated_at: value["updatedAt"].as_u64().unwrap_or(0),
-            archived: value["archived"].as_bool().unwrap_or(false),
+            // A local archive the Host has not heard of yet wins over the Host's own flag.
+            archived: queued.unwrap_or_else(|| value["archived"].as_bool().unwrap_or(false)),
             pinned: value["pinned"].as_bool().unwrap_or(false),
             work_item: host
                 .get("linkedWorkItem")
@@ -869,16 +879,40 @@ impl Store {
         ))
     }
     pub fn patch_remote_session(&self, id: i64, patch: Value) -> Result<(), String> {
+        self.patch_remote_session_with(id, patch, None)
+    }
+
+    /// [`Self::patch_remote_session`] through an injectable Host.
+    ///
+    /// Archiving a cloud session is LOCAL FIRST: the flag is saved before the Host is asked,
+    /// and a Host that cannot be reached (instance stopped, deleted or disconnected) does not
+    /// fail it. The Host update is queued per instance instead and sent when that instance is
+    /// next connected (see `store::host_queue`). Nothing here ever wakes an instance.
+    /// Pinned, title and work item patches keep the Host-first order: the Host owns those
+    /// values and a stopped instance simply refuses them, as before.
+    pub(crate) fn patch_remote_session_with(
+        &self,
+        id: i64,
+        patch: Value,
+        host: Option<&dyn crate::cloud_sessions::Host>,
+    ) -> Result<(), String> {
         let mut remote = self
             .remote_session(id)?
             .ok_or("Remote session no longer exists")?;
-        if let Some(session_id) = &remote.session_id {
-            let client = crate::remote::default_connections()?;
-            let machine = remote.machine(&client)?;
-            let mut params = patch.clone();
-            params["sessionId"] = json!(session_id);
-            params["projectId"] = json!(remote.project.project_id);
-            client.request(&machine.id, "sessions.update", params)?;
+        let local_first = remote.session_id.is_some()
+            && remote.project.cloud().is_some()
+            && patch.as_object().is_some_and(|fields| {
+                fields.len() == 1 && fields.get("archived").is_some_and(Value::is_boolean)
+            });
+        if !local_first {
+            if let Some(session_id) = &remote.session_id {
+                let client = crate::remote::default_connections()?;
+                let machine = remote.machine(&client)?;
+                let mut params = patch.clone();
+                params["sessionId"] = json!(session_id);
+                params["projectId"] = json!(remote.project.project_id);
+                client.request(&machine.id, "sessions.update", params)?;
+            }
         }
         if let Some(title) = patch["title"].as_str() {
             remote.summary.title = title.into();
@@ -892,7 +926,53 @@ impl Store {
         if let Some(item) = patch.get("linkedWorkItem") {
             remote.summary.work_item = serde_json::from_value(item.clone()).ok();
         }
-        self.save_remote_session(&remote)
+        self.save_remote_session(&remote)?;
+        if local_first {
+            let (Some(cloud), Some(session_id), Some(archived)) = (
+                remote.project.cloud(),
+                remote.session_id.clone(),
+                patch["archived"].as_bool(),
+            ) else {
+                return Ok(());
+            };
+            let op = super::HostOp {
+                environment_id: remote.project.environment_id.clone(),
+                project_id: remote.project.project_id.clone(),
+                session_id,
+                kind: super::HostOpKind::Archived(archived),
+            };
+            // Queued first so a crash or an unreachable Host loses nothing; a sent op leaves.
+            self.queue_host_op(&cloud, op.clone())?;
+            // Never waits for a flush that is sending (the flush would need this store): the
+            // op then stays queued and that flush sends it next, after the older one.
+            let lock = super::host_queue::cloud_lock(&cloud);
+            let Ok(_turn) = lock.try_lock() else {
+                return Ok(());
+            };
+            // Only the current op of this Host session is sent.
+            if !self.queued_host_ops(&cloud)?.contains(&op) {
+                return Ok(());
+            }
+            let default_host;
+            let sent = match host {
+                Some(host) => super::host_queue::send(host, &op),
+                None => match crate::remote::default_connections() {
+                    Ok(connections) => {
+                        default_host = connections;
+                        super::host_queue::send(&default_host, &op)
+                    }
+                    Err(error) => Err(error),
+                },
+            };
+            if sent.is_ok()
+                || sent
+                    .as_ref()
+                    .is_err_and(|e| super::host_queue::is_rejection(e))
+            {
+                self.complete_host_op(&cloud, &op)?;
+            }
+        }
+        Ok(())
     }
     pub fn delete_remote_session(&self, id: i64) -> Result<(), String> {
         self.delete_remote_session_using(
@@ -914,13 +994,14 @@ impl Store {
     }
 
     /// [`Self::delete_remote_session_with`] when the caller already knows whether the
-    /// session's Docker sandbox exists (see `Store::delete_with_remote_known`).
+    /// session's instance exists (see `Store::delete_with_remote_known`): `Some(None)` is a
+    /// lookup that failed, `None` is a lookup not made yet.
     pub(crate) fn delete_remote_session_known(
         &self,
         id: i64,
         gh: &dyn crate::codespaces::GhRunner,
         host: &dyn crate::cloud_sessions::Host,
-        exists_known: Option<bool>,
+        exists_known: Option<Option<bool>>,
     ) -> Result<(), String> {
         self.delete_remote_session_inner(
             id,
@@ -980,7 +1061,7 @@ impl Store {
         gh: &dyn crate::codespaces::GhRunner,
         sbx: &dyn crate::sandboxes::SbxRunner,
         host: Option<&dyn crate::cloud_sessions::Host>,
-        exists_known: Option<bool>,
+        exists_known: Option<Option<bool>>,
     ) -> Result<(), String> {
         let remote = self
             .remote_session(id)?
@@ -992,80 +1073,120 @@ impl Store {
         }
         // A workspace that is gone leaves no host conversation to delete. Existence is a
         // read-only call (`gh codespace view` / `sbx ls`): nothing is woken here.
-        if let Some(cloud) = remote.project.cloud() {
-            let exists = match cloud.kind {
+        let cloud = remote.project.cloud();
+        if let Some(cloud) = &cloud {
+            // `None` when it cannot be told (offline, `gh` or `sbx` failing, a removed Docker
+            // account): the delete still takes effect locally, see below.
+            let exists: Option<bool> = match cloud.kind {
                 // The caller may have asked already (outside the store lock) and passes the answer.
                 CloudBackendKind::Codespaces => match exists_known {
                     Some(known) => known,
-                    None => crate::codespaces::exists(gh, &cloud.name)?,
+                    None => crate::codespaces::exists(gh, &cloud.name).ok(),
                 },
-                CloudBackendKind::DockerSandbox if exists_known.is_some() => {
-                    exists_known == Some(true)
-                }
+                CloudBackendKind::DockerSandbox if exists_known.is_some() => exists_known.flatten(),
                 CloudBackendKind::DockerSandbox => {
                     // Under the account the sandbox lives in. `ls` under another one would
                     // report "not found" and forget a sandbox that is still billing.
-                    if let Some(error) =
-                        crate::sandboxes::account::removed_account_error(self, &cloud.name)
+                    if crate::sandboxes::account::removed_account_error(self, &cloud.name).is_some()
                     {
-                        return Err(error);
+                        None
+                    } else {
+                        crate::sandboxes::account::pinned(self, &cloud.name)
+                            .and_then(|account| {
+                                crate::sandboxes::find_by_name(
+                                    &crate::sandboxes::as_account(sbx, account.as_deref()),
+                                    &cloud.name,
+                                )
+                            })
+                            .ok()
+                            .map(|found| found.is_some())
                     }
-                    let account = crate::sandboxes::account::pinned(self, &cloud.name)?;
-                    crate::sandboxes::find_by_name(
-                        &crate::sandboxes::as_account(sbx, account.as_deref()),
-                        &cloud.name,
-                    )?
-                    .is_some()
                 }
             };
-            if !exists {
-                self.forget_cloud_session(id)?;
-                // The instance is gone for good: once no session refers to it any more, its
-                // pins (Docker account, Claude account, delivery marker) and project go too,
-                // or a removed sandbox would keep its Docker account in use.
-                let still_used = self
-                    .remote_sessions()?
-                    .values()
-                    .any(|s| s.project.cloud().as_ref() == Some(&cloud));
-                if !still_used {
-                    self.forget_cloud(&cloud)?;
+            match exists {
+                Some(false) => {
+                    self.forget_cloud_session(id)?;
+                    // Queued Host updates of a gone instance can never be sent, even while
+                    // archived sessions still refer to it.
+                    self.clear_host_queue(cloud)?;
+                    // The instance is gone for good: once no session refers to it any more, its
+                    // pins (Docker account, Claude account, delivery marker), its queued Host
+                    // updates and project go too, or a removed sandbox would keep its Docker
+                    // account in use.
+                    let still_used = self
+                        .remote_sessions()?
+                        .values()
+                        .any(|s| s.project.cloud().as_ref() == Some(cloud));
+                    if !still_used {
+                        self.forget_cloud(cloud)?;
+                    }
+                    return Ok(());
                 }
-                return Ok(());
+                // Unknown: forget the session and queue the Host delete, but never forget the
+                // instance itself (that would drop the pins of a sandbox that may still bill).
+                None => return self.forget_and_queue_delete(id, &remote, cloud),
+                Some(true) => {}
             }
         }
         if let Some(session_id) = &remote.session_id {
             let default_host;
             let host = match host {
-                Some(host) => host,
-                None => {
-                    default_host = crate::remote::default_connections()?;
-                    &default_host
-                }
+                Some(host) => Some(host),
+                None => match crate::remote::default_connections() {
+                    Ok(connections) => {
+                        default_host = connections;
+                        Some(&default_host as &dyn crate::cloud_sessions::Host)
+                    }
+                    Err(_) if cloud.is_some() => None,
+                    Err(error) => return Err(error),
+                },
             };
-            let machine = host
-                .machines()?
-                .into_iter()
-                .find(|machine| machine.environment_id == remote.project.environment_id)
-                .ok_or("Machine is no longer connected. Reconnect in Settings → Connections.")?;
-            host.request(
-                &machine.id,
-                "sessions.delete",
-                json!({"sessionId": session_id,"projectId": remote.project.project_id}),
-            )
-            .map_err(|error| {
-                // Deleting the conversation would need the sandbox running, and a delete is
-                // never allowed to resume (and bill) it by itself.
-                if remote
-                    .project
-                    .cloud()
-                    .is_some_and(|c| c.kind == CloudBackendKind::DockerSandbox)
-                    && crate::cloud_sessions::is_not_connected(&error)
-                {
-                    SANDBOX_STOPPED_DELETE.to_string()
-                } else {
-                    error
+            let op = super::HostOp {
+                environment_id: remote.project.environment_id.clone(),
+                project_id: remote.project.project_id.clone(),
+                session_id: session_id.clone(),
+                kind: super::HostOpKind::Delete,
+            };
+            let sent = match host {
+                Some(host) => super::host_queue::send(host, &op),
+                None => Err("Remote connections are unavailable".into()),
+            };
+            match (sent, &cloud) {
+                (Ok(()), cloud) => {
+                    // The session is gone on the Host: older queued updates of it are moot.
+                    if let Some(cloud) = cloud {
+                        self.forget_host_ops_of(cloud, &op.environment_id, &op.session_id)?;
+                    }
                 }
-            })?;
+                // A cloud instance that is not connected is never woken for a delete: the
+                // session goes locally now and the Host delete waits for the next connection.
+                (Err(error), Some(cloud)) if super::host_queue::is_unreachable(&error) => {
+                    return self.forget_and_queue_delete(id, &remote, cloud);
+                }
+                (Err(error), _) => return Err(error),
+            }
+        }
+        self.forget_cloud_session(id)
+    }
+
+    /// Forgets the local record of a cloud session whose Host conversation could not be
+    /// deleted now, and queues the Host delete for the next connection of its instance.
+    fn forget_and_queue_delete(
+        &self,
+        id: i64,
+        remote: &RemoteSession,
+        cloud: &CloudRef,
+    ) -> Result<(), String> {
+        if let Some(session_id) = &remote.session_id {
+            self.queue_host_op(
+                cloud,
+                super::HostOp {
+                    environment_id: remote.project.environment_id.clone(),
+                    project_id: remote.project.project_id.clone(),
+                    session_id: session_id.clone(),
+                    kind: super::HostOpKind::Delete,
+                },
+            )?;
         }
         self.forget_cloud_session(id)
     }
