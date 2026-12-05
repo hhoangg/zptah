@@ -13,7 +13,7 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSMenu, NSMenuItem, NSScreen, NSWindowButton, NSWindowCollectionBehavior, NSWindowSharingType,
-    NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification,
+    NSWindowStyleMask, NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification,
     NSWorkspaceDidActivateApplicationNotification,
 };
 use objc2_foundation::{
@@ -239,6 +239,12 @@ impl MacosDock {
     }
 }
 
+/// `mask` without the titled and full-size-content bits, which give a window
+/// rounded corners; every other bit (such as the non-activating panel one) stays.
+fn dock_style_mask(mask: NSWindowStyleMask) -> NSWindowStyleMask {
+    mask & !(NSWindowStyleMask::Titled | NSWindowStyleMask::FullSizeContentView)
+}
+
 impl DockWindowPlatform for MacosDock {
     fn supported(&self) -> bool {
         true
@@ -257,6 +263,12 @@ impl DockWindowPlatform for MacosDock {
                 button.setHidden(true);
             }
         }
+        // GPUI builds a titleless pop-up still with a Titled mask, and macOS
+        // rounds the corners of a titled window, which clips the flare tip
+        // that sits in the window's top screen-side corner. Drop Titled and
+        // FullSizeContentView so the window is square; the frame and content
+        // rect are then identical.
+        ns.setStyleMask(dock_style_mask(ns.styleMask()));
         ns.setLevel(options.level);
         ns.setCollectionBehavior(
             NSWindowCollectionBehavior::CanJoinAllSpaces
@@ -439,5 +451,24 @@ impl DockWindowPlatform for MacosDock {
         // menu and the items it captures.
         unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&block) };
         true
+    }
+}
+
+#[cfg(test)]
+mod style_mask_tests {
+    use super::*;
+
+    #[test]
+    fn the_dock_style_mask_drops_titled_and_full_size_content_and_keeps_the_rest() {
+        let nonactivating = NSWindowStyleMask::from_bits_retain(1 << 7);
+        let mask = NSWindowStyleMask::Titled
+            | NSWindowStyleMask::FullSizeContentView
+            | NSWindowStyleMask::Closable
+            | nonactivating;
+        let out = dock_style_mask(mask);
+        assert!(!out.contains(NSWindowStyleMask::Titled));
+        assert!(!out.contains(NSWindowStyleMask::FullSizeContentView));
+        assert!(out.contains(NSWindowStyleMask::Closable));
+        assert!(out.contains(nonactivating));
     }
 }
