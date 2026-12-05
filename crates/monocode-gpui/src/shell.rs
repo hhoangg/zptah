@@ -2233,7 +2233,20 @@ impl Shell {
         self.toggle_archive_now(id, cx);
     }
     fn toggle_archive_now(&mut self, id: i64, cx: &mut Context<Self>) {
+        self.toggle_archive_reporting(id, None, cx);
+    }
+    /// [`Self::toggle_archive_now`] that also tells `report` how the store write ended (the
+    /// session ids written, or the error), for a caller that must answer truthfully.
+    pub(crate) fn toggle_archive_reporting(
+        &mut self,
+        id: i64,
+        report: Option<async_channel::Sender<Result<(), String>>>,
+        cx: &mut Context<Self>,
+    ) {
         if self.archiving.contains(&id) {
+            if let Some(report) = report {
+                let _ = report.try_send(Err("This session is already being archived".into()));
+            }
             return;
         }
         self.close_preview(cx);
@@ -2251,6 +2264,12 @@ impl Shell {
             let (written, error) = work.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.finish_archive(&ids, &written, error.is_none(), archived, window, cx);
+                if let Some(report) = report {
+                    let _ = report.try_send(match &error {
+                        None => Ok(()),
+                        Some(error) => Err(format!("Could not update archive: {error}")),
+                    });
+                }
                 if let Some(error) = error {
                     this.error = Some(format!("Could not update archive: {error}"));
                     this.invalidate_chrome(cx);

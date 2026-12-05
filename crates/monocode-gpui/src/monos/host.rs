@@ -683,8 +683,9 @@ impl Monos {
         })
         .detach();
     }
-    /// `sessions.archive` with `cloud`: saves a local copy of the cloud session, then keeps,
-    /// stops or deletes its workspace. The launch flags dismissed for the archive go back if
+    /// `sessions.archive`: with `cloud`, keeps, stops or deletes the workspace of a cloud
+    /// session after archiving it; without, only archives. Either way the reply is the real
+    /// outcome of the store write. The launch flags dismissed for the archive go back if
     /// nothing was archived.
     fn archive_cloud(
         &mut self,
@@ -698,12 +699,18 @@ impl Monos {
         let owner = self.owner.clone();
         let handle = window.window_handle();
         let choice = call.input["cloud"].as_str().unwrap_or_default().to_owned();
+        // Kept for compatibility: an archive never waits for a local copy any more.
         let backup = call.input["backup"].as_bool().unwrap_or(true);
+        let with_cloud = call.input.get("cloud").is_some();
         let app: &mut App = cx;
         app.defer(move |cx| {
             let _ = handle.update(cx, |_, window, cx| {
                 let _ = owner.update(cx, |owner, cx| {
-                    owner.app_archive_cloud(session, &choice, backup, reply, window, cx)
+                    if with_cloud {
+                        owner.app_archive_cloud(session, &choice, backup, reply, window, cx)
+                    } else {
+                        owner.mono_archive(session, reply, cx)
+                    }
                 });
             });
         });
@@ -1487,7 +1494,8 @@ impl Monos {
                         self.delete_removing_worktree(call, session, flipped, window, cx);
                         return;
                     }
-                    if action == "sessions.archive" && input.get("cloud").is_some() {
+                    if action == "sessions.archive" {
+                        // Answers after the store write, with its real outcome.
                         self.archive_cloud(call, session, flipped, window, cx);
                         return;
                     }

@@ -20,6 +20,10 @@ impl Shell {
                     "Remote project identity is missing. Open this folder on its machine again.",
                 )?;
             let machine = client.machine_for_environment(&project.environment_id)?;
+            // Queued archives and deletes go out first, so the listing cannot undo them.
+            if let Some(cloud) = project.cloud() {
+                let _ = monocode_core::store::flush_host_queue(&store, &cloud, &client);
+            }
             let response = client.request(
                 &machine.id,
                 "sessions.list",
@@ -42,7 +46,11 @@ impl Shell {
                 }) {
                     continue;
                 }
-                let summary = store.register_remote_summary(&project, value)?;
+                // A delete still waiting for its Host must not bring the session back.
+                let summary = match store.register_remote_summary(&project, value) {
+                    Err(error) if error == monocode_core::store::DELETED => continue,
+                    other => other?,
+                };
                 let state = store
                     .remote_session(summary.id)?
                     .ok_or("Remote session identity is missing")?;

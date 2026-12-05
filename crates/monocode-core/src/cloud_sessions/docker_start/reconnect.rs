@@ -112,7 +112,33 @@ impl CloudSessions {
     }
 
     /// [`Self::reconnect_sandbox`] with a typed error. Same rules: explicit callers only.
+    /// Once the sandbox is connected, the Host updates queued while it was away (archives and
+    /// deletes done locally) are sent before anything reads its sessions.
     pub(crate) fn reconnect_sandbox_typed(
+        &self,
+        session_id: i64,
+        progress: &mut dyn FnMut(&str),
+        cancel: &AtomicBool,
+    ) -> Result<(), ReconnectError> {
+        let cloud = self
+            .store()
+            .ok()
+            .and_then(|store| store.remote_session(session_id).ok().flatten())
+            .and_then(|session| session.project.cloud());
+        self.reconnect_sandbox_inner(session_id, progress, cancel)?;
+        if let Some(cloud) = cloud {
+            self.flush_host_queue(&cloud);
+        }
+        Ok(())
+    }
+
+    /// Sends the queued Host updates of `cloud` (see `store::host_queue`). Best effort: an
+    /// instance that is not connected keeps them for the next time, and nothing is woken.
+    pub fn flush_host_queue(&self, cloud: &CloudRef) {
+        let _ = crate::store::flush_host_queue(&self.store, cloud, &*self.host);
+    }
+
+    fn reconnect_sandbox_inner(
         &self,
         session_id: i64,
         progress: &mut dyn FnMut(&str),
