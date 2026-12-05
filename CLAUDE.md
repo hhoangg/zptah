@@ -13,7 +13,7 @@ Full rules and examples: [`docs/git-conventions.md`](docs/git-conventions.md).
 - Branch: `<type>/<issue#>-<short-slug>` or `<type>/<short-slug>`, lowercase, about 40 chars. Rename an app-made `mc/...` branch with `git branch -m` before the first push.
 - Commit: `<type>(<scope>): <summary>` (imperative, at most 72 chars, no period), English. A body (why and what) is required for `feat` and `fix`; add `Refs: #N` or `Fixes: #N` when there is an issue. One buildable change per commit.
 - PR titles become native release-note lines (`feat`, `fix`, `perf` are listed; label a PR `user-visible` to include `docs`, `chore`, `ci`, `test`, `build`, `refactor`), so write them for users.
-- PR: title in the commit format; the body fills every section of `.github/pull_request_template.md`, keeping its headings. Merge with squash, except upstream-sync PRs, which use a merge commit.
+- PR: title in the commit format; the body fills every section of `.github/pull_request_template.md`, keeping its headings. Merge with squash.
 - Never commit to `main`, never force-push a branch with an open PR, never commit secrets or realistic-looking fake tokens.
 
 ## Fork facts
@@ -326,12 +326,11 @@ for every platform) and `scripts/native-release-monoptah.mjs`.
 
 The release script removes the built `zptah.app` from `target/.../release` after packaging (also on failure and in `--dry-run`) and marks that directory `.metadata_never_index`. Agents must not leave built `.app` bundles behind: remove any you build outside the release flow when done (Native Dev's `~/Applications/zptah Dev.app` is the exception).
 
-Things to keep true after merging from upstream (historical, upstream merges have stopped) or changing repo settings:
+Things to keep true when changing workflows or repo settings:
 
-- Upstream's `native-release.yml` (and `scripts/native-release.mjs`) and the Tauri `ci.yml` and
-  `release.yml` are deleted in this fork. If a merge brings one back (modify/delete conflict),
-  keep the deletion: a restored workflow would run ungated here and fail without Apple and R2
-  secrets.
+- `native-release.yml` (and `scripts/native-release.mjs`) and the Tauri `ci.yml` and
+  `release.yml` are deleted in this fork and must not come back: they would run ungated here and
+  fail without Apple and R2 secrets.
 - The rolling feed is replaced with `gh release upload --clobber`. Do not enable GitHub
   immutable releases for this repository, or the feed can never be updated and CI cannot upload
   to the release the local script created.
