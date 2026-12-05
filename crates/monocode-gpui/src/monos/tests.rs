@@ -7429,6 +7429,9 @@ fn open_mono_settings_redraw_when_the_accounts_change(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_tick_that_finds_nothing_new_does_not_wake_the_view(cx: &mut TestAppContext) {
+    // The needs-input report makes the Mono launch a turn. Without this guard a real CLI found on
+    // the machine would run on the test thread and fill the update channel, hanging the test.
+    let _clis = crate::shell::surface_tests::NoClis::new();
     use std::{cell::Cell, rc::Rc};
     let s = setup(cx);
     let child = launched_child(&s, cx);
