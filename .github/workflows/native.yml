@@ -209,7 +209,10 @@ jobs:
   # (profile `ci` in crates/monocode-gpui/.config/nextest.toml). No rust-cache: nothing
   # is compiled here. The checkout is needed because tests read repo files and run git
   # at run time. Tune `total` (and the matrix list) from the measured shard times; keep
-  # them equal.
+  # them equal. Measured over 6 runs: a shard spends 25 to 30 s on checkout and setup and the
+  # rest in `cargo nextest run`, about 1000 s of test time in total, so 3 shards took 5 to 6.5
+  # minutes each and made the Windows core path (build, then shards) the PR critical path;
+  # 6 shards target about 3 minutes each.
   core-windows-test:
     name: Core tests (windows-latest, shard ${{ matrix.shard }}/${{ matrix.total }})
     needs: [changes, core-windows-build]
@@ -219,8 +222,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
-        total: [3]
+        shard: [1, 2, 3, 4, 5, 6]
+        total: [6]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
