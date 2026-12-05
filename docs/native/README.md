@@ -173,7 +173,7 @@ This runs the script tests, Rust formatting, strict Clippy and native tests.
 Pull request CI (`native.yml`) runs most of them on Linux and Windows. The macOS part runs on
 GitHub in `native-macos.yml` (nightly, or on demand with
 `gh workflow run native-macos.yml --repo hhoangg/zptah --ref <branch>`, about 20 to 35 minutes),
-so while developing, run only the related tests, `cargo fmt` and clippy of the touched crates.
+so while developing, run only the related tests, `cargo fmt` and `cargo nclippy -p monocode-core -p monocode-gpui --all-targets -- -D warnings`.
 Agents do not run `npm run native:check` or `npm run native:check:mac` locally.
 See [verification](verification.md) for individual commands, optional provider
 checks and the latest recorded results.

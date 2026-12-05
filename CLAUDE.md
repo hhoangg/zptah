@@ -2,8 +2,8 @@
 
 This repository is **zptah**, a native desktop app (Rust + GPUI) plus a remote Host and a web
 companion. It originated from [`hardbeat920/monocode`](https://github.com/hardbeat920/monocode)
-via the Monoptah fork. It tracks upstream and merges from it regularly, while carrying
-fork-local changes that are never offered back upstream.
+via the Monoptah fork. Merges from upstream have stopped; the fork carries its own
+changes, which are never offered back upstream.
 
 ## Git conventions
 
@@ -17,6 +17,8 @@ Full rules and examples: [`docs/git-conventions.md`](docs/git-conventions.md).
 - Never commit to `main`, never force-push a branch with an open PR, never commit secrets or realistic-looking fake tokens.
 
 ## After every merge from upstream
+
+**Historical (merge procedure only):** upstream merges have stopped, so the branding re-check after a merge and the "keep the deletion" modify/delete rules below apply again only if merging from upstream resumes. Facts about the fork (`assets/native`, `assets/native/updater.pub`, the pruned `src/`, Automations removed) stay current.
 
 Upstream keeps adding links, menu items, dialog copy and docs that say "MonoCode" and
 point at `hardbeat920/monocode`. Every merge can therefore quietly reintroduce the
@@ -92,7 +94,7 @@ They are identifiers, not branding. Changing them breaks working installs:
 
 For the remote Host: `npm run host:build` (typecheck and bundle) and `npm run test:host`. For the
 harness sources the Host imports: `npm run test:harness`. The native app is verified with
-the related tests, `cargo fmt` and `cargo nclippy -p <touched crate>` (see "Developing the native app").
+the related tests, `cargo fmt` and `cargo nclippy -p monocode-core -p monocode-gpui --all-targets -- -D warnings` (see "Developing the native app").
 **Agents never run `npm run native:check` or `npm run native:check:mac` locally** and do not run the
 full macOS test suite on their machine. A pull request is checked by the Linux and Windows CI
 (`native.yml`); macOS is checked by `native-macos.yml` (nightly or dispatched, see "What CI checks").
@@ -125,9 +127,16 @@ These rules are team-wide and come from measurement: one session spent about 468
 on about 240 cargo test runs because it re-ran tests after every small edit. Each run
 relinks the large `monocode-gpui` test binary (median 1.4 min, p90 4.1 min).
 
-- **Test in one pass per task.** Make all the edits for a task first. Then run `cargo fmt`,
-  clippy and only the related tests, filtered to the touched modules, once, in a single
-  pass. Fix and rerun only what failed. Do not run tests after each small edit. Do not run the
+- **Cheap loop while editing, one full pass at the end.** While editing, iterate with
+  `cargo ncheck -p monocode-core -p monocode-gpui` from `crates/monocode-gpui` (about 5 to 20 s
+  per edit, against 70 to 90 s for clippy plus a test build plus `native:dev`). Make all the
+  edits for a task first. Then run `cargo fmt`, `cargo nclippy -p monocode-core -p monocode-gpui
+  --all-targets -- -D warnings` and only the related tests, `cargo ntest -p monocode-core
+  -p monocode-gpui <filter> -- --test-threads=1` (filtered to the touched modules; GPUI tests run
+  serially, as CI and `docs/native/verification.md` do), once, in a single pass. Fix and
+  rerun only what failed. Start `native:dev` only when you need to look at the UI. Always use
+  the same `-p` set for every cargo command: changing the set changes feature unification and
+  rebuilds core and gpui (measured 161 s). Do not run tests after each small edit. Do not run the
   full `npm run native:check` or `npm run native:check:mac` and do not run the full macOS test
   suite locally: CI runs the GPUI and core suites on Linux for every PR, and the macOS suite runs
   on GitHub in `native-macos.yml` (see "What CI checks").
@@ -188,6 +197,14 @@ detached-HEAD worktrees (name one explicitly to remove it). Do not delete worktr
 For the user: `npm run worktrees:clean -- --merged --dry-run` lists what would go and why the
 rest stays, then run it without `--dry-run` to delete (it asks first; non-TTY needs `--yes`).
 
+`npm run worktrees:clean -- --prune-target` (alone, removes no worktree) also trims cargo
+incremental data in live worktrees, `release-main` and the main checkout, and the dry run prints
+the bytes it would free (an upper bound: incremental `.o` files are hard-linked with `deps/*.rcgu.o`, so the real gain can be smaller). Per `<target>/<profile>/incremental/<crate>-<hash>` dir (also under
+`<target>/<triple>/<profile>`) it keeps the newest `s-*` session and removes older ones after 1 day
+(`-working` is never touched), and removes a whole `<crate>-<hash>` dir untouched for 14 days. A
+worktree with a running process inside is skipped. Incremental data grows to several GB per
+worktree, so run it now and then.
+
 ## Releasing
 
 Releases are native only, see "Releasing the native app". The Tauri app and its release
@@ -245,7 +262,7 @@ the macOS app itself is built, signed and packaged on the maintainer's Mac (the 
 certificate exists only there), everything else is on CI.
 
 What CI checks (`native.yml`): `monocode-core` clippy and tests plus `native:test:dev` on Linux
-and Windows (the Windows core tests run in 3 shards from one nextest archive), GPUI `fmt` and clippy `-D warnings` on Linux, GPUI tests on Linux (built once with
+and Windows (the Windows core tests run in 6 shards from one nextest archive), GPUI `fmt` and clippy `-D warnings` on Linux, GPUI tests on Linux (built once with
 `cargo nextest archive`, run in 3 shards, one process per test), and GPUI `cargo check
 --all-targets` on Windows. The workflow runs on every PR (a `changes` job skips the heavy jobs when
 no native path changed) and the `CI passed` job is the single check to require for merging. What Linux and Windows
@@ -347,7 +364,7 @@ for every platform) and `scripts/native-release-monoptah.mjs`.
 
 The release script removes the built `zptah.app` from `target/.../release` after packaging (also on failure and in `--dry-run`) and marks that directory `.metadata_never_index`. Agents must not leave built `.app` bundles behind: remove any you build outside the release flow when done (Native Dev's `~/Applications/zptah Dev.app` is the exception).
 
-Things to keep true after merging from upstream or changing repo settings:
+Things to keep true after merging from upstream (historical, upstream merges have stopped) or changing repo settings:
 
 - Upstream's `native-release.yml` (and `scripts/native-release.mjs`) and the Tauri `ci.yml` and
   `release.yml` are deleted in this fork. If a merge brings one back (modify/delete conflict),

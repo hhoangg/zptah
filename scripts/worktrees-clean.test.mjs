@@ -316,6 +316,31 @@ test("cargoPruneCandidates lists the debug profile, orphaned incremental dirs an
   assert.ok(!cargoPruneCandidates(root).some((c) => c.path === join(root, "target", "debug")));
 });
 
+test("cargoPruneCandidates prunes incremental data under <triple>/<profile> and the root target, keeping the newest session", async (t) => {
+  const root = realpathSync(await mkdtemp(join(tmpdir(), "wt-clean-cargo-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cross = join(root, "crates", "monocode-gpui", "target", "x86_64-unknown-linux-gnu", "native-dev", "incremental", "k-1");
+  const rootInc = join(root, "target", "release", "incremental", "m-2");
+  for (const dir of [cross, rootInc]) {
+    await mkdir(join(dir, "s-1-old-aaa"), { recursive: true });
+    await mkdir(join(dir, "s-2-mid-bbb"), { recursive: true });
+    await mkdir(join(dir, "s-3-new-ccc"), { recursive: true });
+    age(join(dir, "s-1-old-aaa"), 5);
+    age(join(dir, "s-2-mid-bbb"), 3);
+    age(join(dir, "s-3-new-ccc"), 2);
+    age(dir, 0);
+  }
+  // A fresh crate dir whose only extra session is younger than a day is left alone.
+  const fresh = join(root, "target", "release", "incremental", "n-3");
+  await mkdir(join(fresh, "s-1-a-x"), { recursive: true });
+  await mkdir(join(fresh, "s-2-b-y"), { recursive: true });
+  const paths = cargoPruneCandidates(root).map((c) => c.path).sort();
+  assert.deepEqual(paths, [
+    join(cross, "s-1-old-aaa"), join(cross, "s-2-mid-bbb"),
+    join(rootInc, "s-1-old-aaa"), join(rootInc, "s-2-mid-bbb"),
+  ].sort());
+});
+
 test("cargoPruneCandidates skips symlinks", async (t) => {
   const root = realpathSync(await mkdtemp(join(tmpdir(), "wt-clean-cargo-")));
   const outside = realpathSync(await mkdtemp(join(tmpdir(), "wt-clean-outside-")));
