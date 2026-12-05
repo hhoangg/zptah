@@ -1035,7 +1035,63 @@ impl CloudApi {
         let Some(cloud) = session.project.cloud() else {
             return Ok(());
         };
-        self.provider(cloud.kind)?.wake(&session)
+        self.provider(cloud.kind)?.wake(&session)?;
+        // zptah brought the instance back: it is no longer "stopped by the user".
+        self.cloud.note_user_stopped(&cloud, false);
+        Ok(())
+    }
+    /// The automatic reconnect after a lost link (never a user's Reconnect or a send): connects
+    /// the instance of session `session_id` only when it is already running. A stopped, stopping
+    /// or user-stopped instance is left as it is and the answer is
+    /// `Err(auto_reconnect::NOT_RUNNING)`; nothing is started and the user-stop flag is kept.
+    /// A codespace is looked at read-only right before (its ssh would start a stopped one); a
+    /// sandbox checks its own state inside the reconnect. BLOCKS.
+    pub fn connect_if_running(
+        &self,
+        session_id: i64,
+        store: &Database,
+        progress: &mut dyn FnMut(&str),
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<(), String> {
+        use crate::cloud_sessions::auto_reconnect::{probe, InstanceState, NOT_RUNNING};
+        let (session, refusal) = {
+            let store = store
+                .lock()
+                .map_err(|_| "Native session store unavailable")?;
+            (
+                store.remote_session(session_id)?,
+                crate::cloud_sessions::starting_refusal(&store, session_id),
+            )
+        };
+        if let Some(refusal) = refusal {
+            return Err(refusal);
+        }
+        let Some(cloud) = session.as_ref().and_then(|s| s.project.cloud()) else {
+            return Ok(());
+        };
+        if self.cloud.user_stopped(&cloud) {
+            return Err(NOT_RUNNING.into());
+        }
+        match cloud.kind {
+            CloudBackendKind::DockerSandbox => self
+                .cloud
+                .reconnect_sandbox_connect_only(session_id, progress, cancel),
+            CloudBackendKind::Codespaces => {
+                match probe(&self.cloud, &cloud).0 {
+                    InstanceState::Running => {}
+                    InstanceState::Gone => return Err("This codespace is gone.".into()),
+                    InstanceState::Unknown => {
+                        return Err("Could not read the state of the codespace.".into());
+                    }
+                    InstanceState::Stopped | InstanceState::Transitioning => {
+                        return Err(NOT_RUNNING.into());
+                    }
+                }
+                let session = session.ok_or("Session not found")?;
+                // The state was read a moment ago: the connect itself is the provider's own.
+                self.provider(cloud.kind)?.wake(&session)
+            }
+        }
     }
     /// `sessions.pullEvidence`: copies the files a cloud session left in its codespace or
     /// sandbox (default `.evidence/`, or `path`) to the session's local folder and returns

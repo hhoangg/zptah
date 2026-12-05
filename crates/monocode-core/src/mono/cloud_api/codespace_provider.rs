@@ -335,6 +335,10 @@ impl CloudProvider for CodespaceProvider {
         let binding = self.cloud.prepare_target(project, target, progress)?;
         // The state cache may still say Shutdown/Starting for a reused codespace.
         self.cloud.invalidate(&binding.codespace);
+        // A new session on an existing codespace brings it back on purpose: it is no longer
+        // "stopped by the user".
+        self.cloud
+            .note_user_stopped(&CloudRef::codespace(&binding.codespace), false);
         Ok(binding)
     }
 

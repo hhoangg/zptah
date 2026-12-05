@@ -1011,6 +1011,7 @@ impl CloudSessions {
         // was said about its last Stop is history.
         if let Some(name) = &record.sandbox {
             self.forget_stop(&super::backend::CloudRef::sandbox(name));
+            self.note_user_stopped(&super::backend::CloudRef::sandbox(name), false);
         }
         record.reset_for_run();
         if cancel.load(Ordering::Relaxed) {
