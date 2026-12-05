@@ -3,6 +3,10 @@
 Terms used when talking about Contributors and ticket scoring. Code, docs and
 discussions should use these words with these meanings.
 
+> Ticket scoring was removed in this fork (Contributors shows GitHub only). The
+> Ticket Contributors and Ticket scoring sections below are kept as history of the
+> upstream feature.
+
 ## Contributors
 
 - **Person**: one team member as Contributors sees them. A Person gathers several

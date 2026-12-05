@@ -1,8 +1,7 @@
 //! A member's detail page: a header, stat cards, a trend chart, the calendar
 //! and the weekly rhythm, and lists. The layout pieces at the top know nothing
-//! of GitHub (they take texts, colors and rows), so the ClickUp tab fills the
-//! same page with points and tickets. The GitHub fill, and the open and close
-//! rules, follow below.
+//! of GitHub (they take texts, colors and rows). The GitHub fill, and the open and
+//! close rules, follow below.
 use super::{
     chart::{self, ChartBucket, ChartData, Series},
     github::GithubView,
@@ -79,7 +78,7 @@ pub(super) fn back_bar(
 /// Who the page is about: avatar, name, notes under the name (the identities
 /// of a person) and an optional action on the right.
 pub(super) struct Header {
-    /// Prefix of the selectors: `contributors-detail`, `ticket-detail`.
+    /// Prefix of the selectors: `contributors-detail`.
     pub prefix: &'static str,
     pub name: String,
     pub color: String,

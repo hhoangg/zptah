@@ -215,7 +215,7 @@ fn built(which: usize) {
 
 /// The calendar. It notifies itself when the hovered day changes, not on every
 /// mouse move and not the page, and is drawn from a cache otherwise. `D` is a
-/// day (the GitHub page's, or the ClickUp tab's).
+/// day (the GitHub page's).
 pub(super) struct CalendarView<D: Active + PartialEq + 'static = Cell> {
     pub(super) days: Arc<Vec<D>>,
     pub(super) tint: Hsla,
@@ -246,14 +246,6 @@ impl<D: Active + PartialEq + 'static> CalendarView<D> {
             title: "Activity calendar, last 12 months",
             weeks: WEEKS,
         }
-    }
-
-    /// Another selector, name and number of weeks than the Contributors page's.
-    pub(super) fn labeled(mut self, id: &'static str, title: &'static str, weeks: i64) -> Self {
-        self.id = id;
-        self.title = title;
-        self.weeks = weeks;
-        self
     }
 
     pub(super) fn set(&mut self, days: Arc<Vec<D>>, tint: Hsla, cx: &mut Context<Self>) {
@@ -348,13 +340,6 @@ impl RhythmView {
             id: "contributors-activity-rhythm",
             noun: rhythm::COMMITS,
         }
-    }
-
-    /// Another selector and another thing counted than the Contributors page's.
-    pub(super) fn labeled(mut self, id: &'static str, noun: rhythm::Noun) -> Self {
-        self.id = id;
-        self.noun = noun;
-        self
     }
 
     pub(super) fn set(&mut self, counts: Arc<rhythm::Counts>, tint: Hsla, cx: &mut Context<Self>) {

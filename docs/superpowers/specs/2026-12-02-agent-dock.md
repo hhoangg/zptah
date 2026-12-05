@@ -43,7 +43,7 @@ the panel, so no empty box shows.
 
 | # | Decision | Where |
 |---|---|---|
-| O2 | Seats are every Mono in `Roster.monos`, in roster order, plus the Chief. A per-Mono `hidden` flag (switch "Hide from sidebar and dock" in the Mono panel, "Sidebar and Agent Dock") hides a Mono from the rail and the dock; the hidden Mono still gets a temporary seat while it waits or has an unseen failure. The dock has a maximum height, the work area of its screen; when the seats do not fit, the seat column scrolls (as openbot's dock does). This replaces the fixed 12-seat cap and the `+N` button that D2 and D8 first had; D2 and D8 now say so. | 6.1, 6.1.1, 7.2, 12 |
+| O2 | Seats are every Mono in `Roster.monos`, in roster order, plus the Chief. A per-Mono `hidden` flag (switch "Hide from sidebar and dock" in the Mono panel, "Sidebar and Agent Dock") hides a Mono from the rail and the dock; the hidden Mono still gets a temporary seat while it waits or has an unseen failure. The dock has a maximum height, the height of the panel that opens for a Mono (560, not scaled) and at most the work area of its screen; when the seats do not fit, the seat column scrolls (as openbot's dock does). This replaces the fixed 12-seat cap and the `+N` button that D2 and D8 first had; D2 and D8 now say so. | 6.1, 6.1.1, 7.2, 12 |
 | O3 | A red "failed" dot ships in phase 1, so the user sees which Mono is in error. "Failed" is defined in 6.2.1 from existing code paths. | 6.2, 6.2.1 |
 | O4 | Esc while a dock-opened panel is shown **always** closes that panel, also while the Mono is running. Closing never stops or cancels the turn. An Esc already handled inside the panel (popover, autocomplete) does not also close it. | 8.3 |
 | O8 | The dock has **no VoiceOver support and no arrow-key navigation**, in any phase. Keyboard access to Monos stays the existing per-Mono hotkeys. | 2, 6.3, 19 |
@@ -292,7 +292,7 @@ open items"). The rest (C1, C2, C6 to C10) are resolved in this spec and need no
 ```
 
 The dock is one transparent, non-activating window per app, as tall as its seats up to the height
-of the work area (beyond that the seat column scrolls, 6.1.1), pinned to the
+of the panel (560) and at most the work area (beyond that the seat column scrolls, 6.1.1), pinned to the
 chosen edge of the chosen display's work area. Each seat is a circle with the Mono's avatar and
 badges. The panel's growth is drawn by a separate ghost window
 (section 8.2), so the dock window never needs to be wider than its seats. It never takes focus from another app.
@@ -389,7 +389,7 @@ by the controller from `Roster` and the live conversations. Rules:
 
 1. Seats are `chief` (if the Chief is on), then every Mono of `Roster.monos` in order (O2). There
    is no seat cap. A hidden Mono (`Mono.hidden`) has a seat only while it needs the owner (waiting or failed and unseen) or its dock panel is open.
-2. The window is never taller than the work area of its display (7.2). When the seats do not fit,
+2. The window is never taller than the panel (560) or the work area of its display (7.2). When the seats do not fit,
    the seat column scrolls inside the window (6.1.1). There is no `+N` button.
 3. Nothing shows while `prefs.monos` is off (C3), or when there are no seats (see 6.3 for what
    the user is told).
@@ -398,8 +398,7 @@ by the controller from `Roster` and the live conversations. Rules:
 
 ### 6.1.1 Scrolling the seat column (O2)
 
-The dock's maximum height is the height of its display's work area (`visible_bounds()`, 7.2), minus
-the dock's own padding. When `seats * slot` (scaled) exceeds it, the window takes the maximum
+The dock's maximum height is the panel's height (560, not scaled by the size setting), and at most the height of its display's work area (`visible_bounds()`, 7.2). When `seats * slot` (scaled) exceeds it, the window takes the maximum
 height and the seat column scrolls inside it. Behavior, all within the dock view:
 
 - **Input.** Mouse wheel and trackpad scroll the column vertically (GPUI `on_scroll_wheel`, pixel
@@ -579,7 +578,7 @@ enter or leave full screen, and `DisplayEvent` (3.6).
 
 Pure function `dock_rect(work_area, edge, offset, seat_count, scale) -> Bounds`. The work area is
 `PlatformDisplay::visible_bounds()`, which excludes the menu bar and Dock (3.6). Height is
-`seats * slot + padding`, scaled by `size_percent / 100`, and at most the work area's height
+`seats * slot + padding`, scaled by `size_percent / 100`, and at most the panel's height (560, not scaled) and the work area's height
 (O2); beyond that the window keeps the maximum height and the column scrolls (6.1.1). The vertical
 position is `offset * (work_height - dock_height)`, clamped, with `offset` in `0..=1` (default
 `0.5`). The x position is the work area's edge. Seat and slot sizes are in section 9.
@@ -1165,8 +1164,8 @@ All in `agent_dock/` modules, run by the existing GPUI test jobs.
   and after a work area shrink; `hidden_tint` returns waiting over failed over none for hidden seats
   per side and ignores visible seats; a seat turning waiting while hidden does not change the
   offset.
-- **Dock rect with overflow** (`placement.rs`): height capped at the work area at 70, 100 and 140
-  percent; offset ignored (no travel room) when the dock fills the work area.
+- **Dock rect with overflow** (`placement.rs`): height capped at the panel height (560) at 70, 100 and 140
+  percent, and at the work area; offset ignored (no travel room) when the dock fills the work area.
 - **Settings persistence** (`settings.rs`): defaults on an old preferences blob (off, right, 100,
   true, false), clamping of size, round-trip of offsets.
 - **Actions**: `DockAction` handling with a fake controller (open, switch, close-on-reclick, each

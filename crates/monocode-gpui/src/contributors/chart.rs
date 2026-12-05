@@ -1,5 +1,5 @@
-//! The chart shared by the Contributors page, the member detail page and the
-//! ClickUp tab: buckets on the x axis, a few colored series, one canvas.
+//! The chart shared by the Contributors page, the member detail page:
+//! buckets on the x axis, a few colored series, one canvas.
 //! What it says is computed by the pure functions below (unit tested); the
 //! `ChartView` entity draws it, owns the legend focus and the color palette,
 //! and repaints itself on hover without touching the page that holds it.
@@ -368,8 +368,6 @@ pub(super) struct ChartView {
     pub(super) palette: Option<String>,
     /// Series colors can be picked. Off for charts whose series are not people.
     colorable: bool,
-    /// The chart type tabs are drawn. Off for a second chart beside one that has them.
-    tabs: bool,
     palette_anchor: AnchorSlot,
     palette_focus: FocusHandle,
     /// What had the focus before the palette took it.
@@ -394,7 +392,6 @@ impl ChartView {
             motion: Motion(Instant::now()),
             palette: None,
             colorable: true,
-            tabs: true,
             palette_anchor: AnchorSlot::default(),
             palette_focus: cx.focus_handle(),
             restore: None,
@@ -404,12 +401,6 @@ impl ChartView {
     /// A chart whose series are not people: no palette, no color button.
     pub(super) fn without_palette(mut self) -> Self {
         self.colorable = false;
-        self
-    }
-
-    /// A chart that follows the shared chart type without offering the tabs itself.
-    pub(super) fn without_tabs(mut self) -> Self {
-        self.tabs = false;
         self
     }
 
@@ -810,7 +801,7 @@ impl Render for ChartView {
         div()
             .px(px(12.))
             .py(px(8.))
-            .when(self.tabs, |d| d.child(self.tabs(cx)))
+            .child(self.tabs(cx))
             .child(self.plot(&dim, cx))
             .child(self.legend(&dim, cx))
     }

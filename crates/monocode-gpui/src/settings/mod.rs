@@ -56,7 +56,7 @@ pub(crate) struct ArchivedSession {
 pub(crate) struct SettingsContext {
     /// The desktop's shared remote connection and SSH setup service.
     pub remote: Option<std::sync::Arc<monocode_core::remote::Connections>>,
-    /// The app data folder (`contributors-ai.json`), `None` for an in-memory store.
+    /// The app data folder, `None` for an in-memory store.
     pub data_dir: Option<std::path::PathBuf>,
     pub monos: Vec<MonoSetting>,
     pub classic: bool,
@@ -436,7 +436,6 @@ pub(crate) struct SettingsView {
     mobile: pages::MobileState,
     web_app: pages::WebAppState,
     peers_ui: pages::PeersState,
-    ticket_scoring: pages::ScoringState,
     cloud: pages::CloudState,
     import: pages::ImportState,
     /// The emoji library page of the Monos section, once the app has installed the library.
@@ -607,7 +606,6 @@ impl SettingsView {
             mobile: pages::MobileState::default(),
             web_app: pages::WebAppState::default(),
             peers_ui: pages::PeersState::default(),
-            ticket_scoring: pages::ScoringState::default(),
             cloud: pages::CloudState::default(),
             import: pages::ImportState::default(),
             emoji_library,

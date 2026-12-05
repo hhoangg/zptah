@@ -50,6 +50,14 @@ on a removed Automations path, keep the deletion, as for the Tauri paths below. 
 paths are `crates/monocode-core/src/automations.rs`, `crates/monocode-gpui/src/automations.rs`,
 `crates/monocode-gpui/src/automations/`, `crates/monocode-gpui/src/shell/automation_runs.rs`,
 `crates/monocode-gpui/src/shell/automation_runs/` and `crates/monocode-core/src/store/managed_sessions.rs`.
+Ticket scoring was removed from Contributors the same way. When a merge reports a modify/delete
+conflict on `crates/monocode-core/src/contributors/{assessor,ticket_jobs,clickup_tickets,ticket_store,rubric}.rs`,
+`crates/monocode-core/src/contributors/tickets/`, `crates/monocode-gpui/src/contributors/ticket.rs`,
+`crates/monocode-gpui/src/contributors/ticket/` or `crates/monocode-gpui/src/settings/pages/ticket_scoring.rs`,
+keep the deletion, and drop any new call site of `ticket_jobs`, `ticket_store`, `TicketJobEvent`, `Tab::Ticket`
+or `ai_config_*`. The `contrib_ticket*` tables and `native-ticket-contributors-*` setting keys stay in existing
+databases (not created for new ones).
+
 New upstream call sites of the removed APIs, such as `automation_state`, `automation_surface`,
 `AppView::Automations`, `set_automation_id`, `automation_session_ids`, `monocode_core::automations`
 and `open_automations`, must be ported to Workflows or
