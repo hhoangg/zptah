@@ -26,7 +26,10 @@ use gpui::{
 use monocode_core::{
     cloud_sessions::project_cloud::projects_using_docker_account,
     docker_accounts::{DockerAccountStatus, DockerAccountSummary, DockerAccounts, Secret},
-    sandboxes::account::sandboxes_pinned_to,
+    sandboxes::{
+        account::sandboxes_pinned_to,
+        removal::{self, RemovalOutcome, RemovalPlan},
+    },
 };
 use std::path::Path;
 
@@ -66,9 +69,10 @@ pub(in crate::settings) struct Form {
 }
 
 pub(in crate::settings) enum RemoveStage {
-    Confirm,
-    /// Projects still use the account.
-    Refused(Vec<String>),
+    /// Asking the cloud which of the account's recorded sandboxes still exist.
+    Checking,
+    /// What the removal touches; waiting for the user's answer.
+    Confirm(RemovalPlan),
     Removing,
     Failed(String),
 }
@@ -160,22 +164,62 @@ fn users_of(store: &Database, id: &str) -> Result<Vec<String>, String> {
 /// How a sandbox is listed among the users of an account.
 const SANDBOX_USER_PREFIX: &str = "sandbox ";
 
-/// Why an account in use cannot be removed, and what to do first.
-fn refusal_text(docker_id: &str, users: &[String]) -> String {
-    let has_sandboxes = users.iter().any(|u| u.starts_with(SANDBOX_USER_PREFIX));
-    let has_projects = users.iter().any(|u| !u.starts_with(SANDBOX_USER_PREFIX));
-    let mut text = format!("{docker_id} is used by {}.", users.join(", "));
-    if has_projects {
-        text.push_str(
-            " Pick another Docker account in the Cloud settings of each of these projects first.",
-        );
+/// What removing the account does, one line each, from what the plan found. Sandboxes whose
+/// records are stale (gone from the cloud) are counted with the others in the line that says
+/// their records and sessions are removed.
+fn consequences(docker_id: &str, plan: &RemovalPlan) -> Vec<String> {
+    let mut lines = Vec::new();
+    if !plan.projects.is_empty() {
+        let names: Vec<String> = plan.projects.iter().map(|cwd| folder_name(cwd)).collect();
+        lines.push(format!(
+            "{} will be reset to no Docker account: {}.",
+            count(plan.projects.len(), "project"),
+            names.join(", ")
+        ));
     }
-    if has_sandboxes {
-        text.push_str(
-            " A sandbox stays in the account that created it: delete the listed sandboxes first.",
-        );
+    if !plan.live.is_empty() {
+        let names: Vec<&str> = plan.live.iter().map(|s| s.name.as_str()).collect();
+        lines.push(format!(
+            "{} still exist on the cloud: {}. They keep running and billing under {docker_id} and can no longer be managed from zptah. Delete them first to avoid that.",
+            count(plan.live.len(), "sandbox"),
+            names.join(", ")
+        ));
     }
-    text
+    if !plan.unchecked.is_empty() {
+        lines.push(format!(
+            "Could not check the cloud, so these sandboxes may still exist and keep billing under {docker_id}: {}.{}",
+            plan.unchecked.join(", "),
+            plan.check_error
+                .as_deref()
+                .map(|e| format!(" ({e})"))
+                .unwrap_or_default()
+        ));
+    }
+    let records = plan.live.len() + plan.unchecked.len() + plan.stale.len();
+    if records > 0 {
+        lines.push(format!(
+            "{} and their sessions are removed from zptah.",
+            count(records, "sandbox record")
+        ));
+    }
+    lines.push(format!("The stored token of {docker_id} is deleted."));
+    lines
+}
+
+#[cfg(test)]
+pub(in crate::settings) fn consequences_for_test(
+    docker_id: &str,
+    plan: &RemovalPlan,
+) -> Vec<String> {
+    consequences(docker_id, plan)
+}
+
+fn count(n: usize, noun: &str) -> String {
+    if n == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{n} {noun}s")
+    }
 }
 
 fn load_rows(store: &Database) -> Result<Vec<AccountRow>, String> {
@@ -495,53 +539,87 @@ impl SettingsView {
         self.refresh_docker(cx);
     }
 
-    /// Remove: refused with the project names while a project uses the account, otherwise
-    /// asks first.
+    /// Remove: never blocked. Asks the cloud which recorded sandboxes still exist, then shows
+    /// the consequences in a dialog and waits for the answer.
     pub(in crate::settings) fn docker_remove_start(
         &mut self,
         id: String,
         docker_id: String,
         cx: &mut Context<Self>,
     ) {
-        if self.cloud.docker.busy {
+        if self.cloud.docker.busy || !matches!(self.cloud.docker.list, AccountList::Ready(_)) {
             return;
         }
-        let AccountList::Ready(rows) = &self.cloud.docker.list else {
+        let Some(store) = self.docker_store() else {
             return;
         };
-        let users = rows
-            .iter()
-            .find(|row| row.summary.id == id)
-            .map(|row| row.used_by.clone())
-            .unwrap_or_default();
         self.cloud.docker.epoch += 1;
+        let Some(epoch) = self.begin_docker_action() else {
+            return;
+        };
         self.cloud.docker.form = None;
         self.cloud.docker.notice = None;
         self.clear_docker_inputs(cx);
+        let runner = CloudServices::get(cx).sbx;
         self.cloud.docker.removal = Some(Removal {
-            id,
+            id: id.clone(),
             docker_id,
-            stage: if users.is_empty() {
-                RemoveStage::Confirm
-            } else {
-                RemoveStage::Refused(users)
-            },
+            stage: RemoveStage::Checking,
         });
+        let asked = id.clone();
+        let work = cx
+            .background_executor()
+            .spawn(async move { removal::plan(&store, &*runner, &asked) });
+        self.cloud.docker.action = Some(cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.docker_removal_planned(epoch, id, result, cx)
+            });
+        }));
         cx.notify();
     }
 
-    /// Confirmed: asks the store again (a project may have chosen the account since the page
-    /// was read), then removes.
-    pub(in crate::settings) fn docker_remove_confirm(&mut self, cx: &mut Context<Self>) {
+    /// Applies the answer to the plan of `id`, and only to that one.
+    pub(in crate::settings) fn docker_removal_planned(
+        &mut self,
+        epoch: u64,
+        id: String,
+        result: Result<RemovalPlan, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.end_docker_action(epoch, cx) {
+            return;
+        }
+        if let Some(removal) = &mut self.cloud.docker.removal
+            && removal.id == id
+            && matches!(removal.stage, RemoveStage::Checking)
+        {
+            removal.stage = match result {
+                Ok(plan) => RemoveStage::Confirm(plan),
+                Err(error) => RemoveStage::Failed(error),
+            };
+        }
+        cx.notify();
+    }
+
+    /// Confirmed: removes the account, resets the projects that name it, drops its sandbox
+    /// records and wipes its token. With `delete_sandboxes` the sandboxes the cloud still
+    /// lists are deleted first; if one cannot be deleted nothing is changed.
+    pub(in crate::settings) fn docker_remove_confirm(
+        &mut self,
+        delete_sandboxes: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(store) = self.docker_store() else {
             return;
         };
         let Some(removal) = &self.cloud.docker.removal else {
             return;
         };
-        if !matches!(removal.stage, RemoveStage::Confirm) {
+        let RemoveStage::Confirm(confirmed) = &removal.stage else {
             return;
-        }
+        };
+        let confirmed = confirmed.clone();
         let id = removal.id.clone();
         let Some(epoch) = self.begin_docker_action() else {
             return;
@@ -549,14 +627,18 @@ impl SettingsView {
         if let Some(removal) = &mut self.cloud.docker.removal {
             removal.stage = RemoveStage::Removing;
         }
+        let runner = CloudServices::get(cx).sbx;
         let asked = id.clone();
         let work = cx.background_executor().spawn(async move {
-            let users = users_of(&store, &asked)?;
-            if !users.is_empty() {
-                return Ok(Err(users));
-            }
-            accounts_of(&store)?.remove(&asked)?;
-            Ok::<_, String>(Ok(()))
+            let accounts = accounts_of(&store)?;
+            removal::apply(
+                &store,
+                &accounts,
+                &*runner,
+                &asked,
+                delete_sandboxes,
+                &confirmed,
+            )
         });
         self.cloud.docker.action = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -570,7 +652,7 @@ impl SettingsView {
         &mut self,
         epoch: u64,
         id: String,
-        result: Result<Result<(), Vec<String>>, String>,
+        result: Result<RemovalOutcome, String>,
         cx: &mut Context<Self>,
     ) {
         if !self.end_docker_action(epoch, cx) {
@@ -584,10 +666,12 @@ impl SettingsView {
             .is_some_and(|removal| removal.id == id)
         {
             match result {
-                Ok(Ok(())) => self.cloud.docker.removal = None,
-                Ok(Err(users)) => {
+                Ok(RemovalOutcome::Done(_)) => self.cloud.docker.removal = None,
+                // Something the user was not shown appeared meanwhile: nothing was changed,
+                // so ask again with what is there now.
+                Ok(RemovalOutcome::Changed(plan)) => {
                     if let Some(removal) = &mut self.cloud.docker.removal {
-                        removal.stage = RemoveStage::Refused(users);
+                        removal.stage = RemoveStage::Confirm(plan);
                     }
                 }
                 Err(error) => {
@@ -653,9 +737,6 @@ impl SettingsView {
                     .child(chip("docker-notice", notice.ok, notice.text.clone()))
                     .into_any_element(),
             );
-        }
-        if let Some(removal) = self.removal_panel(cx) {
-            rows.push(removal);
         }
         rows.push(self.docker_footer(cx));
         if let Some(form) = self.docker_form(cx) {
@@ -817,91 +898,125 @@ impl SettingsView {
             .into_any_element()
     }
 
-    fn removal_panel(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The remove dialog, drawn over the window by the shared modal. Cancel (or a press on the
+    /// scrim) changes nothing.
+    pub(in crate::settings) fn docker_removal_overlay(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let removal = self.cloud.docker.removal.as_ref()?;
-        let (message, can_confirm, working) = match &removal.stage {
-            RemoveStage::Confirm => (
-                format!(
-                    "Remove {}? Its stored token is deleted. Projects do not use it.",
-                    removal.docker_id
-                ),
-                true,
-                false,
+        let docker_id = removal.docker_id.clone();
+        let (lines, plan) = match &removal.stage {
+            RemoveStage::Checking => (
+                vec![format!(
+                    "Checking which sandboxes of {docker_id} still exist..."
+                )],
+                None,
             ),
-            RemoveStage::Refused(users) => (refusal_text(&removal.docker_id, users), false, false),
-            RemoveStage::Removing => (format!("Removing {}...", removal.docker_id), false, true),
-            RemoveStage::Failed(error) => (error.clone(), false, false),
+            RemoveStage::Removing => (vec![format!("Removing {docker_id}...")], None),
+            RemoveStage::Failed(error) => (vec![error.clone()], None),
+            RemoveStage::Confirm(plan) => (consequences(&docker_id, plan), Some(plan.clone())),
         };
-        let refused = !can_confirm && !working;
+        let failed = matches!(removal.stage, RemoveStage::Failed(_));
         let busy = self.cloud.docker.busy;
+        let can_confirm = plan.is_some();
+        let delete_first = plan.as_ref().is_some_and(|plan| !plan.live.is_empty());
+        let close = {
+            let weak = cx.weak_entity();
+            move |_: &mut Window, cx: &mut gpui::App| {
+                let _ = weak.update(cx, |this, cx| {
+                    // Cancelling a removal that is already running would hide it, not stop it.
+                    let removing = matches!(
+                        this.cloud.docker.removal.as_ref().map(|r| &r.stage),
+                        Some(RemoveStage::Removing)
+                    );
+                    if !removing {
+                        this.cloud.docker.removal = None;
+                        cx.notify();
+                    }
+                });
+            }
+        };
+        let header = crate::modal::title(format!("Remove {docker_id}?"));
+        let message = div()
+            .id("docker-remove-message")
+            .debug_selector(|| "docker-remove-message".into())
+            .role(if failed { Role::Alert } else { Role::Status })
+            .mt(px(8.))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .text_size(px(13.))
+            .line_height(px(19.))
+            .text_color(if failed { danger_color() } else { content(0.8) })
+            .children(lines);
+        let on_cancel = close.clone();
+        let footer = crate::modal::actions()
+            .child(
+                crate::modal::disabled(
+                    crate::modal::ghost_button(
+                        "docker-remove-cancel",
+                        if can_confirm { "Cancel" } else { "Close" },
+                    )
+                    .debug_selector(|| "docker-remove-cancel".into()),
+                    matches!(
+                        self.cloud.docker.removal.as_ref().map(|r| &r.stage),
+                        Some(RemoveStage::Removing)
+                    ),
+                )
+                .on_click(move |_, window, cx| on_cancel(window, cx)),
+            )
+            .when(can_confirm && delete_first, |d| {
+                d.child(
+                    crate::modal::disabled(
+                        crate::modal::danger_ghost_button(
+                            "docker-remove-delete-confirm",
+                            "Delete sandboxes and remove",
+                        )
+                        .debug_selector(|| "docker-remove-delete-confirm".into()),
+                        busy,
+                    )
+                    .when(!busy, |d| {
+                        d.on_click(
+                            cx.listener(|this, _, _, cx| this.docker_remove_confirm(true, cx)),
+                        )
+                    }),
+                )
+            })
+            .when(can_confirm, |d| {
+                d.child(
+                    crate::modal::disabled(
+                        crate::modal::danger_button("docker-remove-confirm", "Remove account")
+                            .debug_selector(|| "docker-remove-confirm".into()),
+                        busy,
+                    )
+                    .when(!busy, |d| {
+                        d.on_click(
+                            cx.listener(|this, _, _, cx| this.docker_remove_confirm(false, cx)),
+                        )
+                    }),
+                )
+            });
+        let card = crate::modal::scroll_card(
+            "docker-remove-scroll",
+            crate::modal::max_card_height(window),
+            header,
+            message,
+            footer,
+        )
+        .w(px(460.))
+        .max_w_full()
+        .id("docker-remove-dialog")
+        .debug_selector(|| "docker-remove-dialog".into())
+        .role(Role::Dialog)
+        .aria_label(format!("Remove {docker_id}"));
         Some(
-            div()
-                .id("docker-remove-panel")
-                .debug_selector(|| "docker-remove-panel".into())
-                .role(Role::Group)
-                .aria_label(format!("Remove {}", removal.docker_id))
-                .border_t_1()
-                .border_color(content(0.1))
-                .bg(content(0.03))
-                .p_4()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(
-                    div()
-                        .id("docker-remove-message")
-                        .debug_selector(|| "docker-remove-message".into())
-                        .role(if refused { Role::Alert } else { Role::Status })
-                        .text_size(px(13.))
-                        .line_height(px(19.))
-                        .text_color(if refused {
-                            danger_color()
-                        } else {
-                            content(0.9)
-                        })
-                        .child(message),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .when(can_confirm, |d| {
-                            d.child(
-                                secondary_button(
-                                    "docker-remove-confirm",
-                                    "Remove account",
-                                    true,
-                                    busy,
-                                )
-                                .debug_selector(|| "docker-remove-confirm".into())
-                                .child("Remove account")
-                                .when(!busy, |d| {
-                                    d.on_click(
-                                        cx.listener(|this, _, _, cx| {
-                                            this.docker_remove_confirm(cx)
-                                        }),
-                                    )
-                                }),
-                            )
-                        })
-                        .child(
-                            secondary_button(
-                                "docker-remove-cancel",
-                                if can_confirm { "Cancel" } else { "Close" },
-                                false,
-                                working,
-                            )
-                            .debug_selector(|| "docker-remove-cancel".into())
-                            .child(if can_confirm { "Cancel" } else { "Close" })
-                            .when(!working, |d| {
-                                d.on_click(cx.listener(|this, _, _, cx| {
-                                    this.cloud.docker.removal = None;
-                                    cx.notify();
-                                }))
-                            }),
-                        ),
-                )
-                .into_any_element(),
+            crate::modal::window_overlay(
+                window,
+                crate::modal::overlay("docker-remove", card, move |window, cx| close(window, cx)),
+            )
+            .into_any_element(),
         )
     }
 

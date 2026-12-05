@@ -7,6 +7,7 @@ use gpui::{App, Global};
 use monocode_core::{
     codespaces::{GhRunner, SystemGh},
     docker_accounts::{DockerHub, SystemDockerHub},
+    sandboxes::{SbxRunner, SystemSbx},
 };
 use std::{path::PathBuf, sync::Arc};
 
@@ -41,6 +42,16 @@ impl DockerHub for Offline {
     }
 }
 #[cfg(test)]
+impl SbxRunner for Offline {
+    fn run(
+        &self,
+        _: &[String],
+        _: Option<&str>,
+    ) -> Result<monocode_core::sandboxes::SbxOutput, String> {
+        Err("sbx is not installed".into())
+    }
+}
+#[cfg(test)]
 impl GhRunner for Offline {
     fn run(
         &self,
@@ -60,6 +71,8 @@ pub(crate) struct CloudServices {
     /// Exchanges a Docker personal access token for an access token.
     pub hub: Arc<dyn DockerHub>,
     pub gh: Arc<dyn GhRunner>,
+    /// Runs `sbx`, as a Docker account when asked to.
+    pub sbx: Arc<dyn SbxRunner>,
     pub home: Option<PathBuf>,
     /// Finds a program the way a GUI app must (a short `PATH`).
     pub resolve: Resolver,
@@ -72,6 +85,7 @@ impl CloudServices {
         Self {
             hub: Arc::new(SystemDockerHub),
             gh: Arc::new(SystemGh),
+            sbx: Arc::new(SystemSbx),
             home: monocode_core::accounts::home(),
             resolve: Arc::new(monocode_core::scm::resolve_gui_binary),
         }
@@ -97,6 +111,7 @@ impl CloudServices {
         Self {
             hub: Arc::new(Offline),
             gh: Arc::new(Offline),
+            sbx: Arc::new(Offline),
             home: None,
             resolve: Arc::new(|_| None),
         }

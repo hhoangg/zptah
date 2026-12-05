@@ -27,6 +27,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::cloud_sessions::CloudState;
 
 pub mod account;
+pub mod removal;
 #[cfg(test)]
 pub(crate) mod test_support;
 
