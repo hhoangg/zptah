@@ -45,10 +45,14 @@ describe("windowing and the end (F-32)", () => {
     const { rerender } = render(<Transcript turns={turns(0, 200)} />);
     await screen.findByText("Reply number 199");
     await waitFor(() => expect(scroller().scrollTop).toBe(scroller().scrollHeight - VIEW));
-    // Simulate a late scroll event from the initial scrollToEnd after content height has grown.
-    fireEvent.scroll(scroller());
+    // scrollToEnd assigns scrollTop here and its scroll event is queued (see layoutStub).
     rerender(<Transcript turns={turns(0, 201)} />);
-    expect(await screen.findByText("Reply number 200")).toBeInTheDocument();
+    // The content grows before that queued event fires, so the event sees a position away from the end.
+    const inner = scroller().firstElementChild as HTMLElement;
+    inner.style.height = `${scroller().scrollHeight + 500}px`;
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    rerender(<Transcript turns={turns(0, 202)} />);
+    expect(await screen.findByText("Reply number 201")).toBeInTheDocument();
     await waitFor(() => expect(scroller().scrollTop).toBe(scroller().scrollHeight - VIEW));
   });
 
