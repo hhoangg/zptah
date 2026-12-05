@@ -85,8 +85,7 @@ pub(crate) fn claude_accounts(cx: &App) -> Vec<AccountChoice> {
         .collect()
 }
 
-/// The width of the dialog, and the extra width of the Git credential side panel.
-pub(crate) const DIALOG_WIDTH: f32 = 540.;
+/// The width of the Git credential side panel.
 pub(crate) const PANEL_WIDTH: f32 = 340.;
 
 pub(crate) enum Event {
@@ -349,6 +348,9 @@ pub(crate) struct CloudSettings {
     /// closes that have no window at hand.
     restore_focus: Option<FocusHandle>,
     focus: FocusHandle,
+    /// Drawn as a section of Project settings: no close button of its own, and the Git
+    /// credential panel opens over the right edge instead of widening the dialog.
+    embedded: bool,
     /// The focus of the Docker usage link beside the Docker account select.
     usage_focus: FocusHandle,
     _events: Vec<Subscription>,
@@ -379,6 +381,12 @@ fn text_input(
 }
 
 impl CloudSettings {
+    /// Draws as a section of Project settings.
+    pub(crate) fn embedded(mut self) -> Self {
+        self.embedded = true;
+        self
+    }
+
     /// Opens on `backend`, else on the project's default backend.
     pub(crate) fn new(
         project: String,
@@ -535,6 +543,7 @@ impl CloudSettings {
             refocus: false,
             restore_focus: None,
             focus: cx.focus_handle(),
+            embedded: false,
             usage_focus: cx.focus_handle(),
             _events: events,
         };
@@ -1475,16 +1484,6 @@ impl CloudSettings {
             cx.emit(Event::Resized);
             cx.notify();
         }
-    }
-
-    /// The width the modal needs now.
-    pub(crate) fn dialog_width(&self) -> f32 {
-        DIALOG_WIDTH
-            + if self.panel.is_some() {
-                PANEL_WIDTH
-            } else {
-                0.
-            }
     }
 
     #[cfg(test)]
@@ -2454,6 +2453,7 @@ impl CloudSettings {
 
 impl Render for CloudSettings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let embedded = self.embedded;
         let height = window.viewport_size().height.as_f32() - 34.;
         let backend = self.tab;
         if let Some(handle) = self.restore_focus.take() {
@@ -2496,7 +2496,10 @@ impl Render for CloudSettings {
         };
         let body = div()
             .id("cloud-settings-body")
+            .debug_selector(|| "cloud-settings-body".into())
             .min_h_0()
+            // Embedded, the footer stays on the dialog's bottom edge.
+            .when(embedded, |d| d.flex_1())
             .overflow_y_scroll()
             // The list is placed against its trigger once; scrolling would leave it over the
             // header or footer, so it closes (the scroll itself goes on).
@@ -2590,7 +2593,10 @@ impl Render for CloudSettings {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .max_h(px(height))
+            .when(!embedded, |d| d.max_h(px(height)))
+            .when(embedded, |d| d.h_full())
+            // Embedded, the credential panel lies over the right edge: the form makes room.
+            .when(embedded && self.panel.is_some(), |d| d.pr(px(PANEL_WIDTH)))
             .flex()
             .flex_col()
             .child(
@@ -2602,11 +2608,13 @@ impl Render for CloudSettings {
                     .px_4()
                     .pt_3()
                     .child(heading("Cloud settings", subtitle))
-                    .child(
-                        icon_button("cloud-close", "Close Cloud settings", "close")
-                            .size(px(28.))
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Close))),
-                    ),
+                    .when(!embedded, |d| {
+                        d.child(
+                            icon_button("cloud-close", "Close Cloud settings", "close")
+                                .size(px(28.))
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Close))),
+                        )
+                    }),
             )
             .child(body)
             .child(footer);
@@ -2618,7 +2626,8 @@ impl Render for CloudSettings {
             .track_focus(&self.focus)
             .relative()
             .min_h_0()
-            .max_h(px(height))
+            .when(!embedded, |d| d.max_h(px(height)))
+            .when(embedded, |d| d.size_full())
             .flex()
             .flex_row()
             .text_color(content(1.))
@@ -2642,9 +2651,17 @@ impl Render for CloudSettings {
                     .w(px(PANEL_WIDTH))
                     .flex_shrink_0()
                     .min_h_0()
-                    .max_h(px(height))
                     .border_l_1()
                     .border_color(content(0.08))
+                    // Embedded: over the right edge of the section, on a solid fill (the
+                    // dialog's own surface is translucent).
+                    .when(!embedded, |d| d.max_h(px(height)))
+                    .when(embedded, |d| {
+                        let mut fill = crate::theme::pane_fill();
+                        fill.a = 1.;
+                        // `occlude`: the form beneath gets none of the presses meant for the panel.
+                        d.absolute().top_0().right_0().bottom_0().bg(fill).occlude()
+                    })
                     .child(panel.clone())
             }))
     }

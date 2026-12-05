@@ -178,3 +178,206 @@ fn a_dock_started_by_the_preference_follows_the_main_window_display(cx: &mut Tes
     });
     assert_eq!(seen, Some(main));
 }
+
+mod hidden_edge {
+    use super::*;
+    use crate::agent_dock::autohide::{Phase, TUCK_DELAY};
+    use crate::agent_dock::edge_tests::{FRAME, FakeEdge, INSIDE, OUTSIDE};
+    use crate::agent_dock::edge_watch::REVEAL_DWELL;
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    fn tucked(cx: &mut TestAppContext) -> (Entity<AgentDock>, FakeEdge) {
+        tucked_with_pointer(None, cx)
+    }
+
+    /// Tucked while the system says the pointer is `pointer` (inside or not).
+    fn tucked_with_pointer(
+        pointer: Option<bool>,
+        cx: &mut TestAppContext,
+    ) -> (Entity<AgentDock>, FakeEdge) {
+        let w = world(cx, "codex");
+        let dock = start(&w, on(), cx);
+        let fake = FakeEdge::default();
+        fake.pointer.set(pointer);
+        let platform = fake.platform();
+        dock.update(cx, |d, cx| d.tuck_for_test(platform, cx));
+        cx.run_until_parked();
+        (dock, fake)
+    }
+
+    fn phase(dock: &Entity<AgentDock>, cx: &mut TestAppContext) -> Phase {
+        dock.read_with(cx, |d, _| d.autohide_phase())
+    }
+
+    /// Steps the clock in frames, as the display would.
+    fn run_for(total: Duration, cx: &mut TestAppContext) {
+        let mut left = total;
+        while !left.is_zero() {
+            let step = left.min(FRAME);
+            cx.executor().advance_clock(step);
+            cx.run_until_parked();
+            left -= step;
+        }
+    }
+
+    #[gpui::test]
+    fn a_tucked_dock_is_hidden_and_watched(cx: &mut TestAppContext) {
+        let (dock, fake) = tucked(cx);
+        assert_eq!(phase(&dock, cx), Phase::Tucked);
+        assert_eq!(fake.installs.get(), 1);
+        assert!(dock.read_with(cx, |d, _| d.edge_armed_for_test()));
+        assert!(dock.read_with(cx, |d, _| d.edge_hidden_for_test()));
+        assert!(!dock.read_with(cx, |d, _| d.dock_visible_for_test()));
+    }
+
+    #[gpui::test]
+    fn pointer_moves_outside_the_zone_wake_nothing(cx: &mut TestAppContext) {
+        let (dock, fake) = tucked(cx);
+        let notified = Rc::new(Cell::new(0));
+        let seen = notified.clone();
+        let _sub = cx.update(|cx| cx.observe(&dock, move |_, _| seen.set(seen.get() + 1)));
+        for i in 0..20_000 {
+            fake.feed(f64::from(i % 1400), f64::from(i % 900));
+        }
+        cx.run_until_parked();
+        // No timer is pending either: the clock can run on and nothing happens.
+        run_for(Duration::from_secs(3), cx);
+        assert_eq!(notified.get(), 0, "no notify, no redraw");
+        assert_eq!(phase(&dock, cx), Phase::Tucked);
+        assert!(dock.read_with(cx, |d, _| d.edge_hidden_for_test()));
+    }
+
+    #[gpui::test]
+    fn the_dock_comes_back_only_after_the_dwell_and_leaving_cancels_it(cx: &mut TestAppContext) {
+        let (dock, fake) = tucked(cx);
+        fake.feed(INSIDE.0, INSIDE.1);
+        cx.run_until_parked();
+        run_for(REVEAL_DWELL - Duration::from_millis(1), cx);
+        assert_eq!(phase(&dock, cx), Phase::Tucked, "199 ms: not yet");
+        // Leaving before it elapses cancels it, whatever the old timer does.
+        fake.feed(OUTSIDE.0, OUTSIDE.1);
+        cx.run_until_parked();
+        run_for(Duration::from_secs(2), cx);
+        assert_eq!(phase(&dock, cx), Phase::Tucked);
+        assert!(dock.read_with(cx, |d, _| d.edge_hidden_for_test()));
+        // A sweep that re-enters later starts over.
+        fake.feed(INSIDE.0, INSIDE.1);
+        cx.run_until_parked();
+        run_for(REVEAL_DWELL - Duration::from_millis(1), cx);
+        assert_eq!(phase(&dock, cx), Phase::Tucked);
+        run_for(Duration::from_millis(2), cx);
+        assert_ne!(phase(&dock, cx), Phase::Tucked, "200 ms: it reveals");
+        assert!(!dock.read_with(cx, |d, _| d.edge_hidden_for_test()));
+        assert!(dock.read_with(cx, |d, _| d.dock_visible_for_test()));
+        assert!(!dock.read_with(cx, |d, _| d.edge_armed_for_test()));
+        assert_eq!(fake.removals.get(), 1, "the monitors are removed");
+    }
+
+    #[gpui::test]
+    fn a_dock_the_pointer_never_reaches_tucks_again(cx: &mut TestAppContext) {
+        let (dock, fake) = tucked(cx);
+        fake.feed(INSIDE.0, INSIDE.1);
+        cx.run_until_parked();
+        run_for(REVEAL_DWELL + Duration::from_millis(32), cx);
+        assert_ne!(phase(&dock, cx), Phase::Tucked);
+        // No hover ever comes from the window and the system says the pointer
+        // is away: the normal leave delay applies.
+        fake.pointer.set(Some(false));
+        run_for(Duration::from_secs(3) + TUCK_DELAY, cx);
+        assert_eq!(phase(&dock, cx), Phase::Tucked);
+        assert!(dock.read_with(cx, |d, _| d.edge_hidden_for_test()));
+        assert_eq!(fake.installs.get(), 2, "watched again");
+        assert_eq!(fake.removals.get(), 1);
+    }
+
+    #[gpui::test]
+    fn a_revealed_dock_under_a_resting_pointer_stays_until_it_leaves(cx: &mut TestAppContext) {
+        let (dock, fake) = tucked(cx);
+        fake.feed(INSIDE.0, INSIDE.1);
+        cx.run_until_parked();
+        run_for(REVEAL_DWELL + Duration::from_millis(32), cx);
+        // The window got no hover (the pointer does not move) but it is over the dock.
+        fake.pointer.set(Some(true));
+        run_for(Duration::from_secs(5) + TUCK_DELAY, cx);
+        assert_eq!(
+            phase(&dock, cx),
+            Phase::Shown,
+            "not tucked under the pointer"
+        );
+        assert!(dock.read_with(cx, |d, _| d.dock_visible_for_test()));
+        assert_eq!(fake.installs.get(), 1);
+        // It leaves: the next check tucks the dock.
+        fake.pointer.set(Some(false));
+        run_for(Duration::from_secs(5) + TUCK_DELAY, cx);
+        assert_eq!(phase(&dock, cx), Phase::Tucked);
+        assert_eq!(fake.installs.get(), 2);
+    }
+
+    #[gpui::test]
+    fn watching_with_the_pointer_already_in_the_zone_starts_a_dwell(cx: &mut TestAppContext) {
+        let (dock, fake) = tucked_with_pointer(Some(true), cx);
+        run_for(REVEAL_DWELL - Duration::from_millis(1), cx);
+        assert_eq!(phase(&dock, cx), Phase::Tucked, "199 ms: not yet");
+        run_for(Duration::from_millis(2), cx);
+        assert_ne!(
+            phase(&dock, cx),
+            Phase::Tucked,
+            "resting at the edge brings it back"
+        );
+        assert_eq!(fake.removals.get(), 1);
+    }
+
+    #[gpui::test]
+    fn a_display_layout_change_rebuilds_the_watch(cx: &mut TestAppContext) {
+        let (dock, fake) = tucked(cx);
+        assert_eq!(fake.installs.get(), 1);
+        // The same call again changes nothing.
+        dock.update(cx, |d, cx| d.edge_sync(cx));
+        assert_eq!(fake.installs.get(), 1);
+        // The displays were rearranged: the zone's global place moved.
+        fake.layout.set((
+            crate::agent_dock::placement::Rect::new(0., -180., 1440., 900.),
+            1080.,
+        ));
+        dock.update(cx, |d, cx| d.edge_sync(cx));
+        assert_eq!(fake.installs.get(), 2, "converted again");
+        assert_eq!(fake.removals.get(), 1, "the old monitors are gone");
+        assert!(dock.read_with(cx, |d, _| d.edge_hidden_for_test()));
+    }
+
+    #[gpui::test]
+    fn the_screen_parameters_notification_rebuilds_the_watch(cx: &mut TestAppContext) {
+        let (dock, fake) = tucked(cx);
+        assert_eq!(fake.installs.get(), 1);
+        // A rearrangement GPUI's display observer never reports: only the system
+        // notification tells. No `edge_sync` call from the test.
+        fake.layout.set((
+            crate::agent_dock::placement::Rect::new(0., -180., 1440., 900.),
+            1080.,
+        ));
+        fake.fire_screens();
+        cx.run_until_parked();
+        assert_eq!(fake.installs.get(), 2, "converted again");
+        assert_eq!(fake.removals.get(), 1);
+        assert!(dock.read_with(cx, |d, _| d.edge_hidden_for_test()));
+        // A notification with nothing changed keeps the watch.
+        fake.fire_screens();
+        cx.run_until_parked();
+        assert_eq!(fake.installs.get(), 2);
+    }
+
+    #[gpui::test]
+    fn closing_the_dock_removes_its_monitors_and_a_reopened_window_is_born_hidden(
+        cx: &mut TestAppContext,
+    ) {
+        let (dock, fake) = tucked(cx);
+        assert_eq!(fake.removals.get(), 0);
+        dock.update(cx, |d, cx| d.close_for_test(cx));
+        assert_eq!(fake.removals.get(), 1);
+        assert!(!dock.read_with(cx, |d, _| d.edge_armed_for_test()));
+        // Still hidden: the next window opens with `show: false`, never as the strip.
+        assert!(!dock.read_with(cx, |d, _| d.dock_visible_for_test()));
+    }
+}

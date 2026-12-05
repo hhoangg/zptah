@@ -1,17 +1,315 @@
 //! The AppKit implementation of the dock window layer. It reaches the
 //! `NSWindow` through the raw handle, like `traffic_lights::floating_panel`.
-use super::{DockWindowOptions, DockWindowPlatform, PANEL_LEVEL};
+use super::super::edge_watch::{EdgeSensor, EdgeWatch, EdgeZone, Transition};
+use super::super::fullscreen::{self, ScreenWindow};
+use super::super::placement::Rect;
+use super::{DOCK_LEVEL, DockMenuItem, DockWindowOptions, DockWindowPlatform, GHOST_LEVEL};
 use crate::traffic_lights::ns_window;
-use gpui::{Bounds, Pixels, Window};
-use objc2::MainThreadMarker;
-use objc2_app_kit::{NSScreen, NSWindowButton, NSWindowCollectionBehavior, NSWindowSharingType};
-use objc2_foundation::{NSPoint, NSRect, NSSize};
+use block2::RcBlock;
+use gpui::{Bounds, Pixels, Point, Window};
+use objc2::{
+    DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    rc::Retained,
+    runtime::{AnyObject, ProtocolObject},
+    sel,
+};
+use objc2_app_kit::{
+    NSApplicationDidChangeScreenParametersNotification, NSEvent, NSEventMask, NSMenu, NSMenuItem,
+    NSScreen, NSWindowButton, NSWindowCollectionBehavior, NSWindowSharingType, NSWindowStyleMask,
+    NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification,
+    NSWorkspaceDidActivateApplicationNotification,
+};
+use objc2_foundation::{
+    NSNotification, NSNotificationCenter, NSObjectProtocol, NSOperationQueue, NSPoint, NSRect,
+    NSSize, NSString,
+};
+use std::{any::Any, cell::Cell, cell::RefCell, ptr::NonNull, rc::Rc, sync::Arc};
 
 pub(super) struct MacosDock;
+
+/// What a menu item reports when it is chosen: its id goes to `run`.
+struct MenuAction {
+    key: &'static str,
+    run: Rc<dyn Fn(&str)>,
+}
+
+// The same shape as the tray's menu item (`monos/status.rs`): one closure and an id.
+define_class!(
+    #[unsafe(super(NSMenuItem))]
+    #[name="ZptahDockMenuItem"]
+    #[thread_kind=MainThreadOnly]
+    #[ivars=MenuAction]
+    struct DockMenuEntry;
+    impl DockMenuEntry{
+        #[unsafe(method(runDockAction:))]
+        fn run(&self,_:Option<&AnyObject>){(self.ivars().run)(self.ivars().key);}
+    }
+);
+
+impl DockMenuEntry {
+    fn new(
+        mtm: MainThreadMarker,
+        title: &str,
+        key: &'static str,
+        run: Rc<dyn Fn(&str)>,
+    ) -> Retained<Self> {
+        let this = mtm.alloc().set_ivars(MenuAction { key, run });
+        let item: Retained<Self> = unsafe {
+            msg_send![super(this),initWithTitle:&*NSString::from_str(title),action:Some(sel!(runDockAction:)),keyEquivalent:&*NSString::from_str("")]
+        };
+        // The menu retains each item for as long as it can be invoked.
+        unsafe {
+            item.setTarget(Some(&item));
+        }
+        item
+    }
+}
 
 /// The screen of a window that is ordered out and so reports none.
 fn main_screen() -> Option<objc2::rc::Retained<NSScreen>> {
     NSScreen::mainScreen(MainThreadMarker::new()?)
+}
+
+/// The window server's list of on-screen windows, through
+/// `CGWindowListCopyWindowInfo`. Geometry, layer and owner pid need no
+/// permission (only titles need Screen Recording, and they are never read).
+mod window_list {
+    use super::ScreenWindow;
+    use crate::agent_dock::placement::Rect;
+    use std::ffi::c_void;
+
+    type CFTypeRef = *const c_void;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct CGPoint {
+        x: f64,
+        y: f64,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct CGSize {
+        width: f64,
+        height: f64,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct CGRect {
+        origin: CGPoint,
+        size: CGSize,
+    }
+
+    /// `kCGWindowListOptionOnScreenOnly`: windows of other Spaces are absent,
+    /// so a Space change alone ends the full-screen state.
+    const ON_SCREEN_ONLY: u32 = 1;
+    /// `kCGNullWindowID`.
+    const NULL_WINDOW: u32 = 0;
+    /// `kCFNumberSInt32Type`.
+    const SINT32: isize = 3;
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> CFTypeRef;
+        fn CGDisplayBounds(display: u32) -> CGRect;
+        fn CGMainDisplayID() -> u32;
+        fn CGRectMakeWithDictionaryRepresentation(dict: CFTypeRef, rect: *mut CGRect) -> bool;
+        static kCGWindowBounds: CFTypeRef;
+        static kCGWindowLayer: CFTypeRef;
+        static kCGWindowOwnerPID: CFTypeRef;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFArrayGetCount(array: CFTypeRef) -> isize;
+        fn CFArrayGetValueAtIndex(array: CFTypeRef, index: isize) -> CFTypeRef;
+        fn CFDictionaryGetValue(dict: CFTypeRef, key: CFTypeRef) -> CFTypeRef;
+        fn CFNumberGetValue(number: CFTypeRef, kind: isize, out: *mut c_void) -> u8;
+        fn CFRelease(value: CFTypeRef);
+    }
+
+    /// An `i32` from a `CFNumber` entry of a window dictionary.
+    ///
+    /// # Safety
+    /// `dict` is a live `CFDictionary` and `key` a CF string.
+    unsafe fn number(dict: CFTypeRef, key: CFTypeRef) -> Option<i32> {
+        // SAFETY: the caller guarantees `dict` and `key`.
+        let value = unsafe { CFDictionaryGetValue(dict, key) };
+        if value.is_null() {
+            return None;
+        }
+        let mut out = 0i32;
+        // SAFETY: `value` is a `CFNumber` for these keys and `out` is an `i32`.
+        let ok = unsafe { CFNumberGetValue(value, SINT32, (&mut out as *mut i32).cast()) };
+        (ok != 0).then_some(out)
+    }
+
+    /// The display's rect in global coordinates (origin at the top-left of
+    /// the primary display), the space `kCGWindowBounds` uses. GPUI's own
+    /// `bounds()` reports a zero origin, so it cannot be compared with a window.
+    pub(super) fn display_rect(display: u32) -> Rect {
+        // SAFETY: the call only reads the display configuration.
+        let rect = unsafe { CGDisplayBounds(display) };
+        Rect::new(
+            rect.origin.x as f32,
+            rect.origin.y as f32,
+            rect.size.width as f32,
+            rect.size.height as f32,
+        )
+    }
+
+    /// The height of the primary display: AppKit's y axis starts at its bottom.
+    pub(super) fn primary_height() -> f64 {
+        // SAFETY: the calls only read the display configuration.
+        unsafe { CGDisplayBounds(CGMainDisplayID()) }.size.height
+    }
+
+    /// The on-screen windows, front to back, or `None` when the call fails.
+    pub(super) fn on_screen() -> Option<Vec<ScreenWindow>> {
+        // SAFETY: the call has no preconditions; it returns an owned array or null.
+        let list = unsafe { CGWindowListCopyWindowInfo(ON_SCREEN_ONLY, NULL_WINDOW) };
+        if list.is_null() {
+            return None;
+        }
+        // SAFETY: `list` is a live `CFArray` until the `CFRelease` below; its
+        // elements are `CFDictionary` values owned by it, and the three keys
+        // are CoreGraphics constants.
+        let windows = unsafe {
+            let (bounds_key, layer_key, pid_key) =
+                (kCGWindowBounds, kCGWindowLayer, kCGWindowOwnerPID);
+            (0..CFArrayGetCount(list))
+                .filter_map(|i| {
+                    let dict = CFArrayGetValueAtIndex(list, i);
+                    if dict.is_null() {
+                        return None;
+                    }
+                    let bounds = CFDictionaryGetValue(dict, bounds_key);
+                    let mut rect = CGRect::default();
+                    if bounds.is_null()
+                        || !CGRectMakeWithDictionaryRepresentation(bounds, &mut rect)
+                    {
+                        return None;
+                    }
+                    Some(ScreenWindow {
+                        layer: number(dict, layer_key)?,
+                        pid: number(dict, pid_key)?,
+                        rect: Rect::new(
+                            rect.origin.x as f32,
+                            rect.origin.y as f32,
+                            rect.size.width as f32,
+                            rect.size.height as f32,
+                        ),
+                    })
+                })
+                .collect()
+        };
+        // SAFETY: `list` came from a "Copy" function, so this call owns it.
+        unsafe { CFRelease(list) };
+        Some(windows)
+    }
+}
+
+/// Ends the notifications when dropped.
+struct Observation {
+    center: Retained<NSNotificationCenter>,
+    tokens: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
+}
+
+impl Drop for Observation {
+    fn drop(&mut self) {
+        for token in &self.tokens {
+            // SAFETY: `token` is what `addObserverForName` returned for this center.
+            unsafe {
+                self.center
+                    .removeObserver(AsRef::<AnyObject>::as_ref(&**token))
+            };
+        }
+    }
+}
+
+/// The two mouse monitors of the hidden edge. Dropping it removes both.
+///
+/// The global monitor sees the pointer while another app is active, the local
+/// one while this app is. Mouse events need no Accessibility permission to be
+/// monitored globally (Apple's `NSEvent` documentation limits that to key
+/// events), so the reveal works with no prompt. Each callback only reads
+/// `NSEvent.mouseLocation` and compares it with the cached zone; it leaves
+/// the sensor (and so GPUI) alone unless the pointer crossed the zone border.
+struct EdgeMonitors {
+    global: Retained<AnyObject>,
+    local: Retained<AnyObject>,
+}
+
+impl EdgeMonitors {
+    fn install(zone: EdgeZone, notify: Rc<dyn Fn(Transition)>) -> Option<Self> {
+        let at = NSEvent::mouseLocation();
+        let sensor = Rc::new(EdgeSensor::new(EdgeWatch::new(zone, at.x, at.y), notify));
+        let feed = {
+            let sensor = sensor.clone();
+            move || {
+                let at = NSEvent::mouseLocation();
+                sensor.feed(at.x, at.y);
+            }
+        };
+        let global_feed = feed.clone();
+        let global = RcBlock::new(move |_: NonNull<NSEvent>| global_feed());
+        let local = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
+            feed();
+            // The event goes on to the app unchanged.
+            event.as_ptr()
+        });
+        let mask = NSEventMask::MouseMoved
+            | NSEventMask::LeftMouseDragged
+            | NSEventMask::RightMouseDragged
+            | NSEventMask::OtherMouseDragged;
+        let global = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(mask, &global)?;
+        // SAFETY: the block returns the event it was given, a valid pointer.
+        let local = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &local) };
+        let Some(local) = local else {
+            // SAFETY: `global` is what `addGlobalMonitor` returned.
+            unsafe { NSEvent::removeMonitor(&global) };
+            return None;
+        };
+        Some(Self { global, local })
+    }
+}
+
+impl Drop for EdgeMonitors {
+    fn drop(&mut self) {
+        // SAFETY: both are what the add methods returned, removed once.
+        unsafe {
+            NSEvent::removeMonitor(&self.global);
+            NSEvent::removeMonitor(&self.local);
+        }
+    }
+}
+
+impl MacosDock {
+    /// A never-key, mouse-transparent window with no shadow, ordered out: the
+    /// style of the ghost frame and of the hover card.
+    fn configure_overlay(&self, window: &Window, level: isize, capture_hidden: bool) {
+        let Some(ns) = ns_window(window) else {
+            return;
+        };
+        ns.setLevel(level);
+        ns.setCollectionBehavior(
+            NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::FullScreenAuxiliary
+                | NSWindowCollectionBehavior::IgnoresCycle,
+        );
+        ns.setHasShadow(false);
+        // Clicks go through the window to whatever is below it, for its whole life.
+        ns.setIgnoresMouseEvents(true);
+        self.set_capture_hidden(window, capture_hidden);
+        ns.orderOut(None);
+    }
+}
+
+/// `mask` without the titled and full-size-content bits, which give a window
+/// rounded corners; every other bit (such as the non-activating panel one) stays.
+fn dock_style_mask(mask: NSWindowStyleMask) -> NSWindowStyleMask {
+    mask & !(NSWindowStyleMask::Titled | NSWindowStyleMask::FullSizeContentView)
 }
 
 impl DockWindowPlatform for MacosDock {
@@ -32,6 +330,12 @@ impl DockWindowPlatform for MacosDock {
                 button.setHidden(true);
             }
         }
+        // GPUI builds a titleless pop-up still with a Titled mask, and macOS
+        // rounds the corners of a titled window, which clips the flare tip
+        // that sits in the window's top screen-side corner. Drop Titled and
+        // FullSizeContentView so the window is square; the frame and content
+        // rect are then identical.
+        ns.setStyleMask(dock_style_mask(ns.styleMask()));
         ns.setLevel(options.level);
         ns.setCollectionBehavior(
             NSWindowCollectionBehavior::CanJoinAllSpaces
@@ -83,21 +387,52 @@ impl DockWindowPlatform for MacosDock {
         ns.sharingType() == wanted
     }
 
-    fn configure_ghost(&self, window: &Window, capture_hidden: bool) {
-        let Some(ns) = ns_window(window) else {
-            return;
+    fn other_app_fullscreen(&self, display: gpui::DisplayId) -> Option<bool> {
+        // A GPUI display id is the `CGDirectDisplayID`.
+        let display = window_list::display_rect(u64::from(display) as u32);
+        let windows = window_list::on_screen()?;
+        Some(fullscreen::covers_display(
+            &windows,
+            display,
+            std::process::id() as i32,
+        ))
+    }
+
+    fn observe_fullscreen(&self, notify: Box<dyn Fn() + Send + Sync>) -> Option<Box<dyn Any>> {
+        // The workspace center, not the default one: both notifications are
+        // posted there. A full screen starts with a Space change, and ends
+        // with one or with the full-screen app being replaced by another.
+        let center = NSWorkspace::sharedWorkspace().notificationCenter();
+        let notify: Arc<dyn Fn() + Send + Sync> = Arc::from(notify);
+        let queue = NSOperationQueue::mainQueue();
+        let mut tokens = Vec::new();
+        // SAFETY: both names are framework constants.
+        let names = unsafe {
+            [
+                NSWorkspaceActiveSpaceDidChangeNotification,
+                NSWorkspaceDidActivateApplicationNotification,
+            ]
         };
-        ns.setLevel(PANEL_LEVEL);
-        ns.setCollectionBehavior(
-            NSWindowCollectionBehavior::CanJoinAllSpaces
-                | NSWindowCollectionBehavior::FullScreenAuxiliary
-                | NSWindowCollectionBehavior::IgnoresCycle,
-        );
-        ns.setHasShadow(false);
-        // Clicks go through the ghost to whatever is below it, for its whole life.
-        ns.setIgnoresMouseEvents(true);
-        self.set_capture_hidden(window, capture_hidden);
-        ns.orderOut(None);
+        for name in names {
+            let notify = Arc::clone(&notify);
+            let block = RcBlock::new(move |_: NonNull<NSNotification>| notify());
+            // SAFETY: the block only calls `notify`, which is `Send + Sync`,
+            // and the main queue runs it on the main thread.
+            let token = unsafe {
+                center.addObserverForName_object_queue_usingBlock(
+                    Some(name),
+                    None,
+                    Some(&queue),
+                    &block,
+                )
+            };
+            tokens.push(token);
+        }
+        Some(Box::new(Observation { center, tokens }))
+    }
+
+    fn configure_ghost(&self, window: &Window, capture_hidden: bool) {
+        self.configure_overlay(window, GHOST_LEVEL, capture_hidden);
     }
 
     fn set_visible(&self, window: &Window, visible: bool) {
@@ -105,7 +440,9 @@ impl DockWindowPlatform for MacosDock {
             return;
         };
         if visible {
-            // In front without becoming key or activating the app.
+            // In front within its level, without becoming key or activating the
+            // app. The shape window's level is below the dock and the panel, so
+            // this never raises it over either.
             ns.orderFrontRegardless();
         } else {
             ns.orderOut(None);
@@ -134,5 +471,125 @@ impl DockWindowPlatform for MacosDock {
             area.origin.y + area.size.height - f64::from(y) - height,
         ));
         true
+    }
+
+    fn configure_hover_card(&self, window: &Window, capture_hidden: bool) {
+        self.configure_overlay(window, DOCK_LEVEL, capture_hidden);
+    }
+
+    fn show_context_menu(
+        &self,
+        window: &Window,
+        at: Point<Pixels>,
+        items: &[DockMenuItem],
+        on_pick: Box<dyn FnOnce(&str)>,
+    ) -> bool {
+        let (Some(ns), Some(mtm)) = (ns_window(window), MainThreadMarker::new()) else {
+            return false;
+        };
+        // `at` is in the window's top-left space; the menu wants screen
+        // coordinates, which run up from the bottom of the global space.
+        let frame = ns.frame();
+        let location = NSPoint::new(
+            frame.origin.x + f64::from(at.x.as_f32()),
+            frame.origin.y + frame.size.height - f64::from(at.y.as_f32()),
+        );
+        let pick = Rc::new(RefCell::new(Some(on_pick)));
+        let run: Rc<dyn Fn(&str)> = Rc::new(move |id| {
+            if let Some(on_pick) = pick.borrow_mut().take() {
+                on_pick(id);
+            }
+        });
+        let menu = NSMenu::new(mtm);
+        menu.setAutoenablesItems(false);
+        for item in items {
+            menu.addItem(&DockMenuEntry::new(mtm, item.title, item.id, run.clone()));
+        }
+        // The menu tracks events in a loop of its own and returns when it
+        // closes. The caller is inside a GPUI update, so the loop starts from
+        // the main queue, where no update is on the stack.
+        let menu = Cell::new(Some(menu));
+        let block = RcBlock::new(move || {
+            if let Some(menu) = menu.take() {
+                let _ = menu.popUpMenuPositioningItem_atLocation_inView(None, location, None);
+            }
+        });
+        // SAFETY: the block runs on the main queue, the thread that built the
+        // menu and the items it captures.
+        unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&block) };
+        true
+    }
+
+    fn hides_when_tucked(&self) -> bool {
+        true
+    }
+
+    fn display_global(&self, display: gpui::DisplayId) -> Option<(Rect, f32)> {
+        // A GPUI display id is the `CGDirectDisplayID`; its global rect has a
+        // top-left origin.
+        let rect = window_list::display_rect(u64::from(display) as u32);
+        Some((rect, window_list::primary_height() as f32))
+    }
+
+    fn observe_screens(&self, notify: Box<dyn Fn() + Send + Sync>) -> Option<Box<dyn Any>> {
+        // `NSApplicationDidChangeScreenParametersNotification` is posted for a
+        // rearrangement and a primary change too, which GPUI's own display
+        // observer does not report (its bounds origin is always 0).
+        let center = NSNotificationCenter::defaultCenter();
+        let queue = NSOperationQueue::mainQueue();
+        let block = RcBlock::new(move |_: NonNull<NSNotification>| notify());
+        // SAFETY: the name is a framework constant, and the block only calls
+        // `notify`, which is `Send + Sync`, on the main queue.
+        let token = unsafe {
+            center.addObserverForName_object_queue_usingBlock(
+                Some(NSApplicationDidChangeScreenParametersNotification),
+                None,
+                Some(&queue),
+                &block,
+            )
+        };
+        Some(Box::new(Observation {
+            center,
+            tokens: vec![token],
+        }))
+    }
+
+    fn pointer_in(&self, display: gpui::DisplayId, rect: Rect) -> Option<bool> {
+        let (global, primary_h) = self.display_global(display)?;
+        let zone = EdgeZone::from_display(rect, global, f64::from(primary_h));
+        let at = NSEvent::mouseLocation();
+        Some(zone.contains(at.x, at.y))
+    }
+
+    fn watch_edge(
+        &self,
+        display: gpui::DisplayId,
+        zone: Rect,
+        notify: Rc<dyn Fn(Transition)>,
+    ) -> Option<Box<dyn Any>> {
+        // Converted once here, not per event.
+        let (global, primary_h) = self.display_global(display)?;
+        let zone = EdgeZone::from_display(zone, global, f64::from(primary_h));
+        let monitors = EdgeMonitors::install(zone, notify)?;
+        Some(Box::new(monitors))
+    }
+}
+
+#[cfg(test)]
+mod style_mask_tests {
+    use super::*;
+
+    #[test]
+    fn the_dock_style_mask_drops_titled_and_full_size_content_and_keeps_the_rest() {
+        let nonactivating = NSWindowStyleMask::from_bits_retain(1 << 7);
+        let mask = NSWindowStyleMask::Titled
+            | NSWindowStyleMask::FullSizeContentView
+            | NSWindowStyleMask::Closable
+            | nonactivating;
+        let out = dock_style_mask(mask);
+        assert!(!out.contains(NSWindowStyleMask::Titled));
+        assert!(!out.contains(NSWindowStyleMask::FullSizeContentView));
+        assert!(out.contains(NSWindowStyleMask::Closable));
+        assert!(out.contains(nonactivating));
     }
 }

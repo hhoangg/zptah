@@ -19,6 +19,8 @@ mod chief_desktops_ui;
 mod chief_history;
 mod chief_main;
 mod dock_feed;
+mod dock_menu;
+pub(crate) use dock_menu::{ShowDockSettings, bring_app_forward};
 #[cfg(test)]
 mod dock_panel_tests;
 #[cfg(test)]
@@ -159,6 +161,12 @@ pub(crate) struct NodePathChanged(pub String);
 /// The tray item "Show/Hide Agent Dock" asked for the dock preference to become this value; the
 /// shell stores it and tells Settings.
 pub(crate) struct AgentDockToggled(pub bool);
+/// The Agent Dock was dragged along its edge: the shell stores the offset (0..=1) for that
+/// display (found again by uuid or bounds).
+pub(crate) struct AgentDockMoved {
+    pub display: crate::agent_dock::displays::DisplayKey,
+    pub offset: f32,
+}
 /// A Mono's chat has opened, so a paired phone can follow it.
 pub(crate) struct ChatOpened;
 pub(crate) use host::{CLOUD_ACCOUNT_NEEDS_TOKEN, workflow_account_check};
@@ -323,6 +331,8 @@ pub(crate) struct Monos {
     activity: Option<(String, Entity<crate::transcript::TranscriptView>)>,
     activity_turn: Option<usize>,
     rail_ids: Vec<String>,
+    /// The "Hidden" group under the sidebar rail is expanded.
+    hidden_open: bool,
     running: HashMap<i64, RunningHabit>,
     active_run: Option<i64>,
     completion_work: HashSet<(String, host::Batch)>,
@@ -344,6 +354,9 @@ pub(crate) struct Monos {
     failed_reports: HashSet<String>,
     /// The Agent Dock controller, alive only while the dock is on.
     dock: Option<Entity<crate::agent_dock::AgentDock>>,
+    /// What the user has seen of each failed Mono (spec 6.2.1). It lives here, not in the
+    /// dock, so turning the dock off and on does not bring old dots back. In memory only.
+    failed_seen: std::cell::RefCell<crate::agent_dock::feed::Failures>,
     /// The one floating panel the dock owns (8.3): reused by every seat, kept
     /// hidden after a close.
     dock_panel: Option<gpui::WindowHandle<floating::Floating>>,
@@ -402,6 +415,7 @@ impl EventEmitter<NeedEventSources> for Monos {}
 impl EventEmitter<ShowEmojiLibrary> for Monos {}
 impl EventEmitter<NodePathChanged> for Monos {}
 impl EventEmitter<AgentDockToggled> for Monos {}
+impl EventEmitter<AgentDockMoved> for Monos {}
 impl EventEmitter<ChatOpened> for Monos {}
 impl Monos {
     #[cfg(test)]
@@ -489,6 +503,15 @@ impl Monos {
     pub(crate) fn toggle_agent_dock(&mut self, cx: &mut Context<Self>) {
         let on = self.prefs.dock.toggled();
         cx.emit(AgentDockToggled(on));
+    }
+    /// The dock was dragged: the shell stores the offset for that display.
+    pub(crate) fn dock_moved(
+        &mut self,
+        display: crate::agent_dock::displays::DisplayKey,
+        offset: f32,
+        cx: &mut Context<Self>,
+    ) {
+        cx.emit(AgentDockMoved { display, offset });
     }
     /// The tray's Quit: the window's own quit path, so busy terminals and unsaved
     /// files are asked about. The window is shown first so the dialog is seen.
@@ -847,6 +870,7 @@ impl Monos {
             activity: None,
             activity_turn: None,
             rail_ids: Vec::new(),
+            hidden_open: false,
             running: HashMap::new(),
             active_run: None,
             completion_work: HashSet::new(),
@@ -861,6 +885,7 @@ impl Monos {
             persisted_messages,
             failed_reports: HashSet::new(),
             dock: None,
+            failed_seen: Default::default(),
             dock_panel: None,
             dock_panel_opening: false,
             dock_panel_request: None,
@@ -1700,7 +1725,7 @@ impl Monos {
                     });
                     if let Err(error) = view.update(cx, |v, cx| v.mono_post(role, text, cx)) {
                         self.error = Some(error);
-                        self.failed_reports.insert(id.into());
+                        self.report_failed(id);
                         failed.push(report);
                     } else if let Some(body) = body {
                         let session = view.read(cx).summary.id;
@@ -1818,6 +1843,8 @@ impl Monos {
         if !self.prefs.monos || self.identity_for(id).is_none() {
             return;
         }
+        // Looking at the Mono in the main window clears its failed dot (6.2.1).
+        self.acknowledge_dock_failures(id, cx);
         if self.active.as_deref() != Some(id) {
             self.save_open_file(cx);
             self.pause_changes(cx);
@@ -1981,10 +2008,11 @@ impl Monos {
             .roster
             .monos
             .iter()
-            .filter(|m| project.as_ref().is_none_or(|p| m.works_on(p)))
+            .filter(|m| !m.hidden && project.as_ref().is_none_or(|p| m.works_on(p)))
             .cloned()
             .collect();
         self.rail_ids = roster.iter().map(|m| m.id.clone()).collect();
+        let hidden = self.hidden_group(project.as_ref(), compact, cx);
         for mono in &roster {
             self.rail_bounds.entry(mono.id.clone()).or_default();
         }
@@ -2254,6 +2282,7 @@ impl Monos {
                         }),
                     )
             }))
+            .children(hidden)
             // MonoRailSection owns its menu and background dialog; the Mono
             // view paints them instead while it is open.
             .when(self.current().is_none(), |d| {
@@ -2261,6 +2290,66 @@ impl Monos {
                     .children(self.background_modal())
             })
             .into_any_element()
+    }
+    /// The "Hidden" group under the rail: the way back to a Mono that is hidden from the
+    /// sidebar and the dock, so it can be opened and shown again from its settings.
+    pub(crate) fn hidden_group(
+        &mut self,
+        project: Option<&String>,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let hidden: Vec<Mono> = self
+            .roster
+            .monos
+            .iter()
+            .filter(|m| m.hidden && project.is_none_or(|p| m.works_on(p)))
+            .cloned()
+            .collect();
+        if compact || hidden.is_empty() {
+            return None;
+        }
+        let open = self.hidden_open;
+        let row = |id: String, label: String| {
+            div()
+                .id(SharedString::from(id.clone()))
+                .debug_selector(move || id.clone())
+                .role(Role::Button)
+                .aria_label(label.clone())
+                .h(px(28.))
+                .px_2()
+                .ml(px(6.))
+                .mr_2()
+                .rounded_md()
+                .flex()
+                .items_center()
+                .text_size(px(13.))
+                .text_color(content(0.5))
+                .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
+                .child(label)
+        };
+        Some(
+            div()
+                .child(
+                    row(
+                        "mono-hidden-toggle".into(),
+                        format!("Hidden ({})", hidden.len()),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.hidden_open = !this.hidden_open;
+                        cx.notify();
+                    })),
+                )
+                .children(open.then(|| {
+                    div().children(hidden.into_iter().map(|mono| {
+                        let id = mono.id.clone();
+                        row(format!("mono-hidden-{id}"), mono.label())
+                            .pl_4()
+                            .on_click(cx.listener(move |this, _, w, cx| this.open(&id, w, cx)))
+                    }))
+                }))
+                .into_any_element(),
+        )
     }
     pub(crate) fn title_tab(&self, id: &str, width: f32, cx: &Context<Self>) -> Option<AnyElement> {
         self.identity_for(id).map(|mono| {

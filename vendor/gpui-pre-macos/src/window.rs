@@ -26,12 +26,13 @@ use cocoa::{
 use dispatch2::DispatchQueue;
 use gpui::{
     AnyWindowHandle, BackgroundExecutor, Bounds, Capslock, CursorStyle, ExternalDragPayload,
-    ExternalPaths, FileDropEvent, ForegroundExecutor, FrameRequestSource, KeyDownEvent, Keystroke,
-    Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, PlatformAtlas, PlatformDisplay, PlatformFrameSignal, PlatformInput,
-    PlatformInputHandler, PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions,
-    SharedString, Size, SystemWindowTab, WindowAppearance, WindowBackgroundAppearance,
-    WindowBounds, WindowControlArea, WindowKind, WindowParams, WindowVisibility, point, px, size,
+    ExternalPaths, FileDropEvent, ForegroundExecutor, FrameLoop, FrameRequestSource, KeyDownEvent,
+    Keystroke, LinkAction, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, PlatformAtlas, PlatformDisplay, PlatformFrameSignal,
+    PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton, PromptLevel,
+    RequestFrameOptions, SharedString, Size, SystemWindowTab, WindowAppearance,
+    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowKind, WindowParams,
+    WindowVisibility, point, px, size,
 };
 #[cfg(any(test, feature = "test-support"))]
 use image::RgbaImage;
@@ -721,35 +722,6 @@ impl FrameTicks {
     }
 }
 
-/// Monocode: frames GPUI has asked for, and how many a delivered frame has
-/// answered. GPUI wakes the platform only when a window turns dirty, so a
-/// demand nothing answers gets no second wakeup.
-#[derive(Clone, Default)]
-struct FrameDemand {
-    raised: Arc<AtomicU64>,
-    answered: Arc<AtomicU64>,
-}
-
-impl FrameDemand {
-    fn raise(&self) {
-        self.raised.fetch_add(1, Ordering::AcqRel);
-    }
-
-    fn raised(&self) -> u64 {
-        self.raised.load(Ordering::Acquire)
-    }
-
-    /// Takes `raised` from before a frame ran: a demand raised during the
-    /// frame, such as an animation asking for the next one, stays open.
-    fn answer(&self, raised: u64) {
-        self.answered.store(raised, Ordering::Release);
-    }
-
-    fn is_answered(&self, raised: u64) -> bool {
-        self.answered.load(Ordering::Acquire) == raised
-    }
-}
-
 struct MacWindowState {
     handle: AnyWindowHandle,
     foreground_executor: ForegroundExecutor,
@@ -764,7 +736,7 @@ struct MacWindowState {
     frame_ticks: FrameTicks,
     /// Set while a task is watching for, or restarting, stalled frames.
     frame_recovery: Arc<AtomicBool>,
-    frame_demand: FrameDemand,
+    frame_demand: FrameLoop,
     /// When AppKit last drew the layer through `displayLayer:`.
     last_native_draw: Option<Instant>,
     /// Monocode: what the frame loop did after the latest file drop.
@@ -947,11 +919,44 @@ impl MacWindowState {
     // thumbnail is dropped onto the window), leaving it without frames until
     // something resized it. A window already subscribed on its screen is left
     // alone instead of churning the shared display link.
+    //
+    // Local patch (zptah): the display link now also stops while the window has
+    // no open frame demand (see `step`), so this reports to `frame_demand`
+    // whether the window ended up subscribed. A start a demand asked for that
+    // did not succeed (hidden window, no screen) is then asked for again by the
+    // next demand, and the stalled-frame watcher keeps retrying meanwhile.
     fn start_display_link(&mut self) {
-        if !self.is_occlusion_visible() {
+        if self.is_occlusion_visible() {
+            self.subscribe_frames();
+        }
+        self.report_failed_start();
+    }
+
+    /// Local patch (zptah): starts the link for a new frame demand. Unlike
+    /// `start_display_link` it also serves the frontmost window that AppKit
+    /// reports occluded (screenshot overlay, dragged thumbnail), the one
+    /// `restart_stalled_frames` revives; otherwise every interaction would
+    /// wait for the stall watcher.
+    fn start_display_link_for_demand(&mut self) {
+        if self.closed.load(Ordering::Acquire) {
+            self.frame_demand.start_failed();
             return;
         }
-        self.subscribe_frames();
+        if self.should_draw_frames() {
+            self.subscribe_frames();
+        }
+        self.report_failed_start();
+    }
+
+    fn report_failed_start(&mut self) {
+        if self
+            .frame_source
+            .as_ref()
+            .and_then(WindowFrameSource::display_id)
+            .is_none()
+        {
+            self.frame_demand.start_failed();
+        }
     }
 
     /// Subscribes the window to its screen's display link.
@@ -968,11 +973,17 @@ impl MacWindowState {
             .frame_source
             .get_or_insert_with(|| WindowFrameSource::new(data, step));
         if frame_source.display_id() == Some(display_id) {
+            // Local patch (zptah): keep the frame loop's view of the link true.
+            self.frame_demand.link_started();
             return;
         }
         match frame_source.start(display_id) {
             // Give the new subscription a full stall period to deliver.
-            Ok(()) => self.frame_ticks.tick(),
+            Ok(()) => {
+                self.frame_ticks.tick();
+                // Local patch (zptah): keep the frame loop's view of the link true.
+                self.frame_demand.link_started();
+            }
             Err(error) => {
                 log::error!("could not start frames for display {display_id}: {error:#}");
             }
@@ -1122,6 +1133,8 @@ impl MacWindowState {
         if let Some(frame_source) = self.frame_source.as_mut() {
             frame_source.stop();
         }
+        // Local patch (zptah): keep the frame loop's view of the link true.
+        self.frame_demand.link_stopped();
     }
 
     fn is_occlusion_visible(&self) -> bool {
@@ -1132,23 +1145,30 @@ impl MacWindowState {
         }
     }
 
-    /// Resubscribes a window whose frames stopped arriving, unless it should
-    /// not be drawing at all.
-    fn restart_stalled_frames(&mut self) {
-        // Monocode: count for the UI stall watchdog.
-        STALLED_RESTARTS.fetch_add(1, Ordering::Relaxed);
-        // The active app's main window is on screen whatever the occlusion
-        // state says, and is exactly the window the user is waiting on. Key
-        // alone misses it: the screenshot thumbnail holds key status while it
-        // is dragged onto the window, and the capture overlay reports the
-        // window occluded.
+    /// Whether the window should get frames: it is visible, or it is the
+    /// active app's main window.
+    ///
+    /// The active app's main window is on screen whatever the occlusion
+    /// state says, and is exactly the window the user is waiting on. Key
+    /// alone misses it: the screenshot thumbnail holds key status while it
+    /// is dragged onto the window, and the capture overlay reports the
+    /// window occluded.
+    fn should_draw_frames(&self) -> bool {
         let frontmost = unsafe {
             let app = NSApplication::sharedApplication(nil);
             let active: BOOL = msg_send![app, isActive];
             let main: BOOL = msg_send![self.native_window, isMainWindow];
             active == YES && (main == YES || self.native_window.isKeyWindow() == YES)
         };
-        if !frontmost && !self.is_occlusion_visible() {
+        frontmost || self.is_occlusion_visible()
+    }
+
+    /// Resubscribes a window whose frames stopped arriving, unless it should
+    /// not be drawing at all.
+    fn restart_stalled_frames(&mut self) {
+        // Monocode: count for the UI stall watchdog.
+        STALLED_RESTARTS.fetch_add(1, Ordering::Relaxed);
+        if !self.should_draw_frames() {
             return;
         }
         self.stop_display_link();
@@ -1397,7 +1417,7 @@ impl MacWindow {
                 frame_source: None,
                 frame_ticks: FrameTicks::new(),
                 frame_recovery: Arc::new(AtomicBool::new(false)),
-                frame_demand: FrameDemand::default(),
+                frame_demand: FrameLoop::default(),
                 last_native_draw: None,
                 drop_probe: None,
                 unshown_since: None,
@@ -1732,7 +1752,7 @@ impl Drop for MacWindow {
 async fn watch_frames(
     window: Weak<Mutex<MacWindowState>>,
     ticks: FrameTicks,
-    demand: FrameDemand,
+    demand: FrameLoop,
     watching: Arc<AtomicBool>,
     executor: BackgroundExecutor,
 ) {
@@ -1776,6 +1796,38 @@ async fn watch_frames(
         executor.timer(retry).await;
         retry = (retry * 2).min(MAX_FRAME_RETRY);
     }
+}
+
+/// Local patch (zptah): starts a display link that `step` stopped because the
+/// window was idle, after `FrameLoop::raise` reported a new demand.
+///
+/// Invalidation can happen inside an AppKit callback that already holds the
+/// window state, so the start is tried without blocking and otherwise left to
+/// a fresh main-thread task, like the stalled-frame watcher. Starting is
+/// idempotent: a window already subscribed on its screen is left alone, and a
+/// hidden or screenless one reports `start_failed` so the next demand asks again
+/// (the watcher retries it meanwhile).
+fn start_link_for_demand(window: &Weak<Mutex<MacWindowState>>, executor: &ForegroundExecutor) {
+    fn start(state: &mut MacWindowState) {
+        state.start_display_link_for_demand();
+    }
+
+    let Some(strong) = window.upgrade() else {
+        return;
+    };
+    if let Some(mut lock) = strong.try_lock() {
+        start(&mut lock);
+        return;
+    }
+    drop(strong);
+    let window = window.clone();
+    executor
+        .spawn(async move {
+            if let Some(state) = window.upgrade() {
+                start(&mut state.lock());
+            }
+        })
+        .detach();
 }
 
 /// Calls `f` if the window is not closed.
@@ -2402,7 +2454,13 @@ impl PlatformWindow for MacWindow {
         let window = Arc::downgrade(&self.0);
         drop(state);
         Some(Rc::new(move || {
-            demand.raise();
+            // Local patch (zptah): `step` stops the display link once a window
+            // is idle, so a demand raised while it is stopped must start it
+            // again. `raise` asks for that once per stop, so a window that is
+            // already running (animating) pays one lock and nothing else.
+            if demand.raise() == LinkAction::Start {
+                start_link_for_demand(&window, &executor);
+            }
             if watching.swap(true, Ordering::AcqRel) {
                 return;
             }
@@ -3846,7 +3904,16 @@ extern "C" fn step(view: *mut c_void) {
         log_slow_main("drawing a frame", started);
         let mut lock = window_state.lock();
         lock.request_frame_callback = Some(callback);
-        lock.frame_demand.answer(raised);
+        // Local patch (zptah): a display link that ticks every vsync while
+        // nothing is dirty costs a main-thread wakeup per refresh (about 0.5%
+        // CPU at 120 Hz for an idle window). Once this frame has answered every
+        // demand and none was raised while it ran, stop the link. A demand
+        // raised later restarts it through the frame waker (`frame_waker`).
+        // Only this vsync-delivered frame stops the link: `windowDidBecomeKey:`
+        // and `displayLayer:` answer with `answer`, which never does.
+        if lock.frame_demand.finish_frame(raised) == LinkAction::Stop {
+            lock.stop_display_link();
+        }
     }
 }
 
@@ -4239,7 +4306,10 @@ async fn synthetic_drag(
         }
         if let Some(mut callback) = lock.event_callback.take() {
             drop(lock);
-            callback(PlatformInput::MouseMove(event.clone()));
+            callback(PlatformInput::MouseMove(MouseMoveEvent {
+                synthetic: true,
+                ..event.clone()
+            }));
             window_state.lock().event_callback = Some(callback);
         }
     }
@@ -4635,22 +4705,5 @@ mod tests {
     #[test]
     fn display_id_for_screen_returns_none_for_null_screen() {
         assert_eq!(display_id_for_screen(nil), None);
-    }
-
-    #[test]
-    fn frame_demand_stays_open_until_a_frame_answers_it() {
-        let demand = FrameDemand::default();
-        assert!(demand.is_answered(demand.raised()));
-
-        demand.raise();
-        assert!(!demand.is_answered(demand.raised()));
-
-        let before_frame = demand.raised();
-        demand.raise();
-        demand.answer(before_frame);
-        assert!(!demand.is_answered(demand.raised()));
-
-        demand.answer(demand.raised());
-        assert!(demand.is_answered(demand.raised()));
     }
 }

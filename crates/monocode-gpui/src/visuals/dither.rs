@@ -77,24 +77,6 @@ pub(crate) struct Sheet {
 /// Where a view keeps its `Sheet` between frames.
 pub(crate) type Sheets = std::rc::Rc<std::cell::RefCell<Option<Sheet>>>;
 
-#[cfg(test)]
-impl Sheet {
-    pub(crate) fn image(&self) -> std::sync::Arc<gpui::RenderImage> {
-        self.image.clone()
-    }
-}
-
-/// Frees the image a view holds, when the view is going away: the atlas keeps a
-/// tile until it is dropped explicitly.
-pub(crate) fn release_sheet(slot: &Sheets, cx: &mut App) {
-    if let Some(old) = slot.borrow_mut().take() {
-        // Deferred: a window being updated (Back, Escape) is out of `cx`'s
-        // window list, and `drop_image` would miss its atlas.
-        let image = old.image;
-        cx.defer(move |cx| cx.drop_image(image, None));
-    }
-}
-
 /// Whether `paint_inked` can draw `color` here: opaque, on a whole-number scale.
 pub(crate) fn sheetable(color: Hsla, window: &Window) -> bool {
     let scale = window.scale_factor();

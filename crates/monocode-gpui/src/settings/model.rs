@@ -596,12 +596,6 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "api token tasks spaces workspace connect",
     ),
     (
-        "ticket-scoring",
-        Section::Inbox,
-        "Ticket scoring",
-        "contributors leaderboard clickup ai runner claude code anthropic api key model haiku opus",
-    ),
-    (
         "linear",
         Section::Inbox,
         "Linear",
@@ -632,10 +626,28 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "dock scale bigger smaller seats",
     ),
     (
+        "agent-dock-autohide",
+        Section::AgentDock,
+        "Agent Dock auto-hide",
+        "dock hide tuck edge strip hover pointer away",
+    ),
+    (
+        "agent-dock-edge-strip",
+        Section::AgentDock,
+        "Agent Dock edge strip",
+        "dock hidden tucked strip edge show reveal",
+    ),
+    (
         "agent-dock-reset",
         Section::AgentDock,
         "Reset Agent Dock position",
         "reset position dock move drag default middle",
+    ),
+    (
+        "agent-dock-monos",
+        Section::AgentDock,
+        "Agent Dock seats",
+        "seats seat monos mono list sidebar",
     ),
     (
         "show-archived",
@@ -740,6 +752,24 @@ mod tests {
                     .iter()
                     .all(|r| r.section != Section::AgentDock),
                 "{query}: hidden where it does not"
+            );
+        }
+        // The Seats row is found by its own name and its words, and only where
+        // the dock exists.
+        for query in ["seats", "seat", "agent dock seats"] {
+            let found = search_on(query, "X11", true);
+            assert!(
+                found
+                    .iter()
+                    .any(|r| r.section == Section::AgentDock
+                        && r.setting == Some("agent-dock-monos")),
+                "{query}: {found:?}"
+            );
+            assert!(
+                search_on(query, "X11", false)
+                    .iter()
+                    .all(|r| r.setting != Some("agent-dock-monos")),
+                "{query}: hidden where the dock does not exist"
             );
         }
         let page = search_on("agent dock", "X11", true)

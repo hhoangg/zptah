@@ -172,6 +172,9 @@ impl TranscriptView {
             StartPhase::Starting if !cx.reduce_motion() => crate::activity::shimmer(
                 headline.clone(),
                 now.saturating_sub(record.started_at) as f32 / 1000.,
+                cx.entity_id(),
+                0u8,
+                cx,
             ),
             StartPhase::Failed => div()
                 .text_color(danger_color())

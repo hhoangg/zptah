@@ -376,6 +376,32 @@ thread_local! {
     static CURRENT_ELEMENT_ARENA: Cell<Option<*const RefCell<Arena>>> = const { Cell::new(None) };
 }
 
+/// Where a pointer that just left a window of `size` is remembered. A point on
+/// the window's own edge or inside it (the platform reports an exit at the edge
+/// the pointer crossed, `0` on the top and left sides) would still hit-test as
+/// inside, because bounds include their near edges. Such a point moves one
+/// pixel past the nearest edge; a point already outside stays.
+fn position_outside(position: Point<Pixels>, size: Size<Pixels>) -> Point<Pixels> {
+    let (x, y) = (position.x, position.y);
+    if x < px(0.) || y < px(0.) || x >= size.width || y >= size.height {
+        return position;
+    }
+    let to_left = x;
+    let to_top = y;
+    let to_right = size.width - x;
+    let to_bottom = size.height - y;
+    let nearest = to_left.min(to_top).min(to_right).min(to_bottom);
+    if nearest == to_left {
+        point(px(-1.), y)
+    } else if nearest == to_top {
+        point(x, px(-1.))
+    } else if nearest == to_right {
+        point(size.width, y)
+    } else {
+        point(x, size.height)
+    }
+}
+
 /// Whether a window draw is currently in progress on this thread.
 ///
 /// This holds exactly while an `ElementArenaScope` is active: nested scopes
@@ -1829,6 +1855,12 @@ impl Window {
                 if draw_in_progress() {
                     log::warn!("deferring re-entrant window draw request");
                     deferred_force_render |= request_frame_options.force_render;
+                    // Local patch (zptah): the comment above relies on the
+                    // platform delivering another request. The macOS display
+                    // link stops once a frame leaves no demand open, so ask
+                    // for one explicitly. `wake_platform` only reads the
+                    // invalidator's own state, which is safe during a draw.
+                    invalidator.wake_platform();
                     #[cfg(feature = "profiler")]
                     profiler::journal::record_reentrant_frame_skipped(window_id, Instant::now());
                     return;
@@ -1910,9 +1942,10 @@ impl Window {
                 // Keep presenting if input was recently arriving at a high rate (>= 60fps).
                 // Once high-rate input is detected, we sustain presentation for 1 second
                 // to prevent display underclocking during active input.
+                let high_rate_input = input_rate_tracker.borrow_mut().is_high_rate();
                 let needs_present = request_frame_options.require_presentation
                     || needs_present.get()
-                    || input_rate_tracker.borrow_mut().is_high_rate();
+                    || high_rate_input;
 
                 let should_draw = invalidator.is_dirty() || force_render;
                 if should_draw {
@@ -1949,6 +1982,15 @@ impl Window {
                         }
                     })
                     .log_err();
+
+                // Local patch (zptah): the presentation sustained above is
+                // only delivered while the platform keeps requesting frames,
+                // and the macOS display link stops after the first frame that
+                // leaves no demand open. Keep it running for as long as input
+                // arrives at a high rate; it then stops by itself.
+                if high_rate_input {
+                    invalidator.wake_platform();
+                }
 
                 // Platforms that stop requesting frames for idle windows only
                 // deliver another request after a wakeup. If demand remains
@@ -5732,6 +5774,14 @@ impl Window {
                 PlatformInput::MousePressure(mouse_pressure)
             }
             PlatformInput::MouseExited(mouse_exited) => {
+                // Monocode: remember where the pointer left. Without it every
+                // later draw hit-tests the stale last in-window position, which
+                // sets hover again right after the exit cleared it.
+                //
+                // A pointer that leaves across the top or left edge is reported
+                // at 0 on that axis, which `Bounds::contains` counts as inside
+                // (only the far edges are exclusive), so it is pushed out.
+                self.mouse_position = position_outside(mouse_exited.position, self.viewport_size);
                 self.modifiers = mouse_exited.modifiers;
                 PlatformInput::MouseExited(mouse_exited)
             }
@@ -5768,6 +5818,7 @@ impl Window {
                     PlatformInput::MouseMove(MouseMoveEvent {
                         position,
                         pressed_button: Some(MouseButton::Left),
+                        synthetic: false,
                         modifiers: Modifiers::default(),
                     })
                 }
@@ -5776,6 +5827,7 @@ impl Window {
                     PlatformInput::MouseMove(MouseMoveEvent {
                         position,
                         pressed_button: Some(MouseButton::Left),
+                        synthetic: false,
                         modifiers: Modifiers::default(),
                     })
                 }
@@ -7403,6 +7455,7 @@ impl Window {
             position,
             modifiers: self.modifiers,
             pressed_button: None,
+            synthetic: false,
         });
         let _ = self.dispatch_event(event, cx);
     }
@@ -8831,6 +8884,7 @@ mod tests {
                     MouseMoveEvent {
                         position: point(px(20.), px(20.)),
                         pressed_button: Some(MouseButton::Left),
+                        synthetic: false,
                         modifiers: Default::default(),
                     }
                     .to_platform_input(),
@@ -8859,6 +8913,7 @@ mod tests {
                 MouseMoveEvent {
                     position: outside_position,
                     pressed_button: Some(MouseButton::Left),
+                    synthetic: false,
                     modifiers: Default::default(),
                 }
                 .to_platform_input(),
@@ -9039,6 +9094,7 @@ mod tests {
                 MouseMoveEvent {
                     position: outside_position,
                     pressed_button: Some(MouseButton::Left),
+                    synthetic: false,
                     modifiers: Default::default(),
                 }
                 .to_platform_input(),
@@ -9076,6 +9132,7 @@ mod tests {
                 MouseMoveEvent {
                     position: outside_position,
                     pressed_button: Some(MouseButton::Left),
+                    synthetic: false,
                     modifiers: Default::default(),
                 }
                 .to_platform_input(),
@@ -9098,6 +9155,7 @@ mod tests {
                     MouseMoveEvent {
                         position: point(px(x_position), px(20.)),
                         pressed_button: Some(MouseButton::Left),
+                        synthetic: false,
                         modifiers: Default::default(),
                     }
                     .to_platform_input(),

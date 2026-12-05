@@ -55,11 +55,14 @@ mod fix_terminal;
 mod fixtures;
 mod fonts;
 mod frame_log;
+#[cfg(test)]
+mod frame_loop_tests;
 mod fs_watch;
 mod git_cache;
 mod git_credential_panel;
 mod git_gate;
 mod git_graph;
+mod git_identity_settings;
 mod git_picker;
 mod git_status;
 mod global_hotkey;
@@ -82,6 +85,8 @@ mod metal_tests;
 mod mobile;
 mod modal;
 mod monos;
+#[cfg(test)]
+mod mouse_exit_tests;
 #[cfg(target_os = "macos")]
 mod native_log;
 mod notes;
@@ -113,6 +118,7 @@ mod review;
 mod right_panel;
 mod runtime;
 mod search;
+mod sectioned_dialog;
 mod segmented;
 mod send_morph;
 mod session_mark;

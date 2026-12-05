@@ -772,7 +772,7 @@ impl Shell {
                             "Inbox" => this.open_inbox(w, cx),
                             "Notes" => this.open_notes(w, cx),
                             "Workflows" => this.open_workflows(w, cx),
-                            "Contributors" => this.open_contributors(None, None, w, cx),
+                            "Contributors" => this.open_contributors(None, w, cx),
                             _ => (),
                         }))
                 }),
@@ -1007,7 +1007,7 @@ impl Shell {
                                     workspace::AppView::Notes => this.open_notes(w, cx),
                                     workspace::AppView::Workflows => this.open_workflows(w, cx),
                                     workspace::AppView::Contributors => {
-                                        this.open_contributors(None, None, w, cx)
+                                        this.open_contributors(None, w, cx)
                                     }
                                 }
                             }

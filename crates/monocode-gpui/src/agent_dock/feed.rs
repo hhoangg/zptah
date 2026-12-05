@@ -112,19 +112,17 @@ pub(crate) fn failure_key(id: &SeatId) -> String {
     }
 }
 
-/// The seats of a snapshot with their failed flag set, Chief first.
-pub(crate) fn seat_inputs(
-    snapshot: &DockSnapshot,
-    failures: &mut Failures,
-) -> (Option<SeatInput>, Vec<SeatInput>) {
+/// Sets the failed flag of every seat of a raw snapshot (Chief and hidden Monos
+/// included) and forgets the marks of seats that left the roster.
+pub(crate) fn mark_failed(snapshot: &mut DockSnapshot, failures: &mut Failures) {
     failures.observe_reports(&snapshot.failed_reports);
-    let mut one = |seat: &SeatSnapshot| {
-        let mut input = seat.input.clone();
-        input.flags.failed = failures.failed(&failure_key(&input.id), seat);
-        input
+    let mut one = |seat: &mut SeatSnapshot| {
+        seat.input.flags.failed = failures.failed(&failure_key(&seat.input.id), seat);
     };
-    let chief = snapshot.chief.as_ref().map(&mut one);
-    let monos = snapshot.monos.iter().map(&mut one).collect();
+    if let Some(chief) = snapshot.chief.as_mut() {
+        one(chief);
+    }
+    snapshot.monos.iter_mut().for_each(&mut one);
     let live: HashSet<String> = snapshot
         .chief
         .iter()
@@ -132,7 +130,29 @@ pub(crate) fn seat_inputs(
         .map(|s| failure_key(&s.input.id))
         .collect();
     failures.retain(&live);
-    (chief, monos)
+}
+
+/// The user looked at the seat `key` of a raw snapshot: its failed dot clears
+/// until a newer failure. Does nothing when no seat has that key.
+pub(crate) fn acknowledge_seat(snapshot: &DockSnapshot, key: &str, failures: &mut Failures) {
+    failures.observe_reports(&snapshot.failed_reports);
+    if let Some(seat) = snapshot
+        .chief
+        .iter()
+        .chain(&snapshot.monos)
+        .find(|s| failure_key(&s.input.id) == key)
+    {
+        failures.acknowledge(key, seat);
+    }
+}
+
+/// The seats of a snapshot, Chief first. The failed flags are already set by
+/// [`mark_failed`].
+pub(crate) fn seat_inputs(snapshot: &DockSnapshot) -> (Option<SeatInput>, Vec<SeatInput>) {
+    (
+        snapshot.chief.as_ref().map(|s| s.input.clone()),
+        snapshot.monos.iter().map(|s| s.input.clone()).collect(),
+    )
 }
 
 /// Where the dock goes: the resolved display and the window rect in global
@@ -169,7 +189,7 @@ pub(crate) fn plan(
 mod tests {
     use super::*;
     use crate::agent_dock::displays::DisplayKey;
-    use crate::agent_dock::placement::{Edge, PADDING, SLOT};
+    use crate::agent_dock::placement::{DOCK_W, Edge, PADDING, PANEL_HEIGHT, PITCH};
     use crate::agent_dock::status::SeatFlags;
 
     fn snap(id: &str) -> SeatSnapshot {
@@ -180,6 +200,8 @@ mod tests {
                 mascot: "cat".into(),
                 color: "#000000".into(),
                 flags: SeatFlags::default(),
+                hidden: false,
+                open: false,
             },
             outbox_errors: BTreeSet::new(),
             working: false,
@@ -335,21 +357,64 @@ mod tests {
     }
 
     #[test]
-    fn seat_inputs_set_the_failed_flag_chief_first() {
+    fn mark_failed_sets_the_flag_chief_first_and_hidden_monos_too() {
         let mut f = Failures::default();
         let mut chief = snap("c");
         chief.input.id = SeatId::Chief;
-        let snapshot = DockSnapshot {
+        let mut hidden = snap("h");
+        hidden.input.hidden = true;
+        let mut snapshot = DockSnapshot {
             prefs: DockPrefs::default(),
             monos_enabled: true,
             chief: Some(chief),
-            monos: vec![snap("a"), snap("b")],
-            failed_reports: failed_set(&["b"]),
+            monos: vec![snap("a"), snap("b"), hidden],
+            failed_reports: failed_set(&["b", "h"]),
         };
-        let (chief, monos) = seat_inputs(&snapshot, &mut f);
+        mark_failed(&mut snapshot, &mut f);
+        let (chief, monos) = seat_inputs(&snapshot);
         assert!(!chief.unwrap().flags.failed);
         assert!(!monos[0].flags.failed);
         assert!(monos[1].flags.failed);
+        assert!(monos[2].flags.failed && monos[2].hidden);
+    }
+
+    #[test]
+    fn a_seen_failure_stays_seen_when_the_dock_is_rebuilt() {
+        // The marks live in one `Failures` owned by Monos: a fresh dock reads the
+        // same snapshot function and gets no old dot back.
+        let mut f = Failures::default();
+        let build = || DockSnapshot {
+            monos_enabled: true,
+            monos: vec![after_turn("a", 1, "boom")],
+            ..Default::default()
+        };
+        let mut first = build();
+        mark_failed(&mut first, &mut f);
+        assert!(first.monos[0].input.flags.failed);
+        acknowledge_seat(&first, "a", &mut f);
+        let mut again = build();
+        mark_failed(&mut again, &mut f);
+        assert!(!again.monos[0].input.flags.failed);
+        // A newer failed turn still shows.
+        let mut newer = DockSnapshot {
+            monos: vec![after_turn("a", 2, "boom")],
+            ..build()
+        };
+        mark_failed(&mut newer, &mut f);
+        assert!(newer.monos[0].input.flags.failed);
+    }
+
+    #[test]
+    fn acknowledging_an_unknown_key_does_nothing() {
+        let mut f = Failures::default();
+        let snapshot = DockSnapshot {
+            monos: vec![after_turn("a", 1, "boom")],
+            ..Default::default()
+        };
+        acknowledge_seat(&snapshot, "zzz", &mut f);
+        let mut s = snapshot.clone();
+        mark_failed(&mut s, &mut f);
+        assert!(s.monos[0].input.flags.failed);
     }
 
     fn display(id: DisplayId, primary: bool) -> DisplayInfo {
@@ -371,8 +436,8 @@ mod tests {
         let prefs = DockPrefs::default();
         let p = plan(&prefs, &[display(1, true)], Some(1), 3).unwrap();
         assert_eq!(p.display, 1);
-        assert_eq!(p.rect.w, SLOT);
-        assert_eq!(p.rect.h, 3. * SLOT + PADDING);
+        assert_eq!(p.rect.w, DOCK_W);
+        assert_eq!(p.rect.h, 3. * PITCH + PADDING);
         assert_eq!(p.rect.right(), 1000.);
         assert!(prefs.agent_dock_edge == Edge::Right);
     }
@@ -385,9 +450,9 @@ mod tests {
     }
 
     #[test]
-    fn plan_caps_the_height_at_the_work_area() {
+    fn plan_caps_the_height_at_the_panel_height() {
         let prefs = DockPrefs::default();
         let p = plan(&prefs, &[display(1, true)], Some(1), 100).unwrap();
-        assert_eq!(p.rect.h, 776.);
+        assert_eq!(p.rect.h, PANEL_HEIGHT);
     }
 }

@@ -13,7 +13,7 @@ use gpui::TestAppContext;
 fn dock_at(y: f32) -> Placement {
     Placement::Dock(DockPlacement {
         display: None,
-        panel: Rect::new(504., y, 440., 560.),
+        panel: Rect::new(560., y, 384., 560.),
         start_hidden: true,
     })
 }
@@ -81,6 +81,90 @@ fn click(dock: &Entity<AgentDock>, id: &str, cx: &mut TestAppContext) {
         )
     });
     cx.run_until_parked();
+}
+
+/// A dock window view wired to `dock` the way the app wires it: the action is
+/// handled after the mouse event is over. In GPUI the seat's click (a child)
+/// runs before the column's button-up that sends `DragEnd`.
+fn wired_view(
+    dock: &Entity<AgentDock>,
+    id: &str,
+    cx: &mut TestAppContext,
+) -> (
+    Entity<crate::agent_dock::view::DockView>,
+    gpui::VisualTestContext,
+) {
+    use crate::agent_dock::model::{SeatInput, build_presentation};
+    use crate::agent_dock::status::SeatFlags;
+    use crate::agent_dock::view::{ActionSink, DockView};
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let input = SeatInput {
+        id: SeatId::Mono(id.into()),
+        name: "a".into(),
+        mascot: "cat".into(),
+        color: "#6f84a3".into(),
+        flags: SeatFlags::default(),
+        hidden: false,
+        open: false,
+    };
+    let presentation = build_presentation(true, &[input], None);
+    let controller = dock.downgrade();
+    let sink: ActionSink = std::rc::Rc::new(move |action, cx| {
+        let controller = controller.clone();
+        cx.defer(move |cx| {
+            let _ = controller.update(cx, |dock, cx| dock.act(action, cx));
+        });
+    });
+    let (view, vcx) = cx.add_window_view(|_, _| DockView::new(sink, presentation, 1.));
+    let vcx = vcx.clone();
+    (view, vcx)
+}
+
+#[gpui::test]
+fn the_click_that_ends_a_drag_is_swallowed_once_and_the_next_one_opens_the_panel(
+    cx: &mut TestAppContext,
+) {
+    use gpui::{MouseButton, point, px};
+    let s = setup(cx);
+    let dock = placed_dock(&s, cx);
+    let (_view, mut vcx) = wired_view(&dock, &s.id, cx);
+    let selector: &'static str = Box::leak(format!("dock-seat-{}", s.id).into_boxed_str());
+    let start = vcx.debug_bounds(selector).unwrap().center();
+    let moved = point(start.x, start.y + px(8.));
+    vcx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+    vcx.run_until_parked();
+    vcx.simulate_mouse_move(moved, MouseButton::Left, Default::default());
+    vcx.run_until_parked();
+    vcx.simulate_mouse_up(moved, MouseButton::Left, Default::default());
+    vcx.run_until_parked();
+    assert_eq!(
+        shown(&s.manager, cx),
+        None,
+        "the click ending a drag is swallowed"
+    );
+    // The next click is a real one. No press comes before it here (as with a
+    // keyboard activation), so only the swallow bookkeeping can decide.
+    click(&dock, &s.id, cx);
+    assert_eq!(shown(&s.manager, cx).as_deref(), Some(s.id.as_str()));
+}
+
+#[gpui::test]
+fn a_swallow_after_the_button_up_also_covers_only_one_click(cx: &mut TestAppContext) {
+    use crate::agent_dock::view::DockAction;
+    let s = setup(cx);
+    let dock = placed_dock(&s, cx);
+    let act = |action: DockAction, cx: &mut TestAppContext| {
+        dock.update(cx, |d, cx| d.act(action, cx));
+        cx.run_until_parked();
+    };
+    // The other order: the button-up is handled before the click.
+    act(DockAction::DragPress { pointer_y: 20. }, cx);
+    act(DockAction::DragMove { pointer_y: 60. }, cx);
+    act(DockAction::DragEnd, cx);
+    click(&dock, &s.id, cx);
+    assert_eq!(shown(&s.manager, cx), None, "swallowed");
+    click(&dock, &s.id, cx);
+    assert_eq!(shown(&s.manager, cx).as_deref(), Some(s.id.as_str()));
 }
 
 /// Steps the animation until it reports done; the number of steps it took.
@@ -313,7 +397,7 @@ fn a_click_while_the_panel_closes_opens_it_again(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn another_seat_switches_the_one_panel_after_the_old_content_fades(cx: &mut TestAppContext) {
+fn another_seat_switches_the_one_panel_at_once_and_fades_the_new_chat_in(cx: &mut TestAppContext) {
     let s = setup(cx);
     let other = new_mono(cx, &s.manager);
     cx.run_until_parked();
@@ -322,13 +406,123 @@ fn another_seat_switches_the_one_panel_after_the_old_content_fades(cx: &mut Test
     run_to_end(&dock, cx);
     let window = s.manager.read_with(cx, |m, _| m.dock_panel).unwrap();
     click(&dock, &other, cx);
-    // Nothing moved yet: the old panel is still on its Mono while it fades out.
-    assert_eq!(shown(&s.manager, cx).as_deref(), Some(s.id.as_str()));
+    // The chat is swapped in at the click, not after a fade out, and the panel
+    // is the very same window.
+    assert_eq!(shown(&s.manager, cx).as_deref(), Some(other.as_str()));
+    // Before any animation step: the new chat already starts at opacity 0, 8 px
+    // down, inside an opaque panel (the fill is not part of it, so the panel
+    // never blinks), and the dock still has the one open panel.
+    let panel = s.manager.read_with(cx, |m, _| m.dock_panel).unwrap();
+    let content = panel
+        .update(cx, |view, _, _| view.content_for_test())
+        .unwrap();
+    assert_eq!(content, (0., (0., 8.)));
+    assert_eq!(
+        dock.read_with(cx, |d, _| d.panel_direction()),
+        Some(Direction::Opening)
+    );
+    let first = dock
+        .update(cx, |d, cx| d.advance_for_test(1. / 60., cx))
+        .expect("the switch animates");
+    cx.run_until_parked();
+    assert!(!first.done);
+    assert_eq!(first.panel_alpha, 1., "the panel window stays opaque");
+    assert!(!first.window_slide, "and in place");
+    assert!(first.content_alpha < 0.3, "the new chat starts transparent");
+    assert_eq!(first.panel_offset.0, 0., "the panel never slides sideways");
+    assert!(first.panel_offset.1 > 4., "and the chat rises from below");
+    assert!(first.move_panel);
+    let body = first
+        .scene
+        .and_then(|s| s.body)
+        .expect("the body stays under it");
+    assert!(body.w > 300. && body.h > 500., "{body:?}");
     run_to_end(&dock, cx);
+    let content = panel
+        .update(cx, |view, _, _| view.content_for_test())
+        .unwrap();
+    assert_eq!(
+        content,
+        (1., (0., 0.)),
+        "the chat ends fully visible, in place"
+    );
     assert_eq!(shown(&s.manager, cx).as_deref(), Some(other.as_str()));
     let after = s.manager.read_with(cx, |m, _| m.dock_panel).unwrap();
     assert_eq!(window.window_id(), after.window_id());
     assert_eq!(panel_count(&s.manager, cx), 1);
+}
+
+#[gpui::test]
+fn a_switch_before_the_panel_is_open_leaves_the_chat_opaque_and_the_window_to_its_own_fade(
+    cx: &mut TestAppContext,
+) {
+    let s = setup(cx);
+    let other = new_mono(cx, &s.manager);
+    cx.run_until_parked();
+    let dock = placed_dock(&s, cx);
+    click(&dock, &s.id, cx);
+    for _ in 0..3 {
+        dock.update(cx, |d, cx| d.advance_for_test(1. / 60., cx));
+        cx.run_until_parked();
+    }
+    click(&dock, &other, cx);
+    assert_eq!(shown(&s.manager, cx).as_deref(), Some(other.as_str()));
+    // Still opening: there is no chat fade, so the chat is at full opacity and
+    // the window (hidden by the open, `start_hidden`) follows the open's alpha.
+    let panel = s.manager.read_with(cx, |m, _| m.dock_panel).unwrap();
+    let content = panel
+        .update(cx, |view, _, _| view.content_for_test())
+        .unwrap();
+    assert_eq!(content, (1., (0., 0.)));
+    let frame = dock
+        .update(cx, |d, cx| d.advance_for_test(1. / 60., cx))
+        .expect("the open goes on");
+    cx.run_until_parked();
+    assert!(frame.panel_alpha < 0.05, "{}", frame.panel_alpha);
+    assert_eq!(frame.content_alpha, 1.);
+    run_to_end(&dock, cx);
+    assert_eq!(shown(&s.manager, cx).as_deref(), Some(other.as_str()));
+}
+
+#[gpui::test]
+fn a_switch_to_a_seat_shown_in_a_tray_panel_closes_the_dock_panel_and_it_can_reopen(
+    cx: &mut TestAppContext,
+) {
+    let s = setup(cx);
+    let other = new_mono(cx, &s.manager);
+    cx.run_until_parked();
+    float_on(cx, &s.manager, &other);
+    let dock = placed_dock(&s, cx);
+    click(&dock, &s.id, cx);
+    run_to_end(&dock, cx);
+    assert_eq!(shown(&s.manager, cx).as_deref(), Some(s.id.as_str()));
+    // The seat the dock switches to is already shown in a tray panel: that one
+    // is focused, and there is nothing to show in the dock panel.
+    click(&dock, &other, cx);
+    assert_eq!(shown(&s.manager, cx), None, "the dock panel is hidden");
+    assert!(dock.read_with(cx, |d, _| d.panel_direction()).is_none());
+    // No panel animation is left to step, so no shape or neck is shown.
+    assert!(
+        dock.update(cx, |d, cx| d.advance_for_test(1. / 60., cx))
+            .is_none()
+    );
+    // The first Mono opens again, fully visible.
+    click(&dock, &s.id, cx);
+    let mut last = None;
+    for _ in 0..600 {
+        let frame = dock.update(cx, |d, cx| d.advance_for_test(1. / 60., cx));
+        cx.run_until_parked();
+        let Some(frame) = frame else { break };
+        last = Some(frame);
+        if frame.done {
+            break;
+        }
+    }
+    let last = last.expect("the reopen animates");
+    assert!(last.done);
+    assert_eq!(last.panel_alpha, 1.);
+    assert_eq!(last.content_alpha, 1.);
+    assert_eq!(shown(&s.manager, cx).as_deref(), Some(s.id.as_str()));
 }
 
 #[gpui::test]
@@ -494,5 +688,70 @@ fn the_chief_seat_opens_in_the_dock_panel_and_the_default_open_stays_top_right(
     assert!(
         t.manager
             .read_with(cx, |m, cx| m.floating_shows(CHIEF_ID, cx))
+    );
+}
+
+#[gpui::test]
+fn a_hidden_mono_keeps_its_seat_while_its_dock_panel_is_open(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let dock = placed_dock(&s, cx);
+    let has_seat = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            dock.read(cx)
+                .presentation()
+                .seats
+                .iter()
+                .any(|x| x.id == SeatId::Mono(s.id.clone()))
+        })
+    };
+    s.manager.update(cx, |m, cx| {
+        m.roster.get_mut(&s.id).unwrap().hidden = true;
+        m.chats[&s.id].update(cx, |chat, cx| {
+            chat.finish_for_test("boom");
+            cx.notify();
+        });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(has_seat(cx), "failed and unseen: a temporary seat");
+    // Opening the panel clears the dot, yet the seat stays while the panel is open.
+    open_at(&s.manager, &s.id, dock_at(100.), cx);
+    assert_eq!(shown(&s.manager, cx).as_deref(), Some(s.id.as_str()));
+    assert!(has_seat(cx), "its panel is open");
+    s.manager.update(cx, |m, cx| m.hide_dock_panel(cx));
+    cx.run_until_parked();
+    assert!(!has_seat(cx), "closed and handled: the seat goes");
+}
+
+/// A context that draws `handle`'s window once.
+fn drawn(handle: gpui::AnyWindowHandle, cx: &mut TestAppContext) -> gpui::VisualTestContext {
+    let mut visual = gpui::VisualTestContext::from_window(handle, cx);
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    visual
+}
+
+#[gpui::test]
+fn the_dock_panel_has_no_mono_rail_and_the_tray_panel_still_has_one(cx: &mut TestAppContext) {
+    // Issue 6: the dock panel used to repeat the Monos the dock already shows.
+    let s = setup(cx);
+    let other = new_mono(cx, &s.manager);
+    cx.run_until_parked();
+    let tray = float_on(cx, &s.manager, &s.id);
+    assert_eq!(
+        open_at(&s.manager, &other, dock_at(100.), cx),
+        DockOpen::Placed
+    );
+    let dock_panel = s.manager.read_with(cx, |m, _| m.dock_panel).unwrap();
+    assert_ne!(tray.window_id(), dock_panel.window_id());
+    let mut tray_visual = drawn(tray.into(), cx);
+    assert!(
+        tray_visual.debug_bounds("floating-mono-rail").is_some(),
+        "the tray panel keeps its rail"
+    );
+    let mut dock_visual = drawn(dock_panel.into(), cx);
+    assert!(
+        dock_visual.debug_bounds("floating-mono-rail").is_none(),
+        "the dock panel has no rail"
     );
 }

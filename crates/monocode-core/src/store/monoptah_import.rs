@@ -17,7 +17,7 @@
 //!   the legacy `threads/`.
 //! * `provider-accounts/`, `codex-monos/` (CLI logins), `monos/` (souls, memory, workflows),
 //!   `emoji/`, `attachments/`, `today-attachments/`, `checkpoints/`, `composer-messages/`.
-//! * `remote-machines.json`, `contributors-ai.json` and the Inbox sign-ins
+//! * `remote-machines.json` and the Inbox sign-ins
 //!   (`clickup-config.json`, `jira-config.json`, `gitlab-config.json`,
 //!   `azure-devops-config.json`, `linear-token`). Permissions are preserved (0600 stays 0600).
 //!
@@ -118,9 +118,8 @@ const COPIED_DIRS: [&str; 10] = [
     "localstorage",
 ];
 /// Top-level files that hold user data.
-const COPIED_FILES: [&str; 7] = [
+const COPIED_FILES: [&str; 6] = [
     "remote-machines.json",
-    "contributors-ai.json",
     "clickup-config.json",
     "jira-config.json",
     "gitlab-config.json",

@@ -87,6 +87,9 @@ pub struct Mono {
     pub legacy_workflow_noticed: bool,
     pub habit_sessions: Vec<i64>,
     pub seen_rows: usize,
+    /// Hidden from the sidebar rail and the Agent Dock. A hidden Mono that waits for the owner or
+    /// has an unseen failure still gets a temporary dock seat until it is handled.
+    pub hidden: bool,
     /// Minutes of inactivity before a heartbeat; zero turns heartbeats off.
     pub heartbeat_minutes: u32,
     /// The model and effort for sessions it starts without naming any.
@@ -244,6 +247,7 @@ impl Default for Mono {
             legacy_workflow_noticed: false,
             habit_sessions: Vec::new(),
             seen_rows: 0,
+            hidden: false,
             heartbeat_minutes: heartbeat::DEFAULT_MINUTES,
             subsessions: None,
             emoji: emoji::MonoEmoji::default(),
@@ -705,4 +709,23 @@ pub fn resolve_project(projects: &[String], requested: &str) -> Result<String, S
         return Ok(named[0].clone());
     }
     Err("Choose one of this Mono's assigned projects by full path".into())
+}
+
+#[cfg(test)]
+mod hidden_tests {
+    use super::*;
+
+    #[test]
+    fn hidden_is_saved_with_the_mono_and_defaults_to_visible() {
+        let mut mono = Mono::default();
+        assert!(!mono.hidden);
+        mono.hidden = true;
+        let json = serde_json::to_string(&mono).unwrap();
+        assert!(json.contains("\"hidden\":true"));
+        let back: Mono = serde_json::from_str(&json).unwrap();
+        assert!(back.hidden);
+        // A roster saved before the field existed loads as visible.
+        let old: Mono = serde_json::from_str(r#"{"id":"x"}"#).unwrap();
+        assert!(!old.hidden);
+    }
 }

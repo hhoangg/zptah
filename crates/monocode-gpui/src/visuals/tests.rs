@@ -141,6 +141,7 @@ fn slider_drag_rebinds_callbacks_after_each_native_update(cx: &mut TestAppContex
     visual.simulate_event(gpui::MouseMoveEvent {
         position: point(track.left() + track.size.width * 0.75, track.center().y),
         pressed_button: Some(MouseButton::Left),
+        synthetic: false,
         modifiers: Default::default(),
     });
     visual.run_until_parked();
@@ -292,6 +293,7 @@ fn native_scene_orbits_and_reuses_static_projection(cx: &mut TestAppContext) {
     visual.simulate_event(gpui::MouseMoveEvent {
         position: bounds.center() + point(px(60.), px(25.)),
         pressed_button: Some(MouseButton::Left),
+        synthetic: false,
         modifiers: Default::default(),
     });
     visual.run_until_parked();

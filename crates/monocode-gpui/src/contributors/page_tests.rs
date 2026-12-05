@@ -3,7 +3,7 @@
 //! alerts, panels, project select, Escape). The rules behind them are tested
 //! in `data_tests`; the fake backend keeps git, `gh` and the preferences out.
 use super::{
-    ContributorsPage, Event, GithubEvent, GithubView, Tab,
+    ContributorsPage, Event, GithubEvent, GithubView,
     backend::Backend,
     data::{Clock, Snapshot},
     data_tests::{Call, Fake, month_back, raw, start_of_tests, synced, unsynced, window_of},
@@ -42,7 +42,6 @@ pub(super) fn open(
     fake: Arc<Fake>,
     projects: &[&str],
     active: &str,
-    tab: Tab,
 ) -> (Ui, VisualTestContext) {
     cx.update(|cx| cx.set_reduce_motion(true));
     let clock: Clock = Rc::new(start_of_tests);
@@ -59,7 +58,7 @@ pub(super) fn open(
                 ..Default::default()
             };
             cx.open_window(options, move |_, cx| {
-                cx.new(|cx| ContributorsPage::new(jobs, cx).with_clock(clock, cx))
+                cx.new(|cx| ContributorsPage::new(jobs, cx).with_clock(clock))
             })
         })
         .unwrap();
@@ -69,7 +68,7 @@ pub(super) fn open(
     let subscription = cx.update(|cx| {
         cx.subscribe(&page, move |_, event: &Event, _| match event {
             Event::Close => count.set(count.get() + 1),
-            Event::Ask { .. } | Event::StartSession { .. } | Event::OpenSettings => {}
+            Event::Ask { .. } | Event::StartSession { .. } => {}
         })
     });
     let backend: Arc<dyn Backend> = fake.clone();
@@ -78,7 +77,7 @@ pub(super) fn open(
     window
         .update(cx, move |page, _, cx| {
             page.set_context(projects, active, cx);
-            page.show(Some(tab), None, cx);
+            page.show(None, cx);
             page.set_backend(backend, cx);
         })
         .unwrap();
@@ -159,7 +158,7 @@ impl Ui {
 }
 
 pub(super) fn github(cx: &mut TestAppContext, fake: Arc<Fake>) -> (Ui, VisualTestContext) {
-    open(cx, fake, &PROJECTS, "/work/alpha", Tab::Github)
+    open(cx, fake, &PROJECTS, "/work/alpha")
 }
 
 fn unsynced_fake() -> Arc<Fake> {
@@ -171,51 +170,10 @@ fn unsynced_fake() -> Arc<Fake> {
 // ---- ContributorsPage.test.ts -------------------------------------------
 
 #[gpui::test]
-fn offers_a_ticket_and_a_github_tab(cx: &mut TestAppContext) {
-    let (_, mut v) = open(cx, Fake::new(), &PROJECTS, "/work/alpha", Tab::Ticket);
-    assert!(shown(&mut v, "contributors-page-tab-ticket"));
-    assert!(shown(&mut v, "contributors-page-tab-github"));
-}
-
-#[gpui::test]
-fn opens_on_the_ticket_tab_with_no_project_selector(cx: &mut TestAppContext) {
-    let (ui, mut v) = open(cx, Fake::new(), &PROJECTS, "/work/alpha", Tab::Ticket);
-    assert!(shown(&mut v, "contributors-body-ticket"));
-    assert!(!shown(&mut v, "contributors-select-project"));
-    // The GitHub view is made when its tab opens, not before.
-    let has_view = ui
-        .window
-        .read_with(&v, |page, _| page.current_view().is_some())
-        .unwrap();
-    assert!(!has_view);
-    assert!(ui.fake.calls().is_empty());
-}
-
-#[gpui::test]
 fn the_github_tab_shows_the_project_view_and_its_selector(cx: &mut TestAppContext) {
     let (_, mut v) = github(cx, Fake::new());
     assert!(shown(&mut v, "contributors-github"));
     assert!(shown(&mut v, "contributors-select-project"));
-    assert!(!shown(&mut v, "contributors-body-ticket"));
-}
-
-#[gpui::test]
-fn the_segmented_control_switches_tabs_and_the_page_remembers_the_last_one(
-    cx: &mut TestAppContext,
-) {
-    let (ui, mut v) = open(cx, Fake::new(), &PROJECTS, "/work/alpha", Tab::Ticket);
-    click(&mut v, "contributors-page-tab-github");
-    assert!(shown(&mut v, "contributors-github"));
-    assert_eq!(
-        ui.window.read_with(&v, |p, _| p.tab()).unwrap(),
-        Tab::Github
-    );
-    click(&mut v, "contributors-page-tab-ticket");
-    assert!(shown(&mut v, "contributors-body-ticket"));
-    assert_eq!(
-        ui.window.read_with(&v, |p, _| p.tab()).unwrap(),
-        Tab::Ticket
-    );
 }
 
 fn strings(items: &[&str]) -> Vec<String> {
@@ -296,7 +254,7 @@ fn two_folders_with_the_same_name_are_told_apart_by_their_path() {
 }
 
 #[gpui::test]
-fn picking_a_project_shows_it_and_it_survives_a_switch_of_tab(cx: &mut TestAppContext) {
+fn picking_a_project_shows_it(cx: &mut TestAppContext) {
     let (ui, mut v) = github(cx, Fake::new());
     assert_eq!(
         ui.view(&mut v)
@@ -317,8 +275,6 @@ fn picking_a_project_shows_it_and_it_survives_a_switch_of_tab(cx: &mut TestAppCo
             .unwrap(),
         Some("/work/beta".to_string())
     );
-    click(&mut v, "contributors-page-tab-ticket");
-    click(&mut v, "contributors-page-tab-github");
     assert_eq!(
         ui.view(&mut v)
             .read_with(&v, |view, _| view.project().to_string()),
@@ -343,7 +299,7 @@ fn each_project_keeps_its_own_view_and_data(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn says_so_when_the_app_knows_no_project(cx: &mut TestAppContext) {
-    let (_, mut v) = open(cx, Fake::new(), &[], "", Tab::Github);
+    let (_, mut v) = open(cx, Fake::new(), &[], "");
     assert!(shown(&mut v, "contributors-no-projects"));
     assert!(!shown(&mut v, "contributors-github"));
     assert!(!shown(&mut v, "contributors-select-project"));
@@ -358,7 +314,6 @@ fn a_remote_project_says_contributors_works_on_local_projects_and_reads_nothing(
         Fake::new(),
         &["remote://box/work/app"],
         "remote://box/work/app",
-        Tab::Github,
     );
     assert!(shown(&mut v, "contributors-remote"));
     assert!(!shown(&mut v, "contributors-period-month"));
@@ -367,7 +322,7 @@ fn a_remote_project_says_contributors_works_on_local_projects_and_reads_nothing(
 
 #[gpui::test]
 fn a_core_that_cannot_open_is_said_on_the_page(cx: &mut TestAppContext) {
-    let (ui, mut v) = open(cx, Fake::new(), &PROJECTS, "/work/alpha", Tab::Github);
+    let (ui, mut v) = open(cx, Fake::new(), &PROJECTS, "/work/alpha");
     ui.page(&mut v, |page, cx| {
         page.set_core(Err("database is locked".into()), cx)
     });
@@ -387,14 +342,12 @@ fn focus_page(ui: &Ui, v: &mut VisualTestContext) {
 }
 
 #[gpui::test]
-fn a_plain_escape_closes_the_page_on_either_tab(cx: &mut TestAppContext) {
-    for tab in [Tab::Ticket, Tab::Github] {
-        let (ui, mut v) = open(cx, Fake::new(), &PROJECTS, "/work/alpha", tab);
-        focus_page(&ui, &mut v);
-        v.simulate_keystrokes("escape");
-        settle(&mut v);
-        assert_eq!(ui.closed.get(), 1, "{tab:?}");
-    }
+fn a_plain_escape_closes_the_page(cx: &mut TestAppContext) {
+    let (ui, mut v) = open(cx, Fake::new(), &PROJECTS, "/work/alpha");
+    focus_page(&ui, &mut v);
+    v.simulate_keystrokes("escape");
+    settle(&mut v);
+    assert_eq!(ui.closed.get(), 1);
 }
 
 #[gpui::test]
@@ -1015,15 +968,11 @@ fn a_refused_clear_is_reported_and_the_data_stays(cx: &mut TestAppContext) {
 // ---- the window coming back ----------------------------------------------
 
 #[gpui::test]
-fn the_window_coming_back_revalidates_the_open_github_tab_only(cx: &mut TestAppContext) {
+fn the_window_coming_back_revalidates_the_open_view(cx: &mut TestAppContext) {
     let (ui, mut v) = github(cx, Fake::new());
     let before = ui.fake.loads().len();
     ui.page(&mut v, |page, cx| page.window_activated(cx));
     assert_eq!(ui.fake.loads().len(), before + 1);
-    click(&mut v, "contributors-page-tab-ticket");
-    let after = ui.fake.loads().len();
-    ui.page(&mut v, |page, cx| page.window_activated(cx));
-    assert_eq!(ui.fake.loads().len(), after);
 }
 
 // ---- origin ----------------------------------------------------------------

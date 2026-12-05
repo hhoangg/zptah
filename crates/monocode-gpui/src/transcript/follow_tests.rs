@@ -354,6 +354,18 @@ fn mono_steered_bubbles_align_and_stay_together_after_the_answer_and_reload(
             );
             assert_eq!(view.mono_group_start(3), 1);
             let (response, _) = view.response_rows(1);
+            // The per-render text path borrows the same rows the owned copy holds.
+            let (start, end) = view.response_span(1);
+            assert_eq!(&view.source[start..end], &response[..]);
+            let prose = monocode_core::response::prose(&response);
+            assert_eq!(
+                view.response_text(1),
+                if view.mono {
+                    monocode_core::mono::emoji::token::strip(&prose)
+                } else {
+                    prose
+                }
+            );
             assert!(
                 response
                     .iter()
@@ -3097,4 +3109,297 @@ fn a_round_trip_between_windows_is_not_alternation_and_a_ping_pong_is() {
     assert!(!view.host_warned);
     assert!(view.note_host(panel, at(20_016)));
     assert!(view.host_warned);
+}
+
+/// What four shimmer ticks cost a chat of `turns` completed Mono responses
+/// plus one working turn, after the first tick has hosted the rows on screen.
+#[derive(Debug, PartialEq)]
+struct TickCost {
+    renders: usize,
+    measured: usize,
+    epochs: u64,
+    texts: usize,
+    copies: usize,
+    row_builds: usize,
+    shimmer_renders: usize,
+    /// Rows whose laid-out bounds differ from before the ticks, and how many
+    /// rows had bounds at all.
+    shifted: usize,
+    laid_out: usize,
+}
+
+/// A Mono chat of `turns` completed responses plus one working turn that
+/// shows its live indicator, drawn and settled.
+fn working_chat(
+    cx: &mut TestAppContext,
+    turns: usize,
+    reduce_motion: bool,
+    mono: bool,
+) -> gpui::WindowHandle<TranscriptView> {
+    cx.update(|cx| cx.set_reduce_motion(reduce_motion));
+    let window = chat_mode(cx, mono);
+    window
+        .update(cx, |view, _, cx| {
+            for turn in 0..turns {
+                view.patch(
+                    turn * 2,
+                    vec![
+                        row("user", &format!("Question {turn}")),
+                        row("assistant", &format!("Answer {turn}")),
+                    ],
+                    cx,
+                );
+            }
+        })
+        .unwrap();
+    render(window, cx);
+    window
+        .update(cx, |view, _, cx| view.streaming(true, cx))
+        .unwrap();
+    render(window, cx);
+    window
+        .update(cx, |view, _, cx| {
+            view.patch(
+                view.source.len(),
+                vec![row("user", "Working question"), row("assistant", "")],
+                cx,
+            );
+            view.entrances.clear();
+        })
+        .unwrap();
+    render(window, cx);
+    render(window, cx);
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    assert!(
+        !mono || visual.debug_bounds("mono-turn-ticker").is_some(),
+        "a live shimmer is on screen"
+    );
+    // The tail eases in over a second of real frames; settle it so the chat
+    // is at rest, as it is while a long turn only shimmers.
+    window
+        .update(visual, |view, _, cx| {
+            view.follow.offset = 0.;
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    window
+}
+
+fn shimmer_tick_costs(cx: &mut TestAppContext, turns: usize) -> TickCost {
+    let window = working_chat(cx, turns, false, true);
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    let tick = |visual: &mut gpui::VisualTestContext| {
+        // The shimmer's lease is Half rate: two clock ticks make it due.
+        for _ in 0..2 {
+            visual.update(|_, cx| {
+                crate::pulse::tick_for_test(cx);
+            });
+        }
+        visual.run_until_parked();
+    };
+    let stats = |window: gpui::WindowHandle<TranscriptView>, cx: &mut gpui::VisualTestContext| {
+        window
+            .update(cx, |view, _, _| TickCost {
+                renders: view.render_passes,
+                measured: view.measurements.fresh,
+                epochs: view.measurements.layout_epoch(),
+                texts: counters::RESPONSE_TEXTS.with(|c| c.get()),
+                copies: counters::RESPONSE_ROW_COPIES.with(|c| c.get()),
+                row_builds: counters::ROW_BUILDS.with(|c| c.get()),
+                shimmer_renders: crate::activity::SHIMMER_RENDERS.with(|c| c.get()),
+                shifted: 0,
+                laid_out: 0,
+            })
+            .unwrap()
+    };
+    // Row heights are summed into the list's extent, and the live row sits
+    // below every completed one, so both move if a cached height is off.
+    let bounds = |window: gpui::WindowHandle<TranscriptView>, cx: &mut gpui::VisualTestContext| {
+        let extent = window
+            .update(cx, |view, _, _| {
+                (
+                    view.list.max_offset_for_scrollbar(),
+                    view.list.scroll_px_offset_for_scrollbar(),
+                )
+            })
+            .unwrap();
+        (
+            extent,
+            cx.debug_bounds("mono-turn-ticker"),
+            cx.debug_bounds("mono-signature-pill"),
+        )
+    };
+    let laid_out_before = bounds(window, visual);
+    // The first tick hosts the rows on screen; later ones reuse them.
+    tick(visual);
+    let before = stats(window, visual);
+    for _ in 0..4 {
+        tick(visual);
+    }
+    let after = stats(window, visual);
+    let laid_out_after = bounds(window, visual);
+    TickCost {
+        renders: after.renders - before.renders,
+        measured: after.measured - before.measured,
+        epochs: after.epochs - before.epochs,
+        texts: after.texts - before.texts,
+        copies: after.copies - before.copies,
+        row_builds: after.row_builds - before.row_builds,
+        shimmer_renders: after.shimmer_renders - before.shimmer_renders,
+        shifted: usize::from(laid_out_before != laid_out_after),
+        laid_out: usize::from(laid_out_before.1.is_some() && laid_out_before.2.is_some()),
+    }
+}
+
+/// The costs below hold for one tick, so a chat that is 4x as long must not
+/// change them: only the working turn's row is built.
+fn assert_ticks_are_cheap(cost: &TickCost) {
+    assert!(
+        cost.renders > 0,
+        "the tick redraws the transcript, so the checks below are not vacuous: {cost:?}"
+    );
+    assert!(
+        cost.shimmer_renders > 0,
+        "the shimmer itself advances: {cost:?}"
+    );
+    assert_eq!(cost.laid_out, 1, "the live row is on screen: {cost:?}");
+    assert_eq!(
+        cost.shifted, 0,
+        "cached row heights match the list's own layout: {cost:?}"
+    );
+    assert_eq!(cost.epochs, 0, "a paint-only tick leaves layout clean");
+    assert_eq!(cost.measured, 0, "no row is measured again: {cost:?}");
+    assert_eq!(cost.copies, 0, "a draw never copies the source rows");
+    assert_eq!(cost.texts, 0, "completed responses are not drawn: {cost:?}");
+    // Four ticks build the live turn's row, once each, and nothing else.
+    assert_eq!(cost.row_builds, cost.shimmer_renders, "{cost:?}");
+    assert!(cost.row_builds <= 4, "completed rows are reused: {cost:?}");
+}
+
+#[gpui::test]
+fn a_shimmer_tick_does_not_build_the_completed_rows_again(cx: &mut TestAppContext) {
+    assert_ticks_are_cheap(&shimmer_tick_costs(cx, 10));
+}
+
+#[gpui::test]
+fn a_shimmer_tick_costs_the_same_in_a_long_chat(cx: &mut TestAppContext) {
+    assert_ticks_are_cheap(&shimmer_tick_costs(cx, 40));
+}
+
+/// How far the layout epoch moves when the working timer fires twice.
+fn timer_epochs(cx: &mut TestAppContext, mono: bool) -> u64 {
+    let window = working_chat(cx, 10, true, mono);
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    let epoch = |window: gpui::WindowHandle<TranscriptView>, cx: &mut gpui::VisualTestContext| {
+        window
+            .update(cx, |view, _, _| view.measurements.layout_epoch())
+            .unwrap()
+    };
+    let before = epoch(window, visual);
+    // The timer fires every second while the turn works.
+    visual
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    visual.run_until_parked();
+    epoch(window, visual) - before
+}
+
+#[gpui::test]
+fn the_working_timer_redraws_the_seconds_under_reduced_motion(cx: &mut TestAppContext) {
+    assert!(
+        timer_epochs(cx, false) > 0,
+        "the timer asks for a full redraw, so the hosted work line is built again"
+    );
+}
+
+#[gpui::test]
+fn the_working_timer_only_repaints_a_mono_chat(cx: &mut TestAppContext) {
+    assert_eq!(
+        timer_epochs(cx, true),
+        0,
+        "a Mono's header shows no seconds, so the timer leaves layout clean"
+    );
+}
+
+#[gpui::test]
+fn shimmers_of_one_call_site_keep_their_own_text(cx: &mut TestAppContext) {
+    struct Two(&'static str);
+    impl Render for Two {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let owner = cx.entity_id();
+            div()
+                .flex()
+                .flex_col()
+                .children([(self.0, 1), ("Agent 2", 2)].map(|(text, slot)| {
+                    div().child(crate::activity::shimmer(text.into(), 0., owner, slot, cx))
+                }))
+        }
+    }
+    cx.update(|cx| cx.set_reduce_motion(false));
+    let (two, visual) = cx.add_window_view(|_, _| Two("Agent 1"));
+    visual.run_until_parked();
+    assert_eq!(
+        visual.update(|_, cx| crate::activity::live_texts(cx)),
+        ["Agent 1", "Agent 2"],
+        "rows that differ in a digit do not share a view"
+    );
+    two.update(visual, |two, cx| {
+        two.0 = "Agent 3";
+        cx.notify();
+    });
+    visual.run_until_parked();
+    assert_eq!(
+        visual.update(|_, cx| crate::activity::live_texts(cx)),
+        ["Agent 2", "Agent 3"],
+        "a row's changed label reuses its view"
+    );
+}
+
+#[gpui::test]
+fn rows_are_built_again_while_the_prompt_rises(cx: &mut TestAppContext) {
+    let window = working_chat(cx, 10, false, true);
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    let tick = |visual: &mut gpui::VisualTestContext| {
+        for _ in 0..2 {
+            visual.update(|_, cx| {
+                crate::pulse::tick_for_test(cx);
+            });
+        }
+        visual.run_until_parked();
+    };
+    let state = |window: gpui::WindowHandle<TranscriptView>, cx: &mut gpui::VisualTestContext| {
+        window
+            .update(cx, |view, _, _| {
+                (view.hosting, counters::ROW_BUILDS.with(|c| c.get()))
+            })
+            .unwrap()
+    };
+    tick(visual);
+    tick(visual);
+    let (hosting, _) = state(window, visual);
+    assert!(hosting, "a shimmer-only frame reuses the rows");
+    // A prompt that just rose is still fading in: its rows change every frame.
+    window
+        .update(visual, |view, _, _| {
+            view.prompt_rise = Some((view.source.len() - 2, Instant::now()));
+        })
+        .unwrap();
+    let (_, builds) = state(window, visual);
+    tick(visual);
+    let (hosting, after) = state(window, visual);
+    assert!(!hosting, "rows are not reused while the prompt rises");
+    assert!(after - builds > 1, "the visible rows were built again");
+    // Once the rise is over the rows are drawn at rest and hosted again.
+    window
+        .update(visual, |view, _, _| {
+            view.prompt_rise = Some((
+                view.source.len() - 2,
+                Instant::now() - std::time::Duration::from_secs(2),
+            ));
+        })
+        .unwrap();
+    tick(visual);
+    tick(visual);
+    assert!(state(window, visual).0, "hosted again after the rise");
 }

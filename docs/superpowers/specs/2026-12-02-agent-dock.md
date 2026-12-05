@@ -23,24 +23,27 @@ listed in section 9 as a starting value to be tuned on the real dock, not as a r
 | # | Decision |
 |---|---|
 | D1 | The dock is a decorative, always-visible entry point and status board on the screen edge. It replaces nothing. The tray Quick Composer stays exactly as it is. A click on a seat opens the **existing** floating Mono chat panel (`monos/floating.rs`). No new chat UI in the dock. |
-| D2 | Seats are exactly the Mono list of the sidebar, in the same order. Every Mono in the roster gets a seat (no per-Mono hiding); the Chief is first when enabled. No separate seat management. No seat cap and no `+N` button: every seat shows, and the seat column scrolls when it does not fit the work area (O2). |
+| D2 | Seats are exactly the Mono list of the sidebar, in the same order. Every Mono in the roster gets a seat unless it is hidden (a per-Mono switch in the Mono panel, "Sidebar and Agent Dock"); a hidden Mono shows a temporary seat while it waits for the owner or has an unseen failure, and while its dock panel is open. The Chief is first when enabled. No separate seat management. No seat cap and no `+N` button: every seat shows, and the seat column scrolls when it does not fit the work area (O2). |
 | D3 | Click a seat: that Mono's floating panel opens, growing out of the seat toward the screen centre. One panel at a time from the dock: another seat switches, the open seat again or Esc closes. The panel stays open when the user clicks elsewhere (as today). The Chief seat opens the Chief chat the same way. Hover: Mono name and a generic one-line status. Right click: small menu "Open in main window", "Hide dock", "Dock settings". No quick actions on the avatar. |
 | D4 | Status and badges: idle = still with an occasional blink; working = the existing working animation; waiting for you (question, approval card, session needs input from #148) = slow amber glow ring and "!" badge; failed = red dot; usage limit = dimmed and clock badge; unread replies = count badge; the Chief = count of commands waiting for Send. Priority: waiting > failed > limit > unread. No new sounds or system notifications. Respect macOS "Reduce motion" (no hop, no pulsing ring, static badges only): wire `reduce_motion` to the OS. |
 | D5 | macOS only in phase 1: an overlay floating outside the app. On Windows and Linux the setting is hidden. The platform window layer is isolated so Windows and Linux can be added later without touching the UI. Settings > Agent Dock carries the existing `BetaBadge`. |
-| D6 | ONE dock at a time. Display: "Follow the main window" (default; the display holding the main zptah window, moving with it and following resize and full screen), "Main display", or "A specific display" from the list. No "all displays". An unplugged chosen display falls back to the main window's display. Edge left or right (default right), inside the work area. Drag along the edge; offset 0..1 saved per display, recognized again by bounds when a display returns with a new id. Size 70 to 140 percent (default 100). Auto-hide and edge strip are phase 2. Toggle: "Show/Hide Agent Dock" in the tray menu next to Quick Composer; no new hotkey. Shown on all Spaces like the floating panel; hides while another app is full screen (setting) and returns after. |
-| D7 | Phase 1 animation with GPUI springs (openbot constants as reference): seat appear (WOBBLY 210/13) and disappear (scale to 0); reorder slides seats with a spring; hover scale 1.06, press 0.92, 160 ms; the panel grows out of the seat (open 190/19, close 280/33), content fades in after 86 percent progress; drag follows the pointer with a light spring on release; avatars: existing working animation, idle blink, waiting glow. Dropped (not possible in GPUI): blur, goo, mask fade. Phase 2: the "neck" between panel and seat (canvas), stretch with drag velocity, tuck for auto-hide, edge strip waves. |
+| D6 | ONE dock at a time. Display: "Follow the main window" (default; the display holding the main zptah window, moving with it and following resize and full screen), "Main display", or "A specific display" from the list. No "all displays". An unplugged chosen display falls back to the main window's display. Edge left or right (default right), inside the work area. Drag along the edge; offset 0..1 saved per display, recognized again by bounds when a display returns with a new id. Size 70 to 140 percent (default 100). Auto-hide and edge strip are phase 2 (on macOS a tucked dock is fully hidden and comes back when the pointer rests at its edge, 10.7; the strip stays on Windows and Linux until phase 3). Toggle: "Show/Hide Agent Dock" in the tray menu next to Quick Composer; no new hotkey. Shown on all Spaces like the floating panel; hides while another app is full screen (setting) and returns after. |
+| D7 | Phase 1 animation with GPUI springs (openbot constants as reference): seat appear (WOBBLY 210/13) and disappear (scale to 0); reorder slides seats with a spring; hover scale 1.06, press 0.92, 160 ms; the panel grows out of the seat (open 190/19, close 280/33), content fades in after 86 percent progress; drag follows the pointer with a light spring on release; avatars: existing working animation, idle blink, waiting glow. Dropped (not possible in GPUI): blur, goo, mask fade. Phase 2: the "neck" between panel and seat (canvas), stretch with drag velocity, tuck for auto-hide, a straight edge strip bar. |
 | D8 | Settings > Agent Dock (Beta): Show Agent Dock (default OFF after updating), Display, Edge, Size slider 70 to 140, "Hide when an app is full screen" (default ON, only if the spike shows it can be detected), "Hide from screen sharing and screenshots" (default OFF, only if the spike shows it works), Reset position, and a line saying seats follow the sidebar's Mono list, with a link to manage Monos. There is no seat cap (O2). |
 | D9 | Privacy: hover shows only the Mono name and a generic status ("Working", "Waiting for you", "Error", "Usage limit reached"), never a task title, question text or error text. The capture exclusion applies to the dock only; the existing floating panel is unchanged. |
 | D10 | Performance, spike, phases, tests as in sections 11 to 15. No frames when nothing animates; no window when the dock is off. Phase 0 spike must pass first. |
 
-D3 and D7 ("grows out of the seat", open 190/19, close 280/33, content after 86 percent) are
-realized by the ghost frame of section 8.2 (decision O9); section 9 uses the same values.
+D3 and D7 ("grows out of the seat", open 190/19, close 280/33) are realized by the shape of
+section 8.2 (decision O9); section 9 uses the same springs. The "content after 86 percent" of D7 was
+replaced on 2026-12-02 by 40 to 85 percent, and on 2026-12-05, when the owner asked for openbot's look and
+feel, put back: the content arrives between 86 and 100 percent (8.2), over a body that is already nearly
+the panel, so no empty box shows.
 
 ## Decisions on open items (2026-12-02)
 
 | # | Decision | Where |
 |---|---|---|
-| O2 | Seats are every Mono in `Roster.monos`, in roster order, plus the Chief. No per-Mono hiding for now. The dock has a maximum height, the work area of its screen; when the seats do not fit, the seat column scrolls (as openbot's dock does). This replaces the fixed 12-seat cap and the `+N` button that D2 and D8 first had; D2 and D8 now say so. | 6.1, 6.1.1, 7.2, 12 |
+| O2 | Seats are every Mono in `Roster.monos`, in roster order, plus the Chief. A per-Mono `hidden` flag (switch "Hide from sidebar and dock" in the Mono panel, "Sidebar and Agent Dock") hides a Mono from the rail and the dock; the hidden Mono still gets a temporary seat while it waits or has an unseen failure. The dock has a maximum height, the height of the panel that opens for a Mono (560, not scaled) and at most the work area of its screen; when the seats do not fit, the seat column scrolls (as openbot's dock does). This replaces the fixed 12-seat cap and the `+N` button that D2 and D8 first had; D2 and D8 now say so. | 6.1, 6.1.1, 7.2, 12 |
 | O3 | A red "failed" dot ships in phase 1, so the user sees which Mono is in error. "Failed" is defined in 6.2.1 from existing code paths. | 6.2, 6.2.1 |
 | O4 | Esc while a dock-opened panel is shown **always** closes that panel, also while the Mono is running. Closing never stops or cancels the turn. An Esc already handled inside the panel (popover, autocomplete) does not also close it. | 8.3 |
 | O8 | The dock has **no VoiceOver support and no arrow-key navigation**, in any phase. Keyboard access to Monos stays the existing per-Mono hotkeys. | 2, 6.3, 19 |
@@ -145,8 +148,8 @@ realized by the ghost frame of section 8.2 (decision O9); section 9 uses the sam
   every Mono, or only the Monos that work on one project in the inset layout
   (`.filter(|m| project... works_on(p))`, `mod.rs:1900`, `works_on` `CORE/mono.rs:279`). The whole
   rail is empty when `prefs.monos` is off (`mod.rs:1893`).
-- **There is no per-Mono "hidden in the sidebar" flag.** The `Mono` struct (`CORE/mono.rs:53-119`)
-  has none. See contradiction C3.
+- **A per-Mono `hidden` flag exists** (added for contradiction C3): `Mono.hidden` in `CORE/mono.rs`,
+  saved with the Mono. The rail and the floating rail skip hidden Monos.
 
 ### 3.5 Avatars and the animation clock
 
@@ -232,9 +235,9 @@ open items"). The rest (C1, C2, C6 to C10) are resolved in this spec and need no
 - **C3. "Hidden in the sidebar" has no data.** The rail has no per-Mono hidden flag. The only
   filters are the project filter of the inset layout and the global `prefs.monos` switch (3.4).
   Decided (O2, section 6.1): the dock's seat list is `Roster.monos` in roster order (the rail's
-  "every Mono" view), plus the Chief, with no per-Mono hiding; the dock hides entirely while
+  "every Mono" view), plus the Chief, except a hidden Mono (`Mono.hidden`, switch in the Mono panel under "Sidebar and Agent Dock"), which has a temporary seat only while it waits, has an unseen failure, or its dock panel is open; the dock hides entirely while
   `prefs.monos` is off; the project filter does not apply because the dock is not project-scoped.
-  If a per-Mono hide is added later, the dock follows it through the same function.
+  The dock follows the hide flag through the same function (`build_presentation`).
 - **C4. The floating panel's Esc stops a turn, and the panel has fixed placement.** D3 says Esc
   closes the open dock panel and the panel grows out of the seat. Today Esc means "stop the running
   turn" (3.3) and `open_floating` always places at the top right of the primary display. Section 8
@@ -289,7 +292,7 @@ open items"). The rest (C1, C2, C6 to C10) are resolved in this spec and need no
 ```
 
 The dock is one transparent, non-activating window per app, as tall as its seats up to the height
-of the work area (beyond that the seat column scrolls, 6.1.1), pinned to the
+of the panel (560) and at most the work area (beyond that the seat column scrolls, 6.1.1), pinned to the
 chosen edge of the chosen display's work area. Each seat is a circle with the Mono's avatar and
 badges. The panel's growth is drawn by a separate ghost window
 (section 8.2), so the dock window never needs to be wider than its seats. It never takes focus from another app.
@@ -385,8 +388,8 @@ is a pure function. `SeatInput` is plain data (id, name, mascot, color, and the 
 by the controller from `Roster` and the live conversations. Rules:
 
 1. Seats are `chief` (if the Chief is on), then every Mono of `Roster.monos` in order (O2). There
-   is no per-Mono hiding and no seat cap.
-2. The window is never taller than the work area of its display (7.2). When the seats do not fit,
+   is no seat cap. A hidden Mono (`Mono.hidden`) has a seat only while it needs the owner (waiting or failed and unseen) or its dock panel is open.
+2. The window is never taller than the panel (560) or the work area of its display (7.2). When the seats do not fit,
    the seat column scrolls inside the window (6.1.1). There is no `+N` button.
 3. Nothing shows while `prefs.monos` is off (C3), or when there are no seats (see 6.3 for what
    the user is told).
@@ -395,8 +398,7 @@ by the controller from `Roster` and the live conversations. Rules:
 
 ### 6.1.1 Scrolling the seat column (O2)
 
-The dock's maximum height is the height of its display's work area (`visible_bounds()`, 7.2), minus
-the dock's own padding. When `seats * slot` (scaled) exceeds it, the window takes the maximum
+The dock's maximum height is the panel's height (560, not scaled by the size setting), and at most the height of its display's work area (`visible_bounds()`, 7.2). When `seats * slot` (scaled) exceeds it, the window takes the maximum
 height and the seat column scrolls inside it. Behavior, all within the dock view:
 
 - **Input.** Mouse wheel and trackpad scroll the column vertically (GPUI `on_scroll_wheel`, pixel
@@ -494,7 +496,7 @@ turn is in progress); if that turn also fails, the dot comes back.
 Where it lives. The dock does not add a status string and does not change `mono_status`. The
 controller computes a `failed: bool` per seat from the sources above when it rebuilds the
 presentation (it already observes `Monos`, 5.2), and a small in-memory acknowledgment in `Monos`,
-`failed_seen: HashMap<String, FailureMark>`. `FailureMark` holds, at the moment the user looked:
+`failed_seen: RefCell<Failures>` (a map of `FailureMark` per Mono, plus the report counters). `FailureMark` holds, at the moment the user looked:
 `turns_done` (a), `outbox_errors` (b, the ids of the outbox messages with an error),
 `report_failures` (c, the failure counter of that Mono's reports) and `failed_launches` (d, the
 failed launch ids). The facts carry the same sets and a counter that only grows (in memory only: when the roster loads, the controller initialises the counter to 1 for every Mono
@@ -576,10 +578,28 @@ enter or leave full screen, and `DisplayEvent` (3.6).
 
 Pure function `dock_rect(work_area, edge, offset, seat_count, scale) -> Bounds`. The work area is
 `PlatformDisplay::visible_bounds()`, which excludes the menu bar and Dock (3.6). Height is
-`seats * slot + padding`, scaled by `size_percent / 100`, and at most the work area's height
+`seats * slot + padding`, scaled by `size_percent / 100`, and at most the panel's height (560, not scaled) and the work area's height
 (O2); beyond that the window keeps the maximum height and the column scrolls (6.1.1). The vertical
 position is `offset * (work_height - dock_height)`, clamped, with `offset` in `0..=1` (default
 `0.5`). The x position is the work area's edge. Seat and slot sizes are in section 9.
+
+**Rail profile (follows openbot's numbers).** The window is `54 * seats + 72` px tall at 100 percent
+and 64 wide: a 24 px flare zone above the band, the band (`54 * seats + 10`: 10 px padding, seats at a
+54 px pitch), and a 38 px handle zone below it. The band's ends are a convex shoulder (radius 20) on
+the inner side and then a concave quarter-circle fillet (radius 24) that flares into the screen edge,
+meeting it 24 px beyond the band end, at both ends, mirrored on the left edge. The drag handle is a
+quarter-circle arc (radius 24, stroke 4, round caps, the dock fill) under the bottom flare: its circle
+is centred 34.5 px in from the screen edge and 35 px below the band end, and the arc runs from the
+circle's top to its screen-side point. Hover (stroke 5.5) and drag (stroke 6) move it 2 and 3 px
+toward the rail; its hit area is a band of 20 px around the arc (10 px each side). A drag starts from
+the drawn shape (7.3) or the handle band; a press on the window's transparent corners (above the
+shoulders, beside the flares) starts nothing. The window is a whole number of points wide (rounded up)
+so the fill reaches the screen edge at any size. At the default offset 0.5 the band, not the window,
+is centred (the window is 7 px lower than centred at 100 percent); offsets stay `0..=1`, the two
+halves of the range are linear. Auto-hide tucks 900 ms after the pointer left and slides the whole rail
+off screen. On macOS nothing stays at the edge once it rests (10.7); on Windows and Linux only the straight edge strip bar stays as the way back. The fill is `#0d0d0d` in a dark and `#e8e8eb` in a
+light theme. Badges sit at the avatar's bottom-right with a ring in the dock fill. The open seat has
+no extra indicator, only the 1.12 scale and the neck.
 
 ### 7.3 Drag
 
@@ -603,10 +623,18 @@ dropped. "Reset position" clears the offset of the current display.
 
 `open_floating(id, cx)` gets a sibling `open_floating_at(id, placement, cx)`; `open_floating` calls
 it with today's top right placement, so the tray, hotkey and Chief paths keep today's behavior.
-`Placement::Dock { display, anchor: Point, toward: Edge }` positions the `WIDTH x HEIGHT` panel next
-to the seat, inside the work area, on the side of the dock facing the screen centre. Bounds come from
-the pure `placement::panel_rect`. The `Floating` view and its window options (`window_min_size`
-370 by 420, resizable, `floating.rs:697`, `floating_panel(window, true)`) are unchanged.
+`Placement::Dock { display, anchor: Point, toward: Edge }` positions the panel inside the work area,
+on the side of the dock facing the screen centre. Bounds come from the pure `placement::panel_rect`.
+The `Floating` view and its window options (`window_min_size` 370 by 420, resizable,
+`floating.rs:697`, `floating_panel(window, true)`) are unchanged, except for the dock panel's look.
+
+**Panel look and placement (changed on 2026-12-05).** The owner asked for the dock to look and feel
+like openbot's agent dock, so the dock panel is 380 by 560 (the 370 minimum width does not force
+more), `PANEL_GAP` 18 from the rail's inner edge, and **centred vertically on the rail**, not on the
+clicked seat (clamped into the work area). It is the dock's own fill (`look::dock_fill()`) with a
+24 radius, with no frame ring, no lighter inner card, no outline and no system shadow; its window is
+transparent so the corners show. Tray and hotkey panels are unchanged (their own frame and card).
+Because every seat gets the same panel rect, switching seats never moves the panel (8.2).
 
 ### 8.2 "Grows out of the seat"
 
@@ -618,36 +646,83 @@ other). So the real panel's size is **never animated**.
 
 Decided (O9): the panel really grows out of the seat, and the **ghost frame is the phase 1 design**.
 
-- **Phase 1: the ghost frame.** A separate lightweight window, with no chat inside (a rounded
-  rectangle in the panel's colors and shadow, drawn by one `canvas`), grows from the seat's rect to
-  the panel's final rect with the open spring (190/19). The real panel is created (or moved, for a
-  reused `dock_panel`) at its final size and place, hidden (`alphaValue` 0, not ordered out, so its
-  layout is ready and the swap costs no relayout). At 86 percent of the spring's progress (D7) the
-  real panel fades in over the ghost; at 100 percent the ghost is ordered out. Close is the reverse
-  with the close spring (280/33): the real panel fades out at the start, the ghost shrinks back into
-  the seat, then is ordered out. Only the ghost changes size; it has no conversation, so its size is
-  not bound by the panel's minimum (370 by 420) and its frames cost only one rounded rect.
-  - The ghost window is created once with the dock and reused (ordered out between uses, closed
+- **Phase 1: the shape.** A separate lightweight window (the "ghost", also called the shape
+  window), with no chat inside, draws the **body** and the **neck** as one continuous fill in the
+  dock's own colour (`look::dock_fill()`, made opaque), with no seam, hairline or outline (changed on
+  2026-12-05, when the owner asked for openbot's look and feel), so the rail, the neck and the panel
+  read as one shape. The numbers follow openbot's agent dock (behaviour and numbers only, no code).
+  - **Two phases of one progress `p`** (`placement::drop_rect`, open spring 190/19). Until
+    `p = 0.42` (`SLIDE_END`) a seat-sized droplet leaves the seat: its screen-side edge slides
+    from the seat's to the panel's rail-facing edge with an ease-out (quadratic), while its height
+    grows from the seat to the rail's room (the shape without its padding). After it the height
+    grows to the full 560. The width is `seat + (panel - seat) * p^(1 + 0.7 * mode)`: linear while
+    opening, `p^1.7` while closing (it narrows sooner), where `mode` blends the open path into the
+    close path with the 170/19 spring. A closing droplet stops at a seat-sized zone (1.1 seats
+    either side of the seat) instead of the rail's room. The corner radius goes from 22 to 24 as the
+    height grows. At `p = 0` the body is the seat. There is no goo or blur (D7).
+  - **The neck** (`neck.rs`) is an hourglass across the 18 pt gap at the open seat's height: 60 pt
+    tall where it meets the panel and the rail, 20 pt at the waist (both at 100 percent; they scale
+    with the dock size setting like the seats, the 18 pt gap does not), running 12 pt into both, in
+    the same fill. Its centre is the neck spring's height (`NECK_SLIDE`, 210/13), clamped to the
+    straight part of the rail (off its rounded corners) and of the panel's edge. It appears from
+    `p = 0.336` and is full at 0.636 on open, and stays while `p > 0.16` (full from 0.36) on close
+    (`neck::free`).
+  - **The content** of the real panel arrives only in the last part of the open: it fades in
+    between 86 and 100 percent of the progress (`CONTENT_FADE_START`, `CONTENT_FADE_END`,
+    smoothstep, as openbot's last 14 percent) and slides `CONTENT_SLIDE_PX` (8 px) from the seat
+    side into its place. The slide moves the chat inside the panel (an offset of the chat subtree in
+    `Floating`), not the window, so the opaque window never hangs past the body under it; only
+    under reduced motion, which has no body, is the window's origin moved (`setFrameOrigin`, no
+    relayout). The 40 to 85 percent window of the first design is replaced: the ghost handoff is not broken, because by 86
+    percent the body is within about 10 percent of the panel's size and has the same fill, and
+    the content (no scale, since a window cannot scale its content) sits on it. The real panel is
+    created (or moved, for a reused `dock_panel`) at its final size and place, transparent
+    (`alphaValue` 0, not ordered out, so its layout is ready and the swap costs no relayout). At
+    rest the shape window keeps only the neck. Close is the reverse with the close spring (280/33):
+    the content fades out first (the last 14 percent), then the body narrows back into the seat,
+    the neck goes while `p > 0.16`. Only the shape changes size; it has no conversation, so its
+    size is not bound by the panel's minimum (370 by 420) and its frames cost only a rounded rect
+    and a path.
+  - The shape window is created once with the dock and reused (ordered out between uses, closed
     with the dock): `WindowKind::PopUp`, `Transparent`, never key (`can_become_key = false`, 10.1),
-    level 25 (the panel's level, so it is above the dock and in the same band as the panel), ignores
-    mouse events for its whole life, excluded from the `pulse` predicates like the dock (11.1), and
-    hidden from capture when the dock's capture setting is on (10.4).
-  - Its frame per tick is `setFrame` from the spring (`placement::ghost_rect(seat, panel, t)`, pure,
-    with the seat-side edge anchored to the seat so the shape visibly leaves the seat). It is
-    driven by a dock-owned `pulse` lease at `Rate::Smooth` only while a ghost animation runs.
-  - Switching seats while a panel is open (A then B): the real panel fades out, the ghost shrinks
-    into A and grows from B in one continuous spring (same element id, so velocity carries), and the
-    panel fades in at B. A click during an animation retargets the spring; it never queues.
-  - The ghost never takes key or focus; the real panel gets key with `activate_window` at the moment
-    it is shown (the `floating.rs:671` call), so the first typed key reaches it (spike item 2).
-  - Panels that do not come from the dock (tray, hotkey) open as today, with no ghost.
+    **below the dock and the panel**: `GHOST_LEVEL` (23) < `DOCK_LEVEL` (24) < `PANEL_LEVEL` (25).
+    Showing it with `orderFrontRegardless` therefore never raises it over the dock (which covers
+    the neck's seat end) or the panel (whose content it must not clip). It ignores mouse events for
+    its whole life, is excluded from the `pulse` predicates like the dock (11.1), and is hidden
+    from capture when the dock's capture setting is on (10.4).
+  - Its frame per tick is `setFrame` from the spring (`placement::drop_rect(seat, panel, edge,
+    room, p, mode)`, pure) and the window is the bounding box of body, neck and seat. A frame less
+    than 1 px from the last is skipped.
+  - Switching seats while a panel is open (A then B) does **not** close it and does **not** move it
+    (changed on 2026-12-05: the panel is centred on the rail, so it is the same rect for every
+    seat). Only the neck moves: its height springs to B with 210/13 (a wobble). The chat is swapped
+    in at the click and fades in from opacity 0 while rising 8 px over 340 ms with an ease-out
+    (`SWITCH_FADE_SECS`; openbot also blurs it by 4 px, which GPUI cannot do). The ghost body stays
+    under the panel and the panel window stays opaque (only when `switch_fades()`, that is the progress is
+    past `CONTENT_FADE_START` and motion is not reduced: `start_hidden` false, alpha 1, not moved; otherwise
+    `start_hidden` is true and the open goes on, with the droplet's seat anchor springing to the new seat
+    with the same 210/13 so its top and bottom never jump): only
+    the chat subtree inside it fades (opacity 0 to 1) and rises, so the fill never blinks. The open seat's scale goes
+    from 1.12 back to 1 for A and from 1 to 1.12 for B (the seat's own spring; the controller only
+    changes which seat is open at the click). A click during an animation retargets; it never
+    queues. A click on B, the seat the panel now shows, while its chat fades in closes the panel from
+    the opacity the chat has; a click on A switches back. If the seat clicked is already shown in a
+    tray panel, that panel is focused and the dock panel closes at once, with no animation.
+  - The shape window never takes key or focus; the real panel gets key with `activate_window` at
+    the moment it is shown (the `floating.rs:671` call), so the first typed key reaches it (spike
+    item 2).
+  - The dock panel has no Mono rail of its own (the dock is the rail), so it is the 380 pt chat
+    only (`placement::PANEL_WIDTH` 380, `PANEL_RADIUS` 24). Tray and hotkey panels keep their 56 pt
+    rail (440 pt).
+  - Panels that do not come from the dock (tray, hotkey) open as today, with no shape.
 - **Reduced motion.** Under `reduce_motion` (fed by the OS, 10.2) there is no ghost, no growth and
   no spring: the panel fades in over about 120 ms (linear) with a translate of about 24 px from the
-  seat side toward its place, and closes with the reverse. Only `setFrameOrigin` and `alphaValue`
+  seat side toward its place, and closes with the reverse. A seat switch swaps the chat and fades
+  the panel in again the same way. There is no neck (no shape window) and no droplet. Only `setFrameOrigin` and `alphaValue`
   change, no relayout. The controller drives these two values itself, because `with_spring`'s
   reduced path jumps to the end value (3.6). This is the only phase 1 use of fade and translate.
-- **Fallback.** Fade and translate (as above, with the 190/19 and 280/33 springs) replaces the ghost
-  frame only if the spike shows the ghost frame too costly (criteria in section 14). In that case
+- **Fallback.** Fade and translate (as above, with the 190/19 and 280/33 springs) replaces the shape
+  only if the spike shows the ghost frame too costly (criteria in section 14). In that case
   work **stops and the owner is asked** before the fallback is adopted; it is not switched silently.
 - The spike measures, on a real conversation with a long transcript: the chat relayout cost per frame
   if the panel's size were animated (to document why it is not), the cost per frame of the ghost
@@ -714,7 +789,7 @@ seat keeps its working animation, and reopening the seat shows the turn in progr
 
 **Window order.** The dock sits at level 24 and every panel and the Quick Composer at 25 (C7), so a
 click on the dock can never order the dock above a panel, and the Quick Composer always stays above
-the dock. Belt and braces: after every dock click the dock panel gets `orderFront`. Within level 25
+the dock. The shape window is at 23, below both (8.2). Belt and braces: after every dock click the dock panel gets `orderFront`. Within level 25
 nothing about the order of panels and the Quick Composer changes. The panel stays open when the user
 clicks elsewhere (no auto-dismiss), as today.
 
@@ -730,22 +805,25 @@ owner (D7) and from openbot's published behavior; they are tuned on a real dock.
 | Reorder | spring, seat y from old to new slot | when roster order changes |
 | Hover | scale 1.06, 160 ms | no div scale: seat sizes computed per frame, or the seat drawn as an `Svg` |
 | Press | scale 0.92, 160 ms | |
-| Panel open | spring 190/19 | ghost frame grows from the seat to the panel rect (8.2, O9) |
-| Panel close | spring 280/33 | ghost frame shrinks back into the seat (8.2) |
-| Panel content | real panel fades in after 86 percent progress | over the ghost, which is then ordered out |
+| Panel open | spring 190/19 | two phases (8.2, O9, changed 2026-12-05): a seat-sized droplet slides to the panel's rail-facing edge until p 0.42, then grows to 380 by 560; radius 22 to 24; one fill with the rail |
+| Panel close | spring 280/33 | the reverse, the width narrows as `p^1.7`, to a seat-sized droplet; `mode` blends with a 170/19 spring |
+| Neck | hourglass 60 / 20 / 60 pt at 100 percent (scales with the dock size), 12 pt into each shape | appears from p 0.336 (full at 0.636) on open, stays while p > 0.16 on close |
+| Panel content | fades in between 86 and 100 percent progress and slides 8 px from the seat side | the last part only (openbot's 14 percent); the reverse on close |
+| Seat switch (panel open) | neck height spring 210/13; chat fades in 340 ms ease-out from opacity 0, 8 px down | the panel does not move; no blur (GPUI) |
 | Seat column scroll | wheel and trackpad deltas, clamped; keep-in-view uses the reorder spring | 6.1.1 |
 | Drag release | light spring (about 300/30, from openbot's follow spring, tune) | |
 | Working avatar | existing: `Rate::Half`, swap about 333 ms, hop `0.9` | reuse `avatar()` |
 | Waiting ring | slow amber pulse, one period about 2.4 s | canvas ring, not a lease at `Smooth` |
 | Idle blink | about 150 ms every 5.2 s | one-shot timer (C6) |
 
-Seat geometry: a 44 px slot with a 36 px avatar at 100 percent (the avatar is a square canvas,
-`avatar.rs:184`, scaled by the size setting). Pixel art is crisp at any integer multiple; the dock
+Seat geometry: a 44 px slot with a 40 px avatar at 100 percent (the dock draws the pixel art itself
+40 px wide, so it fills the avatar box; the shared `avatar()` leaves a quarter of its box empty and the
+sidebar keeps it), scaled by the size setting. Pixel art is crisp at any integer multiple; the dock
 chooses sizes so the 16-unit grid lands on whole pixels where it can.
 
 Dropped (D7): blur, goo, mask fade. Phase 2: neck (canvas path between panel and seat), stretch with
 drag velocity (reference constants `STRETCH_FOLLOW` 300/30, `TUCK` 260/22, `MAX_STRETCH` 14,
-`STRETCH_PER_SPEED` 9, `TUCK_DISTANCE` 96, ideas only), tuck for auto-hide, edge strip waves.
+`STRETCH_PER_SPEED` 9, `TUCK_DISTANCE` 96, ideas only), tuck for auto-hide, a straight edge strip bar.
 
 Under `reduce_motion` (section 10.2): no hop, no pulsing ring, no springs (state changes jump to
 their end value), no blink, no ghost frame (the panel uses the short fade and translate of 8.2);
@@ -871,6 +949,57 @@ key events or the app's in-window popover dismissal.
 - It is drawn in the hover card window, not in the dock window, so the dock window can stay exactly
   as wide as the seats (10.3 C), and its click-through regions never include the card.
 
+### 10.7 Hidden edge: a tucked dock leaves nothing on screen (macOS)
+
+Once auto-hide has tucked the dock and it rests (progress 1), the dock window is ordered out
+(`set_visible(false)`), so nothing shows at the screen edge. The strip is still drawn while the dock
+moves (progress between 0 and 1); it is only the resting window that goes. `AgentDock::dock_visible`
+is the one place that decides whether the window is in: it is false while another app is full screen
+(10.5) or while the dock rests hidden, and every path that orders the window (full screen, the hidden
+edge, a window that reopens tucked) goes through `set_dock_hidden` with that answer. The setting
+"Show edge strip when hidden" (`agent_dock_edge_strip`, default off) keeps today's behavior on macOS:
+the window stays as the strip and its own hover brings the dock back. Windows and Linux keep the
+visible strip until phase 3 (`DockWindowPlatform::hides_when_tucked` is false there).
+
+**Reveal by pointer.** A window that is ordered out gets no hover, so the way back is a pair of
+`NSEvent` mouse monitors: `addGlobalMonitorForEventsMatchingMask:handler:` (pointer over another
+app) and `addLocalMonitorForEventsMatchingMask:handler:` (pointer while this app is active; it returns
+the event unchanged), both for `MouseMoved | LeftMouseDragged | RightMouseDragged | OtherMouseDragged`,
+removed with `NSEvent removeMonitor:`. Global monitors of mouse events need no Accessibility
+permission (Apple documents the restriction for key events only), so the reveal works with no prompt.
+The monitors exist only while the dock rests tucked with auto-hide on and a place on a display: they are
+installed when it comes to rest, and removed when it is revealed, auto-hide is turned off, the dock is
+closed or hidden for a full-screen app, or the controller is dropped. They are rebuilt when the
+display layout changes: GPUI's display observer does not report a rearrangement or a primary change
+(its bounds origin is always 0), so an `NSApplicationDidChangeScreenParametersNotification` observer
+lives with the monitors and re-runs the sync, and the zone's global rect is part of what the watch
+was built for. If the monitors or that observer cannot be installed the window stays as the strip,
+never an unreachable dock.
+
+**Edge zone.** The rect the strip used to occupy, `tucked_frame(dock, edge, 1.)`: `STRIP_WIDTH` wide at
+the dock's screen edge, along the dock's vertical span. It is converted once, when the monitors are
+installed or the geometry changes, from the dock's display-relative top-left space into AppKit's
+global bottom-left space (the display's `CGDisplayBounds` origin, and the primary display's height for
+the y flip). The zone ends exactly at the display's edge and is never padded past it: the test is
+exclusive at the zone's far x end, so the first column of a display flush on the other side does not
+count, and inclusive elsewhere.
+
+**CPU.** The callbacks run on every mouse move, so they do the least possible: read
+`NSEvent.mouseLocation` and compare it with the cached zone (`EdgeWatch::moved`). Only a transition
+(entering or leaving the zone) is sent, through an unbounded channel whose receiver task sleeps on the
+GPUI executor; a move that stays outside or stays inside touches no GPUI state, wakes no executor and
+requests no frame.
+
+**Dwell.** Entering the zone starts a 200 ms dwell (`REVEAL_DWELL`); leaving cancels it; when it
+elapses with the pointer still inside, the dock is revealed. Sweeping across the edge does not open
+it. A pointer already resting in the zone when the monitors are installed counts as an entry
+(`pointer_in`), so resting at the edge brings the dock back. A reveal brings the dock back like a hover
+that has not arrived yet: the leave delay (900 ms) starts at once and the window's own hover cancels
+it. A pointer that rests on the shown dock without moving gets no hover from the window, so when that
+delay is up after a reveal with no hover since, the system is asked where the pointer is
+(`pointer_in` on the dock rect): over the dock, the delay starts again; away, the dock tucks. A
+pointer that never reaches the dock therefore does not leave it open.
+
 ## 11. Performance
 
 ### 11.1 Rules
@@ -952,6 +1081,7 @@ serde defaults, so an update leaves existing users at the defaults:
 | `agent_dock_size` | u32 70..=140 | `100` | slider, step 1 |
 | `agent_dock_hide_fullscreen` | bool | `true` | only if spike item 4 passes |
 | `agent_dock_hide_capture` | bool | `false` | only if spike item 5 passes |
+| `agent_dock_edge_strip` | bool | `false` | "Show edge strip when hidden": on macOS keeps a tucked dock as the thin strip (10.7) instead of hiding it completely |
 | `agent_dock_offsets` | list (7.4) | empty | not shown; "Reset position" clears the current one |
 
 Plus an explanatory line "Seats follow the Mono list in the sidebar" with a link that opens Monos.
@@ -1034,8 +1164,8 @@ All in `agent_dock/` modules, run by the existing GPUI test jobs.
   and after a work area shrink; `hidden_tint` returns waiting over failed over none for hidden seats
   per side and ignores visible seats; a seat turning waiting while hidden does not change the
   offset.
-- **Dock rect with overflow** (`placement.rs`): height capped at the work area at 70, 100 and 140
-  percent; offset ignored (no travel room) when the dock fills the work area.
+- **Dock rect with overflow** (`placement.rs`): height capped at the panel height (560) at 70, 100 and 140
+  percent, and at the work area; offset ignored (no travel room) when the dock fills the work area.
 - **Settings persistence** (`settings.rs`): defaults on an old preferences blob (off, right, 100,
   true, false), clamping of size, round-trip of offsets.
 - **Actions**: `DockAction` handling with a fake controller (open, switch, close-on-reclick, each
@@ -1066,11 +1196,19 @@ All in `agent_dock/` modules, run by the existing GPUI test jobs.
     `Floating`, the real panel is created at its final rect hidden and shown at 86 percent progress;
     a second seat click during the open retargets (one ghost, one dock panel); close hides the panel
     and leaves `dock_panel` stored; with `set_reduce_motion(true)` no ghost is shown and the panel
-    appears with the fade and translate path. `placement::ghost_rect` is unit-tested for t = 0
-    (seat rect), t = 1 (panel rect), both edges and monotonic growth.
+    appears with the fade and translate path. `placement::drop_rect` is unit-tested for p = 0
+    (seat rect), p = 1 (panel rect), the slide end at the panel's rail-side edge, both edges and
+    monotonic growth; `placement::panel_rect` for the rail-centred panel that every seat shares.
 - **Pulse isolation** (`pulse.rs`): the three tests of 11.1.
 - **Display key** (`displays.rs`): a `DisplayKey` with no uuid matches by bounds; a saved
   `specific` choice survives a display that comes back with a new id.
+
+- **Hidden edge** (`edge_watch.rs`, `autohide.rs`, `monos/dock_tests.rs`, all Linux, injected clocks and a
+  fake platform, no sleeps): the zone conversion (right and left edge, a secondary display) and its
+  inclusive boundary at the screen edge; moves outside the zone give no transition, no notify and no
+  redraw; the dwell (199 ms no, 200 ms yes, leaving cancels, re-entry starts over); a reveal tucks
+  again after the leave delay when no hover arrives, and a hover keeps it; the tucked window is ordered
+  out and the monitors installed once, removed on reveal and on close.
 
 ### 15.2 GPUI view tests (Linux)
 
@@ -1124,6 +1262,10 @@ helper windows are excluded from `pulse`; `pulse` ignores the dock window for `a
 19. Click a seat: the ghost grows from the seat into the panel, and back on close; with Reduce
     motion on, only a short fade and slide. Right click: the native menu, Esc and an outside click
     close it, and typing in the open panel still works afterwards.
+20. Auto-hide on: when the dock rests tucked nothing shows at the edge. Rest the pointer at the
+    dock's edge for 200 ms: it returns; sweep across the edge quickly: it stays hidden. Turn on
+    "Show edge strip when hidden": the strip shows and hovering it brings the dock back. No
+    Accessibility prompt appears at any point.
 
 ## 16. GPUI vendor patches
 
@@ -1204,8 +1346,8 @@ and display events from the existing vendor crates.
 
 1. **O1. Spike verdicts** for items 1 to 6 (section 14); they decide the click-through mechanism, the
    menu mechanism (10.6), whether the ghost frame holds (8.2) and whether two settings exist.
-2. **O2. Seats (C3). Decided 2026-12-02:** every Mono in the roster plus the Chief, no per-Mono
-   hiding for now; the dock is at most the work area's height and the seat column scrolls (6.1,
+2. **O2. Seats (C3). Decided 2026-12-02:** every Mono in the roster plus the Chief, except Monos
+   hidden with the per-Mono switch (temporary seat while they need the owner); the dock is at most the work area's height and the seat column scrolls (6.1,
    6.1.1). Replaces the 12-seat cap and `+N`.
 3. **O3. "Failed" signal (C5). Decided 2026-12-02:** the red dot ships in phase 1; definition,
    sources, clearing, priority, label and tests in 6.2.1 and 15.1.

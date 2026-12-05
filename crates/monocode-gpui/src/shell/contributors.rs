@@ -1,7 +1,7 @@
 //! Contributors plumbing that outlives the page: the core handle, the
 //! reconcile triggers and the footer sync chip.
 use super::*;
-use crate::contributors::{AskChoices, GithubView, SyncJobs, Tab};
+use crate::contributors::{AskChoices, GithubView, SyncJobs};
 use monocode_core::contributors::{
     api::Contributors,
     jobs::SyncEvent,
@@ -28,33 +28,6 @@ pub(super) struct ChipState {
     pub root: String,
     /// The failure a click dismisses.
     pub failure: Option<SyncEvent>,
-}
-
-/// A private data folder for a store that has none (in memory); removed with the core.
-pub(super) struct ScratchDir(std::path::PathBuf);
-impl ScratchDir {
-    fn new() -> Result<Self, String> {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "monocode-contributors-{}-{}-{}",
-            std::process::id(),
-            monocode_core::time::now_ms(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
-        Ok(Self(dir))
-    }
-}
-impl ScratchDir {
-    pub(super) fn path(&self) -> &std::path::Path {
-        &self.0
-    }
-}
-impl Drop for ScratchDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
 }
 
 /// A session ready to be shown: created, its settings saved, the snapshot written.
@@ -152,7 +125,7 @@ impl Shell {
         }
     }
 
-    /// An Ask Agent button was pressed on the GitHub tab of `project`.
+    /// An Ask Agent button was pressed on the page of `project`.
     pub(super) fn open_contributors_ask(
         &mut self,
         project: &str,
@@ -258,35 +231,16 @@ impl Shell {
             return;
         }
         self.contributors_opening = true;
-        let jobs = self.sync_jobs.read(cx);
-        let (sync, tickets) = (jobs.sync_sink(), jobs.ticket_sink());
+        let sync = self.sync_jobs.read(cx).sync_sink();
         let store = self.store.clone();
         let work = cx.background_executor().spawn(async move {
-            let (path, dir) = {
-                let store = locked(&store)?;
-                (
-                    store.database_path().to_path_buf(),
-                    store.data_dir().map(std::path::Path::to_path_buf),
-                )
-            };
-            // Only an in-memory store has no data folder: give it a private one.
-            let (dir, scratch) = match dir {
-                Some(dir) => (dir, None),
-                None => {
-                    let scratch = ScratchDir::new()?;
-                    (scratch.path().to_path_buf(), Some(scratch))
-                }
-            };
-            Contributors::open(&path, &dir, sync, tickets).map(|core| (Arc::new(core), scratch))
+            let path = locked(&store)?.database_path().to_path_buf();
+            Contributors::open(&path, sync).map(Arc::new)
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.contributors_opening = false;
-                let result = result.map(|(core, scratch)| {
-                    this.contributors_scratch = scratch;
-                    core
-                });
                 if let Ok(core) = &result {
                     this.contributors_core = Some(core.clone());
                     this.reconcile_sync_jobs(cx);
@@ -378,12 +332,7 @@ impl Shell {
                         .child(icon("analytics", 14.))
                         .when(!label.is_empty(), |d| d.child(label))
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_contributors(
-                                Some(Tab::Github),
-                                Some(root.clone()),
-                                window,
-                                cx,
-                            );
+                            this.open_contributors(Some(root.clone()), window, cx);
                             if let Some(failure) = &failure {
                                 this.sync_jobs
                                     .update(cx, |jobs, cx| jobs.dismiss(failure, cx));

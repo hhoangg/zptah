@@ -5037,6 +5037,7 @@ mod tests {
                         position: point(px(10.), px(10.)),
                         modifiers: Default::default(),
                         pressed_button: None,
+                        synthetic: false,
                     }
                     .to_platform_input(),
                     cx,
@@ -5183,6 +5184,7 @@ mod tests {
                         position: point(px(75.), px(75.)),
                         modifiers: Default::default(),
                         pressed_button: None,
+                        synthetic: false,
                     }
                     .to_platform_input(),
                     cx,

@@ -188,10 +188,7 @@ mod tests {
         jobs::EventSink,
         model::period::{PeriodKind, PeriodPick},
     };
-    use monocode_core::{
-        contributors::{ticket_jobs::TicketJobEvent, ticket_jobs::TicketSink},
-        store::Store,
-    };
+    use monocode_core::store::Store;
     use std::{
         path::{Path, PathBuf},
         process::Command,
@@ -204,9 +201,6 @@ mod tests {
     struct Quiet;
     impl EventSink for Quiet {
         fn emit(&self, _: &SyncEvent) {}
-    }
-    impl TicketSink for Quiet {
-        fn emit(&self, _: &TicketJobEvent) {}
     }
 
     /// A unique, empty temp folder; removed when dropped.
@@ -267,14 +261,7 @@ mod tests {
     }
 
     fn backend() -> CoreBackend {
-        let data = std::env::temp_dir();
-        let core = Contributors::open(
-            Path::new(":memory:"),
-            &data,
-            Arc::new(Quiet),
-            Arc::new(Quiet),
-        )
-        .unwrap();
+        let core = Contributors::open(Path::new(":memory:"), Arc::new(Quiet)).unwrap();
         let store = Store::open(Path::new(":memory:")).unwrap();
         CoreBackend::new(Arc::new(core), Some(Arc::new(Mutex::new(store))))
     }
