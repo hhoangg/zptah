@@ -1153,6 +1153,9 @@ impl Monos {
         // The phone has no Retry button: a message it sends behind one that failed is the
         // user going on, so the failed ones are tried again first, in order. Left failed, they
         // would hold this one back with nothing on the phone saying so.
+        if self.apply_failures(id, cx) {
+            self.save(cx);
+        }
         self.retry_held(id);
         self.ensure_chat(id, cx);
         self.enqueue(id, text, attachments, false, cx);
@@ -1180,11 +1183,14 @@ impl Monos {
         let Some(route) = self.chats.get(id).and_then(|v| v.read(cx).mono_route()) else {
             return;
         };
+        // A turn that just failed reaches the outbox only here or in `dispatch`: read it first,
+        // so a message that failed on the old route is retried on the new one.
+        let failed = self.apply_failures(id, cx);
         let changed = self
             .routes
             .insert(id.to_owned(), route.clone())
             .is_some_and(|before| before != route);
-        if changed && self.retry_held(id) {
+        if (changed && self.retry_held(id)) || failed {
             self.save(cx);
             self.configure_chat(id, cx);
         }
@@ -1667,12 +1673,11 @@ impl Monos {
         }
         None
     }
-    fn dispatch(&mut self, id: &str, cx: &mut Context<Self>) {
-        let delivered = self
-            .chats
-            .get(id)
-            .map(|v| v.read(cx).mono_delivered().clone())
-            .unwrap_or_default();
+    /// Moves the failures the chat has recorded into the outbox (each failed message keeps its
+    /// error and holds the later ones back). They are taken from the chat, so applying them
+    /// here and again in `dispatch` never doubles them. Whether the outbox changed; the caller
+    /// saves.
+    fn apply_failures(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
         let failures = self
             .chats
             .get(id)
@@ -1682,10 +1687,6 @@ impl Monos {
         let mut changed = false;
         let mut refused = Vec::new();
         if let Some(mono) = self.roster.get_mut(id) {
-            let before = mono.outbox.len();
-            mono.outbox
-                .retain(|message| !delivered.contains(&message.id));
-            changed = before != mono.outbox.len();
             for (id, error) in failures {
                 if let Some(message) = mono.outbox.iter_mut().find(|m| m.id == id) {
                     message.error = Some(report_error(&error));
@@ -1701,6 +1702,22 @@ impl Monos {
                 cx,
             );
         }
+        changed
+    }
+    fn dispatch(&mut self, id: &str, cx: &mut Context<Self>) {
+        let delivered = self
+            .chats
+            .get(id)
+            .map(|v| v.read(cx).mono_delivered().clone())
+            .unwrap_or_default();
+        let mut changed = false;
+        if let Some(mono) = self.roster.get_mut(id) {
+            let before = mono.outbox.len();
+            mono.outbox
+                .retain(|message| !delivered.contains(&message.id));
+            changed = before != mono.outbox.len();
+        }
+        changed |= self.apply_failures(id, cx);
         if changed {
             self.save(cx);
             self.configure_chat(id, cx);

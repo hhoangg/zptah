@@ -890,7 +890,7 @@ impl Conversation {
         self.mono_ui.delivered.insert(id);
         self.sync_mono_pending(cx);
     }
-    pub(super) fn mono_message_failed(&mut self, id: String, error: String) {
+    pub(crate) fn mono_message_failed(&mut self, id: String, error: String) {
         if self.mono_ui.sending.as_ref() == Some(&id) {
             self.mono_ui.sending = None;
         }

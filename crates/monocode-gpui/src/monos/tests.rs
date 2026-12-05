@@ -1289,6 +1289,40 @@ fn mono_update_checks_the_account_against_the_provider_of_a_mono_whose_chat_is_n
 }
 
 #[gpui::test]
+fn a_message_that_fails_as_the_route_changes_is_retried_on_the_new_route(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    s.manager.update(cx, |m, cx| {
+        m.dispatch_limit = Some(50);
+        m.roster.get_mut(&s.id).unwrap().outbox.push(Message {
+            id: "inflight".into(),
+            text: "inflight".into(),
+            internal: false,
+            sent_at: None,
+            error: None,
+            attachments: Vec::new(),
+        });
+        m.persisted_messages.insert("inflight".into());
+        // The route in force while the message was sent.
+        m.route_observed(&s.id, cx);
+        // The turn fails on the old route in the same update that picks another account, so
+        // the failure is still in the chat when the route is compared.
+        m.chats[&s.id].update(cx, |chat, cx| {
+            chat.mono_message_failed("inflight".into(), "oauth_org_not_allowed".into());
+            chat.settings.account.id = "other-account".into();
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    s.manager.update(cx, |m, _| {
+        assert_eq!(
+            errors(m, &s.id),
+            [("inflight".to_owned(), None)],
+            "the failure was read, then cleared by the route change"
+        );
+    });
+}
+
+#[gpui::test]
 fn a_phone_send_behind_a_failed_message_retries_it_instead_of_waiting_silently(
     cx: &mut TestAppContext,
 ) {
