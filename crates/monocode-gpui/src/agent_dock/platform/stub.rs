@@ -1,8 +1,11 @@
 //! Platforms without a dock window layer (Windows and Linux, phase 3): the
 //! setting is hidden and every method does nothing.
+use super::super::edge_watch::Transition;
+use super::super::placement::Rect;
 use super::{DockMenuItem, DockWindowOptions, DockWindowPlatform};
 use gpui::{Bounds, Pixels, Point, Window};
 use std::any::Any;
+use std::rc::Rc;
 
 pub(super) struct StubDock;
 
@@ -40,6 +43,26 @@ impl DockWindowPlatform for StubDock {
         _: Box<dyn FnOnce(&str)>,
     ) -> bool {
         false
+    }
+    fn hides_when_tucked(&self) -> bool {
+        false
+    }
+    fn display_global(&self, _: gpui::DisplayId) -> Option<(Rect, f32)> {
+        None
+    }
+    fn observe_screens(&self, _: Box<dyn Fn() + Send + Sync>) -> Option<Box<dyn Any>> {
+        None
+    }
+    fn pointer_in(&self, _: gpui::DisplayId, _: Rect) -> Option<bool> {
+        None
+    }
+    fn watch_edge(
+        &self,
+        _: gpui::DisplayId,
+        _: Rect,
+        _: Rc<dyn Fn(Transition)>,
+    ) -> Option<Box<dyn Any>> {
+        None
     }
 }
 

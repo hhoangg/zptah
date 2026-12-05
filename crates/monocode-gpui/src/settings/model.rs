@@ -632,6 +632,12 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "dock hide tuck edge strip hover pointer away",
     ),
     (
+        "agent-dock-edge-strip",
+        Section::AgentDock,
+        "Agent Dock edge strip",
+        "dock hidden tucked strip edge show reveal",
+    ),
+    (
         "agent-dock-reset",
         Section::AgentDock,
         "Reset Agent Dock position",

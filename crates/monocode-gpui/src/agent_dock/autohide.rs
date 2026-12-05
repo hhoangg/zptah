@@ -6,13 +6,21 @@
 //! a fake clock and never wait. The window is always exactly as large as what
 //! is visible (option C): the dock rect while shown, only the edge strip while
 //! tucked, so a click anywhere else reaches the app below.
+//!
+//! Where the platform can (`hides_when_tucked`, macOS) a dock that rests tucked
+//! is ordered out altogether: nothing shows at the screen edge, and a mouse
+//! monitor (`edge_watch.rs`, installed only while tucked) brings it back when
+//! the pointer rests in the edge zone. Elsewhere the strip stays.
 use super::AgentDock;
 use super::edge_strip::{HoverSink, TuckPose};
+use super::edge_watch::{Dwell, REVEAL_DWELL, Transition};
 use super::ghost::SpringState;
 use super::motion::{Reduced, Spring, step_spring};
 use super::placement::{Edge, Rect};
 use super::view::DockView;
-use gpui::{App, Context, WindowHandle};
+use gpui::{App, Context, DisplayId, WindowHandle};
+use std::any::Any;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// The tuck spring (reference constants from the spec, tuned on a real dock).
@@ -160,6 +168,20 @@ impl AutoHide {
         true
     }
 
+    /// The pointer rested at the hidden edge: bring the dock back as if it were
+    /// hovered. Nothing is hovered yet (the window is still being ordered in),
+    /// so the leave delay starts at once: a dock the pointer never reaches
+    /// tucks again, and the window's own hover cancels it. Returns whether
+    /// anything changed.
+    pub(crate) fn reveal(&mut self, now: Instant, reduced: Reduced) -> bool {
+        if !self.enabled || self.target < 0.5 {
+            return false;
+        }
+        self.retarget(0., now, reduced);
+        self.reschedule(now);
+        true
+    }
+
     /// A panel opened from a seat (or a menu) is open. It stops the dock from
     /// tucking and brings the dock back when it is tucked or on its way out, so
     /// the panel never anchors to a seat the user cannot see.
@@ -188,6 +210,11 @@ impl AutoHide {
     pub(crate) fn pointer_gone(&mut self, now: Instant) {
         self.hovered = false;
         self.reschedule(now);
+    }
+
+    /// The leave delay is up at `now` (the tuck is about to start).
+    pub(crate) fn tuck_due(&self, now: Instant) -> bool {
+        self.due.is_some_and(|due| now >= due)
     }
 
     /// Advances to `now`: fires a due tuck and steps the spring. Returns
@@ -310,11 +337,39 @@ pub(crate) struct TuckApply {
 /// What the controller keeps for auto-hide.
 #[derive(Default)]
 pub(crate) struct Driver {
-    state: AutoHide,
+    pub(super) state: AutoHide,
     /// Bumped on every kick; a loop of an older generation ends.
     generation: u64,
     /// A panel opened from a seat is open (from the last sync).
     panel_open: bool,
+    /// The dock window is ordered out because it rests tucked (the hidden edge).
+    pub(super) edge_hidden: bool,
+    /// The mouse monitors of the hidden edge; present only while it waits.
+    pub(super) edge: Option<EdgeInstall>,
+    /// Bumped on every install and removal, so a message of an older watch is dropped.
+    edge_gen: u64,
+    /// The pointer's rest in the edge zone.
+    dwell: Dwell,
+    /// The dock was brought back by the monitor and no hover has come from the
+    /// window since: the pointer may rest on it without the window knowing.
+    revealed: bool,
+}
+
+/// A running watch of the edge zone, and what it was built for.
+pub(super) struct EdgeInstall {
+    /// The display, the zone relative to it, and the display's global rect with
+    /// the primary height: a layout change makes a new key and so a new watch.
+    key: (DisplayId, Rect, Rect, f32),
+    _guard: Box<dyn Any>,
+    /// The screen-parameters observation, held only while the watch is.
+    _screens: Box<dyn Any>,
+}
+
+/// What the watch reports to the controller's foreground task.
+enum EdgeMsg {
+    Pointer(Transition),
+    /// The display layout may have changed (rearranged, primary moved).
+    Screens,
 }
 
 /// Applies a frame and a pose to the dock window.
@@ -322,6 +377,20 @@ impl Driver {
     /// The pointer is not over the window any more (it was closed).
     pub(crate) fn pointer_gone(&mut self, now: Instant) {
         self.state.pointer_gone(now);
+    }
+
+    /// The dock window is closed: nothing is watched. `edge_hidden` stays, so a
+    /// window that reopens tucked is born hidden (it never shows the strip).
+    pub(crate) fn window_closed(&mut self) {
+        self.disarm();
+        self.revealed = false;
+    }
+
+    fn disarm(&mut self) {
+        if self.edge.take().is_some() {
+            self.edge_gen = self.edge_gen.wrapping_add(1);
+        }
+        self.dwell.reset();
     }
 }
 
@@ -406,6 +475,8 @@ impl AgentDock {
     pub(crate) fn autohide_hover(&mut self, hovering: bool, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
         let reduced = Self::reduced_now(cx);
+        // The window knows where the pointer is now.
+        self.autohide.revealed = false;
         if self.autohide.state.set_hovered(hovering, now, reduced) {
             self.autohide_changed(cx);
         }
@@ -440,9 +511,176 @@ impl AgentDock {
         self.autohide_panel(open, cx);
     }
 
+    /// Whether the pointer is over the shown dock, read from the system.
+    fn pointer_over_dock(&self) -> bool {
+        let Some(geometry) = self.geometry else {
+            return false;
+        };
+        geometry
+            .display
+            .and_then(|display| self.platform.pointer_in(display, geometry.dock))
+            == Some(true)
+    }
+
+    /// Whether the dock window is ordered in: neither another app's full screen
+    /// nor a hidden edge has taken it out. The one place that decides it.
+    pub(crate) fn dock_visible(&self) -> bool {
+        !self.fullscreen_hidden && !self.autohide.edge_hidden
+    }
+
+    /// Whether the user wants the strip kept while tucked.
+    fn edge_strip_pref(&self) -> bool {
+        self.last
+            .as_ref()
+            .is_some_and(|s| s.prefs.agent_dock_edge_strip)
+    }
+
+    /// Brings the hidden edge in line with the state: orders the window out
+    /// when the dock rests tucked and the pointer watch runs, in when it does
+    /// not, and installs or removes the mouse monitors. It is cheap and
+    /// idempotent, so every input that may change the answer calls it.
+    pub(crate) fn edge_sync(&mut self, cx: &mut Context<Self>) {
+        let state = &self.autohide.state;
+        let tucked = self.platform.hides_when_tucked()
+            && !self.edge_strip_pref()
+            && state.enabled()
+            && state.phase() == Phase::Tucked;
+        // The watch runs while tucked, unless another app's full screen already
+        // hides the dock. It never runs while the dock is shown.
+        let armed = tucked && !self.fullscreen_hidden && self.edge_arm(cx);
+        if !armed {
+            self.autohide.disarm();
+        }
+        // Hidden only while something can bring it back: a watch that failed to
+        // install leaves the strip, never an unreachable dock.
+        let hidden = tucked && (armed || self.fullscreen_hidden);
+        if hidden != self.autohide.edge_hidden {
+            self.autohide.edge_hidden = hidden;
+            if let Some(handle) = self.window {
+                self.set_dock_hidden(handle, !self.dock_visible(), cx);
+            }
+        }
+    }
+
+    /// Installs the mouse monitors for the current zone, or keeps the ones
+    /// running when nothing changed. The zone is the rect the strip occupies.
+    fn edge_arm(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(geometry) = self.geometry else {
+            return false;
+        };
+        let Some(display) = geometry.display else {
+            return false;
+        };
+        let zone = tucked_frame(geometry.dock, geometry.edge, 1.);
+        let Some((global, primary_h)) = self.platform.display_global(display) else {
+            return false;
+        };
+        let key = (display, zone, global, primary_h);
+        if self
+            .autohide
+            .edge
+            .as_ref()
+            .is_some_and(|installed| installed.key == key)
+        {
+            return true;
+        }
+        self.autohide.disarm();
+        let (tx, rx) = async_channel::unbounded::<EdgeMsg>();
+        let pointer_tx = tx.clone();
+        let notify: Rc<dyn Fn(Transition)> = Rc::new(move |transition| {
+            let _ = pointer_tx.try_send(EdgeMsg::Pointer(transition));
+        });
+        let Some(guard) = self.platform.watch_edge(display, zone, notify) else {
+            return false;
+        };
+        // Without the layout observer a rearranged display would leave the zone
+        // stale and the hidden dock unreachable: then the strip stays instead.
+        let Some(screens) = self.platform.observe_screens(Box::new(move || {
+            let _ = tx.try_send(EdgeMsg::Screens);
+        })) else {
+            return false;
+        };
+        self.autohide.edge_gen = self.autohide.edge_gen.wrapping_add(1);
+        let generation = self.autohide.edge_gen;
+        self.autohide.edge = Some(EdgeInstall {
+            key,
+            _guard: guard,
+            _screens: screens,
+        });
+        // Idle until a message arrives; ends when the watch (and with it the
+        // sender) is dropped.
+        cx.spawn(async move |this, cx| {
+            while let Ok(message) = rx.recv().await {
+                let now = cx.background_executor().now();
+                let Ok(()) = this.update(cx, |dock, cx| {
+                    if dock.autohide.edge_gen != generation {
+                        return;
+                    }
+                    match message {
+                        EdgeMsg::Pointer(transition) => dock.edge_transition(transition, now, cx),
+                        // Rebuilds the watch when the zone's global place moved.
+                        EdgeMsg::Screens => dock.edge_sync(cx),
+                    }
+                }) else {
+                    break;
+                };
+            }
+        })
+        .detach();
+        // A pointer already resting in the zone counts as an entry, so resting
+        // at the edge brings the dock back (the monitor itself only reports crossings).
+        if self.platform.pointer_in(display, zone) == Some(true) {
+            let now = cx.background_executor().now();
+            self.edge_transition(Transition::Entered, now, cx);
+        }
+        true
+    }
+
+    /// The pointer entered or left the edge zone. An entry starts the dwell
+    /// timer; a leave cancels the dwell.
+    pub(crate) fn edge_transition(
+        &mut self,
+        transition: Transition,
+        now: Instant,
+        cx: &mut Context<Self>,
+    ) {
+        if self.autohide.edge.is_none() {
+            return;
+        }
+        self.autohide.dwell.apply(transition, now);
+        if transition != Transition::Entered {
+            return;
+        }
+        let generation = self.autohide.edge_gen;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(REVEAL_DWELL).await;
+            let now = cx.background_executor().now();
+            let _ = this.update(cx, |dock, cx| {
+                if dock.autohide.edge_gen == generation {
+                    dock.edge_dwell_elapsed(now, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The dwell timer fired: reveal the dock if the pointer is still inside.
+    fn edge_dwell_elapsed(&mut self, now: Instant, cx: &mut Context<Self>) {
+        if !self.autohide.dwell.ready(now) {
+            return;
+        }
+        self.autohide.dwell.reset();
+        let reduced = Self::reduced_now(cx);
+        if self.autohide.state.reveal(now, reduced) {
+            self.autohide.revealed = true;
+            self.autohide_changed(cx);
+        }
+    }
+
     /// An input changed the state: show the result and start a loop for what
     /// is still to come (a leave delay or a spring).
     pub(crate) fn autohide_changed(&mut self, cx: &mut Context<Self>) {
+        self.edge_sync(cx);
         let now = cx.background_executor().now();
         let immediate = self.tuck_apply();
         self.autohide.generation = self.autohide.generation.wrapping_add(1);
@@ -485,7 +723,20 @@ impl AgentDock {
             return Tick::Stale;
         }
         let reduced = Self::reduced_now(cx);
-        if !self.autohide.state.tick(now, reduced) {
+        if self.autohide.revealed && self.autohide.state.tuck_due(now) {
+            // A reveal by the monitor, and no hover since: the window may not
+            // know the pointer rests on it. Ask the system; if it does, wait
+            // another delay instead of tucking under it.
+            if self.pointer_over_dock() {
+                self.autohide.state.pointer_gone(now);
+                return Tick::Idle;
+            }
+            self.autohide.revealed = false;
+        }
+        let changed = self.autohide.state.tick(now, reduced);
+        // The move may have just come to rest tucked: order the window out.
+        self.edge_sync(cx);
+        if !changed {
             return Tick::Idle;
         }
         self.tuck_apply().map_or(Tick::Idle, Tick::Apply)
@@ -921,6 +1172,78 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A dock that came to rest tucked at `t`, with the time it got there.
+    fn rested(clock: &Clock) -> (AutoHide, u64) {
+        let mut state = enabled(clock);
+        let delay = TUCK_DELAY.as_millis() as u64;
+        state.tick(clock.at(delay), animated());
+        let t = run(&mut state, clock, delay, delay + 5_000, animated());
+        assert_eq!(state.phase(), Phase::Tucked);
+        (state, t)
+    }
+
+    #[test]
+    fn a_reveal_brings_a_tucked_dock_back_and_it_tucks_again_when_no_hover_comes() {
+        let clock = Clock::new();
+        let (mut state, t) = rested(&clock);
+        assert!(state.reveal(clock.at(t), animated()));
+        assert_eq!(state.phase(), Phase::Untucking);
+        // The dock comes out (the spring gets near 0 well before the delay is
+        // up), then the leave delay tucks it again with no hover to stop it.
+        let mut least = 1_f32;
+        let mut at = t;
+        while at < t + 5_000 {
+            at += 16;
+            state.tick(clock.at(at), animated());
+            least = least.min(state.progress());
+        }
+        assert!(least < 0.05, "it came out: {least}");
+        assert_eq!(state.phase(), Phase::Tucked, "not stuck revealed");
+    }
+
+    #[test]
+    fn a_hover_after_a_reveal_keeps_the_dock_until_the_pointer_leaves() {
+        let clock = Clock::new();
+        let (mut state, t) = rested(&clock);
+        state.reveal(clock.at(t), animated());
+        assert!(state.set_hovered(true, clock.at(t + 100), animated()));
+        let t = run(&mut state, &clock, t, t + 5_000, animated());
+        assert_eq!(state.phase(), Phase::Shown, "the hover cancelled the tuck");
+        assert_eq!(state.next_wake(clock.at(t)), None);
+        assert!(state.set_hovered(false, clock.at(t), animated()));
+        run(
+            &mut state,
+            &clock,
+            t,
+            t + TUCK_DELAY.as_millis() as u64 + 5_000,
+            animated(),
+        );
+        assert_eq!(state.phase(), Phase::Tucked);
+    }
+
+    #[test]
+    fn a_reveal_does_nothing_unless_the_dock_is_tucked() {
+        let clock = Clock::new();
+        let mut state = enabled(&clock);
+        assert!(!state.reveal(clock.at(1), animated()), "shown");
+        assert_eq!(state.phase(), Phase::Shown);
+        let mut off = AutoHide::default();
+        assert!(!off.reveal(clock.at(1), animated()), "auto-hide off");
+    }
+
+    #[test]
+    fn a_reveal_with_reduced_motion_is_instant_and_still_tucks_after_the_delay() {
+        let clock = Clock::new();
+        let (mut state, t) = rested(&clock);
+        assert!(state.reveal(clock.at(t), instant()));
+        assert_eq!(state.phase(), Phase::Shown);
+        assert_eq!(state.progress(), 0.);
+        let delay = TUCK_DELAY.as_millis() as u64;
+        assert!(!state.tick(clock.at(t + delay - 1), instant()));
+        assert!(state.tick(clock.at(t + delay), instant()));
+        assert_eq!(state.phase(), Phase::Tucked);
     }
 
     #[test]

@@ -1,8 +1,11 @@
 //! The platform window layer of the Agent Dock (spec 5.1, 10). The view, the
 //! model and the controller only see this trait; the one `cfg(target_os)` is
 //! the choice of the implementation below.
+use super::edge_watch::Transition;
+use super::placement::Rect;
 use gpui::{Bounds, Pixels, Point, Window};
 use std::any::Any;
+use std::rc::Rc;
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -95,6 +98,31 @@ pub(crate) trait DockWindowPlatform {
         items: &[DockMenuItem],
         on_pick: Box<dyn FnOnce(&str)>,
     ) -> bool;
+    /// Whether a tucked dock is ordered out entirely (nothing at the screen
+    /// edge) and brought back by `watch_edge`. False keeps the visible strip.
+    fn hides_when_tucked(&self) -> bool;
+    /// The global rect of `display` (origin at the top-left of the primary
+    /// display) and the primary display's height: what a zone is converted
+    /// with. A change means the layout moved and a watch must be rebuilt.
+    fn display_global(&self, display: gpui::DisplayId) -> Option<(Rect, f32)>;
+    /// Whether the pointer is inside `rect`, relative to the top-left of
+    /// `display`, read now. `None` when it cannot be told.
+    fn pointer_in(&self, display: gpui::DisplayId, rect: Rect) -> Option<bool>;
+    /// Calls `notify` after the display layout changed (displays rearranged, the
+    /// primary moved, one plugged or unplugged). It carries no value: the receiver
+    /// asks again. It may be called from any thread. The guard ends the
+    /// observation when dropped; `None` when it cannot be observed.
+    fn observe_screens(&self, notify: Box<dyn Fn() + Send + Sync>) -> Option<Box<dyn Any>>;
+    /// Watches the pointer for the hidden edge. `zone` is the rect the strip
+    /// occupies, relative to the top-left of `display`. `notify` is called (on the main thread) only when the
+    /// pointer enters or leaves the zone. The guard ends the watch when
+    /// dropped; `None` when the platform cannot watch (the strip stays).
+    fn watch_edge(
+        &self,
+        display: gpui::DisplayId,
+        zone: Rect,
+        notify: Rc<dyn Fn(Transition)>,
+    ) -> Option<Box<dyn Any>>;
 }
 
 pub(crate) fn platform() -> Box<dyn DockWindowPlatform> {

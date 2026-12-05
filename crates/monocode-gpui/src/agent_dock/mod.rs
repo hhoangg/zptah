@@ -9,6 +9,9 @@ pub(crate) mod autohide;
 pub(crate) mod displays;
 pub(crate) mod drag;
 pub(crate) mod edge_strip;
+#[cfg(test)]
+pub(crate) mod edge_tests;
+pub(crate) mod edge_watch;
 pub(crate) mod feed;
 pub(crate) mod fullscreen;
 pub(crate) mod ghost;
@@ -300,6 +303,7 @@ impl AgentDock {
         self.autohide.pointer_gone(now);
         // A new window opens visible, and nothing is watched while there is none.
         self.fullscreen_hidden = false;
+        self.autohide.window_closed();
         self.fullscreen_watch = None;
         if had_window {
             self.geometry = None;
@@ -512,6 +516,8 @@ impl AgentDock {
         };
         self.geometry = Some(geometry);
         self.autohide_enable(prefs.agent_dock_autohide, cx);
+        // The strip setting or the geometry may have changed with no tuck change.
+        self.edge_sync(cx);
         // The rect is relative to its display, so another display reopens.
         if self.window.is_some() && self.window_display != display {
             self.close(cx);
@@ -643,7 +649,7 @@ impl AgentDock {
         if hidden {
             self.hover_hide(cx);
         }
-        self.set_dock_hidden(handle, hidden, cx);
+        self.set_dock_hidden(handle, !self.dock_visible(), cx);
     }
 
     /// Orders the dock out or back in, and the ghost with it (a resting neck
@@ -720,6 +726,8 @@ impl AgentDock {
             titlebar: None,
             kind: WindowKind::PopUp,
             focus: false,
+            // Reopened while the dock rests tucked: never shown, not even as the strip.
+            show: self.dock_visible(),
             is_resizable: false,
             is_minimizable: false,
             // With no titlebar the top 36 px would swallow clicks as a drag zone.

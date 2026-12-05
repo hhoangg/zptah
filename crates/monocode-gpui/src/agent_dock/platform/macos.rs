@@ -1,6 +1,8 @@
 //! The AppKit implementation of the dock window layer. It reaches the
 //! `NSWindow` through the raw handle, like `traffic_lights::floating_panel`.
+use super::super::edge_watch::{EdgeSensor, EdgeWatch, EdgeZone, Transition};
 use super::super::fullscreen::{self, ScreenWindow};
+use super::super::placement::Rect;
 use super::{DOCK_LEVEL, DockMenuItem, DockWindowOptions, DockWindowPlatform, GHOST_LEVEL};
 use crate::traffic_lights::ns_window;
 use block2::RcBlock;
@@ -12,8 +14,9 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::{
-    NSMenu, NSMenuItem, NSScreen, NSWindowButton, NSWindowCollectionBehavior, NSWindowSharingType,
-    NSWindowStyleMask, NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification,
+    NSApplicationDidChangeScreenParametersNotification, NSEvent, NSEventMask, NSMenu, NSMenuItem,
+    NSScreen, NSWindowButton, NSWindowCollectionBehavior, NSWindowSharingType, NSWindowStyleMask,
+    NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification,
     NSWorkspaceDidActivateApplicationNotification,
 };
 use objc2_foundation::{
@@ -110,6 +113,7 @@ mod window_list {
     unsafe extern "C" {
         fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> CFTypeRef;
         fn CGDisplayBounds(display: u32) -> CGRect;
+        fn CGMainDisplayID() -> u32;
         fn CGRectMakeWithDictionaryRepresentation(dict: CFTypeRef, rect: *mut CGRect) -> bool;
         static kCGWindowBounds: CFTypeRef;
         static kCGWindowLayer: CFTypeRef;
@@ -153,6 +157,12 @@ mod window_list {
             rect.size.width as f32,
             rect.size.height as f32,
         )
+    }
+
+    /// The height of the primary display: AppKit's y axis starts at its bottom.
+    pub(super) fn primary_height() -> f64 {
+        // SAFETY: the calls only read the display configuration.
+        unsafe { CGDisplayBounds(CGMainDisplayID()) }.size.height
     }
 
     /// The on-screen windows, front to back, or `None` when the call fails.
@@ -214,6 +224,63 @@ impl Drop for Observation {
                 self.center
                     .removeObserver(AsRef::<AnyObject>::as_ref(&**token))
             };
+        }
+    }
+}
+
+/// The two mouse monitors of the hidden edge. Dropping it removes both.
+///
+/// The global monitor sees the pointer while another app is active, the local
+/// one while this app is. Mouse events need no Accessibility permission to be
+/// monitored globally (Apple's `NSEvent` documentation limits that to key
+/// events), so the reveal works with no prompt. Each callback only reads
+/// `NSEvent.mouseLocation` and compares it with the cached zone; it leaves
+/// the sensor (and so GPUI) alone unless the pointer crossed the zone border.
+struct EdgeMonitors {
+    global: Retained<AnyObject>,
+    local: Retained<AnyObject>,
+}
+
+impl EdgeMonitors {
+    fn install(zone: EdgeZone, notify: Rc<dyn Fn(Transition)>) -> Option<Self> {
+        let at = NSEvent::mouseLocation();
+        let sensor = Rc::new(EdgeSensor::new(EdgeWatch::new(zone, at.x, at.y), notify));
+        let feed = {
+            let sensor = sensor.clone();
+            move || {
+                let at = NSEvent::mouseLocation();
+                sensor.feed(at.x, at.y);
+            }
+        };
+        let global_feed = feed.clone();
+        let global = RcBlock::new(move |_: NonNull<NSEvent>| global_feed());
+        let local = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
+            feed();
+            // The event goes on to the app unchanged.
+            event.as_ptr()
+        });
+        let mask = NSEventMask::MouseMoved
+            | NSEventMask::LeftMouseDragged
+            | NSEventMask::RightMouseDragged
+            | NSEventMask::OtherMouseDragged;
+        let global = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(mask, &global)?;
+        // SAFETY: the block returns the event it was given, a valid pointer.
+        let local = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &local) };
+        let Some(local) = local else {
+            // SAFETY: `global` is what `addGlobalMonitor` returned.
+            unsafe { NSEvent::removeMonitor(&global) };
+            return None;
+        };
+        Some(Self { global, local })
+    }
+}
+
+impl Drop for EdgeMonitors {
+    fn drop(&mut self) {
+        // SAFETY: both are what the add methods returned, removed once.
+        unsafe {
+            NSEvent::removeMonitor(&self.global);
+            NSEvent::removeMonitor(&self.local);
         }
     }
 }
@@ -451,6 +518,60 @@ impl DockWindowPlatform for MacosDock {
         // menu and the items it captures.
         unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&block) };
         true
+    }
+
+    fn hides_when_tucked(&self) -> bool {
+        true
+    }
+
+    fn display_global(&self, display: gpui::DisplayId) -> Option<(Rect, f32)> {
+        // A GPUI display id is the `CGDirectDisplayID`; its global rect has a
+        // top-left origin.
+        let rect = window_list::display_rect(u64::from(display) as u32);
+        Some((rect, window_list::primary_height() as f32))
+    }
+
+    fn observe_screens(&self, notify: Box<dyn Fn() + Send + Sync>) -> Option<Box<dyn Any>> {
+        // `NSApplicationDidChangeScreenParametersNotification` is posted for a
+        // rearrangement and a primary change too, which GPUI's own display
+        // observer does not report (its bounds origin is always 0).
+        let center = NSNotificationCenter::defaultCenter();
+        let queue = NSOperationQueue::mainQueue();
+        let block = RcBlock::new(move |_: NonNull<NSNotification>| notify());
+        // SAFETY: the name is a framework constant, and the block only calls
+        // `notify`, which is `Send + Sync`, on the main queue.
+        let token = unsafe {
+            center.addObserverForName_object_queue_usingBlock(
+                Some(NSApplicationDidChangeScreenParametersNotification),
+                None,
+                Some(&queue),
+                &block,
+            )
+        };
+        Some(Box::new(Observation {
+            center,
+            tokens: vec![token],
+        }))
+    }
+
+    fn pointer_in(&self, display: gpui::DisplayId, rect: Rect) -> Option<bool> {
+        let (global, primary_h) = self.display_global(display)?;
+        let zone = EdgeZone::from_display(rect, global, f64::from(primary_h));
+        let at = NSEvent::mouseLocation();
+        Some(zone.contains(at.x, at.y))
+    }
+
+    fn watch_edge(
+        &self,
+        display: gpui::DisplayId,
+        zone: Rect,
+        notify: Rc<dyn Fn(Transition)>,
+    ) -> Option<Box<dyn Any>> {
+        // Converted once here, not per event.
+        let (global, primary_h) = self.display_global(display)?;
+        let zone = EdgeZone::from_display(zone, global, f64::from(primary_h));
+        let monitors = EdgeMonitors::install(zone, notify)?;
+        Some(Box::new(monitors))
     }
 }
 
