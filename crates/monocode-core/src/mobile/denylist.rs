@@ -45,6 +45,7 @@ pub const DEFAULT_PATTERNS: &[&str] = &[
     "*.kdbx",
     ".git-credentials",
     ".gitconfig",
+    ".config/zptah/git/**",
     ".cargo/credentials*",
     ".vault-token",
     ".pgpass",
@@ -378,6 +379,7 @@ mod tests {
             "x_credentials_y.json",
             ".git-credentials",
             ".gitconfig",
+            ".config/zptah/git/work.gitconfig",
             ".cargo/credentials",
             ".cargo/credentials.toml",
             ".vault-token",
@@ -389,7 +391,7 @@ mod tests {
         for sample in samples {
             assert!(list().is_denied_rel(sample), "{sample} should be denied");
         }
-        assert_eq!(DEFAULT_PATTERNS.len(), 32);
+        assert_eq!(DEFAULT_PATTERNS.len(), 33);
     }
 
     #[test]

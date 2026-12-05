@@ -62,6 +62,7 @@ mod git_cache;
 mod git_credential_panel;
 mod git_gate;
 mod git_graph;
+mod git_identity_settings;
 mod git_picker;
 mod git_status;
 mod global_hotkey;
