@@ -1129,17 +1129,6 @@ fn another_project_closes_the_palette_of_the_one_left(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn another_tab_closes_the_palette(cx: &mut TestAppContext) {
-    let (ui, mut v) = stats_window(cx);
-    let chart = open_palette_of(&ui, &mut v);
-    ui.window
-        .update(&mut v, |page, _, cx| page.set_tab(super::Tab::Ticket, cx))
-        .unwrap();
-    settle(&mut v);
-    assert!(v.read(|cx| chart.read(cx).palette.is_none()));
-}
-
-#[gpui::test]
 fn hiding_the_page_closes_the_palette(cx: &mut TestAppContext) {
     let (ui, mut v) = stats_window(cx);
     let chart = open_palette_of(&ui, &mut v);

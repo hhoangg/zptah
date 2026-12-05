@@ -596,12 +596,6 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "api token tasks spaces workspace connect",
     ),
     (
-        "ticket-scoring",
-        Section::Inbox,
-        "Ticket scoring",
-        "contributors leaderboard clickup ai runner claude code anthropic api key model haiku opus",
-    ),
-    (
         "linear",
         Section::Inbox,
         "Linear",
@@ -636,6 +630,12 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         Section::AgentDock,
         "Agent Dock auto-hide",
         "dock hide tuck edge strip hover pointer away",
+    ),
+    (
+        "agent-dock-edge-strip",
+        Section::AgentDock,
+        "Agent Dock edge strip",
+        "dock hidden tucked strip edge show reveal",
     ),
     (
         "agent-dock-reset",

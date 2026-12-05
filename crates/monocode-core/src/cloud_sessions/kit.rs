@@ -578,7 +578,7 @@ struct Scan {
 }
 
 /// Folders under `$HOME` that hold credentials. An item root never resolves into one.
-const SENSITIVE_HOME_DIRS: [&str; 7] = [
+const SENSITIVE_HOME_DIRS: [&str; 8] = [
     ".ssh",
     ".aws",
     ".gnupg",
@@ -586,6 +586,7 @@ const SENSITIVE_HOME_DIRS: [&str; 7] = [
     ".docker",
     ".config/gcloud",
     ".config/gh",
+    ".config/zptah/git",
 ];
 
 /// System folders an item root never resolves into.

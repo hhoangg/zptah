@@ -10,20 +10,15 @@
 //! final PR list. The result is cached as a whole.
 
 pub mod api;
-pub mod assessor;
-pub mod clickup_tickets;
 pub mod db;
 pub mod fetch;
 pub mod gh;
 pub mod jobs;
 pub mod model;
 pub mod pr_heads;
-pub mod rubric;
+pub mod retired_ai_config;
 pub mod store;
 pub mod sync;
-pub mod ticket_jobs;
-pub mod ticket_store;
-pub mod tickets;
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;

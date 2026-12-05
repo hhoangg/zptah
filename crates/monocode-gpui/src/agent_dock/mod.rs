@@ -9,6 +9,9 @@ pub(crate) mod autohide;
 pub(crate) mod displays;
 pub(crate) mod drag;
 pub(crate) mod edge_strip;
+#[cfg(test)]
+pub(crate) mod edge_tests;
+pub(crate) mod edge_watch;
 pub(crate) mod feed;
 pub(crate) mod fullscreen;
 pub(crate) mod ghost;
@@ -44,6 +47,15 @@ use placement::{Edge, Rect, panel_rect, seat_rect};
 /// outside `0..=max`: a stale offset from before a shrink must not shift a seat.
 fn scrolled_px(offset_y: f32, max_y: f32) -> f32 {
     (-offset_y).clamp(0., max_y.max(0.))
+}
+
+/// The scroll that shows the seat at `index` of `seat_count` in the dock of
+/// `geometry`, starting from `current`.
+fn reveal_target(geometry: &Geometry, seat_count: usize, index: usize, current: f32) -> f32 {
+    let view_h = placement::seat_view_height(geometry.dock.h, geometry.scale);
+    let content_h = placement::seat_content_height(seat_count, geometry.scale);
+    let max = placement::max_scroll(content_h, view_h);
+    placement::scroll_to_reveal(current, index, geometry.scale, view_h, max)
 }
 
 /// The rects of a seat's panel: the seat at slot `index` (the column's scroll
@@ -291,6 +303,7 @@ impl AgentDock {
         self.autohide.pointer_gone(now);
         // A new window opens visible, and nothing is watched while there is none.
         self.fullscreen_hidden = false;
+        self.autohide.window_closed();
         self.fullscreen_watch = None;
         if had_window {
             self.geometry = None;
@@ -503,6 +516,8 @@ impl AgentDock {
         };
         self.geometry = Some(geometry);
         self.autohide_enable(prefs.agent_dock_autohide, cx);
+        // The strip setting or the geometry may have changed with no tuck change.
+        self.edge_sync(cx);
         // The rect is relative to its display, so another display reopens.
         if self.window.is_some() && self.window_display != display {
             self.close(cx);
@@ -634,7 +649,7 @@ impl AgentDock {
         if hidden {
             self.hover_hide(cx);
         }
-        self.set_dock_hidden(handle, hidden, cx);
+        self.set_dock_hidden(handle, !self.dock_visible(), cx);
     }
 
     /// Orders the dock out or back in, and the ghost with it (a resting neck
@@ -711,6 +726,8 @@ impl AgentDock {
             titlebar: None,
             kind: WindowKind::PopUp,
             focus: false,
+            // Reopened while the dock rests tucked: never shown, not even as the strip.
+            show: self.dock_visible(),
             is_resizable: false,
             is_minimizable: false,
             // With no titlebar the top 36 px would swallow clicks as a drag zone.
@@ -850,6 +867,28 @@ impl AgentDock {
         )
     }
 
+    /// Scrolls the seat column the least that shows `seat` with a fade margin on
+    /// both sides, so the panel opens beside a seat the user can see.
+    fn reveal_seat(&mut self, seat: &SeatId, cx: &mut Context<Self>) {
+        let Some(geometry) = self.geometry else {
+            return;
+        };
+        let Some(index) = self.presentation.seats.iter().position(|s| &s.id == seat) else {
+            return;
+        };
+        let current = self.scroll_px();
+        let target = reveal_target(&geometry, self.presentation.seats.len(), index, current);
+        if (target - current).abs() < 0.5 {
+            return;
+        }
+        // A scroll clears a stale hover, as the wheel does.
+        self.hover_event(HoverEvent::Scroll, cx);
+        self.scroll.set_offset(point(px(0.), px(-target)));
+        if let Some(window) = self.window {
+            let _ = window.update(cx, |_, window, _| window.refresh());
+        }
+    }
+
     /// Where a seat's panel goes: the seat's rect, the panel's rect and the
     /// placement handed to `Monos`. `None` while the dock has no place.
     fn target_of(&self, seat: &SeatId) -> Option<(Rect, Rect, Edge, DockPlacement)> {
@@ -905,6 +944,7 @@ impl AgentDock {
             }
             return;
         }
+        self.reveal_seat(&seat, cx);
         let Some((seat_rect, panel, edge, placement)) = self.target_of(&seat) else {
             // The dock has no place yet: the panel still opens as the dock's panel
             // (so Esc closes it and never stops the turn), at the top right, with
@@ -1298,6 +1338,43 @@ mod tests {
             scale: 1.,
             display: None,
         }
+    }
+
+    #[test]
+    fn a_seat_out_of_view_in_a_capped_dock_is_revealed_inside_the_seat_view() {
+        let work = Rect::new(0., 25., 1440., 805.);
+        let dock = placement::dock_rect(work, Edge::Right, 0.5, 17, 1.);
+        assert_eq!(dock.h, placement::PANEL_HEIGHT);
+        let g = Geometry {
+            dock,
+            work,
+            edge: Edge::Right,
+            scale: 1.,
+            display: None,
+        };
+        let band_top = dock.y + placement::FLARE;
+        let band_bottom = dock.bottom() - placement::HANDLE_ZONE;
+        for index in [15, 16, 0, 8] {
+            let scroll = reveal_target(&g, 17, index, 0.);
+            let (seat, panel) = seat_and_panel(&g, index as f32, scroll);
+            assert!(
+                seat.y >= band_top && seat.bottom() <= band_bottom,
+                "{index}"
+            );
+            // Not clamped to the band: the seat really is where it is drawn.
+            assert_eq!(
+                seat.y,
+                dock.y + placement::SEAT_TOP + index as f32 * PITCH - scroll
+            );
+            assert!(work.contains_rect(&panel));
+        }
+        // From the bottom back to a seat at the top.
+        let max = placement::max_scroll(
+            placement::seat_content_height(17, 1.),
+            placement::seat_view_height(dock.h, 1.),
+        );
+        assert_eq!(reveal_target(&g, 17, 16, 0.), max);
+        assert_eq!(reveal_target(&g, 17, 0, max), 0.);
     }
 
     #[test]

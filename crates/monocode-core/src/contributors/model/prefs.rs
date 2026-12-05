@@ -163,34 +163,6 @@ pub fn save_color_overrides(
     )
 }
 
-/// The setting that holds the color overrides of one ClickUp workspace. A
-/// workspace id is not a path, so it is kept as it is.
-pub fn workspace_colors_setting_key(workspace_id: &str) -> String {
-    format!("{NATIVE_COLORS_PREFIX}clickup:{workspace_id}")
-}
-
-pub fn load_workspace_color_overrides(
-    store: &Store,
-    workspace_id: &str,
-) -> BTreeMap<String, &'static str> {
-    let text = store
-        .setting(&workspace_colors_setting_key(workspace_id))
-        .ok()
-        .flatten();
-    parse_color_overrides(text.as_deref())
-}
-
-pub fn save_workspace_color_overrides(
-    store: &Store,
-    workspace_id: &str,
-    colors: &BTreeMap<String, &'static str>,
-) -> Result<(), String> {
-    store.save_setting(
-        &workspace_colors_setting_key(workspace_id),
-        &serialize_color_overrides(colors),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -424,21 +396,5 @@ mod tests {
         map.insert("b".to_string(), PERSON_COLORS[7]);
         let text = serialize_color_overrides(&map);
         assert_eq!(parse_color_overrides(Some(&text)), map);
-    }
-
-    #[test]
-    fn workspace_color_overrides_are_kept_per_clickup_workspace() {
-        assert_eq!(
-            workspace_colors_setting_key("9001"),
-            "native-contributors-colors:clickup:9001"
-        );
-        let store = memory_store();
-        let mut acme = BTreeMap::new();
-        acme.insert("42".to_string(), PERSON_COLORS[5]);
-        save_workspace_color_overrides(&store, "9001", &acme).unwrap();
-        assert_eq!(load_workspace_color_overrides(&store, "9001"), acme);
-        assert!(load_workspace_color_overrides(&store, "9002").is_empty());
-        // A project is an absolute path, so its key never starts with `clickup:`.
-        assert!(load_color_overrides(&store, "/work/alpha").is_empty());
     }
 }

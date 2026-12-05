@@ -891,7 +891,7 @@ impl Shell {
                             "Inbox" => this.open_inbox(window, cx),
                             "Notes" => this.open_notes(window, cx),
                             "Workflows" => this.open_workflows(window, cx),
-                            "Contributors" => this.open_contributors(None, None, window, cx),
+                            "Contributors" => this.open_contributors(None, window, cx),
                             _ => (),
                         }))
                         .on_hover(cx.listener(move |this, hovered, _, cx| {

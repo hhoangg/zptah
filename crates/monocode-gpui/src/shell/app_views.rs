@@ -168,21 +168,12 @@ impl Shell {
     }
 
     /// The Contributors page leaves the screen (another view, Settings over it):
-    /// its Ticket tab unmounts and stops listening to ClickUp jobs.
+    /// its views close what they had open.
     pub(super) fn hide_contributors(&self, cx: &mut Context<Self>) {
         if self.active_app_view == Some(AppView::Contributors)
             && let Some(page) = &self.contributors
         {
             page.update(cx, |page, cx| page.hide(cx));
-        }
-    }
-
-    /// Settings closed over the Contributors page: it is on screen again.
-    pub(super) fn reveal_contributors(&self, cx: &mut Context<Self>) {
-        if self.active_app_view == Some(AppView::Contributors)
-            && let Some(page) = &self.contributors
-        {
-            page.update(cx, |page, cx| page.reveal(cx));
         }
     }
 
@@ -504,20 +495,16 @@ impl Shell {
         });
     }
 
-    /// Opens the Contributors page on `tab` (Ticket when `None`)
-    /// showing `project` (`None` leaves it to the page). Opening it again with
-    /// neither keeps the tab and project already chosen. It never changes the
-    /// current project.
+    /// Opens the Contributors page showing `project` (`None` leaves it to the
+    /// page). Opening it again with `None` keeps the project already chosen.
+    /// It never changes the current project.
     pub(super) fn open_contributors(
         &mut self,
-        tab: Option<crate::contributors::Tab>,
         project: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let keep = tab.is_none()
-            && project.is_none()
-            && self.active_app_view == Some(AppView::Contributors);
+        let keep = project.is_none() && self.active_app_view == Some(AppView::Contributors);
         self.prepare_app_view(window, cx);
         let page = match self.contributors.clone() {
             Some(page) => page,
@@ -539,11 +526,6 @@ impl Shell {
                             request,
                             start,
                         } => this.start_contributors_ask(project, request, *start, cx),
-                        // The page stays under Settings (hidden by `open_settings`) and
-                        // comes back when Settings closes, as Tauri's return view does.
-                        crate::contributors::Event::OpenSettings => {
-                            this.open_settings(crate::settings::Section::Inbox, window, cx)
-                        }
                     },
                 ));
                 self.contributors = Some(page.clone());
@@ -557,7 +539,7 @@ impl Shell {
             page.set_store(store);
             page.set_context(projects, active, cx);
             if !keep {
-                page.show(tab, project, cx);
+                page.show(project, cx);
             }
             if let Some(core) = &self.contributors_core {
                 page.set_core(Ok(core.clone()), cx);

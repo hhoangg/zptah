@@ -27,7 +27,7 @@ listed in section 9 as a starting value to be tuned on the real dock, not as a r
 | D3 | Click a seat: that Mono's floating panel opens, growing out of the seat toward the screen centre. One panel at a time from the dock: another seat switches, the open seat again or Esc closes. The panel stays open when the user clicks elsewhere (as today). The Chief seat opens the Chief chat the same way. Hover: Mono name and a generic one-line status. Right click: small menu "Open in main window", "Hide dock", "Dock settings". No quick actions on the avatar. |
 | D4 | Status and badges: idle = still with an occasional blink; working = the existing working animation; waiting for you (question, approval card, session needs input from #148) = slow amber glow ring and "!" badge; failed = red dot; usage limit = dimmed and clock badge; unread replies = count badge; the Chief = count of commands waiting for Send. Priority: waiting > failed > limit > unread. No new sounds or system notifications. Respect macOS "Reduce motion" (no hop, no pulsing ring, static badges only): wire `reduce_motion` to the OS. |
 | D5 | macOS only in phase 1: an overlay floating outside the app. On Windows and Linux the setting is hidden. The platform window layer is isolated so Windows and Linux can be added later without touching the UI. Settings > Agent Dock carries the existing `BetaBadge`. |
-| D6 | ONE dock at a time. Display: "Follow the main window" (default; the display holding the main zptah window, moving with it and following resize and full screen), "Main display", or "A specific display" from the list. No "all displays". An unplugged chosen display falls back to the main window's display. Edge left or right (default right), inside the work area. Drag along the edge; offset 0..1 saved per display, recognized again by bounds when a display returns with a new id. Size 70 to 140 percent (default 100). Auto-hide and edge strip are phase 2. Toggle: "Show/Hide Agent Dock" in the tray menu next to Quick Composer; no new hotkey. Shown on all Spaces like the floating panel; hides while another app is full screen (setting) and returns after. |
+| D6 | ONE dock at a time. Display: "Follow the main window" (default; the display holding the main zptah window, moving with it and following resize and full screen), "Main display", or "A specific display" from the list. No "all displays". An unplugged chosen display falls back to the main window's display. Edge left or right (default right), inside the work area. Drag along the edge; offset 0..1 saved per display, recognized again by bounds when a display returns with a new id. Size 70 to 140 percent (default 100). Auto-hide and edge strip are phase 2 (on macOS a tucked dock is fully hidden and comes back when the pointer rests at its edge, 10.7; the strip stays on Windows and Linux until phase 3). Toggle: "Show/Hide Agent Dock" in the tray menu next to Quick Composer; no new hotkey. Shown on all Spaces like the floating panel; hides while another app is full screen (setting) and returns after. |
 | D7 | Phase 1 animation with GPUI springs (openbot constants as reference): seat appear (WOBBLY 210/13) and disappear (scale to 0); reorder slides seats with a spring; hover scale 1.06, press 0.92, 160 ms; the panel grows out of the seat (open 190/19, close 280/33), content fades in after 86 percent progress; drag follows the pointer with a light spring on release; avatars: existing working animation, idle blink, waiting glow. Dropped (not possible in GPUI): blur, goo, mask fade. Phase 2: the "neck" between panel and seat (canvas), stretch with drag velocity, tuck for auto-hide, a straight edge strip bar. |
 | D8 | Settings > Agent Dock (Beta): Show Agent Dock (default OFF after updating), Display, Edge, Size slider 70 to 140, "Hide when an app is full screen" (default ON, only if the spike shows it can be detected), "Hide from screen sharing and screenshots" (default OFF, only if the spike shows it works), Reset position, and a line saying seats follow the sidebar's Mono list, with a link to manage Monos. There is no seat cap (O2). |
 | D9 | Privacy: hover shows only the Mono name and a generic status ("Working", "Waiting for you", "Error", "Usage limit reached"), never a task title, question text or error text. The capture exclusion applies to the dock only; the existing floating panel is unchanged. |
@@ -43,7 +43,7 @@ the panel, so no empty box shows.
 
 | # | Decision | Where |
 |---|---|---|
-| O2 | Seats are every Mono in `Roster.monos`, in roster order, plus the Chief. A per-Mono `hidden` flag (switch "Hide from sidebar and dock" in the Mono panel, "Sidebar and Agent Dock") hides a Mono from the rail and the dock; the hidden Mono still gets a temporary seat while it waits or has an unseen failure. The dock has a maximum height, the work area of its screen; when the seats do not fit, the seat column scrolls (as openbot's dock does). This replaces the fixed 12-seat cap and the `+N` button that D2 and D8 first had; D2 and D8 now say so. | 6.1, 6.1.1, 7.2, 12 |
+| O2 | Seats are every Mono in `Roster.monos`, in roster order, plus the Chief. A per-Mono `hidden` flag (switch "Hide from sidebar and dock" in the Mono panel, "Sidebar and Agent Dock") hides a Mono from the rail and the dock; the hidden Mono still gets a temporary seat while it waits or has an unseen failure. The dock has a maximum height, the height of the panel that opens for a Mono (560, not scaled) and at most the work area of its screen; when the seats do not fit, the seat column scrolls (as openbot's dock does). This replaces the fixed 12-seat cap and the `+N` button that D2 and D8 first had; D2 and D8 now say so. | 6.1, 6.1.1, 7.2, 12 |
 | O3 | A red "failed" dot ships in phase 1, so the user sees which Mono is in error. "Failed" is defined in 6.2.1 from existing code paths. | 6.2, 6.2.1 |
 | O4 | Esc while a dock-opened panel is shown **always** closes that panel, also while the Mono is running. Closing never stops or cancels the turn. An Esc already handled inside the panel (popover, autocomplete) does not also close it. | 8.3 |
 | O8 | The dock has **no VoiceOver support and no arrow-key navigation**, in any phase. Keyboard access to Monos stays the existing per-Mono hotkeys. | 2, 6.3, 19 |
@@ -292,7 +292,7 @@ open items"). The rest (C1, C2, C6 to C10) are resolved in this spec and need no
 ```
 
 The dock is one transparent, non-activating window per app, as tall as its seats up to the height
-of the work area (beyond that the seat column scrolls, 6.1.1), pinned to the
+of the panel (560) and at most the work area (beyond that the seat column scrolls, 6.1.1), pinned to the
 chosen edge of the chosen display's work area. Each seat is a circle with the Mono's avatar and
 badges. The panel's growth is drawn by a separate ghost window
 (section 8.2), so the dock window never needs to be wider than its seats. It never takes focus from another app.
@@ -389,7 +389,7 @@ by the controller from `Roster` and the live conversations. Rules:
 
 1. Seats are `chief` (if the Chief is on), then every Mono of `Roster.monos` in order (O2). There
    is no seat cap. A hidden Mono (`Mono.hidden`) has a seat only while it needs the owner (waiting or failed and unseen) or its dock panel is open.
-2. The window is never taller than the work area of its display (7.2). When the seats do not fit,
+2. The window is never taller than the panel (560) or the work area of its display (7.2). When the seats do not fit,
    the seat column scrolls inside the window (6.1.1). There is no `+N` button.
 3. Nothing shows while `prefs.monos` is off (C3), or when there are no seats (see 6.3 for what
    the user is told).
@@ -398,8 +398,7 @@ by the controller from `Roster` and the live conversations. Rules:
 
 ### 6.1.1 Scrolling the seat column (O2)
 
-The dock's maximum height is the height of its display's work area (`visible_bounds()`, 7.2), minus
-the dock's own padding. When `seats * slot` (scaled) exceeds it, the window takes the maximum
+The dock's maximum height is the panel's height (560, not scaled by the size setting), and at most the height of its display's work area (`visible_bounds()`, 7.2). When `seats * slot` (scaled) exceeds it, the window takes the maximum
 height and the seat column scrolls inside it. Behavior, all within the dock view:
 
 - **Input.** Mouse wheel and trackpad scroll the column vertically (GPUI `on_scroll_wheel`, pixel
@@ -579,7 +578,7 @@ enter or leave full screen, and `DisplayEvent` (3.6).
 
 Pure function `dock_rect(work_area, edge, offset, seat_count, scale) -> Bounds`. The work area is
 `PlatformDisplay::visible_bounds()`, which excludes the menu bar and Dock (3.6). Height is
-`seats * slot + padding`, scaled by `size_percent / 100`, and at most the work area's height
+`seats * slot + padding`, scaled by `size_percent / 100`, and at most the panel's height (560, not scaled) and the work area's height
 (O2); beyond that the window keeps the maximum height and the column scrolls (6.1.1). The vertical
 position is `offset * (work_height - dock_height)`, clamped, with `offset` in `0..=1` (default
 `0.5`). The x position is the work area's edge. Seat and slot sizes are in section 9.
@@ -598,7 +597,7 @@ shoulders, beside the flares) starts nothing. The window is a whole number of po
 so the fill reaches the screen edge at any size. At the default offset 0.5 the band, not the window,
 is centred (the window is 7 px lower than centred at 100 percent); offsets stay `0..=1`, the two
 halves of the range are linear. Auto-hide tucks 900 ms after the pointer left and slides the whole rail
-off screen; only the straight edge strip bar stays as the way back. The fill is `#0d0d0d` in a dark and `#e8e8eb` in a
+off screen. On macOS nothing stays at the edge once it rests (10.7); on Windows and Linux only the straight edge strip bar stays as the way back. The fill is `#0d0d0d` in a dark and `#e8e8eb` in a
 light theme. Badges sit at the avatar's bottom-right with a ring in the dock fill. The open seat has
 no extra indicator, only the 1.12 scale and the neck.
 
@@ -950,6 +949,57 @@ key events or the app's in-window popover dismissal.
 - It is drawn in the hover card window, not in the dock window, so the dock window can stay exactly
   as wide as the seats (10.3 C), and its click-through regions never include the card.
 
+### 10.7 Hidden edge: a tucked dock leaves nothing on screen (macOS)
+
+Once auto-hide has tucked the dock and it rests (progress 1), the dock window is ordered out
+(`set_visible(false)`), so nothing shows at the screen edge. The strip is still drawn while the dock
+moves (progress between 0 and 1); it is only the resting window that goes. `AgentDock::dock_visible`
+is the one place that decides whether the window is in: it is false while another app is full screen
+(10.5) or while the dock rests hidden, and every path that orders the window (full screen, the hidden
+edge, a window that reopens tucked) goes through `set_dock_hidden` with that answer. The setting
+"Show edge strip when hidden" (`agent_dock_edge_strip`, default off) keeps today's behavior on macOS:
+the window stays as the strip and its own hover brings the dock back. Windows and Linux keep the
+visible strip until phase 3 (`DockWindowPlatform::hides_when_tucked` is false there).
+
+**Reveal by pointer.** A window that is ordered out gets no hover, so the way back is a pair of
+`NSEvent` mouse monitors: `addGlobalMonitorForEventsMatchingMask:handler:` (pointer over another
+app) and `addLocalMonitorForEventsMatchingMask:handler:` (pointer while this app is active; it returns
+the event unchanged), both for `MouseMoved | LeftMouseDragged | RightMouseDragged | OtherMouseDragged`,
+removed with `NSEvent removeMonitor:`. Global monitors of mouse events need no Accessibility
+permission (Apple documents the restriction for key events only), so the reveal works with no prompt.
+The monitors exist only while the dock rests tucked with auto-hide on and a place on a display: they are
+installed when it comes to rest, and removed when it is revealed, auto-hide is turned off, the dock is
+closed or hidden for a full-screen app, or the controller is dropped. They are rebuilt when the
+display layout changes: GPUI's display observer does not report a rearrangement or a primary change
+(its bounds origin is always 0), so an `NSApplicationDidChangeScreenParametersNotification` observer
+lives with the monitors and re-runs the sync, and the zone's global rect is part of what the watch
+was built for. If the monitors or that observer cannot be installed the window stays as the strip,
+never an unreachable dock.
+
+**Edge zone.** The rect the strip used to occupy, `tucked_frame(dock, edge, 1.)`: `STRIP_WIDTH` wide at
+the dock's screen edge, along the dock's vertical span. It is converted once, when the monitors are
+installed or the geometry changes, from the dock's display-relative top-left space into AppKit's
+global bottom-left space (the display's `CGDisplayBounds` origin, and the primary display's height for
+the y flip). The zone ends exactly at the display's edge and is never padded past it: the test is
+exclusive at the zone's far x end, so the first column of a display flush on the other side does not
+count, and inclusive elsewhere.
+
+**CPU.** The callbacks run on every mouse move, so they do the least possible: read
+`NSEvent.mouseLocation` and compare it with the cached zone (`EdgeWatch::moved`). Only a transition
+(entering or leaving the zone) is sent, through an unbounded channel whose receiver task sleeps on the
+GPUI executor; a move that stays outside or stays inside touches no GPUI state, wakes no executor and
+requests no frame.
+
+**Dwell.** Entering the zone starts a 200 ms dwell (`REVEAL_DWELL`); leaving cancels it; when it
+elapses with the pointer still inside, the dock is revealed. Sweeping across the edge does not open
+it. A pointer already resting in the zone when the monitors are installed counts as an entry
+(`pointer_in`), so resting at the edge brings the dock back. A reveal brings the dock back like a hover
+that has not arrived yet: the leave delay (900 ms) starts at once and the window's own hover cancels
+it. A pointer that rests on the shown dock without moving gets no hover from the window, so when that
+delay is up after a reveal with no hover since, the system is asked where the pointer is
+(`pointer_in` on the dock rect): over the dock, the delay starts again; away, the dock tucks. A
+pointer that never reaches the dock therefore does not leave it open.
+
 ## 11. Performance
 
 ### 11.1 Rules
@@ -1031,6 +1081,7 @@ serde defaults, so an update leaves existing users at the defaults:
 | `agent_dock_size` | u32 70..=140 | `100` | slider, step 1 |
 | `agent_dock_hide_fullscreen` | bool | `true` | only if spike item 4 passes |
 | `agent_dock_hide_capture` | bool | `false` | only if spike item 5 passes |
+| `agent_dock_edge_strip` | bool | `false` | "Show edge strip when hidden": on macOS keeps a tucked dock as the thin strip (10.7) instead of hiding it completely |
 | `agent_dock_offsets` | list (7.4) | empty | not shown; "Reset position" clears the current one |
 
 Plus an explanatory line "Seats follow the Mono list in the sidebar" with a link that opens Monos.
@@ -1113,8 +1164,8 @@ All in `agent_dock/` modules, run by the existing GPUI test jobs.
   and after a work area shrink; `hidden_tint` returns waiting over failed over none for hidden seats
   per side and ignores visible seats; a seat turning waiting while hidden does not change the
   offset.
-- **Dock rect with overflow** (`placement.rs`): height capped at the work area at 70, 100 and 140
-  percent; offset ignored (no travel room) when the dock fills the work area.
+- **Dock rect with overflow** (`placement.rs`): height capped at the panel height (560) at 70, 100 and 140
+  percent, and at the work area; offset ignored (no travel room) when the dock fills the work area.
 - **Settings persistence** (`settings.rs`): defaults on an old preferences blob (off, right, 100,
   true, false), clamping of size, round-trip of offsets.
 - **Actions**: `DockAction` handling with a fake controller (open, switch, close-on-reclick, each
@@ -1151,6 +1202,13 @@ All in `agent_dock/` modules, run by the existing GPUI test jobs.
 - **Pulse isolation** (`pulse.rs`): the three tests of 11.1.
 - **Display key** (`displays.rs`): a `DisplayKey` with no uuid matches by bounds; a saved
   `specific` choice survives a display that comes back with a new id.
+
+- **Hidden edge** (`edge_watch.rs`, `autohide.rs`, `monos/dock_tests.rs`, all Linux, injected clocks and a
+  fake platform, no sleeps): the zone conversion (right and left edge, a secondary display) and its
+  inclusive boundary at the screen edge; moves outside the zone give no transition, no notify and no
+  redraw; the dwell (199 ms no, 200 ms yes, leaving cancels, re-entry starts over); a reveal tucks
+  again after the leave delay when no hover arrives, and a hover keeps it; the tucked window is ordered
+  out and the monitors installed once, removed on reveal and on close.
 
 ### 15.2 GPUI view tests (Linux)
 
@@ -1204,6 +1262,10 @@ helper windows are excluded from `pulse`; `pulse` ignores the dock window for `a
 19. Click a seat: the ghost grows from the seat into the panel, and back on close; with Reduce
     motion on, only a short fade and slide. Right click: the native menu, Esc and an outside click
     close it, and typing in the open panel still works afterwards.
+20. Auto-hide on: when the dock rests tucked nothing shows at the edge. Rest the pointer at the
+    dock's edge for 200 ms: it returns; sweep across the edge quickly: it stays hidden. Turn on
+    "Show edge strip when hidden": the strip shows and hovering it brings the dock back. No
+    Accessibility prompt appears at any point.
 
 ## 16. GPUI vendor patches
 

@@ -44,9 +44,6 @@ impl Shell {
         {
             return true;
         }
-        if self.dismiss_background_dialog(window, cx) {
-            return true;
-        }
         if self.folder_picker.is_some() {
             self.close_folder_picker(window, cx);
             return true;

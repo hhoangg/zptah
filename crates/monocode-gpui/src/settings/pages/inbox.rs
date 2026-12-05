@@ -123,9 +123,6 @@ impl SettingsView {
                     vec![row],
                 ),
             );
-            if id == "clickup" {
-                page.push(self.ticket_scoring_group(cx));
-            }
         }
         page
     }

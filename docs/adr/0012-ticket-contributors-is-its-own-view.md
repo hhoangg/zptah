@@ -2,6 +2,7 @@
 
 Date: 2026-10-17
 Status: Accepted. Supersedes ADR 3 and ADR 6; replaces the "fetch with Sync" part of ADR 10.
+Removed in this fork: ticket scoring no longer exists in zptah.
 
 ## Context
 

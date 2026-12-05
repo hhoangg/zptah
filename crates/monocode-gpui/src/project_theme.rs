@@ -73,7 +73,8 @@ pub(crate) struct ThemeDialog {
     sliders: [FocusHandle; 3],
     dragging: Option<Slider>,
     tracks: [AnchorSlot; 3],
-    bounds: AnchorSlot,
+    /// Drawn as a section of a larger dialog: the body alone, without its own header.
+    embedded: bool,
 }
 impl EventEmitter<Event> for ThemeDialog {}
 impl Focusable for ThemeDialog {
@@ -98,11 +99,17 @@ impl ThemeDialog {
             sliders: [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()],
             dragging: None,
             tracks: Default::default(),
-            bounds: AnchorSlot::default(),
+            embedded: false,
         }
     }
-    pub(crate) fn measured_height(&self) -> Option<f32> {
-        self.bounds.get().map(|bounds| bounds.size.height.as_f32())
+    /// The dialog's body alone, for a section of Project settings.
+    pub(crate) fn embedded(mut self) -> Self {
+        self.embedded = true;
+        self
+    }
+    /// The appearance changed elsewhere (name, logo, background).
+    pub(crate) fn set_appearance(&mut self, appearance: ProjectAppearance) {
+        self.appearance = appearance;
     }
     fn shown(&self) -> ProjectTheme {
         self.appearance
@@ -383,6 +390,81 @@ impl Render for ThemeDialog {
         let theme = self.shown();
         let custom = self.appearance.theme.is_some();
         let label = self.appearance.label(&self.project);
+        let embedded = self.embedded;
+        let body = div()
+            .id("project-theme-body")
+            .flex()
+            .flex_col()
+            .gap_4()
+            .when(!embedded, |d| d.min_h_0().overflow_y_scroll().p_4())
+            .child(self.palettes(&theme, cx))
+            .child(self.accents(&theme, cx))
+            .child(
+                Self::section()
+                    .gap_3()
+                    .children(Slider::ALL.map(|slider| self.slider(slider, &theme, cx))),
+            )
+            .child(
+                Self::section()
+                    .child(
+                        button("project-theme-use-app-colors", "Use app colors")
+                            .flex_shrink_0()
+                            .when(!custom, |d| d.opacity(0.4))
+                            .when(custom, |d| {
+                                d.on_click(cx.listener(|this, _, _, cx| this.use_app_colors(cx)))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .line_height(px(17.875))
+                            .text_color(content(0.45))
+                            .child(
+                                "Light or dark mode, translucency and diff colors follow Settings › Appearance.",
+                            ),
+                    ),
+            );
+        let header = div()
+            .flex_shrink_0()
+            .flex()
+            .items_start()
+            .gap_2()
+            .px_4()
+            .pt_3()
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .pt(px(2.))
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .text_size(px(16.))
+                            .line_height(px(20.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Theme Colors"),
+                    )
+                    .child(
+                        div()
+                            .mt(px(2.))
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.))
+                            .line_height(px(16.5))
+                            .text_color(content(0.5))
+                            .child(if custom {
+                                format!("Used while {label} is open")
+                            } else {
+                                format!("{label} uses the app colors")
+                            }),
+                    ),
+            )
+            .child(
+                icon_button("close-project-theme", "Close theme colors", "close")
+                    .size(px(28.))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Close))),
+            );
         div()
             .id("project-theme-dialog")
             .debug_selector(|| "project-theme-dialog".into())
@@ -390,12 +472,13 @@ impl Render for ThemeDialog {
             .aria_label("Theme Colors")
             .track_focus(&self.focus)
             .relative()
-            .min_h_0()
-            .max_h(px(window.viewport_size().height.as_f32() - 34.))
+            .when(!embedded, |d| {
+                d.min_h_0()
+                    .max_h(px(window.viewport_size().height.as_f32() - 34.))
+            })
             .flex()
             .flex_col()
             .text_color(content(1.))
-            .child(self.bounds.layout_probe())
             .on_key_down(cx.listener(|_, event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
                     cx.emit(Event::Close);
@@ -407,87 +490,7 @@ impl Render for ThemeDialog {
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| this.dragging = None),
             )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_start()
-                    .gap_2()
-                    .px_4()
-                    .pt_3()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .pt(px(2.))
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .text_size(px(16.))
-                                    .line_height(px(20.))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child("Theme Colors"),
-                            )
-                            .child(
-                                div()
-                                    .mt(px(2.))
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(12.))
-                                    .line_height(px(16.5))
-                                    .text_color(content(0.5))
-                                    .child(if custom {
-                                        format!("Used while {label} is open")
-                                    } else {
-                                        format!("{label} uses the app colors")
-                                    }),
-                            ),
-                    )
-                    .child(
-                        icon_button("close-project-theme", "Close theme colors", "close")
-                            .size(px(28.))
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Close))),
-                    ),
-            )
-            .child(
-                div()
-                    .id("project-theme-body")
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .p_4()
-                    .child(self.palettes(&theme, cx))
-                    .child(self.accents(&theme, cx))
-                    .child(
-                        Self::section()
-                            .gap_3()
-                            .children(Slider::ALL.map(|slider| self.slider(slider, &theme, cx))),
-                    )
-                    .child(
-                        Self::section()
-                            .child(
-                                button("project-theme-use-app-colors", "Use app colors")
-                                    .flex_shrink_0()
-                                    .when(!custom, |d| d.opacity(0.4))
-                                    .when(custom, |d| {
-                                        d.on_click(
-                                            cx.listener(|this, _, _, cx| this.use_app_colors(cx)),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .line_height(px(17.875))
-                                    .text_color(content(0.45))
-                                    .child(
-                                        "Light or dark mode, translucency and diff colors follow Settings › Appearance.",
-                                    ),
-                            ),
-                    ),
-            )
+            .when(!embedded, |d| d.child(header))
+            .child(body)
     }
 }

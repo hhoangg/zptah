@@ -17,7 +17,7 @@ pub(crate) const MAX_INDEX_ENTRIES: usize = 20_000;
 
 /// Credential locations under `$HOME`, in the order they are indexed: the small and
 /// important ones first, the folders that may hold logs and caches last.
-pub(crate) const INDEXED_HOME_PATHS: [&str; 9] = [
+pub(crate) const INDEXED_HOME_PATHS: [&str; 10] = [
     ".claude/.credentials.json",
     ".ssh",
     ".aws",
@@ -27,6 +27,7 @@ pub(crate) const INDEXED_HOME_PATHS: [&str; 9] = [
     ".kube",
     ".docker",
     ".config/gcloud",
+    ".config/zptah/git",
 ];
 
 /// More credential locations under `$HOME` that a remote read refuses (and indexes for hard

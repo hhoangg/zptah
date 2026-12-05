@@ -40,15 +40,16 @@ fn shell_with_fakes(cx: &mut TestAppContext) -> (WindowHandle<Shell>, Fixture, i
         crate::input::bind(cx);
         crate::popover::bind(cx);
         cx.set_global(EnvOverride(env));
+        // Real dialogs are as tall as Mono settings (680px) and scroll. These tests read the
+        // whole long form at once, so they give the dialog room.
+        cx.set_global(crate::shell::project_settings::TestDialogHeight(1280.));
     });
     (window, fixture, active)
 }
 
 fn tab_of(window: &WindowHandle<Shell>, cx: &mut TestAppContext) -> DefaultBackend {
     window
-        .read_with(cx, |shell, cx| {
-            shell.cloud_settings.as_ref().unwrap().view.read(cx).tab()
-        })
+        .read_with(cx, |shell, cx| shell.cloud_view().read(cx).tab())
         .unwrap()
 }
 
@@ -58,53 +59,59 @@ fn open_default(window: &WindowHandle<Shell>, cx: &mut TestAppContext, path: &st
         .update(cx, |shell, w, cx| {
             shell.run_menu(
                 MenuTarget::Project { path, rail: false },
-                "cloud-settings",
+                "project-settings",
                 None,
                 w,
                 cx,
-            )
+            );
+            shell.set_project_settings_section(ProjectSettingsSection::Cloud, w, cx);
         })
         .unwrap();
     cx.run_until_parked();
 }
 
 #[gpui::test]
-fn the_project_menu_has_one_cloud_settings_item_for_local_projects_only(cx: &mut TestAppContext) {
+fn the_project_menu_has_one_project_settings_item_for_local_and_remote_projects(
+    cx: &mut TestAppContext,
+) {
     let (window, _, _) = window(cx);
     window
         .update(cx, |shell, w, cx| {
-            let items = project_items(shell, "/work/monocode", w, cx);
-            let names = labels(&items);
-            assert!(
-                !names.iter().any(|l| l.starts_with("Codespaces")
-                    || l == "Cloud setup"
-                    || l == "Docker Sandbox"),
-                "{names:?}"
-            );
-            let at = names
-                .iter()
-                .position(|l| l == "Cloud settings…")
-                .expect("Cloud settings");
-            assert_eq!(names[at - 1], "Background image");
-            // The overview of what is running is the footer chip's drawer, not a menu item.
-            assert!(!names.iter().any(|l| l == "Cloud workspaces…"), "{names:?}");
-            assert!(
-                !items
+            for path in ["/work/monocode", "remote://box/work/monocode"] {
+                let items = project_items(shell, path, w, cx);
+                let names = labels(&items);
+                assert_eq!(
+                    names.iter().filter(|l| *l == "Project settings…").count(),
+                    1,
+                    "{path}: {names:?}"
+                );
+                // What moved into the dialog is not a menu item any more.
+                for gone in [
+                    "Theme colors",
+                    "Background image",
+                    "Cloud settings…",
+                    "Cloud workspaces…",
+                ] {
+                    assert!(!names.iter().any(|l| l == gone), "{path}: {names:?}");
+                }
+                assert!(!items.iter().any(|i| matches!(
+                    i,
+                    MenuItem::Action(a) if matches!(
+                        &*a.id,
+                        "project-theme" | "background" | "cloud-settings" | "cloud-workspaces"
+                    )
+                )));
+                // The appearance controls stay on top, then the one item.
+                assert!(matches!(items[0], MenuItem::Custom(..)), "{path}");
+                let Some(MenuItem::Action(item)) = items
                     .iter()
-                    .any(|i| matches!(i, MenuItem::Action(a) if a.id == "cloud-workspaces"))
-            );
-            let Some(MenuItem::Action(item)) = items
-                .iter()
-                .find(|i| matches!(i, MenuItem::Action(a) if a.id == "cloud-settings"))
-            else {
-                panic!("no cloud-settings item");
-            };
-            assert!(item.submenu.is_empty(), "it opens the dialog directly");
-            let remote = project_items(shell, "remote://box/work/monocode", w, cx);
-            assert!(!remote.iter().any(
-                |i| matches!(i, MenuItem::Action(a) if a.id == "cloud-settings"
-                        || a.id == "cloud-workspaces")
-            ));
+                    .find(|i| matches!(i, MenuItem::Action(a) if a.id == "project-settings"))
+                else {
+                    panic!("no project-settings item for {path}");
+                };
+                assert!(item.submenu.is_empty(), "it opens the dialog directly");
+                assert_eq!(names[0], "Project settings…", "{path}: {names:?}");
+            }
         })
         .unwrap();
 }
@@ -138,7 +145,7 @@ fn the_menu_item_opens_the_dialog_and_draws_it(cx: &mut TestAppContext) {
     visual.simulate_click(cancel.center(), Default::default());
     visual.run_until_parked();
     window
-        .read_with(visual, |shell, _| assert!(shell.cloud_settings.is_none()))
+        .read_with(visual, |shell, _| assert!(shell.project_settings.is_none()))
         .unwrap();
     assert!(
         monocode_core::cloud_sessions::project_cloud::load(
@@ -219,7 +226,7 @@ fn emit_on_dialog(
 ) {
     window
         .update(cx, |shell, _, cx| {
-            let view = shell.cloud_settings.as_ref().unwrap().view.clone();
+            let view = shell.cloud_view().clone();
             view.update(cx, |_, cx| cx.emit(event));
         })
         .unwrap();
@@ -227,16 +234,16 @@ fn emit_on_dialog(
     cx.refresh().unwrap();
 }
 
+/// A real Escape keystroke, routed as for the user (the dialog's key handlers, then the
+/// shell's `DismissMenu`).
 fn escape(window: &WindowHandle<Shell>, cx: &mut TestAppContext) {
-    window
-        .update(cx, |shell, w, cx| shell.cloud_settings_escape(w, cx))
-        .unwrap();
+    cx.simulate_keystrokes((*window).into(), "escape");
     cx.run_until_parked();
 }
 
 fn children(window: &WindowHandle<Shell>, cx: &mut TestAppContext) -> (bool, bool) {
     window
-        .read_with(cx, |shell, _| match &shell.cloud_settings {
+        .read_with(cx, |shell, _| match &shell.project_settings {
             Some(open) => (true, open.fix.is_some()),
             None => (false, false),
         })
@@ -276,7 +283,7 @@ fn the_fix_terminal_gets_the_token_only_in_its_environment(cx: &mut TestAppConte
     window
         .update(cx, |shell, _, cx| {
             let fix = shell
-                .cloud_settings
+                .project_settings
                 .as_ref()
                 .unwrap()
                 .fix
@@ -309,7 +316,7 @@ fn the_fix_terminal_ending_checks_the_dialog_again(cx: &mut TestAppContext) {
     // The dialog asks for the fix itself so it remembers what to check again.
     window
         .update(cx, |shell, _, cx| {
-            let view = shell.cloud_settings.as_ref().unwrap().view.clone();
+            let view = shell.cloud_view().clone();
             view.update(cx, |dialog, cx| {
                 dialog.run_fix(
                     DefaultBackend::Codespace,
@@ -326,7 +333,13 @@ fn the_fix_terminal_ending_checks_the_dialog_again(cx: &mut TestAppContext) {
     let before = fixture.gh.calls.lock().unwrap().len();
     window
         .update(cx, |shell, _, cx| {
-            let fix = shell.cloud_settings.as_ref().unwrap().fix.as_ref().unwrap();
+            let fix = shell
+                .project_settings
+                .as_ref()
+                .unwrap()
+                .fix
+                .as_ref()
+                .unwrap();
             fix.view.update(cx, |fix, cx| {
                 fix.terminal().update(cx, |t, cx| t.fake_exit(Some(0), cx))
             });
@@ -345,7 +358,7 @@ fn saving_stores_the_settings_and_closes_every_layer(cx: &mut TestAppContext) {
     open_default(&window, cx, "/work/monocode");
     window
         .update(cx, |shell, _, cx| {
-            let view = shell.cloud_settings.as_ref().unwrap().view.clone();
+            let view = shell.cloud_view().clone();
             view.update(cx, |dialog, cx| dialog.save(cx));
         })
         .unwrap();
@@ -374,15 +387,7 @@ const TOKEN_FIELD: &str = "codespaces-field-CLAUDE_CODE_OAUTH_TOKEN";
 
 fn token(window: &WindowHandle<Shell>, cx: &mut TestAppContext) -> String {
     window
-        .read_with(cx, |shell, cx| {
-            shell
-                .cloud_settings
-                .as_ref()
-                .unwrap()
-                .view
-                .read(cx)
-                .secret_text(cx)
-        })
+        .read_with(cx, |shell, cx| shell.cloud_view().read(cx).secret_text(cx))
         .unwrap()
 }
 
@@ -447,13 +452,7 @@ fn escape_closes_an_open_select_before_the_dialog(cx: &mut TestAppContext) {
     let open = |window: &WindowHandle<Shell>, visual: &mut VisualTestContext| {
         window
             .read_with(visual, |shell, cx| {
-                shell
-                    .cloud_settings
-                    .as_ref()
-                    .unwrap()
-                    .view
-                    .read(cx)
-                    .select_open()
+                shell.cloud_view().read(cx).select_open()
             })
             .unwrap()
     };
@@ -487,7 +486,7 @@ fn saving_makes_the_projects_open_conversations_forget_their_cached_config(
     open_default(&window, cx, "/work/monocode");
     window
         .update(cx, |shell, _, cx| {
-            let view = shell.cloud_settings.as_ref().unwrap().view.clone();
+            let view = shell.cloud_view().clone();
             view.update(cx, |dialog, cx| dialog.save(cx));
         })
         .unwrap();
@@ -530,13 +529,7 @@ fn panel_of(
 ) -> Option<gpui::Entity<crate::git_credential_panel::GitCredentialPanel>> {
     window
         .read_with(cx, |shell, cx| {
-            shell
-                .cloud_settings
-                .as_ref()
-                .unwrap()
-                .view
-                .read(cx)
-                .credentials_panel()
+            shell.cloud_view().read(cx).credentials_panel()
         })
         .unwrap()
 }
@@ -544,13 +537,7 @@ fn panel_of(
 fn chosen_credential(window: &WindowHandle<Shell>, cx: &mut VisualTestContext) -> Option<String> {
     window
         .read_with(cx, |shell, cx| {
-            shell
-                .cloud_settings
-                .as_ref()
-                .unwrap()
-                .view
-                .read(cx)
-                .selected_credential()
+            shell.cloud_view().read(cx).selected_credential()
         })
         .unwrap()
 }
@@ -612,13 +599,12 @@ fn size_and_runtime_share_a_row_and_so_do_machine_and_idle(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn manage_opens_a_side_panel_inside_the_dialog_and_close_restores_the_width(
-    cx: &mut TestAppContext,
-) {
+fn manage_opens_a_side_panel_over_the_right_edge_and_close_keeps_the_size(cx: &mut TestAppContext) {
     let (window, _, _) = shell_with_fakes(cx);
     open_sandbox_tab(&window, cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     let before = bounds_of(visual, "cloud-settings");
+    let frame_before = bounds_of(visual, "project-settings-dialog");
     assert!(panel_of(&window, visual).is_none());
     click(visual, "cloud-git-manage");
     visual.refresh().unwrap();
@@ -627,53 +613,33 @@ fn manage_opens_a_side_panel_inside_the_dialog_and_close_restores_the_width(
     // no credential dialog of its own.
     assert_eq!(children(&window, visual), (true, false));
     let after = bounds_of(visual, "cloud-settings");
+    let frame = bounds_of(visual, "project-settings-dialog");
     let panel = bounds_of(visual, "git-credential-panel");
     let side = bounds_of(visual, "cloud-credentials-side");
-    // Structurally inside the one modal: the whole panel lies within the dialog surface,
-    // which is the modal popover's only content and as wide as the popover was asked to be.
+    // The dialog keeps its size: the panel opens over the section's right edge.
+    assert_eq!(frame.size, frame_before.size);
+    assert_eq!(after.size, before.size);
+    assert_eq!(side.size.width, gpui::px(cloud_settings::PANEL_WIDTH));
     assert!(
-        panel.left() >= after.left()
-            && panel.right() <= after.right() + gpui::px(1.)
-            && panel.top() >= after.top()
-            && panel.bottom() <= after.bottom() + gpui::px(1.),
-        "panel {panel:?} dialog {after:?}"
-    );
-    let wanted = window
-        .read_with(visual, |shell, cx| {
-            shell
-                .cloud_settings
-                .as_ref()
-                .unwrap()
-                .view
-                .read(cx)
-                .dialog_width()
-        })
-        .unwrap();
-    let viewport = visual.update(|window, _| window.viewport_size().width.as_f32());
-    // The popover keeps a 1px margin on each side of its content.
-    assert!(
-        (after.size.width.as_f32() - wanted.min(viewport - 24.)).abs() <= 2.5,
-        "dialog {after:?} popover width {wanted}"
+        (side.right().as_f32() - after.right().as_f32()).abs() <= 1.,
+        "the panel sits on the right edge: {side:?} {after:?}"
     );
     assert!(
-        after.size.width.as_f32() > before.size.width.as_f32(),
-        "{before:?} {after:?}"
+        panel.left() >= frame.left()
+            && panel.right() <= frame.right() + gpui::px(1.)
+            && panel.top() >= frame.top()
+            && panel.bottom() <= frame.bottom() + gpui::px(1.),
+        "panel {panel:?} dialog {frame:?}"
     );
-    assert!(after.contains(&panel.center()));
     assert!(panel.left() >= side.left() && panel.right() <= side.right() + gpui::px(1.));
-    assert!(
-        side.left() >= bounds_of(visual, "cloud-settings-main").right() - gpui::px(1.),
-        "the sidebar is on the right"
-    );
-    // Close returns to the normal width.
+    // Close removes the panel and the dialog stays.
     click(visual, "git-cancel");
     visual.refresh().unwrap();
     assert!(panel_of(&window, visual).is_none());
     assert!(visual.debug_bounds("git-credential-panel").is_none());
-    let restored = bounds_of(visual, "cloud-settings");
-    assert!(
-        (restored.size.width.as_f32() - before.size.width.as_f32()).abs() <= 1.,
-        "{before:?} {restored:?}"
+    assert_eq!(
+        bounds_of(visual, "project-settings-dialog").size,
+        frame.size
     );
     assert_eq!(children(&window, visual), (true, false), "dialog stays");
 }
@@ -773,7 +739,7 @@ fn set_requirements(window: &WindowHandle<Shell>, cx: &mut VisualTestContext) {
     // The devcontainer asks for far more than any listed machine or default size.
     window
         .update(cx, |shell, _, cx| {
-            let view = shell.cloud_settings.as_ref().unwrap().view.clone();
+            let view = shell.cloud_view().clone();
             view.update(cx, |dialog, cx| {
                 dialog.set_requirements(
                     monocode_core::cloud_sessions::project_cloud::DevcontainerInfo {
@@ -964,13 +930,7 @@ fn closing_the_panel_leaves_the_keyboard_in_a_main_column_field(cx: &mut TestApp
     visual.simulate_input("ease");
     let text = window
         .read_with(visual, |shell, cx| {
-            shell
-                .cloud_settings
-                .as_ref()
-                .unwrap()
-                .view
-                .read(cx)
-                .text("sb_base", cx)
+            shell.cloud_view().read(cx).text("sb_base", cx)
         })
         .unwrap();
     assert!(text.ends_with("release"), "{text}");
@@ -1001,13 +961,7 @@ fn closing_the_panel_reads_the_saved_list_again(cx: &mut TestAppContext) {
     let ids = |window: &WindowHandle<Shell>, cx: &mut VisualTestContext| {
         window
             .read_with(cx, |shell, cx| {
-                shell
-                    .cloud_settings
-                    .as_ref()
-                    .unwrap()
-                    .view
-                    .read(cx)
-                    .saved_credential_ids()
+                shell.cloud_view().read(cx).saved_credential_ids()
             })
             .unwrap()
     };
@@ -1092,9 +1046,7 @@ fn dialog_state<R>(
     read: impl FnOnce(&cloud_settings::CloudSettings, &gpui::App) -> R,
 ) -> R {
     window
-        .read_with(cx, |shell, cx| {
-            read(shell.cloud_settings.as_ref().unwrap().view.read(cx), cx)
-        })
+        .read_with(cx, |shell, cx| read(shell.cloud_view().read(cx), cx))
         .unwrap()
 }
 
@@ -1455,7 +1407,7 @@ fn the_git_list_reaches_past_the_dialog_card_and_still_takes_the_click(cx: &mut 
     let credentials =
         monocode_core::git_credentials::GitCredentials::for_store(&fixture.store.lock().unwrap())
             .unwrap();
-    let ids: Vec<String> = (0..7)
+    let ids: Vec<String> = (0..10)
         .map(|n| {
             credentials
                 .save(
@@ -1471,8 +1423,8 @@ fn the_git_list_reaches_past_the_dialog_card_and_still_takes_the_click(cx: &mut 
     drop(credentials);
     open_sandbox_tab(&window, cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
-    // The dialog card ends well above the bottom of the window, so a tall list reaches past it
-    // (the window is tall enough to hold the dialog and the list).
+    // A tall list reaches past the section's scrolling body, over the footer (the window is
+    // tall enough to hold the dialog and the list).
     visual.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(1500.)));
     visual.refresh().unwrap();
     assert_eq!(chosen_credential(&window, visual), None);
@@ -1480,11 +1432,11 @@ fn the_git_list_reaches_past_the_dialog_card_and_still_takes_the_click(cx: &mut 
     visual.refresh().unwrap();
     assert_eq!(open_select_id(&window, visual), Some("git"));
     // The last saved profile is the row that lies furthest down (then comes "None").
-    let row = bounds_of(visual, "menu-action-6");
-    let card = bounds_of(visual, "cloud-settings");
+    let row = bounds_of(visual, "menu-action-9");
+    let body = bounds_of(visual, "cloud-settings-body");
     assert!(
-        row.center().y > card.bottom(),
-        "the premise: the row lies below the dialog card: {row:?} {card:?}"
+        row.center().y > body.bottom(),
+        "the premise: the row lies below the dialog's body: {row:?} {body:?}"
     );
     let label_of_row = |visual: &mut VisualTestContext| {
         dialog_state(&window, visual, |d, cx| d.select_label("git", cx))
@@ -1514,7 +1466,7 @@ fn a_list_opened_before_the_docker_accounts_load_shows_them_once_they_do(cx: &mu
     )| {
         window
             .update(visual, |shell, _, cx| {
-                let view = shell.cloud_settings.as_ref().unwrap().view.clone();
+                let view = shell.cloud_view().clone();
                 view.update(cx, f);
             })
             .unwrap();
@@ -1585,7 +1537,7 @@ fn enter_after_a_late_load(
     )| {
         window
             .update(visual, |shell, _, cx| {
-                let view = shell.cloud_settings.as_ref().unwrap().view.clone();
+                let view = shell.cloud_view().clone();
                 view.update(cx, f);
             })
             .unwrap();
@@ -1612,7 +1564,7 @@ fn enter_in_a_docker_list_that_grew_keeps_the_checked_account(cx: &mut TestAppCo
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     window
         .update(visual, |shell, _, cx| {
-            let view = shell.cloud_settings.as_ref().unwrap().view.clone();
+            let view = shell.cloud_view().clone();
             view.update(cx, |d, _| d.select_docker_account(Some("acct-2".into())));
         })
         .unwrap();
@@ -1654,7 +1606,7 @@ fn enter_in_a_git_list_that_grew_keeps_the_checked_profile(cx: &mut TestAppConte
     let chosen = ids[1].clone();
     window
         .update(visual, |shell, _, cx| {
-            let view = shell.cloud_settings.as_ref().unwrap().view.clone();
+            let view = shell.cloud_view().clone();
             view.update(cx, |d, _| d.select_credential(Some(chosen)));
         })
         .unwrap();
@@ -1680,7 +1632,7 @@ fn scrolling_the_body_closes_the_list_and_the_field_keeps_the_keyboard(cx: &mut 
     // dialog, and the list would then give it back there.
     window
         .update(visual, |shell, window, cx| {
-            let view = shell.cloud_settings.as_ref().unwrap().view.clone();
+            let view = shell.cloud_view().clone();
             view.update(cx, |d, cx| d.toggle_select_id("size", window, cx));
         })
         .unwrap();
@@ -1740,14 +1692,7 @@ fn enter_on_the_focused_docker_usage_link_opens_the_usage_page(cx: &mut TestAppC
     visual.refresh().unwrap();
     window
         .update(visual, |shell, w, cx| {
-            let focus = shell
-                .cloud_settings
-                .as_ref()
-                .unwrap()
-                .view
-                .read(cx)
-                .usage_focus()
-                .clone();
+            let focus = shell.cloud_view().read(cx).usage_focus().clone();
             assert!(!focus.is_focused(w));
             w.focus(&focus, cx);
         })
@@ -1817,4 +1762,333 @@ fn the_environment_row_picks_a_template_or_an_image_and_replaces_the_size(cx: &m
     for id in ["cloud-field-sb-env", "cloud-env-hint"] {
         assert!(visual.debug_bounds(id).is_none(), "{id}");
     }
+}
+
+fn open_from_menu(window: &WindowHandle<Shell>, cx: &mut TestAppContext, path: &str) {
+    let path = path.to_owned();
+    window
+        .update(cx, |shell, w, cx| {
+            shell.run_menu(
+                MenuTarget::Project { path, rail: false },
+                "project-settings",
+                None,
+                w,
+                cx,
+            )
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.refresh().unwrap();
+}
+
+fn section_of(
+    window: &WindowHandle<Shell>,
+    cx: &mut TestAppContext,
+) -> Option<ProjectSettingsSection> {
+    window
+        .read_with(cx, |shell, _| {
+            shell.project_settings.as_ref().map(|open| open.section)
+        })
+        .unwrap()
+}
+
+fn close_dialog(window: &WindowHandle<Shell>, cx: &mut TestAppContext) {
+    window
+        .update(cx, |shell, w, cx| shell.close_project_settings(w, cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_dialog_opens_on_appearance_with_its_sections_and_no_cloud_view_yet(cx: &mut TestAppContext) {
+    let (window, _, _) = shell_with_fakes(cx);
+    open_from_menu(&window, cx, "/work/monocode");
+    assert_eq!(
+        section_of(&window, cx),
+        Some(ProjectSettingsSection::Appearance)
+    );
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    for selector in [
+        "project-settings-dialog",
+        "project-settings-navigation",
+        "project-settings-Appearance",
+        "project-settings-Cloud",
+        "project-settings-Git identity",
+        "project-settings-close",
+        "project-appearance-controls",
+        "project-theme-dialog",
+        "project-background-dialog",
+    ] {
+        assert!(visual.debug_bounds(selector).is_some(), "{selector}");
+    }
+    // The Git identity page is built on first use, like the Cloud view.
+    assert!(visual.debug_bounds("cloud-settings").is_none());
+    assert!(visual.debug_bounds("background-dialog-header").is_none());
+    window
+        .read_with(visual, |shell, _| {
+            assert!(
+                shell
+                    .project_settings
+                    .as_ref()
+                    .unwrap()
+                    .views
+                    .cloud
+                    .is_none()
+            )
+        })
+        .unwrap();
+    // The sections match the Mono settings frame: 192px navigation, 32px rows.
+    assert_eq!(
+        bounds_of(visual, "project-settings-navigation").size.width,
+        gpui::px(192.)
+    );
+    assert_eq!(
+        bounds_of(visual, "project-settings-Cloud").size.height,
+        gpui::px(32.)
+    );
+    click(visual, "project-settings-Cloud");
+    visual.refresh().unwrap();
+    assert_eq!(
+        section_of(&window, visual),
+        Some(ProjectSettingsSection::Cloud)
+    );
+    assert!(visual.debug_bounds("cloud-settings").is_some());
+    assert!(visual.debug_bounds("project-theme-dialog").is_none());
+    // The section has no close button of its own: the frame's one closes the dialog.
+    assert!(visual.debug_bounds("cloud-close").is_none());
+    click(visual, "project-settings-close");
+    assert_eq!(section_of(&window, visual), None);
+}
+
+#[gpui::test]
+fn the_dialog_reopens_on_the_last_used_section_and_deep_links_open_cloud(cx: &mut TestAppContext) {
+    let (window, _, active) = shell_with_fakes(cx);
+    open_from_menu(&window, cx, "/work/monocode");
+    assert_eq!(
+        section_of(&window, cx),
+        Some(ProjectSettingsSection::Appearance)
+    );
+    window
+        .update(cx, |shell, w, cx| {
+            shell.set_project_settings_section(ProjectSettingsSection::Cloud, w, cx)
+        })
+        .unwrap();
+    close_dialog(&window, cx);
+    open_from_menu(&window, cx, "/work/monocode");
+    assert_eq!(section_of(&window, cx), Some(ProjectSettingsSection::Cloud));
+    // Back on Appearance, the next opening follows.
+    window
+        .update(cx, |shell, w, cx| {
+            shell.set_project_settings_section(ProjectSettingsSection::Appearance, w, cx)
+        })
+        .unwrap();
+    close_dialog(&window, cx);
+    open_from_menu(&window, cx, "/work/monocode");
+    assert_eq!(
+        section_of(&window, cx),
+        Some(ProjectSettingsSection::Appearance)
+    );
+    // Both deep links open Cloud whatever was used last.
+    close_dialog(&window, cx);
+    window
+        .update(cx, |shell, _, cx| {
+            shell.sessions[&active].update(cx, |_, cx| {
+                cx.emit(OpenProjectCloudSettings {
+                    cwd: "/work/monocode".into(),
+                    backend: None,
+                })
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(section_of(&window, cx), Some(ProjectSettingsSection::Cloud));
+    assert_eq!(tab_of(&window, cx), DefaultBackend::Codespace);
+    window
+        .update(cx, |shell, w, cx| {
+            shell.set_project_settings_section(ProjectSettingsSection::Appearance, w, cx)
+        })
+        .unwrap();
+    window
+        .update(cx, |shell, _, cx| {
+            shell.sessions[&active].update(cx, |_, cx| {
+                cx.emit(OpenDockerSetup("/work/monocode".into()))
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(section_of(&window, cx), Some(ProjectSettingsSection::Cloud));
+    assert_eq!(tab_of(&window, cx), DefaultBackend::Sandbox);
+}
+
+#[gpui::test]
+fn remote_projects_have_no_cloud_section_and_never_open_on_it(cx: &mut TestAppContext) {
+    let (window, _, _) = shell_with_fakes(cx);
+    window
+        .update(cx, |shell, w, cx| {
+            shell.project_settings_section = ProjectSettingsSection::Cloud;
+            shell.open_project_settings("remote://box/work/monocode".into(), None, None, w, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.refresh().unwrap();
+    assert_eq!(
+        section_of(&window, cx),
+        Some(ProjectSettingsSection::Appearance)
+    );
+    // The fallback is not a choice: the remembered section stays.
+    window
+        .read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.project_settings_section,
+                ProjectSettingsSection::Cloud
+            )
+        })
+        .unwrap();
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    assert!(visual.debug_bounds("project-settings-Appearance").is_some());
+    assert!(visual.debug_bounds("project-settings-Cloud").is_none());
+    // A deep link to Cloud on a remote folder lands on Appearance as well.
+    window
+        .update(visual, |shell, w, cx| {
+            shell.open_cloud_settings("remote://box/work/monocode".into(), None, w, cx);
+            shell.set_project_settings_section(ProjectSettingsSection::Cloud, w, cx);
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert_eq!(
+        section_of(&window, visual),
+        Some(ProjectSettingsSection::Appearance)
+    );
+}
+
+#[gpui::test]
+fn escape_closes_the_innermost_layer_then_the_dialog(cx: &mut TestAppContext) {
+    let (window, _, _) = shell_with_fakes(cx);
+    // Appearance: an open effect list first.
+    window
+        .update(cx, |shell, _, _| {
+            shell.workspace.project_appearance.insert(
+                "/work/monocode".into(),
+                monocode_core::project_appearance::ProjectAppearance {
+                    background: Some(monocode_core::project_appearance::Background {
+                        path: concat!(env!("CARGO_MANIFEST_DIR"), "/assets/monocode.png").into(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            );
+        })
+        .unwrap();
+    open_from_menu(&window, cx, "/work/monocode");
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    // Tall enough for the whole Appearance page: the effect row is at its end.
+    visual.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(2000.)));
+    visual.refresh().unwrap();
+    click(visual, "project-background-effect");
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("project-settings-Haze").is_some());
+    escape(&window, visual);
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("project-settings-Haze").is_none());
+    assert_eq!(
+        section_of(&window, visual),
+        Some(ProjectSettingsSection::Appearance)
+    );
+    escape(&window, visual);
+    assert_eq!(section_of(&window, visual), None);
+    // Cloud: an open select first, then the dialog (the fix terminal, which stacks above
+    // both, has its own test).
+    open_default(&window, visual, "/work/monocode");
+    let select_open = |window: &WindowHandle<Shell>, visual: &mut VisualTestContext| {
+        window
+            .read_with(visual, |shell, cx| {
+                shell.cloud_view().read(cx).select_open()
+            })
+            .unwrap()
+    };
+    click(visual, "cloud-select-default");
+    visual.refresh().unwrap();
+    assert!(select_open(&window, visual));
+    escape(&window, visual);
+    assert!(!select_open(&window, visual));
+    assert_eq!(children(&window, visual), (true, false), "the dialog stays");
+    escape(&window, visual);
+    assert_eq!(children(&window, visual), (false, false));
+}
+
+#[gpui::test]
+fn an_edit_in_one_appearance_part_keeps_the_others(cx: &mut TestAppContext) {
+    let (window, _, _) = shell_with_fakes(cx);
+    open_from_menu(&window, cx, "/work/monocode");
+    window
+        .update(cx, |shell, _, cx| {
+            let controls = shell
+                .project_settings
+                .as_ref()
+                .unwrap()
+                .views
+                .appearance
+                .clone();
+            controls.update(cx, |_, cx| {
+                let appearance = monocode_core::project_appearance::ProjectAppearance {
+                    name: "Renamed".into(),
+                    ..Default::default()
+                };
+                cx.emit(crate::project_settings::Event::Changed(appearance))
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.refresh().unwrap();
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    click(visual, "project-theme-palette-harbor");
+    visual.run_until_parked();
+    window
+        .read_with(visual, |shell, _| {
+            let appearance = &shell.workspace.project_appearance["/work/monocode"];
+            assert_eq!(appearance.name, "Renamed", "the theme edit kept the name");
+            assert_eq!(appearance.theme.as_ref().unwrap().workspace_theme, "harbor");
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn the_header_project_settings_item_opens_the_dialog_directly(cx: &mut TestAppContext) {
+    let (window, _, _) = shell_with_fakes(cx);
+    window
+        .update(cx, |shell, w, cx| {
+            let (_, items, _, _) = shell.menu_items(&MenuTarget::Header, &mut Vec::new(), w, cx);
+            let Some(MenuItem::Action(item)) = items
+                .iter()
+                .find(|i| matches!(i, MenuItem::Action(a) if a.id == "project-settings"))
+            else {
+                panic!("no project-settings item in the header menu");
+            };
+            assert!(item.flyout.is_none(), "a plain action, not a flyout");
+            assert!(item.submenu.is_empty());
+            assert_eq!(item.label, "Project settings…");
+            let project = shell.workspace.project.clone();
+            shell.run_menu(MenuTarget::Header, "project-settings", None, w, cx);
+            let open = shell.project_settings.as_ref().expect("the dialog opened");
+            assert_eq!(open.path, project);
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn the_dialog_is_as_tall_as_mono_settings(cx: &mut TestAppContext) {
+    // No test override: the shared 680px card.
+    let (window, _, _) = crate::shell::tests::window(cx);
+    open_from_menu(&window, cx, "/work/monocode");
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_resize(gpui::size(gpui::px(1536.), gpui::px(1300.)));
+    visual.refresh().unwrap();
+    let dialog = bounds_of(visual, "project-settings-dialog");
+    assert_eq!(dialog.size.height + gpui::px(2.), gpui::px(680.));
+    assert_eq!(dialog.size.width + gpui::px(2.), gpui::px(880.));
+    // A small window clamps it the same way.
+    visual.simulate_resize(gpui::size(gpui::px(820.), gpui::px(520.)));
+    visual.refresh().unwrap();
+    let dialog = bounds_of(visual, "project-settings-dialog");
+    assert_eq!(dialog.size.height + gpui::px(2.), gpui::px(520. - 32.));
 }

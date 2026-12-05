@@ -546,7 +546,6 @@ impl Shell {
         } else {
             0.
         };
-        self.reveal_contributors(cx);
         self.focus_active(window, cx);
         this_update(self, cx);
     }
