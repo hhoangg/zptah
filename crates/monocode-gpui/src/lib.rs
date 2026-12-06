@@ -24,6 +24,8 @@ pub(crate) use zptah_widgets::{
     project_search, project_settings, project_tabs, project_theme, questions, resource_pressure,
     review, right_panel, session_review, terminal, visuals, worktree_switcher,
 };
+// The contributors layer lives in the `zptah-contributors` crate; same idea as above.
+pub(crate) use zptah_contributors::contributors;
 mod agent_dock;
 #[cfg(not(target_os = "macos"))]
 mod app_log;
@@ -38,7 +40,6 @@ mod cloud_wake;
 mod cloud_workspaces_dialog;
 mod composer_completion;
 mod composer_runner;
-mod contributors;
 mod conversation;
 #[cfg(debug_assertions)]
 mod dev_reload;

@@ -37,7 +37,7 @@ const MAX_WIDTH: f32 = 560.;
 /// The providers the dialog offers and the one preselected: read when the dialog
 /// opens so a freshly installed CLI shows up.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct AskChoices {
+pub struct AskChoices {
     pub providers: Vec<Kind>,
     pub default: Option<Kind>,
 }
