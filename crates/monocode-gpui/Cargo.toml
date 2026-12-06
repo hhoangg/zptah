@@ -13,16 +13,12 @@ name = "monocode-gpui"
 path = "src/main.rs"
 test = false
 
-[features]
-# Compiles the test-only helpers and test probes of monos, workflows and agent_dock without cfg(test),
-# for crates that run their tests against this one. Never enabled for a production build.
-test-support = []
-
 [dependencies]
 zptah-base = { path = "../zptah-base" }
 zptah-widgets = { path = "../zptah-widgets" }
 zptah-contributors = { path = "../zptah-contributors" }
 zptah-conversation = { path = "../zptah-conversation" }
+zptah-monos = { path = "../zptah-monos" }
 serde.workspace = true
 serde_json.workspace = true
 monocode-core = { path = "../monocode-core" }
@@ -46,6 +42,7 @@ zptah-base = { path = "../zptah-base", features = ["test-support"] }
 zptah-widgets = { path = "../zptah-widgets", features = ["test-support"] }
 zptah-contributors = { path = "../zptah-contributors", features = ["test-support"] }
 zptah-conversation = { path = "../zptah-conversation", features = ["test-support"] }
+zptah-monos = { path = "../zptah-monos", features = ["test-support"] }
 # The Docker sandbox secret seam returns `Zeroizing<String>`; the test fakes implement it.
 zeroize = "1"
 gpui = { package = "gpui-pre", version = "=0.3.9", default-features = false, features = ["test-support"] }
@@ -72,7 +69,7 @@ parking_lot = "0.12"
 # Experimental native builds resolve separately from the production Tauri app.
 [workspace]
 resolver = "2"
-members = [".", "../monocode-core", "../zptah-base", "../zptah-widgets", "../zptah-contributors", "../zptah-conversation"]
+members = [".", "../monocode-core", "../zptah-base", "../zptah-widgets", "../zptah-contributors", "../zptah-conversation", "../zptah-monos"]
 
 [workspace.package]
 version = "0.1.0"
@@ -148,4 +145,7 @@ debug = "line-tables-only"
 debug = "line-tables-only"
 
 [profile.native-dev.package.zptah-conversation]
+debug = "line-tables-only"
+
+[profile.native-dev.package.zptah-monos]
 debug = "line-tables-only"

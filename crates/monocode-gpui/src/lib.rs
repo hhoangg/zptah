@@ -29,13 +29,15 @@ pub(crate) use zptah_widgets::{
 };
 // The contributors layer lives in the `zptah-contributors` crate; same idea as above.
 pub(crate) use zptah_contributors::contributors;
+// The monos layer lives in the `zptah-monos` crate; `monos` and `workflows` are shim files that also
+// mount the tests which drive a whole shell.
+pub(crate) use zptah_monos::agent_dock;
 // The conversation layer lives in the `zptah-conversation` crate; same idea as above.
 pub(crate) use zptah_conversation::{
     accounts, cloud_actions, cloud_move_dialog, cloud_wake, composer_completion, conversation,
     document_lightbox, emoji_library, inbox, notes, notifications, pickers, quick_composer, search,
     sectioned_dialog, today, transcript, tui_session, usage_footer, workspace,
 };
-mod agent_dock;
 #[cfg(not(target_os = "macos"))]
 mod app_log;
 mod app_menu;
