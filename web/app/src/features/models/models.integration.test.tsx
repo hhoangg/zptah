@@ -252,6 +252,86 @@ describe("useSessionConfigure", () => {
     }
   });
 
+  it("drops the previous provider's account from the cached catalog when the pick changes harness", () => {
+    const client = new QueryClient();
+    const key = ["link", "dk1", "models.list", { conversationId: "c1" }];
+    const catalog = makeCatalog();
+    client.setQueryData(key, { ...catalog, current: { ...catalog.current, providerAccountId: "work" } });
+    const { result } = renderHook(() => useSessionConfigure("c1"), {
+      wrapper: ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+    });
+    const current = () => client.getQueryData<ReturnType<typeof makeCatalog>>(key)?.current;
+    // Same harness, no account in the pick: the account stays.
+    act(() => result.current.configure({ harness: "claude", model: "sonnet", modelSettings: {} }));
+    expect(current()?.providerAccountId).toBe("work");
+    // Another harness without an account of its own: the claude account must not linger.
+    act(() => result.current.configure({ harness: "codex", model: "gpt-5", modelSettings: {} }));
+    expect(current()).toMatchObject({ harness: "codex", model: "gpt-5" });
+    expect(current()?.providerAccountId).toBeUndefined();
+    // Another harness with an account: the pick's account is shown.
+    act(() => result.current.configure({ harness: "claude", model: "opus", modelSettings: {}, providerAccountId: "default" }));
+    expect(current()?.providerAccountId).toBe("default");
+  });
+
+  it("refreshes models.list once, on the last settle, when picks overlap", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new QueryClient();
+      const invalidate = vi.spyOn(client, "invalidateQueries");
+      const answers: Array<() => void> = [];
+      configureResult = () => new Promise((resolve) => answers.push(() => resolve({})));
+      const { result } = renderHook(() => useSessionConfigure("c1"), {
+        wrapper: ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+      });
+      // A is sent and in flight; B is still debouncing.
+      act(() => {
+        result.current.configure({ harness: "claude", model: "opus", modelSettings: {} });
+        vi.advanceTimersByTime(CONFIGURE_DEBOUNCE_MS);
+      });
+      act(() => result.current.configure({ harness: "claude", model: "sonnet", modelSettings: {} }));
+      await act(async () => answers[0]!());
+      expect(invalidate).not.toHaveBeenCalled();
+      // B is sent too; A already settled, B is the only one in flight.
+      act(() => {
+        vi.advanceTimersByTime(CONFIGURE_DEBOUNCE_MS);
+      });
+      expect(answers).toHaveLength(2);
+      await act(async () => answers[1]!());
+      expect(invalidate).toHaveBeenCalledTimes(1);
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ["link", "dk1", "models.list"] });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("skips the refresh of an earlier pick while a later one is still in flight", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new QueryClient();
+      const invalidate = vi.spyOn(client, "invalidateQueries");
+      const answers: Array<() => void> = [];
+      configureResult = () => new Promise((resolve) => answers.push(() => resolve({})));
+      const { result } = renderHook(() => useSessionConfigure("c1"), {
+        wrapper: ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+      });
+      act(() => {
+        result.current.configure({ harness: "claude", model: "opus", modelSettings: {} });
+        vi.advanceTimersByTime(CONFIGURE_DEBOUNCE_MS);
+      });
+      act(() => {
+        result.current.configure({ harness: "claude", model: "sonnet", modelSettings: {} });
+        vi.advanceTimersByTime(CONFIGURE_DEBOUNCE_MS);
+      });
+      expect(answers).toHaveLength(2);
+      await act(async () => answers[0]!());
+      expect(invalidate).not.toHaveBeenCalled();
+      await act(async () => answers[1]!());
+      expect(invalidate).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("is saving until the desktop answers, then Saved for a moment", async () => {
     vi.useFakeTimers();
     try {
