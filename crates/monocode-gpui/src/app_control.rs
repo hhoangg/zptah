@@ -1,7 +1,8 @@
 //! How a low-layer module asks the app to quit. The real work (deferring a quit for
 //! the updater, stopping workflow runs and child processes) lives in the crate root, which
-//! installs it at startup with [`install`]. Restart has no low-layer caller, so it stays at the root. A call goes straight to the installed function, so
-//! it runs at the same point as a direct call and never waits for window dispatch.
+//! installs it at startup with [`install`]. Restart has no low-layer caller, so it stays at
+//! the root. A call goes straight to the installed function, so it runs at the same point as
+//! a direct call and never waits for window dispatch.
 use gpui::{App, Global};
 
 /// The function the root installs: what `crate::quit` does.
