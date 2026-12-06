@@ -36,7 +36,7 @@ done
 jobs="${CARGO_BUILD_JOBS:-}"
 note "memory limit: ${mem_mib} MiB  nproc: $(nproc)  CARGO_BUILD_JOBS: ${jobs:-unset}"
 if [ "$mem_mib" -lt 7000 ]; then
-  warn "under 8g: the GPUI test binary (cargo test -p monocode-gpui) is OOM-killed even with CARGO_BUILD_JOBS=1. fmt, clippy and cargo check for core and GPUI, and the core tests, were verified at 4g with CARGO_BUILD_JOBS=1 (core tests) / 2 (check, clippy). Resize the sandbox to 4 CPUs / 8g (Docker Sandbox setup) for the GPUI tests."
+  warn "under 8g: the GPUI test binary (cargo test -p zptah-shell) is OOM-killed even with CARGO_BUILD_JOBS=1. fmt, clippy and cargo check for core and GPUI, and the core tests, were verified at 4g with CARGO_BUILD_JOBS=1 (core tests) / 2 (check, clippy). Resize the sandbox to 4 CPUs / 8g (Docker Sandbox setup) for the GPUI tests."
 fi
 if [ -z "$jobs" ]; then
   warn "CARGO_BUILD_JOBS is unset, so cargo uses nproc jobs; the devcontainer sets 1. The 4-job GPUI test build on 8g was killed (likely OOM)."

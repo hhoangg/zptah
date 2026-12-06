@@ -51,7 +51,7 @@ mod mac {
     use std::process::Command;
 
     /// The Ardia application is in one of the two usual folders. The app registers a platform
-    /// that asks LaunchServices instead (`NSWorkspace`), see `monocode-gpui/src/ardia_platform.rs`.
+    /// that asks LaunchServices instead (`NSWorkspace`), see `zptah-shell/src/ardia_platform.rs`.
     pub fn installed() -> bool {
         let home = crate::scm::shell::dirs_home().map(std::path::PathBuf::from);
         let mut places = vec![std::path::PathBuf::from("/Applications/Ardia.app")];

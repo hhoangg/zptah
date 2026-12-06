@@ -308,8 +308,9 @@ fn a_handoff_or_second_opinion_is_a_chat_whatever_the_preference(cx: &mut TestAp
         .unwrap();
 }
 
-/// Every `.rs` file under the crate's `src/` and under each `crates/zptah-*/src`, as (path from
-/// that `src/`, prefixed with the crate name for the zptah crates, source).
+/// Every `.rs` file under the crate's `src/` and under each other `crates/zptah-*/src` and the
+/// binary's `crates/monocode-gpui/src`, as (path from that `src/`, prefixed with the crate name
+/// for the sibling crates, source).
 fn crate_sources() -> Vec<(String, String)> {
     fn walk(dir: &std::path::Path, root: &std::path::Path, out: &mut Vec<(String, String)>) {
         let mut entries: Vec<_> = std::fs::read_dir(dir)
@@ -334,13 +335,17 @@ fn crate_sources() -> Vec<(String, String)> {
     let root = manifest.join("src");
     let mut out = Vec::new();
     walk(&root, &root, &mut out);
-    // The crates split out of this one (`crates/zptah-*/src`) count as the same crate.
+    // The crates split out of this one (`crates/zptah-*/src`) and the thin binary
+    // (`crates/monocode-gpui/src`) count as the same crate. This crate is already scanned above.
     let mut siblings: Vec<_> = std::fs::read_dir(manifest.join(".."))
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .filter(|path| {
-            path.file_name()
-                .is_some_and(|name| name.to_string_lossy().starts_with("zptah-"))
+            path.file_name() != manifest.file_name()
+                && path.file_name().is_some_and(|name| {
+                    let name = name.to_string_lossy();
+                    name.starts_with("zptah-") || name == "monocode-gpui"
+                })
         })
         .collect();
     siblings.sort();

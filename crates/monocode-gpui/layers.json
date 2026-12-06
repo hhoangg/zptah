@@ -63,7 +63,7 @@
     "run"
   ],
   "shims": {
-    "crates/monocode-gpui/src": [
+    "crates/zptah-shell/src": [
       "monos",
       "workflows"
     ]
