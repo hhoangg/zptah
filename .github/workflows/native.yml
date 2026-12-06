@@ -80,6 +80,7 @@ jobs:
               - 'NOTICE'
               - '.gitattributes'
               - 'scripts/*native*'
+              - 'scripts/check-gpui-layers*'
               - 'scripts/native-editor/**'
               - 'scripts/native-settings/**'
               - 'web/app/src/features/diagram/fixtures/**'
