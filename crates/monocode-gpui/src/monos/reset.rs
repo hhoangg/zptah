@@ -41,7 +41,7 @@ pub(super) type CleanupRunner =
 pub(super) fn default_cleanup() -> CleanupRunner {
     Arc::new(|data_dir, requests| match data_dir {
         // Tests inject their own runner; the real homes are never touched.
-        _ if cfg!(test) => vec!["cleanup is off in tests".into()],
+        _ if cfg!(any(test, feature = "test-support")) => vec!["cleanup is off in tests".into()],
         Some(dir) => provider_cleanup::run_cleanup_report(dir, requests, true),
         None => vec!["no data directory, so nothing was removed".into()],
     })

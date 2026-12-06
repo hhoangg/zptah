@@ -25,7 +25,7 @@ impl Workflows {
     }
 
     /// The "needs you" notices raised so far, for tests.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn needs_you(&self) -> Vec<(i64, String)> {
         self.live.needs_you.clone()
     }
@@ -52,7 +52,7 @@ impl Workflows {
                 turn_running: false,
             },
         );
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.live.needs_you.push((local, body.clone()));
         let _ = self.shell.workflow_needs_you(local, &body, cx);
     }

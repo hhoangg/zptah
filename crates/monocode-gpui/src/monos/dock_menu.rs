@@ -45,7 +45,7 @@ impl Monos {
     }
 
     /// The dock controller, when the preference started it.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn dock_for_test(&self) -> Option<Entity<crate::agent_dock::AgentDock>> {
         self.dock.clone()
     }

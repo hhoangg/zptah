@@ -516,7 +516,12 @@ export function scanAll(root, config) {
     const dirName = rel.split("/").slice(-2)[0] ?? "";
     const rootCrate = dirName.startsWith("zptah-") ? dirName : config.layers.rootCrate;
     const crateFor = (name) => (name === ROOT_MODULE || name.startsWith(ROOT_ITEM_PREFIX) ? rootCrate : config.modules[name]);
-    for (const r of res.refs) refs.push({ ...r, root: rel, fromCrate: crateFor(r.from), toCrate: crateFor(r.to) });
+    // "shims": { "<source root>": [top-level modules] }. In that root those modules are shim files
+    // that mount test files of the shell crate (their production code lives in another crate), so
+    // an edge that starts in them belongs to rootCrate, whatever "modules" maps the module to.
+    const shimmed = new Set(config.shims?.[rel] ?? []);
+    const fromCrateOf = (name) => (shimmed.has(name) ? config.layers.rootCrate : crateFor(name));
+    for (const r of res.refs) refs.push({ ...r, root: rel, fromCrate: fromCrateOf(r.from), toCrate: crateFor(r.to) });
   }
   return { refs, modules };
 }

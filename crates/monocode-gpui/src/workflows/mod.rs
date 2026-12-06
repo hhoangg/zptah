@@ -28,7 +28,7 @@ mod waits;
 pub(crate) mod worktrees;
 
 pub(crate) use runner::{Live, WaitChoice, WorkflowRunner};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use runner::{SessionRequest, WaitNotice};
 pub(crate) use schedule::begin_quit;
 pub(crate) use sessions::WorkflowDefaults;
@@ -45,19 +45,19 @@ pub(crate) struct Probes {
     /// Whether a step's session only gets its prompt in the composer and no turn runs. Tests set
     /// it so no step ever reaches a real CLI; the run then waits for a turn that never comes.
     /// The field does not exist in a real build, so no setting can put a run's prompt aside.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) draft_sessions: bool,
 }
 
 impl Probes {
     pub(crate) fn new() -> Self {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         return Self {
             models: runner::trusting_probe,
             requirements: runner::trusting_preflight,
             draft_sessions: true,
         };
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         Self {
             models: monocode_core::mono::workflows::models::native_probe,
             requirements: monocode_core::mono::workflows::preflight::native_preflight,
@@ -75,12 +75,12 @@ impl Probes {
     }
 
     /// Swaps how requirements are checked, for a test that wants some missing.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn set_preflight(&mut self, preflight: fn(&Workflow) -> Preflight) {
         self.requirements = preflight;
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn with_probe(mut self, probe: ModelProbe) -> Self {
         self.models = probe;
         self
@@ -166,7 +166,7 @@ impl Workflows {
     }
 
     /// What the app judges workflows with, for a test to swap.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn probes_mut(&mut self) -> &mut Probes {
         &mut self.probes
     }
@@ -212,7 +212,7 @@ impl Workflows {
     }
 
     /// Whether a run of the workflow is going.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn is_running(&self, workflow_id: &str) -> bool {
         self.runner.is_running(workflow_id)
     }

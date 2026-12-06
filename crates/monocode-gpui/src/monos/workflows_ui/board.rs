@@ -255,7 +255,7 @@ pub(super) fn is_board(route: &WfRoute) -> Option<String> {
 }
 
 impl BoardState {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn subscriptions(&self) -> usize {
         self.subs.len()
     }
@@ -418,7 +418,7 @@ impl Monos {
         b.reset_draft_memo();
         let w = b.current();
         if validate {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             super::perf_counters::bump(super::perf_counters::Counter::Validate);
             b.issues = problems_of(&w, &b.catalog);
             b.variables.clear();
@@ -459,7 +459,7 @@ impl Monos {
                 ..n.data.clone()
             };
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         super::perf_counters::bump(super::perf_counters::Counter::SceneBuild);
         let scene = Scene::build(
             &nodes,

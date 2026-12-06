@@ -237,7 +237,7 @@ impl Monos {
         if self.wf.run.key.as_ref() == Some(&key) {
             return;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         {
             self.wf.run_opens += 1;
         }

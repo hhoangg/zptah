@@ -77,7 +77,7 @@ pub(super) struct EmojiUi {
 }
 
 impl EmojiUi {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn select_is_open(&self) -> bool {
         self.select.is_some()
     }

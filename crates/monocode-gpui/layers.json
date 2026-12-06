@@ -62,6 +62,7 @@
     "data_dir",
     "run"
   ],
+  "shims": {},
   "modules": {
     "activity": "zptah-base",
     "app_control": "zptah-base",

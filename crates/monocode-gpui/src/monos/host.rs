@@ -282,7 +282,7 @@ pub(super) fn usage_limit_note(
 }
 /// The message the Mono receives. The results share one budget, so a large
 /// group still names every session.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn completion_message(batch: Batch, results: &[(i64, String, String)]) -> String {
     completion_message_for(batch, results, &[])
 }

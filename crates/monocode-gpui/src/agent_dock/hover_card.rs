@@ -492,13 +492,13 @@ impl AgentDock {
         ))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn hover_visible_for_test(&self) -> Option<String> {
         self.hover.machine.visible().map(str::to_string)
     }
 
     /// The card's target for a seat, as `show_hover_card` computes it.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn hover_card_for_test(
         &self,
         key: &str,

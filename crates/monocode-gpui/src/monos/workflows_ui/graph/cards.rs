@@ -392,7 +392,7 @@ impl GraphCanvas {
     }
 
     pub(super) fn node(&mut self, node: &SceneNode, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         super::super::perf_counters::bump(super::super::perf_counters::Counter::CardBuild);
         match node.flow.kind {
             FlowKind::Group => vec![self.frame(node, cx)],

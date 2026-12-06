@@ -13,6 +13,11 @@ name = "monocode-gpui"
 path = "src/main.rs"
 test = false
 
+[features]
+# Compiles the test-only helpers and test probes of monos, workflows and agent_dock without cfg(test),
+# for crates that run their tests against this one. Never enabled for a production build.
+test-support = []
+
 [dependencies]
 zptah-base = { path = "../zptah-base" }
 zptah-widgets = { path = "../zptah-widgets" }

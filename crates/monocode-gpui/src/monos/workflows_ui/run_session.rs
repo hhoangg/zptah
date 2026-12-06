@@ -518,7 +518,7 @@ impl Monos {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Monos {
     /// A test shows `local` as the session of a started card, as a click would.
     pub(crate) fn test_show_step_session(&mut self, local: i64, cx: &mut Context<Self>) {

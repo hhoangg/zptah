@@ -43,20 +43,20 @@ pub(super) fn home_dir() -> String {
 /// Tests choose the answer with [`set_claude_installed`] (found by default), so none depends on
 /// the machine and none starts a CLI.
 fn claude_found() -> bool {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(answer) = CLAUDE_INSTALLED.with(|cell| cell.get()) {
         return answer;
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     return true;
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     monocode_core::provider::resolve(Kind::Claude).is_some()
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static CLAUDE_INSTALLED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn set_claude_installed(installed: bool) {
     CLAUDE_INSTALLED.with(|cell| cell.set(Some(installed)));
 }
@@ -637,7 +637,7 @@ fn command_value(p: &chief::Proposal, source: Option<&str>, nonce: &str) -> Valu
 }
 
 /// `chief.commands`: the proposals, newest first.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn commands(input: &Value, chief: Option<&chief::Chief>, nonce: &str) -> Value {
     commands_with_peers(input, chief, &[], &|_| String::new(), nonce)
 }
@@ -762,12 +762,12 @@ impl Monos {
             return;
         }
         self.claude_probing = true;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let work = {
             let answer = claude_found();
             cx.background_executor().spawn(async move { answer })
         };
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         let work = cx.background_executor().spawn(async { claude_found() });
         cx.spawn(async move |this, cx| {
             let found = work.await;
