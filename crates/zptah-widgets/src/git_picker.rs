@@ -1,0 +1,762 @@
+//! The composer's searchable BranchPicker and existing-worktree list.
+use crate::{input, popover, theme::*};
+use gpui::{
+    AnyElement, Context, Entity, EventEmitter, FocusHandle, Focusable, Role, Subscription, Window,
+    div, prelude::*, px,
+};
+use monocode_core::git::{self, Snapshot};
+use std::path::PathBuf;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Branch,
+    Base,
+    Worktree,
+    /// A fixed list of ref names handed in by the caller (the cloud panel's remote branches).
+    Refs,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn a_refs_picker_offers_the_typed_text_when_the_validator_accepts_it(cx: &mut TestAppContext) {
+        let picker = cx.new(|cx| {
+            GitPicker::refs(
+                vec!["main".into(), "dev".into()],
+                None,
+                true,
+                None,
+                |name| !name.starts_with('-') && !name.contains(' '),
+                cx,
+            )
+        });
+        let labels = |picker: &Entity<GitPicker>, query: &str, cx: &mut TestAppContext| {
+            picker.update(cx, |view, cx| {
+                view.search
+                    .update(cx, |input, cx| input.set_text(query.into(), cx));
+                view.choices(cx)
+                    .into_iter()
+                    .map(|choice| match choice {
+                        Choice::Ref(None) => "default".to_owned(),
+                        Choice::Ref(Some(name)) => name,
+                        Choice::Typed(name) => format!("use {name}"),
+                        _ => "other".into(),
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(labels(&picker, "", cx), ["default", "main", "dev"]);
+        // A tag or SHA that is not in the list can be used as typed.
+        assert_eq!(labels(&picker, "v1.0", cx), ["use v1.0"]);
+        // A listed name is not offered twice; a refused one is not offered at all.
+        assert_eq!(labels(&picker, "main", cx), ["main"]);
+        assert!(labels(&picker, "-x", cx).is_empty());
+    }
+
+    #[gpui::test]
+    fn all_picker_modes_start_with_cached_choices_and_keep_them_after_refresh_failure(
+        cx: &mut TestAppContext,
+    ) {
+        let cwd = "/nonexistent/monocode-cached-git-picker";
+        crate::git_cache::remember(
+            cwd,
+            &Snapshot {
+                current: Some("main".into()),
+                branches: vec![
+                    git::Branch {
+                        name: "main".into(),
+                        remote: None,
+                    },
+                    git::Branch {
+                        name: "feature".into(),
+                        remote: None,
+                    },
+                ],
+                worktrees: vec![git::Worktree {
+                    path: cwd.into(),
+                    branch: Some("main".into()),
+                    main: true,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        );
+        let pickers: Vec<_> = [Mode::Branch, Mode::Base, Mode::Worktree]
+            .into_iter()
+            .map(|mode| {
+                let picker = cx.new(|cx| GitPicker::new(cwd.into(), mode, None, cx));
+                picker.update(cx, |view, cx| {
+                    assert!(
+                        view.state.is_some(),
+                        "choices are available before any background work"
+                    );
+                    assert_eq!(
+                        view.choices(cx).len(),
+                        if mode == Mode::Worktree { 1 } else { 2 }
+                    );
+                });
+                picker
+            })
+            .collect();
+        cx.run_until_parked();
+        for picker in pickers {
+            picker.update(cx, |view, cx| {
+                assert!(view.error.is_some());
+                assert!(
+                    !view.choices(cx).is_empty(),
+                    "a failed refresh retains usable choices"
+                );
+            });
+        }
+        assert!(crate::git_cache::get(cwd).is_some());
+    }
+
+    /// Checkout and create-branch change the agent's directory: refused while a turn runs in the
+    /// workspace, confirmed when idle. A local checkout is not asked.
+    #[gpui::test]
+    fn changing_branch_in_a_cloud_workspace_follows_the_remote_policy(cx: &mut TestAppContext) {
+        use crate::git_gate::{Gate, set};
+        let cwd = "remote://env-octo-abc/workspaces/widgets";
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| {
+                    let mut picker = GitPicker::bare(Mode::Branch, None, cx);
+                    picker.cwd = cwd.into();
+                    picker.state = Some(Snapshot::default());
+                    picker
+                })
+            })
+            .unwrap()
+        });
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let create = |visual: &mut gpui::VisualTestContext| {
+            window
+                .update(visual, |picker, window, cx| {
+                    picker.change_or_ask(Choice::Create("topic".into()), window, cx);
+                })
+                .unwrap();
+            visual.run_until_parked();
+        };
+        set(Gate::running_in(&["env-octo-abc"]));
+        create(visual);
+        assert!(!visual.has_pending_prompt());
+        window
+            .update(visual, |picker, _, _| {
+                assert!(
+                    picker
+                        .error
+                        .as_deref()
+                        .unwrap()
+                        .contains("agent is working")
+                );
+                assert!(!picker.busy);
+            })
+            .unwrap();
+        set(Gate::running_in(&[]));
+        create(visual);
+        let (message, _) = visual.pending_prompt().expect("the confirmation");
+        assert!(
+            message.contains("changes the working directory"),
+            "{message}"
+        );
+        // A turn starts while the dialog is open: the answer is refused.
+        set(Gate::running_in(&["env-octo-abc"]));
+        visual.simulate_prompt_answer("Continue");
+        visual.run_until_parked();
+        window
+            .update(visual, |picker, _, _| {
+                assert!(
+                    picker
+                        .error
+                        .as_deref()
+                        .unwrap()
+                        .contains("agent is working")
+                );
+                assert!(!picker.busy);
+            })
+            .unwrap();
+        set(Gate::default());
+    }
+}
+pub enum Picked {
+    Changed,
+    Base(String),
+    Worktree(String),
+    /// `Refs` mode: the ref name, or `None` for the "Default branch" entry.
+    Ref(Option<String>),
+    Dismissed,
+}
+pub struct GitPicker {
+    cwd: PathBuf,
+    mode: Mode,
+    selected: Option<String>,
+    state: Option<Snapshot>,
+    search: Entity<input::Input>,
+    active: usize,
+    busy: bool,
+    existing_only: bool,
+    error: Option<String>,
+    /// `Refs` mode: the names offered.
+    refs: Vec<String>,
+    default_entry: bool,
+    /// `Refs` mode: whether a typed query may be used as a ref of its own.
+    accept_typed: Option<fn(&str) -> bool>,
+    footer: Option<String>,
+    _changed: Subscription,
+}
+#[derive(Clone)]
+enum Choice {
+    Branch(git::Branch),
+    Create(String),
+    Worktree(git::Worktree),
+    /// `Refs` mode; `None` is the "Default branch" entry.
+    Ref(Option<String>),
+    /// `Refs` mode: the query itself.
+    Typed(String),
+}
+impl EventEmitter<Picked> for GitPicker {}
+impl GitPicker {
+    pub fn new(cwd: PathBuf, mode: Mode, selected: Option<String>, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| {
+            input::Input::field(
+                if mode == Mode::Worktree {
+                    "Search working copies"
+                } else {
+                    "Search branches"
+                },
+                if mode == Mode::Worktree {
+                    "Search working copies…"
+                } else {
+                    "Search branches…"
+                },
+                content(0.4),
+                cx,
+            )
+        });
+        let changed = cx.subscribe(&search, |this, _, _: &input::Changed, cx| {
+            this.active = 0;
+            cx.notify();
+        });
+        let state = crate::git_cache::get(&cwd.to_string_lossy());
+        let load_cwd = cwd.clone();
+        let work = cx
+            .background_executor()
+            .spawn(async move { crate::git_cache::load(&load_cwd) });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(state) => this.state = Some(state),
+                    Err(error) => this.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        Self {
+            cwd,
+            mode,
+            selected,
+            state,
+            search,
+            active: 0,
+            busy: false,
+            existing_only: false,
+            error: None,
+            refs: Vec::new(),
+            default_entry: false,
+            accept_typed: None,
+            footer: None,
+            _changed: changed,
+        }
+    }
+    /// A picker over a fixed list of ref names, with no git work of its own. `selected` is the
+    /// ref checked now (`None` checks the "Default branch" entry, when `default_entry` is set).
+    pub fn refs(
+        refs: Vec<String>,
+        selected: Option<String>,
+        default_entry: bool,
+        footer: Option<String>,
+        accept_typed: fn(&str) -> bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut picker = Self::bare(Mode::Refs, selected, cx);
+        picker.accept_typed = Some(accept_typed);
+        picker.refs = refs;
+        picker.default_entry = default_entry;
+        picker.footer = footer;
+        picker
+    }
+    /// Replaces the names of a `Refs` picker, for a list that was refreshed while it is open.
+    pub fn set_refs(&mut self, refs: Vec<String>, cx: &mut Context<Self>) {
+        self.refs = refs;
+        cx.notify();
+    }
+    fn bare(mode: Mode, selected: Option<String>, cx: &mut Context<Self>) -> Self {
+        let search = cx
+            .new(|cx| input::Input::field("Search branches", "Search branches…", content(0.4), cx));
+        let changed = cx.subscribe(&search, |this, _, _: &input::Changed, cx| {
+            this.active = 0;
+            cx.notify();
+        });
+        Self {
+            cwd: PathBuf::new(),
+            mode,
+            selected,
+            state: None,
+            search,
+            active: 0,
+            busy: false,
+            existing_only: false,
+            error: None,
+            refs: Vec::new(),
+            default_entry: false,
+            accept_typed: None,
+            footer: None,
+            _changed: changed,
+        }
+    }
+    pub fn focus(&self, cx: &gpui::App) -> FocusHandle {
+        self.search.focus_handle(cx)
+    }
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+    /// WorkspacePicker's submenu contains available linked copies; the parent
+    /// already offers the project folder through Current checkout.
+    pub fn existing_worktrees(mut self) -> Self {
+        self.existing_only = true;
+        self
+    }
+    /// The names a `Refs` picker holds, for tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn offered(&self) -> &[String] {
+        &self.refs
+    }
+    fn choices(&self, cx: &gpui::App) -> Vec<Choice> {
+        let query = self.search.read(cx).content.trim().to_owned();
+        let needle = query.to_lowercase();
+        if self.mode == Mode::Refs {
+            let mut choices = Vec::new();
+            if self.default_entry && "default branch".contains(&needle) {
+                choices.push(Choice::Ref(None));
+            }
+            choices.extend(
+                self.refs
+                    .iter()
+                    .filter(|name| name.to_lowercase().contains(&needle))
+                    .cloned()
+                    .map(|name| Choice::Ref(Some(name))),
+            );
+            // A tag, a SHA or a branch the list lacks: the typed text stands for itself.
+            if let Some(accept) = self.accept_typed
+                && !query.is_empty()
+                && accept(&query)
+                && !self.refs.contains(&query)
+            {
+                choices.push(Choice::Typed(query));
+            }
+            return choices;
+        }
+        let Some(state) = &self.state else {
+            return Vec::new();
+        };
+        if self.mode == Mode::Worktree {
+            return state
+                .worktrees
+                .iter()
+                .filter(|tree| !self.existing_only || (!tree.main && !tree.missing))
+                .filter(|tree| {
+                    format!(
+                        "{} {}",
+                        tree.branch.as_deref().unwrap_or("detached"),
+                        tree.path
+                    )
+                    .to_lowercase()
+                    .contains(&needle)
+                })
+                .cloned()
+                .map(Choice::Worktree)
+                .collect();
+        }
+        let mut choices: Vec<_> = state
+            .branches
+            .iter()
+            .filter(|branch| {
+                format!("{} {}", branch.name, branch.remote.as_deref().unwrap_or(""))
+                    .to_lowercase()
+                    .contains(&needle)
+            })
+            .cloned()
+            .map(Choice::Branch)
+            .collect();
+        if self.mode == Mode::Branch
+            && !query.is_empty()
+            && !state
+                .branches
+                .iter()
+                .any(|b| b.remote.is_none() && b.name == query)
+        {
+            choices.push(Choice::Create(query));
+        }
+        choices
+    }
+    fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        self.active = self
+            .active
+            .saturating_add_signed(delta)
+            .min(self.choices(cx).len().saturating_sub(1));
+        cx.notify();
+    }
+    fn pick(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let Some(choice) = self.choices(cx).get(ix).cloned() else {
+            return;
+        };
+        match choice {
+            Choice::Ref(name) => cx.emit(Picked::Ref(name)),
+            Choice::Typed(name) => cx.emit(Picked::Ref(Some(name))),
+            Choice::Worktree(tree) => {
+                if !tree.missing {
+                    cx.emit(Picked::Worktree(tree.path));
+                }
+            }
+            Choice::Branch(branch) if self.mode == Mode::Base => {
+                cx.emit(Picked::Base(
+                    branch.remote.map_or(branch.name.clone(), |remote| {
+                        format!("{remote}/{}", branch.name)
+                    }),
+                ));
+            }
+            Choice::Branch(branch)
+                if branch.remote.is_none()
+                    && self.state.as_ref().and_then(|s| s.current.as_ref())
+                        == Some(&branch.name) =>
+            {
+                cx.emit(Picked::Dismissed)
+            }
+            choice => self.change_or_ask(choice, window, cx),
+        }
+        cx.notify();
+    }
+    /// Checks out a branch or creates one, under the remote git policy. Both change the
+    /// directory the agent works in: on a cloud workspace that is refused while any session there
+    /// runs, and confirmed when idle.
+    fn change_or_ask(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::git_gate::{Decision, Op, decide};
+        let cwd = self.cwd.to_string_lossy().into_owned();
+        match decide(Op::ChangeBranch, &cwd) {
+            Decision::Allow => self.change(choice, cx),
+            Decision::Refuse(reason) => self.error = Some(reason.into()),
+            Decision::Confirm { message, ok } => {
+                let ask = crate::changes::Changes::confirm(message.into(), ok, window, cx);
+                self.busy = true;
+                cx.spawn(async move |this, cx| {
+                    let confirmed = ask.await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.busy = false;
+                        // The dialog may have been open for a while: ask again.
+                        match decide(Op::ChangeBranch, &cwd) {
+                            _ if !confirmed => {}
+                            Decision::Refuse(reason) => this.error = Some(reason.into()),
+                            _ => this.change(choice, cx),
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+        }
+        cx.notify();
+    }
+}
+impl GitPicker {
+    /// Checks out the branch or creates it, then tells the owner.
+    fn change(&mut self, choice: Choice, cx: &mut Context<Self>) {
+        self.busy = true;
+        self.error = None;
+        let cwd = self.cwd.clone();
+        let work = cx.background_executor().spawn(async move {
+            match choice {
+                Choice::Branch(branch) => git::checkout(&cwd, &branch),
+                Choice::Create(name) => git::create_branch(&cwd, &name),
+                _ => unreachable!(),
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(()) => cx.emit(Picked::Changed),
+                    Err(error) => this.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+}
+impl gpui::Render for GitPicker {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let choices = self.choices(cx);
+        let empty = choices.is_empty();
+        let rows: Vec<AnyElement> = choices
+            .into_iter()
+            .enumerate()
+            .map(|(ix, choice)| {
+                let (label, detail, selected, disabled, path) = match choice {
+                    Choice::Branch(branch) => {
+                        let full = branch
+                            .remote
+                            .as_ref()
+                            .map_or(branch.name.clone(), |r| format!("{r}/{}", branch.name));
+                        let selected = if self.mode == Mode::Base {
+                            self.selected.as_ref() == Some(&full)
+                        } else {
+                            branch.remote.is_none()
+                                && self.state.as_ref().and_then(|s| s.current.as_ref())
+                                    == Some(&branch.name)
+                        };
+                        (branch.name, branch.remote, selected, false, "git-branch")
+                    }
+                    Choice::Ref(name) => {
+                        let selected = self.selected == name;
+                        (
+                            name.unwrap_or_else(|| "Default branch".into()),
+                            None,
+                            selected,
+                            false,
+                            "git-branch",
+                        )
+                    }
+                    Choice::Typed(name) => (format!("Use ‘{name}’"), None, false, false, "plus"),
+                    Choice::Create(name) => (
+                        format!("Create branch ‘{name}’"),
+                        None,
+                        false,
+                        false,
+                        "plus",
+                    ),
+                    Choice::Worktree(tree) => {
+                        let selected = if self.existing_only {
+                            self.selected.as_deref().is_some_and(|path| {
+                                monocode_core::files::path_key(path)
+                                    == monocode_core::files::path_key(&tree.path)
+                            })
+                        } else {
+                            std::fs::canonicalize(&tree.path).ok().is_some_and(|path| {
+                                Some(path) == std::fs::canonicalize(&self.cwd).ok()
+                            })
+                        };
+                        (
+                            tree.branch.unwrap_or_else(|| {
+                                format!(
+                                    "Detached {}",
+                                    tree.head.chars().take(7).collect::<String>()
+                                )
+                            }),
+                            Some(if tree.main {
+                                "Project folder".into()
+                            } else {
+                                tree.path
+                            }),
+                            selected,
+                            tree.missing,
+                            if tree.main {
+                                "git-branch"
+                            } else {
+                                "folder-tree"
+                            },
+                        )
+                    }
+                };
+                div()
+                    .id(("git-option", ix))
+                    .debug_selector(move || format!("git-option-{ix}"))
+                    .role(Role::ListBoxOption)
+                    .aria_label(label.clone())
+                    .aria_selected(selected)
+                    .flex_shrink_0()
+                    .min_h(px(32.))
+                    .px(px(8.))
+                    .py(px(6.))
+                    .rounded(px(6.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .text_color(content(if disabled || self.busy { 0.35 } else { 0.9 }))
+                    .when(ix == self.active, |d| d.bg(content(0.08)))
+                    .child(icon(path, 14.).text_color(content(0.5)))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .child(div().truncate().text_size(px(12.)).child(label))
+                            .when_some(detail, |d, detail| {
+                                d.child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(10.))
+                                        .text_color(content(0.4))
+                                        .child(detail),
+                                )
+                            }),
+                    )
+                    .when(selected, |d| d.child(icon("check-2", 14.)))
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        if *hovered {
+                            this.active = ix;
+                            cx.notify();
+                        }
+                    }))
+                    .on_click(cx.listener(move |this, _, window, cx| this.pick(ix, window, cx)))
+                    .into_any_element()
+            })
+            .collect();
+        let existing_only = self.existing_only;
+        div()
+            .id("git-picker")
+            .debug_selector(move || {
+                if existing_only {
+                    "existing-worktrees-submenu".into()
+                } else {
+                    "git-picker".into()
+                }
+            })
+            .role(Role::Dialog)
+            .aria_label(if existing_only {
+                "Existing worktrees"
+            } else if self.mode == Mode::Worktree {
+                "Working copies"
+            } else if self.mode == Mode::Base {
+                "Worktree base branch"
+            } else if self.mode == Mode::Refs {
+                "Remote branches"
+            } else {
+                "Branches"
+            })
+            .key_context("GitPicker")
+            .w_full()
+            .when(!existing_only, |d| d.h_full())
+            .when(existing_only, |d| d.max_h(px(320.)))
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .capture_action(cx.listener(|this, _: &input::Left, window, cx| {
+                if this.existing_only && this.search.read(cx).content.is_empty() {
+                    window.dispatch_action(Box::new(popover::CloseSubmenu), cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &input::Up, _, cx| {
+                this.step(-1, cx);
+                cx.stop_propagation();
+            }))
+            .capture_action(cx.listener(|this, _: &input::Down, _, cx| {
+                this.step(1, cx);
+                cx.stop_propagation();
+            }))
+            .capture_action(cx.listener(|this, _: &input::Submit, window, cx| {
+                this.pick(this.active, window, cx);
+                cx.stop_propagation();
+            }))
+            .on_action(cx.listener(|_, _: &popover::Cancel, _, cx| {
+                cx.emit(Picked::Dismissed);
+                cx.stop_propagation();
+            }))
+            .on_key_down(cx.listener(|_, event: &gpui::KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.emit(Picked::Dismissed);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .h(px(36.))
+                    .px(px(12.))
+                    .border_b_1()
+                    .border_color(content(0.07))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(icon("search", 14.).text_color(content(0.4)))
+                    .child(div().flex_1().min_w_0().child(self.search.clone())),
+            )
+            .child(
+                div()
+                    .id("git-choices")
+                    .role(Role::ListBox)
+                    .aria_label("Working copy options")
+                    .when(!existing_only, |d| d.flex_1())
+                    .when(existing_only, |d| d.max_h(px(284.)))
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p(px(4.))
+                    .flex()
+                    .flex_col()
+                    .children(rows)
+                    .when(empty, |d| {
+                        d.child(
+                            div()
+                                .p(px(12.))
+                                .text_size(px(12.))
+                                .text_color(content(0.45))
+                                .child(
+                                    if self.state.is_none()
+                                        && self.error.is_none()
+                                        && self.mode != Mode::Refs
+                                    {
+                                        "Loading…"
+                                    } else if existing_only
+                                        && self.search.read(cx).content.trim().is_empty()
+                                    {
+                                        "No existing worktrees"
+                                    } else {
+                                        "No matches"
+                                    },
+                                ),
+                        )
+                    }),
+            )
+            .when(self.mode == Mode::Branch, |d| {
+                d.child(
+                    div()
+                        .px(px(12.))
+                        .py(px(6.))
+                        .text_size(px(10.))
+                        .text_color(content(0.4))
+                        .child("Type a new name to create a branch"),
+                )
+            })
+            .when_some(self.footer.clone(), |d, footer| {
+                d.child(
+                    div()
+                        .px(px(12.))
+                        .py(px(6.))
+                        .text_size(px(10.))
+                        .text_color(content(0.4))
+                        .child(footer),
+                )
+            })
+            .when_some(self.error.clone(), |d, error| {
+                d.child(
+                    div()
+                        .p(px(10.))
+                        .text_size(px(11.))
+                        .text_color(gpui::rgb(0xf87171))
+                        .child(error),
+                )
+            })
+    }
+}

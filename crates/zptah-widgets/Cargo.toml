@@ -1,0 +1,67 @@
+[package]
+name = "zptah-widgets"
+workspace = "../monocode-gpui"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+publish = false
+
+[lib]
+doctest = false
+
+[features]
+# Test helpers that crates above this one call from their own tests.
+test-support = ["gpui/test-support", "monocode-core/test-support", "zptah-base/test-support"]
+
+[dependencies]
+zptah-base = { path = "../zptah-base" }
+serde.workspace = true
+serde_json.workspace = true
+monocode-core = { path = "../monocode-core" }
+mermaid-rs-renderer = { version = "0.3.1", default-features = false }
+gpui = { package = "gpui-pre", version = "=0.3.9", default-features = false }
+unicode-segmentation = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+async-channel = "2"
+base64 = "0.22"
+image = { version = "0.25", default-features = false }
+# The terminal dock: PTY, VT parser and grid (as Zed's terminal uses).
+alacritty_terminal = "0.26"
+libc = "0.2"
+# The file editor's native syntax: incremental parses, highlights, folds and
+# syntax errors. Languages without a grammar here use the QuickJS fallback.
+tree-sitter = "0.26"
+tree-sitter-language = "0.1"
+streaming-iterator = "0.1"
+similar = "2.7"
+tree-sitter-javascript = "0.25"
+tree-sitter-typescript = "0.23"
+tree-sitter-json = "0.24"
+tree-sitter-css = "0.25"
+tree-sitter-html = "0.23"
+tree-sitter-python = "0.25"
+tree-sitter-rust = "0.24"
+tree-sitter-go = "0.25"
+tree-sitter-bash = "0.25"
+tree-sitter-c = "0.24"
+tree-sitter-cpp = "0.23"
+tree-sitter-java = "0.23"
+tree-sitter-yaml = "0.7"
+tree-sitter-toml-ng = "0.7"
+tree-sitter-ruby = "0.23"
+tree-sitter-zig = "1.1"
+
+[dev-dependencies]
+monocode-core = { path = "../monocode-core", features = ["test-support"] }
+zptah-base = { path = "../zptah-base", features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.9", default-features = false, features = ["test-support"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_apple = { package = "gpui-pre-apple", version = "=0.3.9" }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSAccessibility", "NSEvent", "NSApplication", "NSDockTile", "NSButton", "NSControl", "NSLayoutAnchor", "NSLayoutConstraint", "NSResponder", "NSView", "NSWindow", "NSScreen", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSMenu", "NSMenuItem", "NSImage", "NSRunningApplication", "NSWorkspace", "libc"] }
+raw-window-handle = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSGeometry", "NSData", "NSRange", "NSArray", "NSSet", "NSError", "NSBundle", "NSNotification", "NSOperation", "block2"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui_apple = { package = "gpui-pre-apple", version = "=0.3.9", features = ["test-support", "runtime_shaders"] }

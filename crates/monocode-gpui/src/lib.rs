@@ -15,6 +15,15 @@ pub(crate) use zptah_base::{
     response_actions, reveal, runtime, segmented, send_morph, session_mark, sound, syntax,
     tab_label, tab_motion, tab_tile, template_gallery, theme, window_state,
 };
+// The widgets layer lives in the `zptah-widgets` crate; same idea as above.
+#[allow(unused_imports)]
+pub(crate) use zptah_widgets::{
+    changes, cli_auth, cloud_start_view, codespace_pane, diagram_viewer, diff_view, editor_syntax,
+    explorer, file_editor, file_links, file_preview, fix_terminal, git_credential_panel,
+    git_picker, git_status, history, image_lightbox, ink_field, markdown, project_background,
+    project_search, project_settings, project_tabs, project_theme, questions, resource_pressure,
+    review, right_panel, session_review, terminal, visuals, worktree_switcher,
+};
 mod agent_dock;
 #[cfg(not(target_os = "macos"))]
 mod app_log;
@@ -22,46 +31,27 @@ mod app_menu;
 #[cfg(target_os = "macos")]
 mod ardia_platform;
 mod attachment_tray;
-mod changes;
-mod cli_auth;
 mod cloud_actions;
 mod cloud_move_dialog;
 mod cloud_settings;
-mod cloud_start_view;
 mod cloud_wake;
 mod cloud_workspaces_dialog;
-mod codespace_pane;
 mod composer_completion;
 mod composer_runner;
 mod contributors;
 mod conversation;
 #[cfg(debug_assertions)]
 mod dev_reload;
-mod diagram_viewer;
-mod diff_view;
 mod document_lightbox;
-mod editor_syntax;
 mod emoji_library;
-mod explorer;
-mod file_editor;
-mod file_links;
-mod file_preview;
-mod fix_terminal;
 #[cfg(test)]
 mod frame_loop_tests;
-mod git_credential_panel;
 mod git_identity_settings;
-mod git_picker;
-mod git_status;
 #[cfg(target_os = "macos")]
 mod hang_watchdog;
-mod history;
-mod image_lightbox;
 mod inbox;
-mod ink_field;
 #[cfg(test)]
 mod list_wheel_tests;
-mod markdown;
 #[cfg(target_os = "macos")]
 mod memory_log;
 #[cfg(all(test, target_os = "macos"))]
@@ -75,33 +65,20 @@ mod native_log;
 mod notes;
 mod notifications;
 mod pickers;
-mod project_background;
-mod project_search;
-mod project_settings;
-mod project_tabs;
-mod project_theme;
-mod questions;
 mod quick_composer;
 mod quick_open;
-mod resource_pressure;
-mod review;
-mod right_panel;
 mod search;
 mod sectioned_dialog;
-mod session_review;
 mod settings;
 mod shell;
-mod terminal;
 mod today;
 mod transcript;
 mod tui_session;
 mod usage_footer;
-mod visuals;
 #[cfg(test)]
 mod wheel_glide_tests;
 mod workflows;
 mod workspace;
-mod worktree_switcher;
 
 #[cfg(target_os = "macos")]
 use gpui::KeyBinding;
