@@ -18,7 +18,7 @@ pub struct CommandResult {
     pub stderr: String,
     pub timed_out: bool,
     /// Ended by `cancel`, not by itself or the timeout. On quit the app must call
-    /// `cancel_all()` before `process::shutdown_all()` (wired in `quit` and `restart` in main.rs) to get this;
+    /// `cancel_all()` before `process::shutdown_all()` (wired in `quit` and `restart` in `lib.rs` of monocode-gpui) to get this;
     /// without it a command killed by `shutdown_all` reports `cancelled: false`.
     pub cancelled: bool,
 }

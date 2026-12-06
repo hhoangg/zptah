@@ -81,7 +81,7 @@ Adapters:
 - **Request adapter**: `queryFn` calls `link.request(method, params)` and returns `result`. Mutations call `link.request` with a command id kept per `(method, params)` signature until success, mirroring `mobile/src/features/workspace/WorkspaceProvider.tsx:418-436` and the desktop receipt table (`crates/monocode-gpui/src/shell/mobile_host.rs:1269-1333`).
 - **Watch adapter**: `link.watch('conversation.watch', params, onFrame)`; `onFrame` applies frames with a port of `mobile/src/features/workspace/watchUpdates.ts:77-132` and writes the projected turns with `queryClient.setQueryData`. A `null` apply result closes and reopens the watch with `from` set to the first held turn (same rule as `WorkspaceProvider.tsx:319-321`, where apply returns false, and `:370-389`, the reopen with `from`).
 - **Catalog**: `workspace.list` refetched on a 5 s interval while visible and `ready` (as on mobile, `ConnectionProvider.tsx:157-160`) and on `visibilitychange` to visible.
-- The desktop already sends projected turns, so the web app does not reimplement `crates/mobile-link/src/transcript.rs`. It ports the mobile JS rendering path (`mobile/src/features/sessions/TranscriptTurn.tsx`, `markdownParser.ts`) into `web/app/src/features/transcript/`.
+- The desktop already sends projected turns, so the web app does not reimplement that projection (it lives in `crates/monocode-gpui/src/mobile/transcript.rs`; the old `crates/mobile-link/src/transcript.rs` was removed). It ports the former mobile JS rendering path (`mobile/src/features/sessions/TranscriptTurn.tsx`, `markdownParser.ts`, the `mobile/` app has since been removed) into `web/app/src/features/transcript/`.
 
 ### 3.3 Data layer over the E2E link
 

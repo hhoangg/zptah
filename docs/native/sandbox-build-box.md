@@ -66,7 +66,8 @@ a dropped connection does not kill a build.
 ## Measured numbers
 
 aarch64 cloud sandboxes (Debian 13), `sbx` 0.53.0, Rust 1.99.1, `--profile native-dev`,
-`--locked`, cargo-nextest 0.9.151, `-p monocode-core -p monocode-gpui`. Times are wall clock.
+`--locked`, cargo-nextest 0.9.151, `--workspace` (measured before the crate split with
+`-p monocode-core -p monocode-gpui`). Times are wall clock.
 
 | What | Time | Source |
 | --- | --- | --- |
@@ -91,7 +92,7 @@ edit-loop pass is about 0.30 USD and a whole ticket of about an hour about 2.2 U
 
 ## Rules
 
-- **One combined package set, always.** Use `-p monocode-core -p monocode-gpui` for clippy and
+- **One combined package set, always.** Use `--workspace` for clippy and
   tests. Cargo rebuilds the workspace crates whenever the `-p` set changes, and the two
   packages on their own invalidate each other (78 to 90 s, then 340 to 360 s, on every
   switch). The scripts use the combined set; set `BOX_PACKAGES` only for another project.
@@ -194,7 +195,7 @@ Every setting is an environment variable with a Monoptah default (see the top of
 | --- | --- | --- |
 | `BOX_REPO_URL` | `https://github.com/hhoangg/zptah.git` | Public repo to clone (no credentials in the URL). |
 | `BOX_REF` | `main` | Branch or commit to clone and refresh to. |
-| `BOX_PACKAGES` | `monocode-core monocode-gpui` | The one combined cargo package set. |
+| `BOX_PACKAGES` | `--workspace` | The one combined cargo package set (the whole GPUI workspace). A word starting with `-` is passed to cargo as is, any other word becomes `-p <word>`. |
 | `BOX_MANIFEST` | `crates/monocode-gpui/Cargo.toml` | `--manifest-path` of the workspace. |
 | `BOX_CARGO_PROFILE` | `native-dev` | Cargo profile for clippy and tests. |
 | `BOX_NEXTEST_CONFIG`, `BOX_NEXTEST_PROFILE` | the repo's `.config/nextest.toml`, `ci` | nextest settings. |

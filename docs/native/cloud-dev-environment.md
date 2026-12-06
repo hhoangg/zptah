@@ -200,13 +200,13 @@ From the repository root, inside the container:
 scripts/native-dev-doctor.sh      # toolchain and library diagnostics
 M=crates/monocode-gpui/Cargo.toml
 cargo fmt --manifest-path $M --all --check
-cargo clippy --locked --manifest-path $M -p monocode-core -p monocode-gpui --all-targets --profile native-dev -- -D warnings
+cargo clippy --locked --manifest-path $M --workspace --all-targets --profile native-dev -- -D warnings
 cargo test   --locked --manifest-path $M -p monocode-core --profile native-dev
 cargo test   --locked --manifest-path $M -p monocode-gpui --profile native-dev -- --test-threads=1
 ```
 
 Core fmt/clippy/tests are what the `native.yml` core job runs on Linux. For GPUI, `native.yml`
-runs fmt, clippy `-D warnings` (`-p monocode-core -p monocode-gpui --all-targets`) and the GPUI
+runs fmt, clippy `-D warnings` (`--workspace --all-targets`) and the GPUI
 tests on Linux (cargo-nextest, one process per test, 3 shards; the `cargo test ... --test-threads=1`
 above is the local equivalent); Windows keeps a `cargo check`. GPUI is
 supported on Linux by the source (X11 and Wayland features, `vendor/gpui-pre-linux`). Tests gated

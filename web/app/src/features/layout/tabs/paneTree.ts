@@ -5,7 +5,7 @@
 // A Workspace is a tree of panes. A leaf names a pane; a split lays its children out in a row or a column with
 // fractional sizes that add up to 1. Each pane has its own tab list and active tab, and exactly one pane is focused:
 // the focused pane drives the URL. This follows the VS Code editor-group model; the native app keeps one pane tree per
-// tab instead (crates/monocode-gpui/src/pane_layout.rs), see the "Native parity" note in design-system.md.
+// tab instead (crates/zptah-base/src/pane_layout.rs), see the "Native parity" note in design-system.md.
 
 /** `s:<sessionId>`, `m:<monoId>` or `t:<terminalId>` (a terminal tab; the id is made by the browser). */
 export type TabKey = string;

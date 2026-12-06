@@ -17,8 +17,9 @@
 : "${BOX_REF:=main}"                # branch or commit of the repo the sandbox clones and refreshes to
 : "${BOX_MANIFEST:=crates/monocode-gpui/Cargo.toml}"
 # ONE combined package set, always. cargo rebuilds the workspace crates when the -p set changes,
-# so "-p a" then "-p b" then "-p a" rebuilds each time. Space separated.
-: "${BOX_PACKAGES:=monocode-core monocode-gpui}"
+# so "-p a" then "-p b" then "-p a" rebuilds each time. Space separated; a word that starts with
+# "-" (the default `--workspace`) is passed to cargo as is, any other word becomes `-p <word>`.
+: "${BOX_PACKAGES:=--workspace}"
 : "${BOX_CARGO_PROFILE:=native-dev}"
 : "${BOX_NEXTEST_CONFIG:=crates/monocode-gpui/.config/nextest.toml}"
 : "${BOX_NEXTEST_PROFILE:=ci}"
