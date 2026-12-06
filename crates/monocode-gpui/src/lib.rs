@@ -18,7 +18,11 @@ pub(crate) use zptah_base::{
 // The widgets layer lives in the `zptah-widgets` crate; same idea as above.
 #[allow(unused_imports)]
 pub(crate) use zptah_widgets::{
-    changes, cli_auth, cloud_start_view, codespace_pane, diagram_viewer, diff_view, editor_syntax, explorer, file_editor, file_links, file_preview, fix_terminal, git_credential_panel, git_picker, git_status, history, image_lightbox, ink_field, markdown, project_background, project_search, project_settings, project_tabs, project_theme, questions, resource_pressure, review, right_panel, session_review, terminal, visuals, worktree_switcher
+    changes, cli_auth, cloud_start_view, codespace_pane, diagram_viewer, diff_view, editor_syntax,
+    explorer, file_editor, file_links, file_preview, fix_terminal, git_credential_panel,
+    git_picker, git_status, history, image_lightbox, ink_field, markdown, project_background,
+    project_search, project_settings, project_tabs, project_theme, questions, resource_pressure,
+    review, right_panel, session_review, terminal, visuals, worktree_switcher,
 };
 mod agent_dock;
 #[cfg(not(target_os = "macos"))]

@@ -180,11 +180,7 @@ pub struct AppearanceControls {
 }
 impl EventEmitter<Event> for AppearanceControls {}
 impl AppearanceControls {
-    pub fn new(
-        project: String,
-        appearance: ProjectAppearance,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(project: String, appearance: ProjectAppearance, cx: &mut Context<Self>) -> Self {
         let name = cx.new(|cx| {
             let mut field = Input::field("Project name", "Project name", content(0.35), cx);
             field.set_text(appearance.label(&project), cx);
@@ -527,11 +523,7 @@ impl Focusable for BackgroundDialog {
     }
 }
 impl BackgroundDialog {
-    pub fn new(
-        project: String,
-        appearance: ProjectAppearance,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(project: String, appearance: ProjectAppearance, cx: &mut Context<Self>) -> Self {
         let background = appearance.background.clone().unwrap_or_default();
         let preview = cx.new(|_| ProjectBackground::preview());
         let preview_events = cx.observe(&preview, |_, _, cx| cx.notify());

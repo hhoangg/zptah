@@ -90,11 +90,7 @@ impl SessionReview {
         cx.notify();
     }
     /// The cloud gate of Undo: `Some(reason)` disables it and shows the reason.
-    pub fn set_undo_blocked(
-        &mut self,
-        reason: Option<&'static str>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_undo_blocked(&mut self, reason: Option<&'static str>, cx: &mut Context<Self>) {
         if self.undo_blocked != reason {
             self.undo_blocked = reason;
             cx.notify();
@@ -256,11 +252,7 @@ impl SessionReview {
     }
     /// The card's contents inside `frame`: the transcript's rounded card, or
     /// the composer ledge's changes shelf.
-    pub fn contents(
-        &mut self,
-        frame: gpui::Div,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
+    pub fn contents(&mut self, frame: gpui::Div, cx: &mut Context<Self>) -> gpui::AnyElement {
         if self.busy {
             return div().into_any_element();
         }

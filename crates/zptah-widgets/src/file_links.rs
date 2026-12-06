@@ -47,10 +47,7 @@ pub fn window_project(window: &Window, cx: &App) -> Option<String> {
 /// The folders a Mono's relative link may belong to, best first: the project the window has
 /// open when the Mono works on it, then the Mono's other local projects. A remote project is
 /// never a root, because looking for a file there would be a blocking call.
-pub fn candidate_roots(
-    window_project: Option<&str>,
-    mono_projects: &[String],
-) -> Vec<String> {
+pub fn candidate_roots(window_project: Option<&str>, mono_projects: &[String]) -> Vec<String> {
     let mut roots: Vec<String> = Vec::new();
     let mut add = |project: &str| {
         if !project.is_empty()
@@ -79,11 +76,7 @@ pub fn candidate_roots(
 /// (as [`file_location`] does) and then re-rooted among `roots`. With no
 /// roots, which is every chat that is not a Mono's, this is exactly `file_location`. The rules
 /// live in `monocode_core::files::links`, shared with the remote file preview.
-pub fn resolve_link(
-    raw: &str,
-    base: &str,
-    roots: &[String],
-) -> (String, Option<(usize, usize)>) {
+pub fn resolve_link(raw: &str, base: &str, roots: &[String]) -> (String, Option<(usize, usize)>) {
     files::links::resolve_link(raw, base, roots)
 }
 

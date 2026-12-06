@@ -152,10 +152,7 @@ pub fn diff_stat_scale(available: f32, natural: f32) -> f32 {
     (available.max(0.) / natural.max(f32::EPSILON)).clamp(0.1, 1.)
 }
 
-pub fn diff_stat(
-    stats: Option<&monocode_core::scm::DiffStats>,
-    width: f32,
-) -> Stateful<gpui::Div> {
+pub fn diff_stat(stats: Option<&monocode_core::scm::DiffStats>, width: f32) -> Stateful<gpui::Div> {
     let added = format_integer(stats.map_or(0, |s| s.additions.max(0)));
     let deleted = format_integer(stats.map_or(0, |s| s.deletions.max(0)));
     let scale = diff_stat_scale(width - 18., diff_stat_width(stats) - 18.);

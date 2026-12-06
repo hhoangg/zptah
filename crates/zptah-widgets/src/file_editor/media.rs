@@ -680,7 +680,8 @@ mod tests {
                             "/tmp/image.png".into(),
                             Arc::new(Image::from_bytes(
                                 ImageFormat::Png,
-                                include_bytes!("../../../monocode-gpui/assets/monocode.png").to_vec(),
+                                include_bytes!("../../../monocode-gpui/assets/monocode.png")
+                                    .to_vec(),
                             )),
                             800,
                             400,
@@ -731,7 +732,8 @@ mod tests {
                             path.into(),
                             Arc::new(Image::from_bytes(
                                 ImageFormat::Png,
-                                include_bytes!("../../../monocode-gpui/assets/monocode.png").to_vec(),
+                                include_bytes!("../../../monocode-gpui/assets/monocode.png")
+                                    .to_vec(),
                             )),
                             8,
                             8,

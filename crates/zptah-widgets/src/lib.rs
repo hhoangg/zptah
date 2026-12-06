@@ -12,7 +12,10 @@
 pub(crate) use zptah_base::traffic_lights;
 #[allow(unused_imports)]
 pub(crate) use zptah_base::{
-    activity, chrome, cloud_dialog_ui, editor_analysis, editor_scrollbar, file_icons, fonts, fs_watch, git_cache, git_gate, git_graph, image_memory, input, markdown_model, modal, pane_motion, panel_root, paths, popover, prefs, pulse, remote_cache, reveal, runtime, session_mark, syntax, tab_motion, tab_tile, theme,
+    activity, chrome, cloud_dialog_ui, editor_analysis, editor_scrollbar, file_icons, fonts,
+    fs_watch, git_cache, git_gate, git_graph, image_memory, input, markdown_model, modal,
+    pane_motion, panel_root, paths, popover, prefs, pulse, remote_cache, reveal, runtime,
+    session_mark, syntax, tab_motion, tab_tile, theme,
 };
 pub mod changes;
 pub mod cli_auth;

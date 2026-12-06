@@ -62,11 +62,7 @@ impl CodespacePane {
     }
 
     /// Shows the start of the active session, or the empty state for `None`.
-    pub fn set_start(
-        &mut self,
-        start: Option<Arc<CloudStartSnapshot>>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_start(&mut self, start: Option<Arc<CloudStartSnapshot>>, cx: &mut Context<Self>) {
         let same = match (&self.start, &start) {
             (None, None) => true,
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),

@@ -398,7 +398,11 @@ mod tests {
             }
         }
         let settings = Background {
-            path: concat!(env!("CARGO_MANIFEST_DIR"), "/../monocode-gpui/assets/monocode.png").into(),
+            path: concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../monocode-gpui/assets/monocode.png"
+            )
+            .into(),
             effect: Effect::Dither,
             ..Default::default()
         };

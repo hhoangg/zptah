@@ -219,12 +219,7 @@ enum Choice {
 }
 impl EventEmitter<Picked> for GitPicker {}
 impl GitPicker {
-    pub fn new(
-        cwd: PathBuf,
-        mode: Mode,
-        selected: Option<String>,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(cwd: PathBuf, mode: Mode, selected: Option<String>, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| {
             input::Input::field(
                 if mode == Mode::Worktree {
