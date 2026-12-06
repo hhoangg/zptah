@@ -14,7 +14,7 @@
     "risk:test": "node --test crates/monocode-core/src/mono/browser/risk/data/gen-risk-lexicon.test.mjs",
     "worktrees:clean": "node scripts/worktrees-clean.mjs",
     "native:dev": "node scripts/dev-native.mjs",
-    "native:test:dev": "node --test scripts/dev-native.test.mjs scripts/bundle-native-macos.test.mjs scripts/native-dependencies.test.mjs scripts/package-native.test.mjs scripts/package-native-monoptah.test.mjs scripts/native-release-monoptah.test.mjs scripts/native-release-macos-local.test.mjs scripts/native-release-notes.test.mjs scripts/pin-host-release.test.mjs scripts/sandbox-scripts.test.mjs scripts/worktrees-clean.test.mjs",
+    "native:test:dev": "node scripts/check-gpui-layers.mjs && node --test scripts/check-gpui-layers.test.mjs scripts/dev-native.test.mjs scripts/bundle-native-macos.test.mjs scripts/native-dependencies.test.mjs scripts/package-native.test.mjs scripts/package-native-monoptah.test.mjs scripts/native-release-monoptah.test.mjs scripts/native-release-macos-local.test.mjs scripts/native-release-notes.test.mjs scripts/pin-host-release.test.mjs scripts/sandbox-scripts.test.mjs scripts/worktrees-clean.test.mjs",
     "native:actions:update": "cargo build --locked --manifest-path crates/monocode-gpui/Cargo.toml --profile native-dev --bin monocode-gpui && crates/monocode-gpui/target/native-dev/monocode-gpui --list-actions > crates/monocode-gpui/actions.txt",
     "native:release:mac": "node scripts/native-release-macos-local.mjs",
     "native:build": "node scripts/build-native.mjs",
