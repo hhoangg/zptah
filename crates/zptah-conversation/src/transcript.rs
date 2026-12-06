@@ -1065,7 +1065,7 @@ impl TranscriptView {
         if unchanged || !self.mono {
             return;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         {
             self.emoji_rebuilds += 1;
         }

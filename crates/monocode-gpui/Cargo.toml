@@ -21,18 +21,13 @@ zptah-conversation = { path = "../zptah-conversation" }
 serde.workspace = true
 serde_json.workspace = true
 monocode-core = { path = "../monocode-core" }
-pulldown-cmark = "0.13.5"
 gpui = { package = "gpui-pre", version = "=0.3.9", default-features = false }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.9", default-features = false, features = ["font-kit", "runtime_shaders", "x11", "wayland"] }
-unicode-segmentation = "1"
 log = "0.4"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 async-channel = "2"
 base64 = "0.22"
-# Attachment chips build their thumbnail sprites directly.
-image = { version = "0.25", default-features = false }
 libc = "0.2"
-rquickjs = "0.14.0"
 notify = "8.2"
 # Settings → Mobile draws the pairing code from the module matrix.
 qrcode = { version = "0.14", default-features = false }
@@ -60,9 +55,7 @@ objc2 = "0.6"
 block2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSAccessibility", "NSEvent", "NSApplication", "NSDockTile", "NSButton", "NSControl", "NSLayoutAnchor", "NSLayoutConstraint", "NSResponder", "NSView", "NSWindow", "NSScreen", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSMenu", "NSMenuItem", "NSImage", "NSRunningApplication", "NSWorkspace", "libc"] }
 raw-window-handle = "0.6"
-objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "objc2-app-kit", "objc2-core-foundation", "WKWebView", "WKWebViewConfiguration", "WKPreferences", "WKWebpagePreferences", "WKWebsiteDataStore", "WKContentRuleList", "WKContentRuleListStore", "WKUserContentController", "WKNavigation", "WKNavigationDelegate", "WKNavigationAction", "block2"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSGeometry", "NSData", "NSRange", "NSArray", "NSSet", "NSError", "NSBundle", "NSNotification", "NSOperation", "block2"] }
-objc2-user-notifications = "0.3"
 # libmalloc keeps freed large spans dirty, so startup and image churn stayed
 # resident. mimalloc 3 retains churn the same way; the v2 feature pins 2.x.
 mimalloc = { version = "0.1", default-features = false, features = ["v2"] }

@@ -305,7 +305,7 @@ pub struct Conversation {
     #[cfg(any(test, feature = "test-support"))]
     pub(super) launched_no_wake: Vec<bool>,
     /// For each run that started: whether its settings said `automated` and `automatic_resume`.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) launched_marks: Vec<(bool, bool)>,
     notification_cancelled: bool,
     /// How many turns have finished in this conversation (a workflow run tells a turn that ran
@@ -824,7 +824,7 @@ impl Conversation {
             hold_launches: false,
             #[cfg(any(test, feature = "test-support"))]
             launched_no_wake: Vec::new(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             launched_marks: Vec::new(),
             notification_cancelled: false,
             turns_done: 0,
@@ -1615,7 +1615,7 @@ impl Conversation {
         if let Some(id) = &self.settings.mono_message_id {
             self.mobile_no_wake_ids.remove(id);
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         {
             self.launched_no_wake.push(no_wake);
             self.launched_marks
