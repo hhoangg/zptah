@@ -1,0 +1,49 @@
+[package]
+name = "zptah-ios-core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Rust core of the zptah iOS app: the PWA's relay link (Noise IK over WebSocket) exposed to Swift with UniFFI."
+
+# Its own workspace: the iOS core builds alone (for apple targets on the Mac, for tests on Linux CI)
+# and never joins the desktop workspaces.
+[workspace]
+
+[lib]
+crate-type = ["staticlib", "lib"]
+name = "zptah_ios_core"
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+uniffi = { version = "0.29", features = ["tokio"] }
+snow = { version = "0.10", default-features = false, features = ["default-resolver", "std", "use-chacha20poly1305", "use-sha2", "use-curve25519", "use-getrandom"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+sha2 = "0.10"
+rand = "0.9"
+zeroize = "1"
+base64 = "0.22"
+hex = "0.4"
+uuid = { version = "1", features = ["v4"] }
+url = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "net"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+
+[dev-dependencies]
+snow = { version = "0.10", default-features = false, features = ["default-resolver", "std", "use-chacha20poly1305", "use-sha2", "use-curve25519", "use-getrandom"] }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 4
+strip = "debuginfo"

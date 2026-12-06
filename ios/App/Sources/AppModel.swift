@@ -1,0 +1,323 @@
+import Foundation
+import SwiftUI
+import UIKit
+
+/// JSON helpers: the Rust core passes JSON text across the boundary.
+enum JSON {
+    static func object(_ text: String) -> [String: Any] { (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] ?? [:] }
+    static func array(_ text: String) -> [[String: Any]] { (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [[String: Any]] ?? [] }
+    static func text(_ value: Any) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: value) else { return "{}" }
+        return String(decoding: data, as: UTF8.self)
+    }
+}
+
+struct SessionCard: Identifiable, Hashable {
+    let id: String
+    let title: String
+    let monoId: String?
+    let busy: Bool
+    let waiting: String?
+    let updatedAt: Double
+
+    init?(_ json: [String: Any]) {
+        guard let id = json["id"] as? String else { return nil }
+        self.id = id
+        title = json["title"] as? String ?? "Session"
+        monoId = json["monoId"] as? String
+        busy = json["busy"] as? Bool ?? false
+        waiting = json["waiting"] as? String
+        updatedAt = json["updatedAt"] as? Double ?? 0
+    }
+}
+
+struct MonoCard: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let lastMessage: String?
+    let status: String?
+
+    init?(_ json: [String: Any]) {
+        guard let id = json["id"] as? String, let name = json["name"] as? String else { return nil }
+        self.id = id
+        self.name = name
+        lastMessage = json["lastMessage"] as? String
+        status = json["status"] as? String
+    }
+}
+
+/// A conversation to open: a session id, or `mono:<id>` for a Mono.
+struct ChatTarget: Hashable, Identifiable {
+    let kind: String // "session" or "mono"
+    let id: String
+    let title: String
+    var conversationId: String { kind == "mono" ? "mono:\(id)" : id }
+}
+
+/// Forwards Rust callbacks (any thread) to the main actor.
+final class LinkEvents: LinkListener, @unchecked Sendable {
+    weak var model: AppModel?
+    init(model: AppModel) { self.model = model }
+    func onStatus(status: LinkStatus) { Task { @MainActor in self.model?.linkStatus = status } }
+    func onState(stateJson: String) { Task { @MainActor in self.model?.desktopState = JSON.object(stateJson) } }
+    func onWatchFrame(rid: UInt32, frameJson: String) { Task { @MainActor in self.model?.watchFrame(rid: rid, json: frameJson) } }
+    func onWatchClosed(rid: UInt32, error: String?) { Task { @MainActor in self.model?.watchClosed(rid: rid, error: error) } }
+    func onPresence(online: Bool) { Task { @MainActor in self.model?.desktopOnline = online } }
+}
+
+@MainActor
+final class AppModel: ObservableObject {
+    let prefs = Preferences()
+    let notifications = NotificationCenterBridge()
+    let keepAlive = KeepAlive()
+
+    @Published var signedIn = Keychain.string(KeychainKey.sessionCookie) != nil
+    @Published var busy = false
+    @Published var error: String?
+    @Published var desktops: [Desktop] = []
+    @Published var currentDesktop: Desktop?
+    @Published var linkStatus: LinkStatus = .connecting
+    @Published var desktopState: [String: Any] = [:]
+    @Published var desktopOnline = true
+    @Published var monos: [MonoCard] = []
+    @Published var sessions: [SessionCard] = []
+    /// A chat to open from a deep link or a notification tap.
+    @Published var pendingRoute: ChatTarget?
+    @Published var deviceFingerprint: String?
+
+    private(set) var link: LinkClient?
+    private var events: LinkEvents?
+    private var watchHandlers: [UInt32: (String?, String?) -> Void] = [:] // rid -> (frame json, closed error)
+    private var lastWorkspaceJson: String?
+    private var pollTask: Task<Void, Never>?
+    private(set) var visibleChat: ChatTarget?
+
+    var api: WorkerAPI { WorkerAPI(baseURL: prefs.baseURL) }
+    var confirmed: Bool { if case .confirmed = linkStatus { return true } else { return false } }
+    var canControl: Bool { if case .confirmed(let p) = linkStatus { return p == "control" } else { return false } }
+
+    init() {
+        notifications.model = self
+        keepAlive.onChange = { [weak self] _ in self?.link?.wake() }
+        if prefs.keepAlive { keepAlive.start() }
+        if let key = Keychain.data(KeychainKey.devicePrivateKey), let pub = try? devicePublicKey(privateKey: key) {
+            deviceFingerprint = keyFingerprint(publicKey: pub)
+        }
+    }
+
+    // MARK: Sign-in and device
+
+    func signIn() async {
+        busy = true; error = nil
+        defer { busy = false }
+        do {
+            try await PasskeySignIn().signIn(api: api)
+            signedIn = true
+            try await ensureDevice()
+            await loadDesktops()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    func signOut() async {
+        disconnect()
+        await api.logout(deviceId: prefs.deviceId)
+        signedIn = false
+        desktops = []
+    }
+
+    /// Creates the device key once (Keychain, this device only) and registers its public half with the Worker.
+    func ensureDevice() async throws {
+        var privateKey = Keychain.data(KeychainKey.devicePrivateKey)
+        if privateKey == nil {
+            let key = generateDeviceKey()
+            guard Keychain.set(key.privateKey, for: KeychainKey.devicePrivateKey) else { throw APIError(status: 0, code: "keychain", message: "Could not store the device key") }
+            privateKey = key.privateKey
+            prefs.deviceId = nil
+        }
+        let publicKey = try devicePublicKey(privateKey: privateKey!)
+        deviceFingerprint = keyFingerprint(publicKey: publicKey)
+        if prefs.deviceId == nil {
+            prefs.deviceId = try await api.registerDevice(name: "zptah on \(UIDevice.current.model)", publicKey: publicKey)
+        }
+    }
+
+    func loadDesktops() async {
+        do {
+            desktops = try await api.desktops()
+            error = nil
+        } catch let e as APIError where e.needsLogin {
+            signedIn = false
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    // MARK: Link
+
+    func open(_ desktop: Desktop) async {
+        disconnect()
+        currentDesktop = desktop
+        prefs.lastDesktopId = desktop.id
+        linkStatus = .connecting
+        do {
+            try await ensureDevice()
+            guard let deviceId = prefs.deviceId, let privateKey = Keychain.data(KeychainKey.devicePrivateKey),
+                  let cookie = Keychain.string(KeychainKey.sessionCookie) else { signedIn = false; return }
+            async let grant = api.requestGrant(desktopId: desktop.id, deviceId: deviceId)
+            async let directory = api.directory(desktop.id)
+            if try await grant == "revoked" {
+                linkStatus = .stopped(reason: "revoked", message: "This device was revoked on the desktop. Remove it there to ask again.")
+                return
+            }
+            let entry = try await directory
+            let pinned = Keychain.data(KeychainKey.desktopPin(desktop.id))
+            switch checkDesktopPin(directoryPublicKey: entry.publicKey, directoryFingerprint: entry.fingerprint, pinnedPublicKey: pinned) {
+            case .new: Keychain.set(entry.publicKey, for: KeychainKey.desktopPin(desktop.id))
+            case .match: break
+            case .changed:
+                linkStatus = .stopped(reason: "key_changed", message: "This desktop's key changed since you first connected. Check the fingerprint on the desktop before trusting it again (Settings › Forget desktop keys).")
+                return
+            case .invalid:
+                linkStatus = .stopped(reason: "bad_directory", message: "The server sent a desktop key that does not match its fingerprint.")
+                return
+            }
+            let events = LinkEvents(model: self)
+            self.events = events
+            link = try LinkClient.connect(config: LinkConfig(
+                baseUrl: prefs.baseURL,
+                desktopId: desktop.id,
+                deviceId: deviceId,
+                desktopPublicKey: entry.publicKey,
+                devicePrivateKey: privateKey,
+                deviceName: "zptah on \(UIDevice.current.model)",
+                userAgent: "zptah-ios/\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0") (iOS \(UIDevice.current.systemVersion))",
+                sessionCookie: cookie
+            ), listener: events)
+            startPolling()
+        } catch let e as APIError where e.needsLogin {
+            signedIn = false
+        } catch {
+            linkStatus = .stopped(reason: "connect", message: error.localizedDescription)
+        }
+    }
+
+    func disconnect() {
+        pollTask?.cancel(); pollTask = nil
+        link?.close(); link = nil
+        watchHandlers.removeAll()
+        lastWorkspaceJson = nil
+        monos = []; sessions = []
+    }
+
+    func request(_ method: String, _ params: [String: Any]) async throws -> [String: Any] {
+        guard let link else { throw LinkError.NotReady }
+        return JSON.object(try await link.request(method: method, paramsJson: JSON.text(params)))
+    }
+
+    func watch(conversationId: String, tail: Int, handler: @escaping (String?, String?) -> Void) async throws -> UInt32 {
+        guard let link else { throw LinkError.NotReady }
+        let rid = try await link.watch(method: "conversation.watch", paramsJson: JSON.text(["conversationId": conversationId, "tail": tail]))
+        watchHandlers[rid] = handler
+        return rid
+    }
+
+    func stopWatch(_ rid: UInt32) {
+        watchHandlers[rid] = nil
+        link?.stopWatch(rid: rid)
+    }
+
+    fileprivate func watchFrame(rid: UInt32, json: String) { watchHandlers[rid]?(json, nil) }
+
+    fileprivate func watchClosed(rid: UInt32, error: String?) {
+        let handler = watchHandlers.removeValue(forKey: rid)
+        handler?(nil, error ?? "closed")
+    }
+
+    /// Tells the desktop what is on screen so it does not also push it (and remembers it to skip local alerts).
+    func setVisible(_ target: ChatTarget?) {
+        visibleChat = target
+        link?.sendPresence(kind: target?.kind, id: target?.id)
+    }
+
+    // MARK: Workspace polling and local alerts
+
+    func refreshWorkspace() async {
+        guard confirmed, let link else { return }
+        do {
+            let text = try await link.request(method: "workspace.list", paramsJson: "{}")
+            let json = JSON.object(text)
+            monos = (json["monos"] as? [[String: Any]] ?? []).compactMap(MonoCard.init)
+            sessions = (json["sessions"] as? [[String: Any]] ?? []).compactMap(SessionCard.init).sorted { $0.updatedAt > $1.updatedAt }
+            if let previous = lastWorkspaceJson {
+                for alert in workspaceAlerts(previousJson: previous, nextJson: text) where alert.id != visibleChat?.id || UIApplication.shared.applicationState != .active {
+                    if alert.kind == .finished && !prefs.notifyFinished { continue }
+                    await notifications.post(alert, model: self)
+                }
+            }
+            lastWorkspaceJson = text
+        } catch {
+            // The next poll retries; the status line shows a dropped link.
+        }
+    }
+
+    private func startPolling() {
+        pollTask?.cancel()
+        pollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.refreshWorkspace()
+                try? await Task.sleep(nanoseconds: 15_000_000_000)
+            }
+        }
+    }
+
+    func foreground() {
+        link?.wake()
+        Task { await refreshWorkspace() }
+    }
+
+    func setKeepAlive(_ on: Bool) {
+        objectWillChange.send()
+        prefs.keepAlive = on
+        if on { keepAlive.start() } else { keepAlive.stop() }
+    }
+
+    func forgetPins() {
+        for desktop in desktops { Keychain.set(nil as Data?, for: KeychainKey.desktopPin(desktop.id)) }
+    }
+
+    // MARK: Deep links
+
+    func handle(url: URL) {
+        switch parseDeepLink(url: url.absoluteString) {
+        case .session(let id): pendingRoute = ChatTarget(kind: "session", id: id, title: sessions.first { $0.id == id }?.title ?? "Session")
+        case .mono(let id): pendingRoute = ChatTarget(kind: "mono", id: id, title: monos.first { $0.id == id }?.name ?? "Mono")
+        case nil: break
+        }
+    }
+
+    // MARK: Answers (also used by notification actions)
+
+    func answerApproval(conversationId: String, requestId: String, allow: Bool) async throws {
+        _ = try await request("session.answerApproval", ["conversationId": conversationId, "requestId": requestId, "decision": allow ? "allow" : "deny"])
+    }
+
+    func answerQuestion(conversationId: String, requestId: Int, reply: [String: Any]) async throws {
+        _ = try await request("session.answerQuestion", ["conversationId": conversationId, "requestId": requestId, "reply": reply])
+    }
+}
+
+extension LinkStatus {
+    var label: String {
+        switch self {
+        case .connecting: return "Connecting…"
+        case .pending: return "Confirm this device on your desktop"
+        case .confirmed(let permission): return permission == "control" ? "Connected" : "Connected (read only)"
+        case .offline: return "Desktop offline"
+        case .reconnecting(let s): return s == 0 ? "Reconnecting…" : "Reconnecting in \(s)s"
+        case .needsLogin: return "Sign in again"
+        case .stopped(_, let message): return message
+        }
+    }
+}

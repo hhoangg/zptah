@@ -1,0 +1,57 @@
+name: Zptah
+options:
+  deploymentTarget: { iOS: "16.0" }
+  bundleIdPrefix: app.zptah
+targets:
+  Zptah:
+    type: application
+    platform: iOS
+    sources:
+      - App
+    dependencies:
+      # Built by scripts/build-rust.sh (static library: linked, not embedded).
+      - framework: build/ZptahCore.xcframework
+        embed: false
+      - sdk: Security.framework
+      - sdk: SystemConfiguration.framework
+      - sdk: AuthenticationServices.framework
+      - sdk: CoreLocation.framework
+      - sdk: UserNotifications.framework
+    entitlements:
+      path: App/Zptah.entitlements
+      properties:
+        # Passkeys need the RP ID here AND an apple-app-site-association file on that domain listing
+        # <TeamID>.app.zptah.ios. A free Apple ID cannot use Associated Domains; see README.md.
+        com.apple.developer.associated-domains:
+          - webcredentials:monoptah.hypercoding.dev
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: zptah
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        CFBundleURLTypes:
+          - CFBundleURLName: app.zptah.ios
+            CFBundleURLSchemes: [zptah]
+        # Only for the opt-in "Keep running in background" setting (off by default).
+        UIBackgroundModes: [location]
+        NSLocationWhenInUseUsageDescription: "Only used if you turn on Keep running in background: it keeps the connection to your desktop open. Your location is never stored or sent."
+        NSLocationAlwaysAndWhenInUseUsageDescription: "Only used if you turn on Keep running in background: it keeps the connection to your desktop open. Your location is never stored or sent."
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.zptah.ios
+        PRODUCT_NAME: Zptah
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_STRICT_CONCURRENCY: minimal
+        ENABLE_BITCODE: NO
+schemes:
+  Zptah:
+    build:
+      targets:
+        Zptah: all
