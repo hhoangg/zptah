@@ -1,5 +1,5 @@
-// The lower layers live in their own crates (`zptah-base`, `zptah-widgets`, `zptah-conversation`,
-// `zptah-monos`); these re-exports keep every `crate::<module>::...` path in the moved modules
+// The lower layers live in their own crates (`zptah-base`, `zptah-widgets`, `zptah-conversation`);
+// these re-exports keep every `crate::<module>::...` path in the moved modules
 // valid. Some modules are used only in tests, so a re-export can be unused.
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use zptah_base::cloud_fixtures;
@@ -7,14 +7,12 @@ pub(crate) use zptah_base::cloud_fixtures;
 pub(crate) use zptah_base::{
     beta_badge, chrome, cloud_checks, cloud_dialog_ui, cloud_kit_ui, cloud_mark, cloud_presets,
     drawer, fonts, image_memory, input, markdown_model, modal, popover, prefs, runtime, segmented,
-    theme,
+    settings_pages, theme,
 };
 #[allow(unused_imports)]
 pub(crate) use zptah_conversation::{
     accounts, cloud_actions, emoji_library, notifications, usage_footer,
 };
-#[allow(unused_imports)]
-pub(crate) use zptah_monos::{agent_dock, monos};
 #[allow(unused_imports)]
 pub(crate) use zptah_widgets::{
     cli_auth, fix_terminal, git_credential_panel, image_lightbox, markdown, terminal,

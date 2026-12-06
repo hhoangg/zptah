@@ -202,7 +202,7 @@ impl Shell {
         let view = cx.new(|cx| SettingsView::new(section, prefs, context, cx));
         if let Some(monos) = self.monos.clone() {
             let chief = cx.new(|cx| crate::monos::chief_settings::ChiefSettings::new(monos, cx));
-            view.update(cx, |view, cx| view.set_chief_settings(chief, cx));
+            view.update(cx, |view, cx| view.set_chief_settings(chief.into(), cx));
         }
         self.settings_events = Some(cx.subscribe_in(
             &view,

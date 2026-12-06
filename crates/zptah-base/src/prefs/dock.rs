@@ -12,6 +12,13 @@ pub const SIZE_MIN: u32 = 70;
 pub const SIZE_MAX: u32 = 140;
 pub(crate) const SIZE_DEFAULT: u32 = 100;
 
+/// Whether this platform can show the dock window layer (macOS only today). The dock's
+/// platform layer answers the same through `DockWindowPlatform::supported`; Settings asks here
+/// so it need not link the dock.
+pub fn window_layer_supported() -> bool {
+    cfg!(target_os = "macos")
+}
+
 fn default_true() -> bool {
     true
 }

@@ -491,7 +491,7 @@ pub(crate) fn search(query: &str, compositor: &str) -> Vec<SearchResult> {
     search_on(
         query,
         compositor,
-        crate::agent_dock::platform::platform().supported(),
+        crate::prefs::dock::window_layer_supported(),
     )
 }
 
@@ -591,7 +591,7 @@ mod tests {
             search("agent dock", "X11")
                 .iter()
                 .any(|r| r.section == Section::AgentDock),
-            crate::agent_dock::platform::platform().supported()
+            crate::prefs::dock::window_layer_supported()
         );
     }
     #[test]

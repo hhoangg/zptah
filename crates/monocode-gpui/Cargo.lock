@@ -9492,7 +9492,6 @@ dependencies = [
  "serde_json",
  "zptah-base",
  "zptah-conversation",
- "zptah-monos",
  "zptah-widgets",
 ]
 

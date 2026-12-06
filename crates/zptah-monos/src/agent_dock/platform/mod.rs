@@ -150,5 +150,10 @@ mod tests {
         const { assert!(DOCK_LEVEL < PANEL_LEVEL) };
         // The shape never clips the panel.
         const { assert!(GHOST_LEVEL < PANEL_LEVEL) };
+        // Settings gates its Agent Dock page on the base layer's answer: it must be this one.
+        assert_eq!(
+            platform().supported(),
+            crate::prefs::dock::window_layer_supported()
+        );
     }
 }

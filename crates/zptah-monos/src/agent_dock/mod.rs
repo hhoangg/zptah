@@ -25,6 +25,7 @@ pub(crate) mod neck;
 pub use crate::prefs::placement;
 pub mod platform;
 pub mod settings;
+pub(crate) mod settings_page;
 pub(crate) mod shape_view;
 pub use crate::conversation::status;
 pub(crate) mod strings;
