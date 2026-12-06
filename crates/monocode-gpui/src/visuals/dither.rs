@@ -215,7 +215,7 @@ impl Label {
             font.family = crate::fonts::mono().into();
         }
         font.weight = self.weight;
-        font.features = crate::right_panel::tabular();
+        font.features = crate::chrome::tabular();
         let run = TextRun {
             len: text.len(),
             font,

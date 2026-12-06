@@ -52,14 +52,14 @@ pub(super) struct Code {
     markers: Vec<MarkerHit>,
     hovered_marker: Option<usize>,
     affinity: Cell<Option<(usize, bool)>>,
-    blame: crate::file_editor::blame::State,
+    blame: crate::input::blame_model::State,
     blame_inline: bool,
     blame_column: bool,
     blame_hits: Vec<blame::BlameHit>,
     hovered_blame: Option<usize>,
     /// The next change is these exact edits, one per line (indent, outdent),
     /// as an editor reporting one change per line would give them.
-    line_edits: Option<Vec<crate::file_editor::blame::Splice>>,
+    line_edits: Option<Vec<crate::input::blame_model::Splice>>,
     /// The element's bounds as last painted, which the blame card is placed in.
     frame: Option<Bounds<Pixels>>,
 }
@@ -754,7 +754,7 @@ impl Input {
                 code.analysis = Arc::new(code.analysis.remapped(edit));
             }
             if code.blame.has_lines() {
-                use crate::file_editor::blame::{Splice, diff_splices};
+                use crate::input::blame_model::{Splice, diff_splices};
                 let exact = code.line_edits.take().filter(|splices| {
                     let delta: isize = splices
                         .iter()
@@ -926,7 +926,7 @@ impl Input {
                 };
                 if remove + add > 0 {
                     let from_b = (line_start as isize + shift) as usize;
-                    splices.push(crate::file_editor::blame::Splice {
+                    splices.push(crate::input::blame_model::Splice {
                         from_a: line_start,
                         to_a: line_start + remove,
                         from_b,
@@ -1223,20 +1223,15 @@ impl Input {
                 .shadow_md()
                 .when(code.can_stage, |d| {
                     d.child(
-                        crate::right_panel::icon_action(
-                            "stage-change",
-                            "Stage change",
-                            "plus",
-                            true,
-                        )
-                        .size(px(18.))
-                        .on_click(
-                            cx.listener(move |_, _, _, cx| cx.emit(CodeAction::Stage(index))),
-                        ),
+                        crate::chrome::icon_action("stage-change", "Stage change", "plus", true)
+                            .size(px(18.))
+                            .on_click(
+                                cx.listener(move |_, _, _, cx| cx.emit(CodeAction::Stage(index))),
+                            ),
                     )
                 })
                 .child(
-                    crate::right_panel::icon_action(
+                    crate::chrome::icon_action(
                         "revert-change",
                         "Revert change",
                         "rotate-ccw",

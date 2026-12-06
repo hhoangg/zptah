@@ -22,7 +22,7 @@ mod mascot;
 mod measurements;
 mod mono_divider;
 mod outline;
-pub(crate) mod patch_perf;
+pub(crate) use crate::patch_perf;
 mod perf_scroll;
 mod perf_switch;
 pub(crate) mod phases;

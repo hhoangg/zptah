@@ -150,7 +150,7 @@ fn saving_a_clean_file_still_applies_the_format_on_save_preference(cx: &mut Test
 
 mod blame {
     use super::*;
-    use crate::file_editor::blame::State;
+    use crate::input::blame_model::State;
     use monocode_core::scm::BlameHunk;
 
     fn hunk(sha: &str, start: usize, count: usize) -> BlameHunk {

@@ -17,6 +17,34 @@ pub(crate) const PANE_HEADER_HEIGHT: f32 = 36.;
 /// Every tab's plate: title, file and terminal tabs, and the new-tab button.
 pub(crate) const TAB_PLATE_HEIGHT: f32 = 27.;
 
+pub(crate) struct TileSize {
+    pub w: f32,
+    pub h: f32,
+    pub radius: f32,
+}
+
+/// Title-bar tabs.
+pub(crate) const TAB_TILE: TileSize = TileSize {
+    w: 24.,
+    h: 20.,
+    radius: 5.,
+};
+
+/// The left inset that matches a tile's gap above and below in a tab plate.
+pub(crate) fn tab_tile_inset() -> f32 {
+    (TAB_PLATE_HEIGHT - TAB_TILE.h) / 2.
+}
+
+/// The ink for a mark on a neutral tile: white on dark, near-black on
+/// light. Coloured tiles carry white marks.
+pub(crate) fn tile_ink() -> Hsla {
+    if is_light() {
+        black(0.85)
+    } else {
+        gpui::white()
+    }
+}
+
 /// Attachment previews keep a fixed crop, independent of image dimensions.
 pub(crate) fn attachment_thumbnail(source: impl Into<gpui::ImageSource>) -> gpui::AnyElement {
     div()
@@ -370,7 +398,7 @@ pub(crate) fn title_tab_plate(selected: bool, hovered: bool) -> Div {
     div()
         .h(px(TAB_PLATE_HEIGHT))
         .rounded_md()
-        .pl(px(crate::tab_tile::tab_tile_inset()))
+        .pl(px(tab_tile_inset()))
         .pr_2()
         .flex()
         .items_center()
@@ -473,7 +501,7 @@ pub(crate) fn provider_glyph(provider: &str, side: f32) -> AnyElement {
             return svg()
                 .path("antigravity.svg")
                 .size(px(side))
-                .text_color(crate::tab_tile::tile_ink())
+                .text_color(tile_ink())
                 .flex_shrink_0()
                 .into_any_element();
         }

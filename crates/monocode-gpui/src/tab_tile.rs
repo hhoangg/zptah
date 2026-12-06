@@ -3,6 +3,7 @@
 //! stacks one tile per pane, the focused one in front and the rest tucked
 //! behind it, each peeking out a little further right.
 use crate::theme::*;
+pub(crate) use crate::theme::{TAB_TILE, TileSize, tab_tile_inset, tile_ink};
 use gpui::{AnyElement, Corners, Div, Hsla, canvas, div, prelude::*, px};
 
 /// What a tile is made of.
@@ -21,19 +22,6 @@ impl Face {
     }
 }
 
-pub(crate) struct TileSize {
-    pub w: f32,
-    pub h: f32,
-    pub radius: f32,
-}
-
-/// Title-bar tabs.
-pub(crate) const TAB_TILE: TileSize = TileSize {
-    w: 24.,
-    h: 20.,
-    radius: 5.,
-};
-
 /// Between a tab's tile and its title.
 pub(crate) const TAB_TILE_GAP: f32 = 8.;
 /// Below this width a tab shows only its tile, centred.
@@ -45,11 +33,6 @@ const PEEK: f32 = 4.;
 const SHRINK: f32 = 2.;
 /// Tiles drawn for one stack; further panes fold into the count.
 pub(crate) const STACK_MAX: usize = 3;
-
-/// The left inset that matches a tile's gap above and below in a tab plate.
-pub(crate) fn tab_tile_inset() -> f32 {
-    (TAB_PLATE_HEIGHT - TAB_TILE.h) / 2.
-}
 
 /// The whole tile surface, painted in one pass over one rect so every layer
 /// lines up: a hairline lift below it, the solid fill (brand colour or
@@ -419,16 +402,6 @@ pub(crate) fn tile_stack(size: &TileSize, tiles: Vec<StackTile>, t: f32) -> Div 
 /// A tab's icon on a neutral tile: app views, Search, Monos, files and diffs.
 pub(crate) fn neutral_tile(mark: impl IntoElement) -> Div {
     mark_tile(&TAB_TILE, Face::Neutral, mark)
-}
-
-/// The ink for a mark on a neutral tile: white on dark, near-black on
-/// light. Coloured tiles carry white marks.
-pub(crate) fn tile_ink() -> Hsla {
-    if is_light() {
-        black(0.85)
-    } else {
-        gpui::white()
-    }
 }
 
 /// A file tab's tile: its type icon on a neutral tile, or the compare mark for a diff.
