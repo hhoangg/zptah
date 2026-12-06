@@ -4117,7 +4117,6 @@ dependencies = [
  "rquickjs",
  "serde",
  "serde_json",
- "syntect",
  "unicode-segmentation",
  "zeroize",
  "zptah-base",
