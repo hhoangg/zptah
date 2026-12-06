@@ -338,7 +338,8 @@ fn users_of(store: &Store, account_id: &str) -> Vec<String> {
 }
 
 /// The `cloudSettings.get` reply, built field by field: no token, no path, no repository URL.
-/// `show_users` is false for a device limited to some projects (see `usedBy`).
+/// `show_users` is false for a device limited to some projects (see `usedBy`); the reply then
+/// says `scoped: true` so the web app does not offer what the desktop would refuse.
 pub fn view(
     store: &Store,
     kit: &CloudKitPrefs,
@@ -399,6 +400,8 @@ pub fn view(
         "dockerAccounts": accounts,
         "projects": projects,
         "codespaceIdleMinutes": {"min": range.start(), "max": range.end()},
+        // The kit and the Docker accounts are refused (`not_selected`) for such a device.
+        "scoped": !show_users,
     })
 }
 

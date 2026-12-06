@@ -4,14 +4,16 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createQueryClient } from "@/lib/queryClient";
 import { clearLinkStores, getLinkStore } from "@/link/store";
-import { CloudSettingsSection, CLOUD_FOOTNOTE, CLOUD_READ_ONLY } from "./CloudSettingsSection";
+import { CloudSettingsSection, CLOUD_FOOTNOTE, CLOUD_READ_ONLY, CLOUD_SCOPED } from "./CloudSettingsSection";
+import { DesktopLinkError } from "./desktopLink";
 import { createMockDesktopLink, type MockDesktopLink } from "./mockDesktopLink";
 
 const DESKTOP = "desktop-cloud-1";
 let links: MockDesktopLink[] = [];
 
-function mount(options: { permission?: "read" | "control"; online?: boolean } = {}) {
+function mount(options: { permission?: "read" | "control"; online?: boolean; scoped?: boolean } = {}) {
   const link = createMockDesktopLink({ permission: options.permission ?? "control", online: options.online });
+  link.desktop.world.cloudSettings.scoped = options.scoped ?? false;
   links.push(link);
   getLinkStore(DESKTOP).setState({ permission: options.permission ?? "control" });
   render(
@@ -209,6 +211,43 @@ describe("Cloud settings", () => {
       expect(await within(dialog).findByText(/Could not check the cloud/)).toBeInTheDocument();
       expect(within(dialog).queryByRole("checkbox")).toBeNull();
     });
+  });
+
+  describe("a device limited to some projects", () => {
+    it("is told the kit and the Docker accounts are the desktop's, and is offered no Remove button", async () => {
+      mount({ scoped: true });
+      expect(await screen.findByText(CLOUD_SCOPED)).toBeInTheDocument();
+      expect(screen.getByRole("switch", { name: "Copy my Claude setup" })).toBeDisabled();
+      expect(screen.getByRole("switch", { name: "Copy my instructions (CLAUDE.md)" })).toBeDisabled();
+      expect(screen.queryByRole("button", { name: /^Remove / })).toBeNull();
+      // Its own projects stay editable.
+      expect(within(card("Cloud: Example Alpha")).getByLabelText("Docker account")).toBeEnabled();
+    });
+  });
+
+  it("reads the list again when the read after a removal fails", async () => {
+    const user = userEvent.setup();
+    const link = mount();
+    await screen.findByRole("button", { name: "Remove alice" });
+    const original = link.call.bind(link);
+    let gets = 0;
+    let failing = false;
+    link.call = ((method: string, params?: unknown) => {
+      if (method === "cloudSettings.get") {
+        gets += 1;
+        if (failing) return Promise.reject(new DesktopLinkError("link dropped", "closed"));
+      }
+      return original(method as never, params as never);
+    }) as typeof link.call;
+    await user.click(screen.getByRole("button", { name: "Remove alice" }));
+    const dialog = await screen.findByRole("dialog", { name: /^Remove / });
+    await within(dialog).findByText("The stored token of alice is deleted.");
+    failing = true;
+    const before = gets;
+    await user.click(within(dialog).getByRole("button", { name: "Remove account" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    // The failed read did not reject unhandled, and the query was invalidated so it is read again.
+    await waitFor(() => expect(gets).toBeGreaterThan(before + 1));
   });
 
   describe("a read-only device", () => {

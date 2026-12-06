@@ -541,6 +541,8 @@ export const CloudSettingsStateSchema = z.looseObject({
     }),
   ),
   codespaceIdleMinutes: z.looseObject({ min: z.number(), max: z.number() }),
+  /** True for a device limited to some projects: the kit and the Docker accounts are the desktop's, refused with `not_selected`. */
+  scoped: z.boolean().default(false),
 });
 
 /** What removing a Docker account touches; `lines` is the desktop's own confirmation text. */

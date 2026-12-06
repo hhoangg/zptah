@@ -22,6 +22,7 @@ import { useAction } from "./useAction";
 type Project = CloudSettingsState["projects"][number];
 type Account = CloudSettingsState["dockerAccounts"][number];
 
+export const CLOUD_SCOPED = "This device sees only some projects, so the Claude setup copy and the Docker accounts are changed on the desktop.";
 export const CLOUD_READ_ONLY = "Control access is needed to change the cloud settings from here.";
 export const CLOUD_FOOTNOTE = "Adding or replacing a Docker account, its token and the GitHub sign-in stay on the desktop. Nothing here sends or shows a token.";
 const NO_SANDBOX = "Set up this project's Docker sandbox on the desktop first.";
@@ -32,6 +33,7 @@ function cloudError(error: unknown): string {
   if (error instanceof DesktopLinkError) {
     if (error.code === "desktop_offline" || error.code === "closed") return "The desktop is not connected.";
     if (error.code === "read_only") return CLOUD_READ_ONLY;
+    if (error.code === "not_selected") return CLOUD_SCOPED;
     if (error.code === "forbidden") return "The desktop does not allow this from the web.";
     if (error.message) return error.message;
   }
@@ -54,6 +56,10 @@ export function CloudSettingsSection({ id, desktopId, link, pending = false }: {
   const setState = (state: CloudSettingsState) => {
     if (link) queryClient.setQueryData(cloudSettingsQuery(desktopId, link).queryKey, state);
   };
+  /** The read after a removal failed: mark the list stale so it is read again, instead of showing the removed account. */
+  const refreshFailed = () => {
+    if (link) void queryClient.invalidateQueries({ queryKey: cloudSettingsQuery(desktopId, link).queryKey });
+  };
 
   if (!link || !data) {
     return (
@@ -73,8 +79,8 @@ export function CloudSettingsSection({ id, desktopId, link, pending = false }: {
 
   return (
     <>
-      <GlobalCard id={id} data={data} link={link} canControl={canControl} onState={setState} />
-      <AccountsCard data={data} link={link} canControl={canControl} onState={setState} />
+      <GlobalCard id={id} data={data} link={link} canControl={canControl && !data.scoped} onState={setState} />
+      <AccountsCard data={data} link={link} canControl={canControl && !data.scoped} onState={setState} onRefreshFailed={refreshFailed} />
       {data.projects.map((project) => (
         <ProjectCard key={project.projectId} project={project} data={data} link={link} canControl={canControl} onState={setState} />
       ))}
@@ -130,7 +136,7 @@ function GlobalCard({ id, data, link, canControl, onState }: CardProps & { id?: 
       />
       {!canControl ? (
         <Notice variant="info" className="my-1.5">
-          {CLOUD_READ_ONLY}
+          {data.scoped ? CLOUD_SCOPED : CLOUD_READ_ONLY}
         </Notice>
       ) : null}
       {action.error && !noticeOpen ? (
@@ -156,7 +162,7 @@ function GlobalCard({ id, data, link, canControl, onState }: CardProps & { id?: 
   );
 }
 
-function AccountsCard({ data, link, canControl, onState }: CardProps) {
+function AccountsCard({ data, link, canControl, onState, onRefreshFailed }: CardProps & { onRefreshFailed: () => void }) {
   const [removing, setRemoving] = useState<Account | null>(null);
   return (
     <SettingsCard id="desktop-cloud-accounts" className={SETTINGS_ANCHOR} title="Docker accounts">
@@ -183,7 +189,8 @@ function AccountsCard({ data, link, canControl, onState }: CardProps) {
           onClose={() => setRemoving(null)}
           onDone={() => {
             setRemoving(null);
-            void link.call("cloudSettings.get", {}).then(onState);
+            // A dropped link must not leave the removed account listed or reject unhandled.
+            link.call("cloudSettings.get", {}).then(onState, onRefreshFailed);
           }}
         />
       ) : null}

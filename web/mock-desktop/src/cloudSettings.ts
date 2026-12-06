@@ -135,6 +135,8 @@ export class MockCloudSettings {
   listError: string | undefined;
   /** Every accepted change, as the host's audit line would name it (no values). */
   readonly audit: string[] = [];
+  /** True models a device limited to some projects: the state says `scoped`. */
+  scoped = false;
   /** A test sets this to run once between a plan and its apply (something new appears). */
   beforeApply: (() => void) | undefined;
 
@@ -158,6 +160,7 @@ export class MockCloudSettings {
       })),
       projects: this.projects.map((p) => ({ ...p, codespace: { ...p.codespace } })),
       codespaceIdleMinutes: { min: IDLE_MIN, max: IDLE_MAX },
+      scoped: this.scoped,
     };
   }
 

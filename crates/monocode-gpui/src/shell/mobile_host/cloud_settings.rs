@@ -34,17 +34,30 @@ fn field_names(params: &Value) -> String {
     names.join(",")
 }
 
+/// The account a removal call names, when its params parse. Taken before the call runs so a
+/// refused removal still says which account was asked about. An id passed `valid_account_id`,
+/// so it is never token-shaped.
+fn removal_account(method: &str, params: &Value) -> Option<String> {
+    match method {
+        "cloudSettings.removePlan" => remote::parse_remove_plan(params).ok(),
+        "cloudSettings.removeAccount" => remote::parse_remove(params).ok().map(|ask| ask.account_id),
+        _ => None,
+    }
+}
+
 impl Shell {
     pub(super) fn mobile_cloud_settings(&mut self, request: Request, cx: &mut Context<Self>) {
         let device = request.device.clone();
         let method = request.method.clone();
         // The audit line names the fields a call carried, never their values.
         let fields = field_names(&request.params);
+        let account = removal_account(&method, &request.params);
         if let Err(failure) = self.cloud_settings_admit(&request) {
             audit::record_cloud_settings_with(
                 &device,
                 &method,
                 &fields,
+                account.as_deref(),
                 &outcome_text::<()>(&Err(failure.clone())),
             );
             return request.reply(Err(failure));
@@ -62,6 +75,7 @@ impl Shell {
                     &device,
                     &method,
                     &fields,
+                    account.as_deref(),
                     &outcome_text::<()>(&Err(failure.clone())),
                 );
                 return request.reply(Err(failure));
@@ -74,6 +88,7 @@ impl Shell {
                     &device,
                     &method,
                     &fields,
+                    account.as_deref(),
                     &outcome_text(&result),
                 );
             }
