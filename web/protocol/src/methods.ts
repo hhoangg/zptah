@@ -2,7 +2,7 @@
 // params and result schemas, permission class and transport. Derived from
 //  - crates/monocode-core/src/mobile/host.rs (APP_METHODS, host-answered methods)
 //  - crates/monocode-core/src/mobile/catalog.rs (workspace.list, sessions.list)
-//  - crates/monocode-gpui/src/shell/mobile_host.rs, mobile/project.rs, monos/mobile.rs
+//  - crates/zptah-shell/src/shell/mobile_host.rs, crates/zptah-shell/src/mobile/project.rs, crates/zptah-monos/src/monos/mobile.rs
 //  - mobile/src/features/** (read only, for the result shapes)
 // Results type the fields the web needs and stay open (`z.looseObject`) so a newer
 // desktop can add fields. `methods.json` is generated from METHODS (scripts/gen-vectors.ts).

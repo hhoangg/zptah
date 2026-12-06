@@ -1,5 +1,5 @@
 // The one diagram viewer of the web app: Mermaid blocks and `visual.flow` both render here (the desktop twin is
-// crates/monocode-gpui/src/diagram_viewer.rs). A dotted board that pans and zooms with its content, a toolbar (zoom
+// crates/zptah-widgets/src/diagram_viewer.rs). A dotted board that pans and zooms with its content, a toolbar (zoom
 // out, zoom %, zoom in, Fit, Fullscreen, Source, Copy), drag to pan, pinch and ctrl/cmd + wheel zoom at the pointer
 // (a plain wheel scrolls the page), double click or double tap to fit, fit on first render and refit on resize while
 // the view is untouched. The content is a child SVG in content coordinates; all pan and zoom math is viewport.ts.

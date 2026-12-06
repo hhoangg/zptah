@@ -1,4 +1,4 @@
-// F-73, F-74: the desktop's dithered charts (crates/monocode-gpui/src/visuals/charts.rs) as inline SVG, ported from
+// F-73, F-74: the desktop's dithered charts (crates/zptah-widgets/src/visuals/charts.rs) as inline SVG, ported from
 // mobile/src/features/visuals/charts.tsx at 8b4d76ae. Everything is built from React elements (rects, paths and
 // text); no HTML or SVG string is ever parsed. The halftone dither is the desktop's: a tone becomes a share of
 // inked 3px cells through a 4x4 Bayer matrix (dither.ts), painted as one `<path>` per colour. Charts draw into a
@@ -11,7 +11,7 @@ import type { Series, Slice, ThemeColor } from "./types";
 
 /**
  * Desktop series hues as design tokens (`--viz-*` in styles/tokens.css, one value per scheme), so the scheme switch
- * is CSS only. They are the desktop's own chart colours (crates/monocode-gpui/src/visuals/charts.rs).
+ * is CSS only. They are the desktop's own chart colours (crates/zptah-widgets/src/visuals/charts.rs).
  */
 const HUE_TOKENS: Partial<Record<ThemeColor, string>> = {
   positive: "var(--viz-positive)",
