@@ -1392,7 +1392,6 @@ impl Monos {
                     },
                 ));
                 let transcript = view.read(cx).transcript.clone();
-                let target = view.clone();
                 let source = id.clone();
                 this.observations.push(cx.subscribe(
                     &transcript,
@@ -1407,17 +1406,6 @@ impl Monos {
                             this.route = None;
                             this.overview_tab = OverviewTab::Activity;
                             cx.notify();
-                        }
-                        crate::transcript::MonoResponseAction::Quote { text, window } => {
-                            let target = target.clone();
-                            let text = text.clone();
-                            let handle = *window;
-                            let app: &mut App = cx;
-                            app.defer(move |cx| {
-                                let _ = handle.update(cx, |_, window, cx| {
-                                    target.update(cx, |v, cx| v.mono_quote(&text, window, cx))
-                                });
-                            });
                         }
                     },
                 ));

@@ -146,10 +146,6 @@ struct TakenMessage {
     entrance: Option<Instant>,
 }
 pub enum MonoResponseAction {
-    Quote {
-        text: String,
-        window: gpui::AnyWindowHandle,
-    },
     Activity(usize),
     /// Retry or discard a message that was not sent.
     Queue {
@@ -1436,10 +1432,9 @@ impl TranscriptView {
                         "comment-add",
                         false,
                     )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.emit(MonoResponseAction::Quote {
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.emit(ResponseRequest::QuoteSelection {
                             text: this.response_text(turn),
-                            window: window.window_handle(),
                         })
                     })),
                 );
