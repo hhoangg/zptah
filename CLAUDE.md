@@ -56,7 +56,7 @@ They are identifiers, not branding. Changing them breaks working installs:
 
 For the remote Host: `npm run host:build` (typecheck and bundle) and `npm run test:host`. For the
 harness sources the Host imports: `npm run test:harness`. The native app is verified with
-the related tests, `cargo fmt` and `cargo nclippy -p monocode-core -p monocode-gpui --all-targets -- -D warnings` (see "Developing the native app").
+the related tests, `cargo fmt` and `cargo nclippy -p <touched crates> --all-targets -- -D warnings` (see "Developing the native app").
 **Agents never run `npm run native:check` or `npm run native:check:mac` locally** and do not run the
 full macOS test suite on their machine. A pull request is checked by the Linux and Windows CI
 (`native.yml`); macOS is checked by `native-macos.yml` (nightly or dispatched, see "What CI checks").
@@ -89,16 +89,19 @@ These rules are team-wide and come from measurement: one session spent about 468
 on about 240 cargo test runs because it re-ran tests after every small edit. Each run
 relinks the large `monocode-gpui` test binary (median 1.4 min, p90 4.1 min).
 
-- **Cheap loop while editing, one full pass at the end.** While editing, iterate with
-  `cargo ncheck -p monocode-core -p monocode-gpui` from `crates/monocode-gpui` (about 5 to 20 s
-  per edit, against 70 to 90 s for clippy plus a test build plus `native:dev`). Make all the
-  edits for a task first. Then run `cargo fmt`, `cargo nclippy -p monocode-core -p monocode-gpui
-  --all-targets -- -D warnings` and only the related tests, `cargo ntest -p monocode-core
-  -p monocode-gpui <filter> -- --test-threads=1` (filtered to the touched modules; GPUI tests run
-  serially, as CI and `docs/native/verification.md` do), once, in a single pass. Fix and
-  rerun only what failed. Start `native:dev` only when you need to look at the UI. Always use
-  the same `-p` set for every cargo command: changing the set changes feature unification and
-  rebuilds core and gpui (measured 161 s). Do not run tests after each small edit. Do not run the
+- **Cheap loop while editing, one full pass at the end.** The native app is a set of crates in
+  one workspace: `monocode-gpui` (the app, still most of the code), `monocode-core` and the
+  `zptah-*` crates split out of it (`zptah-base` so far). Work one crate at a time, from
+  `crates/monocode-gpui`: after each edit run `cargo ncheck -p <crate>` (about 5 to 20 s per edit,
+  against 70 to 90 s for clippy plus a test build plus `native:dev`). Make all the edits for a task
+  first. Then run `cargo fmt`, `cargo nclippy -p <touched crates> --all-targets -- -D warnings` and
+  only the related tests, `cargo ntest -p <touched crate> <filter> -- --test-threads=1` (filtered
+  to the touched modules; GPUI tests run serially, as CI and `docs/native/verification.md` do),
+  once, in a single pass. A crate that depends on a touched one (every crate depends on
+  `zptah-base` and `monocode-core`) belongs in the `-p` set when its code or tests use the change.
+  Fix and rerun only what failed. Start `native:dev` only when you need to look at the UI. Keep the
+  same `-p` set for every cargo command of a task: changing the set changes feature unification and
+  rebuilds crates (measured 161 s). Do not run tests after each small edit. Do not run the
   full `npm run native:check` or `npm run native:check:mac` and do not run the full macOS test
   suite locally: CI runs the GPUI and core suites on Linux for every PR, and the macOS suite runs
   on GitHub in `native-macos.yml` (see "What CI checks").

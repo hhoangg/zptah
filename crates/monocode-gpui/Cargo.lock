@@ -4142,6 +4142,7 @@ dependencies = [
  "tree-sitter-zig",
  "unicode-segmentation",
  "zeroize",
+ "zptah-base",
 ]
 
 [[package]]
@@ -9430,6 +9431,35 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[package]]
+name = "zptah-base"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "base64 0.22.1",
+ "block2 0.6.2",
+ "chrono",
+ "gpui-pre",
+ "gpui-pre-apple",
+ "gpui-pre-macos",
+ "image",
+ "libc",
+ "log",
+ "monocode-core",
+ "notify",
+ "objc2 0.6.4",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "pulldown-cmark",
+ "raw-window-handle",
+ "rquickjs",
+ "serde",
+ "serde_json",
+ "similar",
+ "syntect",
+ "unicode-segmentation",
+]
 
 [[package]]
 name = "zstd"

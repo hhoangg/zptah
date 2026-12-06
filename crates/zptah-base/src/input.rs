@@ -1,0 +1,3441 @@
+// Native text-input plumbing adapted from GPUI's Apache-2.0 examples/input.rs.
+// Copyright Zed Industries. See NOTICE for source and license.
+use gpui::{
+    App, AvailableSpace, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Element,
+    ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
+    Focusable, GlobalElementId, Hsla, ImgResourceLoader, InspectorElementId, KeyBinding, LayoutId,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Resource, Role,
+    SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine,
+    actions, div, fill, point, prelude::*, px, relative, rgb, size,
+};
+use std::{borrow::Cow, ops::Range};
+use unicode_segmentation::UnicodeSegmentation;
+
+pub mod blame_model;
+mod code;
+mod command;
+mod context_menu;
+mod edit_history;
+mod highlight;
+mod links;
+mod mention;
+mod prompt_history;
+mod spelling;
+pub use command::{Command, CommandRemoved};
+pub use highlight::{HighlightRun, Highlighter, template_highlights};
+use mention::{DisplayLayout, MentionIcon};
+pub use prompt_history::recall_order;
+
+const MAX_BYTES: usize = 64 * 1024;
+const LINE_HEIGHT: f32 = 22.;
+// The composer field starts two lines tall and grows to 140px before
+// scrolling. The enclosing composer supplies its own vertical padding.
+const MIN_HEIGHT: f32 = LINE_HEIGHT * 2.;
+const MAX_HEIGHT: f32 = 140.;
+const FONT_SIZE: f32 = 14.;
+actions!(
+    composer,
+    [
+        FoldCode,
+        UnfoldCode,
+        FoldAll,
+        UnfoldAll,
+        Complete,
+        DismissCompletion,
+        Undo,
+        Redo,
+        Indent,
+        Outdent,
+        Backspace,
+        Delete,
+        Left,
+        Right,
+        SelectLeft,
+        SelectRight,
+        SelectUp,
+        SelectDown,
+        SelectAll,
+        Home,
+        End,
+        SelectHome,
+        SelectEnd,
+        DocumentStart,
+        DocumentEnd,
+        SelectDocumentStart,
+        SelectDocumentEnd,
+        WordLeft,
+        WordRight,
+        SelectWordLeft,
+        SelectWordRight,
+        DeleteWordLeft,
+        DeleteWordRight,
+        DeleteToHome,
+        DeleteToEnd,
+        Paste,
+        Cut,
+        Copy,
+        Newline,
+        Submit,
+        SubmitSecondary,
+        Up,
+        Down
+    ]
+);
+pub struct Submitted;
+/// Cmd/Ctrl+Enter in a composer that sends either way, asking for the
+/// opposite of its usual follow-up behavior.
+pub struct AlternateSubmitted;
+pub struct Changed;
+pub enum CodeAction {
+    Stage(usize),
+    Revert(usize),
+    /// A blame cell or annotation was clicked.
+    OpenCommit(BlameCommit),
+}
+pub struct BlameCommit {
+    pub sha: String,
+    pub short_sha: String,
+    pub subject: String,
+}
+pub struct Rejected(pub &'static str);
+
+pub fn bind(cx: &mut App) {
+    let selection_modifier = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    cx.bind_keys([KeyBinding::new(
+        &format!("{selection_modifier}-c"),
+        Copy,
+        Some("TranscriptSelection"),
+    )]);
+    cx.bind_keys([
+        KeyBinding::new("backspace", Backspace, Some("Composer")),
+        KeyBinding::new("delete", Delete, Some("Composer")),
+        KeyBinding::new("left", Left, Some("Composer")),
+        KeyBinding::new("right", Right, Some("Composer")),
+        KeyBinding::new("shift-left", SelectLeft, Some("Composer")),
+        KeyBinding::new("shift-right", SelectRight, Some("Composer")),
+        KeyBinding::new("up", Up, Some("Composer")),
+        KeyBinding::new("down", Down, Some("Composer")),
+        KeyBinding::new("shift-up", SelectUp, Some("Composer")),
+        KeyBinding::new("shift-down", SelectDown, Some("Composer")),
+        KeyBinding::new("home", Home, Some("Composer")),
+        KeyBinding::new("end", End, Some("Composer")),
+        KeyBinding::new("shift-home", SelectHome, Some("Composer")),
+        KeyBinding::new("shift-end", SelectEnd, Some("Composer")),
+        KeyBinding::new("shift-enter", Newline, Some("Composer")),
+        KeyBinding::new("enter", Submit, Some("Composer")),
+    ]);
+    let modifier = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    cx.bind_keys([
+        KeyBinding::new(&format!("{modifier}-z"), Undo, Some("Composer")),
+        KeyBinding::new(&format!("{modifier}-shift-z"), Redo, Some("Composer")),
+        KeyBinding::new("ctrl-space", Complete, Some("CodeEditor")),
+        KeyBinding::new("cmd-alt-[", FoldCode, Some("CodeEditor")),
+        KeyBinding::new("cmd-alt-]", UnfoldCode, Some("CodeEditor")),
+        KeyBinding::new("ctrl-shift-[", FoldCode, Some("CodeEditor")),
+        KeyBinding::new("ctrl-shift-]", UnfoldCode, Some("CodeEditor")),
+        KeyBinding::new("cmd-alt-shift-[", FoldAll, Some("CodeEditor")),
+        KeyBinding::new("cmd-alt-shift-]", UnfoldAll, Some("CodeEditor")),
+        KeyBinding::new("escape", DismissCompletion, Some("CodeEditor")),
+        KeyBinding::new("tab", Indent, Some("CodeEditor")),
+        KeyBinding::new("shift-tab", Outdent, Some("CodeEditor")),
+    ]);
+    if !cfg!(target_os = "macos") {
+        cx.bind_keys([KeyBinding::new("ctrl-y", Redo, Some("Composer"))]);
+    }
+    cx.bind_keys([
+        KeyBinding::new(&format!("{modifier}-a"), SelectAll, Some("Composer")),
+        // Rendered text (transcript, documents, the notes preview). On macOS
+        // the Edit menu also sends these; elsewhere only the binding does.
+        KeyBinding::new(
+            &format!("{modifier}-a"),
+            SelectAll,
+            Some("TranscriptSelection"),
+        ),
+        KeyBinding::new(&format!("{modifier}-c"), Copy, Some("TranscriptSelection")),
+        KeyBinding::new(&format!("{modifier}-c"), Copy, Some("Composer")),
+        KeyBinding::new(&format!("{modifier}-v"), Paste, Some("Composer")),
+        KeyBinding::new(&format!("{modifier}-x"), Cut, Some("Composer")),
+        KeyBinding::new(
+            &format!("{modifier}-enter"),
+            SubmitSecondary,
+            Some("Composer"),
+        ),
+    ]);
+    if cfg!(target_os = "macos") {
+        cx.bind_keys([
+            KeyBinding::new("cmd-left", Home, Some("Composer")),
+            KeyBinding::new("cmd-right", End, Some("Composer")),
+            KeyBinding::new("cmd-shift-left", SelectHome, Some("Composer")),
+            KeyBinding::new("cmd-shift-right", SelectEnd, Some("Composer")),
+            KeyBinding::new("cmd-up", DocumentStart, Some("Composer")),
+            KeyBinding::new("cmd-down", DocumentEnd, Some("Composer")),
+            KeyBinding::new("cmd-shift-up", SelectDocumentStart, Some("Composer")),
+            KeyBinding::new("cmd-shift-down", SelectDocumentEnd, Some("Composer")),
+            KeyBinding::new("cmd-backspace", DeleteToHome, Some("Composer")),
+            KeyBinding::new("cmd-delete", DeleteToEnd, Some("Composer")),
+        ]);
+    } else {
+        cx.bind_keys([
+            KeyBinding::new("ctrl-home", DocumentStart, Some("Composer")),
+            KeyBinding::new("ctrl-end", DocumentEnd, Some("Composer")),
+            KeyBinding::new("ctrl-shift-home", SelectDocumentStart, Some("Composer")),
+            KeyBinding::new("ctrl-shift-end", SelectDocumentEnd, Some("Composer")),
+        ]);
+    }
+    let word_modifier = if cfg!(target_os = "macos") {
+        "alt"
+    } else {
+        "ctrl"
+    };
+    cx.bind_keys([
+        KeyBinding::new(&format!("{word_modifier}-left"), WordLeft, Some("Composer")),
+        KeyBinding::new(
+            &format!("{word_modifier}-right"),
+            WordRight,
+            Some("Composer"),
+        ),
+        KeyBinding::new(
+            &format!("{word_modifier}-shift-left"),
+            SelectWordLeft,
+            Some("Composer"),
+        ),
+        KeyBinding::new(
+            &format!("{word_modifier}-shift-right"),
+            SelectWordRight,
+            Some("Composer"),
+        ),
+        KeyBinding::new(
+            &format!("{word_modifier}-backspace"),
+            DeleteWordLeft,
+            Some("Composer"),
+        ),
+        KeyBinding::new(
+            &format!("{word_modifier}-delete"),
+            DeleteWordRight,
+            Some("Composer"),
+        ),
+    ]);
+}
+
+pub struct Input {
+    context_menu: Option<context_menu::EditingMenu>,
+    code: Option<code::Code>,
+    focus: FocusHandle,
+    height: f32,
+    single_line: bool,
+    read_only: bool,
+    secret: bool,
+    max_chars: Option<usize>,
+    centered: bool,
+    placeholder: SharedString,
+    placeholder_alpha: Option<f32>,
+    label: SharedString,
+    font_size: f32,
+    line_height: f32,
+    min_height: f32,
+    max_height: f32,
+    /// A textarea that takes Enter as a newline and submits on Cmd/Ctrl+Enter.
+    secondary_submit: bool,
+    /// Emit [`AlternateSubmitted`] on Cmd/Ctrl+Enter instead of ignoring it.
+    alternate_submit: bool,
+    /// Opt-in: http(s) links in `content` are accent coloured and open on click.
+    links: bool,
+    /// The url pressed by a plain click, opened if the release is still on it.
+    link_press: Option<String>,
+    hovered_link: Option<Range<usize>>,
+    pub content: SharedString,
+    selection: Range<usize>,
+    reversed: bool,
+    marked: Option<Range<usize>>,
+    /// Opt-in chip highlights computed from the content (see `highlight.rs`).
+    highlighter: Option<Highlighter>,
+    highlight_runs: Vec<HighlightRun>,
+    /// Test only: the chip rectangles of the last paint.
+    #[cfg(any(test, feature = "test-support"))]
+    painted_chips: Vec<Bounds<Pixels>>,
+    /// The content `highlight_runs` was computed for.
+    highlight_for: Option<SharedString>,
+    composer_tokens: Vec<Range<usize>>,
+    /// The subset of `composer_tokens` that resolved to a provider account (Mono composers).
+    account_tokens: Vec<Range<usize>>,
+    inline_commands: bool,
+    selected_command: Option<Command>,
+    lines: Vec<WrappedLine>,
+    bounds: Option<Bounds<Pixels>>,
+    scroll_x: Pixels,
+    scroll_y: Pixels,
+    manual_scroll: bool,
+    reveal_in_parent: bool,
+    reveal_pending: bool,
+    selecting: bool,
+    drag_position: Option<Point<Pixels>>,
+    autoscroll: Option<gpui::Task<()>>,
+    /// Undo for plain fields; the code editor keeps its own in `code`.
+    edits: edit_history::EditHistory,
+    /// The next edit is its own undo step (paste, cut, completion).
+    edit_step: bool,
+    /// The next edit is Backspace/Delete removing one grapheme.
+    char_delete: bool,
+    prompt_history: Option<prompt_history::PromptHistory>,
+    /// Counts the edits the user made (typing, IME, paste, undo, prompt recall), never
+    /// `set_text`/`take`/placeholder changes, so a watcher can tell typing from a notify.
+    user_edits: u64,
+}
+impl EventEmitter<Submitted> for Input {}
+impl EventEmitter<AlternateSubmitted> for Input {}
+impl EventEmitter<Changed> for Input {}
+impl EventEmitter<Rejected> for Input {}
+impl EventEmitter<CodeAction> for Input {}
+impl Focusable for Input {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+impl Input {
+    /// Keep authentication text out of drawing, accessibility and clipboard.
+    pub fn set_secret(&mut self, secret: bool) {
+        self.secret = secret;
+        if secret {
+            // Nothing typed into a secret field is kept beyond the field.
+            self.edits.clear();
+            self.reset_prompt_history();
+        }
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn is_secret(&self) -> bool {
+        self.secret
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn placeholder(&self) -> &str {
+        &self.placeholder
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        Self {
+            context_menu: None,
+            code: None,
+            focus: cx.focus_handle(),
+            height: MIN_HEIGHT,
+            single_line: false,
+            read_only: false,
+            secret: false,
+            max_chars: None,
+            centered: false,
+            placeholder: "Ask, build, or describe a change…".into(),
+            placeholder_alpha: None,
+            label: "Message composer".into(),
+            font_size: FONT_SIZE,
+            line_height: LINE_HEIGHT,
+            min_height: MIN_HEIGHT,
+            max_height: MAX_HEIGHT,
+            secondary_submit: false,
+            alternate_submit: false,
+            links: false,
+            link_press: None,
+            hovered_link: None,
+            content: "".into(),
+            selection: 0..0,
+            reversed: false,
+            marked: None,
+            highlighter: None,
+            highlight_runs: Vec::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            painted_chips: Vec::new(),
+            highlight_for: None,
+            composer_tokens: Vec::new(),
+            account_tokens: Vec::new(),
+            inline_commands: false,
+            selected_command: None,
+            lines: Vec::new(),
+            bounds: None,
+            scroll_x: px(0.),
+            scroll_y: px(0.),
+            manual_scroll: false,
+            reveal_in_parent: false,
+            reveal_pending: false,
+            selecting: false,
+            drag_position: None,
+            autoscroll: None,
+            edits: Default::default(),
+            user_edits: 0,
+            edit_step: false,
+            char_delete: false,
+            prompt_history: None,
+        }
+    }
+    pub fn search(cx: &mut Context<Self>) -> Self {
+        let mut input = Self::new(cx);
+        input.height = 20.;
+        input.single_line = true;
+        input.placeholder = "Search".into();
+        input.label = "Search sessions".into();
+        input
+    }
+    /// A one-line field inside a popover, such as a picker's search box.
+    /// Only `placeholder_color`'s alpha is kept; its ink follows the theme.
+    pub fn field(
+        label: impl Into<SharedString>,
+        placeholder: impl Into<SharedString>,
+        placeholder_color: Hsla,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut input = Self::search(cx);
+        input.label = label.into();
+        input.placeholder = placeholder.into();
+        input.placeholder_alpha = Some(placeholder_color.a);
+        // Picker search fields are `text-[13px]`.
+        input.font_size = 13.;
+        input
+    }
+    /// The large single-line field heading a command panel.
+    pub fn command_field(
+        label: impl Into<SharedString>,
+        placeholder: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut input = Self::search(cx);
+        input.label = label.into();
+        input.placeholder = placeholder.into();
+        input.placeholder_alpha = Some(0.38);
+        input.font_size = 17.;
+        input.line_height = 24.;
+        input.height = 24.;
+        input
+    }
+    /// GitChangesPanel's commit message: a one-row `text-[13px] leading-5`
+    /// textarea growing to `max-h-40` less its `py-1`.
+    pub fn commit_message(cx: &mut Context<Self>) -> Self {
+        let mut input = Self::new(cx);
+        input.label = "Commit message".into();
+        input.font_size = 13.;
+        input.line_height = 20.;
+        input.height = 20.;
+        input.min_height = 20.;
+        input.max_height = 152.;
+        input.placeholder_alpha = Some(0.35);
+        input.secondary_submit = true;
+        input
+    }
+    pub fn multiline_field(label: &str, placeholder: &str, cx: &mut Context<Self>) -> Self {
+        let mut input = Self::commit_message(cx);
+        input.label = label.to_owned().into();
+        input.font_size = 12.;
+        input.placeholder = placeholder.to_owned().into();
+        input.height = 124.;
+        input.min_height = 124.;
+        input.max_height = 124.;
+        input
+    }
+    /// An action's shell command: three rows growing to six.
+    pub fn action_command(cx: &mut Context<Self>) -> Self {
+        let mut input = Self::commit_message(cx);
+        input.label = "Command".into();
+        input.placeholder = "bun test".into();
+        input.height = 60.;
+        input.min_height = 60.;
+        input.max_height = 120.;
+        input
+    }
+    /// InboxComments' two-row textarea grows within the discussion page.
+    pub fn inbox_comment(cx: &mut Context<Self>) -> Self {
+        let mut input = Self::commit_message(cx);
+        input.label = "Comment".into();
+        input.placeholder = if cfg!(target_os = "macos") {
+            "Leave a comment (⌘↩)"
+        } else {
+            "Leave a comment (Ctrl+Enter)"
+        }
+        .into();
+        input.height = 40.;
+        input.min_height = 40.;
+        input.max_height = 144.;
+        input
+    }
+    /// The Ask Agent dialog's `rows={4}` textarea at `text-[13px]`; Cmd/Ctrl+Enter submits.
+    pub fn ask_question(cx: &mut Context<Self>) -> Self {
+        let mut input = Self::commit_message(cx);
+        input.label = "Question".into();
+        input.placeholder = "Ask anything about this data...".into();
+        input.height = 80.;
+        input.min_height = 80.;
+        input.max_height = 160.;
+        input
+    }
+    /// The session composer: one line tall until the text grows.
+    pub fn session_composer(cx: &mut Context<Self>) -> Self {
+        let mut input = Self::new(cx);
+        input.min_height = LINE_HEIGHT;
+        input.height = LINE_HEIGHT;
+        input
+    }
+    /// The Mono chat's composer, as tall as the session composer.
+    pub fn mono_composer(&mut self, name: &str, cx: &mut Context<Self>) {
+        if self.min_height != LINE_HEIGHT {
+            self.height = LINE_HEIGHT;
+        }
+        self.label = format!("Message {name}").into();
+        self.placeholder = self.label.clone();
+        self.font_size = 13.;
+        self.line_height = LINE_HEIGHT;
+        self.min_height = LINE_HEIGHT;
+        self.max_height = 144.;
+        self.height = self.height.clamp(self.min_height, self.max_height);
+        cx.notify();
+    }
+    /// Selectable, copyable text with clickable http(s) links, drawn like
+    /// prose: it grows to fit, has no placeholder and cannot be edited.
+    pub fn read_only_text(label: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
+        let mut input = Self::new(cx);
+        input.label = label.into();
+        input.placeholder = "".into();
+        input.read_only = true;
+        input.links = true;
+        input.font_size = 12.;
+        input.line_height = 18.;
+        input.height = 18.;
+        input.min_height = 18.;
+        input.max_height = f32::MAX;
+        input
+    }
+    /// NewHabitPage's three-row AutoTextarea, capped like React's AutoTextarea.
+    pub fn habit_instructions(cx: &mut Context<Self>) -> Self {
+        let mut input = Self::commit_message(cx);
+        input.label = "What it does".into();
+        input.placeholder =
+            "What it should do on each run, and when it's worth telling you about.".into();
+        input.font_size = 12.;
+        input.line_height = 20.;
+        input.height = 60.;
+        input.min_height = 60.;
+        input.max_height = 320.;
+        input.max_chars = Some(4000);
+        input
+    }
+    pub fn markdown_editor(label: &str, cx: &mut Context<Self>) -> Self {
+        let mut input = Self::commit_message(cx);
+        input.label = label.to_string().into();
+        input.min_height = 120.;
+        input.max_height = 2000.;
+        input.height = 120.;
+        input
+    }
+    pub fn set_label(&mut self, label: impl Into<SharedString>) {
+        self.label = label.into();
+    }
+    pub fn placeholder_text(&self) -> &SharedString {
+        &self.placeholder
+    }
+    pub fn set_placeholder(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let text = text.into();
+        if self.placeholder != text {
+            self.placeholder = text;
+            cx.notify();
+        }
+    }
+    pub fn set_alternate_submit(&mut self, value: bool) {
+        self.alternate_submit = value;
+    }
+    pub fn set_read_only(&mut self, value: bool) {
+        self.read_only = value;
+    }
+    pub fn set_max_chars(&mut self, value: usize) {
+        self.max_chars = Some(value);
+    }
+    pub fn set_font_size(&mut self, size: f32) {
+        self.font_size = size;
+    }
+    pub fn set_centered(&mut self, centered: bool) {
+        self.centered = centered;
+    }
+    pub fn set_min_height(&mut self, height: f32) {
+        self.min_height = height;
+        self.height = self.height.max(height);
+    }
+    pub fn set_max_height(&mut self, height: f32) {
+        self.max_height = height;
+    }
+    pub fn set_line_height(&mut self, height: f32) {
+        self.line_height = height;
+    }
+    pub fn memory_fact(label: &str, cx: &mut Context<Self>) -> Self {
+        let mut input = Self::commit_message(cx);
+        input.label = label.to_string().into();
+        input.font_size = 12.;
+        input.line_height = 18.;
+        input.min_height = 18.;
+        input.max_height = 320.;
+        input.height = 18.;
+        input.secondary_submit = false;
+        input
+    }
+    /// MessageQueue.tsx keeps its one-row textarea height while Shift+Enter
+    /// inserts newlines; the field scrolls to the caret within that row.
+    pub fn queued_message(cx: &mut Context<Self>) -> Self {
+        let mut input = Self::memory_fact("Edit queued message", cx);
+        input.max_height = input.min_height;
+        input
+    }
+    pub fn select_range(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        self.manual_scroll = false;
+        self.reveal_pending = self.reveal_in_parent;
+        let range = self.clip_range(range);
+        self.unfold_range(&range);
+        self.reveal_code();
+        self.selection = range;
+        self.reversed = false;
+        cx.notify();
+    }
+    /// How many edits the user has made here so far; see the field.
+    pub fn user_edits(&self) -> u64 {
+        self.user_edits
+    }
+    pub fn take(&mut self, cx: &mut Context<Self>) -> Option<String> {
+        if self.is_composing() || self.content.trim().is_empty() {
+            return None;
+        }
+        let text = self.content.to_string();
+        self.edits.clear();
+        self.reset_prompt_history();
+        self.content = "".into();
+        self.lines.clear();
+        self.selection = 0..0;
+        self.reversed = false;
+        self.scroll_x = px(0.);
+        self.scroll_y = px(0.);
+        cx.notify();
+        Some(text)
+    }
+    /// An empty composer hands its document and line keys (Cmd+arrows) on to
+    /// the workspace's session and project navigation, as React's
+    /// `emptyComposer` condition does. Returns whether it did.
+    fn yields_navigation(&self, cx: &mut Context<Self>) -> bool {
+        let yields = self.code.is_none()
+            && !self.single_line
+            && self.content.is_empty()
+            && !self.is_composing();
+        if yields {
+            cx.propagate();
+        }
+        yields
+    }
+    pub fn set_text(&mut self, text: String, cx: &mut Context<Self>) {
+        if self.code.is_none() && self.marked.is_none() && *self.content != *text {
+            let before = self.snapshot();
+            self.record_edit(
+                before,
+                &(0..self.content.len()),
+                edit_history::EditKind::Other,
+                text.len(),
+                std::time::Instant::now(),
+            );
+        }
+        self.reset_prompt_history();
+        self.manual_scroll = false;
+        self.reveal_pending = self.reveal_in_parent;
+        self.clear_folds();
+        self.content = text.into();
+        self.lines.clear();
+        self.code_changed(None);
+        self.selection = self.content.len()..self.content.len();
+        self.reversed = false;
+        self.marked = None;
+        self.hovered_link = None;
+        self.scroll_x = px(0.);
+        self.scroll_y = px(0.);
+        cx.emit(Changed);
+        cx.notify();
+    }
+    /// Record an undo step, unless the field is secret: its text must not
+    /// outlive the field in history snapshots.
+    fn record_edit(
+        &mut self,
+        before: edit_history::Snapshot,
+        range: &Range<usize>,
+        kind: edit_history::EditKind,
+        caret_after: usize,
+        now: std::time::Instant,
+    ) {
+        if !self.secret {
+            self.edits.record(before, range, kind, caret_after, now);
+        }
+    }
+    /// A composition just ended; if it changed nothing, forget its step.
+    fn composition_ended(&mut self, was_composing: bool) {
+        if was_composing && self.marked.is_none() && self.code.is_none() {
+            self.edits.discard_noop(&self.content);
+        }
+    }
+    fn snapshot(&self) -> edit_history::Snapshot {
+        edit_history::Snapshot {
+            content: self.content.clone(),
+            selection: self.selection.clone(),
+            reversed: self.reversed,
+        }
+    }
+    /// Put back text and selection from undo, redo or prompt recall.
+    fn restore_snapshot(&mut self, snapshot: edit_history::Snapshot, cx: &mut Context<Self>) {
+        self.user_edits += 1;
+        self.manual_scroll = false;
+        self.reveal_pending = self.reveal_in_parent;
+        let previous_command = self
+            .inline_commands
+            .then(|| Command::leading(&self.content))
+            .flatten();
+        self.content = snapshot.content;
+        self.lines.clear();
+        self.selection = self.clip_range(snapshot.selection);
+        self.reversed = snapshot.reversed && !self.selection.is_empty();
+        self.marked = None;
+        self.hovered_link = None;
+        self.command_removed(previous_command, cx);
+        cx.emit(Changed);
+        cx.notify();
+    }
+    /// Replace the whole text as one undo step of its own.
+    fn apply_programmatic(&mut self, snapshot: edit_history::Snapshot, cx: &mut Context<Self>) {
+        if self.content != snapshot.content {
+            let before = self.snapshot();
+            let all = 0..self.content.len();
+            self.record_edit(
+                before,
+                &all,
+                edit_history::EditKind::Other,
+                snapshot.selection.end,
+                std::time::Instant::now(),
+            );
+        }
+        self.restore_snapshot(snapshot, cx);
+    }
+    pub fn is_composing(&self) -> bool {
+        self.marked.is_some()
+    }
+    pub fn selection_dragging(&self) -> bool {
+        self.selecting
+    }
+    pub fn selection_anchor(&self) -> Option<Bounds<Pixels>> {
+        if self.selection.is_empty() {
+            return None;
+        }
+        let bounds = self.bounds?;
+        let origin =
+            bounds.origin + self.position(self.cursor()) - point(self.scroll_x, self.scroll_y);
+        bounds
+            .contains(&origin)
+            .then(|| Bounds::new(origin, size(px(1.), self.line_height())))
+    }
+    pub fn cursor_anchor(&self) -> Option<Bounds<Pixels>> {
+        let bounds = self.bounds?;
+        let origin =
+            bounds.origin + self.position(self.cursor()) - point(self.scroll_x, self.scroll_y);
+        Some(Bounds::new(origin, size(px(1.), self.line_height())))
+    }
+    pub fn completion_token(&self) -> Option<monocode_core::composer::Token> {
+        if self.is_composing() || !self.selection.is_empty() {
+            return None;
+        }
+        monocode_core::composer::token_at(&self.content, self.cursor())
+    }
+    /// Draws the ranges `highlighter` finds in the content as chips. Off by default.
+    pub fn set_highlighter(&mut self, highlighter: Highlighter) {
+        self.highlighter = Some(highlighter);
+        self.highlight_for = None;
+    }
+    /// The chip runs of the current content, recomputed only when the content changed since
+    /// the last call, so painting and scrolling never rescan the text.
+    pub fn highlight_runs(&mut self) -> &[HighlightRun] {
+        if let Some(highlighter) = self.highlighter
+            && self.highlight_for.as_ref() != Some(&self.content)
+        {
+            self.highlight_runs = highlighter(&self.content);
+            self.highlight_for = Some(self.content.clone());
+        }
+        &self.highlight_runs
+    }
+    /// Test only: the chip rectangles the last paint drew.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn painted_chips(&self) -> &[Bounds<Pixels>] {
+        &self.painted_chips
+    }
+    pub fn highlight_composer_tokens(
+        &mut self,
+        ranges: Vec<Range<usize>>,
+        accounts: Vec<Range<usize>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.composer_tokens != ranges || self.account_tokens != accounts {
+            self.composer_tokens = ranges;
+            self.account_tokens = accounts;
+            cx.notify();
+        }
+    }
+    pub fn replace_completion(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.selection = self.clip_range(range);
+        self.edit_step = true;
+        self.replace_text_in_range(None, text, window, cx);
+        self.edit_step = false;
+    }
+    /// Types `text` at the caret (over the selection, if any) as one undo step, as if the user
+    /// had pasted it, and puts the caret `caret_back` bytes before the end of what was typed.
+    /// Text still being composed (IME) is committed first, so it is kept.
+    pub fn insert_at_cursor(
+        &mut self,
+        text: &str,
+        caret_back: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.marked.take().is_some() {
+            self.composition_ended(true);
+        }
+        self.edit_step = true;
+        self.replace_text_in_range(None, text, window, cx);
+        self.edit_step = false;
+        if caret_back > 0 && !self.read_only {
+            let at = self.clip_offset(self.cursor().saturating_sub(caret_back));
+            self.select_range(at..at, cx);
+        }
+    }
+    /// Scroll the surrounding page to the caret when it moves, as a long prompt field does.
+    pub fn set_reveal_in_parent(&mut self, value: bool) {
+        self.reveal_in_parent = value;
+    }
+    /// Layouts and native text callbacks can still refer to the previous value.
+    /// Every cursor and edit range must index the current UTF-8 buffer.
+    fn clip_offset(&self, offset: usize) -> usize {
+        let mut offset = offset.min(self.content.len());
+        while !self.content.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        offset
+    }
+    fn clip_range(&self, range: Range<usize>) -> Range<usize> {
+        let start = self.clip_offset(range.start);
+        let end = self.clip_offset(range.end);
+        start.min(end)..start.max(end)
+    }
+    fn replacement_range(&self, range: Option<Range<usize>>) -> Range<usize> {
+        self.clip_range(
+            range
+                .map(|range| self.range8(range))
+                .or_else(|| self.marked.clone())
+                .unwrap_or_else(|| self.selection.clone()),
+        )
+    }
+    fn cursor(&self) -> usize {
+        self.clip_offset(if self.reversed {
+            self.selection.start
+        } else {
+            self.selection.end
+        })
+    }
+    fn scroll(
+        &mut self,
+        event: &gpui::ScrollWheelEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.code.is_some() {
+            self.code_scroll(event, window, cx);
+            return;
+        }
+        if self.single_line {
+            return;
+        }
+        let line_height = px(self.line_height);
+        let total = self
+            .lines
+            .iter()
+            .map(|line| line.size(line_height).height)
+            .fold(px(0.), |a, b| a + b);
+        let viewport = self.bounds.map_or(px(0.), |b| b.size.height);
+        let max_scroll = (total - viewport).max(px(0.));
+        if max_scroll <= px(0.) {
+            return;
+        }
+        let next =
+            (self.scroll_y - event.delta.pixel_delta(line_height).y).clamp(px(0.), max_scroll);
+        if next == self.scroll_y {
+            // Let the surrounding page scroll once the textarea reaches an edge.
+            return;
+        }
+        self.scroll_y = next;
+        self.manual_scroll = true;
+        cx.stop_propagation();
+        cx.notify();
+    }
+    fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        self.manual_scroll = false;
+        self.reveal_pending = self.reveal_in_parent;
+        self.reveal_code();
+        self.clear_completion();
+        let offset = self.clip_offset(offset);
+        self.selection = offset..offset;
+        self.reversed = false;
+        cx.notify();
+    }
+    fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        self.manual_scroll = false;
+        self.reveal_pending = self.reveal_in_parent;
+        self.reveal_code();
+        let offset = self.clip_offset(offset);
+        self.selection = self.clip_range(self.selection.clone());
+        if self.reversed {
+            self.selection.start = offset;
+        } else {
+            self.selection.end = offset;
+        }
+        if self.selection.start > self.selection.end {
+            self.reversed = !self.reversed;
+            self.selection = self.selection.end..self.selection.start;
+        }
+        cx.notify();
+    }
+    fn prev(&self, at: usize) -> usize {
+        if let Some(at) = self.folded_boundary(at, true) {
+            return at;
+        }
+        if self.code.is_some() {
+            return self.content[..at]
+                .grapheme_indices(true)
+                .next_back()
+                .map_or(0, |(at, _)| at);
+        }
+        self.content
+            .grapheme_indices(true)
+            .rev()
+            .find_map(|(ix, _)| (ix < at).then_some(ix))
+            .unwrap_or(0)
+    }
+    fn next(&self, at: usize) -> usize {
+        if let Some(at) = self.folded_boundary(at, false) {
+            return at;
+        }
+        if self.code.is_some() {
+            return self.content[at..]
+                .grapheme_indices(true)
+                .nth(1)
+                .map_or(self.content.len(), |(next, _)| at + next);
+        }
+        self.content
+            .grapheme_indices(true)
+            .find_map(|(ix, _)| (ix > at).then_some(ix))
+            .unwrap_or(self.content.len())
+    }
+    fn from16(&self, offset: usize) -> usize {
+        from16(&self.content, offset)
+    }
+    fn to16(&self, offset: usize) -> usize {
+        self.content[..self.clip_offset(offset)]
+            .encode_utf16()
+            .count()
+    }
+    fn range16(&self, r: Range<usize>) -> Range<usize> {
+        let r = self.clip_range(r);
+        self.to16(r.start)..self.to16(r.end)
+    }
+    fn range8(&self, r: Range<usize>) -> Range<usize> {
+        self.clip_range(self.from16(r.start)..self.from16(r.end))
+    }
+    fn line_height(&self) -> Pixels {
+        px(if self.single_line {
+            self.height
+        } else {
+            self.line_height
+        })
+    }
+    fn previous_word(&self) -> usize {
+        self.content
+            .unicode_word_indices()
+            .rev()
+            .find_map(|(start, _)| (start < self.cursor()).then_some(start))
+            .unwrap_or(0)
+    }
+    fn next_word(&self) -> usize {
+        self.content
+            .unicode_word_indices()
+            .map(|(start, word)| start + word.len())
+            .find(|end| *end > self.cursor())
+            .unwrap_or(self.content.len())
+    }
+    fn line_edge(&self, end: bool) -> usize {
+        if self.code.is_some() {
+            if self.word_wrap() {
+                let p = self.code_position(self.cursor());
+                return self.code_index(point(if end { px(f32::MAX) } else { px(0.) }, p.y));
+            }
+            let at = self.cursor();
+            return if end {
+                self.content[at..]
+                    .find('\n')
+                    .map_or(self.content.len(), |n| at + n)
+            } else {
+                self.content[..at].rfind('\n').map_or(0, |n| n + 1)
+            };
+        }
+        if self.single_line {
+            return if end { self.content.len() } else { 0 };
+        }
+        let p = self.position(self.cursor());
+        self.index(point(if end { px(f32::MAX) } else { px(0.) }, p.y))
+    }
+    fn vertical(&self, down: bool) -> usize {
+        if self.code.is_some() {
+            return self.code_vertical(down);
+        }
+        let p = self.position(self.cursor());
+        let y = p.y + self.line_height() * if down { 1. } else { -1. };
+        if y < px(0.) {
+            0
+        } else {
+            self.index(point(p.x, y))
+        }
+    }
+    fn normalized<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        if self.single_line && text.contains(['\r', '\n']) {
+            Cow::Owned(text.replace("\r\n", " ").replace(['\r', '\n'], " "))
+        } else {
+            Cow::Borrowed(text)
+        }
+    }
+    fn position(&self, at: usize) -> Point<Pixels> {
+        if self.code.is_some() {
+            return self.code_position(at);
+        }
+        let at = self.display_layout().to_display(at);
+        let mut base = 0;
+        let mut y = px(0.);
+        for line in &self.lines {
+            if at <= base + line.len() {
+                return line
+                    .position_for_index(at - base, self.line_height())
+                    .unwrap_or_default()
+                    + point(px(0.), y);
+            }
+            base += line.len() + 1;
+            y += line.size(self.line_height()).height;
+        }
+        point(px(0.), y)
+    }
+    fn index(&self, p: Point<Pixels>) -> usize {
+        // The placeholder is painted as text, but is never editable content.
+        if self.content.is_empty() {
+            return 0;
+        }
+        if self.code.is_some() {
+            return self.clip_offset(self.code_index(p));
+        }
+        let mut base = 0;
+        let mut y = p.y;
+        for line in &self.lines {
+            let h = line.size(self.line_height()).height;
+            if y < h {
+                let at = base
+                    + line
+                        .closest_index_for_position(point(p.x, y.max(px(0.))), self.line_height())
+                        .unwrap_or_else(|ix| ix);
+                let at = self.display_layout().to_source(at);
+                return self.clip_offset(at);
+            }
+            y -= h;
+            base += line.len() + 1;
+        }
+        self.content.len()
+    }
+    fn mouse_index(&self, p: Point<Pixels>) -> usize {
+        self.bounds
+            .map(|b| self.index(p - b.origin + point(self.scroll_x, self.scroll_y)))
+            .unwrap_or(0)
+            .min(self.content.len())
+    }
+    fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(
+            if self.selection.is_empty() {
+                self.prev(self.cursor())
+            } else {
+                self.selection.start
+            },
+            cx,
+        );
+    }
+    fn right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(
+            if self.selection.is_empty() {
+                self.next(self.cursor())
+            } else {
+                self.selection.end
+            },
+            cx,
+        );
+    }
+    fn select_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(self.prev(self.cursor()), cx);
+    }
+    fn select_right(&mut self, _: &SelectRight, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(self.next(self.cursor()), cx);
+    }
+    fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(0, cx);
+        self.select_to(self.content.len(), cx);
+    }
+    fn home(&mut self, _: &Home, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(self.line_edge(false), cx);
+    }
+    fn end(&mut self, _: &End, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(self.line_edge(true), cx);
+    }
+    fn select_home(&mut self, _: &SelectHome, _: &mut Window, cx: &mut Context<Self>) {
+        if self.yields_navigation(cx) {
+            return;
+        }
+        self.select_to(self.line_edge(false), cx);
+    }
+    fn select_end(&mut self, _: &SelectEnd, _: &mut Window, cx: &mut Context<Self>) {
+        if self.yields_navigation(cx) {
+            return;
+        }
+        self.select_to(self.line_edge(true), cx);
+    }
+    fn document_start(&mut self, _: &DocumentStart, _: &mut Window, cx: &mut Context<Self>) {
+        if self.yields_navigation(cx) {
+            return;
+        }
+        self.move_to(0, cx);
+    }
+    fn document_end(&mut self, _: &DocumentEnd, _: &mut Window, cx: &mut Context<Self>) {
+        if self.yields_navigation(cx) {
+            return;
+        }
+        self.move_to(self.content.len(), cx);
+    }
+    fn select_document_start(
+        &mut self,
+        _: &SelectDocumentStart,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.yields_navigation(cx) {
+            return;
+        }
+        self.select_to(0, cx);
+    }
+    fn select_document_end(
+        &mut self,
+        _: &SelectDocumentEnd,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.yields_navigation(cx) {
+            return;
+        }
+        self.select_to(self.content.len(), cx);
+    }
+    fn word_left(&mut self, _: &WordLeft, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(self.previous_word(), cx);
+    }
+    fn word_right(&mut self, _: &WordRight, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(self.next_word(), cx);
+    }
+    fn select_word_left(&mut self, _: &SelectWordLeft, _: &mut Window, cx: &mut Context<Self>) {
+        if self.yields_navigation(cx) {
+            return;
+        }
+        self.select_to(self.previous_word(), cx);
+    }
+    fn select_word_right(&mut self, _: &SelectWordRight, _: &mut Window, cx: &mut Context<Self>) {
+        if self.yields_navigation(cx) {
+            return;
+        }
+        self.select_to(self.next_word(), cx);
+    }
+    fn up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.completion_step(true, cx) && !self.step_prompt_history(true, cx) {
+            self.move_to(self.vertical(false), cx);
+        }
+    }
+    fn down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.completion_step(false, cx) && !self.step_prompt_history(false, cx) {
+            self.move_to(self.vertical(true), cx);
+        }
+    }
+    fn select_up(&mut self, _: &SelectUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(self.vertical(false), cx);
+    }
+    fn select_down(&mut self, _: &SelectDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(self.vertical(true), cx);
+    }
+    fn delete_word_left(&mut self, _: &DeleteWordLeft, w: &mut Window, cx: &mut Context<Self>) {
+        if self.selection.is_empty() {
+            self.select_to(self.previous_word(), cx);
+        }
+        self.replace_text_in_range(None, "", w, cx);
+    }
+    fn delete_word_right(&mut self, _: &DeleteWordRight, w: &mut Window, cx: &mut Context<Self>) {
+        if self.selection.is_empty() {
+            self.select_to(self.next_word(), cx);
+        }
+        self.replace_text_in_range(None, "", w, cx);
+    }
+    fn delete_to_home(&mut self, _: &DeleteToHome, w: &mut Window, cx: &mut Context<Self>) {
+        if self.selection.is_empty() {
+            self.select_to(self.line_edge(false), cx);
+        }
+        self.replace_text_in_range(None, "", w, cx);
+    }
+    fn delete_to_end(&mut self, _: &DeleteToEnd, w: &mut Window, cx: &mut Context<Self>) {
+        if self.selection.is_empty() {
+            self.select_to(self.line_edge(true), cx);
+        }
+        self.replace_text_in_range(None, "", w, cx);
+    }
+    fn backspace(&mut self, _: &Backspace, w: &mut Window, cx: &mut Context<Self>) {
+        if self.selection == (0..0)
+            && self.inline_commands
+            && Command::leading(&self.content).is_none()
+            && let Some(command) = self.selected_command
+        {
+            cx.emit(CommandRemoved(command.name()));
+            return;
+        }
+        if self.selection.is_empty() {
+            self.select_to(self.prev(self.cursor()), cx);
+            self.char_delete = true;
+        }
+        self.replace_text_in_range(None, "", w, cx);
+        self.char_delete = false;
+    }
+    fn delete(&mut self, _: &Delete, w: &mut Window, cx: &mut Context<Self>) {
+        if self.selection.is_empty() {
+            self.select_to(self.next(self.cursor()), cx);
+            self.char_delete = true;
+        }
+        self.replace_text_in_range(None, "", w, cx);
+        self.char_delete = false;
+    }
+    fn newline(&mut self, _: &Newline, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.single_line {
+            self.replace_text_in_range(None, "\n", w, cx);
+        }
+    }
+    fn submit(&mut self, _: &Submit, w: &mut Window, cx: &mut Context<Self>) {
+        if self.accept_completion(cx) {
+            return;
+        }
+        if self.secondary_submit {
+            if self.code.is_some() {
+                let at = self.selection.start;
+                let start = self.content[..at].rfind('\n').map_or(0, |n| n + 1);
+                let indent: String = self.content[start..at]
+                    .chars()
+                    .take_while(|c| matches!(c, ' ' | '\t'))
+                    .collect();
+                self.replace_text_in_range(None, &format!("\n{indent}"), w, cx);
+            } else {
+                self.replace_text_in_range(None, "\n", w, cx);
+            }
+        } else if self.marked.is_none() {
+            cx.emit(Submitted);
+        }
+    }
+    fn submit_secondary(&mut self, _: &SubmitSecondary, _: &mut Window, cx: &mut Context<Self>) {
+        if self.secondary_submit {
+            if self.marked.is_none() {
+                cx.emit(Submitted);
+            }
+        } else if self.alternate_submit {
+            if self.marked.is_none() {
+                cx.emit(AlternateSubmitted);
+            }
+        } else {
+            cx.propagate();
+        }
+    }
+    fn paste(&mut self, _: &Paste, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
+            self.edit_step = true;
+            self.replace_text_in_range(None, &text.replace("\r\n", "\n"), w, cx);
+            self.edit_step = false;
+        }
+    }
+    fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.secret && !self.selection.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(
+                self.content[self.selection.clone()].into(),
+            ));
+        }
+    }
+    fn cut(&mut self, _: &Cut, w: &mut Window, cx: &mut Context<Self>) {
+        self.copy(&Copy, w, cx);
+        self.edit_step = true;
+        self.replace_text_in_range(None, "", w, cx);
+        self.edit_step = false;
+    }
+    fn mouse_down(&mut self, e: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if cfg!(target_os = "macos") && e.modifiers.control {
+            self.open_context_menu(e, w, cx);
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        crate::traffic_lights::focus_content(w);
+        if self.code_fold_down(e, cx)
+            || self.code_scrollbar_down(e, w, cx)
+            || self.blame_down(e, cx)
+        {
+            return;
+        }
+        w.focus(&self.focus, cx);
+        self.selecting = true;
+        self.drag_position = Some(e.position);
+        self.link_press = self.pressed_link(e);
+        let ix = self.mouse_index(e.position);
+        if e.modifiers.shift {
+            self.select_to(ix, cx)
+        } else if e.click_count >= 3 {
+            let start = self.content[..ix].rfind('\n').map_or(0, |i| i + 1);
+            let end = self.content[ix..]
+                .find('\n')
+                .map_or(self.content.len(), |i| ix + i);
+            self.move_to(start, cx);
+            self.select_to(end, cx);
+        } else if e.click_count == 2 {
+            let range = self
+                .content
+                .split_word_bound_indices()
+                .find(|(start, word)| ix >= *start && ix < start + word.len())
+                .map(|(start, word)| start..start + word.len())
+                .unwrap_or(ix..ix);
+            self.move_to(range.start, cx);
+            self.select_to(range.end, cx);
+        } else {
+            self.move_to(ix, cx)
+        }
+    }
+    fn mouse_up(&mut self, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.open_pressed_link(e, cx);
+        self.end_drag();
+        self.code_scrollbar_up();
+    }
+    fn mouse_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.code_hover(e, cx);
+        self.blame_hover(e, cx);
+        self.link_hover(e, cx);
+        self.code_scrollbar_move(e, cx);
+    }
+    fn end_drag(&mut self) {
+        self.selecting = false;
+        self.drag_position = None;
+        self.autoscroll = None;
+    }
+    /// Extends a drag selection wherever the pointer goes, not only while it
+    /// hovers the field, and keeps scrolling while it is held past an edge.
+    fn drag_move(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if !self.selecting {
+            return;
+        }
+        if e.pressed_button != Some(MouseButton::Left) {
+            self.end_drag();
+            return;
+        }
+        self.drag_position = Some(e.position);
+        self.drag_select(cx);
+        if self.autoscroll.is_none() && self.drag_overshoot() != px(0.) {
+            self.autoscroll = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(16))
+                        .await;
+                    if !this
+                        .update(cx, |input, cx| input.autoscroll_step(cx))
+                        .unwrap_or(false)
+                    {
+                        break;
+                    }
+                }
+            }));
+        }
+    }
+    /// Selects up to the pointer, pinned inside the viewport so the selection
+    /// follows the scroll instead of jumping ahead of it.
+    fn drag_select(&mut self, cx: &mut Context<Self>) {
+        let (Some(p), Some(b)) = (self.drag_position, self.bounds) else {
+            return;
+        };
+        let y = p.y.max(b.top()).min(b.bottom() - px(1.));
+        self.select_to(self.mouse_index(point(p.x, y)), cx);
+    }
+    /// How far the dragging pointer is above (negative) or below the field.
+    fn drag_overshoot(&self) -> Pixels {
+        match (self.drag_position, self.bounds) {
+            _ if self.single_line => px(0.),
+            (Some(p), Some(b)) if p.y < b.top() => p.y - b.top(),
+            (Some(p), Some(b)) if p.y > b.bottom() => p.y - b.bottom(),
+            _ => px(0.),
+        }
+    }
+    fn max_scroll_y(&self) -> Pixels {
+        if self.code.is_some() {
+            return self.code_max_scroll_y();
+        }
+        let total = self
+            .lines
+            .iter()
+            .map(|line| line.size(self.line_height()).height)
+            .fold(px(0.), |a, b| a + b);
+        (total - self.bounds.map_or(px(0.), |b| b.size.height)).max(px(0.))
+    }
+    fn autoscroll_step(&mut self, cx: &mut Context<Self>) -> bool {
+        let overshoot = self.drag_overshoot().as_f32();
+        let max = self.max_scroll_y();
+        if !self.selecting || overshoot == 0. || max <= px(0.) {
+            self.autoscroll = None;
+            return false;
+        }
+        // Speed grows with distance past the edge, like native text views.
+        let limit = self.line_height * 3.;
+        let step = (overshoot / 4.).clamp(-limit, limit);
+        let step = if step.abs() < 1. { step.signum() } else { step };
+        self.scroll_y = (self.scroll_y + px(step)).max(px(0.)).min(max);
+        self.drag_select(cx);
+        true
+    }
+}
+/// GPUI only delivers `on_mouse_move` while the field is hovered, so a drag
+/// selection listens at the window level until the button is released.
+fn paint_drag_listener(input: &Entity<Input>, w: &mut Window, cx: &App) {
+    if !input.read(cx).selecting {
+        return;
+    }
+    let input = input.clone();
+    w.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+        if phase == gpui::DispatchPhase::Capture {
+            input.update(cx, |input, cx| input.drag_move(e, cx));
+        }
+    });
+}
+fn from16(text: &str, offset: usize) -> usize {
+    let mut units = 0;
+    for (byte, ch) in text.char_indices() {
+        if units + ch.len_utf16() > offset {
+            return byte;
+        }
+        units += ch.len_utf16();
+    }
+    text.len()
+}
+
+impl EntityInputHandler for Input {
+    fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
+        !self.read_only
+    }
+    fn text_input_configuration(
+        &mut self,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::TextInputConfiguration {
+        let enabled = !self.secret
+            && !self.single_line
+            && self.inline_commands
+            && self.code.is_none()
+            && cx
+                .try_global::<crate::prefs::Preferences>()
+                .is_some_and(|p| p.autocorrect);
+        gpui::TextInputConfiguration {
+            autocorrect: enabled,
+            suggestions: enabled,
+            ..Default::default()
+        }
+    }
+
+    fn text_for_range(
+        &mut self,
+        r: Range<usize>,
+        actual: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        let r = self.range8(r);
+        *actual = Some(self.range16(r.clone()));
+        Some(if self.secret {
+            "*".repeat(self.content[r].encode_utf16().count())
+        } else {
+            self.content[r].into()
+        })
+    }
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        Some(UTF16Selection {
+            range: self.range16(self.selection.clone()),
+            reversed: self.reversed,
+        })
+    }
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        self.marked.clone().map(|r| self.range16(r))
+    }
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        let was_composing = self.marked.take().is_some();
+        self.composition_ended(was_composing);
+        cx.emit(Changed);
+        cx.notify();
+    }
+    fn replace_text_in_range(
+        &mut self,
+        r: Option<Range<usize>>,
+        text: &str,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.read_only {
+            return;
+        }
+        self.user_edits += 1;
+        self.manual_scroll = false;
+        self.reveal_pending = self.reveal_in_parent;
+        let mut r = self.replacement_range(r);
+        let mut corrected = None;
+        if self.inline_commands
+            && !self.single_line
+            && self.code.is_none()
+            && self.marked.is_none()
+            && r.start == r.end
+            && text.len() == 1
+            && text.chars().all(char::is_whitespace)
+            && cx
+                .try_global::<crate::prefs::Preferences>()
+                .is_some_and(|p| p.autocorrect)
+        {
+            let start = self.content[..r.start]
+                .rfind(|c: char| !c.is_alphabetic())
+                .map_or(0, |ix| {
+                    ix + self.content[ix..].chars().next().unwrap().len_utf8()
+                });
+            let word = &self.content[start..r.start];
+            if word.len() >= 2
+                && (start == 0
+                    || self.content[..start]
+                        .chars()
+                        .next_back()
+                        .is_some_and(char::is_whitespace))
+                && let Some(value) = spelling::correction(word)
+            {
+                r.start = start;
+                corrected = Some(format!("{value}{text}"));
+            }
+        }
+        let text = corrected.as_deref().unwrap_or(text);
+        let previous_command = self
+            .inline_commands
+            .then(|| Command::leading(&self.content))
+            .flatten();
+        let normalized = self.normalized(text);
+        if self.code.is_some() && !self.accept_code_edit(&r, &normalized, cx) {
+            return;
+        }
+        let mut normalized = normalized.into_owned();
+        if let Some(limit) = self.max_chars {
+            let remaining = limit.saturating_sub(
+                self.content[..r.start].encode_utf16().count()
+                    + self.content[r.end..].encode_utf16().count(),
+            );
+            normalized = limit_utf16(&normalized, remaining);
+        }
+        self.record_undo();
+        let text = bounded(
+            &normalized,
+            (if self.code.is_some() {
+                monocode_core::files::document::MAX_TEXT_BYTES
+            } else {
+                MAX_BYTES
+            })
+            .saturating_sub(self.content.len() - (r.end - r.start)),
+        );
+        // Committing IME text was recorded when composition began.
+        if self.code.is_none() && self.marked.is_none() && (!r.is_empty() || !text.is_empty()) {
+            let kind = edit_history::EditHistory::kind(
+                &r,
+                text,
+                self.edit_step || corrected.is_some(),
+                self.char_delete,
+            );
+            let before = self.snapshot();
+            self.record_edit(
+                before,
+                &r,
+                kind,
+                r.start + text.len(),
+                std::time::Instant::now(),
+            );
+        }
+        self.map_code_folds(&r, text.len());
+        self.content = format!(
+            "{}{}{}",
+            &self.content[..r.start],
+            text,
+            &self.content[r.end..]
+        )
+        .into();
+        let end = r.start + text.len();
+        self.code_changed(Some((r.clone(), text.len())));
+        self.selection = end..end;
+        self.reversed = false;
+        let was_composing = self.marked.take().is_some();
+        self.composition_ended(was_composing);
+        self.command_removed(previous_command, cx);
+        cx.emit(Changed);
+        cx.notify();
+    }
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        r: Option<Range<usize>>,
+        text: &str,
+        selection: Option<Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.read_only {
+            return;
+        }
+        self.user_edits += 1;
+        self.manual_scroll = false;
+        self.reveal_pending = self.reveal_in_parent;
+        let r = self.replacement_range(r);
+        let normalized = self.normalized(text);
+        if self.code.is_some() && !self.accept_code_edit(&r, &normalized, cx) {
+            return;
+        }
+        let mut normalized = normalized.into_owned();
+        if let Some(limit) = self.max_chars {
+            let remaining = limit.saturating_sub(
+                self.content[..r.start].encode_utf16().count()
+                    + self.content[r.end..].encode_utf16().count(),
+            );
+            normalized = limit_utf16(&normalized, remaining);
+        }
+        self.record_undo();
+        let text = bounded(
+            &normalized,
+            (if self.code.is_some() {
+                monocode_core::files::document::MAX_TEXT_BYTES
+            } else {
+                MAX_BYTES
+            })
+            .saturating_sub(self.content.len() - (r.end - r.start)),
+        );
+        // A composition is one undo step, taken as it begins.
+        if self.code.is_none() && self.marked.is_none() {
+            let before = self.snapshot();
+            self.record_edit(
+                before,
+                &r,
+                edit_history::EditKind::Other,
+                r.start + text.len(),
+                std::time::Instant::now(),
+            );
+        }
+        self.map_code_folds(&r, text.len());
+        self.content = format!(
+            "{}{}{}",
+            &self.content[..r.start],
+            text,
+            &self.content[r.end..]
+        )
+        .into();
+        let text = text.to_owned();
+        self.code_changed(Some((r.clone(), text.len())));
+        let was_composing = self.marked.is_some();
+        self.marked = (!text.is_empty()).then_some(r.start..r.start + text.len());
+        self.composition_ended(was_composing);
+        let selection = selection
+            .map(|s| r.start + from16(&text, s.start)..r.start + from16(&text, s.end))
+            .unwrap_or(r.start + text.len()..r.start + text.len());
+        self.selection = self.clip_range(selection);
+        self.reversed = false;
+        cx.emit(Changed);
+        cx.notify();
+    }
+    fn bounds_for_range(
+        &mut self,
+        r: Range<usize>,
+        _: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let r = self.range8(r);
+        let origin =
+            self.bounds?.origin + self.position(r.start) - point(self.scroll_x, self.scroll_y);
+        Some(Bounds::new(origin, size(px(2.), self.line_height())))
+    }
+    fn character_index_for_point(
+        &mut self,
+        p: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        Some(self.to16(self.mouse_index(p)))
+    }
+}
+fn limit_utf16(text: &str, units: usize) -> String {
+    let mut used = 0;
+    text.chars()
+        .take_while(|c| {
+            used += c.len_utf16();
+            used <= units
+        })
+        .collect()
+}
+fn bounded(text: &str, max: usize) -> &str {
+    let mut n = max.min(text.len());
+    while !text.is_char_boundary(n) {
+        n -= 1;
+    }
+    &text[..n]
+}
+
+struct InputElement {
+    input: Entity<Input>,
+}
+/// Horizontal room a highlight chip takes beyond its glyphs, in pixels.
+const CHIP_PAD: f32 = 2.;
+struct PaintState {
+    lines: Vec<WrappedLine>,
+    scroll: Point<Pixels>,
+    layout: DisplayLayout,
+    /// Chip highlights in display offsets.
+    chips: Vec<HighlightRun>,
+}
+impl IntoElement for InputElement {
+    type Element = Self;
+    fn into_element(self) -> Self {
+        self
+    }
+}
+impl Element for InputElement {
+    type RequestLayoutState = ();
+    type PrepaintState = PaintState;
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        let i = self.input.read(cx);
+        if i.single_line || i.content.is_empty() {
+            style.size.height = px(i.height).into();
+            return (w.request_layout(style, [], cx), ());
+        }
+        // Grow with the wrapped draft, like the auto-resizing textarea.
+        let (text, _) = i.display_text();
+        let font_size = px(i.font_size);
+        let (line_height, min_height, max_height) = (i.line_height, i.min_height, i.max_height);
+        let font = w.text_style().font();
+        let layout = w.request_measured_layout(style, move |known, available, w, _| {
+            let width = known.width.or(match available.width {
+                AvailableSpace::Definite(width) => Some(width),
+                _ => None,
+            });
+            let run = TextRun {
+                len: text.len(),
+                font: font.clone(),
+                color: Hsla::default(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let height = w
+                .text_system()
+                .shape_text(text.clone(), font_size, &[run], width, None)
+                .map(|lines| {
+                    lines
+                        .iter()
+                        .map(|line| line.size(px(line_height)).height)
+                        .fold(px(0.), |a, b| a + b)
+                })
+                .unwrap_or_default();
+            size(
+                width.unwrap_or_default(),
+                height.max(px(min_height)).min(px(max_height)),
+            )
+        });
+        (layout, ())
+    }
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        w: &mut Window,
+        cx: &mut App,
+    ) -> PaintState {
+        // Refresh the cached chip runs first; this is a no-op unless the content changed.
+        if self.input.read(cx).highlighter.is_some() {
+            self.input.update(cx, |input, _| {
+                input.highlight_runs();
+            });
+        }
+        let i = self.input.read(cx);
+        let style = w.text_style();
+        let placeholder = i.content.is_empty();
+        let (text, layout) = i.display_text();
+        let command = layout.command;
+        let run = TextRun {
+            len: text.len(),
+            font: style.font(),
+            color: match (placeholder, i.placeholder_alpha) {
+                // Re-ink every paint so a theme switch never strands the
+                // placeholder in the previous theme's color.
+                (true, Some(alpha)) => crate::theme::content(alpha),
+                // `.composer-field::placeholder`: content ink at 40%.
+                (true, None) if !i.single_line => crate::theme::content(0.4),
+                _ => style.color,
+            },
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let to_display = |at| layout.to_display(at);
+        // Mentions read as plain ink beside their icon; other tokens take the accent.
+        let highlights: Vec<_> = if placeholder {
+            Vec::new()
+        } else {
+            i.composer_tokens
+                .iter()
+                .filter(|range| {
+                    range.end <= i.content.len()
+                        && i.content.is_char_boundary(range.start)
+                        && i.content.is_char_boundary(range.end)
+                })
+                .map(|range| {
+                    let mention = layout.mentions.iter().any(|(at, _)| *at == range.start);
+                    (to_display(range.start)..to_display(range.end), mention)
+                })
+                .collect()
+        };
+        let chips: Vec<_> = if placeholder {
+            Vec::new()
+        } else {
+            i.highlight_runs
+                .iter()
+                .map(|run| HighlightRun {
+                    range: to_display(run.range.start)..to_display(run.range.end),
+                    ink: run.ink,
+                    dim: run.dim,
+                })
+                .collect()
+        };
+        let marked = i
+            .marked
+            .as_ref()
+            .map(|range| to_display(range.start)..to_display(range.end));
+        let links: Vec<_> = if placeholder {
+            Vec::new()
+        } else {
+            i.link_ranges()
+                .into_iter()
+                .map(|(range, _)| to_display(range.start)..to_display(range.end))
+                .collect()
+        };
+        let hovered_link = i
+            .hovered_link
+            .as_ref()
+            .map(|range| to_display(range.start)..to_display(range.end));
+        let mut boundaries = vec![0, text.len()];
+        for range in highlights
+            .iter()
+            .map(|(range, _)| range)
+            .chain(marked.iter())
+            .chain(links.iter())
+            .chain(chips.iter().map(|run| &run.range))
+        {
+            boundaries.extend([range.start, range.end]);
+        }
+        for chip in &chips {
+            boundaries.extend([
+                chip.range.start + chip.dim,
+                chip.range.end.saturating_sub(chip.dim),
+            ]);
+        }
+        if let Some(command) = command {
+            boundaries.extend([command.icon_range().end, command.name_range().end]);
+        }
+        boundaries.sort_unstable();
+        boundaries.dedup();
+        let runs: Vec<_> = boundaries
+            .windows(2)
+            .filter(|pair| pair[0] < pair[1])
+            .map(|pair| {
+                let at = pair[0];
+                let color = if command.is_some_and(|c| c.icon_range().contains(&at)) {
+                    crate::theme::content(0.)
+                } else if let Some(command) = command.filter(|c| c.name_range().contains(&at)) {
+                    command.mode.color()
+                } else if let Some((_, mention)) =
+                    highlights.iter().find(|(range, _)| range.contains(&at))
+                {
+                    if *mention {
+                        crate::theme::content(1.)
+                    } else {
+                        crate::theme::accent_color()
+                    }
+                } else if links.iter().any(|range| range.contains(&at)) {
+                    crate::theme::accent_color()
+                } else if let Some(chip) = chips.iter().find(|run| run.range.contains(&at)) {
+                    let mut ink = (chip.ink)();
+                    // The braces stay in the text and in every offset, only fainter.
+                    if at < chip.range.start + chip.dim || at >= chip.range.end - chip.dim {
+                        ink.a *= 0.5;
+                    }
+                    ink
+                } else {
+                    run.color
+                };
+                TextRun {
+                    len: pair[1] - at,
+                    color,
+                    underline: marked
+                        .as_ref()
+                        .filter(|range| range.contains(&at))
+                        .map(|_| UnderlineStyle {
+                            color: Some(style.color),
+                            thickness: px(1.),
+                            wavy: false,
+                        })
+                        .or_else(|| {
+                            hovered_link
+                                .as_ref()
+                                .filter(|range| range.contains(&at))
+                                .map(|_| UnderlineStyle {
+                                    color: Some(color),
+                                    thickness: px(1.),
+                                    wavy: false,
+                                })
+                        }),
+                    ..run.clone()
+                }
+            })
+            .collect();
+        let lines: Vec<_> = w
+            .text_system()
+            .shape_text(
+                text,
+                px(i.font_size),
+                &runs,
+                (!i.single_line).then_some(bounds.size.width),
+                None,
+            )
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        // Compute caret position against the new layout before choosing scroll.
+        let cursor = to_display(i.cursor());
+        let mut base = 0;
+        let mut y = px(0.);
+        let line_height = i.line_height();
+        let mut caret = point(px(0.), px(0.));
+        for line in &lines {
+            if cursor <= base + line.len() {
+                caret = line
+                    .position_for_index(cursor - base, line_height)
+                    .unwrap_or_default()
+                    + point(px(0.), y);
+                break;
+            }
+            base += line.len() + 1;
+            y += line.size(line_height).height;
+        }
+        // Single-line fields never wrap or scroll vertically. In particular,
+        // a line taller than its viewport used to alternate between 0 and 2 px
+        // on every repaint, making even the empty placeholder visibly jump.
+        let scroll_y = if i.manual_scroll {
+            i.scroll_y
+        } else if i.single_line || caret.y < i.scroll_y {
+            caret.y
+        } else if caret.y + line_height > i.scroll_y + bounds.size.height {
+            caret.y + line_height - bounds.size.height
+        } else {
+            i.scroll_y
+        };
+        let scroll_x = if !i.single_line || placeholder {
+            px(0.)
+        } else if caret.x < i.scroll_x {
+            caret.x
+        } else if caret.x + px(2.) > i.scroll_x + bounds.size.width {
+            (caret.x + px(2.) - bounds.size.width).max(px(0.))
+        } else {
+            i.scroll_x
+        };
+        let pending = i.reveal_pending;
+        let reveal = pending && i.focus.is_focused(w);
+        if reveal {
+            w.request_autoscroll(Bounds::new(
+                bounds.origin + caret - point(scroll_x, scroll_y + px(8.)),
+                size(px(2.), line_height + px(16.)),
+            ));
+        }
+        // Consume the request once. Repainting or manually scrolling a focused
+        // document must not keep snapping back to its last caret position.
+        if pending {
+            self.input
+                .update(cx, |input, _| input.reveal_pending = false);
+        }
+        PaintState {
+            lines,
+            scroll: point(scroll_x, scroll_y),
+            layout,
+            chips,
+        }
+    }
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        state: &mut PaintState,
+        w: &mut Window,
+        cx: &mut App,
+    ) {
+        paint_drag_listener(&self.input, w, cx);
+        let i = self.input.read(cx);
+        let focus = i.focus.clone();
+        let to_display = |at| state.layout.to_display(at);
+        let selection = to_display(i.selection.start)..to_display(i.selection.end);
+        let cursor = to_display(i.cursor());
+        let line_height = i.line_height();
+        let read_only = i.read_only && i.links;
+        let center_offset = if i.centered && i.single_line {
+            (bounds.size.width
+                - state
+                    .lines
+                    .first()
+                    .map(|line| line.size(line_height).width)
+                    .unwrap_or_default())
+            .max(px(0.))
+                / 2.
+        } else {
+            px(0.)
+        };
+        w.handle_input(
+            &focus,
+            ElementInputHandler::new(bounds, self.input.clone()),
+            cx,
+        );
+        #[cfg(any(test, feature = "test-support"))]
+        let mut painted: Vec<Bounds<Pixels>> = Vec::new();
+        w.with_content_mask(Some(ContentMask { bounds }), |w| {
+            let mut base = 0;
+            let x = bounds.left() - state.scroll.x + center_offset;
+            let mut y = bounds.top() - state.scroll.y;
+            for line in &state.lines {
+                let height = line.size(line_height).height;
+                if y + height >= bounds.top() && y < bounds.bottom() {
+                    for chip in &state.chips {
+                        let range = &chip.range;
+                        if range.end <= base || range.start > base + line.len() {
+                            continue;
+                        }
+                        let start = range.start.saturating_sub(base).min(line.len());
+                        let end = range.end.saturating_sub(base).min(line.len());
+                        let (Some(a), Some(b)) = (
+                            line.position_for_index(start, line_height),
+                            line.position_for_index(end, line_height),
+                        ) else {
+                            continue;
+                        };
+                        let ink = (chip.ink)();
+                        let (mut tint, mut edge) = (ink, ink);
+                        tint.a *= 0.12;
+                        edge.a *= 0.4;
+                        let mut sy = a.y;
+                        while sy <= b.y {
+                            let left = if sy == a.y { a.x } else { px(0.) };
+                            let right = if sy == b.y { b.x } else { bounds.size.width };
+                            // The chip sits a little outside the glyph run so its border never
+                            // touches the letters; the content mask clips it to the field.
+                            let pad = px(CHIP_PAD);
+                            let chip_bounds = Bounds::new(
+                                point(x + left - pad, y + sy + px(1.)),
+                                size((right - left).max(px(1.)) + pad * 2., line_height - px(2.)),
+                            );
+                            #[cfg(any(test, feature = "test-support"))]
+                            painted.push(chip_bounds);
+                            w.paint_quad(
+                                fill(chip_bounds, tint)
+                                    .corner_radii(px(3.))
+                                    .border_widths(px(1.))
+                                    .border_color(edge),
+                            );
+                            sy += line_height;
+                        }
+                    }
+                    let start = selection.start.saturating_sub(base).min(line.len());
+                    let end = selection.end.saturating_sub(base).min(line.len());
+                    if start < end {
+                        let a = line
+                            .position_for_index(start, line_height)
+                            .unwrap_or_default();
+                        let b = line
+                            .position_for_index(end, line_height)
+                            .unwrap_or_default();
+                        let mut sy = a.y;
+                        while sy <= b.y {
+                            let left = if sy == a.y { a.x } else { px(0.) };
+                            let right = if sy == b.y { b.x } else { bounds.size.width };
+                            w.paint_quad(fill(
+                                Bounds::new(
+                                    point(x + left, y + sy),
+                                    size((right - left).max(px(1.)), line_height),
+                                ),
+                                crate::theme::text_selection(),
+                            ));
+                            sy += line_height;
+                        }
+                    }
+                    let _ = line.paint(point(x, y), line_height, TextAlign::Left, None, w, cx);
+                    for (source, icon) in &state.layout.mentions {
+                        let at = to_display(*source);
+                        if at < base || at >= base + line.len() {
+                            continue;
+                        }
+                        // Centered in the em blank; the thin blank after it is the gap.
+                        let (Some(a), Some(b)) = (
+                            line.position_for_index(at - base, line_height),
+                            line.position_for_index(at + mention::ICON_LEN - base, line_height),
+                        ) else {
+                            continue;
+                        };
+                        let side = px(mention::ICON_SIDE);
+                        let icon_bounds = Bounds::new(
+                            point(
+                                x + (a.x + b.x.max(a.x)) / 2. - side / 2.,
+                                y + a.y + (line_height - side) / 2.,
+                            ),
+                            size(side, side),
+                        );
+                        match icon {
+                            MentionIcon::File(asset) => {
+                                if let Some(Ok(image)) = w.use_asset::<ImgResourceLoader>(
+                                    &Resource::Embedded(asset.clone()),
+                                    cx,
+                                ) {
+                                    let _ = w.paint_image(
+                                        bounds,
+                                        icon_bounds,
+                                        Default::default(),
+                                        image,
+                                        0,
+                                        false,
+                                    );
+                                }
+                            }
+                            MentionIcon::Note
+                            | MentionIcon::Workflow
+                            | MentionIcon::Today
+                            | MentionIcon::Account => {
+                                let _ = w.paint_svg(
+                                    icon_bounds,
+                                    match icon {
+                                        MentionIcon::Note => "note",
+                                        MentionIcon::Today => "check-circle",
+                                        MentionIcon::Account => "account-user",
+                                        _ => "git-branch",
+                                    }
+                                    .into(),
+                                    None,
+                                    Default::default(),
+                                    crate::theme::accent_color(),
+                                    cx,
+                                );
+                            }
+                        }
+                    }
+                    if focus.is_focused(w)
+                        && !read_only
+                        && selection.is_empty()
+                        && cursor >= base
+                        && cursor <= base + line.len()
+                    {
+                        let p = line
+                            .position_for_index(cursor - base, line_height)
+                            .unwrap_or_default();
+                        w.paint_quad(fill(
+                            Bounds::new(point(x + p.x, y + p.y), size(px(1.5), line_height)),
+                            crate::theme::content(1.),
+                        ));
+                    }
+                }
+                base += line.len() + 1;
+                y += height;
+            }
+            if let Some(command) = state.layout.command {
+                let icon_bounds = Bounds::new(
+                    bounds.origin
+                        + point(
+                            -state.scroll.x,
+                            (line_height - px(14.)) / 2. - state.scroll.y,
+                        ),
+                    size(px(14.), px(14.)),
+                );
+                let _ = w.paint_svg(
+                    icon_bounds,
+                    command.mode.icon().into(),
+                    None,
+                    Default::default(),
+                    command.mode.color(),
+                    cx,
+                );
+            }
+        });
+        self.input.update(cx, |i, _| {
+            i.lines = std::mem::take(&mut state.lines);
+            i.bounds = Some(Bounds::new(
+                bounds.origin + point(center_offset, px(0.)),
+                bounds.size,
+            ));
+            i.scroll_x = state.scroll.x;
+            i.scroll_y = state.scroll.y;
+            #[cfg(any(test, feature = "test-support"))]
+            {
+                i.painted_chips = painted;
+            }
+        });
+    }
+}
+impl Render for Input {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("native-composer")
+            .relative()
+            .role(if self.single_line {
+                Role::TextInput
+            } else {
+                Role::MultilineTextInput
+            })
+            .aria_label(self.label.clone())
+            .aria_value(if self.secret {
+                "*".repeat(self.content.chars().count()).into()
+            } else {
+                self.content.clone()
+            })
+            .tab_index(0)
+            .w_full()
+            .min_w_0()
+            .key_context(if self.code.is_some() {
+                "Composer CodeEditor"
+            } else {
+                "Composer"
+            })
+            .when(self.code.is_some(), |d| {
+                d.h_full().font_family(crate::fonts::mono())
+            })
+            .track_focus(&self.focus)
+            .cursor(if self.code_rail_hovered() {
+                CursorStyle::Arrow
+            } else if self.hovered_link.is_some() {
+                CursorStyle::PointingHand
+            } else {
+                CursorStyle::IBeam
+            })
+            .on_action(cx.listener(Self::start_completion))
+            .on_action(cx.listener(Self::dismiss_completion))
+            .on_action(cx.listener(Self::fold))
+            .on_action(cx.listener(Self::unfold))
+            .on_action(cx.listener(Self::fold_all))
+            .on_action(cx.listener(Self::unfold_all))
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::redo))
+            .on_action(cx.listener(Self::indent))
+            .on_action(cx.listener(Self::outdent))
+            .on_scroll_wheel(cx.listener(Self::scroll))
+            .on_action(cx.listener(Self::backspace))
+            .on_action(cx.listener(Self::delete))
+            .on_action(cx.listener(Self::left))
+            .on_action(cx.listener(Self::right))
+            .on_action(cx.listener(Self::select_left))
+            .on_action(cx.listener(Self::select_right))
+            .on_action(cx.listener(Self::select_all))
+            .on_action(cx.listener(Self::select_up))
+            .on_action(cx.listener(Self::select_down))
+            .on_action(cx.listener(Self::home))
+            .on_action(cx.listener(Self::end))
+            .on_action(cx.listener(Self::select_home))
+            .on_action(cx.listener(Self::select_end))
+            .on_action(cx.listener(Self::document_start))
+            .on_action(cx.listener(Self::document_end))
+            .on_action(cx.listener(Self::select_document_start))
+            .on_action(cx.listener(Self::select_document_end))
+            .on_action(cx.listener(Self::word_left))
+            .on_action(cx.listener(Self::word_right))
+            .on_action(cx.listener(Self::select_word_left))
+            .on_action(cx.listener(Self::select_word_right))
+            .on_action(cx.listener(Self::delete_word_left))
+            .on_action(cx.listener(Self::delete_word_right))
+            .on_action(cx.listener(Self::delete_to_home))
+            .on_action(cx.listener(Self::delete_to_end))
+            .on_action(cx.listener(Self::up))
+            .on_action(cx.listener(Self::down))
+            .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::cut))
+            .on_action(cx.listener(Self::newline))
+            .on_action(cx.listener(Self::submit))
+            .on_action(cx.listener(Self::submit_secondary))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::open_context_menu))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !*hovered {
+                    this.blame_leave(cx);
+                    this.link_leave(cx);
+                }
+            }))
+            .child(if self.code.is_some() {
+                code::CodeElement { input: cx.entity() }.into_any_element()
+            } else {
+                InputElement { input: cx.entity() }.into_any_element()
+            })
+            .children(self.code_tooltip())
+            .children(self.completion_popup(cx))
+            .children(self.hunk_actions(cx))
+            .children(self.editing_menu(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[::core::prelude::v1::test]
+    fn mention_tokens_pick_their_file_icon() {
+        let asset = |token| match MentionIcon::of(token) {
+            Some(MentionIcon::File(asset)) => asset.to_string(),
+            Some(MentionIcon::Note) => "note".into(),
+            Some(MentionIcon::Workflow) => "git-branch".into(),
+            Some(MentionIcon::Today) => "check-circle".into(),
+            Some(MentionIcon::Account) => "account-user".into(),
+            None => String::new(),
+        };
+        assert_eq!(asset("@src/main.rs"), "mi/rust.svg");
+        assert_eq!(asset("@\"docs/My Notes.md\""), "mi/markdown.svg");
+        assert_eq!(asset("@note/todo"), "note");
+        assert_eq!(asset("@workflow/nightly"), "git-branch");
+        // Never inferred from the text: a real file under codex/ keeps its file icon.
+        assert_eq!(asset("@codex/main.rs"), "mi/rust.svg");
+        assert_eq!(asset("@today/clickup:42"), "check-circle");
+        assert_eq!(asset("/plan"), "");
+    }
+    #[::core::prelude::v1::test]
+    fn mention_slots_map_offsets_both_ways() {
+        let source = "see @a.rs and @b.md";
+        let layout = DisplayLayout {
+            command: None,
+            mentions: vec![(4, MentionIcon::Note), (14, MentionIcon::Note)],
+        };
+        let display = layout.apply(source.into());
+        assert_eq!(
+            display.as_ref(),
+            "see \u{2003}\u{2009}a.rs and \u{2003}\u{2009}b.md"
+        );
+        for at in 0..=source.len() {
+            assert_eq!(layout.to_source(layout.to_display(at)), at);
+        }
+        // Clicking inside a blank lands on the nearer side of its `@`.
+        assert_eq!(layout.to_source(4 + 3), 4);
+        assert_eq!(layout.to_source(4 + 6), 5);
+    }
+    #[::core::prelude::v1::test]
+    fn utf16_and_bounded_paste_respect_unicode() {
+        assert_eq!(from16("a🙂漢", 1), 1);
+        assert_eq!(from16("a🙂漢", 2), 1);
+        assert_eq!(from16("a🙂漢", 3), 5);
+        assert_eq!(bounded("🙂a", 3), "");
+    }
+}
+
+#[cfg(test)]
+mod native_input_tests {
+    use super::*;
+    use gpui::{TestAppContext, WindowBounds, WindowHandle, WindowOptions};
+
+    fn field(cx: &mut TestAppContext, single_line: bool) -> WindowHandle<Input> {
+        let window = cx.update(|cx| {
+            bind(cx);
+            crate::popover::bind(cx);
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(260.), px(100.)),
+                    ))),
+                    ..Default::default()
+                },
+                |_, cx| {
+                    cx.new(if single_line {
+                        Input::search
+                    } else {
+                        Input::new
+                    })
+                },
+            )
+            .unwrap()
+        });
+        window
+            .update(cx, |input, w, cx| w.focus(&input.focus, cx))
+            .unwrap();
+        cx.refresh().unwrap();
+        window
+    }
+    static SCANS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    fn counting(text: &str) -> Vec<HighlightRun> {
+        SCANS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        template_highlights(text)
+    }
+    #[gpui::test]
+    fn chips_are_painted_per_row_without_rescanning_and_only_when_opted_in(
+        cx: &mut TestAppContext,
+    ) {
+        let window = field(cx, false);
+        // No highlighter: nothing is computed, cached or painted.
+        replace(window, "a {{x.y}} b", cx);
+        cx.refresh().unwrap();
+        window
+            .update(cx, |i, _, _| {
+                assert!(i.highlighter.is_none());
+                assert!(i.highlight_runs.is_empty() && i.highlight_for.is_none());
+                assert!(i.painted_chips.is_empty());
+            })
+            .unwrap();
+        // Opted in: one chip, drawn a little wider than its glyphs.
+        window
+            .update(cx, |i, _, _| i.set_highlighter(counting))
+            .unwrap();
+        replace(window, "aa {{x.y}} b", cx);
+        cx.refresh().unwrap();
+        let scans = SCANS.load(std::sync::atomic::Ordering::SeqCst);
+        let (one, glyphs) = window
+            .update(cx, |i, _, _| {
+                (
+                    i.painted_chips.clone(),
+                    i.position(i.content.find("}}").unwrap() + 2).x - i.position(3).x,
+                )
+            })
+            .unwrap();
+        assert_eq!(one.len(), 1);
+        assert!(one[0].size.width > glyphs, "{:?} vs {glyphs:?}", one[0]);
+        // Repainting the same content never scans again.
+        for _ in 0..3 {
+            cx.refresh().unwrap();
+        }
+        assert_eq!(SCANS.load(std::sync::atomic::Ordering::SeqCst), scans);
+        // A long variable wraps inside the field: one rectangle per row it covers.
+        let long = format!("{{{{{}}}}}", "x".repeat(400));
+        replace(window, &long, cx);
+        cx.refresh().unwrap();
+        let rows = window
+            .update(cx, |i, _, _| i.painted_chips.clone())
+            .unwrap();
+        let mut ys: Vec<_> = rows.iter().map(|r| r.origin.y.as_f32() as i32).collect();
+        ys.dedup();
+        assert!(rows.len() >= 2 && ys.len() == rows.len(), "{rows:?}");
+    }
+    #[gpui::test]
+    fn context_menu_preserves_selection_copies_pastes_and_restores_focus(cx: &mut TestAppContext) {
+        let window = field(cx, false);
+        replace(window, "hello world", cx);
+        window
+            .update(cx, |input, _, cx| input.select_range(0..5, cx))
+            .unwrap();
+        cx.refresh().unwrap();
+        let position = window
+            .update(cx, |input, _, _| input.position(2) + point(px(0.), px(8.)))
+            .unwrap();
+        cx.update_window(window.into(), |_, w, cx| {
+            w.dispatch_event(
+                gpui::PlatformInput::MouseDown(MouseDownEvent {
+                    position,
+                    button: MouseButton::Right,
+                    modifiers: Default::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+        })
+        .unwrap();
+        cx.refresh().unwrap();
+        window
+            .update(cx, |input, _, _| {
+                assert!(input.context_menu.is_some());
+                assert_eq!(input.selection, 0..5);
+                assert!(!input.selecting);
+            })
+            .unwrap();
+        // Undo, Redo, Cut, Copy, Paste. Exercise the real menu's keyboard path.
+        cx.simulate_keystrokes(window.into(), "down down down enter");
+        cx.run_until_parked();
+        window
+            .update(cx, |input, w, cx| {
+                assert!(input.context_menu.is_none());
+                assert!(input.focus.is_focused(w));
+                assert_eq!(
+                    cx.read_from_clipboard().unwrap().text().as_deref(),
+                    Some("hello")
+                );
+                assert_eq!(input.content.as_ref(), "hello world");
+                cx.write_to_clipboard(ClipboardItem::new_string("replacement".into()));
+                input.open_context_menu(
+                    &MouseDownEvent {
+                        position,
+                        button: MouseButton::Right,
+                        ..Default::default()
+                    },
+                    w,
+                    cx,
+                );
+            })
+            .unwrap();
+        cx.refresh().unwrap();
+        cx.simulate_keystrokes(window.into(), "down down down down enter");
+        cx.run_until_parked();
+        window
+            .update(cx, |input, w, _| {
+                assert_eq!(input.content.as_ref(), "replacement world");
+                assert!(input.focus.is_focused(w));
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn context_menu_moves_caret_outside_selection_and_escape_preserves_text(
+        cx: &mut TestAppContext,
+    ) {
+        let window = field(cx, true);
+        replace(window, "hello world", cx);
+        window
+            .update(cx, |input, w, cx| {
+                input.select_range(0..2, cx);
+                input.open_context_menu(
+                    &MouseDownEvent {
+                        position: input.position(8) + point(px(0.), px(8.)),
+                        button: MouseButton::Right,
+                        ..Default::default()
+                    },
+                    w,
+                    cx,
+                );
+                assert_eq!(input.selection, 8..8);
+            })
+            .unwrap();
+        cx.refresh().unwrap();
+        cx.simulate_keystrokes(window.into(), "escape");
+        cx.run_until_parked();
+        window
+            .update(cx, |input, w, _| {
+                assert!(input.context_menu.is_none());
+                assert!(input.focus.is_focused(w));
+                assert_eq!(input.content.as_ref(), "hello world");
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn bounded_textarea_wheel_scroll_survives_repaint_and_typing_reveals_caret(
+        cx: &mut TestAppContext,
+    ) {
+        let window = field(cx, false);
+        window
+            .update(cx, |input, _, cx| {
+                input.height = 60.;
+                input.min_height = 60.;
+                input.max_height = 60.;
+                input.set_text("Read each line of these instructions.\n".repeat(30), cx);
+            })
+            .unwrap();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        let (before, position) = window
+            .update(visual, |input, _, _| {
+                (input.scroll_y, input.bounds.unwrap().center())
+            })
+            .unwrap();
+        assert!(before > px(80.));
+        visual.simulate_event(gpui::ScrollWheelEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(80.))),
+            modifiers: Default::default(),
+            touch_phase: gpui::TouchPhase::Moved,
+        });
+        visual.run_until_parked();
+        let scrolled = window
+            .update(visual, |input, _, _| {
+                assert!(input.manual_scroll);
+                input.scroll_y
+            })
+            .unwrap();
+        assert!(scrolled < before);
+        window.update(visual, |_, _, cx| cx.notify()).unwrap();
+        visual.run_until_parked();
+        assert_eq!(
+            window.update(visual, |input, _, _| input.scroll_y).unwrap(),
+            scrolled
+        );
+        visual.simulate_input("Additional instruction");
+        visual.run_until_parked();
+        window
+            .update(visual, |input, _, _| {
+                assert!(!input.manual_scroll);
+                assert!(input.scroll_y > scrolled);
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn field_limits_and_disabled_editing_preserve_text(cx: &mut TestAppContext) {
+        let window = field(cx, true);
+        window
+            .update(cx, |input, _, _| input.set_max_chars(48))
+            .unwrap();
+        replace(window, &format!("{}🙂🙂", "a".repeat(45)), cx);
+        window
+            .update(cx, |input, _, _| {
+                assert_eq!(input.content.encode_utf16().count(), 47);
+                input.set_read_only(true);
+            })
+            .unwrap();
+        replace(window, "must not replace while signing in", cx);
+        window
+            .update(cx, |input, _, _| {
+                assert_eq!(input.content.encode_utf16().count(), 47)
+            })
+            .unwrap();
+    }
+    fn replace(window: WindowHandle<Input>, text: &str, cx: &mut TestAppContext) {
+        window
+            .update(cx, |input, w, cx| {
+                input.select_all(&SelectAll, w, cx);
+                input.replace_text_in_range(None, text, w, cx);
+            })
+            .unwrap();
+        cx.refresh().unwrap();
+    }
+    fn selected(input: &Entity<Input>, cx: &TestAppContext) -> String {
+        input.read_with(cx, |i, _| i.content[i.selection.clone()].to_string())
+    }
+
+    #[gpui::test]
+    fn inline_commands_preserve_text_geometry_wrapping_and_clipboard(cx: &mut TestAppContext) {
+        let window = field(cx, false);
+        let input = window.root(cx).unwrap();
+        window
+            .update(cx, |i, _, cx| i.enable_inline_commands(cx))
+            .unwrap();
+        for (name, icon) in [
+            ("plan", "ai-idea"),
+            ("operator", "cursor-magic"),
+            ("orchestrator", "share"),
+        ] {
+            let text = format!(
+                "/{name} café 🙂\nA long prompt that wraps across several visual lines and keeps the full input width."
+            );
+            replace(window, &text, cx);
+            input.read_with(cx, |i, _| {
+                let layout = i.command_layout().unwrap();
+                assert_eq!(layout.mode.icon(), icon);
+                assert!(i.position(1).x >= px(14.));
+                assert_eq!(i.position(name.len() + 2).y, px(0.));
+                assert!(i.has_message_text());
+                for (at, _) in text.char_indices().skip(1) {
+                    assert_eq!(i.index(i.position(at)), at, "{name}: offset {at}");
+                }
+                let next_line = text.find('\n').unwrap() + 1;
+                assert_eq!(i.position(next_line).x, px(0.));
+                assert!(!i.lines[1].wrap_boundaries().is_empty());
+            });
+            cx.simulate_keystrokes(
+                window.into(),
+                if cfg!(target_os = "macos") {
+                    "cmd-a cmd-c"
+                } else {
+                    "ctrl-a ctrl-c"
+                },
+            );
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().as_deref(),
+                Some(text.as_str())
+            );
+        }
+        replace(window, "/plan ", cx);
+        assert!(!input.read_with(cx, |i, _| i.has_message_text()));
+        replace(window, "/ plan", cx);
+        assert!(input.read_with(cx, |i, _| i.command_layout().is_none()
+            && i.has_message_text()));
+    }
+
+    #[gpui::test]
+    fn retained_inline_mode_keeps_placeholder_caret_and_ime_in_sync(cx: &mut TestAppContext) {
+        let window = field(cx, false);
+        let input = window.root(cx).unwrap();
+        window
+            .update(cx, |i, _, cx| {
+                i.enable_inline_commands(cx);
+                i.selected_command(Some(Command::Plan), cx);
+            })
+            .unwrap();
+        cx.refresh().unwrap();
+        input.read_with(cx, |i, _| {
+            assert!(i.content.is_empty());
+            assert!(i.position(0).x > px(14.));
+            assert_eq!(i.index(i.position(0)), 0);
+            assert!(!i.has_message_text());
+        });
+        window
+            .update(cx, |i, w, cx| {
+                i.replace_and_mark_text_in_range(None, "日本", Some(2..2), w, cx);
+            })
+            .unwrap();
+        cx.refresh().unwrap();
+        input.read_with(cx, |i, _| {
+            assert!(i.is_composing());
+            assert_eq!(i.index(i.position("日本".len())), "日本".len());
+        });
+        window
+            .update(cx, |i, w, cx| {
+                i.replace_text_in_range(None, "日本語", w, cx);
+                assert_eq!(i.content.as_ref(), "日本語");
+                assert_eq!(i.take(cx).as_deref(), Some("日本語"));
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn inserting_at_the_caret_keeps_composing_text_and_places_the_caret(cx: &mut TestAppContext) {
+        let window = field(cx, false);
+        let input = window.root(cx).unwrap();
+        window
+            .update(cx, |i, w, cx| {
+                i.replace_and_mark_text_in_range(None, "日本", Some(2..2), w, cx);
+                i.insert_at_cursor("{{item.}}", 2, w, cx);
+            })
+            .unwrap();
+        input.read_with(cx, |i, _| {
+            assert!(!i.is_composing());
+            assert_eq!(i.content.as_ref(), "日本{{item.}}");
+            assert_eq!(i.selection, i.content.len() - 2..i.content.len() - 2);
+        });
+    }
+
+    #[gpui::test]
+    fn keyboard_selection_dispatches_in_search_and_composer(cx: &mut TestAppContext) {
+        let modifier = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        let word_modifier = if cfg!(target_os = "macos") {
+            "alt"
+        } else {
+            "ctrl"
+        };
+        let start = if cfg!(target_os = "macos") {
+            "cmd-left"
+        } else {
+            "home"
+        };
+        let end = if cfg!(target_os = "macos") {
+            "cmd-right"
+        } else {
+            "end"
+        };
+        let select_start = if cfg!(target_os = "macos") {
+            "cmd-shift-left"
+        } else {
+            "shift-home"
+        };
+        let select_end = if cfg!(target_os = "macos") {
+            "cmd-shift-right"
+        } else {
+            "shift-end"
+        };
+        for single_line in [true, false] {
+            let window = field(cx, single_line);
+            let input = window.root(cx).unwrap();
+            replace(window, "alpha café omega", cx);
+            cx.simulate_keystrokes(window.into(), select_start);
+            assert_eq!(selected(&input, cx), "alpha café omega");
+            assert!(input.read_with(cx, |i, _| i.reversed));
+            cx.simulate_keystrokes(
+                window.into(),
+                &format!("right {word_modifier}-shift-left {modifier}-c"),
+            );
+            assert_eq!(selected(&input, cx), "omega");
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().as_deref(),
+                Some("omega")
+            );
+            cx.simulate_keystrokes(
+                window.into(),
+                &format!("{start} shift-right shift-left {select_end}"),
+            );
+            assert_eq!(selected(&input, cx), "alpha café omega");
+            assert!(!input.read_with(cx, |i, _| i.reversed));
+            cx.simulate_keystrokes(window.into(), &format!("{end} {word_modifier}-backspace"));
+            assert_eq!(
+                input.read_with(cx, |i, _| i.content.to_string()),
+                "alpha café "
+            );
+            replace(window, "café e\u{301}🙂", cx);
+            cx.simulate_keystrokes(window.into(), "shift-left shift-left");
+            assert_eq!(selected(&input, cx), "e\u{301}🙂");
+            cx.simulate_input(window.into(), "X");
+            assert_eq!(input.read_with(cx, |i, _| i.content.to_string()), "café X");
+        }
+    }
+
+    fn text(input: &Entity<Input>, cx: &TestAppContext) -> String {
+        input.read_with(cx, |i, _| i.content.to_string())
+    }
+    fn caret(input: &Entity<Input>, cx: &TestAppContext) -> Range<usize> {
+        input.read_with(cx, |i, _| i.selection.clone())
+    }
+    fn undo_keys() -> (&'static str, &'static str) {
+        if cfg!(target_os = "macos") {
+            ("cmd-z", "cmd-shift-z")
+        } else {
+            ("ctrl-z", "ctrl-y")
+        }
+    }
+
+    #[gpui::test]
+    fn undo_after_select_all_and_delete_restores_text_and_selection(cx: &mut TestAppContext) {
+        let (undo, redo) = undo_keys();
+        let select_all = if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        };
+        let window = field(cx, false);
+        let input = window.root(cx).unwrap();
+        cx.simulate_keystrokes(window.into(), "h a l f space t y p e d");
+        assert_eq!(text(&input, cx), "half typed");
+        cx.simulate_keystrokes(window.into(), &format!("{select_all} backspace"));
+        assert_eq!(text(&input, cx), "");
+        cx.simulate_keystrokes(window.into(), undo);
+        assert_eq!(text(&input, cx), "half typed");
+        assert_eq!(
+            caret(&input, cx),
+            0..10,
+            "the selection comes back with the text"
+        );
+        cx.simulate_keystrokes(window.into(), redo);
+        assert_eq!(text(&input, cx), "");
+        if !cfg!(target_os = "macos") {
+            cx.simulate_keystrokes(window.into(), "ctrl-z ctrl-shift-z");
+            assert_eq!(text(&input, cx), "", "Ctrl+Shift+Z also redoes");
+        }
+    }
+
+    #[gpui::test]
+    fn typing_coalesces_into_word_steps_and_new_edits_clear_redo(cx: &mut TestAppContext) {
+        let (undo, redo) = undo_keys();
+        let window = field(cx, false);
+        let input = window.root(cx).unwrap();
+        cx.simulate_keystrokes(window.into(), "h i space t h e r e");
+        cx.simulate_keystrokes(window.into(), undo);
+        assert_eq!(text(&input, cx), "hi ", "one step undoes the last word");
+        assert_eq!(caret(&input, cx), 3..3);
+        cx.simulate_keystrokes(window.into(), undo);
+        assert_eq!(text(&input, cx), "");
+        cx.simulate_keystrokes(window.into(), undo);
+        assert_eq!(text(&input, cx), "", "nothing older to undo");
+        cx.simulate_keystrokes(window.into(), redo);
+        assert_eq!(text(&input, cx), "hi ");
+        cx.simulate_keystrokes(window.into(), "x");
+        assert_eq!(text(&input, cx), "hi x");
+        cx.simulate_keystrokes(window.into(), redo);
+        assert_eq!(text(&input, cx), "hi x", "a new edit cleared redo");
+        // A paste is a step of its own even right after typing.
+        cx.write_to_clipboard(ClipboardItem::new_string("PASTE".into()));
+        let paste = if cfg!(target_os = "macos") {
+            "cmd-v"
+        } else {
+            "ctrl-v"
+        };
+        cx.simulate_keystrokes(window.into(), paste);
+        assert_eq!(text(&input, cx), "hi xPASTE");
+        cx.simulate_keystrokes(window.into(), undo);
+        assert_eq!(text(&input, cx), "hi x");
+    }
+
+    fn with_history(cx: &mut TestAppContext, prompts: &[&str]) -> WindowHandle<Input> {
+        let window = field(cx, false);
+        let prompts: Vec<String> = prompts.iter().map(|p| p.to_string()).collect();
+        window
+            .update(cx, |input, _, _| {
+                input.set_prompt_history(Box::new(move |_| recall_order(prompts.clone())))
+            })
+            .unwrap();
+        window
+    }
+
+    #[gpui::test]
+    fn up_and_down_walk_prompt_history_and_restore_the_draft(cx: &mut TestAppContext) {
+        let window = with_history(cx, &["first", "second", "second", "third"]);
+        let input = window.root(cx).unwrap();
+        cx.simulate_keystrokes(window.into(), "d r a f t left");
+        cx.simulate_keystrokes(window.into(), "up");
+        assert_eq!(text(&input, cx), "third");
+        cx.simulate_keystrokes(window.into(), "up");
+        assert_eq!(text(&input, cx), "second");
+        cx.simulate_keystrokes(window.into(), "up");
+        assert_eq!(
+            text(&input, cx),
+            "first",
+            "consecutive duplicates are one entry"
+        );
+        cx.simulate_keystrokes(window.into(), "up");
+        assert_eq!(text(&input, cx), "first", "the oldest prompt stays");
+        // Editing a recalled entry leaves the history as it was.
+        cx.simulate_keystrokes(window.into(), "!");
+        assert_eq!(text(&input, cx), "first!");
+        cx.simulate_keystrokes(window.into(), "down");
+        assert_eq!(text(&input, cx), "second");
+        cx.simulate_keystrokes(window.into(), "down down");
+        assert_eq!(text(&input, cx), "draft", "the unsent draft comes back");
+        assert_eq!(caret(&input, cx), 4..4, "with its caret");
+        assert!(!input.read_with(cx, |i, _| i.browsing_prompt_history()));
+        cx.simulate_keystrokes(window.into(), "down");
+        assert_eq!(text(&input, cx), "draft");
+        cx.simulate_keystrokes(window.into(), "up up");
+        assert_eq!(text(&input, cx), "second", "history was not edited");
+        // A recall is its own undo step.
+        let (undo, _) = undo_keys();
+        cx.simulate_keystrokes(window.into(), undo);
+        assert_eq!(text(&input, cx), "third");
+    }
+
+    #[gpui::test]
+    fn undo_and_redo_end_prompt_history_browsing(cx: &mut TestAppContext) {
+        let (undo, redo) = undo_keys();
+        let window = with_history(cx, &["older", "newer"]);
+        let input = window.root(cx).unwrap();
+        cx.simulate_keystrokes(window.into(), "d r a f t");
+        cx.simulate_keystrokes(window.into(), "up");
+        assert_eq!(text(&input, cx), "newer");
+        cx.simulate_keystrokes(window.into(), undo);
+        assert_eq!(text(&input, cx), "draft");
+        assert!(!input.read_with(cx, |i, _| i.browsing_prompt_history()));
+        // Down does not jump back to a stale draft.
+        cx.simulate_keystrokes(window.into(), "down");
+        assert_eq!(text(&input, cx), "draft");
+        cx.simulate_keystrokes(window.into(), redo);
+        assert_eq!(text(&input, cx), "newer");
+        assert!(!input.read_with(cx, |i, _| i.browsing_prompt_history()));
+        // Up starts a fresh walk from the most recent prompt.
+        cx.simulate_keystrokes(window.into(), "up");
+        assert_eq!(text(&input, cx), "newer");
+        cx.simulate_keystrokes(window.into(), "up");
+        assert_eq!(text(&input, cx), "older");
+    }
+
+    #[gpui::test]
+    fn a_cancelled_composition_leaves_no_undo_step(cx: &mut TestAppContext) {
+        let window = field(cx, false);
+        let input = window.root(cx).unwrap();
+        cx.simulate_keystrokes(window.into(), "a b");
+        let steps = input.read_with(cx, |i, _| i.edits.can_undo());
+        assert!(steps);
+        window
+            .update(cx, |i, w, cx| {
+                i.replace_and_mark_text_in_range(None, "に", Some(1..1), w, cx);
+                i.replace_and_mark_text_in_range(None, "", None, w, cx);
+                i.unmark_text(w, cx);
+            })
+            .unwrap();
+        assert_eq!(text(&input, cx), "ab");
+        let (undo, _) = undo_keys();
+        cx.simulate_keystrokes(window.into(), undo);
+        assert_eq!(text(&input, cx), "", "undo skips the empty composition");
+        // A committed composition is still one step.
+        window
+            .update(cx, |i, w, cx| {
+                i.replace_and_mark_text_in_range(None, "に", Some(1..1), w, cx);
+                i.replace_text_in_range(None, "日", w, cx);
+            })
+            .unwrap();
+        assert_eq!(text(&input, cx), "日");
+        cx.simulate_keystrokes(window.into(), undo);
+        assert_eq!(text(&input, cx), "");
+    }
+
+    #[gpui::test]
+    fn secret_fields_keep_no_undo_or_prompt_history(cx: &mut TestAppContext) {
+        let (undo, _) = undo_keys();
+        let window = with_history(cx, &["sent"]);
+        let input = window.root(cx).unwrap();
+        cx.simulate_keystrokes(window.into(), "x");
+        window.update(cx, |i, _, _| i.set_secret(true)).unwrap();
+        assert!(
+            !input.read_with(cx, |i, _| i.edits.can_undo()),
+            "turning secret drops earlier steps"
+        );
+        cx.simulate_keystrokes(window.into(), "p w");
+        replace(window, "hunter2", cx);
+        assert!(!input.read_with(cx, |i, _| i.edits.can_undo()));
+        cx.simulate_keystrokes(window.into(), undo);
+        assert_eq!(text(&input, cx), "hunter2");
+        cx.simulate_keystrokes(window.into(), "up");
+        assert_eq!(text(&input, cx), "hunter2", "no recall in a secret field");
+        assert!(!input.read_with(cx, |i, _| i.browsing_prompt_history()));
+    }
+
+    #[gpui::test]
+    fn arrows_move_the_caret_off_the_edge_lines_of_a_multiline_prompt(cx: &mut TestAppContext) {
+        let window = with_history(cx, &["sent"]);
+        let input = window.root(cx).unwrap();
+        replace(window, "one\ntwo\nthree", cx);
+        cx.simulate_keystrokes(window.into(), "up");
+        assert_eq!(text(&input, cx), "one\ntwo\nthree");
+        assert!(caret(&input, cx).start < 8, "Up moved to the second line");
+        cx.simulate_keystrokes(window.into(), "up");
+        assert_eq!(text(&input, cx), "one\ntwo\nthree");
+        assert!(caret(&input, cx).start <= 3, "and then to the first");
+        cx.simulate_keystrokes(window.into(), "up");
+        assert_eq!(text(&input, cx), "sent", "Up on the first line recalls");
+        cx.simulate_keystrokes(window.into(), "down");
+        assert_eq!(text(&input, cx), "one\ntwo\nthree");
+        assert!(
+            caret(&input, cx).end <= 3,
+            "the draft keeps the caret it had"
+        );
+    }
+
+    #[gpui::test]
+    fn multiline_line_and_document_selection_preserve_the_anchor(cx: &mut TestAppContext) {
+        let window = field(cx, false);
+        let input = window.root(cx).unwrap();
+        replace(window, "first line\nsecond word\nlast line", cx);
+        let (start, end, select_start, select_end, doc_start, doc_end) =
+            if cfg!(target_os = "macos") {
+                (
+                    "cmd-left",
+                    "cmd-right",
+                    "cmd-shift-left",
+                    "cmd-shift-right",
+                    "cmd-up",
+                    "cmd-shift-down",
+                )
+            } else {
+                (
+                    "home",
+                    "end",
+                    "shift-home",
+                    "shift-end",
+                    "ctrl-home",
+                    "ctrl-shift-end",
+                )
+            };
+        cx.simulate_keystrokes(window.into(), &format!("{start} up {end} {select_start}"));
+        assert_eq!(selected(&input, cx), "second word");
+        cx.simulate_keystrokes(window.into(), &format!("left {select_end}"));
+        assert_eq!(selected(&input, cx), "second word");
+        cx.simulate_keystrokes(window.into(), "left shift-down");
+        assert_eq!(selected(&input, cx), "second word\n");
+        cx.simulate_keystrokes(window.into(), &format!("{doc_start} {doc_end}"));
+        assert_eq!(selected(&input, cx), "first line\nsecond word\nlast line");
+        replace(
+            window,
+            "A long composer line that wraps around the field width several times to check visual line selection.",
+            cx,
+        );
+        assert!(input.read_with(cx, |i, _| !i.lines[0].wrap_boundaries().is_empty()));
+        cx.simulate_keystrokes(window.into(), select_start);
+        let last_visual_line = selected(&input, cx);
+        assert!(
+            last_visual_line.ends_with("selection.")
+                && last_visual_line.len() < input.read_with(cx, |i, _| i.content.len())
+        );
+    }
+
+    #[gpui::test]
+    fn search_repaints_keep_placeholder_still_and_long_queries_scroll_horizontally(
+        cx: &mut TestAppContext,
+    ) {
+        let window = field(cx, true);
+        let input = window.root(cx).unwrap();
+        let bounds = input.read_with(cx, |i, _| i.bounds.unwrap());
+        for _ in 0..12 {
+            cx.refresh().unwrap();
+            input.read_with(cx, |i, _| {
+                assert_eq!(
+                    i.scroll_y,
+                    px(0.),
+                    "placeholder must stay on the same baseline"
+                );
+                assert_eq!(i.bounds.unwrap(), bounds);
+            });
+        }
+        replace(window, &"a long search query 🙂 ".repeat(20), cx);
+        input.read_with(cx, |i, _| {
+            assert_eq!(i.scroll_y, px(0.));
+            assert!(i.scroll_x > px(0.));
+            assert_eq!(i.lines.len(), 1);
+            assert!(i.lines[0].wrap_boundaries().is_empty());
+            let caret = i.position(i.cursor()).x - i.scroll_x;
+            assert!(caret >= px(0.) && caret < bounds.size.width);
+            let click = bounds.origin + point(px(30.), px(10.));
+            let at = i.mouse_index(click);
+            assert!(at > 0 && i.content.is_char_boundary(at));
+        });
+        cx.simulate_keystrokes(
+            window.into(),
+            if cfg!(target_os = "macos") {
+                "cmd-left"
+            } else {
+                "home"
+            },
+        );
+        cx.refresh().unwrap();
+        assert_eq!(input.read_with(cx, |i, _| i.scroll_x), px(0.));
+        replace(window, "first\nsecond\r\nthird", cx);
+        assert_eq!(
+            input.read_with(cx, |i, _| i.content.to_string()),
+            "first second third"
+        );
+        replace(window, "", cx);
+        for _ in 0..6 {
+            cx.refresh().unwrap();
+            assert_eq!(
+                input.read_with(cx, |i, _| (i.scroll_x, i.scroll_y)),
+                (px(0.), px(0.))
+            );
+        }
+    }
+    #[gpui::test]
+    fn secret_fields_preserve_unicode_value_and_mask_drawing_ime_and_clipboard(
+        cx: &mut TestAppContext,
+    ) {
+        let window = field(cx, true);
+        let secret = "päss🙂e\u{301}";
+        replace(window, secret, cx);
+        window
+            .update(cx, |input, window, cx| {
+                input.set_secret(true);
+                input.select_all(&SelectAll, window, cx);
+                assert_eq!(input.content.as_ref(), secret);
+                let (display, _) = input.display_text();
+                assert!(!display.is_empty());
+                assert!(display.chars().all(|ch| ch == '*'));
+                let units = secret.encode_utf16().count();
+                let mut actual = None;
+                assert_eq!(
+                    input.text_for_range(0..units, &mut actual, window, cx),
+                    Some("*".repeat(units))
+                );
+                assert_eq!(actual, Some(0..units));
+                cx.write_to_clipboard(ClipboardItem::new_string("existing clipboard".into()));
+                input.copy(&Copy, window, cx);
+                assert_eq!(
+                    cx.read_from_clipboard().unwrap().text().as_deref(),
+                    Some("existing clipboard")
+                );
+                input.set_secret(false);
+                assert_eq!(input.display_text().0.as_ref(), secret);
+                input.copy(&Copy, window, cx);
+                assert_eq!(
+                    cx.read_from_clipboard().unwrap().text().as_deref(),
+                    Some(secret)
+                );
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn ime_replacement_and_grapheme_deletion(cx: &mut TestAppContext) {
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| cx.new(Input::new))
+                .unwrap()
+        });
+        window
+            .update(cx, |input, w, cx| {
+                input.replace_text_in_range(None, "a🙂", w, cx);
+                input.replace_and_mark_text_in_range(None, "に", Some(1..1), w, cx);
+                assert!(input.is_composing());
+                assert_eq!(input.content.as_ref(), "a🙂に");
+                assert!(
+                    input.take(cx).is_none(),
+                    "Enter during composition must not submit"
+                );
+                input.replace_and_mark_text_in_range(None, "日本", Some(2..2), w, cx);
+                assert_eq!(input.content.as_ref(), "a🙂日本");
+                assert_eq!(input.selected_text_range(false, w, cx).unwrap().range, 5..5);
+                input.replace_text_in_range(None, "日本語", w, cx);
+                assert!(!input.is_composing());
+                assert_eq!(input.content.as_ref(), "a🙂日本語");
+                input.select_all(&SelectAll, w, cx);
+                input.replace_text_in_range(None, "e\u{301}🙂", w, cx);
+                input.backspace(&Backspace, w, cx);
+                assert_eq!(input.content.as_ref(), "e\u{301}");
+                input.backspace(&Backspace, w, cx);
+                assert!(input.content.is_empty());
+                input.replace_text_in_range(None, "line one\nline two", w, cx);
+                assert_eq!(input.take(cx).as_deref(), Some("line one\nline two"));
+            })
+            .unwrap();
+    }
+
+    fn link_field(text: &str, cx: &mut TestAppContext) -> WindowHandle<Input> {
+        let window = cx.update(|cx| {
+            bind(cx);
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(400.), px(200.)),
+                    ))),
+                    ..Default::default()
+                },
+                |_, cx| cx.new(|cx| Input::read_only_text("Note", cx)),
+            )
+            .unwrap()
+        });
+        window
+            .update(cx, |input, _, cx| input.set_text(text.into(), cx))
+            .unwrap();
+        cx.refresh().unwrap();
+        window
+    }
+    fn mouse(window: WindowHandle<Input>, cx: &mut TestAppContext, event: gpui::PlatformInput) {
+        cx.update_window(window.into(), |_, w, cx| w.dispatch_event(event, cx))
+            .unwrap();
+        cx.refresh().unwrap();
+    }
+    fn press(window: WindowHandle<Input>, cx: &mut TestAppContext, at: Point<Pixels>) {
+        mouse(
+            window,
+            cx,
+            gpui::PlatformInput::MouseDown(MouseDownEvent {
+                position: at,
+                button: MouseButton::Left,
+                modifiers: Default::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+        );
+    }
+    fn release(window: WindowHandle<Input>, cx: &mut TestAppContext, at: Point<Pixels>) {
+        mouse(
+            window,
+            cx,
+            gpui::PlatformInput::MouseUp(MouseUpEvent {
+                position: at,
+                button: MouseButton::Left,
+                modifiers: Default::default(),
+                click_count: 1,
+            }),
+        );
+    }
+    fn link_point(
+        window: WindowHandle<Input>,
+        nth: usize,
+        cx: &mut TestAppContext,
+    ) -> Point<Pixels> {
+        window
+            .update(cx, |input, _, _| input.link_point(nth))
+            .unwrap()
+    }
+
+    #[gpui::test]
+    fn link_mode_finds_every_http_link_and_nothing_else(cx: &mut TestAppContext) {
+        let text = "see https://a.com/x, and (http://b.org/y). ftp://c.net mailto:me@d.io";
+        let window = link_field(text, cx);
+        let found = window
+            .update(cx, |input, _, _| input.link_ranges())
+            .unwrap();
+        let spans: Vec<_> = found
+            .iter()
+            .map(|(range, url)| (&text[range.clone()], url.as_str()))
+            .collect();
+        assert_eq!(
+            spans,
+            [
+                ("https://a.com/x", "https://a.com/x"),
+                ("http://b.org/y", "http://b.org/y"),
+            ]
+        );
+        // Links are opt-in: an ordinary field has none.
+        let plain = field(cx, false);
+        replace(plain, text, cx);
+        assert!(
+            plain
+                .update(cx, |input, _, _| input.link_ranges())
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[gpui::test]
+    fn a_plain_click_on_a_link_opens_it(cx: &mut TestAppContext) {
+        let window = link_field("first https://a.com/x then https://b.org/y", cx);
+        for (nth, url) in [(0, "https://a.com/x"), (1, "https://b.org/y")] {
+            let at = link_point(window, nth, cx);
+            let before = cx.opened_url();
+            press(window, cx, at);
+            assert_eq!(cx.opened_url(), before, "opens on release, not press");
+            release(window, cx, at);
+            assert_eq!(cx.opened_url().as_deref(), Some(url));
+        }
+    }
+
+    #[gpui::test]
+    fn clicking_text_or_a_non_http_scheme_opens_nothing(cx: &mut TestAppContext) {
+        let window = link_field("plain words then ftp://c.net/x", cx);
+        let origin = window
+            .update(cx, |input, _, _| input.bounds.unwrap().origin)
+            .unwrap();
+        let line = window
+            .update(cx, |input, _, _| input.line_height())
+            .unwrap();
+        let words = origin + point(px(10.), line / 2.);
+        press(window, cx, words);
+        release(window, cx, words);
+        let scheme = window
+            .update(cx, |input, _, _| {
+                let at = input.content.find("ftp").unwrap() + 6;
+                input.bounds.unwrap().origin
+                    + input.position(at)
+                    + point(px(0.), input.line_height() / 2.)
+            })
+            .unwrap();
+        press(window, cx, scheme);
+        release(window, cx, scheme);
+        assert_eq!(cx.opened_url(), None);
+    }
+
+    #[gpui::test]
+    fn dragging_a_selection_over_a_link_does_not_open_it(cx: &mut TestAppContext) {
+        let window = link_field("go https://a.com/x now", cx);
+        let origin = window
+            .update(cx, |input, _, _| input.bounds.unwrap().origin)
+            .unwrap();
+        let line = window
+            .update(cx, |input, _, _| input.line_height())
+            .unwrap();
+        let from = link_point(window, 0, cx);
+        press(window, cx, from);
+        let to = origin + point(px(1.), line / 2.);
+        mouse(
+            window,
+            cx,
+            gpui::PlatformInput::MouseMove(MouseMoveEvent {
+                position: to,
+                pressed_button: Some(MouseButton::Left),
+                synthetic: false,
+                modifiers: Default::default(),
+            }),
+        );
+        release(window, cx, to);
+        window
+            .update(cx, |input, _, _| assert!(!input.selection.is_empty()))
+            .unwrap();
+        assert_eq!(cx.opened_url(), None);
+        // A fresh click on the link afterwards still opens it.
+        press(window, cx, from);
+        release(window, cx, from);
+        assert_eq!(cx.opened_url().as_deref(), Some("https://a.com/x"));
+    }
+
+    #[gpui::test]
+    fn hovering_a_link_shows_the_pointing_hand(cx: &mut TestAppContext) {
+        let window = link_field("go https://a.com/x now", cx);
+        let at = link_point(window, 0, cx);
+        mouse(
+            window,
+            cx,
+            gpui::PlatformInput::MouseMove(MouseMoveEvent {
+                position: at,
+                pressed_button: None,
+                synthetic: false,
+                modifiers: Default::default(),
+            }),
+        );
+        window
+            .update(cx, |input, _, _| assert!(input.hovered_link.is_some()))
+            .unwrap();
+        let away = window
+            .update(cx, |input, _, _| {
+                input.bounds.unwrap().origin + point(px(1.), px(1.))
+            })
+            .unwrap();
+        mouse(
+            window,
+            cx,
+            gpui::PlatformInput::MouseMove(MouseMoveEvent {
+                position: away,
+                pressed_button: None,
+                synthetic: false,
+                modifiers: Default::default(),
+            }),
+        );
+        window
+            .update(cx, |input, _, _| assert!(input.hovered_link.is_none()))
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_read_only_selection_copies_and_cannot_be_edited(cx: &mut TestAppContext) {
+        let window = link_field("copy me please", cx);
+        window
+            .update(cx, |input, w, cx| {
+                w.focus(&input.focus, cx);
+                input.select_range(0..7, cx);
+            })
+            .unwrap();
+        cx.refresh().unwrap();
+        let modifier = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        cx.simulate_keystrokes(window.into(), &format!("{modifier}-c"));
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some("copy me")
+        );
+        cx.simulate_input(window.into(), "x");
+        cx.simulate_keystrokes(window.into(), "backspace");
+        window
+            .update(cx, |input, _, _| {
+                assert_eq!(input.content.as_ref(), "copy me please")
+            })
+            .unwrap();
+    }
+}

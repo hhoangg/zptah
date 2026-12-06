@@ -106,7 +106,7 @@ the first frame that shows the chat's history and to its "Ready" status.
 hand-over to the transcript on the main thread, and `rows` the display rows
 that frame laid out. Percentiles are nearest-rank. The `MONOCODE_PERF_SWITCH_*`
 settings (log file, label, titles, trials, warmup, scenarios, anchor turns,
-exit) are listed at the top of `crates/monocode-gpui/src/perf_switch.rs`; the
+exit) are listed at the top of `crates/zptah-base/src/perf_switch.rs`; the
 script also takes `TRIALS`, `WARMUP`, `SCENARIOS`, `ANCHOR_TURNS`, `BLOCKS` and
 `TARGET_MIB`. The window must be able to paint: keep the display awake and
 the screen unlocked, or no frame is drawn and every trial times out

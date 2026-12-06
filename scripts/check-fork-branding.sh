@@ -31,7 +31,7 @@ EOF
 allow_re=$(printf '%s' "$ALLOW" | paste -sd'|' -)
 
 hits=$(grep -rnE "$PATTERN" \
-  src/ host/ crates/monocode-core/src/ crates/monocode-gpui/src/ \
+  src/ host/ crates/monocode-core/src/ crates/monocode-gpui/src/ crates/zptah-*/src/ \
   --include="*.ts" --include="*.tsx" --include="*.rs" 2>/dev/null \
   | grep -v '\.test\.' \
   | grep -vE "^[^:]+: *(//|///|//!|\*)" \
