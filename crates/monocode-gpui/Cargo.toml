@@ -15,11 +15,11 @@ test = false
 
 [dependencies]
 zptah-base = { path = "../zptah-base" }
+zptah-widgets = { path = "../zptah-widgets" }
 serde.workspace = true
 serde_json.workspace = true
 monocode-core = { path = "../monocode-core" }
 pulldown-cmark = "0.13.5"
-mermaid-rs-renderer = { version = "0.3.1", default-features = false }
 syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
 gpui = { package = "gpui-pre", version = "=0.3.9", default-features = false }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.9", default-features = false, features = ["font-kit", "runtime_shaders", "x11", "wayland"] }
@@ -30,33 +30,9 @@ async-channel = "2"
 base64 = "0.22"
 # Attachment chips build their thumbnail sprites directly.
 image = { version = "0.25", default-features = false }
-# The terminal dock: PTY, VT parser and grid (as Zed's terminal uses).
-alacritty_terminal = "0.26"
 libc = "0.2"
 rquickjs = "0.14.0"
-# The file editor's native syntax: incremental parses, highlights, folds and
-# syntax errors. Languages without a grammar here use the QuickJS fallback.
-tree-sitter = "0.26"
-tree-sitter-language = "0.1"
-streaming-iterator = "0.1"
 notify = "8.2"
-similar = "2.7"
-tree-sitter-javascript = "0.25"
-tree-sitter-typescript = "0.23"
-tree-sitter-json = "0.24"
-tree-sitter-css = "0.25"
-tree-sitter-html = "0.23"
-tree-sitter-python = "0.25"
-tree-sitter-rust = "0.24"
-tree-sitter-go = "0.25"
-tree-sitter-bash = "0.25"
-tree-sitter-c = "0.24"
-tree-sitter-cpp = "0.23"
-tree-sitter-java = "0.23"
-tree-sitter-yaml = "0.7"
-tree-sitter-toml-ng = "0.7"
-tree-sitter-ruby = "0.23"
-tree-sitter-zig = "1.1"
 # Settings → Mobile draws the pairing code from the module matrix.
 qrcode = { version = "0.14", default-features = false }
 
@@ -66,6 +42,7 @@ embed-resource = "3"
 [dev-dependencies]
 monocode-core = { path = "../monocode-core", features = ["test-support"] }
 zptah-base = { path = "../zptah-base", features = ["test-support"] }
+zptah-widgets = { path = "../zptah-widgets", features = ["test-support"] }
 # The Docker sandbox secret seam returns `Zeroizing<String>`; the test fakes implement it.
 zeroize = "1"
 gpui = { package = "gpui-pre", version = "=0.3.9", default-features = false, features = ["test-support"] }
@@ -94,7 +71,7 @@ parking_lot = "0.12"
 # Experimental native builds resolve separately from the production Tauri app.
 [workspace]
 resolver = "2"
-members = [".", "../monocode-core", "../zptah-base"]
+members = [".", "../monocode-core", "../zptah-base", "../zptah-widgets"]
 
 [workspace.package]
 version = "0.1.0"
@@ -161,4 +138,7 @@ debug = "line-tables-only"
 debug = "line-tables-only"
 
 [profile.native-dev.package.zptah-base]
+debug = "line-tables-only"
+
+[profile.native-dev.package.zptah-widgets]
 debug = "line-tables-only"

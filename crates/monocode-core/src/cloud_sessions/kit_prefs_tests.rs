@@ -423,6 +423,8 @@ fn cloud_sources_never_read_the_keychain_or_claude_credentials() {
     let gpui = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../monocode-gpui/src");
     // The base layer lives in its own crate.
     let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../zptah-base/src");
+    // So does the widgets layer.
+    let widgets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../zptah-widgets/src");
     let mut files = Vec::new();
     production_sources(&core, &mut files);
     let kit_ui = [
@@ -432,12 +434,12 @@ fn cloud_sources_never_read_the_keychain_or_claude_credentials() {
         gpui.join("settings/pages/cloud_docker.rs"),
         gpui.join("settings/cloud_env.rs"),
         base.join("cloud_checks.rs"),
-        gpui.join("fix_terminal.rs"),
+        widgets.join("fix_terminal.rs"),
         // The project's Cloud settings dialog. secrets/model.rs is scanned for the Keychain
         // below but not listed here: it runs `git remote get-url origin`, which the kit
         // files must not do.
-        gpui.join("git_credential_panel.rs"),
-        gpui.join("git_credential_panel/model.rs"),
+        widgets.join("git_credential_panel.rs"),
+        widgets.join("git_credential_panel/model.rs"),
         gpui.join("cloud_settings/mod.rs"),
         gpui.join("cloud_settings/model.rs"),
         gpui.join("cloud_settings/secrets.rs"),

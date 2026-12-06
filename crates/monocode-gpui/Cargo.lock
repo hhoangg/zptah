@@ -4090,7 +4090,6 @@ dependencies = [
 name = "monocode-gpui"
 version = "0.1.0"
 dependencies = [
- "alacritty_terminal",
  "async-channel",
  "base64 0.22.1",
  "block2 0.6.2",
@@ -4103,7 +4102,6 @@ dependencies = [
  "image",
  "libc",
  "log",
- "mermaid-rs-renderer",
  "mimalloc",
  "monocode-core",
  "notify",
@@ -4119,30 +4117,11 @@ dependencies = [
  "rquickjs",
  "serde",
  "serde_json",
- "similar",
- "streaming-iterator",
  "syntect",
- "tree-sitter",
- "tree-sitter-bash",
- "tree-sitter-c",
- "tree-sitter-cpp",
- "tree-sitter-css",
- "tree-sitter-go",
- "tree-sitter-html",
- "tree-sitter-java",
- "tree-sitter-javascript",
- "tree-sitter-json",
- "tree-sitter-language",
- "tree-sitter-python",
- "tree-sitter-ruby",
- "tree-sitter-rust",
- "tree-sitter-toml-ng",
- "tree-sitter-typescript",
- "tree-sitter-yaml",
- "tree-sitter-zig",
  "unicode-segmentation",
  "zeroize",
  "zptah-base",
+ "zptah-widgets",
 ]
 
 [[package]]
@@ -9459,6 +9438,50 @@ dependencies = [
  "similar",
  "syntect",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "zptah-widgets"
+version = "0.1.0"
+dependencies = [
+ "alacritty_terminal",
+ "async-channel",
+ "base64 0.22.1",
+ "chrono",
+ "gpui-pre",
+ "gpui-pre-apple",
+ "image",
+ "libc",
+ "mermaid-rs-renderer",
+ "monocode-core",
+ "objc2 0.6.4",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "raw-window-handle",
+ "serde",
+ "serde_json",
+ "similar",
+ "streaming-iterator",
+ "tree-sitter",
+ "tree-sitter-bash",
+ "tree-sitter-c",
+ "tree-sitter-cpp",
+ "tree-sitter-css",
+ "tree-sitter-go",
+ "tree-sitter-html",
+ "tree-sitter-java",
+ "tree-sitter-javascript",
+ "tree-sitter-json",
+ "tree-sitter-language",
+ "tree-sitter-python",
+ "tree-sitter-ruby",
+ "tree-sitter-rust",
+ "tree-sitter-toml-ng",
+ "tree-sitter-typescript",
+ "tree-sitter-yaml",
+ "tree-sitter-zig",
+ "unicode-segmentation",
+ "zptah-base",
 ]
 
 [[package]]
