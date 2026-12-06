@@ -51,9 +51,9 @@ mod preview_path;
 #[cfg(test)]
 mod preview_path_tests;
 mod sandbox_picker;
+pub(crate) use crate::chrome::{DismissMenu, live_elapsed};
 pub(crate) use app_commands::CLOUD_ARCHIVING;
 pub(crate) use cloud_app_archive::ArchiveFailure;
-pub(crate) use live_agents::live_elapsed;
 mod mobile_chief;
 mod mobile_host;
 pub(crate) mod mobile_peer;
@@ -179,7 +179,6 @@ actions!(
         ArchiveSession,
         VisitBack,
         VisitForward,
-        DismissMenu,
         NextTab,
         PreviousTab,
         ToggleSidebar,

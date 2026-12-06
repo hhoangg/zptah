@@ -511,6 +511,7 @@ pub fn run() {
             history::bind(cx);
             diff_view::bind(cx);
             fonts::init(cx);
+            transcript::install_markdown_preview(cx);
             terminal::bind(cx);
             // Kept so the app menu shows its Cmd+Q hint. The window's key
             // monitor takes the key press first (shell/quit_gate.rs), so this

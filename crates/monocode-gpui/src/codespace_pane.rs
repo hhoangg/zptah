@@ -158,7 +158,7 @@ impl CodespacePane {
 
     fn step_row(snapshot: &CloudStartSnapshot, kind: StepKind, now: u64) -> AnyElement {
         let step = snapshot.record.step(kind);
-        let duration = step_ms(step, now).map(crate::shell::live_elapsed);
+        let duration = step_ms(step, now).map(crate::chrome::live_elapsed);
         let (mark, color, label_alpha, note): (AnyElement, _, _, Option<String>) = match step.status
         {
             StepStatus::Done => (

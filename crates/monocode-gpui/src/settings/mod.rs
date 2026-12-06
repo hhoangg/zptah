@@ -12,6 +12,8 @@ mod desktop_peers_tests;
 mod import_tests;
 mod keymap;
 #[cfg(test)]
+mod keymap_tests;
+#[cfg(test)]
 mod layout_tests;
 mod management;
 mod model;

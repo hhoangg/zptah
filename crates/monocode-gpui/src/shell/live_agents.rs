@@ -20,28 +20,6 @@ struct LiveAgent {
     done: bool,
 }
 
-/// liveAgents.ts's formatLiveElapsed.
-pub(crate) fn live_elapsed(ms: u64) -> String {
-    let seconds = ((ms + 500) / 1000).max(1);
-    if seconds < 60 {
-        return format!("{seconds}s");
-    }
-    let (minutes, rest) = (seconds / 60, seconds % 60);
-    if minutes < 60 {
-        return if rest > 0 {
-            format!("{minutes}m {rest}s")
-        } else {
-            format!("{minutes}m")
-        };
-    }
-    let (hours, rest) = (minutes / 60, minutes % 60);
-    if rest > 0 {
-        format!("{hours}h {rest}m")
-    } else {
-        format!("{hours}h")
-    }
-}
-
 /// Milliseconds until `live_elapsed` shows something else for a run this old:
 /// labels count seconds for the first hour and minutes after that.
 fn next_label_change(ms: u64) -> u64 {

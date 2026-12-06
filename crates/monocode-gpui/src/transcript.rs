@@ -12,9 +12,13 @@ pub(crate) mod emoji;
 #[cfg(test)]
 mod file_chip_tests;
 #[cfg(test)]
+mod file_editor_preview_tests;
+#[cfg(test)]
 pub(crate) mod follow_tests;
 pub(crate) mod git_turns;
 mod history;
+#[cfg(test)]
+mod visual_story_fixture_tests;
 pub(crate) use history::{HistoryPager, PreparedHistory};
 mod links;
 mod live_phase;
@@ -6879,6 +6883,19 @@ fn paint_edge_fade(bounds: Bounds<Pixels>, begin: bool, window: &mut Window) {
     // a seam above the composer. Only the Metal backend supports a real mask.
     #[cfg(not(target_os = "macos"))]
     let _ = (bounds, begin, window);
+}
+
+/// Installs the constructor the file editor uses for a markdown preview: the same document view
+/// the file editor built itself before the editor stopped depending on the transcript.
+pub(crate) fn install_markdown_preview(cx: &mut gpui::App) {
+    cx.set_global(crate::file_editor::MarkdownPreview(|text, base, cx| {
+        cx.new(|cx| {
+            let mut view = TranscriptView::document(text, cx);
+            view.file_link_base = base;
+            view
+        })
+        .into()
+    }));
 }
 
 #[cfg(test)]

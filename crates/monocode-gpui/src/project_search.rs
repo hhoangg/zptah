@@ -478,7 +478,7 @@ impl Render for ProjectSearch {
                     cx.propagate();
                 }
             }))
-            .on_action(cx.listener(|this, _: &crate::shell::DismissMenu, _, cx| {
+            .on_action(cx.listener(|this, _: &crate::chrome::DismissMenu, _, cx| {
                 if !this.is_composing(cx) {
                     cx.emit(SearchEvent::Close);
                 }
