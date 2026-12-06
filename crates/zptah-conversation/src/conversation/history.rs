@@ -2,7 +2,7 @@
 use super::*;
 
 /// Histories shorter than this many bytes are shown whole at once.
-#[allow(dead_code)]
+#[cfg_attr(feature = "test-support", allow(dead_code))]
 const PREVIEW_MIN_BYTES: usize = 512 * 1024;
 #[cfg(not(any(test, feature = "test-support")))]
 fn preview_min_bytes() -> usize {

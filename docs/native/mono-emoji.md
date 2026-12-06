@@ -4,7 +4,7 @@ A Mono can add a picture emoji from the user's packs to a reply when it fits the
 Native only. There is ONE emoji library for the whole app, shared by every Mono:
 
 - The library (packs, emotions, import, sorting) lives in the app Settings, page Monos, section
-  "Emoji" (`crates/monocode-gpui/src/emoji_library/`, rendered by `SettingsView::monos_page`).
+  "Emoji" (`crates/zptah-conversation/src/emoji_library/`, rendered by `SettingsView::monos_page`).
 - Each Mono keeps only its own choices in its Settings modal, page "Emoji" after General, Soul
   and Memory (`crates/monocode-gpui/src/monos/emoji_ui.rs`, `SettingsSection::Emoji`): the
   switch, how often, and which packs of the library it may use.

@@ -14,7 +14,7 @@ mod file_chip_tests;
 #[cfg(test)]
 mod file_editor_preview_tests;
 // Test helpers that `monos` tests call; the rest of the module is used by its own tests only.
-#[allow(dead_code)]
+#[cfg_attr(feature = "test-support", allow(dead_code))]
 #[cfg(any(test, feature = "test-support"))]
 pub mod follow_tests;
 pub(crate) mod git_turns;

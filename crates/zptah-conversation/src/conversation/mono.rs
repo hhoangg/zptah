@@ -1245,8 +1245,8 @@ impl Conversation {
             .unwrap_or_default()
     }
     /// Picks `id` in the open composer menu as a click on its row would.
-    #[cfg(all(test, not(target_os = "macos")))]
-    pub(crate) fn pick_open_menu(&mut self, id: &str, cx: &mut Context<Self>) {
+    #[cfg(all(any(test, feature = "test-support"), not(target_os = "macos")))]
+    pub fn pick_open_menu(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some(open) = &self.menu {
             let id = SharedString::from(id.to_owned());
             open.menu.update(cx, |_, cx| {
