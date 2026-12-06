@@ -446,6 +446,22 @@ impl FileEditor {
     pub(crate) fn markdown_preview(&self) -> Option<AnyView> {
         self.markdown.clone()
     }
+    #[cfg(test)]
+    pub(crate) fn is_previewing(&self) -> bool {
+        self.preview
+    }
+    #[cfg(test)]
+    pub(crate) fn is_search_open(&self) -> bool {
+        self.search_open
+    }
+    #[cfg(test)]
+    pub(crate) fn search_input(&self) -> &Entity<Input> {
+        &self.search
+    }
+    #[cfg(test)]
+    pub(crate) fn focus(&self) -> &FocusHandle {
+        &self.focus
+    }
     fn is_markdown(&self) -> bool {
         matches!(
             PathBuf::from(&self.path)
