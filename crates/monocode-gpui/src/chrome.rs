@@ -59,3 +59,27 @@ pub(crate) fn spinner(id: impl Into<gpui::ElementId>, path: &'static str, side: 
 #[derive(Clone, Debug, PartialEq, gpui::Action)]
 #[action(namespace = file_preview, no_json)]
 pub(crate) struct PreviewPath(pub String);
+
+gpui::actions!(workspace, [DismissMenu]);
+
+/// liveAgents.ts's formatLiveElapsed.
+pub(crate) fn live_elapsed(ms: u64) -> String {
+    let seconds = ((ms + 500) / 1000).max(1);
+    if seconds < 60 {
+        return format!("{seconds}s");
+    }
+    let (minutes, rest) = (seconds / 60, seconds % 60);
+    if minutes < 60 {
+        return if rest > 0 {
+            format!("{minutes}m {rest}s")
+        } else {
+            format!("{minutes}m")
+        };
+    }
+    let (hours, rest) = (minutes / 60, minutes % 60);
+    if rest > 0 {
+        format!("{hours}h {rest}m")
+    } else {
+        format!("{hours}h")
+    }
+}

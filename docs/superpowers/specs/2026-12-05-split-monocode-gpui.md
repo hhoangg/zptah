@@ -116,9 +116,9 @@ Lines are from the 2026-12-05 tree; "tests" counts `*test*` files and inline `mo
 | Crate | Modules (top-level, today's names) | Lines (tests) | Edits / 696 |
 |---|---|---|---|
 | `zptah-base` | Design system and primitives: `theme`, `fonts`, `pulse`, `reveal`, `modal`, `popover`, `input`, `editor_analysis`, `editor_scrollbar`, `segmented`, badges and marks (`beta_badge`, `context_meter`, `goal_badge`, `cloud_mark`, `session_mark`, `phase_tile`, `tab_tile`, `tab_label`, `composer_box`, `response_actions`), motion (`*_motion`, `send_morph`, `os_reduce_motion`), `activity`, `file_icons`, `assets`, `image_memory`, `markdown_model`, `syntax`, `sound`, `drawer`, `cloud_dialog_ui`, `cloud_kit_ui`, `particle_text`, `arcade`, `traffic_lights`, `frame_log`, `gpu_trim`, `window_state`, `global_hotkey`, `pane_layout`, `template_gallery`; non-UI state: `runtime`, `git_cache`, `remote_cache`, `fs_watch`, `cloud_presets`, `cloud_checks`, `panel_root`, `git_gate`, `git_graph`, `perf_switch`, `fixtures`; plus the moved-down **preferences model** (new module `prefs`, see B1) | 35k (10k) | 140 + 77 |
-| `zptah-widgets` | Reusable views: `markdown`, `diagram_viewer`, `visuals`, `ink_field`, `file_editor`, `editor_syntax`, `file_links`, `file_preview`, `image_lightbox`, `diff_view`, `terminal`, `fix_terminal`, `tui_session`, `git_status`, `changes`, `review`, `history`, `explorer`, `project_search`, `git_picker`, `worktree_switcher`, `questions`, `session_review`, `right_panel`, `project_tabs`, `codespace_pane`, `project_settings`, `project_background`, `project_theme`, `cli_auth`, `resource_pressure`, `git_credential_panel` | 51k (13k) | 152 |
+| `zptah-widgets` | Reusable views: `markdown`, `diagram_viewer`, `visuals`, `ink_field`, `file_editor`, `editor_syntax`, `file_links`, `file_preview`, `image_lightbox`, `diff_view`, `terminal`, `fix_terminal`, `git_status`, `changes`, `review`, `history`, `explorer`, `project_search`, `cloud_start_view`, `git_picker`, `worktree_switcher`, `questions`, `session_review`, `right_panel`, `project_tabs`, `codespace_pane`, `project_settings`, `project_background`, `project_theme`, `cli_auth`, `resource_pressure`, `git_credential_panel` | 51k (13k) | 152 |
 | `zptah-contributors` | `contributors` | 25k (12k) | 6 |
-| `zptah-conversation` | `transcript`, `conversation`, `composer_completion`, `composer_runner`, `attachment_tray`, `cloud_start_view`, `cloud_wake`, `cloud_move_dialog`, `cloud_actions`, `accounts`, `notifications`, `pickers`, `workspace`, `quick_composer`, `emoji_library`, `sectioned_dialog`, `usage_footer`, `inbox`, `today`, `notes`, `search`, `document_lightbox` | 114k (34k) | 341 |
+| `zptah-conversation` | `transcript`, `conversation`, `composer_completion`, `composer_runner`, `attachment_tray`, `tui_session`, `cloud_wake`, `cloud_move_dialog`, `cloud_actions`, `accounts`, `notifications`, `pickers`, `workspace`, `quick_composer`, `emoji_library`, `sectioned_dialog`, `usage_footer`, `inbox`, `today`, `notes`, `search`, `document_lightbox` | 114k (34k) | 341 |
 | `zptah-monos` | `monos`, `agent_dock`, `workflows` | 124k (60k) | 208 |
 | `zptah-settings` | `settings` (pages and view), `cloud_settings`, `cloud_workspaces_dialog`, `git_identity_settings` | 38k (11k) | 134 |
 | `zptah-shell` | `shell`, `mobile`, `app_menu`, `quick_open`, the app wiring from today's `main.rs` (`run`, `quit`, `restart`, `data_dir`), the macOS-only and debug modules (`hang_watchdog`, `memory_log`, `native_log`, `app_log`, `ardia_platform`, `dev_reload`) and the cross-cutting test modules (`frame_loop_tests`, `mouse_exit_tests`, `wheel_glide_tests`, `metal_tests`) | 120k (57k) | 406 |
@@ -179,10 +179,10 @@ references are handled in "How tests move"):
 `settings/notification_preferences.rs:54`). `settings` re-exports them. Opening Settings from below becomes the `OpenSettings(Section)` action. `apply_keybindings` and `command_shortcut` stay in `settings`; their two low callers move behind the action. |
 | B2 | `theme` -> `tab_tile` (`tile_ink`, `tab_tile_inset`) | 2 | Constants move into `theme`. |
 | B3 | `input` -> `file_editor::blame` (`State`, `Splice`, `diff_splices`, `TipRow`), `input` -> `right_panel` (`icon_action`), `visuals`/`contributors` -> `right_panel` (`tabular`, `spinner`) | 13 | The pure blame model moves to `input/blame_model.rs`; `icon_action`, `tabular`, `spinner` move to a base module `chrome`. |
-| B4 | `runtime` -> `transcript::patch_perf`, `markdown` -> `transcript::selection::TextSelection`, `file_editor` -> `transcript` | 3 | `patch_perf` moves next to `perf_switch`; `TextSelection` moves to `markdown`. |
+| B4 | `runtime` -> `transcript::patch_perf`, `markdown` -> `transcript::selection::TextSelection`, `file_editor` -> `transcript` | 3 | `patch_perf` moves next to `perf_switch`; `TextSelection` moves to `markdown`. `file_editor` defines a `MarkdownPreview` global (a fn pointer that builds the preview view) and the transcript side installs it in `run` (rule 3). |
 | B5 | `markdown` -> `file_editor::file_location`, `markdown` -> `file_preview::PreviewPath`, `file_links` -> `file_editor` | 3 | `file_location` (pure) moves to `file_links`; `PreviewPath` is already an action, its definition moves to base. |
 | B6 | `search`, `notifications`, `emoji_library`, `cloud_start_view`, `transcript`, `conversation`, `settings` -> `shell` (`DismissMenu`, `NewTerminalHome`, `titlebar_drag_area`, `client_controls_width`, `corner_controls_width`, `live_elapsed`, `CLOUD_ARCHIVING`) | 14 | Actions and window-chrome helpers move to base `chrome`; `live_elapsed` (a formatter) and `CLOUD_ARCHIVING` (a string) move to base. |
-| B7 | `codespace_pane` -> `cloud_start_view`, `codespace_pane` -> `shell`, `tui_session` -> `accounts`, `project_search` -> `shell` | 4 | Pass the value in from the caller (the pane is built by the shell), or move `codespace_pane` and `tui_session` up into `zptah-conversation` if the parameter grows. Decide in the PR. |
+| B7 | `codespace_pane` -> `cloud_start_view`, `codespace_pane` -> `shell`, `tui_session` -> `accounts`, `project_search` -> `shell` | 4 | Decided in 2c: `cloud_start_view` moved down to widgets (it only uses core and `chrome::live_elapsed`); `tui_session` moved up to conversation (only the shell uses it); `codespace_pane` stays in widgets (`right_panel` builds it); `project_search`'s `DismissMenu` moved to base `chrome`, keeping the `workspace` namespace; `live_elapsed` moved to `chrome`. |
 | B8 | `conversation` -> `agent_dock::status::{LastTurn, last_turn_of}` | 3 | The status model (`agent_dock/status.rs`, pure) moves into `conversation`; `agent_dock` re-exports it. |
 | B9 | `transcript`, `pickers`, `today`, `document_lightbox`, `conversation` -> `monos` (`avatar::avatar`, `avatar::avatar_fill`, `cards::{launch, render}`, `CHIEF_ID`, `color_picker::{ColorPicker, Picked, spectrum}` in `today/statuses.rs:20`, `html::Html` in `document_lightbox.rs:5`) | 10 | `monos/avatar.rs` (drawing only) and `CHIEF_ID` move to base; `monos/color_picker.rs` and `monos/html.rs` move to widgets (check their own imports first; if they reach up, move them in a cut PR of their own). Mono cards in the transcript use rule 3: `zptah-conversation` defines a `MonoCards` global (`launch`, `render` function pointers) that `zptah-monos` installs at startup. |
 | B10 | `conversation` -> `cloud_settings` (3), `usage_footer` -> `cloud_workspaces_dialog` (2) | 5 | Open through actions (rule 2); the one shared type moves to `conversation`. |
@@ -346,9 +346,11 @@ Three or four small PRs inside today's crate, each landing on its own:
   callers switch to `crate::prefs::*`. Upper-layer callers keep the old paths (re-export). No
   production caller below Settings opens it at a section after the move, so the
   `OpenSettings(Section)` action is deferred until one needs it.
-- 2b: B2 and B3 (`theme` constants, blame model, `chrome` module with `icon_action`, `tabular`,
-  `spinner`).
-- 2c: B4 and B5 (`patch_perf`, `TextSelection`, `file_location`, `PreviewPath`).
+- 2b: B2 to B5 except `file_editor -> transcript` (`theme` constants, blame model, `chrome` module
+  with `icon_action`, `tabular`, `spinner`, `patch_perf`, `TextSelection`, `file_location`,
+  `PreviewPath`).
+- 2c: B6's `DismissMenu` and `live_elapsed`, B7, the `MarkdownPreview` global, and the test-only
+  edges `fixtures -> transcript` and `image_lightbox -> settings`.
 - 2d (if needed): anything the checker still lists for base and widgets.
 
 Done when **both** checker baselines (production and with tests) have no entry whose source is in
@@ -382,7 +384,7 @@ settings and shell: about 395k lines including tests, from 509k.
 
 ### Phase 6: `zptah-conversation`
 
-- Cut PRs: 6a B6 and B7 (shell helpers and actions to base, codespace and tui panes); 6b B8 and
+- Cut PRs: 6a B6 (shell helpers and actions to base; partly done in 2c) and the rest of B7; 6b B8 and
   B9 (status model, avatar, `CHIEF_ID`, the `MonoCards` global); 6c B10 and B11 (cloud settings
   actions, `mobile` stays with the Shell code).
 - Test helpers: `NoClis` moves to `monocode-core` behind its existing `test-support` feature (it
@@ -430,8 +432,11 @@ into `zptah-today` (sibling). Plan it with the checker data of that time.
 - **Unit tests move with their module.** `#[cfg(test)] mod tests;` and `*_tests.rs` files travel
   with the code they test. Their `use super::*` keeps working.
 - **Helpers** shared across crates: `#[cfg(any(test, feature = "test-support"))]` in the lowest
-  crate that can own them. `NoClis` goes to core (phase 6). Each crate's dev-dependencies enable
-  `test-support` of the crates below, plus `gpui/test-support` and `monocode-core/test-support`.
+  crate that can own them. `NoClis` goes to core (phase 6). A `#[cfg(test)]` helper that a higher
+  layer's tests call (the `image_lightbox` keybinding scenario fn, `FileEditor::markdown_preview`
+  and the other `FileEditor` `cfg(test)` accessors) must become
+  `#[cfg(any(test, feature = "test-support"))]` when its crate moves (phase 4). Each crate's
+  dev-dependencies enable `test-support` of the crates below, plus `gpui/test-support` and `monocode-core/test-support`.
 - **Tests that need a higher fixture move up**, never the other way: a test that builds a `Shell`
   lives in `zptah-shell` even if it checks Monos behavior. Most such tests are in phase 7b.
 - **Same tests, same count.** Every move PR lists `cargo nextest list --workspace` counts before

@@ -108,7 +108,7 @@ impl CloudStartSnapshot {
                 format!(
                     "{} ready in {}",
                     self.title(),
-                    crate::shell::live_elapsed(total)
+                    crate::chrome::live_elapsed(total)
                 )
             }
         }

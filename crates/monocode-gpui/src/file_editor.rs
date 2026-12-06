@@ -5,12 +5,11 @@ use crate::{
     input::{self, Input},
     right_panel::{icon_action, stroke},
     theme::*,
-    transcript::TranscriptView,
 };
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Image, ImageCacheError,
-    ImageFormat, ImageSource, KeyBinding, ObjectFit, PromptLevel, RenderImage, Role, SharedString,
-    Subscription, Task, Window, actions, div, img, prelude::*, px, rgb,
+    AnyElement, AnyView, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Global, Image,
+    ImageCacheError, ImageFormat, ImageSource, KeyBinding, ObjectFit, PromptLevel, RenderImage,
+    Role, SharedString, Subscription, Task, Window, actions, div, img, prelude::*, px, rgb,
 };
 use monocode_core::files::{
     document::{self, Document, TextDocument},
@@ -24,6 +23,14 @@ use std::{
     },
     time::Duration,
 };
+
+/// Builds the view that draws a markdown file's preview from its text and the folder the file
+/// lives in. The conversation layer installs it at startup (the document view is a transcript),
+/// so the editor does not depend on it.
+#[derive(Clone, Copy)]
+pub(crate) struct MarkdownPreview(pub fn(String, Option<String>, &mut App) -> AnyView);
+
+impl Global for MarkdownPreview {}
 
 mod chrome;
 mod conflict;
@@ -181,7 +188,7 @@ pub(crate) struct FileEditor {
     pub dirty: bool,
     visible: bool,
     preview: bool,
-    markdown: Option<Entity<TranscriptView>>,
+    markdown: Option<AnyView>,
     markdown_source: SharedString,
     navigation: Option<(usize, usize)>,
     _subscriptions: Vec<Subscription>,
@@ -434,6 +441,26 @@ impl FileEditor {
         }
         let done = self.read_progress.0.load(Ordering::Relaxed).min(total);
         format!("Opening file… {}%", done * 100 / total)
+    }
+    #[cfg(test)]
+    pub(crate) fn markdown_preview(&self) -> Option<AnyView> {
+        self.markdown.clone()
+    }
+    #[cfg(test)]
+    pub(crate) fn is_previewing(&self) -> bool {
+        self.preview
+    }
+    #[cfg(test)]
+    pub(crate) fn is_search_open(&self) -> bool {
+        self.search_open
+    }
+    #[cfg(test)]
+    pub(crate) fn search_input(&self) -> &Entity<Input> {
+        &self.search
+    }
+    #[cfg(test)]
+    pub(crate) fn focus(&self) -> &FocusHandle {
+        &self.focus
     }
     fn is_markdown(&self) -> bool {
         matches!(
@@ -1101,16 +1128,14 @@ impl FileEditor {
         }
         if self.preview && self.is_markdown() {
             let text = self.input.read(cx).content.clone();
-            if self.markdown.is_none() || self.markdown_source != text {
+            if let Some(MarkdownPreview(build)) = cx.try_global::<MarkdownPreview>().copied()
+                && (self.markdown.is_none() || self.markdown_source != text)
+            {
                 self.markdown_source = text.clone();
                 let base = PathBuf::from(&self.path)
                     .parent()
                     .map(|p| p.to_string_lossy().into_owned());
-                self.markdown = Some(cx.new(|cx| {
-                    let mut view = TranscriptView::document(text.to_string(), cx);
-                    view.file_link_base = base;
-                    view
-                }));
+                self.markdown = Some(build(text.to_string(), base, cx));
             }
         }
     }

@@ -482,7 +482,7 @@ pub(crate) fn overlay(view: &Entity<ImageLightbox>) -> impl IntoElement {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use gpui::{
         Modifiers, ScrollDelta, ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext,
@@ -548,8 +548,12 @@ mod tests {
         );
     }
 
-    #[gpui::test]
-    fn lightbox_handles_keyboard_pinch_wheel_drag_double_click_and_resize(cx: &mut TestAppContext) {
+    /// The body of the `settings` test that drives the lightbox with the real keybinding
+    /// applier (this layer cannot name it): `apply` is `settings::apply_keybindings`.
+    pub(crate) fn lightbox_handles_keyboard_pinch_wheel_drag_double_click_and_resize(
+        cx: &mut TestAppContext,
+        apply: fn(&crate::prefs::Preferences, &mut App),
+    ) {
         cx.update(bind);
         let window = cx.update(|cx| cx.open_window(WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -679,7 +683,7 @@ mod tests {
             prefs
                 .keybindings
                 .insert("View: Zoom In".into(), Some("alt-z".into()));
-            crate::settings::apply_keybindings(&prefs, cx);
+            apply(&prefs, cx);
         });
         visual.simulate_keystrokes(&format!("{modifier}-="));
         window
