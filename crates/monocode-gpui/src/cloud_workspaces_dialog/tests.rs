@@ -2,6 +2,7 @@
 //! estimated cost, Stop and Delete (a hibernating sandbox included), and a missing `sbx`.
 use super::*;
 use crate::cloud_mark::Tone;
+use crate::runtime::Database;
 use gpui::{TestAppContext, VisualTestContext, WindowHandle};
 use monocode_core::{
     cloud_sessions::{
@@ -11,6 +12,7 @@ use monocode_core::{
         workspaces::{WorkspaceOverview, WorkspaceState},
     },
     codespaces::{GhOutput, GhRunner},
+    mono::cloud_api::CloudApi,
     remote::Machine,
     sandboxes::{SbxOutput, SbxRunner},
     store::Store,
@@ -19,7 +21,7 @@ use serde_json::{Value, json};
 use std::{
     path::PathBuf,
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
 };

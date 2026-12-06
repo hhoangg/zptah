@@ -26,6 +26,30 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// The Claude accounts that hold a setup-token or an API key: the ones a cloud session can
+/// use.
+pub(crate) fn claude_accounts(cx: &App) -> Vec<crate::cloud_presets::AccountChoice> {
+    use monocode_core::{accounts::ClaudeCredential, provider::Kind};
+    let Some(center) = get(cx) else {
+        return Vec::new();
+    };
+    let center = center.read(cx);
+    center
+        .book
+        .list(Kind::Claude)
+        .into_iter()
+        .filter(|account| center.uses_claude_token(&account.id))
+        .map(|account| crate::cloud_presets::AccountChoice {
+            kind: match center.claude_credential(&account.id) {
+                Some(ClaudeCredential::ApiKey) => "API key",
+                _ => "setup-token",
+            },
+            id: account.id,
+            label: account.label,
+        })
+        .collect()
+}
+
 /// How long a sign-in showing the code field may sit idle after the app returns
 /// to the front before it is reset.
 const CODE_PROMPT_GRACE: Duration = Duration::from_secs(90);

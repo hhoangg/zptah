@@ -199,7 +199,7 @@ impl UsageFooter {
     /// Hands the chip the store it reads cloud workspaces through.
     pub(crate) fn set_cloud_env(
         &mut self,
-        env: crate::cloud_workspaces_dialog::Env,
+        env: cloud_chip::Env,
         cx: &mut Context<Self>,
     ) {
         self.cloud.update(cx, |chip, cx| chip.set_env(env, cx));
