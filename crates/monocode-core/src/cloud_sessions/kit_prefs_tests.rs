@@ -425,6 +425,9 @@ fn cloud_sources_never_read_the_keychain_or_claude_credentials() {
     let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../zptah-base/src");
     // So does the widgets layer.
     let widgets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../zptah-widgets/src");
+    // And the conversation layer.
+    let conversation =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../zptah-conversation/src");
     let mut files = Vec::new();
     production_sources(&core, &mut files);
     let kit_ui = [
@@ -449,8 +452,8 @@ fn cloud_sources_never_read_the_keychain_or_claude_credentials() {
         base.join("panel_root.rs"),
         gpui.join("shell/cloud_picker.rs"),
         gpui.join("shell/sandbox_picker.rs"),
-        gpui.join("conversation/cloud_target.rs"),
-        gpui.join("conversation/cloud_panel.rs"),
+        conversation.join("conversation/cloud_target.rs"),
+        conversation.join("conversation/cloud_panel.rs"),
         base.join("cloud_presets.rs"),
         base.join("prefs/preferences.rs"),
     ];

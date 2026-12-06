@@ -1,0 +1,54 @@
+[package]
+name = "zptah-conversation"
+workspace = "../monocode-gpui"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+publish = false
+
+[lib]
+doctest = false
+
+[features]
+# Test helpers and test-mode behavior that crates above this one rely on in their own tests.
+test-support = ["gpui/test-support", "monocode-core/test-support", "zptah-base/test-support", "zptah-widgets/test-support", "dep:zeroize"]
+
+[dependencies]
+zptah-base = { path = "../zptah-base" }
+zptah-widgets = { path = "../zptah-widgets" }
+serde.workspace = true
+serde_json.workspace = true
+monocode-core = { path = "../monocode-core" }
+pulldown-cmark = "0.13.5"
+gpui = { package = "gpui-pre", version = "=0.3.9", default-features = false }
+unicode-segmentation = "1"
+log = "0.4"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+async-channel = "2"
+base64 = "0.22"
+# Attachment chips build their thumbnail sprites directly.
+image = { version = "0.25", default-features = false }
+libc = "0.2"
+rquickjs = "0.14.0"
+# The cloud wake test fakes return `Zeroizing<String>`; only the test-support feature needs it.
+zeroize = { version = "1", optional = true }
+
+[dev-dependencies]
+monocode-core = { path = "../monocode-core", features = ["test-support"] }
+zptah-base = { path = "../zptah-base", features = ["test-support"] }
+zptah-widgets = { path = "../zptah-widgets", features = ["test-support"] }
+# The cloud wake test fakes return `Zeroizing<String>`.
+zeroize = "1"
+gpui = { package = "gpui-pre", version = "=0.3.9", default-features = false, features = ["test-support"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The vendored renderer's edge fade marker.
+gpui_apple = { package = "gpui-pre-apple", version = "=0.3.9" }
+objc2 = "0.6"
+block2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSAccessibility", "NSEvent", "NSApplication", "NSDockTile", "NSButton", "NSControl", "NSLayoutAnchor", "NSLayoutConstraint", "NSResponder", "NSView", "NSWindow", "NSScreen", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSMenu", "NSMenuItem", "NSImage", "NSRunningApplication", "NSWorkspace", "libc"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSGeometry", "NSData", "NSRange", "NSArray", "NSSet", "NSError", "NSBundle", "NSNotification", "NSOperation", "block2"] }
+objc2-user-notifications = "0.3"
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui_apple = { package = "gpui-pre-apple", version = "=0.3.9", features = ["test-support", "runtime_shaders", "font-kit"] }

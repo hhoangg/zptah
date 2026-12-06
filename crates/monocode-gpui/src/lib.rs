@@ -1,4 +1,3 @@
-mod accounts;
 // The base layer lives in the `zptah-base` crate; these re-exports keep every
 // `crate::<module>::...` path in the modules that stay valid. Some modules are used only on
 // macOS or outside tests, so a re-export can be unused on one platform.
@@ -30,31 +29,27 @@ pub(crate) use zptah_widgets::{
 };
 // The contributors layer lives in the `zptah-contributors` crate; same idea as above.
 pub(crate) use zptah_contributors::contributors;
+// The conversation layer lives in the `zptah-conversation` crate; same idea as above.
+pub(crate) use zptah_conversation::{
+    accounts, cloud_actions, cloud_move_dialog, cloud_wake, composer_completion, conversation,
+    document_lightbox, emoji_library, inbox, notes, notifications, pickers, quick_composer, search,
+    sectioned_dialog, today, transcript, tui_session, usage_footer, workspace,
+};
 mod agent_dock;
 #[cfg(not(target_os = "macos"))]
 mod app_log;
 mod app_menu;
 #[cfg(target_os = "macos")]
 mod ardia_platform;
-mod attachment_tray;
-mod cloud_actions;
-mod cloud_move_dialog;
 mod cloud_settings;
-mod cloud_wake;
 mod cloud_workspaces_dialog;
-mod composer_completion;
-mod composer_runner;
-mod conversation;
 #[cfg(debug_assertions)]
 mod dev_reload;
-mod document_lightbox;
-mod emoji_library;
 #[cfg(test)]
 mod frame_loop_tests;
 mod git_identity_settings;
 #[cfg(target_os = "macos")]
 mod hang_watchdog;
-mod inbox;
 #[cfg(test)]
 mod list_wheel_tests;
 #[cfg(target_os = "macos")]
@@ -67,23 +62,12 @@ mod monos;
 mod mouse_exit_tests;
 #[cfg(target_os = "macos")]
 mod native_log;
-mod notes;
-mod notifications;
-mod pickers;
-mod quick_composer;
 mod quick_open;
-mod search;
-mod sectioned_dialog;
 mod settings;
 mod shell;
-mod today;
-mod transcript;
-mod tui_session;
-mod usage_footer;
 #[cfg(test)]
 mod wheel_glide_tests;
 mod workflows;
-mod workspace;
 
 #[cfg(target_os = "macos")]
 use gpui::KeyBinding;
