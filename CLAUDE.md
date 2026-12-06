@@ -91,7 +91,7 @@ relinks the large `monocode-gpui` test binary (median 1.4 min, p90 4.1 min).
 
 - **Cheap loop while editing, one full pass at the end.** The native app is a set of crates in
   one workspace: `monocode-gpui` (the app, still most of the code), `monocode-core` and the
-  `zptah-*` crates split out of it (`zptah-base`, `zptah-widgets` and `zptah-contributors` so far). Work one crate at a time, from
+  `zptah-*` crates split out of it (`zptah-base`, `zptah-widgets`, `zptah-contributors` and `zptah-conversation` so far). Work one crate at a time, from
   `crates/monocode-gpui`: after each edit run `cargo ncheck -p <crate>` (about 5 to 20 s per edit,
   against 70 to 90 s for clippy plus a test build plus `native:dev`). Make all the edits for a task
   first. Then run `cargo fmt`, `cargo nclippy -p <touched crates> --all-targets -- -D warnings` and

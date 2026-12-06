@@ -4099,7 +4099,6 @@ dependencies = [
  "gpui-pre-apple",
  "gpui-pre-macos",
  "gpui-pre-platform",
- "image",
  "libc",
  "log",
  "mimalloc",
@@ -4108,19 +4107,15 @@ dependencies = [
  "objc2 0.6.4",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
- "objc2-user-notifications",
- "objc2-web-kit",
  "parking_lot",
- "pulldown-cmark",
  "qrcode",
  "raw-window-handle",
- "rquickjs",
  "serde",
  "serde_json",
- "unicode-segmentation",
  "zeroize",
  "zptah-base",
  "zptah-contributors",
+ "zptah-conversation",
  "zptah-widgets",
 ]
 
@@ -9452,6 +9447,34 @@ dependencies = [
  "monocode-core",
  "parking_lot",
  "serde_json",
+ "zptah-base",
+ "zptah-widgets",
+]
+
+[[package]]
+name = "zptah-conversation"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "base64 0.22.1",
+ "block2 0.6.2",
+ "chrono",
+ "gpui-pre",
+ "gpui-pre-apple",
+ "image",
+ "libc",
+ "log",
+ "monocode-core",
+ "objc2 0.6.4",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "objc2-user-notifications",
+ "pulldown-cmark",
+ "rquickjs",
+ "serde",
+ "serde_json",
+ "unicode-segmentation",
+ "zeroize",
  "zptah-base",
  "zptah-widgets",
 ]
