@@ -202,12 +202,7 @@ impl Conversation {
     }
 
     /// Delivers an answer to the card. False when the card is gone (answered, timed out, stopped).
-    pub fn browser_answer(
-        &mut self,
-        id: &str,
-        answer: UserAnswer,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    pub fn browser_answer(&mut self, id: &str, answer: UserAnswer, cx: &mut Context<Self>) -> bool {
         let Some(mono_id) = self.browser.mono_id.clone() else {
             return false;
         };

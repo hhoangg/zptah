@@ -47,11 +47,7 @@ pub(crate) fn confirm_text(located: &LocatedSession) -> String {
 impl Conversation {
     /// The shell tells whether this session lives in the cloud and, if so, its move point and
     /// durable sync error.
-    pub fn set_cloud_location(
-        &mut self,
-        located: Option<LocatedSession>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_cloud_location(&mut self, located: Option<LocatedSession>, cx: &mut Context<Self>) {
         if self.cloud_location.located == located {
             return;
         }

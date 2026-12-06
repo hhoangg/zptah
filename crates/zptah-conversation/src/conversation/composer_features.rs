@@ -20,10 +20,7 @@ impl Conversation {
                 .update(cx, |input, cx| input.set_text(format!("{text} "), cx));
         }
     }
-    pub fn set_app_environment(
-        &mut self,
-        environment: std::collections::HashMap<String, String>,
-    ) {
+    pub fn set_app_environment(&mut self, environment: std::collections::HashMap<String, String>) {
         self.app_environment = environment;
     }
     pub fn enable_mode(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -341,11 +338,7 @@ impl Conversation {
             Err(error) => self.orchestration_error = Some(error),
         }
     }
-    pub fn set_orchestration_progress(
-        &mut self,
-        progress: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_orchestration_progress(&mut self, progress: Option<String>, cx: &mut Context<Self>) {
         self.orchestration_progress = progress;
         if self.needs_history_restore() {
             self.load(cx);

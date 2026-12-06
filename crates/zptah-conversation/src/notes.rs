@@ -178,12 +178,7 @@ impl Notes {
             .update(cx, |input, cx| input.set_editor_analysis(analysis, cx));
     }
 
-    pub fn set_context(
-        &mut self,
-        cwd: String,
-        projects: Vec<String>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_context(&mut self, cwd: String, projects: Vec<String>, cx: &mut Context<Self>) {
         self.cwd = cwd;
         self.projects = projects;
         cx.notify();

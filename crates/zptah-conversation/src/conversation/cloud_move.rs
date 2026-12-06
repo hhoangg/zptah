@@ -19,8 +19,7 @@ pub enum MoveOffer {
 }
 
 /// Shown above the composer and as the refusal while a move of this session is unfinished.
-pub const MOVE_PAUSED: &str =
-    "This conversation is being moved to the cloud; sending is paused.";
+pub const MOVE_PAUSED: &str = "This conversation is being moved to the cloud; sending is paused.";
 
 /// Emitted by the banner's Cancel move button; the shell opens the dialog and cancels.
 pub struct CancelCloudMove;

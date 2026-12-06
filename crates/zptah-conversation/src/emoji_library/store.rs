@@ -362,11 +362,7 @@ impl EmojiStore {
 
     /// Adds a pack whose folder is already in place. When the library cannot take it, the
     /// folder is deleted again.
-    pub fn add_pack(
-        &mut self,
-        pack: emoji::Pack,
-        cx: &mut Context<Self>,
-    ) -> Result<(), String> {
+    pub fn add_pack(&mut self, pack: emoji::Pack, cx: &mut Context<Self>) -> Result<(), String> {
         let id = pack.id.clone();
         // Noted first: the write starts inside `edit`.
         self.fresh.push(id.clone());

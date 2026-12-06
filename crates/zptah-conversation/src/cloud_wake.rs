@@ -307,10 +307,7 @@ pub mod fakes {
         }
     }
     /// A session of `project` bound to the fake sandbox, as the sandbox start flow leaves it.
-    pub fn sandbox_session(
-        store: &Database,
-        project: &str,
-    ) -> monocode_core::store::Session {
+    pub fn sandbox_session(store: &Database, project: &str) -> monocode_core::store::Session {
         let store = store.lock().unwrap();
         let remote = store
             .remember_cloud_ref_project(

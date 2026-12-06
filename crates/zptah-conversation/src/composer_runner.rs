@@ -46,7 +46,11 @@ impl Runner {
         runtime.set_memory_limit(8 * 1024 * 1024);
         let context = rquickjs::Context::full(&runtime).expect("runner context");
         context
-            .with(|cx| cx.eval::<(), _>(include_str!("../../monocode-gpui/assets/settings-arcade.js")))
+            .with(|cx| {
+                cx.eval::<(), _>(include_str!(
+                    "../../monocode-gpui/assets/settings-arcade.js"
+                ))
+            })
             .expect("runner physics");
         let _ = cx;
         Self {
@@ -220,8 +224,10 @@ mod tests {
         let runtime = rquickjs::Runtime::new().unwrap();
         let context = rquickjs::Context::full(&runtime).unwrap();
         context.with(|cx| {
-            cx.eval::<(), _>(include_str!("../../monocode-gpui/assets/settings-arcade.js"))
-                .unwrap();
+            cx.eval::<(), _>(include_str!(
+                "../../monocode-gpui/assets/settings-arcade.js"
+            ))
+            .unwrap();
             let o: rquickjs::Object = cx.globals().get("NativeArcade").unwrap();
             let f: rquickjs::Function = o.get("runnerFrame").unwrap();
             let json: String = f

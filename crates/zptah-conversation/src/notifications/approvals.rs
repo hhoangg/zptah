@@ -80,10 +80,7 @@ pub struct InputAnnouncements {
     notified: HashSet<InputKey>,
 }
 impl InputAnnouncements {
-    pub fn reconcile(
-        &mut self,
-        sessions: &[SessionInputs],
-    ) -> Vec<(SessionInputs, PendingInput)> {
+    pub fn reconcile(&mut self, sessions: &[SessionInputs]) -> Vec<(SessionInputs, PendingInput)> {
         let pending: HashSet<_> = sessions
             .iter()
             .filter(|s| !s.inbox_ask)

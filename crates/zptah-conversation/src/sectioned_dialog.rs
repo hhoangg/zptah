@@ -153,10 +153,7 @@ impl SectionedDialog {
         self.on_dismiss = Some(Rc::new(f));
         self
     }
-    pub fn on_close(
-        mut self,
-        f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
+    pub fn on_close(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_close = Some(Rc::new(f));
         self
     }
@@ -387,12 +384,7 @@ pub fn setting(label: &str, description: Option<&str>, control: AnyElement) -> D
         )
 }
 
-pub fn switch_setting(
-    label: &str,
-    description: &str,
-    disabled: bool,
-    control: AnyElement,
-) -> Div {
+pub fn switch_setting(label: &str, description: &str, disabled: bool, control: AnyElement) -> Div {
     div()
         .flex()
         .items_center()

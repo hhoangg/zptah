@@ -31,7 +31,9 @@ pub(crate) use zptah_widgets::{
 pub(crate) use zptah_contributors::contributors;
 // The conversation layer lives in the `zptah-conversation` crate; same idea as above.
 pub(crate) use zptah_conversation::{
-    accounts, cloud_actions, cloud_move_dialog, cloud_wake, composer_completion, conversation, document_lightbox, emoji_library, inbox, notes, notifications, pickers, quick_composer, search, sectioned_dialog, today, transcript, tui_session, usage_footer, workspace,
+    accounts, cloud_actions, cloud_move_dialog, cloud_wake, composer_completion, conversation,
+    document_lightbox, emoji_library, inbox, notes, notifications, pickers, quick_composer, search,
+    sectioned_dialog, today, transcript, tui_session, usage_footer, workspace,
 };
 mod agent_dock;
 #[cfg(not(target_os = "macos"))]

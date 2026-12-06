@@ -88,12 +88,7 @@ impl Drop for SearchView {
     }
 }
 impl SearchView {
-    pub fn new(
-        cwd: String,
-        store: Database,
-        sources: Sources,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(cwd: String, store: Database, sources: Sources, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| {
             if sources.panel {
                 Input::command_field("Search", "Search conversations, files, projects…", cx)

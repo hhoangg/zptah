@@ -278,11 +278,7 @@ impl MoveDialog {
     }
 
     /// The answer of the read-only inspection.
-    pub fn show_preview(
-        &mut self,
-        preview: Result<MovePreview, String>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn show_preview(&mut self, preview: Result<MovePreview, String>, cx: &mut Context<Self>) {
         if self.stage != Stage::Loading {
             return;
         }

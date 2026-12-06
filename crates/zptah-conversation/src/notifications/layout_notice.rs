@@ -19,12 +19,7 @@ impl LayoutNotice {
             dismissed,
         }
     }
-    pub fn set_snapshot(
-        &mut self,
-        inset_enabled: bool,
-        dismissed: bool,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_snapshot(&mut self, inset_enabled: bool, dismissed: bool, cx: &mut Context<Self>) {
         if self.inset_enabled != inset_enabled || self.dismissed != dismissed {
             self.inset_enabled = inset_enabled;
             self.dismissed = dismissed;

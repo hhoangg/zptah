@@ -190,8 +190,7 @@ pub struct ProjectAction {
     pub icon: String,
 }
 /// The icons an action can wear, in picker order; the first is the default.
-pub const ACTION_ICONS: [&str; 6] =
-    ["play", "test-tube", "hammer", "rocket", "bug", "package"];
+pub const ACTION_ICONS: [&str; 6] = ["play", "test-tube", "hammer", "rocket", "bug", "package"];
 impl ProjectAction {
     pub fn icon(&self) -> &'static str {
         ACTION_ICONS

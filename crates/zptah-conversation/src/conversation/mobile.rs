@@ -698,8 +698,7 @@ fn question_answers(request: &Question, reply: &Value) -> Result<Option<Vec<Vec<
 }
 
 /// The permission modes a phone offers, with the desktop picker's hints.
-pub fn mobile_access_modes()
--> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
+pub fn mobile_access_modes() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
     ACCESS_MODES
         .iter()
         .map(|(id, label, hint, _)| (*id, *label, *hint))

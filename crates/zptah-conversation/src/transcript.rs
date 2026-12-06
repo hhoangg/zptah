@@ -39,9 +39,7 @@ pub mod tasks;
 mod tools;
 mod user_links;
 mod visuals;
-pub use chief_card::{
-    ChiefCard, ChiefCardAction, ChiefCards, ChiefClick, Tone as ChiefTone,
-};
+pub use chief_card::{ChiefCard, ChiefCardAction, ChiefCards, ChiefClick, Tone as ChiefTone};
 #[cfg(test)]
 pub(crate) use visuals::placements;
 
@@ -2258,11 +2256,7 @@ impl TranscriptView {
         })
     }
     /// The live state of the sessions this Mono launched, for their cards.
-    pub fn set_launches(
-        &mut self,
-        launches: HashMap<i64, LaunchView>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_launches(&mut self, launches: HashMap<i64, LaunchView>, cx: &mut Context<Self>) {
         if self.launches != launches {
             let structure_changed = self.launches.len() != launches.len()
                 || self.launches.keys().any(|id| !launches.contains_key(id));
@@ -2997,11 +2991,7 @@ impl TranscriptView {
             rebuild_passes: 0,
         }
     }
-    pub fn apply_preferences(
-        &mut self,
-        p: &crate::prefs::Preferences,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn apply_preferences(&mut self, p: &crate::prefs::Preferences, cx: &mut Context<Self>) {
         let chat = p.transcript_layout == "chat" || self.mono;
         let anchor_prompts = p.anchor_prompts && !self.mono;
         if self.chat_layout == chat
@@ -6894,8 +6884,7 @@ fn paint_edge_fade(bounds: Bounds<Pixels>, begin: bool, window: &mut Window) {
 /// gets noticed.
 #[derive(Clone, Copy)]
 pub struct MonoCards {
-    pub launch:
-        fn(i64, Option<&LaunchView>, &mut Context<TranscriptView>) -> gpui::AnyElement,
+    pub launch: fn(i64, Option<&LaunchView>, &mut Context<TranscriptView>) -> gpui::AnyElement,
     pub render:
         fn(&serde_json::Value, Option<&str>, &mut Context<TranscriptView>) -> gpui::AnyElement,
 }

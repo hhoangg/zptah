@@ -1117,24 +1117,14 @@ impl Conversation {
     /// Puts `text` in the composer without sending it; the caret goes to the end.
     /// `today_key` is the task a leading `@today/<key>` names, so the token shows
     /// highlighted at once.
-    pub fn set_draft(
-        &mut self,
-        text: String,
-        today_key: Option<&str>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_draft(&mut self, text: String, today_key: Option<&str>, cx: &mut Context<Self>) {
         self.input.update(cx, |input, cx| input.set_text(text, cx));
         if let Some(key) = today_key {
             self.completion
                 .update(cx, |completion, cx| completion.mark_today(key, cx));
         }
     }
-    pub fn quick_submit(
-        &mut self,
-        prompt: String,
-        settings: Settings,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn quick_submit(&mut self, prompt: String, settings: Settings, cx: &mut Context<Self>) {
         self.quick_submit_with(prompt, settings, Vec::new(), cx);
     }
     /// `quick_submit` that also carries `attachments`: files the caller already
@@ -3248,11 +3238,7 @@ impl Conversation {
     }
     /// Escape closes this conversation's own transient surfaces before it
     /// stops the turn. True when it closed one.
-    pub fn dismiss_transient(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    pub fn dismiss_transient(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.transcript.update(cx, |t, cx| t.dismiss_selection(cx)) {
             return true;
         }

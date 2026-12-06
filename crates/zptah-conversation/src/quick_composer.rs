@@ -94,12 +94,7 @@ pub fn paste_staging_dir() -> PathBuf {
     std::env::temp_dir().join("monocode-quick-composer")
 }
 impl Launch {
-    pub fn choice(
-        cwd: String,
-        kind: Kind,
-        model: Option<String>,
-        access: AccessMode,
-    ) -> Self {
+    pub fn choice(cwd: String, kind: Kind, model: Option<String>, access: AccessMode) -> Self {
         Self {
             cwd,
             kind,

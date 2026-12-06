@@ -26,11 +26,7 @@ impl TranscriptView {
         ))
     }
     /// Scrolls to the prompt `turns` from the end, then a little further.
-    pub fn perf_scroll_into_history(
-        &mut self,
-        turns: usize,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    pub fn perf_scroll_into_history(&mut self, turns: usize, cx: &mut Context<Self>) -> bool {
         let Some(prompt) = self.prompt_from_end(turns) else {
             return false;
         };

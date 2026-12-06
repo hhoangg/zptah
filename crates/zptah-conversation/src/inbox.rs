@@ -172,7 +172,13 @@ impl Inbox {
         cx: &mut Context<Self>,
     ) -> Self {
         // A test never polls the providers.
-        Self::new_inner(store, projects, cwd, !cfg!(any(test, feature = "test-support")), cx)
+        Self::new_inner(
+            store,
+            projects,
+            cwd,
+            !cfg!(any(test, feature = "test-support")),
+            cx,
+        )
     }
 
     fn new_inner(

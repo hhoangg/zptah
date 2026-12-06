@@ -43,12 +43,7 @@ impl EventEmitter<Submitted> for Conversation {}
 impl Conversation {
     /// App launches are saved before installing a view. Reuse the normal durable
     /// draft/queue path instead of submitting an unrecorded seed prompt.
-    pub fn install_app_launch(
-        &mut self,
-        settings: Settings,
-        send: bool,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn install_app_launch(&mut self, settings: Settings, send: bool, cx: &mut Context<Self>) {
         if !self.history_ready() || self.cloud_start_blocks() {
             self.defer_history_action(
                 move |this, cx| this.install_app_launch(settings, send, cx),
@@ -865,11 +860,7 @@ impl Conversation {
         }
         items
     }
-    pub fn mono_access(
-        &mut self,
-        mode: monocode_core::agent::AccessMode,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn mono_access(&mut self, mode: monocode_core::agent::AccessMode, cx: &mut Context<Self>) {
         self.settings.access = mode;
         super::remember_access(mode, cx);
         self.save_settings(cx);

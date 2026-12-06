@@ -474,11 +474,7 @@ impl Conversation {
     }
     /// The shell's auto reconnect tells what it is doing for this session's instance (`None`:
     /// nothing, so a connection error shows as an error again).
-    pub fn set_auto_reconnect(
-        &mut self,
-        auto: Option<AutoReconnect>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_auto_reconnect(&mut self, auto: Option<AutoReconnect>, cx: &mut Context<Self>) {
         if self.remote_state.auto_reconnect == auto {
             return;
         }

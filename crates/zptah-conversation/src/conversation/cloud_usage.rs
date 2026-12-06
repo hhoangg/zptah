@@ -13,8 +13,7 @@ use monocode_core::codespaces::usage::{BILLING_SUMMARY_URL, CodespacesUsage, Usa
 
 /// Reads this month's usage on a worker. The flag asks for a fresh answer (the refresh button);
 /// otherwise a cached one is fine. Blocking.
-pub type UsageLoader =
-    Arc<dyn Fn(bool) -> Result<CodespacesUsage, UsageProblem> + Send + Sync>;
+pub type UsageLoader = Arc<dyn Fn(bool) -> Result<CodespacesUsage, UsageProblem> + Send + Sync>;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) enum UsageView {
