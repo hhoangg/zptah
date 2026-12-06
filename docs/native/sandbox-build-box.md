@@ -93,9 +93,9 @@ edit-loop pass is about 0.30 USD and a whole ticket of about an hour about 2.2 U
 ## Rules
 
 - **One combined package set, always.** Use `--workspace` for clippy and
-  tests. Cargo rebuilds the workspace crates whenever the `-p` set changes, and the two
-  packages on their own invalidate each other (78 to 90 s, then 340 to 360 s, on every
-  switch). The scripts use the combined set; set `BOX_PACKAGES` only for another project.
+  tests. Cargo rebuilds the workspace crates whenever the `-p` set changes, so a narrower
+  `-p` set costs a rebuild on every switch (78 to 90 s, then 340 to 360 s, measured with the
+  old two-package pair). The scripts use the combined set; set `BOX_PACKAGES` only for another project.
 - **Incremental compilation is on in the box** (`CARGO_INCREMENTAL=1`, set by `inner.sh`; the
   box used to force `0`). Measured: the edit loop drops from 4.2 to about 1.5 min and its peak
   RAM from 8.8 to 5.5 GB. Costs: about 4 min once per box (`warm.sh` and `refresh.sh` prime it,
