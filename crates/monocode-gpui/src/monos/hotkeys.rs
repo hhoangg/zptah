@@ -1,7 +1,10 @@
 //! Global shortcuts that open the floating chat of the first nine Monos. The
 //! preference stores only the modifiers (for example `ctrl-alt`); the digit is
 //! the Mono's position in the roster, the same order the menu bar lists.
-#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#![cfg_attr(
+    any(not(target_os = "macos"), feature = "test-support"),
+    allow(dead_code)
+)]
 use std::collections::HashMap;
 
 /// The Keybindings row and the key of its preference.

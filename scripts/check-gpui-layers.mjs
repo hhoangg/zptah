@@ -520,7 +520,7 @@ export function scanAll(root, config) {
     // that mount test files of the shell crate (their production code lives in another crate), so
     // an edge that starts in them belongs to rootCrate, whatever "modules" maps the module to.
     const shimmed = new Set(config.shims?.[rel] ?? []);
-    const fromCrateOf = (name) => (shimmed.has(name) ? config.layers.rootCrate : crateFor(name));
+    const fromCrateOf = (name) => (shimmed.has(name) ? rootCrate : crateFor(name));
     for (const r of res.refs) refs.push({ ...r, root: rel, fromCrate: fromCrateOf(r.from), toCrate: crateFor(r.to) });
   }
   return { refs, modules };
