@@ -384,21 +384,31 @@ pub(super) fn launched_state(session: &Conversation, cx: &App) -> &'static str {
         }
     }
 }
+/// What `launch_views` reads of the shell: the live shell itself (the phone) or the handle `Monos`
+/// holds.
+pub(crate) trait LaunchSource {
+    fn mono_session_views(&self, cx: &App) -> Vec<crate::monos::MonoSession>;
+    fn mono_session_entity(
+        &self,
+        id: i64,
+        cx: &App,
+    ) -> Option<Entity<crate::conversation::Conversation>>;
+    fn cloud_badge_of(&self, id: i64, cx: &App) -> Option<crate::cloud_mark::CloudBadge>;
+}
 /// LaunchedSessionCard: how each session `mono` started stands, for its cards
 /// in the chat and on the phone.
 pub(crate) fn launch_views(
     mono: &monocode_core::mono::Mono,
-    summaries: Vec<crate::monos::MonoSession>,
-    session_entity: impl Fn(i64) -> Option<Entity<crate::conversation::Conversation>>,
-    cloud_badge_of: impl Fn(i64) -> Option<crate::cloud_mark::CloudBadge>,
+    owner: &dyn LaunchSource,
     cx: &App,
 ) -> HashMap<i64, crate::transcript::LaunchView> {
     // Saved summaries keep cards current without opening their providers.
+    let summaries = owner.mono_session_views(cx);
     // LaunchedSessionCard: each launch's live state, for the chat's cards.
     mono.launches
         .iter()
         .map(|launch| {
-            let session = session_entity(launch.session_id);
+            let session = owner.mono_session_entity(launch.session_id, cx);
             let view = match session {
                 Some(session) => {
                     let session = session.read(cx);
@@ -407,7 +417,7 @@ pub(crate) fn launch_views(
                         state: launched_state(session, cx),
                         harness: session.summary.provider.clone(),
                         cwd: session.summary.cwd.clone(),
-                        cloud: cloud_badge_of(launch.session_id),
+                        cloud: owner.cloud_badge_of(launch.session_id, cx),
                     }
                 }
                 None => {
@@ -431,7 +441,7 @@ pub(crate) fn launch_views(
                         cwd: summary
                             .map(|s| s.cwd.clone())
                             .unwrap_or_else(|| launch.cwd.clone()),
-                        cloud: cloud_badge_of(launch.session_id),
+                        cloud: owner.cloud_badge_of(launch.session_id, cx),
                     }
                 }
             };
@@ -449,13 +459,7 @@ impl Monos {
         };
         let now = monocode_core::time::now_ms();
         let launches = if self.owner.is_alive() {
-            launch_views(
-                &mono,
-                self.owner.mono_session_views(cx).unwrap_or_default(),
-                |id| self.owner.mono_session_entity(id, cx),
-                |id| self.owner.cloud_badge_of(id, cx),
-                cx,
-            )
+            launch_views(&mono, &self.owner, cx)
         } else {
             Default::default()
         };

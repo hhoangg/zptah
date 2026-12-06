@@ -2,6 +2,7 @@
 use super::chief::{self, ALLOWED, Catalog, SessionFact};
 use super::tests::{Setup, call_from, fake_run, launch_of, setup};
 use super::*;
+use crate::shell::Shell;
 use gpui::{TestAppContext, WindowHandle};
 use monocode_core::{mono::chief as core_chief, store::Store, transcript::Row};
 use serde_json::{Value, json};

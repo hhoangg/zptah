@@ -459,6 +459,7 @@ impl ShellAccess for ShellLink {
         self.0
             .update(cx, |shell, cx| shell.settle_mono_focus(window, cx))
     }
+    #[cfg(any(target_os = "macos", test))]
     fn request_quit(&self, window: &mut Window, cx: &mut App) -> gpui::Result<()> {
         self.0
             .update(cx, |shell, cx| shell.request_quit(window, cx))
@@ -487,5 +488,17 @@ impl ShellAccess for ShellLink {
     fn preview_local_path(&self, raw: &str, window: &mut Window, cx: &mut App) -> gpui::Result<()> {
         self.0
             .update(cx, |shell, cx| shell.preview_local_path(raw, window, cx))
+    }
+}
+
+impl crate::monos::cards::LaunchSource for Shell {
+    fn mono_session_views(&self, cx: &App) -> Vec<MonoSession> {
+        Shell::mono_session_views(self, cx)
+    }
+    fn mono_session_entity(&self, id: i64, _cx: &App) -> Option<Entity<Conversation>> {
+        Shell::mono_session_entity(self, id)
+    }
+    fn cloud_badge_of(&self, id: i64, _cx: &App) -> Option<crate::cloud_mark::CloudBadge> {
+        Shell::cloud_badge_of(self, id)
     }
 }

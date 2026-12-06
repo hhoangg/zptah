@@ -113,8 +113,6 @@ mod transcript_card_tests;
 mod work;
 mod workflow_link;
 mod workflows_ui;
-#[cfg(test)]
-use crate::shell::Shell;
 use crate::{
     conversation::{Conversation, MonoSubmitted, SessionChanged},
     input::{self, Input},

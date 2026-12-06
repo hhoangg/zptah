@@ -351,6 +351,7 @@ pub(crate) trait ShellAccess: 'static {
         cx: &mut App,
     ) -> gpui::Result<Result<Value, String>>;
     fn settle_mono_focus(&self, window: &mut Window, cx: &mut App) -> gpui::Result<()>;
+    #[cfg(any(target_os = "macos", test))]
     fn request_quit(&self, window: &mut Window, cx: &mut App) -> gpui::Result<()>;
     #[cfg(all(target_os = "macos", not(test)))]
     fn mono_quick_compose(&self, window: &mut Window, cx: &mut App) -> gpui::Result<()>;
@@ -375,5 +376,16 @@ impl Deref for ShellHandle {
     type Target = dyn ShellAccess;
     fn deref(&self) -> &Self::Target {
         &*self.0
+    }
+}
+impl super::cards::LaunchSource for ShellHandle {
+    fn mono_session_views(&self, cx: &App) -> Vec<MonoSession> {
+        ShellAccess::mono_session_views(&**self, cx).unwrap_or_default()
+    }
+    fn mono_session_entity(&self, id: i64, cx: &App) -> Option<Entity<Conversation>> {
+        ShellAccess::mono_session_entity(&**self, id, cx)
+    }
+    fn cloud_badge_of(&self, id: i64, cx: &App) -> Option<crate::cloud_mark::CloudBadge> {
+        ShellAccess::cloud_badge_of(&**self, id, cx)
     }
 }
