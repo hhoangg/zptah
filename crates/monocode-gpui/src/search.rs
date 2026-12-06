@@ -1299,7 +1299,6 @@ mod tests {
         let cwd = dir.path().to_string_lossy().into_owned();
         let window = cx.update(|cx| {
             input::bind(cx);
-            crate::shell::bind_keys(cx);
             cx.open_window(Default::default(), |w, cx| {
                 let view = cx.new(|cx| {
                     SearchView::new(
@@ -1437,7 +1436,6 @@ mod tests {
         session.has_messages = true;
         let window = cx.update(|cx| {
             input::bind(cx);
-            crate::shell::bind_keys(cx);
             cx.open_window(Default::default(), |w, cx| {
                 let view = cx.new(|cx| {
                     SearchView::new(
