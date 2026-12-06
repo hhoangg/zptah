@@ -54,13 +54,7 @@ pub(crate) struct Source<'a> {
     pub chief: bool,
 }
 
-/// An approval or question waiting on the desktop.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Pending {
-    pub id: String,
-    pub question: bool,
-    pub label: String,
-}
+pub(crate) use crate::conversation::MobilePending as Pending;
 
 /// One prompt block and the response under it.
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -44,7 +44,7 @@ impl Conversation {
         let failed = start.phase == StartPhase::Failed;
         let collapsed = self.cloud_start_collapsed;
         let now = monocode_core::time::now_ms();
-        let elapsed = crate::shell::live_elapsed(start.record.elapsed_ms(now));
+        let elapsed = crate::chrome::live_elapsed(start.record.elapsed_ms(now));
         let tone = if failed {
             danger_color()
         } else {

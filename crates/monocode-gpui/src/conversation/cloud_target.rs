@@ -779,7 +779,7 @@ impl Conversation {
         let fresh = self.cloud_defaults(target, config.as_ref());
         // The save may have added, replaced or removed accounts: read them again, so a row
         // names its account by label (Docker ID) and not by a raw id.
-        let accounts = crate::cloud_settings::claude_accounts(cx);
+        let accounts = crate::accounts::claude_accounts(cx);
         self.cloud_request_seq += 1;
         let request = self.cloud_request_seq;
         let docker = target == CloudTarget::DockerSandbox;
@@ -926,7 +926,7 @@ impl Conversation {
             let defaults = self.cloud_defaults(target, config.as_ref());
             let devcontainer = self.cloud_devcontainer(target, config.as_ref());
             let base = defaults.base.clone();
-            let accounts = crate::cloud_settings::claude_accounts(cx);
+            let accounts = crate::accounts::claude_accounts(cx);
             let Some(draft) = &mut self.cloud_draft else {
                 return;
             };
@@ -1039,7 +1039,7 @@ impl Conversation {
         self.settings.worktree_removed = false;
         self.save_settings(cx);
         self.refresh_git(cx);
-        let accounts = crate::cloud_settings::claude_accounts(cx);
+        let accounts = crate::accounts::claude_accounts(cx);
         let kit_prefs = crate::cloud_kit_ui::kit_prefs(cx);
         self.cloud_request_seq += 1;
         let machines_request = self.cloud_request_seq;

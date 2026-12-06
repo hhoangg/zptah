@@ -15,9 +15,7 @@ use std::path::PathBuf;
 #[cfg(test)]
 mod tests;
 
-/// Why a message to a cloud session is refused while it is being archived.
-pub(crate) const CLOUD_ARCHIVING: &str =
-    "This cloud session is being archived; the message would be lost. Nothing was sent.";
+use crate::chrome::CLOUD_ARCHIVING;
 
 /// The action a workflow step's session calls to record its declared outputs. It is not an
 /// Operator action: any session the app started may call it, and the app only accepts it from the

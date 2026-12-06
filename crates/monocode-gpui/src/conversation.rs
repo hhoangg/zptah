@@ -70,7 +70,7 @@ use gpui::{
 #[cfg(test)]
 pub(crate) use mobile::MobileApproval;
 pub(crate) use mobile::{
-    Waiting as MobileWaiting, mobile_access_modes, usage_state as mobile_usage_state,
+    MobilePending, Waiting as MobileWaiting, mobile_access_modes, usage_state as mobile_usage_state,
 };
 pub(crate) use mono::MonoRoute;
 pub(crate) use mono::QueueChanged as MonoQueueChanged;
@@ -4398,7 +4398,7 @@ impl Render for Conversation {
         self.attachment_drop_target("session-chat", cx)
             .relative()
             .capture_action(
-                cx.listener(|this, _: &crate::shell::DismissMenu, window, cx| {
+                cx.listener(|this, _: &crate::chrome::DismissMenu, window, cx| {
                     if this.close_remote_plan(cx) {
                         cx.stop_propagation();
                         return;

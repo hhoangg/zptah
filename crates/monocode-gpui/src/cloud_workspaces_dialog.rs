@@ -35,7 +35,6 @@ use crate::{
     cloud_actions::LiveBusy,
     cloud_dialog_ui::{alert, code_box, heading, muted},
     cloud_mark::tone_color,
-    runtime::Database,
     settings::widgets::{checkbox, secondary_button},
     theme::*,
 };
@@ -50,9 +49,9 @@ use monocode_core::{
         stopping::StopReport,
         workspaces::{self, DeletePreview, WorkspaceOverview, WorkspaceRow, WorkspaceTarget},
     },
-    mono::cloud_api::{CloudApi, DeleteOptions},
+    mono::cloud_api::DeleteOptions,
 };
-use std::{collections::HashMap, sync::Arc};
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
@@ -82,26 +81,7 @@ pub(crate) enum Event {
     },
 }
 
-/// The outside world the dialog reaches: the app's cloud service and its store.
-#[derive(Clone)]
-pub(crate) struct Env {
-    /// `None` uses the process-wide service ([`CloudApi::shared`]), built on first use off the
-    /// UI thread; tests pass their own over fake `gh` and `sbx`.
-    pub api: Option<Arc<CloudApi>>,
-    pub store: Database,
-}
-
-impl Env {
-    pub(crate) fn system(store: Database) -> Self {
-        Self { api: None, store }
-    }
-    pub(crate) fn api(&self) -> Result<Arc<CloudApi>, String> {
-        match &self.api {
-            Some(api) => Ok(api.clone()),
-            None => CloudApi::shared(&self.store),
-        }
-    }
-}
+pub(crate) use crate::usage_footer::cloud_chip::Env;
 
 pub(crate) struct CloudWorkspacesDialog {
     project: String,

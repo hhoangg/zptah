@@ -13,6 +13,8 @@ pub mod beta_badge;
 pub mod chrome;
 pub mod cloud_checks;
 pub mod cloud_dialog_ui;
+#[cfg(any(test, feature = "test-support"))]
+pub mod cloud_fixtures;
 pub mod cloud_kit_ui;
 pub mod cloud_mark;
 pub mod cloud_presets;

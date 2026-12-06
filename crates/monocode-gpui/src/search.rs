@@ -880,7 +880,7 @@ impl SearchView {
             })
             .collect();
         let header = if self.original_header.is_some() {
-            crate::shell::titlebar_drag_area()
+            crate::chrome::titlebar_drag_area()
         } else {
             div()
         };
@@ -910,7 +910,7 @@ impl SearchView {
                 this.pick(this.active, cx);
                 cx.stop_propagation();
             }))
-            .on_action(cx.listener(|this, _: &crate::shell::DismissMenu, _, cx| {
+            .on_action(cx.listener(|this, _: &crate::chrome::DismissMenu, _, cx| {
                 if !this.input.read(cx).is_composing() {
                     cx.emit(Event::Close);
                 }
@@ -927,7 +927,7 @@ impl SearchView {
                     .pl(px(self.original_header.unwrap_or(12.)))
                     .pr(px(12.
                         + if self.original_header.is_some() {
-                            crate::shell::client_controls_width(window)
+                            crate::chrome::client_controls_width(window)
                         } else {
                             0.
                         }))
@@ -1094,7 +1094,7 @@ impl SearchView {
                     cx.stop_propagation();
                 }
             }))
-            .on_action(cx.listener(|this, _: &crate::shell::DismissMenu, _, cx| {
+            .on_action(cx.listener(|this, _: &crate::chrome::DismissMenu, _, cx| {
                 if !this.input.read(cx).is_composing() {
                     cx.emit(Event::Close);
                 }
@@ -1299,7 +1299,6 @@ mod tests {
         let cwd = dir.path().to_string_lossy().into_owned();
         let window = cx.update(|cx| {
             input::bind(cx);
-            crate::shell::bind_keys(cx);
             cx.open_window(Default::default(), |w, cx| {
                 let view = cx.new(|cx| {
                     SearchView::new(
@@ -1437,7 +1436,6 @@ mod tests {
         session.has_messages = true;
         let window = cx.update(|cx| {
             input::bind(cx);
-            crate::shell::bind_keys(cx);
             cx.open_window(Default::default(), |w, cx| {
                 let view = cx.new(|cx| {
                     SearchView::new(

@@ -25,7 +25,7 @@
 use super::OpenCloudStatus;
 use crate::{
     cloud_mark::{CloudTip, backend_name},
-    cloud_workspaces_dialog::Env,
+    runtime::Database,
     theme::*,
 };
 use gpui::{
@@ -33,7 +33,8 @@ use gpui::{
     prelude::*,
 };
 use monocode_core::cloud_sessions::footer_status::{FooterEntry, FooterStatus};
-use std::time::Duration;
+use monocode_core::mono::cloud_api::CloudApi;
+use std::{sync::Arc, time::Duration};
 
 /// How often the chip asks again while the window is active. The core service reuses an overview
 /// for 30 s ([`monocode_core::cloud_sessions::workspaces::WORKSPACES_TTL`]), so every ask is a
@@ -41,6 +42,27 @@ use std::time::Duration;
 pub(crate) const REFRESH_EVERY: Duration = Duration::from_secs(60);
 /// The tooltip names at most this many workspaces, then "and N more".
 const TIP_ENTRIES: usize = 5;
+
+/// The outside world the dialog reaches: the app's cloud service and its store.
+#[derive(Clone)]
+pub(crate) struct Env {
+    /// `None` uses the process-wide service ([`CloudApi::shared`]), built on first use off the
+    /// UI thread; tests pass their own over fake `gh` and `sbx`.
+    pub api: Option<Arc<CloudApi>>,
+    pub store: Database,
+}
+
+impl Env {
+    pub(crate) fn system(store: Database) -> Self {
+        Self { api: None, store }
+    }
+    pub(crate) fn api(&self) -> Result<Arc<CloudApi>, String> {
+        match &self.api {
+            Some(api) => Ok(api.clone()),
+            None => CloudApi::shared(&self.store),
+        }
+    }
+}
 
 pub(crate) enum Event {
     /// The chip was activated: open the Cloud workspaces drawer of this project, reading through
@@ -335,7 +357,7 @@ impl Render for CloudChip {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cloud_workspaces_dialog::tests::{self as fixtures, World};
+    use crate::cloud_fixtures::{self as fixtures, World};
     use gpui::{TestAppContext, VisualTestContext, WindowHandle};
     use monocode_core::cloud_sessions::{
         CloudBackendKind,

@@ -2,6 +2,8 @@ mod accounts;
 // The base layer lives in the `zptah-base` crate; these re-exports keep every
 // `crate::<module>::...` path in the modules that stay valid. Some modules are used only on
 // macOS or outside tests, so a re-export can be unused on one platform.
+#[cfg(test)]
+pub(crate) use zptah_base::cloud_fixtures;
 #[cfg(target_os = "macos")]
 pub(crate) use zptah_base::traffic_lights;
 #[allow(unused_imports)]

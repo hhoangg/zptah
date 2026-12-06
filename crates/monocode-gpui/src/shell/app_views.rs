@@ -802,9 +802,10 @@ enum Start {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::surface_tests::{NoClis, all_terminal, assert_chat, known, since};
+    use crate::shell::surface_tests::{all_terminal, assert_chat, known, since};
     use gpui::TestAppContext;
     use monocode_core::surface::Surface;
+    use monocode_core::test_support::NoClis;
 
     fn item(dir: &std::path::Path) -> monocode_core::inbox::Item {
         monocode_core::inbox::Item {

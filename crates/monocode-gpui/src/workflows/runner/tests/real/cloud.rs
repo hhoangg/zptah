@@ -461,7 +461,7 @@ const FAKE_TOKEN: &str = concat!("sk-ant-", "oat01-", "fake-token-for-tests");
 
 #[gpui::test]
 fn a_cloud_step_with_an_account_pins_it_to_its_new_codespace(cx: &mut TestAppContext) {
-    let _clis = crate::shell::surface_tests::NoClis::new();
+    let _clis = monocode_core::test_support::NoClis::new();
     let (s, gh, host, _guard) = cloud_setup(cx, "Failed");
     let work = crate::monos::cloud_tests::claude_account(&s, "Work", Some(FAKE_TOKEN), cx);
     let request = with_account(
@@ -495,7 +495,7 @@ fn a_cloud_step_with_an_account_pins_it_to_its_new_codespace(cx: &mut TestAppCon
 fn an_account_that_cannot_be_used_is_refused_before_any_instance_is_created(
     cx: &mut TestAppContext,
 ) {
-    let _clis = crate::shell::surface_tests::NoClis::new();
+    let _clis = monocode_core::test_support::NoClis::new();
     let (s, gh, host, _guard) = cloud_setup(cx, "Failed");
     // One account with a setup token, one without.
     let _work = crate::monos::cloud_tests::claude_account(&s, "Work", Some(FAKE_TOKEN), cx);

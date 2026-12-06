@@ -1,17 +1,17 @@
 # Monoptah Web - Design System
 
-The web app is visually identical to the mobile app. This file is the contract: tokens, Tailwind v4 theme, shadcn mapping, motion, layouts, accessibility and a checklist for new features. Sources are paths relative to the repo root (mobile app under `mobile/`).
+The web app is visually identical to the mobile app. This file is the contract: tokens, Tailwind v4 theme, shadcn mapping, motion, layouts, accessibility and a checklist for new features. Sources are paths relative to the repo root (the mobile app, since removed from this repo, was under `mobile/`).
 
 Ground rules inherited from mobile:
 
-- No box shadows anywhere (`mobile/src/features/sessions/LiveSessions.tsx:736`, "No shadow"). Depth = surface color steps + 1px strokes + glass blur + dimming scrims.
+- No box shadows anywhere (the removed Expo app's `src/features/sessions/LiveSessions.tsx:736`, "No shadow"). Depth = surface color steps + 1px strokes + glass blur + dimming scrims.
 - System fonts only, weights 400/500/600/700.
 - Units: RN points = CSS px. Use `rem` for type and spacing so browser text scaling works (1rem = 16px, never clamp zoom).
 - Hairline = `1px` (the ChoiceMenu divider uses `0.5px`).
 
 ## 1. Color tokens
 
-The palette has 21 keys (`mobile/src/ui/theme.ts:11-46`). Values verified against the source.
+The palette has 21 keys (the removed Expo app's `src/ui/theme.ts:11-46`). Values verified against the source.
 
 | Token | Role |
 |---|---|
@@ -209,7 +209,7 @@ Mobile uses iOS continuous corners. Web: plain `border-radius`, and `corner-shap
 
 ## 4. Glass and blur
 
-### 4.1 Glass surface (`mobile/src/ui/LiquidView.tsx`)
+### 4.1 Glass surface (the removed Expo app's `src/ui/LiquidView.tsx`)
 
 Mobile on iOS 26 uses native Liquid Glass; elsewhere (the fallback the web reproduces) it is `BlurView intensity 30`, a wash of `surface` at .92 alpha, and a gradient hairline border (`LiquidView.tsx:36-41,263,266`).
 
@@ -239,7 +239,7 @@ Blur radius 16px is an approximation of expo-blur intensity 30 (to tune visually
 
 Press behaviour: scale to 1.05 with the press spring (section 6), light haptic, hit slop 4px (use `::after` inset -4px). Pop-in (glass appearing): from translateY 40, scale .85, opacity never below .03 (`LiquidView.tsx:60-93`).
 
-### 4.2 Gradual blur (`mobile/src/ui/GradualBlur.tsx`)
+### 4.2 Gradual blur (the removed Expo app's `src/ui/GradualBlur.tsx`)
 
 Three stacked layers (`steps=3`), each `backdrop-filter: blur` at stepped radii 4/8/12px (to tune), wash `color-mix(background 50%, transparent)`, and layer i masked by `linear-gradient(to bottom, #000 0, rgba(0,0,0,.8) cutoff*50%, transparent cutoff*100%)` with `cutoff = 1 - i/3`; bottom edge mirrored. `pointer-events: none`. Heights: header fade 36, composer fade 16, pages without composer 40 (`SessionScreen.tsx:71-75`).
 
@@ -257,7 +257,7 @@ Three stacked layers (`steps=3`), each `backdrop-filter: blur` at stepped radii 
 | theme | mono, ocean, grove, ember, iris, rose | mono | `monoptah.theme` | `data-theme` |
 | accent | theme, blue, teal, green, orange, red, pink, violet | theme | `monoptah.accent` | `data-accent` |
 
-Rules (mobile equivalent `mobile/src/features/settings/appearance.ts:6-51`):
+Rules (equivalent in the removed Expo app: `src/features/settings/appearance.ts:6-51`):
 
 1. A blocking script in `index.html` `<head>` reads the three keys and sets the attributes before first paint, resolving `system` through `matchMedia("(prefers-color-scheme: dark)")`. It also sets `<meta name="theme-color">`. CSP has `script-src 'self'`, so this is a same-origin blocking `/theme-init.js` loaded with a plain `<script src="/theme-init.js">` in `<head>` (no `async`, no `defer`); no inline script and no `unsafe-inline`.
 2. A Zustand `appearance` store owns the values, writes to localStorage and the attributes, and listens to `storage` events (cross-tab) and the media query (system mode).
@@ -509,7 +509,7 @@ DitherLoading (`DitherLoading.tsx`): pre-render the 24 frames (24x24 cells of 3p
 
 ### 6.3 Reduce motion
 
-Mobile respects `useReducedMotion` in Ticker, DitherLoading, pulse, ASCII background (`mobile/src/ui/*`). Web:
+Mobile respects `useReducedMotion` in Ticker, DitherLoading, pulse, ASCII background (the removed Expo app's `src/ui/*`). Web:
 
 - Wrap the app in `<MotionConfig reducedMotion="user">` (transforms and layout animations are disabled, opacity kept).
 - CSS: under `@media (prefers-reduced-motion: reduce)` set transitions to `0ms`-`120ms` opacity only, stop shimmer, ticker, pulse and dither loops (static first frame or a slow opacity pulse), word reveal shows words instantly.
@@ -517,7 +517,7 @@ Mobile respects `useReducedMotion` in Ticker, DitherLoading, pulse, ASCII backgr
 
 ## 7. Icons
 
-Mobile uses Hugeicons core-free (`mobile/src/ui/Icon.tsx:59-112`) at size 20, strokeWidth 1.75, color `content`. Web uses `@hugeicons/react` with `@hugeicons/core-free-icons` and the same exports; wrap them in an `<Icon name size strokeWidth>` component keyed by the same logical names, so the mapping lives in one file. All export names below are copied from the mobile source and exist in the package the mobile app imports; the web wrapper API (`HugeiconsIcon icon={...}`) is "to confirm" against the installed `@hugeicons/react` version.
+Mobile uses Hugeicons core-free (the removed Expo app's `src/ui/Icon.tsx:59-112`) at size 20, strokeWidth 1.75, color `content`. Web uses `@hugeicons/react` with `@hugeicons/core-free-icons` and the same exports; wrap them in an `<Icon name size strokeWidth>` component keyed by the same logical names, so the mapping lives in one file. All export names below are copied from the mobile source and exist in the package the mobile app imports; the web wrapper API (`HugeiconsIcon icon={...}`) is "to confirm" against the installed `@hugeicons/react` version.
 
 | Logical name | Hugeicons export | Logical name | Hugeicons export |
 |---|---|---|---|
@@ -709,7 +709,7 @@ Rules:
 - Standalone iOS PWA: no browser back button, so every screen needs an in-app back control; keep edge-swipe-back off native (the pager uses pointer events); no reload gesture, so provide a pull-free "Reconnect" action; opening external links leaves the app, so mark them clearly. The WebSocket drops about 10s in background; resync on `visibilitychange` (see architecture doc).
 - Inputs at 16px or larger (the composer is 17px) so iOS does not zoom on focus.
 - `touch-action: pan-y` on pager scenes, `manipulation` on buttons, `-webkit-tap-highlight-color: transparent`, `user-select: none` on chrome, `text` on transcript content.
-- Manifest: `display: "standalone"`, `orientation: "any"`, maskable icons derived from `mobile/assets/images/icon.png`, `theme_color` and `background_color` `#131313`.
+- Manifest: `display: "standalone"`, `orientation: "any"`, maskable icons derived from the removed Expo app's `assets/images/icon.png`, `theme_color` and `background_color` `#131313`.
 
 ### 11.2 Session tabs and split panes
 

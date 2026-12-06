@@ -466,8 +466,10 @@ export function scanRoot(srcDir, configRootItems = []) {
   };
   const refs = [];
   for (const f of files) {
-    const from = f.rel === rootRel ? ROOT_MODULE : f.rel.split("/")[0].replace(/\.rs$/, "");
     const modPath = f.rel === rootRel ? [] : modPathOf(f.rel);
+    // The source module is the declared one, so a `#[path]` file counts for the module that
+    // declares it, wherever the file sits.
+    const from = f.rel === rootRel ? ROOT_MODULE : modPath[0];
     const starts = lineStarts(f.clean);
     const collect = (text, test) => {
       const out = [];

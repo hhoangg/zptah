@@ -627,9 +627,10 @@ fn opening_the_page_again_reuses_the_core(cx: &mut TestAppContext) {
 
 mod ask {
     use super::*;
-    use crate::shell::surface_tests::{NoClis, all_terminal, assert_chat, known, since};
+    use crate::shell::surface_tests::{all_terminal, assert_chat, known, since};
     use monocode_core::contributors::model::{ask::AskAgentRequest, snapshot::SnapshotScope};
     use monocode_core::provider::Kind;
+    use monocode_core::test_support::NoClis;
     use monocode_core::transcript::attachments;
     use std::{cell::RefCell, rc::Rc};
 

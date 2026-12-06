@@ -61,29 +61,7 @@ const READY_NOTE: &str =
 const READY_CHANGED: &str = "Changed: Check again";
 const REPLACE_CONFIRM: &str = "Discard changes and open Settings > Cloud?";
 
-/// The Claude accounts that hold a setup-token or an API key: the ones a cloud session can
-/// use.
-pub(crate) fn claude_accounts(cx: &App) -> Vec<AccountChoice> {
-    use monocode_core::{accounts::ClaudeCredential, provider::Kind};
-    let Some(center) = crate::accounts::get(cx) else {
-        return Vec::new();
-    };
-    let center = center.read(cx);
-    center
-        .book
-        .list(Kind::Claude)
-        .into_iter()
-        .filter(|account| center.uses_claude_token(&account.id))
-        .map(|account| AccountChoice {
-            kind: match center.claude_credential(&account.id) {
-                Some(ClaudeCredential::ApiKey) => "API key",
-                _ => "setup-token",
-            },
-            id: account.id,
-            label: account.label,
-        })
-        .collect()
-}
+pub(crate) use crate::accounts::claude_accounts;
 
 /// The width of the Git credential side panel.
 pub(crate) const PANEL_WIDTH: f32 = 340.;

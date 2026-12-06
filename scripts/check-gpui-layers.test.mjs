@@ -291,6 +291,17 @@ test("#[path] modules use the declared module path for super:: hops", () => {
   assert.deepEqual(refs.map((r) => `${r.from}>${r.to}`), ["markdown>theme"]);
 });
 
+test("a #[path] file counts for the module that declares it, not for the directory it sits in", () => {
+  const root = fixture({
+    "lib.rs": "mod shell;\nmod theme;\n",
+    "theme.rs": "#[cfg(test)]\n#[path = \"shell/theme_tests.rs\"]\nmod tests;\n",
+    "shell/theme_tests.rs": "use crate::shell::Shell;\n",
+    "shell.rs": "pub struct Shell;\n",
+  });
+  const { refs } = scanRoot(path.join(root, "crates", "monocode-gpui", "src"));
+  assert.deepEqual(refs.map((r) => `${r.from}>${r.to}`), ["theme>shell"]);
+});
+
 test("a zptah-* source root's own root module belongs to that crate, not to the shell", () => {
   const root = fixture(
     { "lib.rs": "" },
