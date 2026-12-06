@@ -2,7 +2,10 @@
 //! The files are the global store (`<app data>/workflows/`); the entity owns the runner, what the
 //! app keeps while runs go, and the checks that start what is due. The pages (`monos::workflows_ui`)
 //! and the Monos' `workflows.*` actions call into it; neither owns a run.
-use crate::{monos::Monos, runtime::Database, shell::Shell};
+use crate::{
+    monos::{Monos, ShellHandle},
+    runtime::Database,
+};
 use gpui::{App, AppContext as _, Context, Entity, WeakEntity};
 use monocode_core::mono::workflows::{
     cli::{Signals, StoreHost},
@@ -92,7 +95,7 @@ impl Default for Probes {
 
 /// The app's workflows: one runner for every workflow, no Mono owning anything.
 pub(crate) struct Workflows {
-    pub(in crate::workflows) shell: WeakEntity<Shell>,
+    pub(in crate::workflows) shell: ShellHandle,
     pub(in crate::workflows) monos: WeakEntity<Monos>,
     pub(in crate::workflows) store: Database,
     pub(in crate::workflows) dir: WorkflowsDir,
@@ -111,9 +114,9 @@ impl Workflows {
     /// Monos' actions read them there). Called once, when the shell is made.
     pub(crate) fn create(
         store: Database,
-        shell: WeakEntity<Shell>,
+        shell: ShellHandle,
         monos: &Entity<Monos>,
-        cx: &mut Context<Shell>,
+        cx: &mut App,
     ) -> Entity<Self> {
         let (signals, runner, dir) = {
             let monos = monos.read(cx);
@@ -132,7 +135,7 @@ impl Workflows {
 
     fn new(
         store: Database,
-        shell: WeakEntity<Shell>,
+        shell: ShellHandle,
         monos: WeakEntity<Monos>,
         signals: Arc<Signals>,
         runner: WorkflowRunner,

@@ -387,11 +387,7 @@ impl Monos {
         let now = now_ms();
         let today = Local::now().date_naive();
         let tint: Hsla = rgb(mono.color).into();
-        let views = self
-            .owner
-            .upgrade()
-            .map(|owner| owner.read(cx).mono_session_views(cx))
-            .unwrap_or_default();
+        let views = self.owner.mono_session_views(cx).unwrap_or_default();
         let mine: Vec<_> = views
             .iter()
             .filter(|v| mono.launches.iter().any(|l| l.session_id == v.id))

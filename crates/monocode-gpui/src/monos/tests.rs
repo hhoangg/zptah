@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::{Shell, monos_access::OwnerShell};
 use gpui::{TestAppContext, WindowHandle};
 use monocode_core::store::Store;
 use serde_json::{Value, json};

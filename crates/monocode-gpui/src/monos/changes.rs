@@ -604,14 +604,7 @@ impl Monos {
                     .any(|c| selected.as_ref() == Some(&c.root));
                 let appearance = self
                     .owner
-                    .upgrade()
-                    .and_then(|o| {
-                        o.read(cx)
-                            .workspace
-                            .project_appearance
-                            .get(&project.path)
-                            .cloned()
-                    })
+                    .project_appearance(&project.path, cx)
                     .unwrap_or_default();
                 let label = appearance.label(&project.path);
                 let count = project.count();

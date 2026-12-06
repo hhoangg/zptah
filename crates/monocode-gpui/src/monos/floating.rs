@@ -466,9 +466,10 @@ impl Floating {
     /// so the file opens in the workspace window, which comes forward for it.
     fn preview_path(&mut self, raw: &str, cx: &mut Context<Self>) {
         let owner = self.owner.read(cx);
-        let (Some(parent), Some(shell)) = (owner.parent_window, owner.owner.upgrade()) else {
+        let (Some(parent), true) = (owner.parent_window, owner.owner.is_alive()) else {
             return;
         };
+        let shell = owner.owner.clone();
         let projects = owner
             .roster
             .get(&self.selected)
@@ -496,9 +497,7 @@ impl Floating {
                 cx.activate(true);
                 // Already resolved against the Mono's own projects: not a link of the active
                 // cloud session's transcript, so no cloud lookup.
-                shell.update(cx, |shell, cx| {
-                    shell.preview_local_path(&target, window, cx)
-                });
+                let _ = shell.preview_local_path(&target, window, cx);
             });
         });
     }
@@ -515,7 +514,7 @@ impl gpui::Render for Floating {
         // all floating selections together with its own visible panes.
         let app: &mut App = cx;
         app.defer(move |cx| {
-            let _ = shell.update(cx, |shell, cx| shell.keep_visible_idle_agents(cx));
+            let _ = shell.keep_visible_idle_agents(cx);
         });
         if self.focused.as_deref() != Some(&self.selected)
             && self.owner.read(cx).chat_for(&self.selected).is_some()
@@ -1044,7 +1043,7 @@ impl Monos {
         let app: &mut App = cx;
         app.defer(move |cx| {
             let _ = handle.update(cx, |_, window, cx| {
-                let _ = owner.update(cx, |owner, cx| owner.open(id, window, cx));
+                let _ = owner.open(id, window, cx);
             });
         });
     }

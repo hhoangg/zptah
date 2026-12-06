@@ -229,11 +229,7 @@ impl Workflows {
                 } => {
                     // The run stays interrupted; a notification says why it did not continue.
                     let body = super::summary::notice_body(&failure.title, &failure.text);
-                    if let Some(shell) = self.shell.upgrade() {
-                        shell.update(cx, |shell, cx| {
-                            shell.workflow_notice(None, &workflow_name, &body, cx)
-                        });
-                    }
+                    let _ = self.shell.workflow_notice(None, &workflow_name, &body, cx);
                 }
                 Start::Run { run, failure } => {
                     self.start_found_run(run, failure, cx);

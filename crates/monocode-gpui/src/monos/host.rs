@@ -432,9 +432,7 @@ impl Monos {
         // Deferred like the other removals, to stay clear of the entities being updated now.
         app.defer(move |cx| {
             let _ = handle.update(cx, |_, window, cx| {
-                let _ = owner.update(cx, |owner, cx| {
-                    owner.forget_deleted_cloud(&cloud, &ids, window, cx)
-                });
+                let _ = owner.forget_deleted_cloud(&cloud, &ids, window, cx);
             });
         });
         cx.notify();
@@ -525,10 +523,7 @@ impl Monos {
         session == caller
             || self.is_mono_session(session)
             || self.running.contains_key(&session)
-            || self
-                .owner
-                .upgrade()
-                .is_some_and(|o| o.read(cx).mono_is_worker(session))
+            || self.owner.mono_is_worker(session, cx) == Some(true)
     }
     pub(super) fn finish_call(
         &mut self,
@@ -607,9 +602,7 @@ impl Monos {
         // are being updated right now.
         app.defer(move |cx| {
             let _ = handle.update(cx, |_, window, cx| {
-                let _ = owner.update(cx, |owner, cx| {
-                    owner.mono_delete_with_files(session, report, &input, window, cx)
-                });
+                let _ = owner.mono_delete_with_files(session, report, &input, window, cx);
             });
         });
         cx.spawn(async move |this, cx| {
@@ -652,9 +645,7 @@ impl Monos {
         // are being updated right now.
         app.defer(move |cx| {
             let _ = handle.update(cx, |_, window, cx| {
-                let _ = owner.update(cx, |owner, cx| {
-                    owner.app_delete_removing_worktree(session, reply, window, cx)
-                });
+                let _ = owner.app_delete_removing_worktree(session, reply, window, cx);
             });
         });
         cx.spawn(async move |this, cx| {
@@ -704,13 +695,11 @@ impl Monos {
         let app: &mut App = cx;
         app.defer(move |cx| {
             let _ = handle.update(cx, |_, window, cx| {
-                let _ = owner.update(cx, |owner, cx| {
-                    if with_cloud {
-                        owner.app_archive_cloud(session, &choice, backup, reply, window, cx)
-                    } else {
-                        owner.mono_archive(session, reply, cx)
-                    }
-                });
+                let _ = if with_cloud {
+                    owner.app_archive_cloud(session, &choice, backup, reply, window, cx)
+                } else {
+                    owner.mono_archive(session, reply, cx)
+                };
             });
         });
         cx.spawn(async move |this, cx| {
@@ -758,22 +747,29 @@ impl Monos {
         cx: &mut Context<Self>,
     ) -> Result<Value, String> {
         use monocode_core::mono::move_api as api;
-        let shell = self
-            .owner
-            .upgrade()
-            .ok_or("The app is not available right now")?;
+        if !self.owner.is_alive() {
+            return Err("The app is not available right now".into());
+        }
         let session = api::session_of(input)?;
         if action != api::MOVE_STATUS && self.unmanaged_session(session, caller, cx) {
             return Err("Only other regular project sessions can be managed here".into());
         }
-        shell.update(cx, |shell, cx| match action {
-            api::MOVE_TO_CLOUD => {
-                shell.api_move_to_cloud(project, api::parse_move_to_cloud(input)?, cx)
-            }
-            api::MOVE_TO_LOCAL => shell.api_move_to_local(project, session, window, cx),
-            api::MOVE_STATUS => shell.api_move_status(project, session),
-            _ => shell.api_cancel_move(project, session, cx),
-        })
+        let shell = &self.owner;
+        let gone = || "The app is not available right now".to_owned();
+        match action {
+            api::MOVE_TO_CLOUD => shell
+                .api_move_to_cloud(project, api::parse_move_to_cloud(input)?, cx)
+                .map_err(|_| gone())?,
+            api::MOVE_TO_LOCAL => shell
+                .api_move_to_local(project, session, window, cx)
+                .map_err(|_| gone())?,
+            api::MOVE_STATUS => shell
+                .api_move_status(project, session, cx)
+                .ok_or_else(gone)?,
+            _ => shell
+                .api_cancel_move(project, session, cx)
+                .map_err(|_| gone())?,
+        }
     }
     /// Puts the summary of a run in the Mono's chat, with a card for each session the run started
     /// (`cards` is the session id and title of each). A Mono that was deleted has no chat to report
@@ -976,12 +972,10 @@ impl Monos {
             });
         }
         self.note_run_session(caller, id, true);
-        let _ = self.owner.update(cx, |owner, cx| {
-            owner.mono_install_app(summary, settings, draft, cx);
-            if let Some(parent) = parent {
-                owner.mono_link_started(id, parent, cx);
-            }
-        });
+        let _ = self.owner.mono_install_app(summary, settings, draft, cx);
+        if let Some(parent) = parent {
+            let _ = self.owner.mono_link_started(id, parent, cx);
+        }
         self.save(cx);
         match folder {
             Some(folder) => self.file_launch(mono_id, &project, id, folder, cx),
@@ -992,9 +986,7 @@ impl Monos {
         if let Some(window) = window
             && placement.is_some()
         {
-            let _ = self.owner.update(cx, |owner, cx| {
-                owner.app_place_launch(id, placement, true, window, cx)
-            });
+            let _ = self.owner.app_place_launch(id, placement, true, window, cx);
         }
     }
     /// Who a call comes from: a Mono's chat or run (`Some`), or the Chief's chat (`None`, which
@@ -1226,11 +1218,7 @@ impl Monos {
             }
             "sessions.answer" => self.answer_input(&mono, &input, cx),
             "sessions.list" | "sessions.read" => {
-                let views = self
-                    .owner
-                    .upgrade()
-                    .map(|owner| owner.read(cx).mono_session_views(cx))
-                    .unwrap_or_default();
+                let views = self.owner.mono_session_views(cx).unwrap_or_default();
                 let waiting = self.waiting_input_values(cx);
                 self.call_work(call,target,move|store|{
                     // Cloud sessions live on a codespace but belong to this project. Their targets
@@ -1290,10 +1278,9 @@ impl Monos {
                 };
                 let view = self
                     .owner
-                    .upgrade()
-                    .and_then(|owner| {
-                        owner.update(cx, |owner, cx| owner.mono_ensure_session(session, cx))
-                    })
+                    .mono_ensure_session(session, cx)
+                    .ok()
+                    .flatten()
                     .filter(|v| {
                         let cwd = &v.read(cx).summary.cwd;
                         monocode_core::files::path_key(cwd)
@@ -1341,10 +1328,7 @@ impl Monos {
                 }
                 if matches!(action.as_str(), "sessions.send" | "sessions.draft")
                     && (view.read(cx).cloud_locked
-                        || self
-                            .owner
-                            .upgrade()
-                            .is_some_and(|o| o.read(cx).cloud_archive_in_progress(session)))
+                        || self.owner.cloud_archive_in_progress(session, cx) == Some(true))
                 {
                     let reason = crate::chrome::CLOUD_ARCHIVING.into();
                     self.finish_bound(call, bound.as_deref(), &mono.id, reason, cx);
@@ -1516,9 +1500,7 @@ impl Monos {
                         let app: &mut App = cx;
                         app.defer(move |cx| {
                             let _ = handle.update(cx, |_, window, cx| {
-                                let _ = owner.update(cx, |owner, cx| {
-                                    owner.mono_remove(session, delete, window, cx)
-                                });
+                                let _ = owner.mono_remove(session, delete, window, cx);
                             });
                         });
                     }
@@ -1564,11 +1546,7 @@ impl Monos {
             | "cloud.delete" => {
                 // The keys of the workspaces an archive is converting, copied now: the worker
                 // runs off the UI thread and cannot read the shell.
-                let busy = self
-                    .owner
-                    .upgrade()
-                    .map(|o| o.read(cx).cloud_busy_snapshot(cx))
-                    .unwrap_or_default();
+                let busy = self.owner.cloud_busy_snapshot(cx).unwrap_or_default();
                 // gh/sbx/ssh calls, and for create or resume minutes of waiting: always off
                 // the UI thread.
                 self.call_work(
@@ -1589,8 +1567,7 @@ impl Monos {
             }
             "folders.list" => Ok(json!(
                 self.owner
-                    .upgrade()
-                    .map(|o| o.read(cx).mono_groups(&project))
+                    .mono_groups(&project, cx)
                     .unwrap_or_default()
                     .folders
             )),
@@ -1604,18 +1581,15 @@ impl Monos {
                 };
                 let allowed = self
                     .owner
-                    .upgrade()
-                    .and_then(|o| o.update(cx, |owner, cx| owner.mono_ensure_session(session, cx)))
+                    .mono_ensure_session(session, cx)
+                    .ok()
+                    .flatten()
                     .is_some_and(|v| v.read(cx).summary.cwd == project);
                 if !allowed {
                     self.finish_call(call, Err("Session is outside this project".into()), cx);
                     return;
                 }
-                let mut groups = self
-                    .owner
-                    .upgrade()
-                    .map(|o| o.read(cx).mono_groups(&project))
-                    .unwrap_or_default();
+                let mut groups = self.owner.mono_groups(&project, cx).unwrap_or_default();
                 if let Some(name) = input.get("newFolderName").and_then(Value::as_str) {
                     if let Some(folder) = groups.create_folder(&[session], mono::new_id()) {
                         groups.rename_folder(&folder, name);
@@ -1634,9 +1608,7 @@ impl Monos {
                 // otherwise be overwritten by this snapshot.
                 let saved = self
                     .owner
-                    .update(cx, |owner, cx| {
-                        owner.mono_apply_groups(project.clone(), groups.clone(), cx)
-                    })
+                    .mono_apply_groups(project.clone(), groups.clone(), cx)
                     .ok();
                 cx.spawn(async move |this, cx| {
                     let result = match saved {
@@ -1696,10 +1668,9 @@ impl Monos {
                     let session = card["sessionId"].as_i64().unwrap();
                     let view = self
                         .owner
-                        .upgrade()
-                        .and_then(|o| {
-                            o.update(cx, |owner, cx| owner.mono_ensure_session(session, cx))
-                        })
+                        .mono_ensure_session(session, cx)
+                        .ok()
+                        .flatten()
                         .filter(|v| mono.works_on(&v.read(cx).summary.cwd));
                     let Some(view) = view else {
                         self.finish_call(
@@ -1851,9 +1822,7 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.set_enabled
                 let handle = window.window_handle();
                 cx.spawn(async move |this, cx| {
                     let task = handle
-                        .update(cx, |_, _, cx| {
-                            owner.update(cx, |owner, cx| owner.remote_update(origin, request, cx))
-                        })
+                        .update(cx, |_, _, cx| owner.remote_update(origin, request, cx))
                         .ok()
                         .and_then(|task| task.ok());
                     let reply = match task {
@@ -1871,11 +1840,12 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.set_enabled
                         let slot = std::rc::Rc::new(std::cell::RefCell::new(Some(begin)));
                         let taker = slot.clone();
                         let _ = handle.update(cx, |_, _, cx| {
-                            let _ = owner.update(cx, |owner, cx| {
-                                if let Some(begin) = taker.borrow_mut().take() {
-                                    owner.remote_update_begin(begin, cx);
+                            if owner.is_alive() {
+                                let begin = taker.borrow_mut().take();
+                                if let Some(begin) = begin {
+                                    let _ = owner.remote_update_begin(begin, cx);
                                 }
-                            });
+                            }
                         });
                         let left = slot.borrow_mut().take();
                         if let Some(begin) = left {
@@ -1894,9 +1864,7 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.set_enabled
                 cx.spawn(async move |this, cx| {
                     let result = handle
                         .update(cx, |_, _, cx| {
-                            owner.update(cx, |owner, cx| {
-                                owner.mono_projects_call(&name, &action, &input, cx)
-                            })
+                            owner.mono_projects_call(&name, &action, &input, cx)
                         })
                         .map_err(|_| "The app window is gone".to_owned())
                         .and_then(|result| result.map_err(|_| "The app window is gone".to_owned()))
@@ -1914,12 +1882,10 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.set_enabled
                 cx.spawn(async move |this, cx| {
                     let result = handle
                         .update(cx, |_, window, cx| {
-                            owner.update(cx, |owner, cx| {
-                                let result =
-                                    owner.mono_terminals_call(&mono, &project, &action, &input, cx);
-                                owner.settle_mono_focus(window, cx);
-                                result
-                            })
+                            let result =
+                                owner.mono_terminals_call(&mono, &project, &action, &input, cx);
+                            let _ = owner.settle_mono_focus(window, cx);
+                            result
                         })
                         .map_err(|_| "The app window is gone".to_owned())
                         .and_then(|result| result.map_err(|_| "The app window is gone".to_owned()))
@@ -2028,9 +1994,7 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.set_enabled
         let target = mono.id.clone();
         let placement = self
             .owner
-            .update(cx, |owner, cx| {
-                owner.app_placement(input, call.session, &project, cx)
-            })
+            .app_placement(input, call.session, &project, cx)
             .map_err(|e| e.to_string())
             .and_then(|placement| placement);
         let prepared = placement.and_then(|placement| {
@@ -2077,8 +2041,8 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.set_enabled
         let prompt = app::prompt(&input)?;
         let mut cloud = cloud_api::target_from_input(&input)?;
         // A new session on a workspace that is being stopped would be cut off.
-        if let (Some(target), Some(owner)) = (&cloud, self.owner.upgrade()) {
-            owner.read(cx).refuse_new_session_on(target)?;
+        if let Some(target) = &cloud {
+            self.owner.refuse_new_session_on(target, cx).transpose()?;
         }
         let provider = input["harness"]
             .as_str()
@@ -2151,11 +2115,7 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.set_enabled
             },
         };
         // A launch hidden from the sidebar is validated like any other but not filed.
-        let groups = self
-            .owner
-            .upgrade()
-            .map(|o| o.read(cx).mono_groups(&project))
-            .unwrap_or_default();
+        let groups = self.owner.mono_groups(&project, cx).unwrap_or_default();
         // Only a launch that must show whatever the setting says is saved as visible; filing in a
         // folder follows the setting too.
         let filed_in_folder = options.visible || mono.show_started_sessions_in_sidebar;
@@ -2330,9 +2290,7 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.set_enabled
     }
     fn apply_groups(&mut self, project: String, groups: Groups, cx: &mut Context<Self>) {
         // A failed save shows in the shell's error line; nobody waits for it here.
-        let _ = self
-            .owner
-            .update(cx, |o, cx| o.mono_apply_groups(project, groups, cx));
+        let _ = self.owner.mono_apply_groups(project, groups, cx);
     }
     /// Files a launch where the request chose.
     pub(super) fn file_launch(
@@ -2344,11 +2302,7 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.set_enabled
         cx: &mut Context<Self>,
     ) {
         let color = self.roster.get(mono).and_then(|m| folder_color(m.color));
-        let mut groups = self
-            .owner
-            .upgrade()
-            .map(|o| o.read(cx).mono_groups(project))
-            .unwrap_or_default();
+        let mut groups = self.owner.mono_groups(project, cx).unwrap_or_default();
         match folder {
             Folder::Existing { id, .. } if groups.folder(&id).is_some() => {
                 groups.add_to_folder(&id, session)
@@ -2377,11 +2331,7 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.set_enabled
             return;
         };
         let project = launch.cwd.clone();
-        let mut groups = self
-            .owner
-            .upgrade()
-            .map(|o| o.read(cx).mono_groups(&project))
-            .unwrap_or_default();
+        let mut groups = self.owner.mono_groups(&project, cx).unwrap_or_default();
         let folder = groups
             .folders
             .iter()
@@ -2428,12 +2378,12 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.set_enabled
     /// a turn ends and saved in the background, so a report must not read the saved copy of a
     /// session that is open. A session never opened has only the saved one.
     pub(super) fn live_limits(&self, ids: &[i64], cx: &App) -> HashMap<i64, Option<LimitFacts>> {
-        let Some(owner) = self.owner.upgrade() else {
+        if !self.owner.is_alive() {
             return HashMap::new();
-        };
+        }
         ids.iter()
             .filter_map(|&id| {
-                let view = owner.read(cx).mono_session_entity(id)?;
+                let view = self.owner.mono_session_entity(id, cx)?;
                 let view = view.read(cx);
                 let facts = view.settings.usage_limit.clone().map(|limit| LimitFacts {
                     provider: view.summary.provider.clone(),
@@ -2451,23 +2401,19 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.set_enabled
         ids: &[i64],
         cx: &App,
     ) -> HashMap<i64, Option<monocode_core::goal::Goal>> {
-        let Some(owner) = self.owner.upgrade() else {
+        if !self.owner.is_alive() {
             return HashMap::new();
-        };
+        }
         ids.iter()
             .filter_map(|&id| {
-                let view = owner.read(cx).mono_session_entity(id)?;
+                let view = self.owner.mono_session_entity(id, cx)?;
                 Some((id, view.read(cx).settings.goal.clone()))
             })
             .collect()
     }
     pub(super) fn check_completions(&mut self, cx: &mut Context<Self>) {
         self.chief_sync_follow_ups(cx);
-        let views = self
-            .owner
-            .upgrade()
-            .map(|o| o.read(cx).mono_session_views(cx))
-            .unwrap_or_default();
+        let views = self.owner.mono_session_views(cx).unwrap_or_default();
         let mut ready = Vec::new();
         for mono in &self.roster.monos {
             let source_busy = |source: i64| {

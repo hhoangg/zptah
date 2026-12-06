@@ -63,6 +63,7 @@ mod mobile_host;
 pub(crate) mod mobile_peer;
 mod mono_panes;
 pub(crate) mod monos;
+pub(crate) mod monos_access;
 pub(crate) mod new_chat_choice;
 #[cfg(test)]
 mod new_chat_choice_tests;
@@ -1506,7 +1507,7 @@ impl Shell {
         this.watch_tui_hooks(cx);
         this.probe_installed_providers(cx);
         this.probe_surface_support(cx);
-        let mono_owner = cx.weak_entity();
+        let mono_owner = monos_access::ShellLink::handle(cx.weak_entity());
         let mono_active =
             this.workspace
                 .scope_focus
@@ -1718,7 +1719,7 @@ impl Shell {
         this.sync_workflow_projects();
         this.workflows = Some(crate::workflows::Workflows::create(
             this.store.clone(),
-            cx.weak_entity(),
+            monos_access::ShellLink::handle(cx.weak_entity()),
             &monos,
             cx,
         ));

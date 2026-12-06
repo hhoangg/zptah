@@ -25,9 +25,9 @@ fn hex(color: u32) -> String {
 impl Monos {
     /// The launched-session facts as they stand now.
     fn launch_facts(&self, cx: &App) -> LaunchFacts {
-        let Some(owner) = self.owner.upgrade() else {
+        if !self.owner.is_alive() {
             return LaunchFacts::default();
-        };
+        }
         let mut facts = LaunchFacts {
             waiting: self
                 .launched_inputs(cx)
@@ -36,11 +36,11 @@ impl Monos {
                 .collect(),
             ..Default::default()
         };
-        let owner = owner.read(cx);
         for mono in &self.roster.monos {
             for launch in mono.launches.iter().filter(|l| !l.dismissed) {
-                let failed = owner
-                    .mono_session_entity(launch.session_id)
+                let failed = self
+                    .owner
+                    .mono_session_entity(launch.session_id, cx)
                     .is_some_and(|s| super::cards::launched_state(s.read(cx), cx) == "failed");
                 if failed {
                     facts

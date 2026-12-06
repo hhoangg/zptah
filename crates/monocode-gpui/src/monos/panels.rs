@@ -960,9 +960,7 @@ impl Monos {
                     .on_click(cx.listener(move |_, _, _, cx| {
                         let owner = owner.clone();
                         cx.spawn(async move |_, cx| {
-                            let _ = owner.update_in(cx, |shell, window, cx| {
-                                shell.close_mono_overview(window, cx)
-                            });
+                            let _ = owner.close_mono_overview_in(cx);
                         })
                         .detach();
                     })),
@@ -1113,11 +1111,8 @@ impl Monos {
             cx,
         );
         let query = filter.read(cx).content.to_lowercase();
-        let owner = self.owner.upgrade();
-        let views = owner
-            .as_ref()
-            .map(|owner| owner.read(cx).mono_session_views(cx))
-            .unwrap_or_default();
+        let owner = self.owner.clone();
+        let views = owner.mono_session_views(cx).unwrap_or_default();
         let mut launches: Vec<_> = mono
             .launches
             .iter()
@@ -1175,8 +1170,8 @@ impl Monos {
                     let project = std::path::Path::new(project).file_name().map_or(project.clone(), |n| n.to_string_lossy().to_string());
                     let branch = state.and_then(|s| s.branch.clone());
                     let is_cloud = state.is_some_and(|s| s.cloud);
-                    let cloud = if is_cloud { owner.as_ref().and_then(|o| o.read(cx).mono_cloud_badge(id)) } else { None };
-                    let cloud_label = if is_cloud { owner.as_ref().and_then(|o| o.read(cx).mono_cloud_label(id)) } else { None };
+                    let cloud = if is_cloud { owner.mono_cloud_badge(id, cx) } else { None };
+                    let cloud_label = if is_cloud { owner.mono_cloud_label(id, cx) } else { None };
                     sub_agent_card(SubAgent {
                         id,
                         title,
@@ -1361,9 +1356,7 @@ impl Monos {
                 })
                 .into_any_element(),
             Route::Session(id) => {
-                let view = self.owner.upgrade().and_then(|owner| {
-                    owner.update(cx, |owner, cx| owner.mono_ensure_session(id, cx))
-                });
+                let view = self.owner.mono_ensure_session(id, cx).ok().flatten();
                 if let Some(view) = &view {
                     view.update(cx, |v, cx| v.load(cx));
                 }
@@ -1715,7 +1708,7 @@ impl Monos {
             .child(card()
                 .children(mono.projects.iter().enumerate().map(|(ix,project)| {
                     let remove=project.clone();
-                    let appearance=self.owner.upgrade().and_then(|o|o.read(cx).workspace.project_appearance.get(project).cloned()).unwrap_or_default();
+                    let appearance=self.owner.project_appearance(project,cx).unwrap_or_default();
                     let label=appearance.label(project);
                     let pretty=std::env::var("HOME").ok().and_then(|home|project.strip_prefix(&home).map(|rest|format!("~{rest}"))).unwrap_or_else(||project.clone());
                     let group:SharedString=format!("mono-project-{ix}").into();
@@ -2378,11 +2371,7 @@ impl Monos {
         cx.notify();
     }
     fn pick_project(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let projects = self
-            .owner
-            .upgrade()
-            .map(|owner| owner.read(cx).workspace.projects.clone())
-            .unwrap_or_default();
+        let projects = self.owner.projects(cx).unwrap_or_default();
         let mono = id.to_string();
         let paths = projects.clone();
         let mut items: Vec<MenuItem> = projects
