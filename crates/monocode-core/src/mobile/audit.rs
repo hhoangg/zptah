@@ -679,6 +679,35 @@ impl Log {
         }));
     }
 
+    /// One line per `cloudSettings.update`, `cloudSettings.removePlan` and
+    /// `cloudSettings.removeAccount` call, refusals included: who, which method, the NAMES of the
+    /// fields it set (never a value), the account id of a removal, and the outcome. A token never
+    /// reaches this method: the allow-list refuses it before anything is applied.
+    pub fn record_cloud_settings(
+        &self,
+        device: &DeviceContext,
+        method: &str,
+        fields: &str,
+        outcome: &str,
+    ) {
+        self.append(&json!({
+            "ts": now_ms(),
+            "deviceId": capped(&device.id, ID_CHARS),
+            "fingerprint": null,
+            "transport": "web",
+            "event": "cloudSettings",
+            "method": capped(method, METHOD_CHARS),
+            "projectId": null,
+            "outcome": capped(outcome, DETAIL_CHARS),
+            "commandId": null,
+            "fields": capped(fields, DETAIL_CHARS),
+            "permission": match device.permission {
+                Permission::Read => "read",
+                Permission::Control => "control",
+            },
+        }));
+    }
+
     /// One line per remote approval answer: decision, conversation, request
     /// and project ids, and the outcome with its refusal code.
     pub fn record_approval_answer(&self, device: &DeviceContext, answer: &ApprovalAnswer) {
@@ -964,6 +993,18 @@ pub fn record_file_transfer_with(device: &DeviceContext, read: &FileTransfer) {
 pub fn record_slash_command_with(device: &DeviceContext, run: &SlashCommand) {
     if let Some(log) = global() {
         log.record_slash_command(device, run);
+    }
+}
+
+/// Records one cloud settings call. A no-op before [`init`].
+pub fn record_cloud_settings_with(
+    device: &DeviceContext,
+    method: &str,
+    fields: &str,
+    outcome: &str,
+) {
+    if let Some(log) = global() {
+        log.record_cloud_settings(device, method, fields, outcome);
     }
 }
 

@@ -4,6 +4,7 @@
 pub mod audit;
 pub mod catalog;
 pub mod cloud_policy;
+pub mod cloud_settings;
 pub mod denylist;
 pub mod file_transfer;
 pub mod folders;
