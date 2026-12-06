@@ -199,13 +199,7 @@ pub fn clamp_scroll(scroll: f32, max: f32) -> f32 {
 /// `current` that leaves the seat plus a `SEAT_FADE` margin visible on both
 /// sides, clamped to `0..=max` (openbot's `revealScroll`). The seat's top in
 /// the column is `SHAPE_PAD + index * PITCH`.
-pub fn scroll_to_reveal(
-    current: f32,
-    index: usize,
-    scale: f32,
-    view_h: f32,
-    max: f32,
-) -> f32 {
+pub fn scroll_to_reveal(current: f32, index: usize, scale: f32, view_h: f32, max: f32) -> f32 {
     let top = (SHAPE_PAD + index as f32 * PITCH) * scale;
     let fade = SEAT_FADE * scale;
     let target = (top - fade).min(current.max(top + SLOT * scale + fade - view_h));
@@ -222,13 +216,7 @@ pub fn fade_ends(scroll: f32, max: f32) -> (bool, bool) {
 }
 
 /// The dock window rect (height: see `dock_height`).
-pub fn dock_rect(
-    work: Rect,
-    edge: Edge,
-    offset: f32,
-    seat_count: usize,
-    scale: f32,
-) -> Rect {
+pub fn dock_rect(work: Rect, edge: Edge, offset: f32, seat_count: usize, scale: f32) -> Rect {
     // On the right edge the width is a whole number of points, rounded up: a
     // fractional width (76.8 at 120 percent) puts the window's origin between
     // pixels and leaves the fill short of the screen edge. The extra is on the

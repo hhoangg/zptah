@@ -351,11 +351,7 @@ impl Diagnostic {
     }
 }
 
-pub fn analyze(
-    path: &str,
-    source: &str,
-    original: Option<&str>,
-) -> Result<Analysis, String> {
+pub fn analyze(path: &str, source: &str, original: Option<&str>) -> Result<Analysis, String> {
     let runtime = Runtime::new().map_err(|e| e.to_string())?;
     runtime.set_memory_limit(64 * 1024 * 1024);
     runtime.set_max_stack_size(2 * 1024 * 1024);

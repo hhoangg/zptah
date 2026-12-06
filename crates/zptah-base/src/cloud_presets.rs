@@ -58,11 +58,7 @@ pub fn requirement_hint(info: &DevcontainerInfo) -> Option<String> {
 
 /// A warning when a size has fewer CPUs or less memory than the devcontainer asks for. The
 /// size stays selectable. Shared by Cloud settings and the composer, so both say the same.
-pub fn size_warning(
-    cpus: u32,
-    memory_mib: Option<u64>,
-    info: &DevcontainerInfo,
-) -> Option<String> {
+pub fn size_warning(cpus: u32, memory_mib: Option<u64>, info: &DevcontainerInfo) -> Option<String> {
     let low_cpus = info.host_cpus.is_some_and(|need| cpus < need);
     let low_memory =
         matches!((info.host_memory_mib, memory_mib), (Some(need), Some(have)) if have < need);

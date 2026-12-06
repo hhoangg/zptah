@@ -250,12 +250,7 @@ impl SetupStrip {
     /// The block for a stored setup result. `updating` and `error` belong to the Update action.
     /// `connected` is whether the workspace has a live connection: Update never wakes it, so
     /// it is on offer only then. A failed earlier update shows as the error.
-    pub fn of(
-        view: &SetupView,
-        updating: bool,
-        error: Option<String>,
-        connected: bool,
-    ) -> Self {
+    pub fn of(view: &SetupView, updating: bool, error: Option<String>, connected: bool) -> Self {
         Self {
             summary: if !view.state.applied {
                 "not installed, see the warnings".into()

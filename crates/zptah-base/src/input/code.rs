@@ -251,11 +251,7 @@ impl Input {
             }
         }
     }
-    pub fn set_search_matches(
-        &mut self,
-        matches: Vec<Range<usize>>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_search_matches(&mut self, matches: Vec<Range<usize>>, cx: &mut Context<Self>) {
         if let Some(code) = &mut self.code {
             code.search_matches = matches;
         }
@@ -633,12 +629,7 @@ impl Input {
     pub fn editor_line_count(&self) -> usize {
         self.code.as_ref().map_or(1, |code| code.offsets.len())
     }
-    pub fn reload_file(
-        &mut self,
-        text: String,
-        preserve_viewport: bool,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn reload_file(&mut self, text: String, preserve_viewport: bool, cx: &mut Context<Self>) {
         let selection = self.selection.clone();
         let scroll = point(self.scroll_x, self.scroll_y);
         self.set_text(text, cx);

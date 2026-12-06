@@ -539,8 +539,7 @@ pub fn no_wake_run() -> bool {
 }
 
 /// The text of a send that found its instance down and was not allowed to wake it.
-pub const NOT_CONNECTED: &str =
-    "The cloud instance is not connected; open it on the desktop";
+pub const NOT_CONNECTED: &str = "The cloud instance is not connected; open it on the desktop";
 
 /// Fails unless the Host of `environment_id` answers now. Never wakes anything: it only asks.
 pub fn require_connected(

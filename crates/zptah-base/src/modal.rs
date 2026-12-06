@@ -64,11 +64,7 @@ pub const BLOCKING_PRIORITY: usize = 105;
 /// it are left to the dialog's own dismissal (a popover's `on_dismiss` is a
 /// window-level capture listener, so it still sees them). It is deferred just
 /// below `priority`, so the dialog card paints and hit-tests above it.
-pub fn barrier(
-    id: impl Into<ElementId>,
-    priority: usize,
-    window: &Window,
-) -> impl IntoElement {
+pub fn barrier(id: impl Into<ElementId>, priority: usize, window: &Window) -> impl IntoElement {
     let size = window.viewport_size();
     gpui::deferred(
         gpui::anchored()
@@ -245,10 +241,7 @@ fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<
         .child(label)
 }
 /// Quiet text that gains a soft wash on hover, for Cancel and the like.
-pub fn ghost_button(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-) -> Stateful<Div> {
+pub fn ghost_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
     button(id, label)
         .text_color(content(0.6))
         .hover(|s| s.bg(content(0.07)).text_color(content(1.)))
@@ -263,10 +256,7 @@ pub fn danger_ghost_button(
         .hover(|s| s.bg(danger(0.1)))
 }
 /// The filled confirming action: content ink with the inverse text.
-pub fn primary_button(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-) -> Stateful<Div> {
+pub fn primary_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
     let mut ink = floating_fill();
     ink.a = 1.;
     button(id, label)
@@ -276,10 +266,7 @@ pub fn primary_button(
         .hover(|s| s.bg(content(0.8)))
 }
 /// A destructive confirmation.
-pub fn danger_button(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-) -> Stateful<Div> {
+pub fn danger_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
     button(id, label)
         .bg(danger(1.))
         .text_color(gpui::white())

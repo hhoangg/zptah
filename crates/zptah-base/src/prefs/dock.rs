@@ -126,12 +126,7 @@ impl DockPrefs {
     }
 
     /// Saves the offset after a drag.
-    pub fn save_offset(
-        &mut self,
-        displays: &[DisplayInfo],
-        current: &DisplayInfo,
-        offset: f32,
-    ) {
+    pub fn save_offset(&mut self, displays: &[DisplayInfo], current: &DisplayInfo, offset: f32) {
         set_offset(&mut self.agent_dock_offsets, displays, current, offset);
     }
 
@@ -165,10 +160,7 @@ const VALUE_DISPLAY: &str = "display:";
 /// connected display (spec 7.1, 12). A saved display that is not connected
 /// stays selected as its own entry, so the preference is never rewritten
 /// just by opening Settings.
-pub fn display_options(
-    choice: &DisplayChoice,
-    displays: &[DisplayInfo],
-) -> Vec<(String, String)> {
+pub fn display_options(choice: &DisplayChoice, displays: &[DisplayInfo]) -> Vec<(String, String)> {
     let mut options = vec![
         (
             VALUE_FOLLOW.to_string(),

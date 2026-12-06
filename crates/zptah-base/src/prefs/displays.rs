@@ -52,10 +52,7 @@ fn follow_main(displays: &[DisplayInfo], main_display: Option<DisplayId>) -> Opt
 
 /// The display with the same uuid, else the one display whose bounds equal
 /// the key's. Two displays with the same bounds (mirroring) match neither.
-pub fn match_key<'a>(
-    key: &DisplayKey,
-    displays: &'a [DisplayInfo],
-) -> Option<&'a DisplayInfo> {
+pub fn match_key<'a>(key: &DisplayKey, displays: &'a [DisplayInfo]) -> Option<&'a DisplayInfo> {
     if let Some(uuid) = &key.uuid
         && let Some(d) = displays
             .iter()

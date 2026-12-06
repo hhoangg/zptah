@@ -183,12 +183,7 @@ impl Input {
         cx.notify();
     }
 
-    pub fn set_editor_blame_options(
-        &mut self,
-        inline: bool,
-        column: bool,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_editor_blame_options(&mut self, inline: bool, column: bool, cx: &mut Context<Self>) {
         if let Some(code) = &mut self.code
             && (code.blame_inline, code.blame_column) != (inline, column)
         {

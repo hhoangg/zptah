@@ -153,11 +153,7 @@ pub fn badge(
 
 /// The open session's cloud identity: the glyph, the backend and the workspace state with its
 /// dot, as `Codespace · Available`. Sized like the workspace bar's other triggers.
-pub fn status(
-    id: impl Into<ElementId>,
-    badge: &CloudBadge,
-    branch: Option<&str>,
-) -> AnyElement {
+pub fn status(id: impl Into<ElementId>, badge: &CloudBadge, branch: Option<&str>) -> AnyElement {
     let tip: SharedString = badge.tooltip(branch).into();
     let status = badge.status();
     div()

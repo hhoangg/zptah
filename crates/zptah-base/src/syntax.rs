@@ -32,7 +32,8 @@ fn theme() -> &'static Theme {
     static THEME: OnceLock<Theme> = OnceLock::new();
     THEME.get_or_init(|| {
         let data: serde_json::Value =
-            serde_json::from_str(include_str!("../../monocode-gpui/assets/dark-plus.json")).unwrap();
+            serde_json::from_str(include_str!("../../monocode-gpui/assets/dark-plus.json"))
+                .unwrap();
         let mut theme = Theme::default();
         theme.settings.foreground = color("#D4D4D4");
         for token in data["tokenColors"].as_array().into_iter().flatten() {

@@ -352,13 +352,7 @@ fn fmt(v: f32) -> String {
 }
 
 /// Strokes the `M`/`V`/`H`/`A` subset `row_graph` emits, relative to `origin`.
-pub fn stroke_path(
-    d: &str,
-    origin: Point<Pixels>,
-    width: f32,
-    color: Hsla,
-    window: &mut Window,
-) {
+pub fn stroke_path(d: &str, origin: Point<Pixels>, width: f32, color: Hsla, window: &mut Window) {
     let mut builder = PathBuilder::stroke(px(width));
     let mut tokens = d.split_whitespace();
     let mut at = point(0f32, 0f32);

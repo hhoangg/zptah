@@ -168,11 +168,7 @@ pub fn switch(
 }
 
 /// The text and the Settings link of the row; the caller places the switch after it.
-pub fn summary_line(
-    id: &'static str,
-    summary: &Summary,
-    globally_enabled: bool,
-) -> Stateful<Div> {
+pub fn summary_line(id: &'static str, summary: &Summary, globally_enabled: bool) -> Stateful<Div> {
     let text: SharedString =
         format!("Claude setup: {}", summary_text(summary, globally_enabled)).into();
     div()

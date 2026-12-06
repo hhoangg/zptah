@@ -65,7 +65,11 @@ impl Arcade {
         runtime.set_memory_limit(8 * 1024 * 1024);
         let context = rquickjs::Context::full(&runtime).expect("arcade context");
         context
-            .with(|cx| cx.eval::<(), _>(include_str!("../../monocode-gpui/assets/settings-arcade.js")))
+            .with(|cx| {
+                cx.eval::<(), _>(include_str!(
+                    "../../monocode-gpui/assets/settings-arcade.js"
+                ))
+            })
             .expect("arcade engines");
         Self {
             context,

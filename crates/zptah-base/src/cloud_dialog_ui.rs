@@ -90,11 +90,7 @@ pub fn code_box(text: &str) -> Div {
 }
 
 /// A bordered secondary button whose label is visible and whose id is a debug selector.
-pub fn button(
-    id: &'static str,
-    label: impl Into<SharedString>,
-    disabled: bool,
-) -> Stateful<Div> {
+pub fn button(id: &'static str, label: impl Into<SharedString>, disabled: bool) -> Stateful<Div> {
     let label = label.into();
     secondary_button(id, label.clone(), false, disabled)
         .child(label)

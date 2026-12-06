@@ -580,11 +580,7 @@ impl gpui::Render for Tip {
             .child(self.0.clone())
     }
 }
-pub fn icon_button(
-    id: &'static str,
-    label: &'static str,
-    path: &'static str,
-) -> Stateful<Div> {
+pub fn icon_button(id: &'static str, label: &'static str, path: &'static str) -> Stateful<Div> {
     icon_button_hover(id, label, path, 0.1)
 }
 pub fn icon_button_hover(
@@ -711,8 +707,10 @@ const SYNTAX_KEYS: [&str; 11] = [
 fn syntax_palette(theme: &str, light: bool) -> [u32; 11] {
     static PALETTES: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
     let palettes = PALETTES.get_or_init(|| {
-        serde_json::from_str(include_str!("../../monocode-gpui/assets/editor-palettes.json"))
-            .expect("bundled editor palettes")
+        serde_json::from_str(include_str!(
+            "../../monocode-gpui/assets/editor-palettes.json"
+        ))
+        .expect("bundled editor palettes")
     });
     let palette = palettes.get(theme).unwrap_or(&palettes["default"]);
     let palette = &palette[if light { "light" } else { "dark" }];

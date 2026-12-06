@@ -14,8 +14,10 @@ struct Table {
 fn table() -> &'static Table {
     static TABLE: OnceLock<Table> = OnceLock::new();
     TABLE.get_or_init(|| {
-        serde_json::from_str(include_str!("../../monocode-gpui/assets/material-icons.json"))
-            .expect("bundled icon table")
+        serde_json::from_str(include_str!(
+            "../../monocode-gpui/assets/material-icons.json"
+        ))
+        .expect("bundled icon table")
     })
 }
 /// The package matches the whole lowercased name, then each compound suffix

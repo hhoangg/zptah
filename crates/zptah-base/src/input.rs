@@ -536,11 +536,7 @@ impl Input {
     pub fn placeholder_text(&self) -> &SharedString {
         &self.placeholder
     }
-    pub fn set_placeholder(
-        &mut self,
-        text: impl Into<SharedString>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_placeholder(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         let text = text.into();
         if self.placeholder != text {
             self.placeholder = text;
