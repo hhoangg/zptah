@@ -165,19 +165,19 @@ impl SettingsView {
     }
 
     /// Settings > Connections > Web app, with one device's row expanded.
-    pub(crate) fn show_web_device(&mut self, device_id: String, cx: &mut Context<Self>) {
+    pub fn show_web_device(&mut self, device_id: String, cx: &mut Context<Self>) {
         self.select_section(crate::settings::Section::Connections, cx);
         self.web_app.expanded = Some(device_id);
         cx.notify();
     }
 
-    #[cfg(test)]
-    pub(crate) fn section(&self) -> crate::settings::Section {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn section(&self) -> crate::settings::Section {
         self.section
     }
 
-    #[cfg(test)]
-    pub(crate) fn expanded_web_device(&self) -> Option<&str> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn expanded_web_device(&self) -> Option<&str> {
         self.web_app.expanded.as_deref()
     }
 

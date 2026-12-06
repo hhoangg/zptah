@@ -28,8 +28,9 @@
 //! `acknowledged` so the core refuses it without one. The dialog cannot be closed while a stop or
 //! delete runs, so its result always reaches the shell.
 pub(crate) mod model;
-#[cfg(test)]
-pub(crate) mod tests;
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(dead_code, unused_imports))]
+pub mod tests;
 
 use crate::{
     cloud_actions::LiveBusy,
@@ -54,12 +55,12 @@ use monocode_core::{
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Action {
+pub enum Action {
     Stop,
     Delete,
 }
 
-pub(crate) enum Event {
+pub enum Event {
     Close,
     /// The user chose Stop or confirmed Delete: the shell adds its busy view (a copy) and calls
     /// [`CloudWorkspacesDialog::run`]. `confirmed` is what the user was shown that a delete
@@ -81,9 +82,9 @@ pub(crate) enum Event {
     },
 }
 
-pub(crate) use crate::usage_footer::cloud_chip::Env;
+pub use crate::usage_footer::cloud_chip::Env;
 
-pub(crate) struct CloudWorkspacesDialog {
+pub struct CloudWorkspacesDialog {
     project: String,
     name: String,
     env: Env,
@@ -142,7 +143,7 @@ fn now_ms() -> u64 {
 }
 
 impl CloudWorkspacesDialog {
-    pub(crate) fn new(project: String, name: String, env: Env, cx: &mut Context<Self>) -> Self {
+    pub fn new(project: String, name: String, env: Env, cx: &mut Context<Self>) -> Self {
         let mut this = Self {
             project,
             name,
@@ -260,8 +261,8 @@ impl CloudWorkspacesDialog {
         .detach();
     }
 
-    #[cfg(test)]
-    pub(crate) fn view(&self) -> Option<&WorkspaceOverview> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn view(&self) -> Option<&WorkspaceOverview> {
         self.view.as_ref()
     }
     #[cfg(test)]
@@ -283,8 +284,8 @@ impl CloudWorkspacesDialog {
             c.key == workspaces::target_key(&target.cloud, target.account.as_deref())
         })
     }
-    #[cfg(test)]
-    pub(crate) fn preview(&self) -> Option<&DeletePreview> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn preview(&self) -> Option<&DeletePreview> {
         match &self.confirm.as_ref()?.preview {
             Preview::Ready(preview) => Some(preview),
             _ => None,
@@ -309,18 +310,18 @@ impl CloudWorkspacesDialog {
     }
 
     /// The project whose workspaces it lists.
-    pub(crate) fn project(&self) -> &str {
+    pub fn project(&self) -> &str {
         &self.project
     }
 
     /// A stop or delete is running. The dialog stays open until it ends, so its result reaches
     /// the shell.
-    pub(crate) fn working(&self) -> bool {
+    pub fn working(&self) -> bool {
         !self.pending.is_empty()
     }
 
     /// Escape: leaves the delete confirmation first. `true` when it did.
-    pub(crate) fn cancel_confirm(&mut self, cx: &mut Context<Self>) -> bool {
+    pub fn cancel_confirm(&mut self, cx: &mut Context<Self>) -> bool {
         let had = self.confirm.take().is_some() | self.confirm_stop.take().is_some();
         if had {
             cx.notify();
@@ -423,7 +424,7 @@ impl CloudWorkspacesDialog {
     /// not seen by the re-check. During a sandbox's wait the protection is the state check (a
     /// sandbox that is running again is not deleted), and the sessions the store and the backend
     /// are read for again.
-    pub(crate) fn run(
+    pub fn run(
         &mut self,
         target: WorkspaceTarget,
         action: Action,

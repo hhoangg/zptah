@@ -2,7 +2,7 @@
 //! Segmented, Slider, Select and SecondaryButton, at their Tailwind metrics.
 use super::{SettingsView, SliderKind};
 pub(super) use crate::prefs::{RED, red};
-pub(crate) use crate::prefs::{primary_button, secondary_button};
+pub use crate::prefs::{primary_button, secondary_button};
 use crate::{
     popover::{Align, Anchor, AnchorSlot, Side, popover},
     theme::*,

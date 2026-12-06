@@ -2,7 +2,7 @@
 //! src/app/shell/SettingsRail.tsx: the Settings pages, their rail and the
 //! breadcrumb, search and actions the inset layout puts in its title bar.
 mod bulk_delete;
-pub(crate) mod cloud_env;
+pub mod cloud_env;
 #[cfg(test)]
 mod cloud_tests;
 mod data;
@@ -22,12 +22,12 @@ mod pages;
 mod skill_document;
 #[cfg(test)]
 mod web_app_tests;
-pub(crate) mod widgets;
+pub mod widgets;
 
-pub(crate) use crate::prefs::{ModelChoice, Preferences, UI_SCALE_PERCENTS};
-pub(crate) use keymap::apply as apply_keybindings;
-pub(crate) use model::Section;
-pub(crate) use pages::command_shortcut;
+pub use crate::prefs::{ModelChoice, Preferences, UI_SCALE_PERCENTS};
+pub use keymap::apply as apply_keybindings;
+pub use model::Section;
+pub use pages::command_shortcut;
 
 use crate::{
     input::{self, Input},
@@ -43,7 +43,7 @@ use std::{cell::RefCell, collections::HashMap, time::Duration};
 
 /// A session the Archive page lists.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ArchivedSession {
+pub struct ArchivedSession {
     pub id: i64,
     pub title: String,
     pub provider: String,
@@ -52,7 +52,7 @@ pub(crate) struct ArchivedSession {
 
 /// What Settings shows about the workspace around it.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct SettingsContext {
+pub struct SettingsContext {
     /// The desktop's shared remote connection and SSH setup service.
     pub remote: Option<std::sync::Arc<monocode_core::remote::Connections>>,
     /// The app data folder, `None` for an in-memory store.
@@ -133,7 +133,7 @@ impl PartialEq for SettingsContext {
     }
 }
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct MonoSetting {
+pub struct MonoSetting {
     pub id: String,
     pub name: String,
     pub mascot: String,
@@ -143,7 +143,7 @@ pub(crate) struct MonoSetting {
     pub folders: bool,
 }
 
-pub(crate) enum SettingsEvent {
+pub enum SettingsEvent {
     WhatsNew,
     /// "Reset position" on the Agent Dock page: the shell resets the display the dock is on.
     ResetDockPosition,
@@ -271,7 +271,7 @@ pub(crate) enum SettingsEvent {
 
 /// The desktop toggles that gate a remote capability.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum WebPolicyFlag {
+pub enum WebPolicyFlag {
     /// "Remote push in Git" (capability `gitPush`).
     GitPush,
     /// "Remote cloud start" (capability `cloudStart`).
@@ -356,8 +356,8 @@ impl SliderKind {
     }
 }
 
-pub(crate) struct SettingsView {
-    pub(crate) section: Section,
+pub struct SettingsView {
+    pub section: Section,
     prefs: Preferences,
     notification_state: notification_preferences::State,
     ctx: SettingsContext,
@@ -451,7 +451,7 @@ impl Focusable for SettingsView {
 }
 
 impl SettingsView {
-    pub(crate) fn new(
+    pub fn new(
         section: Section,
         prefs: Preferences,
         ctx: SettingsContext,
@@ -656,7 +656,7 @@ impl SettingsView {
         }));
         cx.notify();
     }
-    pub(crate) fn set_context(&mut self, ctx: SettingsContext, cx: &mut Context<Self>) {
+    pub fn set_context(&mut self, ctx: SettingsContext, cx: &mut Context<Self>) {
         if self.ctx != ctx {
             let remote_changed = match (&self.ctx.remote, &ctx.remote) {
                 (Some(a), Some(b)) => !std::sync::Arc::ptr_eq(a, b),
@@ -673,18 +673,18 @@ impl SettingsView {
             cx.notify();
         }
     }
-    #[cfg(test)]
-    pub(crate) fn preferences(&self) -> &Preferences {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn preferences(&self) -> &Preferences {
         &self.prefs
     }
-    pub(crate) fn set_preferences(&mut self, prefs: &Preferences, cx: &mut Context<Self>) {
+    pub fn set_preferences(&mut self, prefs: &Preferences, cx: &mut Context<Self>) {
         if &self.prefs != prefs {
             self.prefs = prefs.clone();
             self.notification_deadline(cx);
             cx.notify();
         }
     }
-    pub(crate) fn select_section(&mut self, section: Section, cx: &mut Context<Self>) {
+    pub fn select_section(&mut self, section: Section, cx: &mut Context<Self>) {
         if self.section != section && !self.delete_in_flight() {
             if let Some(center) = crate::accounts::get(cx) {
                 center.update(cx, |center, _| center.hide_emails());
@@ -721,11 +721,7 @@ impl SettingsView {
         }
     }
     /// Consume Escape at the innermost Settings surface before the shell closes Settings.
-    pub(crate) fn dismiss_transient(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    pub fn dismiss_transient(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some(library) = self.emoji_library.clone()
             && library.update(cx, |library, cx| library.dismiss(window, cx))
         {
@@ -813,14 +809,12 @@ impl SettingsView {
         }));
         cx.notify();
     }
-    #[cfg(test)]
-    pub(crate) fn emoji_library_view(
-        &self,
-    ) -> Option<Entity<crate::emoji_library::EmojiLibraryView>> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn emoji_library_view(&self) -> Option<Entity<crate::emoji_library::EmojiLibraryView>> {
         self.emoji_library.clone()
     }
     /// Installs the Chief's page, which the Monos manager draws and changes.
-    pub(crate) fn set_chief_settings(
+    pub fn set_chief_settings(
         &mut self,
         view: Entity<crate::monos::chief_settings::ChiefSettings>,
         cx: &mut Context<Self>,
@@ -829,7 +823,7 @@ impl SettingsView {
         cx.notify();
     }
     /// Settings > Monos > Emoji: the Monos page, scrolled to the emoji library.
-    pub(crate) fn show_emoji_library(&mut self, cx: &mut Context<Self>) {
+    pub fn show_emoji_library(&mut self, cx: &mut Context<Self>) {
         self.select_section(Section::Monos, cx);
         self.reveal_setting(Some(pages::EMOJI_LIBRARY.to_owned()), cx);
     }
@@ -855,7 +849,7 @@ impl SettingsView {
     /// The breadcrumb and Restore defaults: in the inset title bar, or the
     /// page's own 40px header row in the classic layout. Search joins them
     /// only while the settings nav, its usual home, is collapsed.
-    pub(crate) fn header(
+    pub fn header(
         &mut self,
         in_title_bar: bool,
         with_search: bool,
@@ -952,7 +946,7 @@ impl SettingsView {
     }
 
     /// What the search field shows, so a cached rail can tell it changed.
-    pub(crate) fn search_state(&self) -> (String, usize, bool) {
+    pub fn search_state(&self) -> (String, usize, bool) {
         (
             self.search_query.clone(),
             self.search_active,
@@ -961,13 +955,13 @@ impl SettingsView {
     }
 
     /// Whether the rail lists Import from Monoptah.
-    pub(crate) fn import_visible(&self) -> bool {
+    pub fn import_visible(&self) -> bool {
         self.import.visible()
     }
 
     /// The settings search: atop the settings nav, or in the header while
     /// the nav is collapsed.
-    pub(crate) fn search_field(&mut self, in_nav: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub fn search_field(&mut self, in_nav: bool, cx: &mut Context<Self>) -> AnyElement {
         let results = model::search(&self.search_query, cx.compositor_name());
         let open = !self.search_query.trim().is_empty();
         let weak = cx.weak_entity();
@@ -1162,7 +1156,7 @@ impl SettingsView {
 
 /// SettingsNav: the rail body while Settings is open. The search heads it,
 /// the pages scroll beneath, and Back to app sits at the bottom.
-pub(crate) fn nav(
+pub fn nav(
     section: Section,
     search: AnyElement,
     select: impl Fn(Section, &mut Window, &mut App) + Clone + 'static,

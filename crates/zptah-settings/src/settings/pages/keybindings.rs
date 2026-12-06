@@ -370,7 +370,7 @@ pub(super) fn quick_composer_label(p: &Preferences) -> String {
 }
 /// A command's shortcut as shown, honoring the user's rebinding; `None`
 /// once they have disabled it.
-pub(crate) fn command_shortcut(p: &Preferences, command: &str) -> Option<String> {
+pub fn command_shortcut(p: &Preferences, command: &str) -> Option<String> {
     if command == crate::monos::hotkeys::COMMAND {
         // Only the modifiers are stored; the digit is the Mono's position.
         return crate::monos::hotkeys::modifiers(&p.keybindings)

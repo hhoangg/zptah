@@ -11,12 +11,12 @@ const AUTH_OK: &str = "github.com\n  ✓ Logged in to github.com account octo (k
 const AUTH_NO_SCOPE: &str = "github.com\n  ✓ Logged in to github.com account octo (keyring)\n  - Active account: true\n  - Token scopes: 'repo'\n";
 
 /// A scripted `gh`: auth text, the user's codespaces secrets and the values set so far.
-struct FakeGh {
+pub struct FakeGh {
     auth: Mutex<Result<String, String>>,
     secrets: Mutex<BTreeMap<String, Vec<String>>>,
     fail_set: Mutex<Vec<String>>,
     sets: Mutex<Vec<(String, String, Vec<String>)>>,
-    calls: Mutex<Vec<Vec<String>>>,
+    pub calls: Mutex<Vec<Vec<String>>>,
 }
 
 impl FakeGh {

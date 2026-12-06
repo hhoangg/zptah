@@ -4117,6 +4117,7 @@ dependencies = [
  "zptah-contributors",
  "zptah-conversation",
  "zptah-monos",
+ "zptah-settings",
  "zptah-widgets",
 ]
 
@@ -9499,6 +9500,24 @@ dependencies = [
  "serde_json",
  "zptah-base",
  "zptah-conversation",
+ "zptah-widgets",
+]
+
+[[package]]
+name = "zptah-settings"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "chrono",
+ "gpui-pre",
+ "gpui-pre-apple",
+ "log",
+ "monocode-core",
+ "qrcode",
+ "serde_json",
+ "zptah-base",
+ "zptah-conversation",
+ "zptah-monos",
  "zptah-widgets",
 ]
 

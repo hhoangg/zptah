@@ -11,7 +11,7 @@ use monocode_core::{
 use serde_json::Value;
 use std::sync::{Arc, Mutex, atomic::Ordering};
 
-pub(crate) use crate::cloud_fixtures::*;
+pub use crate::cloud_fixtures::*;
 
 fn open(w: &World, cx: &mut TestAppContext) -> WindowHandle<CloudWorkspacesDialog> {
     let env = Env {

@@ -31,7 +31,7 @@ pub(super) use cloud::Load as CloudLoad;
 pub(super) use connections::ConnectionsState;
 pub(super) use desktop_peers::PeersState;
 pub(super) use import::ImportState;
-pub(crate) use keybindings::command_shortcut;
+pub use keybindings::command_shortcut;
 pub(super) use mobile::MobileState;
 pub(super) use monos::EMOJI_LIBRARY;
 pub(super) use web_app::WebAppState;

@@ -12,8 +12,9 @@
 //! block with the `claude setup-token` flow.
 pub(crate) mod model;
 pub(crate) mod secrets;
-#[cfg(test)]
-pub(crate) mod tests;
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(dead_code, unused_imports))]
+pub mod tests;
 
 use crate::{
     cloud_checks::{Gh, gh_state},
@@ -61,12 +62,12 @@ const READY_NOTE: &str =
 const READY_CHANGED: &str = "Changed: Check again";
 const REPLACE_CONFIRM: &str = "Discard changes and open Settings > Cloud?";
 
-pub(crate) use crate::accounts::claude_accounts;
+pub use crate::accounts::claude_accounts;
 
 /// The width of the Git credential side panel.
-pub(crate) const PANEL_WIDTH: f32 = 340.;
+pub const PANEL_WIDTH: f32 = 340.;
 
-pub(crate) enum Event {
+pub enum Event {
     Close,
     /// The settings were stored: conversations of the project forget their cached copy.
     Saved,
@@ -81,14 +82,14 @@ pub(crate) enum Event {
 
 /// A fix command on its way to the host. An event is only borrowed and a command holds
 /// secrets that are not `Clone`, so the host takes it out of the slot once.
-pub(crate) struct FixSlot(Mutex<Option<FixCommand>>);
+pub struct FixSlot(Mutex<Option<FixCommand>>);
 
 impl FixSlot {
-    pub(crate) fn new(command: FixCommand) -> Self {
+    pub fn new(command: FixCommand) -> Self {
         Self(Mutex::new(Some(command)))
     }
 
-    pub(crate) fn take(&self) -> Option<FixCommand> {
+    pub fn take(&self) -> Option<FixCommand> {
         self.0.lock().ok()?.take()
     }
 }
@@ -102,7 +103,7 @@ fn list_docker_accounts(store: &Store) -> Result<Vec<DockerAccountSummary>, Stri
 
 /// The outside world the dialog reaches.
 #[derive(Clone)]
-pub(crate) struct Env {
+pub struct Env {
     pub gh: Arc<dyn GhRunner>,
     pub sbx: Arc<dyn SbxRunner>,
     pub git: Arc<dyn GitRunner>,
@@ -123,7 +124,7 @@ pub(crate) struct Env {
 impl Env {
     /// The real world, with the shell's `gh` runner. Tests install an [`EnvOverride`] so a
     /// dialog opened through the shell reaches nothing.
-    pub(crate) fn for_shell(
+    pub fn for_shell(
         store: Database,
         gh: Arc<dyn GhRunner>,
         claude_accounts: Vec<AccountChoice>,
@@ -151,7 +152,7 @@ impl Env {
 
 /// Replaces the environment of dialogs opened through the shell (tests only install it).
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) struct EnvOverride(pub Env);
+pub struct EnvOverride(pub Env);
 impl gpui::Global for EnvOverride {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -228,7 +229,7 @@ const _: () = {
 /// Where an open select's list draws: above the dialog's own layer (60 in the shell) and its
 /// barrier, below the fix terminal that stacks on the dialog. The shell asserts the order
 /// (`SETTINGS_PRIORITY < SELECT_PRIORITY < FIX_PRIORITY`) at compile time.
-pub(crate) const SELECT_PRIORITY: usize = 61;
+pub const SELECT_PRIORITY: usize = 61;
 
 struct Opt {
     label: String,
@@ -259,7 +260,7 @@ fn ix(backend: DefaultBackend) -> usize {
     }
 }
 
-pub(crate) struct CloudSettings {
+pub struct CloudSettings {
     project: String,
     name: String,
     env: Env,
@@ -360,13 +361,13 @@ fn text_input(
 
 impl CloudSettings {
     /// Draws as a section of Project settings.
-    pub(crate) fn embedded(mut self) -> Self {
+    pub fn embedded(mut self) -> Self {
         self.embedded = true;
         self
     }
 
     /// Opens on `backend`, else on the project's default backend.
-    pub(crate) fn new(
+    pub fn new(
         project: String,
         name: String,
         backend: Option<DefaultBackend>,
@@ -559,8 +560,8 @@ impl CloudSettings {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn tab(&self) -> DefaultBackend {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn tab(&self) -> DefaultBackend {
         self.tab
     }
 
@@ -600,7 +601,7 @@ impl CloudSettings {
     }
 
     /// Reads the saved Git credentials again, off the UI thread, and selects `select` if given.
-    pub(crate) fn reload_credentials(&mut self, select: Option<String>, cx: &mut Context<Self>) {
+    pub fn reload_credentials(&mut self, select: Option<String>, cx: &mut Context<Self>) {
         // Only the newest read counts; a pick asked for by an older one is kept for it.
         self.credentials_gen += 1;
         let generation = self.credentials_gen;
@@ -842,7 +843,7 @@ impl CloudSettings {
 
     /// Re-checks what a fix was fixing. Called by the host when the fix terminal's command
     /// ends.
-    pub(crate) fn fix_finished(&mut self, cx: &mut Context<Self>) {
+    pub fn fix_finished(&mut self, cx: &mut Context<Self>) {
         if let Some(backend) = self.fix_backend.take() {
             self.check_ready(backend, cx);
             if backend == DefaultBackend::Codespace {
@@ -984,7 +985,7 @@ impl CloudSettings {
     /// Validates both backends, saves the Codespaces secrets typed in the block, then stores
     /// the settings. Field errors stay in the dialog; success closes it. When GitHub refuses
     /// a secret nothing is stored and the dialog stays open with the error.
-    pub(crate) fn save(&mut self, cx: &mut Context<Self>) {
+    pub fn save(&mut self, cx: &mut Context<Self>) {
         if self.saving {
             return;
         }
@@ -1304,7 +1305,7 @@ impl CloudSettings {
     /// Runs the fix of a checklist line. The Docker account's token (a Hub exchange, a
     /// network call) is fetched off the UI thread and goes only into the terminal's
     /// environment.
-    pub(crate) fn run_fix(&mut self, backend: DefaultBackend, fix: Fix, cx: &mut Context<Self>) {
+    pub fn run_fix(&mut self, backend: DefaultBackend, fix: Fix, cx: &mut Context<Self>) {
         let checking = matches!(self.ready[ix(backend)], Ready::Checking);
         if self.fix_pending || checking || self.fix_backend.is_some() {
             return;
@@ -1383,11 +1384,7 @@ impl CloudSettings {
     /// Escape does this before it closes the dialog. The order is: an open select, the Git
     /// credential panel (its "Confirm remove" question first, then the panel itself), the
     /// replace-token question.
-    pub(crate) fn dismiss_transient(
-        &mut self,
-        window: Option<&Window>,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    pub fn dismiss_transient(&mut self, window: Option<&Window>, cx: &mut Context<Self>) -> bool {
         if self.release_select(cx) {
             cx.notify();
             return true;
@@ -1464,20 +1461,20 @@ impl CloudSettings {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn credentials_panel(&self) -> Option<Entity<GitCredentialPanel>> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn credentials_panel(&self) -> Option<Entity<GitCredentialPanel>> {
         self.panel.as_ref().map(|(panel, _)| panel.clone())
     }
 
     /// The embedded `claude setup-token` terminal has the keyboard: Escape belongs to it.
-    pub(crate) fn terminal_focused(&self, window: &Window, cx: &App) -> bool {
+    pub fn terminal_focused(&self, window: &Window, cx: &App) -> bool {
         self.secrets
             .as_ref()
             .is_some_and(|secrets| secrets.read(cx).terminal_focused(window, cx))
     }
 
     /// Ends the secrets terminal and drops anything typed; called when the dialog closes.
-    pub(crate) fn shutdown(&mut self, cx: &mut Context<Self>) {
+    pub fn shutdown(&mut self, cx: &mut Context<Self>) {
         // Answers still in flight are dropped.
         self.ready_gen = [self.ready_gen[0] + 1, self.ready_gen[1] + 1];
         self.machines_gen += 1;
@@ -1510,14 +1507,14 @@ impl CloudSettings {
         input.update(cx, |input, cx| input.set_text(text.to_owned(), cx));
     }
 
-    #[cfg(test)]
-    pub(crate) fn selected_credential(&self) -> Option<String> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn selected_credential(&self) -> Option<String> {
         self.form.sandbox.credential_id.clone()
     }
 
     /// The highlighted and the checked row of the open list (tests only).
-    #[cfg(test)]
-    pub(crate) fn open_select_rows(&self, cx: &App) -> Option<(Option<usize>, Option<usize>)> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn open_select_rows(&self, cx: &App) -> Option<(Option<usize>, Option<usize>)> {
         self.open_select
             .as_ref()
             .map(|open| open.choices.highlight_and_checked(cx))
@@ -1525,13 +1522,8 @@ impl CloudSettings {
 
     /// Opens or closes the list of the select `id` as its trigger does, but without the click
     /// (a click on the trigger moves the keyboard to the dialog before the list opens).
-    #[cfg(test)]
-    pub(crate) fn toggle_select_id(
-        &mut self,
-        id: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn toggle_select_id(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let which = Select::ALL
             .into_iter()
             .find(|s| s.id() == id)
@@ -1539,36 +1531,36 @@ impl CloudSettings {
         self.toggle_select(which, window, cx);
     }
 
-    #[cfg(test)]
-    pub(crate) fn selected_docker_account(&self) -> Option<String> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn selected_docker_account(&self) -> Option<String> {
         self.form.sandbox.docker_account.clone()
     }
 
-    #[cfg(test)]
-    pub(crate) fn select_docker_account(&mut self, account: Option<String>) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn select_docker_account(&mut self, account: Option<String>) {
         self.form.sandbox.docker_account = account;
     }
 
-    #[cfg(test)]
-    pub(crate) fn select_credential(&mut self, id: Option<String>) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn select_credential(&mut self, id: Option<String>) {
         self.form.sandbox.credential_id = id;
     }
 
     /// Back to before the saved Git credentials were read (tests only).
-    #[cfg(test)]
-    pub(crate) fn forget_credentials(&mut self, cx: &mut Context<Self>) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn forget_credentials(&mut self, cx: &mut Context<Self>) {
         self.credentials.clear();
         self.refresh_open_select(cx);
         cx.notify();
     }
 
     /// A select's list is open.
-    pub(crate) fn select_open(&self) -> bool {
+    pub fn select_open(&self) -> bool {
         self.open_select.is_some()
     }
 
-    #[cfg(test)]
-    pub(crate) fn select_label(&self, id: &str, cx: &App) -> String {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn select_label(&self, id: &str, cx: &App) -> String {
         let which = Select::ALL
             .into_iter()
             .find(|s| s.id() == id)
@@ -1577,8 +1569,8 @@ impl CloudSettings {
     }
 
     /// Back to the state before the Docker accounts were read (tests only).
-    #[cfg(test)]
-    pub(crate) fn forget_docker_accounts(&mut self, cx: &mut Context<Self>) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn forget_docker_accounts(&mut self, cx: &mut Context<Self>) {
         self.docker_accounts.clear();
         self.docker_accounts_loaded = false;
         self.refresh_open_select(cx);
@@ -1586,18 +1578,18 @@ impl CloudSettings {
     }
 
     /// Reads the Docker accounts again, off the UI thread (tests only).
-    #[cfg(test)]
-    pub(crate) fn reload_docker_accounts(&mut self, cx: &mut Context<Self>) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn reload_docker_accounts(&mut self, cx: &mut Context<Self>) {
         self.load_docker_accounts(cx);
     }
 
-    #[cfg(test)]
-    pub(crate) fn open_select_id(&self) -> Option<&'static str> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn open_select_id(&self) -> Option<&'static str> {
         self.open_select.as_ref().map(|open| open.which.id())
     }
 
-    #[cfg(test)]
-    pub(crate) fn secret_text(&self, cx: &App) -> String {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn secret_text(&self, cx: &App) -> String {
         self.secrets
             .as_ref()
             .map(|secrets| secrets.read(cx).first_field_text(cx))
@@ -1605,21 +1597,21 @@ impl CloudSettings {
     }
 
     /// Pretends the project's devcontainer asks for `info` on both backends.
-    #[cfg(test)]
-    pub(crate) fn set_requirements(&mut self, info: DevcontainerInfo, cx: &mut Context<Self>) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_requirements(&mut self, info: DevcontainerInfo, cx: &mut Context<Self>) {
         self.infos_gen += 1;
         self.infos = [info.clone(), info];
         self.refresh_open_select(cx);
         cx.notify();
     }
 
-    #[cfg(test)]
-    pub(crate) fn saved_credential_ids(&self) -> Vec<String> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn saved_credential_ids(&self) -> Vec<String> {
         self.credentials.iter().map(|c| c.id.clone()).collect()
     }
 
-    #[cfg(test)]
-    pub(crate) fn text(&self, which: &str, cx: &App) -> String {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn text(&self, which: &str, cx: &App) -> String {
         let input = match which {
             "repo" => &self.repo,
             "sb_base" => &self.sb_base,
@@ -1854,8 +1846,8 @@ impl CloudSettings {
             .unwrap_or_default()
     }
 
-    #[cfg(test)]
-    pub(crate) fn usage_focus(&self) -> &FocusHandle {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn usage_focus(&self) -> &FocusHandle {
         &self.usage_focus
     }
 

@@ -35,9 +35,9 @@ pub(in crate::settings) struct ImportState {
 impl Default for ImportState {
     fn default() -> Self {
         Self {
-            source: (!cfg!(test)).then(import::monoptah_data_dir),
+            source: (!cfg!(any(test, feature = "test-support"))).then(import::monoptah_data_dir),
             database: None,
-            locations: if cfg!(test) {
+            locations: if cfg!(any(test, feature = "test-support")) {
                 Locations::none()
             } else {
                 Locations::system()

@@ -30,14 +30,14 @@ const GREEN: u32 = 0x34d399;
 const AMBER: u32 = 0xfbbf24;
 
 /// Shown for a `remote://` project: its folder is on another machine.
-pub(crate) const REMOTE_NOTE: &str = "Not available for remote projects.";
+pub const REMOTE_NOTE: &str = "Not available for remote projects.";
 /// Said wherever a key is generated (owner decision D4).
-pub(crate) const NO_PASSPHRASE_NOTE: &str =
+pub const NO_PASSPHRASE_NOTE: &str =
     "The new key has no passphrase, so it can be used without a prompt.";
 
 /// The outside world the page reaches.
 #[derive(Clone)]
-pub(crate) struct Env {
+pub struct Env {
     pub store: Database,
     /// `None` when the home folder cannot be found.
     pub paths: Option<Paths>,
@@ -47,7 +47,7 @@ pub(crate) struct Env {
 impl Env {
     /// The real world. Tests install an [`EnvOverride`] so a page opened through the shell
     /// reaches only its fakes.
-    pub(crate) fn for_shell(store: Database, cx: &App) -> Self {
+    pub fn for_shell(store: Database, cx: &App) -> Self {
         if let Some(over) = cx.try_global::<EnvOverride>() {
             return over.0.clone();
         }
@@ -60,7 +60,7 @@ impl Env {
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) struct EnvOverride(pub Env);
+pub struct EnvOverride(pub Env);
 impl gpui::Global for EnvOverride {}
 
 /// What one reload found.
@@ -107,7 +107,7 @@ struct OpenSelect {
     choices: Choices<String>,
 }
 
-pub(crate) struct GitIdentitySettings {
+pub struct GitIdentitySettings {
     env: Env,
     project: String,
     remote: bool,
@@ -169,7 +169,7 @@ fn source_label(source: &EffectiveSource) -> &'static str {
 }
 
 impl GitIdentitySettings {
-    pub(crate) fn new(project: String, env: Env, cx: &mut Context<Self>) -> Self {
+    pub fn new(project: String, env: Env, cx: &mut Context<Self>) -> Self {
         let remote = project.starts_with(monocode_core::remote::REMOTE_PATH_PREFIX);
         let name = field("Name", "Your name", cx);
         let email = field("Email", "you@example.com", cx);
@@ -230,13 +230,13 @@ impl GitIdentitySettings {
     }
 
     /// Whether something floats above the page that Escape closes first.
-    pub(crate) fn select_open(&self) -> bool {
+    pub fn select_open(&self) -> bool {
         self.select.is_some()
     }
 
     /// Closes what is open above the page: a select list, then a confirmation, then the New
     /// identity form. True when something was closed.
-    pub(crate) fn dismiss_transient(
+    pub fn dismiss_transient(
         &mut self,
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
@@ -725,8 +725,8 @@ impl GitIdentitySettings {
 
     // ------------------------------------------------------------------ test hooks
 
-    #[cfg(test)]
-    pub(crate) fn fill_new_for_test(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fill_new_for_test(
         &mut self,
         label: &str,
         name: &str,
@@ -744,8 +744,8 @@ impl GitIdentitySettings {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn displayed_key_for_test(&self) -> Option<String> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn displayed_key_for_test(&self) -> Option<String> {
         let identity = self.shown_identity()?;
         Some(tilde(&identity.key_path, self.home()))
     }
