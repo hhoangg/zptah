@@ -71,7 +71,7 @@ final class AppModel: ObservableObject {
     let notifications = NotificationCenterBridge()
     let keepAlive = KeepAlive()
 
-    @Published var signedIn = Keychain.string(KeychainKey.sessionCookie) != nil
+    @Published var signedIn = SessionCookie.value(for: Preferences.storedBaseURL) != nil
     @Published var busy = false
     @Published var error: String?
     @Published var desktops: [Desktop] = []
@@ -87,7 +87,7 @@ final class AppModel: ObservableObject {
 
     private(set) var link: LinkClient?
     private var events: LinkEvents?
-    private var watchHandlers: [UInt32: (String?, String?) -> Void] = [:] // rid -> (frame json, closed error)
+    private var watches = WatchRouter()
     private var lastWorkspaceJson: String?
     private var pollTask: Task<Void, Never>?
     private(set) var visibleChat: ChatTarget?
@@ -121,10 +121,24 @@ final class AppModel: ObservableObject {
     }
 
     func signOut() async {
+        await signOut(from: api)
+    }
+
+    /// Signs out of `server` (the one that issued the cookie), not whatever `prefs.baseURL` says by then.
+    private func signOut(from server: WorkerAPI) async {
         disconnect()
-        await api.logout(deviceId: prefs.deviceId)
+        await server.logout(deviceId: prefs.deviceId)
         signedIn = false
         desktops = []
+    }
+
+    /// Signs out of the current server first, then switches. The old cookie is only ever sent to the old server.
+    func switchServer(to url: String) async {
+        guard url != prefs.baseURL else { return }
+        let old = api
+        await signOut(from: old)
+        prefs.baseURL = url
+        prefs.deviceId = nil
     }
 
     /// Creates the device key once (Keychain, this device only) and registers its public half with the Worker.
@@ -164,7 +178,7 @@ final class AppModel: ObservableObject {
         do {
             try await ensureDevice()
             guard let deviceId = prefs.deviceId, let privateKey = Keychain.data(KeychainKey.devicePrivateKey),
-                  let cookie = Keychain.string(KeychainKey.sessionCookie) else { signedIn = false; return }
+                  let cookie = api.cookie else { signedIn = false; return }
             async let grant = api.requestGrant(desktopId: desktop.id, deviceId: deviceId)
             async let directory = api.directory(desktop.id)
             if try await grant == "revoked" {
@@ -206,7 +220,7 @@ final class AppModel: ObservableObject {
     func disconnect() {
         pollTask?.cancel(); pollTask = nil
         link?.close(); link = nil
-        watchHandlers.removeAll()
+        watches.reset()
         lastWorkspaceJson = nil
         monos = []; sessions = []
     }
@@ -219,21 +233,19 @@ final class AppModel: ObservableObject {
     func watch(conversationId: String, tail: Int, handler: @escaping (String?, String?) -> Void) async throws -> UInt32 {
         guard let link else { throw LinkError.NotReady }
         let rid = try await link.watch(method: "conversation.watch", paramsJson: JSON.text(["conversationId": conversationId, "tail": tail]))
-        watchHandlers[rid] = handler
+        // The snapshot may already have arrived (see `WatchRouter`); registering replays it in order.
+        watches.register(rid, handler)
         return rid
     }
 
     func stopWatch(_ rid: UInt32) {
-        watchHandlers[rid] = nil
+        watches.stop(rid)
         link?.stopWatch(rid: rid)
     }
 
-    fileprivate func watchFrame(rid: UInt32, json: String) { watchHandlers[rid]?(json, nil) }
+    fileprivate func watchFrame(rid: UInt32, json: String) { watches.frame(rid, json) }
 
-    fileprivate func watchClosed(rid: UInt32, error: String?) {
-        let handler = watchHandlers.removeValue(forKey: rid)
-        handler?(nil, error ?? "closed")
-    }
+    fileprivate func watchClosed(rid: UInt32, error: String?) { watches.closed(rid, error) }
 
     /// Tells the desktop what is on screen so it does not also push it (and remembers it to skip local alerts).
     func setVisible(_ target: ChatTarget?) {

@@ -23,7 +23,7 @@ targets:
         # Passkeys need the RP ID here AND an apple-app-site-association file on that domain listing
         # <TeamID>.app.zptah.ios. A free Apple ID cannot use Associated Domains; see README.md.
         com.apple.developer.associated-domains:
-          - webcredentials:monoptah.hypercoding.dev
+          - webcredentials:zptah.app
     info:
       path: App/Info.plist
       properties:

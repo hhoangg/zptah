@@ -294,11 +294,8 @@ struct SettingsView: View {
                     if let serverError { Text(serverError).foregroundStyle(.red).font(.caption) }
                     Button("Save server") {
                         guard let url = Preferences.normalized(server) else { serverError = "Use an https:// address"; return }
-                        if url != model.prefs.baseURL {
-                            Task { await model.signOut() }
-                            model.prefs.baseURL = url
-                            model.prefs.deviceId = nil
-                        }
+                        // Sign out of the old server before switching, so its cookie never goes to the new one.
+                        Task { await model.switchServer(to: url) }
                         serverError = nil
                     }
                 } header: { Text("Server") } footer: { Text("The zptah web address you sign in to (your own Worker). Changing it signs you out.") }

@@ -11,7 +11,8 @@ ios/
   App/Sources/   SwiftUI app (iOS 16+): sign-in, desktops, Monos, sessions, chat, approvals, questions,
                  notifications, settings.
   project.yml    XcodeGen project (the .xcodeproj is generated, not committed).
-  scripts/       build-rust.sh, build-ipa.sh, test-core.sh
+  scripts/       build-rust.sh, build-ipa.sh, test-core.sh, test-swift.sh
+  Tests/         Swift tests of the app's pure logic (watch routing, cookie origin), run by test-swift.sh
 ```
 
 ## Architecture
@@ -46,6 +47,7 @@ ios/scripts/build-rust.sh --sim    # also the simulator slice (rustup target add
 
 To work in Xcode: `ios/scripts/build-rust.sh && (cd ios && xcodegen generate) && open ios/Zptah.xcodeproj`.
 
+Swift tests of the app's pure logic, on a Mac without a simulator: `ios/scripts/test-swift.sh`.
 Linux checks of the core (what CI runs): `ios/scripts/test-core.sh` (fmt, clippy `-D warnings`, tests).
 
 ## Install on an iPhone
@@ -72,7 +74,8 @@ Apple ID (personal team) cannot use Associated Domains, and LiveContainer runs a
 Ways forward (each is a separate, reviewed change):
 
 - **Paid Apple Developer Program** (recommended): sign with Associated Domains
-  `webcredentials:<your host>` and serve `apple-app-site-association` from the Worker listing
+  `webcredentials:zptah.app` (the default server, `https://zptah.app`, the Worker's `RP_ID`) and serve
+  `apple-app-site-association` from the Worker listing
   `<TeamID>.app.zptah.ios`. Passkey sign-in then works exactly like the PWA, same RP ID.
 - **Sign-in handoff from the PWA** (planned PR 2, no paid program): the app opens the PWA in
   `ASWebAuthenticationSession`; after a normal passkey sign-in there, the Worker issues a one-time code bound
@@ -110,8 +113,12 @@ Extension; the action handling stays as it is.
 
 - The session cookie and the device private key are in the Keychain
   (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`), never in `HTTPCookieStorage`, logs or backups.
-- The Rust core zeroes the device key after the handshake; it never sees the cookie except to put it in the
-  relay upgrade's `Cookie` header.
+- The device private key stays in memory while connected: `client::Config` keeps it in `Zeroizing` memory for
+  the whole lifetime of the `LinkClient` (reconnects need it) and it is zeroed when the client is dropped. The
+  Swift side reads it from the Keychain as `Data` to start the link; Swift does not zero that copy.
+- The session cookie is stored with the origin that issued it and only sent back to that origin, so changing
+  the server address never sends the old session anywhere else; the app signs out of the old server first.
+  The Rust core only uses the cookie for the relay upgrade's `Cookie` header.
 - The desktop key is pinned on first use; a changed key stops the connection until you check the fingerprint.
 - The app only sends the methods in `core/src/methods.rs`; the desktop still enforces grants (read vs control),
   so a read-only device sees the composer and the answer buttons disabled and gets `read_only` if it tries.

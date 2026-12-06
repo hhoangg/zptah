@@ -40,14 +40,35 @@ enum Keychain {
 enum KeychainKey {
     /// The `__Host-mc_session` cookie value.
     static let sessionCookie = "session-cookie"
+    /// The server origin that issued `sessionCookie`; the cookie is only sent back there (see `SessionCookie`).
+    static let sessionCookieOrigin = "session-cookie-origin"
     /// X25519 private key of this device (32 bytes). Never leaves the Keychain except to the Rust core.
     static let devicePrivateKey = "device-private-key"
     static func desktopPin(_ desktopId: String) -> String { "pin-\(desktopId)" }
 }
 
+/// The session cookie, bound to the origin that set it. A cookie saved without an origin (older builds) or for
+/// another origin is never returned, so it cannot be sent to a different server.
+enum SessionCookie {
+    static func value(for origin: String) -> String? {
+        CookieScope.value(stored: Keychain.string(KeychainKey.sessionCookie),
+                          storedOrigin: Keychain.string(KeychainKey.sessionCookieOrigin), for: origin)
+    }
+
+    static func store(_ value: String?, from origin: String) {
+        Keychain.set(value, for: KeychainKey.sessionCookie)
+        Keychain.set(value == nil ? nil : origin, for: KeychainKey.sessionCookieOrigin)
+    }
+
+    /// Clears the cookie only when it belongs to `origin`, so another server's 401 cannot sign the user out.
+    static func clear(for origin: String) {
+        if value(for: origin) != nil { store(nil, from: origin) }
+    }
+}
+
 /// Non-secret preferences.
 final class Preferences: ObservableObject {
-    static let defaultBaseURL = "https://monoptah.hypercoding.dev"
+    static let defaultBaseURL = "https://zptah.app"
     private let defaults = UserDefaults.standard
 
     @Published var baseURL: String { didSet { defaults.set(baseURL, forKey: "baseURL") } }
@@ -58,8 +79,11 @@ final class Preferences: ObservableObject {
     @Published var keepAlive: Bool { didSet { defaults.set(keepAlive, forKey: "keepAlive") } }
     @Published var notifyFinished: Bool { didSet { defaults.set(notifyFinished, forKey: "notifyFinished") } }
 
+    /// The saved server address, or the default.
+    static var storedBaseURL: String { UserDefaults.standard.string(forKey: "baseURL") ?? defaultBaseURL }
+
     init() {
-        baseURL = defaults.string(forKey: "baseURL") ?? Self.defaultBaseURL
+        baseURL = Self.storedBaseURL
         deviceId = defaults.string(forKey: "deviceId")
         lastDesktopId = defaults.string(forKey: "lastDesktopId")
         keepAlive = defaults.bool(forKey: "keepAlive")

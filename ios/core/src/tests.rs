@@ -837,8 +837,8 @@ fn workspace_alerts_report_new_waits_and_finished_turns() {
 #[test]
 fn relay_urls_and_origins() {
     assert_eq!(
-        relay_url("https://monoptah.hypercoding.dev", DESKTOP_ID, DEVICE_ID).unwrap(),
-        format!("wss://monoptah.hypercoding.dev/relay/device/{DESKTOP_ID}?device={DEVICE_ID}")
+        relay_url("https://zptah.app", DESKTOP_ID, DEVICE_ID).unwrap(),
+        format!("wss://zptah.app/relay/device/{DESKTOP_ID}?device={DEVICE_ID}")
     );
     assert_eq!(
         relay_url("http://localhost:8787/", DESKTOP_ID, DEVICE_ID).unwrap(),
@@ -847,7 +847,7 @@ fn relay_urls_and_origins() {
     assert!(relay_url("http://example.com", DESKTOP_ID, DEVICE_ID).is_err());
     assert!(relay_url("https://example.com", "nope", DEVICE_ID).is_err());
     assert_eq!(
-        origin_of("https://monoptah.hypercoding.dev/app/x").unwrap(),
-        "https://monoptah.hypercoding.dev"
+        origin_of("https://zptah.app/app/x").unwrap(),
+        "https://zptah.app"
     );
 }
