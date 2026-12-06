@@ -1,7 +1,7 @@
 //! Mono workspaces: one runtime per identity, shared by the rail, title tabs,
 //! overview, settings and floating windows.
 mod ask_sweep;
-pub(crate) mod avatar;
+pub(crate) use zptah_base::avatar;
 mod browser_approval;
 #[cfg(test)]
 mod browser_approval_tests;
@@ -50,7 +50,6 @@ mod chief_web;
 mod chief_web_tests;
 #[cfg(test)]
 pub(crate) mod cloud_tests;
-pub(crate) mod color_picker;
 mod dashboard;
 #[cfg(test)]
 mod emoji_library_tests;
@@ -66,7 +65,8 @@ mod habit_share_tests;
 mod habit_stop;
 mod host;
 pub(crate) mod hotkeys;
-pub(crate) mod html;
+#[allow(unused_imports)]
+pub(crate) use zptah_widgets::{color_picker, html};
 mod memory_ui;
 mod mobile;
 mod mobile_browser;
@@ -107,6 +107,8 @@ mod status;
 #[cfg(test)]
 pub(crate) mod tests;
 mod today_bridge;
+#[cfg(test)]
+mod transcript_card_tests;
 mod work;
 mod workflow_link;
 mod workflows_ui;

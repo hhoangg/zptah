@@ -43,7 +43,7 @@ fn material(name: &str, x: usize, y: usize, base: Hsla) -> Hsla {
 /// Only a working Mono moves. An idle one rests: it holds no lease on the
 /// shared clock, so a roster of idle avatars costs no frames. `_still` is kept
 /// for callers that already say so.
-pub(crate) fn avatar(name: &str, color: u32, status: &str, side: f32, _still: bool) -> AnyElement {
+pub fn avatar(name: &str, color: u32, status: &str, side: f32, _still: bool) -> AnyElement {
     let index = SPRITES.iter().position(|m| m.name == name).unwrap_or(1);
     let status = status.to_string();
     canvas(
@@ -202,13 +202,7 @@ pub(crate) fn fill_geometry(side: f32) -> (f32, f32) {
 /// surfaces like the dock where the picture should fill the seat. The hop of a
 /// working avatar rises into the empty margin above. At 40 px each sprite
 /// pixel is exactly 5 px.
-pub(crate) fn avatar_fill(
-    name: &str,
-    color: u32,
-    status: &str,
-    side: f32,
-    still: bool,
-) -> AnyElement {
+pub fn avatar_fill(name: &str, color: u32, status: &str, side: f32, still: bool) -> AnyElement {
     let (full, inset) = fill_geometry(side);
     div()
         .relative()

@@ -1,8 +1,16 @@
 //! ColorPickerPopover.tsx's saturation/value surface, hue track and hex field.
-use super::*;
+use crate::{
+    input::{self, Input},
+    popover::AnchorSlot,
+    theme::*,
+};
+use gpui::{
+    AnyElement, Context, Entity, EventEmitter, MouseButton, Role, Subscription, Window, div,
+    prelude::*, px, rgb,
+};
 use gpui::{DispatchPhase, canvas, linear_color_stop, linear_gradient};
 
-pub(crate) struct Picked(pub u32);
+pub struct Picked(pub u32);
 #[derive(Clone, Copy)]
 struct Hsv {
     h: f32,
@@ -52,7 +60,7 @@ impl Hsv {
             | ((b + m) * 255.).round() as u32
     }
 }
-pub(crate) struct ColorPicker {
+pub struct ColorPicker {
     hsv: Hsv,
     hex: Entity<Input>,
     sv: AnchorSlot,
@@ -62,7 +70,7 @@ pub(crate) struct ColorPicker {
 }
 impl EventEmitter<Picked> for ColorPicker {}
 impl ColorPicker {
-    pub(crate) fn new(color: u32, cx: &mut Context<Self>) -> Self {
+    pub fn new(color: u32, cx: &mut Context<Self>) -> Self {
         let hex = cx.new(|cx| {
             let mut field = Input::field("Hex color", "#rrggbb", content(0.35), cx);
             field.set_font_size(12.);
@@ -90,7 +98,7 @@ impl ColorPicker {
             _change: change,
         }
     }
-    pub(crate) fn set_color(&mut self, color: u32, cx: &mut Context<Self>) {
+    pub fn set_color(&mut self, color: u32, cx: &mut Context<Self>) {
         self.hsv = Hsv::from_hex(color);
         let text = format!("#{color:06x}");
         // The enclosing editor mirrors Picked back into this picker. Rewriting
@@ -298,7 +306,7 @@ impl gpui::Render for ColorPicker {
             )
     }
 }
-pub(crate) fn spectrum() -> AnyElement {
+pub fn spectrum() -> AnyElement {
     canvas(
         |_, _, _| {},
         |bounds, _, window, _| {

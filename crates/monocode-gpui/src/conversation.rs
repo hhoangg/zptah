@@ -43,6 +43,9 @@ pub(crate) mod remote_plans;
 mod response_menu;
 #[cfg(test)]
 mod submission_tests;
+// The seat status model of the Agent Dock; its items are used by `agent_dock` and tests only in part.
+#[allow(dead_code)]
+pub(crate) mod status;
 mod title;
 mod worktree_naming;
 use crate::composer_box::COMPOSER_RADIUS;
@@ -310,7 +313,7 @@ pub(crate) struct Conversation {
     turns_done: u64,
     /// How the last finished turn ended, for the Agent Dock's failed signal. Only two flags
     /// are kept, never the status text.
-    last_turn: Option<crate::agent_dock::status::LastTurn>,
+    last_turn: Option<crate::conversation::status::LastTurn>,
     /// The store's saved-draft flag, until the conversation loads its own.
     pub(crate) draft_hint: bool,
     /// The provider model for the next turn; `None` uses its configured default.
@@ -1829,7 +1832,7 @@ impl Conversation {
                             this.stopping = false;
                             this.turns_done += 1;
                             this.last_turn =
-                                Some(crate::agent_dock::status::last_turn_of(&this.status));
+                                Some(crate::conversation::status::last_turn_of(&this.status));
                             this.clear_background();
                             if this.is_remote() {
                                 this.refresh_remote_snapshot(cx);
@@ -3241,7 +3244,7 @@ impl Conversation {
         self.busy = false;
         self.turns_done += 1;
         self.status = status.into();
-        self.last_turn = Some(crate::agent_dock::status::last_turn_of(status));
+        self.last_turn = Some(crate::conversation::status::last_turn_of(status));
     }
     /// Escape closes this conversation's own transient surfaces before it
     /// stops the turn. True when it closed one.

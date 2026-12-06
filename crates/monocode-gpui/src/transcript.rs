@@ -211,7 +211,7 @@ struct RenderedBlock {
     open_tail: bool,
 }
 #[derive(Clone)]
-enum Body {
+pub(crate) enum Body {
     RemotePlan(crate::conversation::remote_plans::Plan),
     SavedDraft,
     /// The codespace startup status row of a cloud session.
@@ -261,9 +261,9 @@ enum Body {
     },
 }
 #[derive(Clone)]
-struct UiRow {
-    key: (usize, usize),
-    body: Body,
+pub(crate) struct UiRow {
+    pub(crate) key: (usize, usize),
+    pub(crate) body: Body,
     message: usize,
     first: bool,
     last: bool,
@@ -308,14 +308,14 @@ const HOVER_FADE: f32 = 0.12;
 /// while the painted chat eases into it, so a sent message or a streamed reply
 /// glides up instead of jumping.
 #[derive(Default)]
-struct Follow {
-    offset: f32,
+pub(crate) struct Follow {
+    pub(crate) offset: f32,
     velocity: f32,
     growth: f32,
     /// Growth since the spring last stepped, the feed-forward's sample.
     grown: f32,
     measured: Option<FollowMeasure>,
-    last_frame: Option<Instant>,
+    pub(crate) last_frame: Option<Instant>,
     #[cfg(test)]
     frame_elapsed: Option<f32>,
     last_step: Option<Instant>,
@@ -421,7 +421,7 @@ impl Follow {
         };
         self.grown += shift;
     }
-    fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         let measured = self.measured.take();
         let until = self.until;
         *self = Self::default();
@@ -818,10 +818,10 @@ pub(crate) struct TranscriptView {
     /// before leaving the last, so the turn is hovered while any row is.
     hover_rows: HashMap<(usize, usize), usize>,
     /// Messages entering the chat, by source start, as useBottomChatMotion.
-    entrances: HashMap<usize, Instant>,
+    pub(crate) entrances: HashMap<usize, Instant>,
     /// The emoji a Mono answered a prompt with, by the prompt's start.
     reactions: HashMap<usize, (String, Option<Instant>)>,
-    follow: Follow,
+    pub(crate) follow: Follow,
     /// monoPendingTranscriptBlocks: queued messages, after the transcript.
     pending: Vec<PendingMessage>,
     /// The outbox keeps this message until storage accepts it, but its prompt
@@ -851,7 +851,7 @@ pub(crate) struct TranscriptView {
     measurements: measurements::Measurements,
     markdown_cache: markdown::RenderCache,
     messages: Vec<Message>,
-    rows: Vec<UiRow>,
+    pub(crate) rows: Vec<UiRow>,
     streaming: bool,
     perf_scroll: perf_scroll::PerfScroll,
     chat_layout: bool,
@@ -1553,7 +1553,7 @@ impl TranscriptView {
                 crate::tab_tile::mark_tile(
                     &crate::tab_tile::ACTIVITY_TILE,
                     crate::tab_tile::Face::Neutral,
-                    crate::monos::avatar::avatar(&mascot, color, "idle", 14., true),
+                    crate::avatar::avatar(&mascot, color, "idle", 14., true),
                 )
                 .flex_shrink_0(),
             )
@@ -2287,7 +2287,7 @@ impl TranscriptView {
                     .px(px(COLUMN_PAD))
                     .pt(px(top))
                     .pb(px(bottom))
-                    .child(crate::monos::cards::launch(id, view.as_ref(), cx)),
+                    .child(MonoCards::launch(id, view.as_ref(), cx)),
             )
             .into_any_element()
     }
@@ -5613,7 +5613,7 @@ impl TranscriptView {
             }
             Body::MonoCard(ref value) => {
                 let chosen = self.reply_after(row.message);
-                crate::monos::cards::render(value, chosen.as_deref(), cx)
+                MonoCards::render(value, chosen.as_deref(), cx)
             }
             Body::MonoDivider => mono_divider::render(),
             Body::Pending(_)
@@ -6883,6 +6883,36 @@ fn paint_edge_fade(bounds: Bounds<Pixels>, begin: bool, window: &mut Window) {
     // a seam above the composer. Only the Metal backend supports a real mask.
     #[cfg(not(target_os = "macos"))]
     let _ = (bounds, begin, window);
+}
+
+/// How the Mono cards in a chat (document, launched session, choices) are drawn. The Monos layer
+/// installs it at startup (`monos::cards::install`), so the transcript does not depend on it.
+/// A missing install panics on the first card, which is how a new entry point that forgets it
+/// gets noticed.
+#[derive(Clone, Copy)]
+pub(crate) struct MonoCards {
+    pub(crate) launch:
+        fn(i64, Option<&LaunchView>, &mut Context<TranscriptView>) -> gpui::AnyElement,
+    pub(crate) render:
+        fn(&serde_json::Value, Option<&str>, &mut Context<TranscriptView>) -> gpui::AnyElement,
+}
+impl gpui::Global for MonoCards {}
+const NOT_INSTALLED: &str = "monos::cards::install was not called for this App";
+impl MonoCards {
+    fn launch(
+        id: i64,
+        view: Option<&LaunchView>,
+        cx: &mut Context<TranscriptView>,
+    ) -> gpui::AnyElement {
+        (cx.try_global::<Self>().expect(NOT_INSTALLED).launch)(id, view, cx)
+    }
+    fn render(
+        value: &serde_json::Value,
+        chosen: Option<&str>,
+        cx: &mut Context<TranscriptView>,
+    ) -> gpui::AnyElement {
+        (cx.try_global::<Self>().expect(NOT_INSTALLED).render)(value, chosen, cx)
+    }
 }
 
 /// Installs the constructor the file editor uses for a markdown preview: the same document view
@@ -8650,76 +8680,6 @@ mod scroll_tests {
             let document=view.rows.iter().position(|r| matches!(r.body,Body::MonoCard(_))).unwrap();
             assert!(document > answer);
         });
-    }
-
-    #[gpui::test]
-    fn mono_document_and_session_cards_are_one_line_like_react(cx: &mut TestAppContext) {
-        cx.update(|cx| cx.set_reduce_motion(true));
-        let start = serde_json::to_string(&ToolCall {
-            id: "t".into(),
-            name: "Bash".into(),
-            input: r#"{"command":"monocode app sessions.start --json {}"}"#.into(),
-            output: r#"{"ok":true,"result":{"sessionId":7,"accepted":true}}"#.into(),
-            state: ToolState::Completed,
-            panel: None,
-            display: None,
-        })
-        .unwrap();
-        let window = cx.update(|cx| {
-            cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                        point(px(0.), px(0.)),
-                        size(px(900.), px(600.)),
-                    ))),
-                    ..Default::default()
-                },
-                |_, cx| {
-                    cx.new(|cx| {
-                        let mut view = TranscriptView::new();
-                        view.mono_mode("cat", 0xe86b5f, "MonoCat");
-                        view.patch(
-                            0,
-                            vec![
-                                row("user", "Start one and write it up"),
-                                row("tool", &start),
-                                row("assistant", "Started it."),
-                                row(
-                                    "mono-card",
-                                    r#"{"id":"c","type":"document","documentId":"d","title":"Test Document"}"#,
-                                ),
-                            ],
-                            cx,
-                        );
-                        view.set_launches(
-                            HashMap::from([(
-                                7,
-                                LaunchView {
-                                    title: "Fix the composer".into(),
-                                    state: "working",
-                                    harness: "codex".into(),
-                                    cwd: "/tmp/project".into(),
-                                    cloud: None,
-                                },
-                            )]),
-                            cx,
-                        );
-                        view
-                    })
-                },
-            )
-            .unwrap()
-        });
-        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-        visual.run_until_parked();
-        let document = visual.debug_bounds("mono-artifact-card").unwrap();
-        let session = visual.debug_bounds("mono-launch-card-7").unwrap();
-        // ArtifactCard: min-h-[38px] and w-fit; LaunchedSessionCard: py-1.5
-        // around its project chip, both at most 24rem wide.
-        assert_eq!(document.size.height, px(38.));
-        assert!(document.size.width < px(384.));
-        assert_eq!(session.size.height, px(40.));
-        assert!(session.size.width <= px(384.));
     }
 
     #[gpui::test]

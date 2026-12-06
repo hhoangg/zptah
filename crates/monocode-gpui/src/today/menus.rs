@@ -745,7 +745,7 @@ impl Today {
     }
     pub(super) fn mono_mark(&self, id: &str, side: f32) -> Option<AnyElement> {
         let mono = self.mono(id)?;
-        Some(crate::monos::avatar::avatar(
+        Some(crate::avatar::avatar(
             &mono.mascot,
             mono.color,
             "idle",

@@ -13,7 +13,7 @@ use monocode_core::git::{
 /// The card shows this many files before a "more" line.
 const FILES: usize = 4;
 
-pub(super) struct GitCard {
+pub(crate) struct GitCard {
     action: GitAction,
     /// The step the running turn is on; `None` once it settled.
     live: Option<Step>,

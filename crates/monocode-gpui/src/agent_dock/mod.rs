@@ -25,7 +25,7 @@ pub(crate) use crate::prefs::placement;
 pub(crate) mod platform;
 pub(crate) mod settings;
 pub(crate) mod shape_view;
-pub(crate) mod status;
+pub(crate) use crate::conversation::status;
 pub(crate) mod strings;
 pub(crate) mod view;
 

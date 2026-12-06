@@ -14,10 +14,10 @@ use super::{
     list::{color_dot, drag_ghost},
 };
 use crate::{
+    color_picker::{ColorPicker, Picked, spectrum},
     inbox::{action, icon_action, message},
     input::{self, Input},
     modal,
-    monos::color_picker::{ColorPicker, Picked, spectrum},
     theme::*,
 };
 use gpui::{

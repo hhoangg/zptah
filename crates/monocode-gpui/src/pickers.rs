@@ -2149,13 +2149,7 @@ impl Render for ProjectPicker {
                                     .text_color(content(1.))
                                     .into_any_element()
                             } else {
-                                crate::monos::avatar::avatar(
-                                    &mono.mascot,
-                                    mono.color,
-                                    "idle",
-                                    16.,
-                                    true,
-                                )
+                                crate::avatar::avatar(&mono.mascot, mono.color, "idle", 16., true)
                             }),
                     )
                     .child(
