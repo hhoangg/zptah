@@ -24,7 +24,7 @@ mod activity;
 mod ask;
 #[cfg(test)]
 mod ask_tests;
-pub(crate) mod backend;
+pub mod backend;
 mod chart;
 #[cfg(test)]
 mod chart_tests;
@@ -41,7 +41,7 @@ mod github;
 mod identities;
 #[cfg(test)]
 mod identities_tests;
-pub(crate) mod jobs;
+pub mod jobs;
 mod leaderboard;
 #[cfg(test)]
 mod leaderboard_tests;
@@ -55,16 +55,16 @@ mod stats;
 mod stats_tests;
 mod ui;
 
-pub(crate) use ask::AskChoices;
+pub use ask::AskChoices;
 use ask::{AskDialog, AskEvent};
 use backend::{Backend, CoreBackend};
-pub(crate) use github::{GithubEvent, GithubView};
-pub(crate) use jobs::SyncJobs;
+pub use github::{GithubEvent, GithubView};
+pub use jobs::SyncJobs;
 
 /// Views kept so returning to a project is instant; the oldest goes first.
 const VIEW_LIMIT: usize = 6;
 
-pub(crate) enum Event {
+pub enum Event {
     /// Escape, or the page's own close: the shell leaves the app view.
     Close,
     /// An Ask Agent button was pressed with the data on screen. The shell
@@ -97,7 +97,7 @@ fn same_path(a: &str, b: &str) -> bool {
 
 /// The project the page shows: the chosen one, else the active project,
 /// else the first local project; `None` when the app knows no project at all.
-pub(crate) fn resolve_project(
+pub fn resolve_project(
     chosen: Option<&str>,
     projects: &[String],
     active: &str,
@@ -114,7 +114,7 @@ pub(crate) fn resolve_project(
 /// The select's options: the rail's projects, with the shown one listed first
 /// when the rail no longer has it. Two folders can share a name; the path
 /// tells them apart.
-pub(crate) fn project_options(
+pub fn project_options(
     projects: &[String],
     selected: Option<&str>,
 ) -> Vec<(String, String)> {
@@ -147,7 +147,7 @@ pub(crate) fn project_options(
         .collect()
 }
 
-pub(crate) struct ContributorsPage {
+pub struct ContributorsPage {
     /// The project the page shows; `None` leaves it to the page's default.
     project: Option<String>,
     /// The rail's projects and the active one, for the project selector.
@@ -182,7 +182,7 @@ impl Focusable for ContributorsPage {
 }
 
 impl ContributorsPage {
-    pub(crate) fn new(jobs: Entity<SyncJobs>, cx: &mut Context<Self>) -> Self {
+    pub fn new(jobs: Entity<SyncJobs>, cx: &mut Context<Self>) -> Self {
         let clock = data::system_clock();
         Self {
             project: None,
@@ -207,7 +207,7 @@ impl ContributorsPage {
     }
 
     /// Opens the page showing `project` (the page's default when `None`).
-    pub(crate) fn show(&mut self, project: Option<String>, cx: &mut Context<Self>) {
+    pub fn show(&mut self, project: Option<String>, cx: &mut Context<Self>) {
         self.project = project;
         // A dialog left over goes with its events and any start it still waits for.
         self.close_ask(false, cx);
@@ -217,13 +217,13 @@ impl ContributorsPage {
 
     /// The page is not on screen any more (another view, Settings): its views
     /// close what they had open.
-    pub(crate) fn hide(&mut self, cx: &mut Context<Self>) {
+    pub fn hide(&mut self, cx: &mut Context<Self>) {
         for (_, view) in &self.views {
             view.update(cx, |view, cx| view.leave(cx));
         }
     }
 
-    pub(crate) fn set_context(
+    pub fn set_context(
         &mut self,
         projects: Vec<String>,
         active_project: String,
@@ -236,11 +236,11 @@ impl ContributorsPage {
     }
 
     /// The store the saved period and merge toggle live in.
-    pub(crate) fn set_store(&mut self, store: Database) {
+    pub fn set_store(&mut self, store: Database) {
         self.store = Some(store);
     }
 
-    pub(crate) fn set_core(
+    pub fn set_core(
         &mut self,
         core: Result<Arc<Contributors>, String>,
         cx: &mut Context<Self>,
@@ -263,7 +263,7 @@ impl ContributorsPage {
     }
 
     /// What the views read and write through. The tests give a fake one.
-    pub(crate) fn set_backend(&mut self, backend: Arc<dyn Backend>, cx: &mut Context<Self>) {
+    pub fn set_backend(&mut self, backend: Arc<dyn Backend>, cx: &mut Context<Self>) {
         self.backend = Some(backend.clone());
         for (_, view) in &self.views {
             view.update(cx, |view, cx| view.set_backend(backend.clone(), cx));
@@ -273,14 +273,14 @@ impl ContributorsPage {
     }
 
     /// The window came back to the front: the open view revalidates.
-    pub(crate) fn window_activated(&mut self, cx: &mut Context<Self>) {
+    pub fn window_activated(&mut self, cx: &mut Context<Self>) {
         if let Some(view) = self.current_view() {
             view.update(cx, |view, cx| view.resume(cx));
         }
     }
 
     /// The project the page shows now.
-    pub(crate) fn selected_project(&self) -> Option<String> {
+    pub fn selected_project(&self) -> Option<String> {
         resolve_project(
             self.project.as_deref(),
             &self.projects,
@@ -297,7 +297,7 @@ impl ContributorsPage {
     }
 
     /// The GitHub view of the selected project, once it exists.
-    pub(crate) fn current_view(&self) -> Option<Entity<GithubView>> {
+    pub fn current_view(&self) -> Option<Entity<GithubView>> {
         let selected = self.selected_project()?;
         self.views
             .iter()
@@ -355,7 +355,7 @@ impl ContributorsPage {
 
     /// Opens the Ask Agent dialog over the page for `view`'s data. Ignored while
     /// one is open or when the data is not on screen.
-    pub(crate) fn open_ask(
+    pub fn open_ask(
         &mut self,
         project: String,
         scope: SnapshotScope,
@@ -390,7 +390,7 @@ impl ContributorsPage {
     /// the session could not start and lets the user try again.
     /// `start` is the one [`Event::StartSession`] carried: the answer of a start
     /// whose dialog is gone (closed, or replaced by a newer one) is dropped.
-    pub(crate) fn ask_finished(
+    pub fn ask_finished(
         &mut self,
         start: u64,
         result: Result<(), String>,
@@ -417,12 +417,12 @@ impl ContributorsPage {
 
     /// The open Ask Agent dialog.
     #[cfg(test)]
-    pub(crate) fn ask_dialog(&self) -> Option<Entity<AskDialog>> {
+    pub fn ask_dialog(&self) -> Option<Entity<AskDialog>> {
         self.ask.clone()
     }
 
     #[cfg(test)]
-    pub(crate) fn with_clock(mut self, clock: data::Clock) -> Self {
+    pub fn with_clock(mut self, clock: data::Clock) -> Self {
         self.clock = clock;
         self
     }
@@ -431,34 +431,34 @@ impl ContributorsPage {
 /// What the page tasks read and set (the shell tests read them too).
 #[allow(dead_code)]
 impl ContributorsPage {
-    pub(crate) fn project(&self) -> Option<&str> {
+    pub fn project(&self) -> Option<&str> {
         self.project.as_deref()
     }
 
-    pub(crate) fn projects(&self) -> &[String] {
+    pub fn projects(&self) -> &[String] {
         &self.projects
     }
 
-    pub(crate) fn active_project(&self) -> &str {
+    pub fn active_project(&self) -> &str {
         &self.active_project
     }
 
     /// The core handle once it is open (it opens off the UI thread).
-    pub(crate) fn core(&self) -> Option<&Arc<Contributors>> {
+    pub fn core(&self) -> Option<&Arc<Contributors>> {
         self.core.as_ref()
     }
 
     /// Why the core could not open, if it could not.
-    pub(crate) fn core_error(&self) -> Option<&str> {
+    pub fn core_error(&self) -> Option<&str> {
         self.core_error.as_deref()
     }
 
     /// The app-wide job model; follow its `JobsEvent`s.
-    pub(crate) fn jobs(&self) -> &Entity<SyncJobs> {
+    pub fn jobs(&self) -> &Entity<SyncJobs> {
         &self.jobs
     }
 
-    pub(crate) fn set_project(&mut self, project: Option<String>, cx: &mut Context<Self>) {
+    pub fn set_project(&mut self, project: Option<String>, cx: &mut Context<Self>) {
         if self.project != project {
             self.project = project;
             self.sync_view(cx);

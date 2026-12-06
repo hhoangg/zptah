@@ -25,8 +25,8 @@ Full rules and examples: [`docs/git-conventions.md`](docs/git-conventions.md).
   The legacy TS `src/features/automations/` stays (`monoHabits.ts` imports it) and so does the
   `sessions.automation_id` column (shared schema).
 - Ticket scoring was removed from Contributors (`crates/monocode-core/src/contributors/{assessor,ticket_jobs,clickup_tickets,ticket_store,rubric}.rs`,
-  `crates/monocode-core/src/contributors/tickets/`, `crates/monocode-gpui/src/contributors/ticket.rs`,
-  `crates/monocode-gpui/src/contributors/ticket/`, `crates/monocode-gpui/src/settings/pages/ticket_scoring.rs`).
+  `crates/monocode-core/src/contributors/tickets/`, `crates/zptah-contributors/src/contributors/ticket.rs`,
+  `crates/zptah-contributors/src/contributors/ticket/`, `crates/monocode-gpui/src/settings/pages/ticket_scoring.rs`).
   The `contrib_ticket*` tables and `native-ticket-contributors-*` setting keys stay in existing
   databases (not created for new ones).
 - The Tauri app (`src-tauri/`, most of `src/`, `mobile/`, root `index.html`, `vite.config.ts`
@@ -91,7 +91,7 @@ relinks the large `monocode-gpui` test binary (median 1.4 min, p90 4.1 min).
 
 - **Cheap loop while editing, one full pass at the end.** The native app is a set of crates in
   one workspace: `monocode-gpui` (the app, still most of the code), `monocode-core` and the
-  `zptah-*` crates split out of it (`zptah-base` and `zptah-widgets` so far). Work one crate at a time, from
+  `zptah-*` crates split out of it (`zptah-base`, `zptah-widgets` and `zptah-contributors` so far). Work one crate at a time, from
   `crates/monocode-gpui`: after each edit run `cargo ncheck -p <crate>` (about 5 to 20 s per edit,
   against 70 to 90 s for clippy plus a test build plus `native:dev`). Make all the edits for a task
   first. Then run `cargo fmt`, `cargo nclippy -p <touched crates> --all-targets -- -D warnings` and

@@ -18,7 +18,7 @@ use std::sync::Arc;
 /// What subscribers hear besides `cx.notify()` (which fires on every change
 /// to the list of jobs).
 #[derive(Clone, Debug)]
-pub(crate) enum JobsEvent {
+pub enum JobsEvent {
     /// A sync ended (done, cancelled or failed; `Cancelled` also for an entry
     /// a reconcile dropped): whoever stored its result can read it.
     Ended(SyncEvent),
@@ -34,7 +34,7 @@ impl EventSink for SyncSink {
 
 /// Every sync job of every project (`SyncJobStore`), fed by the core's sink. One per app, so a sync
 /// started on the Contributors page is still visible in the footer afterwards.
-pub(crate) struct SyncJobs {
+pub struct SyncJobs {
     store: SyncJobStore,
     sync_tx: async_channel::Sender<SyncEvent>,
     _drain: Task<()>,
@@ -42,7 +42,7 @@ pub(crate) struct SyncJobs {
 impl EventEmitter<JobsEvent> for SyncJobs {}
 
 impl SyncJobs {
-    pub(crate) fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
         let (sync_tx, sync_rx) = async_channel::unbounded::<SyncEvent>();
         let sync = cx.spawn(async move |this, cx| {
             while let Ok(event) = sync_rx.recv().await {
@@ -62,16 +62,16 @@ impl SyncJobs {
     }
 
     /// The sink to hand to `Contributors::open`.
-    pub(crate) fn sync_sink(&self) -> Arc<dyn EventSink> {
+    pub fn sync_sink(&self) -> Arc<dyn EventSink> {
         Arc::new(SyncSink(self.sync_tx.clone()))
     }
 
     /// What the footer chip shows; `None` when nothing runs or failed.
-    pub(crate) fn summary(&self) -> Option<SyncIndicatorSummary> {
+    pub fn summary(&self) -> Option<SyncIndicatorSummary> {
         summarize_sync(&self.store.jobs())
     }
 
-    pub(crate) fn apply_sync(&mut self, event: SyncEvent, cx: &mut Context<Self>) {
+    pub fn apply_sync(&mut self, event: SyncEvent, cx: &mut Context<Self>) {
         let applied = self.store.apply(event);
         if applied.changed {
             cx.notify();
@@ -82,7 +82,7 @@ impl SyncJobs {
     }
 
     /// Drops a failed job's entry once the user has seen it; a running job stays.
-    pub(crate) fn dismiss(&mut self, event: &SyncEvent, cx: &mut Context<Self>) -> bool {
+    pub fn dismiss(&mut self, event: &SyncEvent, cx: &mut Context<Self>) -> bool {
         let changed = self.store.dismiss(event);
         if changed {
             cx.notify();
@@ -91,13 +91,13 @@ impl SyncJobs {
     }
 
     /// Call before asking the core what runs; pass the ticket to `finish_reconcile`.
-    pub(crate) fn begin_reconcile(&self) -> ReconcileTicket {
+    pub fn begin_reconcile(&self) -> ReconcileTicket {
         self.store.begin_reconcile()
     }
 
     /// Makes the jobs match the core's listing. Entries the core does not
     /// list are dropped and reported as `Ended` with state `Cancelled`.
-    pub(crate) fn finish_reconcile(
+    pub fn finish_reconcile(
         &mut self,
         ticket: ReconcileTicket,
         running: &[SyncEvent],
@@ -116,12 +116,12 @@ impl SyncJobs {
     /// Asks the core what really runs and makes the jobs match it. Run it once
     /// the core is open, after every start and cancel (also when it failed),
     /// and when the window gets focus.
-    pub(crate) fn reconcile(&mut self, core: Arc<Contributors>, cx: &mut Context<Self>) {
+    pub fn reconcile(&mut self, core: Arc<Contributors>, cx: &mut Context<Self>) {
         self.reconcile_with(move || api::sync_status(&core), cx);
     }
 
     /// `reconcile` with any way of asking (the page asks through its backend).
-    pub(crate) fn reconcile_with(
+    pub fn reconcile_with(
         &mut self,
         status: impl FnOnce() -> Vec<SyncEvent> + Send + 'static,
         cx: &mut Context<Self>,
@@ -139,25 +139,25 @@ impl SyncJobs {
 /// What the page tasks call; the footer chip does not need it.
 impl SyncJobs {
     /// Every entry, oldest first.
-    #[cfg(test)]
-    pub(crate) fn jobs(&self) -> Vec<SyncEvent> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn jobs(&self) -> Vec<SyncEvent> {
         self.store.jobs()
     }
 
-    pub(crate) fn job(&self, key: &str) -> Option<&SyncEvent> {
+    pub fn job(&self, key: &str) -> Option<&SyncEvent> {
         self.store.get(key)
     }
 
     /// A requested job shows as queued at once; returns its key. Follow with
     /// `api::sync_start`, then `queue_failed` on an error, then `reconcile`.
-    pub(crate) fn queue(&mut self, root: &str, job: &StartJob, cx: &mut Context<Self>) -> String {
+    pub fn queue(&mut self, root: &str, job: &StartJob, cx: &mut Context<Self>) -> String {
         let key = self.store.queue(root, job);
         cx.notify();
         key
     }
 
     /// The core refused the request.
-    pub(crate) fn queue_failed(
+    pub fn queue_failed(
         &mut self,
         root: &str,
         job: &StartJob,
@@ -169,7 +169,7 @@ impl SyncJobs {
     }
 
     /// Forgets every entry of a project, e.g. after clearing its synced data.
-    pub(crate) fn forget(&mut self, root: &str, cx: &mut Context<Self>) -> bool {
+    pub fn forget(&mut self, root: &str, cx: &mut Context<Self>) -> bool {
         let changed = self.store.forget(root);
         if changed {
             cx.notify();
@@ -185,7 +185,7 @@ mod tests {
     use monocode_core::contributors::jobs::{JobState, SyncEvent};
     use monocode_core::contributors::sync::SyncStep;
 
-    pub(crate) fn event(root: &str, percent: u8) -> SyncEvent {
+    pub fn event(root: &str, percent: u8) -> SyncEvent {
         SyncEvent {
             repo_key: format!("{root}/.git"),
             project: root.rsplit('/').next().unwrap().into(),

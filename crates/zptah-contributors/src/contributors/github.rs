@@ -60,7 +60,7 @@ impl Section {
 
 /// What the tab tells its host.
 #[derive(Clone, Debug)]
-pub(crate) enum GithubEvent {
+pub enum GithubEvent {
     /// An Ask Agent button was pressed with the data on screen; the page opens the dialog.
     Ask(SnapshotScope),
 }
@@ -74,7 +74,7 @@ pub(super) struct Held {
 #[cfg(test)]
 type HeldRun = Box<dyn FnOnce(&mut GithubView, &mut Context<GithubView>)>;
 
-pub(crate) struct GithubView {
+pub struct GithubView {
     /// The project as the page knows it.
     pub(super) project: String,
     /// The local folder, empty for a remote project (nothing is read for it).
