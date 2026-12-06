@@ -90,10 +90,10 @@ impl DockerHub for FakeHub {
     }
 }
 
-pub struct FakeGh {
+struct FakeGh {
     /// `Ok(text)` is what `gh auth status` prints; `Err` means gh cannot start.
     status: Mutex<Result<String, String>>,
-    pub calls: Mutex<usize>,
+    calls: Mutex<usize>,
 }
 impl FakeGh {
     fn new(status: Result<&str, &str>) -> Arc<Self> {
