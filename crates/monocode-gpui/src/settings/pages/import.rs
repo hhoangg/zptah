@@ -1,7 +1,7 @@
 //! Settings > Import from Monoptah: one button that prepares a copy of the user's Monoptah data
 //! for zptah. The copy itself lives in `monocode_core::store::monoptah_import`. It cannot be
 //! moved in while zptah runs, so the page builds and verifies it on a background thread and then
-//! asks for a restart; the move happens at the next start (`main.rs`).
+//! asks for a restart; the move happens at the next start (`lib.rs`).
 use crate::settings::{
     SettingsEvent, SettingsView,
     widgets::{RED, note, primary_button},

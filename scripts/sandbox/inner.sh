@@ -38,7 +38,7 @@ step() {
 }
 
 # Fill the PKG array (bash 3.2 safe, no mapfile).
-load_pkgs() { PKG=(); local p; for p in $BOX_PACKAGES; do PKG+=(-p "$p"); done; }
+load_pkgs() { PKG=(); local p; for p in $BOX_PACKAGES; do case "$p" in -*) PKG+=("$p") ;; *) PKG+=(-p "$p") ;; esac; done; }
 
 detect_pins() {
   [ -n "$BOX_RUST_VERSION" ] || BOX_RUST_VERSION=$(sed -n 's/^ARG RUST_VERSION=\([0-9][0-9.]*\).*/\1/p' "$REPO/.devcontainer/Dockerfile" 2>/dev/null | head -n 1)

@@ -29,7 +29,7 @@ concurrency:
 # building and packaging the macOS app is npm run native:release:mac on the Mac.
 #
 # Job graph:
-#   changes -> core, desktop-lint, desktop, desktop-test-build -> desktop-test (shards),
+#   changes -> core, desktop-lint, actions-guard, desktop, desktop-test-build -> desktop-test (shards),
 #              core-windows-build -> core-windows-test (shards)
 #   changes -> risk-data (generated risk lexicon in sync with its generator, plus the generator's
 #              node test; only when the `risk` filter matched)
@@ -354,6 +354,9 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo check --manifest-path crates/monocode-gpui/Cargo.toml --locked --workspace --all-targets --profile native-dev
+      # Without --all-targets: tests turn on `test-support`, which could hide production code that
+      # calls a test-support-gated helper and that only Windows compiles.
+      - run: cargo check --locked --manifest-path crates/monocode-gpui/Cargo.toml --profile native-dev -p monocode-gpui --bins
 
   # The GPUI tests, built once and run in shards. macOS-only tests and the macOS
   # build still run locally.
