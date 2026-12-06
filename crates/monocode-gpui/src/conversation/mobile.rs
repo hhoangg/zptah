@@ -17,6 +17,14 @@ pub(crate) const APPROVAL_DETAIL_MAX: usize = 2000;
 /// The longest approval label a phone is sent, in characters.
 pub(crate) const APPROVAL_LABEL_MAX: usize = 200;
 
+/// An approval or question waiting on the desktop.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct MobilePending {
+    pub id: String,
+    pub question: bool,
+    pub label: String,
+}
+
 /// An approval waiting on the desktop, as a remote device shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MobileApproval {
@@ -351,18 +359,18 @@ impl Conversation {
     /// The approvals waiting on the desktop, for the phone's transcript;
     /// saved rows never record them. Questions are left out: the phone shows
     /// the waiting one as a card of its own (see `mobile_question`).
-    pub(crate) fn mobile_pending(&self, cx: &gpui::App) -> Vec<crate::mobile::transcript::Pending> {
+    pub(crate) fn mobile_pending(&self, cx: &gpui::App) -> Vec<MobilePending> {
         self.pending_notification_inputs(cx)
             .into_iter()
             .filter(|input| input.kind != InputKind::Question)
-            .map(|input| crate::mobile::transcript::Pending {
+            .map(|input| MobilePending {
                 id: input.request_id,
                 question: input.kind == InputKind::Question,
                 label: input.label,
             })
             // Browser cards are answered on the desktop only: the phone just says so.
             .chain(self.browser_inputs().into_iter().map(|input| {
-                crate::mobile::transcript::Pending {
+                MobilePending {
                     id: input.request_id,
                     question: false,
                     label: format!("{} Answer on the desktop.", input.label),
