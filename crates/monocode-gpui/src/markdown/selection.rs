@@ -13,20 +13,20 @@ pub(crate) struct Position {
     pub(crate) byte: usize,
 }
 #[derive(Clone, Copy)]
-pub(crate) enum Granularity {
+enum Granularity {
     Character,
     Word,
     Paragraph,
 }
 pub(crate) struct Drag {
-    pub(crate) origin: Point<Pixels>,
-    pub(crate) anchor: Range<Position>,
-    pub(crate) granularity: Granularity,
-    pub(crate) moved: bool,
+    origin: Point<Pixels>,
+    anchor: Range<Position>,
+    granularity: Granularity,
+    moved: bool,
     /// Pressed outside any text run: the anchor is resolved to the nearest
     /// text position once the pointer starts dragging, so a plain click on
     /// a margin, gap or control selects nothing.
-    pub(crate) pending: bool,
+    pending: bool,
 }
 #[derive(Default)]
 pub(crate) struct State {
@@ -40,18 +40,18 @@ pub(crate) struct State {
 }
 pub(crate) struct Fragment {
     pub(crate) row: (usize, usize),
-    pub(crate) response: usize,
+    response: usize,
     pub(crate) offset: usize,
-    pub(crate) quote: bool,
+    quote: bool,
     pub(crate) text: SharedString,
-    pub(crate) row_text: SharedString,
+    row_text: SharedString,
     pub(crate) layout: TextLayout,
 }
 /// The text position closest to `point`, as a browser resolves a press
 /// beside the text: the nearest run vertically, then the line and character
 /// under the point (a line's start or end when the point lies left or right
 /// of it, the run's start or end when the point lies above or below it).
-pub(crate) fn nearest(
+fn nearest(
     layouts: &HashMap<((usize, usize), usize, usize), Fragment>,
     response: Option<usize>,
     point: Point<Pixels>,
@@ -92,7 +92,7 @@ pub(crate) fn nearest(
 pub(crate) struct Selection(pub(crate) Rc<RefCell<State>>);
 /// Runs after a press on a text run: focuses the owning view so Copy and
 /// Escape reach it, and asks it to redraw.
-pub(crate) type Pressed = Rc<dyn Fn(&mut Window, &mut App)>;
+type Pressed = Rc<dyn Fn(&mut Window, &mut App)>;
 #[derive(Clone)]
 pub(crate) struct TextSelection {
     pub(crate) state: Selection,
@@ -295,7 +295,7 @@ impl Selection {
     pub(crate) fn finish_drag(&self) -> bool {
         self.0.borrow_mut().drag.take().is_some()
     }
-    pub(crate) fn range(
+    fn range(
         &self,
         row: (usize, usize),
         response: usize,
