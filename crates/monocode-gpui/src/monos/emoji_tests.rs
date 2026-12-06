@@ -308,7 +308,7 @@ fn the_manage_button_closes_the_mono_settings_and_opens_the_library_page(cx: &mu
             shell.settings_view().map(|v| v.read(cx).section)
         })
         .unwrap();
-    assert_eq!(section, Some(crate::settings::Section::Monos));
+    assert_eq!(section, Some(crate::prefs::Section::Monos));
     assert!(visual.debug_bounds("settings-emoji-library").is_some());
     assert!(visual.debug_bounds("emoji-lib").is_some());
     assert!(visual.debug_bounds("emoji-lib-import").is_some());

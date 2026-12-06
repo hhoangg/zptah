@@ -135,7 +135,7 @@ pub(crate) struct Controller {
     chief_registration: Option<crate::global_hotkey::Registration>,
 }
 /// The shortcut that opens the Chief's panel, or `None` while the owner has not set one.
-pub(crate) fn chief_shortcut(prefs: &crate::settings::Preferences) -> Option<String> {
+pub(crate) fn chief_shortcut(prefs: &crate::prefs::Preferences) -> Option<String> {
     match prefs.keybindings.get("App: Ask Chief") {
         Some(Some(v)) if !v.trim().is_empty() => Some(v.clone()),
         _ => None,
@@ -144,7 +144,7 @@ pub(crate) fn chief_shortcut(prefs: &crate::settings::Preferences) -> Option<Str
 impl Controller {
     pub fn configure(
         &mut self,
-        prefs: &crate::settings::Preferences,
+        prefs: &crate::prefs::Preferences,
     ) -> Option<async_channel::Receiver<()>> {
         let shortcut = match prefs.keybindings.get("App: Quick Composer") {
             Some(Some(v)) => v.clone(),
@@ -177,7 +177,7 @@ impl Controller {
     /// Returns the receiver that fires when it is pressed.
     pub fn configure_chief(
         &mut self,
-        prefs: &crate::settings::Preferences,
+        prefs: &crate::prefs::Preferences,
     ) -> Option<async_channel::Receiver<()>> {
         let shortcut = chief_shortcut(prefs).unwrap_or_default();
         if self.chief_config == shortcut {
@@ -390,7 +390,7 @@ impl QuickComposer {
     fn set_project(&mut self, path: String, cx: &mut Context<Self>) {
         self.cwd = path;
         self.workspace = Workspace::default();
-        let p = cx.global::<crate::settings::Preferences>();
+        let p = cx.global::<crate::prefs::Preferences>();
         let kind = p
             .project_providers
             .get(&self.cwd)
@@ -569,7 +569,7 @@ impl QuickComposer {
                     .map(|a| a.read(cx).selected(self.kind, &self.cwd))
                     .unwrap_or_default();
                 let hidden = cx
-                    .global::<crate::settings::Preferences>()
+                    .global::<crate::prefs::Preferences>()
                     .hidden_for(&self.cwd);
                 let list = cx.new(|cx| {
                     ModelList::new_for(self.kind, self.model.clone(), &self.cwd, profile, cx)
@@ -2202,7 +2202,7 @@ mod tests {
     use gpui::TestAppContext;
 
     fn open(cx: &mut TestAppContext) -> WindowHandle<QuickComposer> {
-        cx.update(|cx| cx.set_global(crate::settings::Preferences::default()));
+        cx.update(|cx| cx.set_global(crate::prefs::Preferences::default()));
         let window = cx.add_window(|_, cx| {
             QuickComposer::new(
                 vec!["/work/app".into(), "/work/site".into()],

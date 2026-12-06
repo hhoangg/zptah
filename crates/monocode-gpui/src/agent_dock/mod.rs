@@ -6,7 +6,7 @@
 #![allow(dead_code)]
 
 pub(crate) mod autohide;
-pub(crate) mod displays;
+pub(crate) use crate::prefs::displays;
 pub(crate) mod drag;
 pub(crate) mod edge_strip;
 #[cfg(test)]
@@ -21,7 +21,7 @@ pub(crate) mod menu;
 pub(crate) mod model;
 pub(crate) mod motion;
 pub(crate) mod neck;
-pub(crate) mod placement;
+pub(crate) use crate::prefs::placement;
 pub(crate) mod platform;
 pub(crate) mod settings;
 pub(crate) mod shape_view;

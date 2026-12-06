@@ -1277,7 +1277,7 @@ impl Conversation {
         let provider = Kind::from_id(&self.summary.provider);
         let list = cx.new(|cx| {
             let hidden = cx
-                .try_global::<crate::settings::Preferences>()
+                .try_global::<crate::prefs::Preferences>()
                 .map(|p| p.hidden_for(&self.summary.cwd))
                 .unwrap_or_default();
             if self.is_chief_chat() {
@@ -1402,7 +1402,7 @@ impl Conversation {
         // As the session composer: setting pills only with controls beside
         // the model, otherwise the effort rides inside the model pill.
         let beside = cx
-            .try_global::<crate::settings::Preferences>()
+            .try_global::<crate::prefs::Preferences>()
             .is_some_and(|p| p.model_controls == "beside");
         let trigger_effort = (!beside).then(|| self.trigger_effort_label()).flatten();
         let trigger_fast = self.trigger_fast(beside);

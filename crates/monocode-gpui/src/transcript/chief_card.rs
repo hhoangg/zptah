@@ -255,13 +255,13 @@ impl TranscriptView {
         let button = |name: &'static str, label: &'static str, primary: bool, click: ChiefClick| {
             let target = id.clone();
             let base = if primary {
-                crate::settings::widgets::primary_button(
+                crate::prefs::primary_button(
                     SharedString::from(format!("chief-{name}-{target}")),
                     label,
                     false,
                 )
             } else {
-                crate::settings::widgets::secondary_button(
+                crate::prefs::secondary_button(
                     SharedString::from(format!("chief-{name}-{target}")),
                     label,
                     false,

@@ -368,8 +368,8 @@ impl ReviewPane {
             cx.subscribe(&git, |this, _, _: &GitChanged, cx| {
                 this.refresh(cx);
             }),
-            cx.observe_global::<crate::settings::Preferences>(|this, cx| {
-                let editor_mode = cx.global::<crate::settings::Preferences>().diff_view == "editor";
+            cx.observe_global::<crate::prefs::Preferences>(|this, cx| {
+                let editor_mode = cx.global::<crate::prefs::Preferences>().diff_view == "editor";
                 if this.sources.get(this.state.active).is_some_and(|source| {
                     matches!(source.tab, ReviewTab::Changes { path: Some(_), .. })
                         && source.editor_mode != editor_mode
@@ -436,7 +436,7 @@ impl ReviewPane {
         });
         let editor_mode = matches!(tab, ReviewTab::File { .. })
             || cx
-                .try_global::<crate::settings::Preferences>()
+                .try_global::<crate::prefs::Preferences>()
                 .is_none_or(|p| p.diff_view == "editor");
         let editor_path = match &tab {
             ReviewTab::File { path, .. } => Some((path, false)),
@@ -1607,7 +1607,7 @@ impl ReviewPane {
     /// SurfaceTabs: `h-9` strip of `w-56` tabs with a close button each.
     fn tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let animate = cx
-            .try_global::<crate::settings::Preferences>()
+            .try_global::<crate::prefs::Preferences>()
             .is_some_and(|p| p.tab_animations)
             && !cx.reduce_motion()
             && !self.tab_drag.as_ref().is_some_and(|d| d.active);
@@ -2559,7 +2559,7 @@ mod tests {
     ) {
         use gpui::EntityInputHandler;
         let repo = Repo::new();
-        cx.update(|cx| cx.set_global(crate::settings::Preferences::default()));
+        cx.update(|cx| cx.set_global(crate::prefs::Preferences::default()));
         let cwd = repo.cwd();
         let path = repo.0.join("a.txt").to_string_lossy().into_owned();
         let window = cx.update(|cx| {
@@ -2597,9 +2597,7 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         cx.update(|cx| {
-            cx.update_global::<crate::settings::Preferences, _>(|p, _| {
-                p.diff_view = "unified".into()
-            })
+            cx.update_global::<crate::prefs::Preferences, _>(|p, _| p.diff_view = "unified".into())
         });
         cx.run_until_parked();
         window
@@ -2609,9 +2607,7 @@ mod tests {
             })
             .unwrap();
         cx.update(|cx| {
-            cx.update_global::<crate::settings::Preferences, _>(|p, _| {
-                p.diff_view = "editor".into()
-            })
+            cx.update_global::<crate::prefs::Preferences, _>(|p, _| p.diff_view = "editor".into())
         });
         cx.run_until_parked();
         window
@@ -2635,7 +2631,7 @@ mod tests {
     fn a_pending_close_is_cancelled_when_the_save_cannot_complete(cx: &mut gpui::TestAppContext) {
         use gpui::EntityInputHandler;
         let repo = Repo::new();
-        cx.update(|cx| cx.set_global(crate::settings::Preferences::default()));
+        cx.update(|cx| cx.set_global(crate::prefs::Preferences::default()));
         let cwd = repo.cwd();
         let path = repo.0.join("a.txt").to_string_lossy().into_owned();
         let window = cx.update(|cx| {
@@ -2692,7 +2688,7 @@ mod tests {
     #[gpui::test]
     fn clicking_blame_in_a_file_tab_opens_the_commit_beside_it(cx: &mut gpui::TestAppContext) {
         let repo = Repo::new();
-        cx.update(|cx| cx.set_global(crate::settings::Preferences::default()));
+        cx.update(|cx| cx.set_global(crate::prefs::Preferences::default()));
         let cwd = repo.cwd();
         let path = repo.0.join("a.txt").to_string_lossy().into_owned();
         let window = cx.update(|cx| {

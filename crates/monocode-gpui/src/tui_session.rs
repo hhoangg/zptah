@@ -456,7 +456,7 @@ impl TuiSession {
             cx.emit(TuiEvent::Busy(false));
         }
         let hooks = cx
-            .try_global::<crate::settings::Preferences>()
+            .try_global::<crate::prefs::Preferences>()
             .is_none_or(|preferences| preferences.claude_hooks);
         let (book, root) = match crate::accounts::get(cx) {
             Some(center) => (center.read(cx).book.clone(), center.read(cx).root.clone()),

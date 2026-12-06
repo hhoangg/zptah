@@ -179,7 +179,7 @@ impl Input {
         let mut input = Self::new(cx);
         input.code = Some(Code::new());
         input.code.as_mut().unwrap().wrap = cx
-            .try_global::<crate::settings::Preferences>()
+            .try_global::<crate::prefs::Preferences>()
             .is_none_or(|p| p.file_word_wrap);
         input.label = "File editor".into();
         input.placeholder = "".into();

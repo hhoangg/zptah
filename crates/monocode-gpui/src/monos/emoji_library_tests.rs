@@ -201,7 +201,7 @@ fn the_library_page_is_reachable_from_settings_monos(cx: &mut TestAppContext) {
             shell.settings_view().map(|v| v.read(cx).section)
         })
         .unwrap();
-    assert_eq!(section, Some(crate::settings::Section::Monos));
+    assert_eq!(section, Some(crate::prefs::Section::Monos));
     for selector in [
         "settings-emoji-library",
         "emoji-lib",
@@ -939,7 +939,7 @@ fn the_dialog_starts_on_the_model_of_the_mono_whose_settings_were_open(cx: &mut 
     // when its settings open can make the dialog start on it.
     visual.update(|_, cx| {
         let mut prefs = cx
-            .try_global::<crate::settings::Preferences>()
+            .try_global::<crate::prefs::Preferences>()
             .cloned()
             .unwrap_or_default();
         prefs.default_provider = Some("codex".into());
@@ -998,7 +998,7 @@ fn without_a_mono_model_the_app_default_provider_and_model_are_used(cx: &mut Tes
     store(&s, &visual).update(&mut visual, |store, _| store.forget_model());
     visual.update(|_, cx| {
         let mut prefs = cx
-            .try_global::<crate::settings::Preferences>()
+            .try_global::<crate::prefs::Preferences>()
             .cloned()
             .unwrap_or_default();
         prefs.default_provider = Some("claude".into());
@@ -1282,7 +1282,7 @@ fn showing_another_settings_page_cancels_the_import(cx: &mut TestAppContext) {
         .unwrap()
         .unwrap();
     settings.update(&mut visual, |v, cx| {
-        v.select_section(crate::settings::Section::General, cx)
+        v.select_section(crate::prefs::Section::General, cx)
     });
     visual.run_until_parked();
     visual.refresh().unwrap();

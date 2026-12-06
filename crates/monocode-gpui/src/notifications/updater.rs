@@ -315,7 +315,7 @@ impl Updater {
         self.changed(cx);
         self.tell_remote_failure(&error, cx);
         if self.gate.lock().unwrap_or_else(|e| e.into_inner()).quitting {
-            crate::quit(cx);
+            crate::app_control::quit(cx);
         }
     }
     fn start_install(&mut self, recheck: bool, cx: &mut Context<Self>) {
@@ -402,10 +402,10 @@ impl Updater {
                                 cx,
                             );
                         } else {
-                            crate::quit(cx);
+                            crate::app_control::quit(cx);
                         }
                     }
-                    Ok(Installed::InstallerStarted) => crate::quit(cx),
+                    Ok(Installed::InstallerStarted) => crate::app_control::quit(cx),
                     Err(error) => this.install_failed(error, cx),
                 }
             });
@@ -806,5 +806,23 @@ mod tests {
             u.install_failed("disk full".into(), cx)
         });
         assert_eq!(*errors.borrow(), 1);
+    }
+    #[gpui::test]
+    fn a_failed_install_quits_when_the_app_was_closing(cx: &mut TestAppContext) {
+        let (updater, mut visual) = gated(cx, Vec::new(), false);
+        visual.update(|_, cx| crate::app_control::recorder::install(cx));
+        updater.update(&mut visual, |u, cx| {
+            u.install_failed("disk full".into(), cx);
+        });
+        assert_eq!(
+            crate::app_control::recorder::quits(),
+            0,
+            "the app is not closing"
+        );
+        updater.update(&mut visual, |u, cx| {
+            u.gate.lock().unwrap().quitting = true;
+            u.install_failed("disk full".into(), cx);
+        });
+        assert_eq!(crate::app_control::recorder::quits(), 1);
     }
 }

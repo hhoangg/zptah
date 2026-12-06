@@ -9,7 +9,7 @@ pub(crate) enum Cue {
 pub(crate) fn play(cue: Cue) {
     #[cfg(all(target_os = "macos", not(test)))]
     std::thread::spawn(move || {
-        let directory = crate::data_dir().join("sounds");
+        let directory = crate::paths::data_dir().join("sounds");
         if std::fs::create_dir_all(&directory).is_err() {
             return;
         }

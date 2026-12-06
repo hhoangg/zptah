@@ -4,7 +4,7 @@ pub(crate) const MIN_THUMB: f32 = 32.;
 
 pub(crate) fn diff_colors(cx: &gpui::App) -> (u32, u32) {
     let palette = cx
-        .try_global::<crate::settings::Preferences>()
+        .try_global::<crate::prefs::Preferences>()
         .map(|p| p.diff_palette.as_str())
         .unwrap_or("default");
     let light = crate::theme::content(1.).l < 0.5;

@@ -609,4 +609,9 @@ mod tests {
         assert!(!shows_marker(true, true));
         assert!(!shows_marker(false, false));
     }
+
+    #[test]
+    fn a_marker_fits_in_the_gap_between_two_seats() {
+        const { assert!(crate::agent_dock::placement::SEAT_GAP >= MARKER_RISE + 2.) };
+    }
 }

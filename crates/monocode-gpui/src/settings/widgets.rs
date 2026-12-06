@@ -1,6 +1,8 @@
 //! SettingsView.tsx's building blocks: PageHeader, Group, Row, Toggle,
 //! Segmented, Slider, Select and SecondaryButton, at their Tailwind metrics.
 use super::{SettingsView, SliderKind};
+pub(super) use crate::prefs::{RED, red};
+pub(crate) use crate::prefs::{primary_button, secondary_button};
 use crate::{
     popover::{Align, Anchor, AnchorSlot, Side, popover},
     theme::*,
@@ -10,15 +12,9 @@ use gpui::{
     SharedString, Stateful, div, prelude::*, px, relative, rgb,
 };
 
-pub(super) const RED: u32 = 0xf87171;
 /// `text-[12px] leading-relaxed` and `text-[13px]` line boxes.
 const RELAXED_12: f32 = 19.5;
 
-pub(super) fn red(alpha: f32) -> Hsla {
-    let mut color: Hsla = rgb(RED).into();
-    color.a = alpha;
-    color
-}
 pub(super) fn accent(alpha: f32) -> Hsla {
     let mut color: Hsla = accent_color();
     color.a = alpha;
@@ -67,32 +63,6 @@ pub(super) fn note(text: impl Into<SharedString>) -> AnyElement {
         .into_any_element()
 }
 
-/// SecondaryButton.tsx.
-pub(crate) fn secondary_button(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    danger: bool,
-    disabled: bool,
-) -> Stateful<Div> {
-    button_base(id, label).map(|d| {
-        if disabled {
-            d.opacity(0.4).text_color(if danger {
-                rgb(RED).into()
-            } else {
-                content(0.7)
-            })
-        } else if danger {
-            d.cursor_pointer()
-                .text_color(rgb(RED))
-                .hover(|s| s.border_color(red(0.4)).bg(red(0.1)))
-        } else {
-            d.cursor_pointer()
-                .text_color(content(0.7))
-                .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
-        }
-    })
-}
-
 /// A 14px checkbox, like the ones in the delete dialogs. The caller adds
 /// `on_click` when it is enabled.
 pub(crate) fn checkbox(
@@ -132,26 +102,6 @@ pub(crate) fn checkbox(
         })
         .when(disabled, |d| d.opacity(0.4))
         .when(!disabled, |d| d.cursor_pointer())
-}
-
-fn button_base(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
-    let label = label.into();
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label.clone())
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .gap(px(6.))
-        .rounded_md()
-        .border_1()
-        .border_color(content(0.1))
-        .px(px(10.))
-        .py_1()
-        .text_size(px(12.))
-        .line_height(px(16.))
-        .whitespace_nowrap()
 }
 
 /// Borderless, square icon actions used by SkillsPage and MonoRow.
@@ -257,28 +207,6 @@ pub(super) fn icon_toggle(
             .child(icon(path, 16.).text_color(if on { accent_color() } else { content(0.5) })),
         tip,
     )
-}
-
-pub(crate) fn primary_button(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    disabled: bool,
-) -> Stateful<Div> {
-    let mut ink = shell_fill();
-    ink.a = 1.;
-    button_base(id, label)
-        .border_0()
-        .bg(content(1.))
-        .text_color(ink)
-        .font_weight(gpui::FontWeight::MEDIUM)
-        .map(|d| {
-            if disabled {
-                d.opacity(0.4)
-            } else {
-                d.cursor_pointer()
-                    .hover(move |s| s.bg(content(0.85)).text_color(ink))
-            }
-        })
 }
 
 impl SettingsView {

@@ -7111,8 +7111,8 @@ fn settings_with_models(s: &Setup, busy: bool, cx: &mut TestAppContext) {
     });
     cx.update(|cx| {
         // Discovery does not run in tests: the list offers Default, then the recent models.
-        cx.set_global(crate::settings::Preferences {
-            recent_models: vec![crate::settings::ModelChoice {
+        cx.set_global(crate::prefs::Preferences {
+            recent_models: vec![crate::prefs::ModelChoice {
                 provider: "codex".into(),
                 model: Some("model-b".into()),
             }],

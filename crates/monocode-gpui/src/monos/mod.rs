@@ -220,7 +220,7 @@ pub(crate) struct Monos {
     owner: WeakEntity<Shell>,
     store: Database,
     root: PathBuf,
-    prefs: crate::settings::Preferences,
+    prefs: crate::prefs::Preferences,
     pub(crate) roster: Roster,
     pub(crate) active: Option<String>,
     chats: HashMap<String, Entity<Conversation>>,
@@ -521,7 +521,7 @@ impl Monos {
     #[cfg(any(target_os = "macos", test))]
     pub(crate) fn request_quit(&mut self, cx: &mut Context<Self>) {
         let (Some(handle), true) = (self.parent_window, self.owner.upgrade().is_some()) else {
-            crate::quit(cx);
+            crate::app_control::quit(cx);
             return;
         };
         let owner = self.owner.clone();
@@ -532,7 +532,7 @@ impl Monos {
                 let _ = owner.update(cx, |shell, cx| shell.request_quit(window, cx));
             });
             if asked.is_err() {
-                crate::quit(cx);
+                crate::app_control::quit(cx);
             }
         });
     }
@@ -727,7 +727,7 @@ impl Monos {
     pub(crate) fn new(
         store: Database,
         owner: WeakEntity<Shell>,
-        prefs: crate::settings::Preferences,
+        prefs: crate::prefs::Preferences,
         active: Option<String>,
         notice_region: AnchorSlot,
         cx: &mut Context<Self>,
@@ -984,7 +984,7 @@ impl Monos {
     }
     pub(crate) fn set_preferences(
         &mut self,
-        prefs: crate::settings::Preferences,
+        prefs: crate::prefs::Preferences,
         cx: &mut Context<Self>,
     ) {
         let was = self.prefs.monos;

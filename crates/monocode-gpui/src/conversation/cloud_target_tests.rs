@@ -2203,7 +2203,7 @@ fn kit_globals(cx: &mut TestAppContext, enabled: bool) {
         cx.set_global(crate::cloud_kit_ui::KitScanner(
             crate::cloud_kit_ui::fixture::scan,
         ));
-        let mut prefs = crate::settings::Preferences::default();
+        let mut prefs = crate::prefs::Preferences::default();
         if enabled {
             prefs.cloud_kit.acknowledge_notice();
         }
@@ -2304,9 +2304,9 @@ fn the_kit_row_is_locked_while_the_kit_is_off(cx: &mut TestAppContext) {
         .unwrap();
 }
 
-fn set_kit_prefs(cx: &mut TestAppContext, change: impl FnOnce(&mut crate::settings::Preferences)) {
+fn set_kit_prefs(cx: &mut TestAppContext, change: impl FnOnce(&mut crate::prefs::Preferences)) {
     cx.update(|cx| {
-        let mut prefs = cx.global::<crate::settings::Preferences>().clone();
+        let mut prefs = cx.global::<crate::prefs::Preferences>().clone();
         change(&mut prefs);
         cx.set_global(prefs);
     });

@@ -9,7 +9,7 @@ use super::{
 use crate::{
     contributors::ui::{self, AvatarSize},
     popover::{Align, Anchor, Side, menu_popover},
-    settings::widgets::secondary_button,
+    prefs::secondary_button,
     theme::*,
 };
 use gpui::{

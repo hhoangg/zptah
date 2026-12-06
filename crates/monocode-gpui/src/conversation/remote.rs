@@ -1397,7 +1397,7 @@ impl Conversation {
             icon(mark, 14.).text_color(tone).into_any_element()
         };
         let action = |id: &'static str, label: &'static str, action, cx: &mut Context<Self>| {
-            crate::settings::widgets::secondary_button(id, label, false, false)
+            crate::prefs::secondary_button(id, label, false, false)
                 .debug_selector(move || id.into())
                 .child(label)
                 .on_click(
@@ -1439,19 +1439,14 @@ impl Conversation {
             .when(stopped, |d| {
                 let label = if waking { "Resuming\u{2026}" } else { "Resume" };
                 d.child(
-                    crate::settings::widgets::secondary_button(
-                        "cloud-resume",
-                        label,
-                        false,
-                        waking,
-                    )
-                    .debug_selector(|| "cloud-resume".into())
-                    .child(label)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if !this.remote_state.waking {
-                            this.reconnect_cloud(cx);
-                        }
-                    })),
+                    crate::prefs::secondary_button("cloud-resume", label, false, waking)
+                        .debug_selector(|| "cloud-resume".into())
+                        .child(label)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if !this.remote_state.waking {
+                                this.reconnect_cloud(cx);
+                            }
+                        })),
                 )
             })
             .when(dead, |d| {
@@ -1477,7 +1472,7 @@ impl Conversation {
                     && self.is_cloud_session(),
                 |d| {
                     d.child(
-                        crate::settings::widgets::secondary_button(
+                        crate::prefs::secondary_button(
                             "remote-reconnect",
                             "Reconnect",
                             !waking,
@@ -1493,7 +1488,7 @@ impl Conversation {
             )
             .when(waking, |d| {
                 d.child(
-                    crate::settings::widgets::secondary_button(
+                    crate::prefs::secondary_button(
                         "remote-reconnect-cancel",
                         "Cancel",
                         true,
@@ -1510,21 +1505,16 @@ impl Conversation {
                 legacy.is_none() && !dead && !reconnecting && !stopped,
                 |d| {
                     d.child(
-                        crate::settings::widgets::secondary_button(
-                            "remote-retry",
-                            retry_label,
-                            true,
-                            false,
-                        )
-                        .debug_selector(|| "remote-retry".into())
-                        .child(retry_label)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if this.remote_state.rejected.is_some() {
-                                this.restore_remote_message(cx);
-                            } else {
-                                this.retry_remote(cx);
-                            }
-                        })),
+                        crate::prefs::secondary_button("remote-retry", retry_label, true, false)
+                            .debug_selector(|| "remote-retry".into())
+                            .child(retry_label)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.remote_state.rejected.is_some() {
+                                    this.restore_remote_message(cx);
+                                } else {
+                                    this.retry_remote(cx);
+                                }
+                            })),
                     )
                 },
             );

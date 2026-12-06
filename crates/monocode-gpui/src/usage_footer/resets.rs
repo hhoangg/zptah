@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     accounts::resets::{ResetRow, rows},
-    settings::widgets::{primary_button, secondary_button},
+    prefs::{primary_button, secondary_button},
 };
 
 #[derive(Clone)]

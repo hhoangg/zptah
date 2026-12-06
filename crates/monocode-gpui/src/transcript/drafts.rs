@@ -376,7 +376,7 @@ mod tests {
             assert!(view.prompt_rise.is_none());
             view.set_saved_draft(None, cx);
             view.apply_preferences(
-                &crate::settings::Preferences {
+                &crate::prefs::Preferences {
                     anchor_prompts: false,
                     ..Default::default()
                 },

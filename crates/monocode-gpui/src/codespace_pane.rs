@@ -4,8 +4,8 @@
 use crate::{
     cloud_dialog_ui::docker_usage_link,
     cloud_start_view::{CloudStartSnapshot, StartAction, StartPhase, step_ms},
+    prefs::secondary_button,
     right_panel::{icon_action, pane_header, spinner, tabular},
-    settings::widgets::secondary_button,
     theme::*,
 };
 use gpui::{

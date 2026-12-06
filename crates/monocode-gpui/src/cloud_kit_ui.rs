@@ -3,7 +3,7 @@
 //! 3.2.2). The selection itself is only edited in Settings.
 //!
 //! Only counts reach this row, never item values. The scan runs on a worker.
-use crate::{settings::Preferences, theme::*};
+use crate::{prefs::Preferences, theme::*};
 use gpui::{App, Div, ElementId, Role, SharedString, Stateful, Task, div, prelude::*, px};
 use monocode_core::cloud_sessions::{
     kit::{KitInventory, Workspace},

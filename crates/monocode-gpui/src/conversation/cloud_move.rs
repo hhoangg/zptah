@@ -69,7 +69,7 @@ impl Conversation {
             return None;
         }
         let button = |id: &'static str, label: &'static str| {
-            crate::settings::widgets::secondary_button(id, label, false, false)
+            crate::prefs::secondary_button(id, label, false, false)
                 .debug_selector(move || id.into())
                 .child(label)
         };

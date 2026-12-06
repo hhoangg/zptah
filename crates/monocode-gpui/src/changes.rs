@@ -772,7 +772,7 @@ impl Changes {
     /// conversation's provider when installed, else Claude Code, then Codex.
     fn text_harness(&self, cx: &App) -> Option<TextHarness> {
         let chosen = cx
-            .try_global::<crate::settings::Preferences>()
+            .try_global::<crate::prefs::Preferences>()
             .and_then(|p| p.background_text_model());
         pick_text_harness(self.text_provider, chosen)
     }

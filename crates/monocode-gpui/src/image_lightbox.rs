@@ -675,7 +675,7 @@ mod tests {
             .update(visual, |view, _, _| assert_eq!(view.view, View::IDENTITY))
             .unwrap();
         visual.update(|_, cx| {
-            let mut prefs = crate::settings::Preferences::default();
+            let mut prefs = crate::prefs::Preferences::default();
             prefs
                 .keybindings
                 .insert("View: Zoom In".into(), Some("alt-z".into()));

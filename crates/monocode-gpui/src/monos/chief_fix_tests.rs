@@ -566,3 +566,24 @@ fn an_open_chief_tab_is_restored_at_startup(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update(|cx| assert!(off.read(cx).active.is_none()));
 }
+
+#[gpui::test]
+fn the_trays_quit_without_a_window_quits_at_once(cx: &mut TestAppContext) {
+    let w = world(cx, "claude");
+    let prefs = cx.update(|cx| w.manager.read(cx).prefs.clone());
+    let monos = cx.update(|cx| {
+        cx.new(|cx| {
+            Monos::new(
+                w.store.clone(),
+                gpui::WeakEntity::new_invalid(),
+                prefs.clone(),
+                None,
+                Default::default(),
+                cx,
+            )
+        })
+    });
+    cx.update(crate::app_control::recorder::install);
+    monos.update(cx, |monos, cx| monos.request_quit(cx));
+    assert_eq!(crate::app_control::recorder::quits(), 1);
+}

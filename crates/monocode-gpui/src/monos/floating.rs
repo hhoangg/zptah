@@ -660,15 +660,10 @@ pub(crate) fn placeholder_surface(
                 .child(format!("{} is open in a floating chat.", mono.label())),
         )
         .child(
-            crate::settings::widgets::secondary_button(
-                "floating-show-here",
-                "Show here",
-                false,
-                false,
-            )
-            .child("Show here")
-            .debug_selector(|| "floating-show-here".into())
-            .on_click(show_here),
+            crate::prefs::secondary_button("floating-show-here", "Show here", false, false)
+                .child("Show here")
+                .debug_selector(|| "floating-show-here".into())
+                .on_click(show_here),
         )
         .into_any_element()
 }

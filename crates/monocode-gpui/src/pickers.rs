@@ -74,9 +74,9 @@ pub(crate) fn cached_model_name(kind: Kind, id: Option<&str>) -> SharedString {
 }
 /// saveRecentModelChoice: the pick moves to the front of the six recents.
 pub(crate) fn remember_model(kind: Kind, model: Option<String>, cx: &mut gpui::App) {
-    if cx.has_global::<crate::settings::Preferences>() {
-        cx.update_global::<crate::settings::Preferences, _>(|prefs, _| {
-            let choice = crate::settings::ModelChoice {
+    if cx.has_global::<crate::prefs::Preferences>() {
+        cx.update_global::<crate::prefs::Preferences, _>(|prefs, _| {
+            let choice = crate::prefs::ModelChoice {
                 provider: kind.id().into(),
                 model,
             };
@@ -150,13 +150,13 @@ mod model_label_tests {
     #[gpui::test]
     fn new_only_offers_no_other_harness(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
-            cx.set_global(crate::settings::Preferences {
+            cx.set_global(crate::prefs::Preferences {
                 favorite_models: vec![
-                    crate::settings::ModelChoice {
+                    crate::prefs::ModelChoice {
                         provider: "codex".into(),
                         model: Some("gpt".into()),
                     },
-                    crate::settings::ModelChoice {
+                    crate::prefs::ModelChoice {
                         provider: "claude".into(),
                         model: Some("opus".into()),
                     },
@@ -211,19 +211,19 @@ mod model_label_tests {
         cx: &mut gpui::TestAppContext,
     ) {
         cx.update(|cx| {
-            let prefs = crate::settings::Preferences {
+            let prefs = crate::prefs::Preferences {
                 model_picker_tab: Some("favorites".into()),
                 favorite_models: vec![
-                    crate::settings::ModelChoice {
+                    crate::prefs::ModelChoice {
                         provider: "codex".into(),
                         model: Some("gpt-saved".into()),
                     },
-                    crate::settings::ModelChoice {
+                    crate::prefs::ModelChoice {
                         provider: "claude".into(),
                         model: Some("opus".into()),
                     },
                 ],
-                recent_models: vec![crate::settings::ModelChoice {
+                recent_models: vec![crate::prefs::ModelChoice {
                     provider: "codex".into(),
                     model: Some("gpt-recent".into()),
                 }],
@@ -313,7 +313,7 @@ mod model_label_tests {
         visual.refresh().unwrap();
     }
     fn favorites(cx: &gpui::App) -> Vec<(String, Option<String>)> {
-        cx.global::<crate::settings::Preferences>()
+        cx.global::<crate::prefs::Preferences>()
             .favorite_models
             .iter()
             .map(|choice| (choice.provider.clone(), choice.model.clone()))
@@ -391,12 +391,12 @@ mod model_label_tests {
         let codex = vec![claude_model("gpt-5", None)];
         // Recents the validator's catalogs do not list (a concrete Claude id, a Codex id) next to
         // ones it does, and the alias.
-        let recent = |provider: &str, model: &str| crate::settings::ModelChoice {
+        let recent = |provider: &str, model: &str| crate::prefs::ModelChoice {
             provider: provider.into(),
             model: Some(model.into()),
         };
         cx.update(|cx| {
-            cx.set_global(crate::settings::Preferences {
+            cx.set_global(crate::prefs::Preferences {
                 favorite_models: vec![
                     recent("claude", "claude-sonnet-5"),
                     recent("claude", "opus"),
@@ -557,12 +557,12 @@ mod model_label_tests {
         ];
         let codex_account = monocode_core::accounts::Profile::new("account-codex-fake", &root);
         let validator = ModelCatalog::for_harnesses(&used, probe);
-        let recent = |provider: &str, model: &str| crate::settings::ModelChoice {
+        let recent = |provider: &str, model: &str| crate::prefs::ModelChoice {
             provider: provider.into(),
             model: Some(model.into()),
         };
         cx.update(|cx| {
-            cx.set_global(crate::settings::Preferences {
+            cx.set_global(crate::prefs::Preferences {
                 favorite_models: vec![
                     recent("claude", "claude-work-only"),
                     recent("claude", "claude-default-only"),
@@ -666,7 +666,7 @@ mod model_label_tests {
 
     #[gpui::test]
     fn star_toggles_a_favorite_without_picking_the_row(cx: &mut gpui::TestAppContext) {
-        cx.update(|cx| cx.set_global(crate::settings::Preferences::default()));
+        cx.update(|cx| cx.set_global(crate::prefs::Preferences::default()));
         let (window, picks, _events) =
             rendered_picker(cx, Kind::Codex, "/work", &["example-model"]);
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
@@ -686,7 +686,7 @@ mod model_label_tests {
                 assert_eq!(list.current, None);
                 assert!(list.favorite(Kind::Codex, Some("example-model"), cx));
                 assert!(
-                    !cx.global::<crate::settings::Preferences>()
+                    !cx.global::<crate::prefs::Preferences>()
                         .recent_models
                         .iter()
                         .any(|c| c.model.is_some())
@@ -711,7 +711,7 @@ mod model_label_tests {
 
     #[gpui::test]
     fn picking_the_option_still_picks_and_leaves_favorites_alone(cx: &mut gpui::TestAppContext) {
-        cx.update(|cx| cx.set_global(crate::settings::Preferences::default()));
+        cx.update(|cx| cx.set_global(crate::prefs::Preferences::default()));
         let (window, picks, _events) =
             rendered_picker(cx, Kind::Codex, "/work", &["example-model"]);
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
@@ -731,13 +731,13 @@ mod model_label_tests {
 
     #[gpui::test]
     fn every_favorite_row_has_a_star(cx: &mut gpui::TestAppContext) {
-        let prefs = crate::settings::Preferences {
+        let prefs = crate::prefs::Preferences {
             favorite_models: vec![
-                crate::settings::ModelChoice {
+                crate::prefs::ModelChoice {
                     provider: "codex".into(),
                     model: Some("example-model".into()),
                 },
-                crate::settings::ModelChoice {
+                crate::prefs::ModelChoice {
                     provider: "claude".into(),
                     model: None,
                 },
@@ -763,7 +763,7 @@ mod model_label_tests {
     #[gpui::test]
     fn remote_prefixed_model_is_favorited_and_picked_by_its_full_id(cx: &mut gpui::TestAppContext) {
         const REMOTE: &str = "hermes:example-vendor:example-model";
-        cx.update(|cx| cx.set_global(crate::settings::Preferences::default()));
+        cx.update(|cx| cx.set_global(crate::prefs::Preferences::default()));
         let (window, picks, _events) =
             rendered_picker(cx, Kind::Hermes, "remote://env/home/code", &[REMOTE]);
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
@@ -963,7 +963,7 @@ impl ModelList {
             tab: if only {
                 ModelTab::Harness(provider)
             } else {
-                cx.try_global::<crate::settings::Preferences>()
+                cx.try_global::<crate::prefs::Preferences>()
                     .and_then(|prefs| prefs.model_picker_tab.as_deref())
                     .map(|tab| {
                         if tab == "favorites" {
@@ -1031,7 +1031,7 @@ impl ModelList {
         }
     }
     fn favorite(&self, kind: Kind, id: Option<&str>, cx: &gpui::App) -> bool {
-        cx.try_global::<crate::settings::Preferences>()
+        cx.try_global::<crate::prefs::Preferences>()
             .is_some_and(|prefs| {
                 prefs
                     .favorite_models
@@ -1040,16 +1040,16 @@ impl ModelList {
             })
     }
     fn toggle_favorite(&mut self, kind: Kind, id: Option<String>, cx: &mut Context<Self>) {
-        if !cx.has_global::<crate::settings::Preferences>() {
+        if !cx.has_global::<crate::prefs::Preferences>() {
             return;
         }
-        cx.update_global::<crate::settings::Preferences, _>(|prefs, _| {
+        cx.update_global::<crate::prefs::Preferences, _>(|prefs, _| {
             let before = prefs.favorite_models.len();
             prefs
                 .favorite_models
                 .retain(|c| !(c.provider == kind.id() && c.model == id));
             if prefs.favorite_models.len() == before {
-                prefs.favorite_models.push(crate::settings::ModelChoice {
+                prefs.favorite_models.push(crate::prefs::ModelChoice {
                     provider: kind.id().into(),
                     model: id,
                 });
@@ -1294,7 +1294,7 @@ impl ModelList {
         let ModelTab::Harness(kind) = self.tab else {
             let query = self.query(cx);
             return cx
-                .try_global::<crate::settings::Preferences>()
+                .try_global::<crate::prefs::Preferences>()
                 .into_iter()
                 .flat_map(|prefs| &prefs.favorite_models)
                 .filter_map(|choice| {
@@ -1330,7 +1330,7 @@ impl ModelList {
             enabled,
         }];
         if let Some(prefs) = cx
-            .try_global::<crate::settings::Preferences>()
+            .try_global::<crate::prefs::Preferences>()
             .filter(|_| !self.workflow)
         {
             for choice in &prefs.recent_models {
@@ -1430,8 +1430,8 @@ impl ModelList {
             return;
         }
         self.tab = tab;
-        if !self.only && cx.has_global::<crate::settings::Preferences>() {
-            cx.update_global::<crate::settings::Preferences, _>(|prefs, _| {
+        if !self.only && cx.has_global::<crate::prefs::Preferences>() {
+            cx.update_global::<crate::prefs::Preferences, _>(|prefs, _| {
                 prefs.model_picker_tab = Some(
                     match tab {
                         ModelTab::Favorites => "favorites",
@@ -2426,7 +2426,7 @@ mod model_discovery_tests {
     ) -> gpui::WindowHandle<ModelList> {
         let account = account.clone();
         cx.update(|cx| {
-            cx.set_global(crate::settings::Preferences::default());
+            cx.set_global(crate::prefs::Preferences::default());
             cx.open_window(Default::default(), |_, cx| {
                 cx.new(|cx| {
                     let list = ModelList::new_for(Kind::Codex, None, "/work", account, cx);
@@ -2577,7 +2577,7 @@ mod model_discovery_tests {
 
     #[gpui::test]
     fn remote_retry_takes_the_remote_path(cx: &mut gpui::TestAppContext) {
-        cx.update(|cx| cx.set_global(crate::settings::Preferences::default()));
+        cx.update(|cx| cx.set_global(crate::prefs::Preferences::default()));
         let list = cx.update(|cx| {
             cx.new(|cx| {
                 ModelList::new_for(

@@ -1456,7 +1456,7 @@ impl EntityInputHandler for Input {
             && self.inline_commands
             && self.code.is_none()
             && cx
-                .try_global::<crate::settings::Preferences>()
+                .try_global::<crate::prefs::Preferences>()
                 .is_some_and(|p| p.autocorrect);
         gpui::TextInputConfiguration {
             autocorrect: enabled,
@@ -1523,7 +1523,7 @@ impl EntityInputHandler for Input {
             && text.len() == 1
             && text.chars().all(char::is_whitespace)
             && cx
-                .try_global::<crate::settings::Preferences>()
+                .try_global::<crate::prefs::Preferences>()
                 .is_some_and(|p| p.autocorrect)
         {
             let start = self.content[..r.start]

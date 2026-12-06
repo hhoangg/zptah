@@ -261,8 +261,8 @@ impl FileEditor {
                     this.request_blame(cx);
                 }
             }),
-            cx.observe_global::<crate::settings::Preferences>(|this, cx| {
-                let wrap = cx.global::<crate::settings::Preferences>().file_word_wrap;
+            cx.observe_global::<crate::prefs::Preferences>(|this, cx| {
+                let wrap = cx.global::<crate::prefs::Preferences>().file_word_wrap;
                 this.input
                     .update(cx, |input, cx| input.set_word_wrap(wrap, cx));
                 this.schedule_autosave(cx);
@@ -519,7 +519,7 @@ impl FileEditor {
                         this.request_blame(cx);
                         if first && !this.show_diff && (this.is_markdown() || this.is_svg()) {
                             this.preview = cx
-                                .try_global::<crate::settings::Preferences>()
+                                .try_global::<crate::prefs::Preferences>()
                                 .is_none_or(|prefs| prefs.file_view_mode != "source");
                         }
                         this.apply_navigation(cx);
@@ -724,7 +724,7 @@ impl FileEditor {
         (!relative.is_empty()).then(|| (self.cwd.clone(), relative))
     }
     fn blame_preferences(&self, cx: &App) -> (bool, bool) {
-        let prefs = cx.try_global::<crate::settings::Preferences>();
+        let prefs = cx.try_global::<crate::prefs::Preferences>();
         (
             prefs.is_none_or(|p| p.editor_inline_blame),
             prefs.is_some_and(|p| p.editor_blame_column),
@@ -867,7 +867,7 @@ impl FileEditor {
             || self.disk_changed
             || self.conflict.is_some()
             || !cx
-                .try_global::<crate::settings::Preferences>()
+                .try_global::<crate::prefs::Preferences>()
                 .is_some_and(|p| p.autosave)
         {
             return;
@@ -879,7 +879,7 @@ impl FileEditor {
                     && !this.disk_changed
                     && this.conflict.is_none()
                     && cx
-                        .try_global::<crate::settings::Preferences>()
+                        .try_global::<crate::prefs::Preferences>()
                         .is_some_and(|p| p.autosave)
                 {
                     if this.input.read(cx).is_composing() || this.saving {
@@ -936,7 +936,7 @@ impl FileEditor {
         let at = self.input.read(cx).selection_range().end;
         let path = self.path.clone();
         let format = cx
-            .try_global::<crate::settings::Preferences>()
+            .try_global::<crate::prefs::Preferences>()
             .is_none_or(|p| p.format_on_save);
         self.saving = true;
         self.error = None;
@@ -1117,8 +1117,8 @@ impl FileEditor {
     fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.selection.dismiss();
         self.preview = !self.preview;
-        if cx.has_global::<crate::settings::Preferences>() {
-            cx.update_global::<crate::settings::Preferences, _>(|prefs, _| {
+        if cx.has_global::<crate::prefs::Preferences>() {
+            cx.update_global::<crate::prefs::Preferences, _>(|prefs, _| {
                 prefs.file_view_mode = if self.preview { "preview" } else { "source" }.into();
             });
         }
@@ -1748,7 +1748,7 @@ mod tests {
             .unwrap();
             let file = path.to_string_lossy().into_owned();
             let window = cx.update(|cx| {
-                let prefs = crate::settings::Preferences {
+                let prefs = crate::prefs::Preferences {
                     file_view_mode: if source_mode { "source" } else { "preview" }.into(),
                     ..Default::default()
                 };

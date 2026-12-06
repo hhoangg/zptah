@@ -1,7 +1,7 @@
 use super::masked::masked_text;
 use super::*;
 use crate::{
-    settings::widgets::{primary_button, secondary_button},
+    prefs::{primary_button, secondary_button},
     theme::*,
 };
 use gpui::{AnyElement, App, Div, FontWeight, MouseButton, Role, SharedString, div, px};

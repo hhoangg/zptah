@@ -62,7 +62,7 @@ thread_local! {
 const TWEEN_LENGTH: std::time::Duration = std::time::Duration::from_millis(360);
 
 #[cfg(test)]
-pub(crate) fn configure(p: &crate::settings::Preferences, system_light: bool) -> bool {
+pub(crate) fn configure(p: &crate::prefs::Preferences, system_light: bool) -> bool {
     configure_project(p, None, system_light, false)
 }
 /// Paint with `project`'s colors in place of the app-wide ones. With
@@ -70,7 +70,7 @@ pub(crate) fn configure(p: &crate::settings::Preferences, system_light: bool) ->
 /// each frame while [`tweening`] so the blend advances. Returns whether the
 /// painted colors changed.
 pub(crate) fn configure_project(
-    p: &crate::settings::Preferences,
+    p: &crate::prefs::Preferences,
     project: Option<&monocode_core::project_appearance::ProjectTheme>,
     system_light: bool,
     animate: bool,
@@ -92,7 +92,7 @@ pub(crate) fn configure_project(
             p.theme_dark_lightness,
         ),
     };
-    let palette = crate::settings::palette(workspace_theme, light);
+    let palette = crate::prefs::palette(workspace_theme, light);
     let glass = window_glass(p, system_light);
     // Both layouts derive their surface roles from the same saved settings.
     let shell = gpui::hsla(
@@ -204,7 +204,7 @@ impl Tokens {
 /// vibrancy and Windows Acrylic. Linux blur is compositor-dependent, so it
 /// stays opaque rather than exposing the raw desktop.
 pub(crate) const GLASS_PLATFORM: bool = cfg!(any(target_os = "macos", target_os = "windows"));
-pub(crate) fn window_glass(p: &crate::settings::Preferences, system_light: bool) -> bool {
+pub(crate) fn window_glass(p: &crate::prefs::Preferences, system_light: bool) -> bool {
     GLASS_PLATFORM && p.theme != "light" && !(p.theme == "system" && system_light)
 }
 /// What the compositor puts behind a window that does or doesn't paint glass.
@@ -764,7 +764,7 @@ mod composer_tests {
             }
         }
         let _restore = Restore(TOKENS.with(|tokens| *tokens.borrow()));
-        let mut preferences = crate::settings::Preferences::default();
+        let mut preferences = crate::prefs::Preferences::default();
         configure(&preferences, false);
         assert_eq!(composer_fill(), content(0.03));
         assert_eq!(composer_blur(), 24.);
@@ -783,7 +783,7 @@ mod composer_tests {
 
     #[test]
     fn project_colors_replace_the_app_colors_and_blend_in() {
-        let preferences = crate::settings::Preferences::default();
+        let preferences = crate::prefs::Preferences::default();
         configure(&preferences, false);
         let app_accent = accent_color();
         let theme = monocode_core::project_appearance::ProjectTheme {

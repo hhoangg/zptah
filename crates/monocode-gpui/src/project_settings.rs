@@ -271,7 +271,7 @@ impl AppearanceControls {
                         .spawn(async move {
                             import_image(
                                 &source,
-                                &crate::data_dir().join("project-images"),
+                                &crate::paths::data_dir().join("project-images"),
                                 &project,
                                 true,
                             )
@@ -593,7 +593,7 @@ impl BackgroundDialog {
                         .spawn(async move {
                             import_image(
                                 &source,
-                                &crate::data_dir().join("project-images"),
+                                &crate::paths::data_dir().join("project-images"),
                                 &project,
                                 false,
                             )
