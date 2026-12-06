@@ -25,6 +25,7 @@ mod web_app_tests;
 pub mod widgets;
 
 pub use crate::prefs::{ModelChoice, Preferences, UI_SCALE_PERCENTS};
+pub use crate::settings_pages::MonoSetting;
 pub use keymap::apply as apply_keybindings;
 pub use model::Section;
 pub use pages::command_shortcut;
@@ -35,7 +36,7 @@ use crate::{
     theme::*,
 };
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, MouseButton,
+    AnyElement, AnyView, App, Context, Entity, EventEmitter, FocusHandle, Focusable, MouseButton,
     MouseMoveEvent, Role, ScrollHandle, SharedString, Subscription, Task, Window, div, prelude::*,
     px,
 };
@@ -132,17 +133,6 @@ impl PartialEq for SettingsContext {
             && self.store == other.store
     }
 }
-#[derive(Clone, Debug, PartialEq)]
-pub struct MonoSetting {
-    pub id: String,
-    pub name: String,
-    pub mascot: String,
-    pub color: u32,
-    pub projects: Vec<String>,
-    pub show: bool,
-    pub folders: bool,
-}
-
 pub enum SettingsEvent {
     WhatsNew,
     /// "Reset position" on the Agent Dock page: the shell resets the display the dock is on.
@@ -326,10 +316,7 @@ impl SliderKind {
             SliderKind::DarkLightness => (0, 30),
             SliderKind::SidebarOpacity => (15, 100),
             SliderKind::BackgroundEmpty | SliderKind::BackgroundSession => (5, 65),
-            SliderKind::DockSize => (
-                crate::agent_dock::settings::SIZE_MIN,
-                crate::agent_dock::settings::SIZE_MAX,
-            ),
+            SliderKind::DockSize => (crate::prefs::dock::SIZE_MIN, crate::prefs::dock::SIZE_MAX),
         }
     }
     fn get(self, p: &Preferences) -> u32 {
@@ -440,7 +427,7 @@ pub struct SettingsView {
     /// The emoji library page of the Monos section, once the app has installed the library.
     emoji_library: Option<Entity<crate::emoji_library::EmojiLibraryView>>,
     /// The Chief page, once the app has installed it.
-    chief: Option<Entity<crate::monos::chief_settings::ChiefSettings>>,
+    chief: Option<AnyView>,
     _subscriptions: Vec<Subscription>,
 }
 impl EventEmitter<SettingsEvent> for SettingsView {}
@@ -813,19 +800,26 @@ impl SettingsView {
     pub fn emoji_library_view(&self) -> Option<Entity<crate::emoji_library::EmojiLibraryView>> {
         self.emoji_library.clone()
     }
+    /// Drops the discovery a new view may have started, so a test never reads the real home
+    /// directory (provider binaries, skills, MCP config).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn stop_discovery_for_test(&mut self) {
+        self.discovery_task = None;
+        self.discovery_loading = false;
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn close_management_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_management(window, cx);
+    }
     /// Installs the Chief's page, which the Monos manager draws and changes.
-    pub fn set_chief_settings(
-        &mut self,
-        view: Entity<crate::monos::chief_settings::ChiefSettings>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_chief_settings(&mut self, view: AnyView, cx: &mut Context<Self>) {
         self.chief = Some(view);
         cx.notify();
     }
     /// Settings > Monos > Emoji: the Monos page, scrolled to the emoji library.
     pub fn show_emoji_library(&mut self, cx: &mut Context<Self>) {
         self.select_section(Section::Monos, cx);
-        self.reveal_setting(Some(pages::EMOJI_LIBRARY.to_owned()), cx);
+        self.reveal_setting(Some(crate::settings_pages::EMOJI_LIBRARY.to_owned()), cx);
     }
     /// Centre the revealed row in the page once it has been laid out.
     fn scroll_to_revealed(&mut self) {
@@ -1258,7 +1252,7 @@ pub fn nav(
                                 .chain((*group == "Agents").then_some(Section::Cloud))
                                 .chain(
                                     (*group == "Agents"
-                                        && crate::agent_dock::platform::platform().supported())
+                                        && crate::prefs::dock::window_layer_supported())
                                     .then_some(Section::AgentDock),
                                 )
                                 .chain(

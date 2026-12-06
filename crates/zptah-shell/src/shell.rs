@@ -103,6 +103,8 @@ mod session_loading;
 mod session_preview;
 mod session_shortcuts;
 mod settings;
+#[cfg(test)]
+mod settings_pages_tests;
 mod shortcuts;
 mod sidebar_list;
 mod sidebar_peek;
@@ -1042,6 +1044,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Self {
         crate::accounts::install(store.clone(), cx);
+        // Settings draws the Monos, Chief and Agent Dock pages through this registry.
+        crate::monos::settings_pages::register(cx);
         cx.set_global(crate::notifications::update_gate::WindowSource {
             running: remote_update::running_in_windows,
             app_window: remote_update::first_app_window,

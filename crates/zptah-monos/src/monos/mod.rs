@@ -50,6 +50,7 @@ mod peer_queue;
 pub mod reset;
 pub mod scheduler;
 mod search;
+pub mod settings_pages;
 pub mod shell_access;
 #[cfg(all(target_os = "macos", not(any(test, feature = "test-support"))))]
 mod status;

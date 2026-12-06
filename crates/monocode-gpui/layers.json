@@ -42,8 +42,7 @@
       "zptah-settings": [
         "zptah-base",
         "zptah-widgets",
-        "zptah-conversation",
-        "zptah-monos"
+        "zptah-conversation"
       ],
       "zptah-shell": [
         "zptah-base",
@@ -126,6 +125,7 @@
     "segmented": "zptah-base",
     "send_morph": "zptah-base",
     "session_mark": "zptah-base",
+    "settings_pages": "zptah-base",
     "sound": "zptah-base",
     "syntax": "zptah-base",
     "tab_label": "zptah-base",

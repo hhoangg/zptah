@@ -67,7 +67,7 @@ pub(crate) const BINDINGS: &[Binding] = &[
         fixed: false,
     },
     Binding {
-        command: crate::monos::hotkeys::COMMAND,
+        command: crate::prefs::hotkeys::COMMAND,
         keys: "⌃⌥1-9",
         when: "Anywhere",
         fixed: false,
@@ -371,9 +371,9 @@ pub(super) fn quick_composer_label(p: &Preferences) -> String {
 /// A command's shortcut as shown, honoring the user's rebinding; `None`
 /// once they have disabled it.
 pub fn command_shortcut(p: &Preferences, command: &str) -> Option<String> {
-    if command == crate::monos::hotkeys::COMMAND {
+    if command == crate::prefs::hotkeys::COMMAND {
         // Only the modifiers are stored; the digit is the Mono's position.
-        return crate::monos::hotkeys::modifiers(&p.keybindings)
+        return crate::prefs::hotkeys::modifiers(&p.keybindings)
             .map(|m| format!("{}1-9", shortcut_label(&m)));
     }
     match p.keybindings.get(command) {
@@ -617,7 +617,7 @@ impl SettingsView {
                     .py_2()
                     .text_size(px(11.))
                     .text_color(gpui::rgb(0xf87171))
-                    .child(format!("{}: {error}", crate::monos::hotkeys::COMMAND))
+                    .child(format!("{}: {error}", crate::prefs::hotkeys::COMMAND))
                     .into_any_element(),
             );
         }
@@ -695,8 +695,8 @@ impl SettingsView {
             });
             return;
         }
-        if command == crate::monos::hotkeys::COMMAND {
-            if let Some(m) = crate::monos::hotkeys::from_modifiers(&key.modifiers) {
+        if command == crate::prefs::hotkeys::COMMAND {
+            if let Some(m) = crate::prefs::hotkeys::from_modifiers(&key.modifiers) {
                 self.recording_preview = format!("{}1-9", shortcut_label(&m));
             }
             self.record_mono_modifiers(&command, key, cx);
@@ -737,19 +737,19 @@ fn shown_here(row: &Binding) -> bool {
     cfg!(target_os = "macos")
         || !matches!(
             row.command,
-            "App: Quick Composer" | "App: Ask Chief" | crate::monos::hotkeys::COMMAND
+            "App: Quick Composer" | "App: Ask Chief" | crate::prefs::hotkeys::COMMAND
         )
 }
 /// Every shortcut a row holds: the Mono row expands its modifiers to the nine
 /// digits (none while disabled); the others count their default and their
 /// rebinding.
 fn claimed_shortcuts(prefs: &Preferences, row: &Binding) -> Vec<String> {
-    if row.command == crate::monos::hotkeys::COMMAND {
-        return crate::monos::hotkeys::modifiers(&prefs.keybindings)
+    if row.command == crate::prefs::hotkeys::COMMAND {
+        return crate::prefs::hotkeys::modifiers(&prefs.keybindings)
             .map(|m| {
                 (1..=9)
                     .filter_map(|digit| {
-                        gpui::Keystroke::parse(&crate::monos::hotkeys::shortcut(&m, digit))
+                        gpui::Keystroke::parse(&crate::prefs::hotkeys::shortcut(&m, digit))
                             .ok()
                             .map(|s| s.unparse())
                     })
@@ -781,12 +781,12 @@ fn mono_modifiers_choice(
     command: &str,
     held: &gpui::Modifiers,
 ) -> Result<String, String> {
-    let Some(modifiers) = crate::monos::hotkeys::from_modifiers(held) else {
+    let Some(modifiers) = crate::prefs::hotkeys::from_modifiers(held) else {
         return Err("Use Command, Control, or Option with a key.".into());
     };
     for digit in 1..=9 {
         let Ok(parsed) =
-            gpui::Keystroke::parse(&crate::monos::hotkeys::shortcut(&modifiers, digit))
+            gpui::Keystroke::parse(&crate::prefs::hotkeys::shortcut(&modifiers, digit))
         else {
             continue;
         };
@@ -798,11 +798,11 @@ fn mono_modifiers_choice(
 }
 
 fn default_shortcuts(row: &Binding) -> Vec<String> {
-    if row.command == crate::monos::hotkeys::COMMAND {
+    if row.command == crate::prefs::hotkeys::COMMAND {
         return (1..=9)
             .filter_map(|digit| {
-                gpui::Keystroke::parse(&crate::monos::hotkeys::shortcut(
-                    crate::monos::hotkeys::DEFAULT_MODIFIERS,
+                gpui::Keystroke::parse(&crate::prefs::hotkeys::shortcut(
+                    crate::prefs::hotkeys::DEFAULT_MODIFIERS,
                     digit,
                 ))
                 .ok()
@@ -872,7 +872,7 @@ mod tests {
     #[test]
     fn mono_shortcut_row_shows_its_modifiers_and_default() {
         let mut p = Preferences::default();
-        let label = |p: &Preferences| command_shortcut(p, crate::monos::hotkeys::COMMAND);
+        let label = |p: &Preferences| command_shortcut(p, crate::prefs::hotkeys::COMMAND);
         let default = if cfg!(target_os = "macos") {
             "⌃⌥1-9"
         } else {
@@ -880,7 +880,7 @@ mod tests {
         };
         assert_eq!(label(&p).as_deref(), Some(default));
         p.keybindings.insert(
-            crate::monos::hotkeys::COMMAND.into(),
+            crate::prefs::hotkeys::COMMAND.into(),
             Some("cmd-shift".into()),
         );
         let expected = if cfg!(target_os = "macos") {
@@ -890,7 +890,7 @@ mod tests {
         };
         assert_eq!(label(&p).as_deref(), Some(expected));
         p.keybindings
-            .insert(crate::monos::hotkeys::COMMAND.into(), None);
+            .insert(crate::prefs::hotkeys::COMMAND.into(), None);
         assert_eq!(label(&p), None);
     }
 
@@ -898,7 +898,7 @@ mod tests {
     fn mono_shortcut_row_is_anywhere_and_conflicts_with_its_digits() {
         let row = BINDINGS
             .iter()
-            .find(|b| b.command == crate::monos::hotkeys::COMMAND)
+            .find(|b| b.command == crate::prefs::hotkeys::COMMAND)
             .unwrap();
         assert_eq!(
             (row.keys, row.when, row.fixed),
@@ -921,7 +921,7 @@ mod tests {
     #[test]
     fn recording_the_mono_row_keeps_only_modifiers() {
         let p = Preferences::default();
-        let command = crate::monos::hotkeys::COMMAND;
+        let command = crate::prefs::hotkeys::COMMAND;
         assert_eq!(
             mono_modifiers_choice(&p, command, &held(true, true, true, false)).as_deref(),
             Ok("ctrl-alt-shift")
@@ -932,7 +932,7 @@ mod tests {
 
     #[test]
     fn recording_the_mono_row_detects_conflicts() {
-        let command = crate::monos::hotkeys::COMMAND;
+        let command = crate::prefs::hotkeys::COMMAND;
         let p = Preferences::default();
         // The tab shortcuts: Command+1..8 on macOS, Ctrl+1..8 elsewhere.
         let tab = if cfg!(target_os = "macos") {
@@ -962,19 +962,19 @@ mod tests {
     fn other_rows_cannot_take_a_digit_the_mono_row_holds() {
         let mut p = Preferences::default();
         // The Mono row is macOS-only: elsewhere it is hidden and holds nothing.
-        let holder = cfg!(target_os = "macos").then_some(crate::monos::hotkeys::COMMAND);
+        let holder = cfg!(target_os = "macos").then_some(crate::prefs::hotkeys::COMMAND);
         let owner =
             |p: &Preferences, shortcut: &str| shortcut_owner(p, "App: Toggle Sidebar", shortcut);
         let shifted = gpui::Keystroke::parse("shift-cmd-3").unwrap().unparse();
         assert_eq!(owner(&p, "ctrl-alt-3"), holder);
         p.keybindings.insert(
-            crate::monos::hotkeys::COMMAND.into(),
+            crate::prefs::hotkeys::COMMAND.into(),
             Some("cmd-shift".into()),
         );
         assert_eq!(owner(&p, "ctrl-alt-3"), None);
         assert_eq!(owner(&p, &shifted), holder);
         p.keybindings
-            .insert(crate::monos::hotkeys::COMMAND.into(), None);
+            .insert(crate::prefs::hotkeys::COMMAND.into(), None);
         assert_eq!(owner(&p, &shifted), None);
     }
 }

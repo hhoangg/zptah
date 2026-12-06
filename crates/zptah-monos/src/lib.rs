@@ -13,8 +13,8 @@ pub(crate) use zptah_base::{
     image_memory, input, markdown_model, mobile_catalog, modal, network_monitor, os_reduce_motion,
     pane_layout, pane_motion, panel_root, particle_text, patch_perf, paths, perf_switch,
     phase_tile, popover, prefs, pulse, reflow_motion, remote_cache, response_actions, reveal,
-    runtime, segmented, send_morph, session_mark, sound, syntax, tab_label, tab_motion, tab_tile,
-    template_gallery, theme, window_state,
+    runtime, segmented, send_morph, session_mark, settings_pages, sound, syntax, tab_label,
+    tab_motion, tab_tile, template_gallery, theme, window_state,
 };
 #[allow(unused_imports)]
 pub(crate) use zptah_conversation::{
