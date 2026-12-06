@@ -291,6 +291,17 @@ test("#[path] modules use the declared module path for super:: hops", () => {
   assert.deepEqual(refs.map((r) => `${r.from}>${r.to}`), ["markdown>theme"]);
 });
 
+test("a #[path] file counts for the module that declares it, not for the directory it sits in", () => {
+  const root = fixture({
+    "lib.rs": "mod shell;\nmod theme;\n",
+    "theme.rs": "#[cfg(test)]\n#[path = \"shell/theme_tests.rs\"]\nmod tests;\n",
+    "shell/theme_tests.rs": "use crate::shell::Shell;\n",
+    "shell.rs": "pub struct Shell;\n",
+  });
+  const { refs } = scanRoot(path.join(root, "crates", "monocode-gpui", "src"));
+  assert.deepEqual(refs.map((r) => `${r.from}>${r.to}`), ["theme>shell"]);
+});
+
 test("a zptah-* source root's own root module belongs to that crate, not to the shell", () => {
   const root = fixture(
     { "lib.rs": "" },
@@ -327,4 +338,25 @@ test("the CLI also runs through a symlink", (t) => {
   const bad = fixture({ "lib.rs": "", "theme.rs": "use crate::shell::A;\n", "shell.rs": "" });
   const res = spawnSync(process.execPath, [link, "--root", bad], { encoding: "utf8" });
   assert.equal(res.status, 1);
+});
+
+test("shims: a listed top-level module of a source root counts as the root crate, others do not", () => {
+  const files = { "lib.rs": "", "monos.rs": "use crate::shell::S;\n", "theme.rs": "use crate::shell::S;\n", "shell.rs": "" };
+  const modules = { theme: "zptah-base", panel: "zptah-widgets", shell: "zptah-shell", monos: "zptah-widgets" };
+
+  const without = check(fixture(files, { config: { modules } }));
+  assert.equal(without.code, 1);
+  assert.match(without.out.join("\n"), /monos \(zptah-widgets\) -> shell \(zptah-shell\)/);
+
+  const shims = { "crates/monocode-gpui/src": ["monos"] };
+  const withShim = check(fixture(files, { config: { modules, shims } }));
+  const out = withShim.out.join("\n");
+  assert.equal(withShim.code, 1);
+  assert.doesNotMatch(out, /monos \(/);
+  assert.match(out, /theme \(zptah-base\) -> shell \(zptah-shell\)/);
+
+  const onlyMonos = { "lib.rs": "", "monos.rs": "use crate::shell::S;\n", "shell.rs": "" };
+  const clean = check(fixture(onlyMonos, { config: { modules, shims } }));
+  assert.equal(clean.code, 0, clean.out.join("\n"));
+  assert.equal(check(fixture(onlyMonos, { config: { modules, shims: {} } })).code, 1);
 });

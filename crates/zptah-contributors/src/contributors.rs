@@ -98,7 +98,11 @@ fn same_path(a: &str, b: &str) -> bool {
 
 /// The project the page shows: the chosen one, else the active project,
 /// else the first local project; `None` when the app knows no project at all.
-pub fn resolve_project(chosen: Option<&str>, projects: &[String], active: &str) -> Option<String> {
+pub(crate) fn resolve_project(
+    chosen: Option<&str>,
+    projects: &[String],
+    active: &str,
+) -> Option<String> {
     if let Some(chosen) = chosen.filter(|chosen| !chosen.is_empty()) {
         return Some(chosen.to_string());
     }
@@ -111,7 +115,10 @@ pub fn resolve_project(chosen: Option<&str>, projects: &[String], active: &str) 
 /// The select's options: the rail's projects, with the shown one listed first
 /// when the rail no longer has it. Two folders can share a name; the path
 /// tells them apart.
-pub fn project_options(projects: &[String], selected: Option<&str>) -> Vec<(String, String)> {
+pub(crate) fn project_options(
+    projects: &[String],
+    selected: Option<&str>,
+) -> Vec<(String, String)> {
     let mut paths: Vec<&str> = projects.iter().map(String::as_str).collect();
     if let Some(selected) = selected
         && !projects.iter().any(|path| same_path(path, selected))
@@ -436,11 +443,6 @@ impl ContributorsPage {
     /// Why the core could not open, if it could not.
     pub fn core_error(&self) -> Option<&str> {
         self.core_error.as_deref()
-    }
-
-    /// The app-wide job model; follow its `JobsEvent`s.
-    pub fn jobs(&self) -> &Entity<SyncJobs> {
-        &self.jobs
     }
 
     pub(crate) fn set_project(&mut self, project: Option<String>, cx: &mut Context<Self>) {

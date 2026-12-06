@@ -425,14 +425,19 @@ fn cloud_sources_never_read_the_keychain_or_claude_credentials() {
     let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../zptah-base/src");
     // So does the widgets layer.
     let widgets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../zptah-widgets/src");
+    // And the conversation layer.
+    let conversation =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../zptah-conversation/src");
+    // And the settings layer.
+    let settings = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../zptah-settings/src");
     let mut files = Vec::new();
     production_sources(&core, &mut files);
     let kit_ui = [
         base.join("cloud_kit_ui.rs"),
-        gpui.join("settings/pages/cloud.rs"),
-        gpui.join("settings/pages/cloud_backends.rs"),
-        gpui.join("settings/pages/cloud_docker.rs"),
-        gpui.join("settings/cloud_env.rs"),
+        settings.join("settings/pages/cloud.rs"),
+        settings.join("settings/pages/cloud_backends.rs"),
+        settings.join("settings/pages/cloud_docker.rs"),
+        settings.join("settings/cloud_env.rs"),
         base.join("cloud_checks.rs"),
         widgets.join("fix_terminal.rs"),
         // The project's Cloud settings dialog. secrets/model.rs is scanned for the Keychain
@@ -440,23 +445,23 @@ fn cloud_sources_never_read_the_keychain_or_claude_credentials() {
         // files must not do.
         widgets.join("git_credential_panel.rs"),
         widgets.join("git_credential_panel/model.rs"),
-        gpui.join("cloud_settings/mod.rs"),
-        gpui.join("cloud_settings/model.rs"),
-        gpui.join("cloud_settings/secrets.rs"),
+        settings.join("cloud_settings/mod.rs"),
+        settings.join("cloud_settings/model.rs"),
+        settings.join("cloud_settings/secrets.rs"),
         gpui.join("shell/project_cloud.rs"),
         gpui.join("shell/claude_setup.rs"),
         gpui.join("shell.rs"),
         base.join("panel_root.rs"),
         gpui.join("shell/cloud_picker.rs"),
         gpui.join("shell/sandbox_picker.rs"),
-        gpui.join("conversation/cloud_target.rs"),
-        gpui.join("conversation/cloud_panel.rs"),
+        conversation.join("conversation/cloud_target.rs"),
+        conversation.join("conversation/cloud_panel.rs"),
         base.join("cloud_presets.rs"),
         base.join("prefs/preferences.rs"),
     ];
     files.extend(kit_ui.iter().cloned());
     // Scanned for the Keychain, but it may spawn `git` (not a kit file).
-    files.push(gpui.join("cloud_settings/secrets/model.rs"));
+    files.push(settings.join("cloud_settings/secrets/model.rs"));
     files.push(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/docker_accounts.rs"));
     // The sbx seam and the per-sandbox account pin act as Docker accounts: no Keychain.
     files.push(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/sandboxes.rs"));

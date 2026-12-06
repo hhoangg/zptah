@@ -3,7 +3,7 @@ use gpui::{
     WindowControlArea, div, point, prelude::*, px, size,
 };
 
-pub(super) const CONTROLS_WIDTH: f32 = 106.;
+pub(super) use crate::chrome::CONTROLS_WIDTH;
 
 // Windows uses the Tauri app's `WindowControls` glyphs.
 #[cfg(target_os = "windows")]

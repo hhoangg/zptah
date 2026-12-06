@@ -210,7 +210,7 @@ fn a_workflow_that_cannot_start_gets_a_failed_run_with_its_message_on_the_run_pa
 fn a_step_that_is_not_a_draft_hands_its_prompt_to_the_session_launch_and_fails_when_the_cli_is_missing(
     cx: &mut TestAppContext,
 ) {
-    let _clis = crate::shell::surface_tests::NoClis::new();
+    let _clis = monocode_core::test_support::NoClis::new();
     let s = setup(cx);
     crate::monos::tests::set_probes(&s, cx, |p| p.draft_sessions = false);
     put(&s, vec![waiting(&s, A, json!({"runRequested": true}))]);

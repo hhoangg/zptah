@@ -523,7 +523,7 @@ fn an_open_chief_tab_is_restored_at_startup(cx: &mut TestAppContext) {
     let (prefs, owner) = cx.update(|cx| {
         (
             w.manager.read(cx).prefs.clone(),
-            w.window.entity(cx).unwrap().downgrade(),
+            crate::shell::monos_access::ShellLink::handle(w.window.entity(cx).unwrap().downgrade()),
         )
     });
     let restored = cx.update(|cx| {
@@ -575,7 +575,7 @@ fn the_trays_quit_without_a_window_quits_at_once(cx: &mut TestAppContext) {
         cx.new(|cx| {
             Monos::new(
                 w.store.clone(),
-                gpui::WeakEntity::new_invalid(),
+                crate::shell::monos_access::ShellLink::handle(gpui::WeakEntity::new_invalid()),
                 prefs.clone(),
                 None,
                 Default::default(),
