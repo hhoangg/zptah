@@ -433,9 +433,10 @@ into `zptah-today` (sibling). Plan it with the checker data of that time.
   with the code they test. Their `use super::*` keeps working.
 - **Helpers** shared across crates: `#[cfg(any(test, feature = "test-support"))]` in the lowest
   crate that can own them. `NoClis` goes to core (phase 6). A `#[cfg(test)]` helper that a higher
-  layer's tests call (the `image_lightbox` keybinding scenario fn, `FileEditor::markdown_preview`)
-  must become `#[cfg(any(test, feature = "test-support"))]` when its crate moves (phase 4). Each crate's dev-dependencies enable
-  `test-support` of the crates below, plus `gpui/test-support` and `monocode-core/test-support`.
+  layer's tests call (the `image_lightbox` keybinding scenario fn, `FileEditor::markdown_preview`
+  and the other `FileEditor` `cfg(test)` accessors) must become
+  `#[cfg(any(test, feature = "test-support"))]` when its crate moves (phase 4). Each crate's
+  dev-dependencies enable `test-support` of the crates below, plus `gpui/test-support` and `monocode-core/test-support`.
 - **Tests that need a higher fixture move up**, never the other way: a test that builds a `Shell`
   lives in `zptah-shell` even if it checks Monos behavior. Most such tests are in phase 7b.
 - **Same tests, same count.** Every move PR lists `cargo nextest list --workspace` counts before
