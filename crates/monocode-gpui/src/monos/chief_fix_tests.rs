@@ -587,3 +587,73 @@ fn the_trays_quit_without_a_window_quits_at_once(cx: &mut TestAppContext) {
     monos.update(cx, |monos, cx| monos.request_quit(cx));
     assert_eq!(crate::app_control::recorder::quits(), 1);
 }
+
+// ---- "Add to chat" and "Add to notes" from a reply's selection popup ----
+
+/// Draws `chat` in its own window (the chat listens to its transcript once it is drawn) and
+/// returns the visual context.
+fn draw_chat<'a>(
+    chat: &gpui::Entity<crate::conversation::Conversation>,
+    cx: &'a mut TestAppContext,
+) -> &'a mut VisualTestContext {
+    let chat = chat.clone();
+    let window = cx.update(|cx| {
+        cx.open_window(Default::default(), |_, _| chat.clone())
+            .unwrap()
+    });
+    let visual = VisualTestContext::from_window(window.into(), cx).into_mut();
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    visual
+}
+
+#[gpui::test]
+fn add_to_chat_from_a_chief_reply_fills_the_chiefs_composer(cx: &mut TestAppContext) {
+    let w = world(cx, "claude");
+    let chat = cx.update(|cx| w.manager.read(cx).chief_chat().unwrap().clone());
+    let visual = draw_chat(&chat, cx);
+    let transcript = visual.update(|_, cx| chat.read(cx).transcript.clone());
+    transcript.update(visual, |t, cx| {
+        t.quote_selection_for_test("Ngân nguyệt says", cx)
+    });
+    visual.run_until_parked();
+    visual.update(|_, cx| {
+        let text = chat.read(cx).input.read(cx).content.to_string();
+        assert!(text.contains("Ngân nguyệt says"), "composer: {text:?}");
+    });
+}
+
+#[gpui::test]
+fn add_to_chat_from_a_mono_reply_fills_that_monos_composer(cx: &mut TestAppContext) {
+    let w = world(cx, "claude");
+    let mono = w.mono.clone();
+    w.manager.update(cx, |m, cx| m.ensure_chat_for(&mono, cx));
+    cx.run_until_parked();
+    let chat = cx.update(|cx| w.manager.read(cx).open_chat(&mono).unwrap());
+    let visual = draw_chat(&chat, cx);
+    let transcript = visual.update(|_, cx| chat.read(cx).transcript.clone());
+    transcript.update(visual, |t, cx| t.quote_selection_for_test("from Atlas", cx));
+    visual.run_until_parked();
+    visual.update(|_, cx| {
+        let text = chat.read(cx).input.read(cx).content.to_string();
+        assert!(text.contains("from Atlas"), "composer: {text:?}");
+    });
+}
+
+#[gpui::test]
+fn add_to_notes_from_a_chief_reply_saves_a_note(cx: &mut TestAppContext) {
+    let w = world(cx, "claude");
+    let chat = cx.update(|cx| w.manager.read(cx).chief_chat().unwrap().clone());
+    let visual = draw_chat(&chat, cx);
+    let transcript = visual.update(|_, cx| chat.read(cx).transcript.clone());
+    transcript.update(visual, |_, cx| {
+        cx.emit(crate::response_actions::Request::SaveNote {
+            turn: 0,
+            text: "keep this".into(),
+            selection: true,
+        })
+    });
+    visual.run_until_parked();
+    let notes = locked(&w.store).unwrap().notes().unwrap();
+    assert!(notes.iter().any(|n| n.body == "keep this"), "{notes:?}");
+}

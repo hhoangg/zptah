@@ -108,6 +108,18 @@ impl TranscriptView {
             Some((row.key, self.messages[row.message].start, text))
         })
     }
+    /// "Add to chat": the chat that owns this transcript puts the text in its own composer.
+    /// One request for every chat kind (session, Mono, Chief, floating panel), so no owner
+    /// has to subscribe to a kind-specific event for the click to land.
+    pub(super) fn quote_selection(&mut self, text: String, cx: &mut Context<Self>) {
+        cx.emit(ResponseRequest::QuoteSelection { text });
+        self.selection.clear();
+        cx.notify();
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn quote_selection_for_test(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.quote_selection(text.to_owned(), cx)
+    }
     pub(super) fn selected_text(&self) -> Option<String> {
         self.selection.text_of(self.selectable_rows())
     }
@@ -193,17 +205,8 @@ impl TranscriptView {
             .when(quote, |d| {
                 d.child(
                     button("selection-chat", "Add to chat", "comment-add").on_click(cx.listener(
-                        move |this, _, window, cx| {
-                            if this.mono {
-                                cx.emit(MonoResponseAction::Quote {
-                                    text: text.clone(),
-                                    window: window.window_handle(),
-                                })
-                            } else {
-                                cx.emit(ResponseRequest::QuoteSelection { text: text.clone() })
-                            }
-                            this.selection.clear();
-                            cx.notify();
+                        move |this, _, _, cx| {
+                            this.quote_selection(text.clone(), cx);
                         },
                     )),
                 )
