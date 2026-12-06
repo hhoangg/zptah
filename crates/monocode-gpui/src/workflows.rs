@@ -45,6 +45,7 @@ pub(crate) mod schedule {
     #[cfg(test)]
     mod tests;
 }
+#[cfg(test)]
 pub(crate) mod events {
     #[allow(unused_imports)]
     use super::Workflows;

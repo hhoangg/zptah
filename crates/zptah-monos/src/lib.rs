@@ -23,7 +23,7 @@ pub(crate) use zptah_conversation::{
     sectioned_dialog, today, transcript, tui_session, usage_footer, workspace,
 };
 #[allow(unused_imports)]
-pub use zptah_widgets::{
+pub(crate) use zptah_widgets::{
     changes, cli_auth, cloud_start_view, codespace_pane, color_picker, diagram_viewer, diff_view,
     editor_syntax, explorer, file_editor, file_links, file_preview, fix_terminal,
     git_credential_panel, git_picker, git_status, history, html, image_lightbox, ink_field,
