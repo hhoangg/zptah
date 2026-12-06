@@ -158,8 +158,8 @@ impl SecretsView {
         self.snapshot = Some(snapshot);
     }
 
-    #[cfg(test)]
-    pub(crate) fn first_field_text(&self, cx: &gpui::App) -> String {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn first_field_text(&self, cx: &gpui::App) -> String {
         self.fields
             .first()
             .map(|(_, input)| input.read(cx).content.to_string())

@@ -1,6 +1,6 @@
 //! Port of src/features/settings/model/settings.ts: the pages, their rail
 //! groups and the index Settings search jumps through.
-pub(crate) use crate::prefs::Section;
+pub use crate::prefs::Section;
 
 pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
     (

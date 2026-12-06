@@ -13,7 +13,7 @@ use std::{path::PathBuf, sync::Arc};
 
 /// The native store, as Settings gets it from the shell. Equal while it is the same store.
 #[derive(Clone)]
-pub(crate) struct StoreHandle(pub Database);
+pub struct StoreHandle(pub Database);
 
 impl std::fmt::Debug for StoreHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -26,9 +26,9 @@ impl PartialEq for StoreHandle {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 struct Offline;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl DockerHub for Offline {
     fn exchange(
         &self,
@@ -41,7 +41,7 @@ impl DockerHub for Offline {
         ))
     }
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl SbxRunner for Offline {
     fn run(
         &self,
@@ -51,7 +51,7 @@ impl SbxRunner for Offline {
         Err("sbx is not installed".into())
     }
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl GhRunner for Offline {
     fn run(
         &self,
@@ -63,11 +63,11 @@ impl GhRunner for Offline {
 }
 
 /// Finds a program by name. Shared and `Send` so tests can give each window its own.
-pub(crate) type Resolver = Arc<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>;
+pub type Resolver = Arc<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>;
 
 /// The outside world of the Cloud page.
 #[derive(Clone)]
-pub(crate) struct CloudServices {
+pub struct CloudServices {
     /// Exchanges a Docker personal access token for an access token.
     pub hub: Arc<dyn DockerHub>,
     pub gh: Arc<dyn GhRunner>,
@@ -80,7 +80,7 @@ pub(crate) struct CloudServices {
 impl Global for CloudServices {}
 
 impl CloudServices {
-    #[cfg_attr(test, allow(dead_code))]
+    #[cfg_attr(any(test, feature = "test-support"), allow(dead_code))]
     pub(crate) fn system() -> Self {
         Self {
             hub: Arc::new(SystemDockerHub),
@@ -92,13 +92,13 @@ impl CloudServices {
     }
 
     /// The installed services, or the real ones (in tests, ones that reach nothing).
-    pub(crate) fn get(cx: &App) -> Self {
+    pub fn get(cx: &App) -> Self {
         cx.try_global::<Self>().cloned().unwrap_or_else(|| {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             {
                 Self::offline()
             }
-            #[cfg(not(test))]
+            #[cfg(not(any(test, feature = "test-support")))]
             {
                 Self::system()
             }
@@ -106,7 +106,7 @@ impl CloudServices {
     }
 
     /// Reaches nothing: the default in tests that install no fakes.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn offline() -> Self {
         Self {
             hub: Arc::new(Offline),

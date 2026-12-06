@@ -184,14 +184,14 @@ impl SettingsView {
     }
     /// True while a worktree delete is running, so Settings must stay open to
     /// receive its result.
-    pub(crate) fn delete_in_flight(&self) -> bool {
+    pub fn delete_in_flight(&self) -> bool {
         self.management.as_ref().is_some_and(|e| {
             e.busy && matches!(e.target, Target::DeleteTree(_) | Target::DeleteTrees(_))
         })
     }
     /// Starts deleting `path` as the Delete button would, for tests in other modules.
-    #[cfg(test)]
-    pub(crate) fn start_delete_for_test(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn start_delete_for_test(
         &mut self,
         path: &str,
         window: &mut Window,
@@ -248,7 +248,7 @@ impl SettingsView {
     }
     /// `path` is the worktree a delete result is about; results of other
     /// actions pass `None`. A result that does not match the open form is ignored.
-    pub(crate) fn management_finished(
+    pub fn management_finished(
         &mut self,
         result: Result<(), String>,
         path: Option<&str>,

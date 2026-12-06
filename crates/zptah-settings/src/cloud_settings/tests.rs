@@ -21,7 +21,7 @@ use std::{
     },
 };
 
-pub(crate) const JWT: &str = "jwt-secret-value-0123456789";
+pub const JWT: &str = "jwt-secret-value-0123456789";
 const OAUTH: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 const AUTH_OK: &str = "github.com\n  \u{2713} Logged in to github.com account octo (keyring)\n  - Token scopes: 'codespace', 'repo'\n";
 const MACHINES: &str = r#"{"total_count":3,"machines":[
@@ -29,14 +29,14 @@ const MACHINES: &str = r#"{"total_count":3,"machines":[
  {"name":"standardLinux32gb","display_name":"4-core, 16 GB","operating_system":"linux","storage_in_bytes":34359738368,"memory_in_bytes":17179869184,"cpus":4},
  {"name":"premiumLinux","display_name":"8-core, 32 GB","operating_system":"linux","storage_in_bytes":68719476736,"memory_in_bytes":34359738368,"cpus":8}]}"#;
 
-pub(crate) struct FakeGh {
+pub struct FakeGh {
     /// Listing machine types fails while set.
     machines_fail: AtomicBool,
     /// `gh secret set` fails while set.
     secret_fail: AtomicBool,
-    pub(crate) calls: Mutex<Vec<Vec<String>>>,
+    pub calls: Mutex<Vec<Vec<String>>>,
     /// `(key, stdin)` of every `gh secret set`.
-    pub(crate) secret_sets: Mutex<Vec<(String, String)>>,
+    pub secret_sets: Mutex<Vec<(String, String)>>,
 }
 impl FakeGh {
     fn new(machines_fail: bool) -> Arc<Self> {
@@ -48,7 +48,7 @@ impl FakeGh {
         })
     }
 
-    pub(crate) fn secret_calls(&self) -> usize {
+    pub fn secret_calls(&self) -> usize {
         self.calls
             .lock()
             .unwrap()
@@ -142,7 +142,7 @@ impl GitRunner for FakeGit {
     }
 }
 
-pub(crate) fn https_origin(_: &Path) -> Option<String> {
+pub fn https_origin(_: &Path) -> Option<String> {
     Some("https://github.com/acme/alpha.git".into())
 }
 fn ssh_origin(_: &Path) -> Option<String> {
@@ -186,12 +186,12 @@ impl Drop for Scratch {
     }
 }
 
-pub(crate) struct Fixture {
+pub struct Fixture {
     _data: Scratch,
     home: Scratch,
     pub(crate) project_dir: Scratch,
-    pub(crate) store: Database,
-    pub(crate) gh: Arc<FakeGh>,
+    pub store: Database,
+    pub gh: Arc<FakeGh>,
     pub(crate) sbx: Arc<FakeSbx>,
     pub(crate) git: Arc<FakeGit>,
 }
@@ -201,7 +201,8 @@ pub(crate) fn project_of(fixture: &Fixture) -> String {
 }
 
 impl Fixture {
-    pub(crate) fn new() -> Self {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
         Self::with(false, true)
     }
 
@@ -232,7 +233,7 @@ impl Fixture {
         }
     }
 
-    pub(crate) fn env(&self, origin: fn(&Path) -> Option<String>) -> Env {
+    pub fn env(&self, origin: fn(&Path) -> Option<String>) -> Env {
         Env {
             gh: self.gh.clone(),
             sbx: self.sbx.clone(),

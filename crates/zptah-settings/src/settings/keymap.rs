@@ -8,7 +8,7 @@ struct Defaults {
     applied: HashMap<String, Option<String>>,
 }
 impl Global for Defaults {}
-pub(crate) fn apply(prefs: &Preferences, cx: &mut App) {
+pub fn apply(prefs: &Preferences, cx: &mut App) {
     if !cx.has_global::<Defaults>() {
         let bindings = cx.key_bindings().borrow().bindings().cloned().collect();
         cx.set_global(Defaults {

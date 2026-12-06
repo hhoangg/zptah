@@ -82,12 +82,12 @@ impl SettingsView {
 
     /// The web app dialogs, presented by Shell alongside the other window
     /// overlays so their scrim and centering cover the entire viewport.
-    pub(crate) fn mobile_overlay_open(&self) -> bool {
+    pub fn mobile_overlay_open(&self) -> bool {
         self.section == Section::Connections
             && (self.web_overlay_open() || self.peers_overlay_open())
     }
 
-    pub(crate) fn mobile_overlay(
+    pub fn mobile_overlay(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,

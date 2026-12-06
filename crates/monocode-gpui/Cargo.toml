@@ -19,6 +19,7 @@ zptah-widgets = { path = "../zptah-widgets" }
 zptah-contributors = { path = "../zptah-contributors" }
 zptah-conversation = { path = "../zptah-conversation" }
 zptah-monos = { path = "../zptah-monos" }
+zptah-settings = { path = "../zptah-settings" }
 serde.workspace = true
 serde_json.workspace = true
 monocode-core = { path = "../monocode-core" }
@@ -30,8 +31,6 @@ async-channel = "2"
 base64 = "0.22"
 libc = "0.2"
 notify = "8.2"
-# Settings → Mobile draws the pairing code from the module matrix.
-qrcode = { version = "0.14", default-features = false }
 
 [build-dependencies]
 embed-resource = "3"
@@ -43,6 +42,7 @@ zptah-widgets = { path = "../zptah-widgets", features = ["test-support"] }
 zptah-contributors = { path = "../zptah-contributors", features = ["test-support"] }
 zptah-conversation = { path = "../zptah-conversation", features = ["test-support"] }
 zptah-monos = { path = "../zptah-monos", features = ["test-support"] }
+zptah-settings = { path = "../zptah-settings", features = ["test-support"] }
 # The Docker sandbox secret seam returns `Zeroizing<String>`; the test fakes implement it.
 zeroize = "1"
 gpui = { package = "gpui-pre", version = "=0.3.9", default-features = false, features = ["test-support"] }
@@ -69,7 +69,7 @@ parking_lot = "0.12"
 # Experimental native builds resolve separately from the production Tauri app.
 [workspace]
 resolver = "2"
-members = [".", "../monocode-core", "../zptah-base", "../zptah-widgets", "../zptah-contributors", "../zptah-conversation", "../zptah-monos"]
+members = [".", "../monocode-core", "../zptah-base", "../zptah-widgets", "../zptah-contributors", "../zptah-conversation", "../zptah-monos", "../zptah-settings"]
 
 [workspace.package]
 version = "0.1.0"
@@ -148,4 +148,7 @@ debug = "line-tables-only"
 debug = "line-tables-only"
 
 [profile.native-dev.package.zptah-monos]
+debug = "line-tables-only"
+
+[profile.native-dev.package.zptah-settings]
 debug = "line-tables-only"
