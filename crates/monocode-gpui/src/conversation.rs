@@ -69,9 +69,8 @@ use gpui::{
 };
 #[cfg(test)]
 pub(crate) use mobile::MobileApproval;
-pub(crate) use mobile::MobilePending;
 pub(crate) use mobile::{
-    Waiting as MobileWaiting, mobile_access_modes, usage_state as mobile_usage_state,
+    MobilePending, Waiting as MobileWaiting, mobile_access_modes, usage_state as mobile_usage_state,
 };
 pub(crate) use mono::MonoRoute;
 pub(crate) use mono::QueueChanged as MonoQueueChanged;

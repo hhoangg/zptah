@@ -71,6 +71,7 @@
     "chrome": "zptah-base",
     "cloud_checks": "zptah-base",
     "cloud_dialog_ui": "zptah-base",
+    "cloud_fixtures": "zptah-base",
     "cloud_kit_ui": "zptah-base",
     "cloud_mark": "zptah-base",
     "cloud_presets": "zptah-base",

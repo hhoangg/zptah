@@ -99,7 +99,7 @@ pub const CONTROLS_WIDTH: f32 = 106.;
 /// draws the window controls. Test windows keep the captionless geometry
 /// that Linux tests get from server decorations.
 #[cfg(target_os = "windows")]
-pub const WINDOWS_CONTROLS: bool = cfg!(not(test));
+pub const WINDOWS_CONTROLS: bool = cfg!(not(any(test, feature = "test-support")));
 
 pub fn client_controls_width(window: &Window) -> f32 {
     #[cfg(target_os = "linux")]

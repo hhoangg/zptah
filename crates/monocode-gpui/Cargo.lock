@@ -9438,6 +9438,7 @@ dependencies = [
  "similar",
  "syntect",
  "unicode-segmentation",
+ "zeroize",
 ]
 
 [[package]]
