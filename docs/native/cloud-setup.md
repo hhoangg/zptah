@@ -13,7 +13,7 @@ Before this change, cloud configuration was spread over four places with differe
 | --- | --- | --- |
 | Codespaces setup dialog | `crates/monocode-gpui/src/codespaces_dialog.rs` | GitHub user Codespaces secrets only (`CLAUDE_CODE_OAUTH_TOKEN` through `claude setup-token`). Nothing stored locally; machine `basicLinux32gb`, idle timeout 30 minutes and retention 72 hours were hard-coded in `crates/monocode-core/src/codespaces.rs`. |
 | Docker Sandbox setup dialog | `crates/monocode-gpui/src/docker_dialog.rs` | Repo URL, base branch, devcontainer path, Git credential, Claude account, compute, runtime limit (`DockerProjectConfig`, setting `docker-sandbox-projects.v1`). |
-| Settings > Cloud | `crates/monocode-gpui/src/settings/pages/cloud.rs` | The Claude setup kit. |
+| Settings > Cloud | `crates/zptah-settings/src/settings/pages/cloud.rs` | The Claude setup kit. |
 | Composer RUN ON CLOUD | `conversation/cloud_target.rs`, `conversation/cloud_panel.rs` | Per-session overrides; rows differ per backend and overrides are not marked. |
 
 A codespace could not use an app Claude account. `sbx login` is one Docker account per

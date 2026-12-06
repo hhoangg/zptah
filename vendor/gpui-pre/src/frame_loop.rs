@@ -141,6 +141,6 @@ impl FrameLoop {
     }
 }
 
-// The unit tests live in `crates/monocode-gpui/src/frame_loop_tests.rs`: this
+// The unit tests live in `crates/zptah-shell/src/frame_loop_tests.rs`: this
 // vendored crate's own test target does not build (its dev dependencies are
 // not vendored), so they run through the app crate against the public API.
