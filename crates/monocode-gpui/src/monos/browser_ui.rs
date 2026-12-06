@@ -11,7 +11,7 @@ use crate::{
     popover::{ChoiceEvent, Choices, Popover},
 };
 use gpui::{Div, Stateful};
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 use monocode_core::mono::browser::ardia;
 use monocode_core::mono::browser::ardia::{ArdiaProfile, Readiness, Report};
 use monocode_core::mono::browser::copy;
@@ -151,9 +151,9 @@ pub(super) trait BrowserOps: Send + Sync {
     /// Non-blocking, safe on the UI thread.
     fn stop_browser(&self, mono_id: &str, conversation: i64);
 }
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 struct RealOps;
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 impl BrowserOps for RealOps {
     fn ardia_report(&self, profile: &str) -> Report {
         ardia::controller().report(profile)
@@ -190,9 +190,9 @@ impl BrowserOps for RealOps {
 
 /// What tests get until they install their own: Ardia closed, nothing to start or quit, and never
 /// a look at the real app.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 struct InertOps;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl BrowserOps for InertOps {
     fn ardia_report(&self, _profile: &str) -> Report {
         Report {
@@ -227,11 +227,11 @@ impl BrowserOps for InertOps {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn default_ops() -> Arc<dyn BrowserOps> {
     Arc::new(InertOps)
 }
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 fn default_ops() -> Arc<dyn BrowserOps> {
     Arc::new(RealOps)
 }
@@ -264,15 +264,15 @@ impl BrowserUi {
             remote_profiles: Vec::new(),
         }
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn use_fakes(&mut self, ops: Arc<dyn BrowserOps>) {
         self.ops = ops;
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn select_is_open(&self) -> bool {
         self.select.is_some()
     }

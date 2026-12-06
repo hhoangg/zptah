@@ -300,7 +300,7 @@ impl ChiefSettings {
     /// effort list fills in once it is known. Never starts a provider CLI in tests or while the
     /// Chief is off.
     fn discover(&mut self, cx: &mut Context<Self>) {
-        if cfg!(test) || !self.monos.read(cx).chief_enabled() {
+        if cfg!(any(test, feature = "test-support")) || !self.monos.read(cx).chief_enabled() {
             return;
         }
         let kind = self.monos.read(cx).chief_kind();

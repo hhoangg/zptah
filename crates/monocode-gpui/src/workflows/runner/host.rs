@@ -34,7 +34,7 @@ const NO_TURN_POLLS: u32 = 60;
 
 /// A probe that finds every harness installed and lists no models, so a harness is never
 /// refused; what a test wants refused it says itself.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn trusting_probe(_: Kind, _: &str) -> monocode_core::mono::workflows::models::Probe {
     monocode_core::mono::workflows::models::Probe {
         installed: true,
@@ -45,7 +45,7 @@ pub(crate) fn trusting_probe(_: Kind, _: &str) -> monocode_core::mono::workflows
 
 /// Requirements are all found, so a test never reaches a real CLI, login shell or MCP server;
 /// what a test wants missing it says itself.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn trusting_preflight(
     w: &monocode_core::mono::workflows::model::Workflow,
 ) -> monocode_core::mono::workflows::preflight::Preflight {
@@ -77,7 +77,7 @@ pub(crate) struct Live {
     /// The banner of each session a "Wait for me" step waits on, by local id.
     pub(in crate::workflows) waits: HashMap<i64, crate::workflows::WaitBanner>,
     /// The "needs you" notices raised, for tests.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) needs_you: Vec<(i64, String)>,
 }
 
@@ -89,13 +89,13 @@ impl Live {
             ids: HashMap::new(),
             tui: HashMap::new(),
             waits: HashMap::new(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             needs_you: Vec::new(),
         }
     }
 
     /// What is still kept for sessions.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn kept(&self) -> usize {
         self.watches.len() + self.wakers.len() + self.ids.len() + self.tui.len() + self.waits.len()
     }
@@ -507,9 +507,9 @@ impl WorkflowHost for AppHost {
         Box::pin(async move {
             let (tx, rx) = bounded(1);
             let started = workflows.update(&mut cx, |w, cx| {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 let draft = w.probes().draft_sessions && req.target.is_none();
-                #[cfg(not(test))]
+                #[cfg(not(any(test, feature = "test-support")))]
                 let draft = false;
                 w.workflow_session(req, draft, tx, cx)
             });

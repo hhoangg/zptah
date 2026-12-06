@@ -289,24 +289,24 @@ impl GraphCanvas {
     }
 
     /// The cards that have a focus handle.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::monos) fn focus_ids(&self) -> Vec<String> {
         let mut ids: Vec<String> = self.focus.keys().cloned().collect();
         ids.sort();
         ids
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::monos) fn card_focus(&self, id: &str) -> Option<FocusHandle> {
         self.focus.get(id).cloned()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::monos) fn dragging_node(&self) -> bool {
         self.node_drag.is_some()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::monos) fn connecting(&self) -> bool {
         self.connection.is_some()
     }
@@ -318,13 +318,13 @@ impl GraphCanvas {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::monos) fn view(&self) -> Viewport {
         self.view
     }
 
     /// The scene being drawn.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::monos) fn scene(&self) -> &Scene {
         &self.scene
     }
@@ -743,7 +743,7 @@ impl GraphCanvas {
 
 impl Render for GraphCanvas {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         super::super::perf_counters::bump(super::super::perf_counters::Counter::CanvasRender);
         self.fit_if_needed();
         let ready =

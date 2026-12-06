@@ -47,6 +47,8 @@ mod api;
 pub(in crate::workflows) mod host;
 mod instances;
 mod sync;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod test_support;
 #[cfg(test)]
 mod tests;
 mod text;
@@ -54,7 +56,7 @@ mod text;
 pub(crate) use api::*;
 pub(crate) use host::Live;
 pub(in crate::workflows) use host::model_harness;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use host::{trusting_preflight, trusting_probe};
 use text::{cap_map, cap_string, clip, utf16_tail};
 

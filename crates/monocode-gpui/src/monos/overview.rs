@@ -59,7 +59,7 @@ impl Overview {
         cx.notify();
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn elapsed(&mut self, elapsed: std::time::Duration, cx: &mut Context<Self>) {
         self.stack.elapsed(elapsed);
         cx.notify();

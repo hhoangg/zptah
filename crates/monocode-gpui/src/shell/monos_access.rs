@@ -459,12 +459,12 @@ impl ShellAccess for ShellLink {
         self.0
             .update(cx, |shell, cx| shell.settle_mono_focus(window, cx))
     }
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "macos", test, feature = "test-support"))]
     fn request_quit(&self, window: &mut Window, cx: &mut App) -> gpui::Result<()> {
         self.0
             .update(cx, |shell, cx| shell.request_quit(window, cx))
     }
-    #[cfg(all(target_os = "macos", not(test)))]
+    #[cfg(all(target_os = "macos", not(any(test, feature = "test-support"))))]
     fn mono_quick_compose(&self, window: &mut Window, cx: &mut App) -> gpui::Result<()> {
         self.0
             .update(cx, |shell, cx| shell.mono_quick_compose(window, cx))

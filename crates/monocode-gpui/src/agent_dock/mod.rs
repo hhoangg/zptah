@@ -245,17 +245,17 @@ impl AgentDock {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn window(&self) -> Option<WindowHandle<DockView>> {
         self.window
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn main_display(&self) -> Option<gpui::DisplayId> {
         self.main_display
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn presentation(&self) -> &DockPresentation {
         &self.presentation
     }
@@ -1170,17 +1170,17 @@ impl AgentDock {
     /// Drops the dock's place, as before the first display sync. On macOS the
     /// dock window is real and gets a place, on Linux it never does, so tests
     /// of the no-place path clear it to behave the same on both.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn clear_geometry_for_test(&mut self) {
         self.geometry = None;
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn set_scroll_for_test(&mut self, offset_y: f32) {
         self.scroll.set_offset(point(px(0.), px(offset_y)));
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn set_geometry_for_test(&mut self, dock: Rect, work: Rect, edge: Edge) {
         self.geometry = Some(Geometry {
             dock,
@@ -1192,7 +1192,7 @@ impl AgentDock {
     }
 
     /// Steps the panel animation by `dt` seconds, as the driver would.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn advance_for_test(&mut self, dt: f32, cx: &mut Context<Self>) -> Option<Frame> {
         self.advance_by(dt, cx).map(|step| {
             apply_step(&step, cx);
@@ -1202,7 +1202,7 @@ impl AgentDock {
 
     /// Like `advance_for_test`, also telling whether the step carries the
     /// panel's window (it must, for the alpha to be restored).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn advance_step_for_test(
         &mut self,
         dt: f32,
@@ -1214,12 +1214,12 @@ impl AgentDock {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn drive_generation(&self) -> u64 {
         self.drive_gen
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn step_for_test(
         &mut self,
         generation: u64,
@@ -1229,12 +1229,12 @@ impl AgentDock {
         self.step(generation, now, cx).map(|step| step.frame)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn reset_panel_for_test(&mut self, cx: &mut Context<Self>) {
         self.reset_panel(cx);
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn panel_direction(&self) -> Option<Direction> {
         self.panel.as_ref().map(|open| open.motion.direction())
     }

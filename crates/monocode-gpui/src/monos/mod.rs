@@ -103,7 +103,7 @@ mod reset;
 mod scheduler;
 mod search;
 pub(crate) mod shell_access;
-#[cfg(all(target_os = "macos", not(test)))]
+#[cfg(all(target_os = "macos", not(any(test, feature = "test-support"))))]
 mod status;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -205,20 +205,20 @@ struct RunningHabit {
     stop: Option<habit_stop::StopMode>,
 }
 /// What the registered Mono shortcuts were built from.
-#[cfg(all(target_os = "macos", not(test)))]
+#[cfg(all(target_os = "macos", not(any(test, feature = "test-support"))))]
 struct HotkeyState {
     monos: bool,
     pref: Option<Option<String>>,
     ids: Vec<String>,
 }
 pub(crate) struct Monos {
-    #[cfg(all(target_os = "macos", not(test)))]
+    #[cfg(all(target_os = "macos", not(any(test, feature = "test-support"))))]
     status: Option<status::Status>,
-    #[cfg(all(target_os = "macos", not(test)))]
+    #[cfg(all(target_os = "macos", not(any(test, feature = "test-support"))))]
     hotkey_registrations: Vec<crate::global_hotkey::Registration>,
-    #[cfg(all(target_os = "macos", not(test)))]
+    #[cfg(all(target_os = "macos", not(any(test, feature = "test-support"))))]
     hotkey_state: Option<HotkeyState>,
-    #[cfg(all(target_os = "macos", not(test)))]
+    #[cfg(all(target_os = "macos", not(any(test, feature = "test-support"))))]
     hotkey_task: Option<gpui::Task<()>>,
     /// Why the Mono shortcuts could not be registered, for Keybindings.
     pub(crate) hotkey_error: Option<String>,
@@ -323,7 +323,7 @@ pub(crate) struct Monos {
     /// accounts and models the cached view does not otherwise observe.
     accounts_watch: Option<Subscription>,
     /// Times the view rendered, to tell a cached reuse from a redraw.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     renders: usize,
     /// The wall-clock minute of the last tick that woke the view, so on-screen
     /// times still move on while nothing else changes.
@@ -375,9 +375,9 @@ pub(crate) struct Monos {
     /// The display of the main window, kept so a dock started from Settings or
     /// the tray (not from a render) still follows it.
     dock_main_display: Option<gpui::DisplayId>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     dispatch_calls: usize,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     dispatch_limit: Option<usize>,
     inflight: HashMap<String, Message>,
     /// Each chat's provider, model and account as last seen: a change retries the user's
@@ -427,7 +427,7 @@ impl EventEmitter<AgentDockToggled> for Monos {}
 impl EventEmitter<AgentDockMoved> for Monos {}
 impl EventEmitter<ChatOpened> for Monos {}
 impl Monos {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn observation_count(&self) -> usize {
         self.observations.len()
     }
@@ -501,14 +501,14 @@ impl Monos {
         let main = self.dock_main_display?;
         ids.iter().position(|d| *d == main).map(|i| i as u32)
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn set_dock_main_display_for_test(&mut self, id: Option<gpui::DisplayId>) {
         self.dock_main_display = id;
     }
     /// The tray item: only asks for the flipped preference. The shell stores it
     /// (the same path as the Settings switch), pushes it to Settings and back
     /// to `set_preferences`, which starts or stops the dock.
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "macos", test, feature = "test-support"))]
     pub(crate) fn toggle_agent_dock(&mut self, cx: &mut Context<Self>) {
         let on = self.prefs.dock.toggled();
         cx.emit(AgentDockToggled(on));
@@ -524,7 +524,7 @@ impl Monos {
     }
     /// The tray's Quit: the window's own quit path, so busy terminals and unsaved
     /// files are asked about. The window is shown first so the dialog is seen.
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "macos", test, feature = "test-support"))]
     pub(crate) fn request_quit(&mut self, cx: &mut Context<Self>) {
         let (Some(handle), true) = (self.parent_window, self.owner.is_alive()) else {
             crate::app_control::quit(cx);
@@ -543,7 +543,7 @@ impl Monos {
         });
     }
     /// The shortcut key equivalents the tray shows, one per Mono.
-    #[cfg(all(target_os = "macos", not(test)))]
+    #[cfg(all(target_os = "macos", not(any(test, feature = "test-support"))))]
     fn hotkey_modifiers(&self) -> Option<String> {
         if !self.prefs.monos {
             return None;
@@ -551,7 +551,7 @@ impl Monos {
         hotkeys::modifiers(&self.prefs.keybindings)
     }
     /// Pressing a Mono's shortcut: hides the panel showing it, else opens it.
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "macos", test, feature = "test-support"))]
     pub(super) fn toggle_floating(&mut self, id: String, cx: &mut Context<Self>) {
         match hotkeys::press(self.floating_shows(&id, cx)) {
             hotkeys::Press::Hide => self.hide_floating(&id, cx),
@@ -560,7 +560,7 @@ impl Monos {
     }
     /// Registers the system-wide shortcuts for the first nine Monos, whether or
     /// not the menu bar icon is on. Runs again only when they would change.
-    #[cfg(all(target_os = "macos", not(test)))]
+    #[cfg(all(target_os = "macos", not(any(test, feature = "test-support"))))]
     fn sync_hotkeys(&mut self, cx: &mut Context<Self>) {
         // Runs on every render of the shell, so compare without allocating.
         let ids = || {
@@ -621,7 +621,7 @@ impl Monos {
         }
     }
     fn sync_status(&mut self, _cx: &mut Context<Self>) {
-        #[cfg(all(target_os = "macos", not(test)))]
+        #[cfg(all(target_os = "macos", not(any(test, feature = "test-support"))))]
         {
             self.sync_hotkeys(_cx);
             if !self.prefs.mono_menu_bar_icon {
@@ -783,13 +783,13 @@ impl Monos {
         };
         let store_for_peers = store.clone();
         let mut this = Self {
-            #[cfg(all(target_os = "macos", not(test)))]
+            #[cfg(all(target_os = "macos", not(any(test, feature = "test-support"))))]
             status: None,
-            #[cfg(all(target_os = "macos", not(test)))]
+            #[cfg(all(target_os = "macos", not(any(test, feature = "test-support"))))]
             hotkey_registrations: Vec::new(),
-            #[cfg(all(target_os = "macos", not(test)))]
+            #[cfg(all(target_os = "macos", not(any(test, feature = "test-support"))))]
             hotkey_state: None,
-            #[cfg(all(target_os = "macos", not(test)))]
+            #[cfg(all(target_os = "macos", not(any(test, feature = "test-support"))))]
             hotkey_task: None,
             hotkey_error: None,
             parent_window: None,
@@ -868,7 +868,7 @@ impl Monos {
             html_documents: HashMap::new(),
             suppress_html: false,
             accounts_watch: None,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             renders: 0,
             last_tick_minute: 0,
             last_fingerprint: 0,
@@ -899,9 +899,9 @@ impl Monos {
             dock_panel_request: None,
             dock_launch: Default::default(),
             dock_main_display: None,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             dispatch_calls: 0,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             dispatch_limit: None,
             inflight: HashMap::new(),
             routes: HashMap::new(),
@@ -998,7 +998,7 @@ impl Monos {
             self.active = None;
         }
         // Try again after a failed registration, whatever changed.
-        #[cfg(all(target_os = "macos", not(test)))]
+        #[cfg(all(target_os = "macos", not(any(test, feature = "test-support"))))]
         if self.hotkey_error.is_some() {
             self.hotkey_state = None;
         }
@@ -1804,7 +1804,7 @@ impl Monos {
             return;
         };
         let busy = view.read(cx).busy;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         {
             if let Some(limit) = self.dispatch_limit {
                 self.dispatch_calls += 1;
@@ -2513,7 +2513,7 @@ impl Monos {
 }
 impl gpui::Render for Monos {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         {
             self.renders += 1;
         }

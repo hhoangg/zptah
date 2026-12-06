@@ -248,7 +248,7 @@ impl Monos {
     }
 
     /// Opens the Run dialog of `w` as a click on Run would.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn open_gate_for_test(&mut self, w: Workflow, cx: &mut Context<Self>) -> bool {
         let id = w.id.clone();
         self.wf.open = true;

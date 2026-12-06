@@ -86,7 +86,7 @@ pub(in crate::monos) struct RoutedEdge {
     pub is_loop: bool,
     /// The sides of the source and of the target the link leaves and arrives by (read by the
     /// tests).
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
     pub sides: (Side, Side),
     /// Every candidate path crosses a card: the board draws the link in the error tone.
     pub crossed: bool,

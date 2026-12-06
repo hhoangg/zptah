@@ -403,7 +403,7 @@ pub(crate) struct Driver {
     /// install on every spring step. Cleared when the dock leaves the tuck.
     edge_failed: Option<WatchKey>,
     /// The poses `edge_sync` pushed to the window when it flipped the hidden edge.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) pushed: Vec<TuckPose>,
 }
 
@@ -639,7 +639,7 @@ impl AgentDock {
     /// Sends the current pose and frame to the window, deferred like the other
     /// window updates.
     fn push_pose(&mut self, cx: &mut Context<Self>) {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(pose) = self.tuck_pose() {
             self.autohide.pushed.push(pose);
         }
@@ -834,7 +834,7 @@ impl AgentDock {
         self.tuck_apply().map_or(Tick::Idle, Tick::Apply)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn autohide_phase(&self) -> Phase {
         self.autohide.state.phase()
     }

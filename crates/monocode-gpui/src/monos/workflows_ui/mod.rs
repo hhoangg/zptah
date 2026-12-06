@@ -50,7 +50,7 @@ mod list;
 pub(in crate::monos) mod page;
 #[cfg(test)]
 mod page_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod perf_counters;
 mod requirements;
 pub(in crate::monos) mod review;
@@ -219,7 +219,7 @@ pub(super) struct WorkflowsUi {
     /// The workflows being checked now.
     preflighting: HashSet<String>,
     /// How many times a run page built its state (a page sliding away must not add to it).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     run_opens: u32,
 }
 
@@ -450,7 +450,7 @@ impl Monos {
         done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         perf_counters::bump(perf_counters::Counter::HostTask);
         let mut host = self.workflow_store(cx);
         let task = cx

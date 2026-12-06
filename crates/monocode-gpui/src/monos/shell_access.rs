@@ -351,9 +351,9 @@ pub(crate) trait ShellAccess: 'static {
         cx: &mut App,
     ) -> gpui::Result<Result<Value, String>>;
     fn settle_mono_focus(&self, window: &mut Window, cx: &mut App) -> gpui::Result<()>;
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "macos", test, feature = "test-support"))]
     fn request_quit(&self, window: &mut Window, cx: &mut App) -> gpui::Result<()>;
-    #[cfg(all(target_os = "macos", not(test)))]
+    #[cfg(all(target_os = "macos", not(any(test, feature = "test-support"))))]
     fn mono_quick_compose(&self, window: &mut Window, cx: &mut App) -> gpui::Result<()>;
     /// Shows session `id`, as a click on it in the sidebar does.
     fn open(&self, id: i64, window: &mut Window, cx: &mut App) -> gpui::Result<()>;

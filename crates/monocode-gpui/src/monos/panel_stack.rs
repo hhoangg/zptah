@@ -169,7 +169,7 @@ impl PanelStack {
         frame
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn elapsed(&mut self, elapsed: std::time::Duration) {
         let start = Instant::now() - elapsed;
         self.base.start = Some(start);
