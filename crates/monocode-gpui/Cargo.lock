@@ -4090,33 +4090,10 @@ dependencies = [
 name = "monocode-gpui"
 version = "0.1.0"
 dependencies = [
- "async-channel",
- "base64 0.22.1",
- "block2 0.6.2",
- "chrono",
  "embed-resource",
  "gpui-pre",
- "gpui-pre-apple",
- "gpui-pre-macos",
- "gpui-pre-platform",
- "libc",
- "log",
  "mimalloc",
- "monocode-core",
- "notify",
- "objc2 0.6.4",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "parking_lot",
- "qrcode",
- "raw-window-handle",
- "serde",
- "serde_json",
- "zeroize",
- "zptah-base",
- "zptah-contributors",
- "zptah-conversation",
- "zptah-widgets",
+ "zptah-shell",
 ]
 
 [[package]]
@@ -9476,6 +9453,75 @@ dependencies = [
  "unicode-segmentation",
  "zeroize",
  "zptah-base",
+ "zptah-widgets",
+]
+
+[[package]]
+name = "zptah-monos"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "base64 0.22.1",
+ "block2 0.6.2",
+ "chrono",
+ "gpui-pre",
+ "gpui-pre-apple",
+ "log",
+ "monocode-core",
+ "objc2 0.6.4",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "serde",
+ "serde_json",
+ "zptah-base",
+ "zptah-conversation",
+ "zptah-widgets",
+]
+
+[[package]]
+name = "zptah-settings"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "chrono",
+ "gpui-pre",
+ "gpui-pre-apple",
+ "log",
+ "monocode-core",
+ "qrcode",
+ "serde_json",
+ "zptah-base",
+ "zptah-conversation",
+ "zptah-widgets",
+]
+
+[[package]]
+name = "zptah-shell"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "base64 0.22.1",
+ "block2 0.6.2",
+ "chrono",
+ "gpui-pre",
+ "gpui-pre-apple",
+ "gpui-pre-macos",
+ "gpui-pre-platform",
+ "libc",
+ "log",
+ "monocode-core",
+ "objc2 0.6.4",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "parking_lot",
+ "raw-window-handle",
+ "serde",
+ "serde_json",
+ "zptah-base",
+ "zptah-contributors",
+ "zptah-conversation",
+ "zptah-monos",
+ "zptah-settings",
  "zptah-widgets",
 ]
 

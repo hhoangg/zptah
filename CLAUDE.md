@@ -87,11 +87,11 @@ installed zptah. Native Dev keeps its data in `~/Library/Application Support/zpt
 
 These rules are team-wide and come from measurement: one session spent about 468 minutes
 on about 240 cargo test runs because it re-ran tests after every small edit. Each run
-relinks the large `monocode-gpui` test binary (median 1.4 min, p90 4.1 min).
+relinks the large `zptah-shell` test binary (median 1.4 min, p90 4.1 min).
 
 - **Cheap loop while editing, one full pass at the end.** The native app is a set of crates in
-  one workspace: `monocode-gpui` (the app, still most of the code), `monocode-core` and the
-  `zptah-*` crates split out of it (`zptah-base`, `zptah-widgets`, `zptah-contributors` and `zptah-conversation` so far). Work one crate at a time, from
+  one workspace: `monocode-gpui` (the app binary: `main.rs` only, the package and binary name stay), `monocode-core` and the
+  `zptah-*` crates split out of it (`zptah-base`, `zptah-widgets`, `zptah-contributors`, `zptah-conversation`, `zptah-monos`, `zptah-settings` and `zptah-shell`, which holds the shell and the app wiring). Tests and clippy of the UI code run with `-p zptah-shell` (or the crate you touched); `-p monocode-gpui` is for building the binary. Work one crate at a time, from
   `crates/monocode-gpui`: after each edit run `cargo ncheck -p <crate>` (about 5 to 20 s per edit,
   against 70 to 90 s for clippy plus a test build plus `native:dev`). Make all the edits for a task
   first. Then run `cargo fmt`, `cargo nclippy -p <touched crates> --all-targets -- -D warnings` and
@@ -136,8 +136,8 @@ relinks the large `monocode-gpui` test binary (median 1.4 min, p90 4.1 min).
   `#[cfg_attr(not(target_os = "macos"), ignore = "<specific reason>")]` or
   `#[cfg(target_os = "macos")]`. Never weaken an assertion to make a test pass.
 - **Fix at the root, in the shared component.** Prefer the shared pieces (the modal dialog in
-  `crates/monocode-gpui/src/modal.rs`, the popover menus and choice selects in
-  `crates/monocode-gpui/src/popover.rs`, the one `sbx` runner in
+  `crates/zptah-base/src/modal.rs`, the popover menus and choice selects in
+  `crates/zptah-base/src/popover.rs`, the one `sbx` runner in
   `crates/monocode-core/src/sandboxes.rs`) so a fix reaches every caller. The first fix for the dialog
   input barrier went into individual dialogs and covered 2 of about 35.
 - **Review once per request.** Agents do one review per user request, not one per step. The

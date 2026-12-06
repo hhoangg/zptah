@@ -10,7 +10,14 @@ reference. What survives of `src/` is only what the remote Host imports and what
 | Location | Responsibility |
 | --- | --- |
 | `crates/monocode-core/` | Provider transports, persistence, accounts, Git/files, remote connections and shared services |
-| `crates/monocode-gpui/` | Native shell, composer, transcript, editor, settings and platform UI |
+| `crates/monocode-gpui/` | The thin app binary (`main.rs`, build script, assets, `actions.txt`) |
+| `crates/zptah-base/` | Lowest layer: preferences, theme, shared UI pieces and the `SettingsPages` registry |
+| `crates/zptah-widgets/` | Editor, terminal, markdown, review and the other reusable views |
+| `crates/zptah-contributors/` | Contributors view |
+| `crates/zptah-conversation/` | Composer, transcript, Today, inbox, notes and search |
+| `crates/zptah-monos/` | Monos, the Agent Dock, workflows, and the Monos, Chief and Agent Dock settings pages |
+| `crates/zptah-settings/` | Settings window and cloud settings; a sibling of `zptah-monos` that shows its pages through the registry |
+| `crates/zptah-shell/` | The shell and app wiring, above all the other `zptah-*` crates |
 | `crates/monocode-gpui/Cargo.toml` | Independent native Cargo workspace, profiles and dependency patches |
 | `scripts/dev-native.mjs` | Development build and manual restart runner |
 | `scripts/build-native.mjs` | Optimized build and macOS packaging |

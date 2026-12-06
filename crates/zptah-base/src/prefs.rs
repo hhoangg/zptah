@@ -5,6 +5,7 @@
 pub(crate) mod buttons;
 pub mod displays;
 pub mod dock;
+pub mod hotkeys;
 pub mod new_chat_choice;
 mod notification_rules;
 pub(crate) mod palettes;

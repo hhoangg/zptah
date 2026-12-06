@@ -1,5 +1,5 @@
 // A laid-out flow diagram (the native `visual.flow` node) in the shared viewer, drawn as React SVG elements from
-// data only: labels are text children, never markup. Mirrors paint_flow in crates/monocode-gpui/src/diagram_viewer.rs.
+// data only: labels are text children, never markup. Mirrors paint_flow in crates/zptah-widgets/src/diagram_viewer.rs.
 import { useMemo } from "react";
 import { alpha, useVisualColor } from "@/features/visuals/charts";
 import { DiagramViewer } from "./DiagramViewer";

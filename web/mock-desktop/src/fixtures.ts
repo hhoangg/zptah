@@ -28,6 +28,7 @@ import type { METHODS } from "@monoptah/protocol";
 import { MockTerminals } from "./terminal.ts";
 import { MENTION_MESSAGE, MentionError, mentionedFile } from "./mentioned.ts";
 import { MockTransfers } from "./transfer.ts";
+import { CloudRefusal, MockCloudSettings } from "./cloudSettings.ts";
 import { MockVisual } from "./visual.ts";
 import { workflowRuns, workflowsList } from "./workflows.ts";
 import type { z } from "zod";
@@ -202,6 +203,8 @@ export class MockWorld {
   /** The interactive visual of `sess-visual-controls` (`visual.dispatch`). */
   readonly visual = new MockVisual();
   readonly instances = new Map<string, CloudInstanceRecord>();
+  /** The desktop's Settings > Cloud (`cloudSettings.*`); never holds a token. */
+  readonly cloudSettings = new MockCloudSettings();
   /** Desktop app version and the newest version of the update feed; a test sets `latestVersion`. */
   appVersion: string;
   latestVersion: string;
@@ -1199,6 +1202,16 @@ function terminalsOf(ctx: HandlerContext): MockTerminals {
 
 const ACK = (sessionId?: string) => (sessionId === undefined ? {} : { sessionId });
 
+/** Turns the cloud settings' refusals into the desktop's error frames. */
+function cloudCall<T>(run: () => T): T {
+  try {
+    return run();
+  } catch (error) {
+    if (error instanceof CloudRefusal) throw new FixtureError(error.message, error.code);
+    throw error;
+  }
+}
+
 export const FIXTURE_HANDLERS: { [M in MethodName]: HandlerOf<M> } = {
   "conversation.read": (p, ctx) => {
     if (p.conversationId === CHIEF_CONVERSATION) chiefGuard(ctx, "read");
@@ -1562,6 +1575,10 @@ export const FIXTURE_HANDLERS: { [M in MethodName]: HandlerOf<M> } = {
   "terminal.close": (p, ctx) => terminalsOf(ctx).close(ctx.device.fingerprint, p),
   "desktop.updateStatus": (_p, { world }) => world.updateStatus(),
   "desktop.update": (p, { world }) => world.update(p.confirm === true),
+  "cloudSettings.get": (_p, { world }) => world.cloudSettings.state(),
+  "cloudSettings.update": (p, { world }) => cloudCall(() => world.cloudSettings.update(p)),
+  "cloudSettings.removePlan": (p, { world }) => cloudCall(() => world.cloudSettings.removePlan(p.accountId)),
+  "cloudSettings.removeAccount": (p, { world }) => cloudCall(() => world.cloudSettings.removeAccount(p.accountId, p.planId, p.deleteSandboxes)),
   "workflows.list": (_p, { world }) => workflowsList(world.now()),
   "workflows.runs": (p, { world }) => workflowRuns(p.workflowId, world.now(), [...world.sessions.keys()].filter((id) => !id.startsWith("mono:")).slice(0, 2)),
 };

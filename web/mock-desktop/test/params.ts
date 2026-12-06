@@ -80,6 +80,10 @@ export const SAMPLE_PARAMS: Record<MethodName, Record<string, unknown>> = {
   "terminal.close": { terminalId: "term-unknown" },
   "desktop.updateStatus": {},
   "desktop.update": {},
+  "cloudSettings.get": {},
+  "cloudSettings.update": { copyInstructions: false },
+  "cloudSettings.removePlan": { accountId: "da-bob" },
+  "cloudSettings.removeAccount": { accountId: "da-bob", planId: "plan-0", deleteSandboxes: false },
   "workflows.list": {},
   "workflows.runs": { workflowId: "wf-nightly" },
 };

@@ -191,7 +191,7 @@ workspaces drawer. The project menu no longer has a Cloud workspaces item.
   file pane, whatever folder that tab shows. Only a cloud session uses its own project, the local one
   it belongs to (its folder is `remote://…`). A window on a remote project that is not a cloud
   session of a local one shows no chip. One place decides this (`Shell::cloud_chip_project`,
-  `crates/monocode-gpui/src/shell.rs`) and runs whenever the tab, the app view or the project
+  `crates/zptah-shell/src/shell.rs`) and runs whenever the tab, the app view or the project
   changes.
 * **Warning colour** (the theme's warning amber) when any workspace has a concern:
   * **Failed**: the workspace is in a failed state;

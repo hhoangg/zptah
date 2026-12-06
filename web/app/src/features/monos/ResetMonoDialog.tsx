@@ -1,4 +1,4 @@
-// Reset a Mono's conversation, as the desktop app's Mono settings do (wording from crates/monocode-gpui/src/monos/reset.rs).
+// Reset a Mono's conversation, as the desktop app's Mono settings do (wording from crates/zptah-monos/src/monos/reset.rs).
 // A web device must prove a fresh passkey first: each confirm mints a single-use ticket at the Worker (a passkey prompt
 // when the server asks for one) and sends it with `mono.reset`. A retry is a new ticket, so a new command.
 import { useQueryClient } from "@tanstack/react-query";

@@ -27,3 +27,12 @@ export const updateStatusQuery = (desktopId: string, link: DesktopLink) =>
     staleTime: 0,
     retry: false,
   });
+
+/** Settings > Cloud of the desktop (`cloudSettings.get`): never holds a token. */
+export const cloudSettingsQuery = (desktopId: string, link: DesktopLink) =>
+  queryOptions({
+    queryKey: ["settings", "desktop", desktopId, "cloud"] as const,
+    queryFn: () => link.call("cloudSettings.get", {}),
+    staleTime: 0,
+    retry: false,
+  });

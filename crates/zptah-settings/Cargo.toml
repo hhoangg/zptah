@@ -1,0 +1,37 @@
+[package]
+name = "zptah-settings"
+workspace = "../monocode-gpui"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+publish = false
+
+[lib]
+doctest = false
+
+[features]
+# Test helpers and test-mode behavior that crates above this one rely on in their own tests.
+test-support = ["gpui/test-support", "monocode-core/test-support", "zptah-base/test-support", "zptah-widgets/test-support", "zptah-conversation/test-support"]
+
+[dependencies]
+zptah-base = { path = "../zptah-base" }
+zptah-widgets = { path = "../zptah-widgets" }
+zptah-conversation = { path = "../zptah-conversation" }
+serde_json.workspace = true
+monocode-core = { path = "../monocode-core" }
+gpui = { package = "gpui-pre", version = "=0.3.9", default-features = false }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+async-channel = "2"
+log = "0.4"
+# Settings → Mobile draws the pairing code from the module matrix.
+qrcode = { version = "0.14", default-features = false }
+
+[dev-dependencies]
+monocode-core = { path = "../monocode-core", features = ["test-support"] }
+zptah-base = { path = "../zptah-base", features = ["test-support"] }
+zptah-widgets = { path = "../zptah-widgets", features = ["test-support"] }
+zptah-conversation = { path = "../zptah-conversation", features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.9", default-features = false, features = ["test-support"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui_apple = { package = "gpui-pre-apple", version = "=0.3.9", features = ["test-support", "runtime_shaders", "font-kit"] }
