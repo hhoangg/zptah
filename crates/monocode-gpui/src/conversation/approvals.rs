@@ -149,7 +149,7 @@ mod tests {
         let summary = store.create("codex", "/tmp").unwrap();
         cx.update(|cx| {
             input::bind(cx);
-            cx.set_global(crate::settings::Preferences {
+            cx.set_global(crate::prefs::Preferences {
                 composer_mascot: false,
                 follow_up: "queue".into(),
                 ..Default::default()

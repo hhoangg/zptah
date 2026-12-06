@@ -9,7 +9,7 @@ fn replace_is_one_undo_and_autosave_formats_with_original_encoding(cx: &mut Test
     ));
     let original = "\u{feff}{\"word\":\"hello\",\"other\":\"hello\"}\r\n";
     std::fs::write(&path, original).unwrap();
-    cx.update(|cx| cx.set_global(crate::settings::Preferences::default()));
+    cx.update(|cx| cx.set_global(crate::prefs::Preferences::default()));
     let window = cx.update(|cx| {
         cx.open_window(Default::default(), |_, cx| {
             let git = cx
@@ -60,7 +60,7 @@ fn replace_is_one_undo_and_autosave_formats_with_original_encoding(cx: &mut Test
         })
         .unwrap();
     cx.run_until_parked();
-    cx.update(|cx| cx.update_global::<crate::settings::Preferences, _>(|p, _| p.autosave = true));
+    cx.update(|cx| cx.update_global::<crate::prefs::Preferences, _>(|p, _| p.autosave = true));
     cx.run_until_parked();
     cx.executor().advance_clock(Duration::from_millis(999));
     cx.run_until_parked();
@@ -85,7 +85,7 @@ fn autosave_refuses_external_edits_even_before_the_file_poll(cx: &mut TestAppCon
     ));
     std::fs::write(&path, "original\n").unwrap();
     cx.update(|cx| {
-        cx.set_global(crate::settings::Preferences {
+        cx.set_global(crate::prefs::Preferences {
             autosave: true,
             ..Default::default()
         })
@@ -124,7 +124,7 @@ fn saving_a_clean_file_still_applies_the_format_on_save_preference(cx: &mut Test
     let path =
         std::env::temp_dir().join(format!("monocode-clean-format-{}.json", std::process::id()));
     std::fs::write(&path, "{\"value\":1}").unwrap();
-    cx.update(|cx| cx.set_global(crate::settings::Preferences::default()));
+    cx.update(|cx| cx.set_global(crate::prefs::Preferences::default()));
     let window = cx.update(|cx| {
         cx.open_window(Default::default(), |_, cx| {
             let git = cx
@@ -170,7 +170,7 @@ mod blame {
     /// to `receive_blame`; `request_blame` never runs git under `cfg(test)`.
     fn shown(
         cx: &mut TestAppContext,
-        prefs: crate::settings::Preferences,
+        prefs: crate::prefs::Preferences,
     ) -> (gpui::WindowHandle<FileEditor>, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("monocode-blame-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -208,7 +208,7 @@ mod blame {
 
     #[gpui::test]
     fn an_answer_applies_only_to_the_request_and_document_it_was_for(cx: &mut TestAppContext) {
-        let (window, path) = shown(cx, crate::settings::Preferences::default());
+        let (window, path) = shown(cx, crate::prefs::Preferences::default());
         window
             .update(cx, |e, _, cx| {
                 let text = e.input.read(cx).content.clone();
@@ -249,7 +249,7 @@ mod blame {
 
     #[gpui::test]
     fn nothing_is_requested_when_hidden_or_when_both_modes_are_off(cx: &mut TestAppContext) {
-        let off = crate::settings::Preferences {
+        let off = crate::prefs::Preferences {
             editor_inline_blame: false,
             ..Default::default()
         };
@@ -260,7 +260,7 @@ mod blame {
                 e.request_blame(cx);
                 assert_eq!(e.blame_generation, start, "both modes off");
                 assert_eq!(e.input.read(cx).editor_blame_options(), (false, false));
-                cx.update_global::<crate::settings::Preferences, _>(|p, _| {
+                cx.update_global::<crate::prefs::Preferences, _>(|p, _| {
                     p.editor_blame_column = true
                 });
                 e.sync_blame(cx);
@@ -271,7 +271,7 @@ mod blame {
                 assert_eq!(e.blame_generation, start + 1, "hidden editors wait");
                 assert!(e.blame_stale);
                 e.visible = true;
-                cx.update_global::<crate::settings::Preferences, _>(|p, _| {
+                cx.update_global::<crate::prefs::Preferences, _>(|p, _| {
                     p.editor_blame_column = false
                 });
                 e.sync_blame(cx);
@@ -283,7 +283,7 @@ mod blame {
 
     #[gpui::test]
     fn the_defaults_are_inline_on_and_column_off(cx: &mut TestAppContext) {
-        let (window, path) = shown(cx, crate::settings::Preferences::default());
+        let (window, path) = shown(cx, crate::prefs::Preferences::default());
         window
             .update(cx, |e, _, cx| {
                 assert_eq!(e.input.read(cx).editor_blame_options(), (true, false));
@@ -294,7 +294,7 @@ mod blame {
 
     #[gpui::test]
     fn review_tabs_and_files_outside_the_project_have_no_blame(cx: &mut TestAppContext) {
-        let (window, path) = shown(cx, crate::settings::Preferences::default());
+        let (window, path) = shown(cx, crate::prefs::Preferences::default());
         window
             .update(cx, |e, _, cx| {
                 e.show_diff = true;
@@ -312,7 +312,7 @@ mod blame {
     fn a_hidden_editor_fetches_once_when_shown_and_not_when_nothing_changed(
         cx: &mut TestAppContext,
     ) {
-        let (window, path) = shown(cx, crate::settings::Preferences::default());
+        let (window, path) = shown(cx, crate::prefs::Preferences::default());
         window
             .update(cx, |e, _, cx| {
                 let text = e.input.read(cx).content.clone();
@@ -345,7 +345,7 @@ mod blame {
 fn hunk_actions_are_refused_while_a_cloud_session_is_in_view(cx: &mut TestAppContext) {
     let path = std::env::temp_dir().join(format!("monocode-gate-{}.txt", std::process::id()));
     std::fs::write(&path, "one\n").unwrap();
-    cx.update(|cx| cx.set_global(crate::settings::Preferences::default()));
+    cx.update(|cx| cx.set_global(crate::prefs::Preferences::default()));
     let window = cx.update(|cx| {
         cx.open_window(Default::default(), |_, cx| {
             let git = cx
@@ -373,7 +373,7 @@ fn hunk_actions_are_refused_while_a_cloud_session_is_in_view(cx: &mut TestAppCon
 /// machine's disk. A local file that fails to open still offers them.
 #[gpui::test]
 fn an_unreadable_remote_file_hides_open_externally_and_reveal(cx: &mut TestAppContext) {
-    cx.update(|cx| cx.set_global(crate::settings::Preferences::default()));
+    cx.update(|cx| cx.set_global(crate::prefs::Preferences::default()));
     let mut shown = Vec::new();
     for path in [
         "/nonexistent/monocode-missing.txt",
@@ -451,7 +451,7 @@ mod cloud_conflicts {
         document: TextDocument,
         io: conflict::FileIo,
     ) -> gpui::WindowHandle<FileEditor> {
-        cx.update(|cx| cx.set_global(crate::settings::Preferences::default()));
+        cx.update(|cx| cx.set_global(crate::prefs::Preferences::default()));
         let window = cx.update(|cx| {
             cx.open_window(Default::default(), |_, cx| {
                 let git = cx.new(|cx| {

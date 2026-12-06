@@ -145,7 +145,7 @@ impl Conversation {
     /// `invert` flips the preference, as Cmd+Enter does.
     pub(super) fn steers_follow_up(&self, invert: bool, cx: &gpui::App) -> bool {
         let prefers_steer = cx
-            .try_global::<crate::settings::Preferences>()
+            .try_global::<crate::prefs::Preferences>()
             .is_none_or(|prefs| prefs.follow_up == "steer");
         // Once the agent has answered and only background work is left, which
         // may never end (a dev server), queuing would park the message behind
@@ -260,7 +260,7 @@ impl Conversation {
         };
         if send {
             message.steer = cx
-                .try_global::<crate::settings::Preferences>()
+                .try_global::<crate::prefs::Preferences>()
                 .is_none_or(|prefs| prefs.follow_up == "steer")
                 && Kind::from_id(&self.summary.provider).can_steer();
             if !self.busy {
@@ -698,7 +698,7 @@ mod tests {
         let summary = store.create("codex", "/tmp").unwrap();
         cx.update(|cx| {
             input::bind(cx);
-            cx.set_global(crate::settings::Preferences {
+            cx.set_global(crate::prefs::Preferences {
                 follow_up: "queue".into(),
                 ..Default::default()
             });
@@ -968,7 +968,7 @@ mod tests {
     fn a_rejected_steer_keeps_its_text_for_retry(cx: &mut TestAppContext) {
         let window = conversation(cx);
         cx.update(|cx| {
-            cx.update_global::<crate::settings::Preferences, _>(|prefs, _| {
+            cx.update_global::<crate::prefs::Preferences, _>(|prefs, _| {
                 prefs.follow_up = "steer".into()
             });
         });
@@ -1001,7 +1001,7 @@ mod tests {
     fn alternate_send(cx: &mut TestAppContext, follow_up: &str, text: &str) -> bool {
         let window = conversation(cx);
         cx.update(|cx| {
-            cx.update_global::<crate::settings::Preferences, _>(|prefs, _| {
+            cx.update_global::<crate::prefs::Preferences, _>(|prefs, _| {
                 prefs.follow_up = follow_up.into()
             })
         });
@@ -1037,7 +1037,7 @@ mod tests {
         let window = conversation(cx);
         let action = |cx: &mut TestAppContext, follow_up: &str, alternate: bool| {
             cx.update(|cx| {
-                cx.update_global::<crate::settings::Preferences, _>(|prefs, _| {
+                cx.update_global::<crate::prefs::Preferences, _>(|prefs, _| {
                     prefs.follow_up = follow_up.into()
                 })
             });
@@ -1099,7 +1099,7 @@ mod tests {
     fn plain_steer_delivers_past_queued_message(cx: &mut TestAppContext) {
         let window = conversation(cx);
         cx.update(|cx| {
-            cx.update_global::<crate::settings::Preferences, _>(|prefs, _| {
+            cx.update_global::<crate::prefs::Preferences, _>(|prefs, _| {
                 prefs.follow_up = "steer".into()
             })
         });
@@ -1138,7 +1138,7 @@ mod tests {
         for (preference, expected) in [("steer", false), ("queue", true)] {
             let window = conversation(cx);
             cx.update(|cx| {
-                cx.update_global::<crate::settings::Preferences, _>(|prefs, _| {
+                cx.update_global::<crate::prefs::Preferences, _>(|prefs, _| {
                     prefs.follow_up = preference.into()
                 })
             });
@@ -1239,7 +1239,7 @@ mod tests {
     fn sending_a_saved_draft_preserves_the_new_composer(cx: &mut TestAppContext) {
         let window = conversation(cx);
         cx.update(|cx| {
-            cx.update_global::<crate::settings::Preferences, _>(|prefs, _| {
+            cx.update_global::<crate::prefs::Preferences, _>(|prefs, _| {
                 prefs.follow_up = "steer".into()
             })
         });

@@ -2992,7 +2992,7 @@ impl TranscriptView {
     }
     pub(crate) fn apply_preferences(
         &mut self,
-        p: &crate::settings::Preferences,
+        p: &crate::prefs::Preferences,
         cx: &mut Context<Self>,
     ) {
         let chat = p.transcript_layout == "chat" || self.mono;
@@ -9016,7 +9016,7 @@ mod scroll_tests {
             );
 
             view.apply_preferences(
-                &crate::settings::Preferences {
+                &crate::prefs::Preferences {
                     anchor_prompts: false,
                     ..Default::default()
                 },

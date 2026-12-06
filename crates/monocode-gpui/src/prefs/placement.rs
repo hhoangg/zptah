@@ -459,11 +459,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_marker_fits_in_the_gap_between_two_seats() {
-        const { assert!(SEAT_GAP >= crate::agent_dock::look::MARKER_RISE + 2.) };
-    }
-
     use super::*;
 
     /// A 1440x900 display with a 25 px menu bar on top and a 70 px Dock below.

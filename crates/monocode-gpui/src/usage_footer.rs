@@ -836,7 +836,7 @@ impl UsageFooter {
                         ),
                 )
                 .child(
-                    crate::settings::widgets::primary_button(
+                    crate::prefs::primary_button(
                         "switch-suggested-account",
                         "Switch account",
                         false,

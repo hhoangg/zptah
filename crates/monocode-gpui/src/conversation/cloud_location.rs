@@ -202,7 +202,7 @@ impl Conversation {
             located.sync_error.clone().unwrap_or_default()
         };
         let button = |id: &'static str, label: &'static str| {
-            crate::settings::widgets::secondary_button(
+            crate::prefs::secondary_button(
                 id,
                 label,
                 confirming && id == "cloud-reset-confirm",

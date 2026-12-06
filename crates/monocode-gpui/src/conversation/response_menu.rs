@@ -32,7 +32,7 @@ impl Conversation {
         self.make_response_menu(turn, kind, anchor.clone(), None, window, cx);
         let remote = self.is_remote().then(|| self.summary.cwd.clone());
         let hidden = cx
-            .try_global::<crate::settings::Preferences>()
+            .try_global::<crate::prefs::Preferences>()
             .map(|prefs| prefs.hidden_for(&self.summary.cwd))
             .unwrap_or_default();
         let work = cx.background_executor().spawn(async move {

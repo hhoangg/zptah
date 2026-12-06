@@ -17,18 +17,15 @@ mod management;
 mod model;
 mod notification_preferences;
 mod pages;
-mod palettes;
-mod preferences;
 mod skill_document;
 #[cfg(test)]
 mod web_app_tests;
-pub(crate) use palettes::{PALETTES, palette};
 pub(crate) mod widgets;
 
+pub(crate) use crate::prefs::{ModelChoice, Preferences, UI_SCALE_PERCENTS};
 pub(crate) use keymap::apply as apply_keybindings;
 pub(crate) use model::Section;
-pub(crate) use pages::{ACCENTS, command_shortcut, swatch};
-pub(crate) use preferences::{ModelChoice, Preferences, UI_SCALE_PERCENTS};
+pub(crate) use pages::command_shortcut;
 
 use crate::{
     input::{self, Input},

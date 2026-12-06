@@ -1274,7 +1274,7 @@ mod tests {
     fn warning_and_danger_darken_on_light_themes() {
         let dark = (warning_color(), danger_color());
         crate::theme::configure(
-            &crate::settings::Preferences {
+            &crate::prefs::Preferences {
                 theme: "light".into(),
                 ..Default::default()
             },

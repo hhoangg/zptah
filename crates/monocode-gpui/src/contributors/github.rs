@@ -689,7 +689,7 @@ impl GithubView {
         disabled: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let button = crate::settings::widgets::secondary_button(
+        let button = crate::prefs::secondary_button(
             SharedString::from(format!("{id}-action")),
             action,
             false,

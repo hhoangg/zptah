@@ -1,6 +1,6 @@
 //! Small building blocks the Cloud settings dialog and the Git credential panel share: hints,
 //! alerts, labelled fields and one-of-many rows. They carry no state of their own.
-use crate::{cloud_mark::CloudTip, input::Input, settings::widgets::secondary_button, theme::*};
+use crate::{cloud_mark::CloudTip, input::Input, prefs::secondary_button, theme::*};
 use gpui::{
     Div, Entity, FocusHandle, FontWeight, Role, SharedString, Stateful, div, prelude::*, px, rgb,
 };

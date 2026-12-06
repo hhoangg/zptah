@@ -5,8 +5,8 @@
 use super::*;
 use crate::{
     cloud_start_view::{CloudStartAction, CloudStartSnapshot, StartAction, StartPhase},
+    prefs::secondary_button,
     right_panel::{spinner, tabular},
-    settings::widgets::secondary_button,
 };
 
 const GREEN: u32 = 0x4ade80;

@@ -1,4 +1,6 @@
 //! Preset colors from workspaceThemes.ts, including surface tints and accents.
+use crate::theme::content;
+use gpui::{AnyElement, div, prelude::*, px, rgb};
 #[derive(Clone, Copy)]
 pub(crate) struct Palette {
     pub surface: u32,
@@ -210,4 +212,48 @@ pub(crate) const PALETTES: &[(&str, &str, Palette, Palette)] = &[
 pub(crate) fn palette(id: &str, light: bool) -> Palette {
     let row = PALETTES.iter().find(|r| r.0 == id).unwrap_or(&PALETTES[0]);
     if light { row.3 } else { row.2 }
+}
+
+/// ACCENT_COLOR_PRESETS, after the Default swatch.
+pub(crate) const ACCENTS: [(u32, &str); 6] = [
+    (0x4da3f5, "Blue"),
+    (0x8b5cf6, "Violet"),
+    (0xec4899, "Pink"),
+    (0xef4444, "Red"),
+    (0xf59e0b, "Orange"),
+    (0x10b981, "Green"),
+];
+
+/// Preview the palette's neutral tones and accent at a menu icon's 16px.
+pub(crate) fn swatch(surface: u32, panel: u32, solid: u32, accent: u32) -> AnyElement {
+    div()
+        .relative()
+        .size_4()
+        .overflow_hidden()
+        .rounded(px(4.))
+        .border_1()
+        .border_color(content(0.15))
+        .bg(rgb(surface))
+        .child(
+            div()
+                .absolute()
+                .top(px(2.))
+                .bottom(px(2.))
+                .left(px(4.))
+                .right(px(-1.))
+                .rounded_l(px(2.))
+                .border_1()
+                .border_color(rgb(solid))
+                .bg(rgb(panel)),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(px(5.))
+                .left(px(7.))
+                .size(px(5.))
+                .rounded_full()
+                .bg(rgb(accent)),
+        )
+        .into_any_element()
 }

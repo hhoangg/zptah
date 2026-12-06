@@ -10,7 +10,7 @@ use super::{
 use crate::{
     input::{self, Input},
     modal,
-    settings::widgets::secondary_button,
+    prefs::secondary_button,
     theme::*,
 };
 use gpui::{

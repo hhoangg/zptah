@@ -1549,7 +1549,7 @@ impl Conversation {
             }
         }
         settings.disable_claude_hooks = cx
-            .try_global::<crate::settings::Preferences>()
+            .try_global::<crate::prefs::Preferences>()
             .is_some_and(|p| !p.claude_hooks);
         settings.model = self.model.clone();
         settings.environment.extend(self.app_environment.clone());
@@ -2532,8 +2532,8 @@ impl Conversation {
             .retain(|key, _| !is_effort_key(key));
         self.settings.effort = (!effort.is_empty()).then(|| effort.to_owned());
         let provider = self.summary.provider.clone();
-        if cx.has_global::<crate::settings::Preferences>() {
-            cx.update_global::<crate::settings::Preferences, _>(|prefs, _| {
+        if cx.has_global::<crate::prefs::Preferences>() {
+            cx.update_global::<crate::prefs::Preferences, _>(|prefs, _| {
                 if effort.is_empty() {
                     prefs.provider_efforts.remove(&provider);
                 } else {
@@ -2814,7 +2814,7 @@ impl Conversation {
     fn toggle_menu(&mut self, kind: ComposerMenu, window: &mut Window, cx: &mut Context<Self>) {
         if kind == ComposerMenu::Model
             && cx
-                .try_global::<crate::settings::Preferences>()
+                .try_global::<crate::prefs::Preferences>()
                 .is_some_and(|p| p.model_controls == "beside")
         {
             self.toggle_mono_models(window, cx);
@@ -3085,7 +3085,7 @@ impl Conversation {
             ComposerMenu::Model => {
                 let list = cx.new(|cx| {
                     let hidden = cx
-                        .try_global::<crate::settings::Preferences>()
+                        .try_global::<crate::prefs::Preferences>()
                         .map(|p| p.hidden_for(&self.summary.cwd))
                         .unwrap_or_default();
                     if self.is_chief_chat() {
@@ -3112,7 +3112,7 @@ impl Conversation {
                 ));
                 let focus = list.read(cx).search_focus(cx);
                 let mut items = if cx
-                    .try_global::<crate::settings::Preferences>()
+                    .try_global::<crate::prefs::Preferences>()
                     .is_none_or(|p| p.model_controls != "beside")
                 {
                     self.mono_model_options()
@@ -3179,11 +3179,11 @@ impl Conversation {
         let provider = Kind::from_id(&self.summary.provider);
         let current = (provider, self.model.clone());
         let hidden = cx
-            .try_global::<crate::settings::Preferences>()
+            .try_global::<crate::prefs::Preferences>()
             .map(|p| p.hidden_for(&self.summary.cwd))
             .unwrap_or_default();
         let mut choices: Vec<(Kind, Option<String>)> = cx
-            .try_global::<crate::settings::Preferences>()
+            .try_global::<crate::prefs::Preferences>()
             .into_iter()
             .flat_map(|p| &p.recent_models)
             .filter_map(|choice| {
@@ -3312,7 +3312,7 @@ impl Conversation {
         // A Mono already signs its turns with its own mascot.
         if self.settings.mono.is_some()
             || cx
-                .try_global::<crate::settings::Preferences>()
+                .try_global::<crate::prefs::Preferences>()
                 .is_some_and(|p| !p.composer_mascot)
         {
             return None;
@@ -3345,7 +3345,7 @@ impl Conversation {
             .update(cx, |input, cx| input.selected_command(command, cx));
         let runner = self.composer_runner(cx);
         let beside = cx
-            .try_global::<crate::settings::Preferences>()
+            .try_global::<crate::prefs::Preferences>()
             .is_some_and(|p| p.model_controls == "beside");
         let trigger_effort = (!beside).then(|| self.trigger_effort_label()).flatten();
         let trigger_fast = self.trigger_fast(beside);
@@ -3939,7 +3939,7 @@ impl Conversation {
     fn empty(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         // A chat background replaces the canvas; the ink only lives in motion.
         let fill = cx
-            .try_global::<crate::settings::Preferences>()
+            .try_global::<crate::prefs::Preferences>()
             .map_or("ink", |p| {
                 if p.chat_background.is_some() {
                     "none"
@@ -4070,14 +4070,14 @@ fn perf_prompt(cx: &mut Context<Conversation>) {
 
 /// The access mode the last composer pick left as the default for new chats.
 pub(crate) fn default_access(cx: &gpui::App) -> AccessMode {
-    cx.try_global::<crate::settings::Preferences>()
+    cx.try_global::<crate::prefs::Preferences>()
         .and_then(|prefs| prefs.default_access.as_deref())
         .map(AccessMode::from_id)
         .unwrap_or_default()
 }
 pub(crate) fn remember_access(mode: AccessMode, cx: &mut gpui::App) {
-    if cx.has_global::<crate::settings::Preferences>() {
-        cx.update_global::<crate::settings::Preferences, _>(|prefs, _| {
+    if cx.has_global::<crate::prefs::Preferences>() {
+        cx.update_global::<crate::prefs::Preferences, _>(|prefs, _| {
             prefs.default_access = Some(mode.id().into());
         });
     }
@@ -4089,7 +4089,7 @@ fn is_effort_key(key: &str) -> bool {
     )
 }
 pub(crate) fn preferred_effort(provider: &str, cx: &gpui::App) -> Option<String> {
-    cx.try_global::<crate::settings::Preferences>()
+    cx.try_global::<crate::prefs::Preferences>()
         .and_then(|prefs| prefs.provider_efforts.get(provider).cloned())
 }
 pub(crate) fn effort_name(value: &str) -> String {
@@ -4181,7 +4181,7 @@ mod composer_motion_tests {
     fn composer_uses_react_surface_and_equal_text_padding_with_attachments(
         cx: &mut TestAppContext,
     ) {
-        let preferences = crate::settings::Preferences::default();
+        let preferences = crate::prefs::Preferences::default();
         crate::theme::configure(&preferences, false);
         cx.update(|cx| {
             cx.set_global(preferences);
@@ -4706,7 +4706,7 @@ mod menu_tests {
                     tiers: Vec::new(),
                     controls: Vec::new(),
                 }];
-                cx.set_global(crate::settings::Preferences::default());
+                cx.set_global(crate::prefs::Preferences::default());
                 cx.notify();
             })
             .unwrap();
@@ -4721,8 +4721,7 @@ mod menu_tests {
         assert!(effort.left() > model.left() && effort.right() < model.right());
         window
             .update(visual, |_, _, cx| {
-                cx.global_mut::<crate::settings::Preferences>()
-                    .model_controls = "beside".into();
+                cx.global_mut::<crate::prefs::Preferences>().model_controls = "beside".into();
                 cx.notify();
             })
             .unwrap();
@@ -4942,7 +4941,7 @@ mod menu_tests {
         let first = store.create("codex", "/work").unwrap();
         let second = store.create("codex", "/work").unwrap();
         let store = Arc::new(Mutex::new(store));
-        cx.update(|cx| cx.set_global(crate::settings::Preferences::default()));
+        cx.update(|cx| cx.set_global(crate::prefs::Preferences::default()));
         let window = cx.update(|cx| {
             cx.open_window(Default::default(), |_, cx| {
                 cx.new(|cx| Conversation::new(first, store.clone(), cx))
@@ -4957,7 +4956,7 @@ mod menu_tests {
             .unwrap();
         cx.update(|cx| {
             assert_eq!(
-                cx.global::<crate::settings::Preferences>()
+                cx.global::<crate::prefs::Preferences>()
                     .default_access
                     .as_deref(),
                 Some("auto")
@@ -4969,7 +4968,7 @@ mod menu_tests {
 
     #[gpui::test]
     fn effort_choices_survive_provider_switches_and_new_projects(cx: &mut TestAppContext) {
-        cx.update(|cx| cx.set_global(crate::settings::Preferences::default()));
+        cx.update(|cx| cx.set_global(crate::prefs::Preferences::default()));
         let window = conversation(cx);
         window
             .update(cx, |c, _, cx| {
@@ -4985,9 +4984,8 @@ mod menu_tests {
                 assert_eq!(c.settings.effort.as_deref(), Some("xhigh"));
                 c.menu_choice("access:auto", cx);
                 let encoded =
-                    serde_json::to_string(cx.global::<crate::settings::Preferences>()).unwrap();
-                let restored: crate::settings::Preferences =
-                    serde_json::from_str(&encoded).unwrap();
+                    serde_json::to_string(cx.global::<crate::prefs::Preferences>()).unwrap();
+                let restored: crate::prefs::Preferences = serde_json::from_str(&encoded).unwrap();
                 assert_eq!(restored.provider_efforts["claude"], "medium");
                 assert_eq!(restored.provider_efforts["codex"], "xhigh");
                 assert_eq!(restored.default_access.as_deref(), Some("auto"));
@@ -5329,7 +5327,7 @@ mod menu_tests {
         window
             .update(cx, |c, _, cx| {
                 c.model = Some("opus".into());
-                let prefs = crate::settings::Preferences {
+                let prefs = crate::prefs::Preferences {
                     recent_models: [
                         ("codex", Some("gpt-6.1-sol")),
                         ("claude", Some("opus")),
@@ -5337,7 +5335,7 @@ mod menu_tests {
                         ("codex", Some("gpt-6-luna")),
                     ]
                     .into_iter()
-                    .map(|(provider, model)| crate::settings::ModelChoice {
+                    .map(|(provider, model)| crate::prefs::ModelChoice {
                         provider: provider.into(),
                         model: model.map(Into::into),
                     })
@@ -5392,7 +5390,7 @@ mod menu_tests {
                 assert!(c.menu.is_none());
                 assert_eq!(c.summary.provider, "codex");
                 assert_eq!(c.model.as_deref(), Some("gpt-6-luna"));
-                let recent = &cx.global::<crate::settings::Preferences>().recent_models[0];
+                let recent = &cx.global::<crate::prefs::Preferences>().recent_models[0];
                 assert_eq!(recent.model.as_deref(), Some("gpt-6-luna"));
                 // App: Switch Model toggles the same menu.
             })

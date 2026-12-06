@@ -348,7 +348,7 @@ impl EmojiLibraryView {
         }
         let cwd = self.work_dir(cx);
         let prefs = cx
-            .try_global::<crate::settings::Preferences>()
+            .try_global::<crate::prefs::Preferences>()
             .cloned()
             .unwrap_or_default();
         let choice = crate::shell::new_chat_choice::resolve(&prefs, &cwd);

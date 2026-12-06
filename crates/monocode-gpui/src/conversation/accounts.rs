@@ -82,7 +82,7 @@ impl Conversation {
                     format!("Sign in to {} to continue", kind.label())
                 }))
                 .child(
-                    crate::settings::widgets::secondary_button(
+                    crate::prefs::secondary_button(
                         "conversation-sign-in",
                         label,
                         !token_auth,
@@ -171,7 +171,7 @@ impl Conversation {
         if self.is_remote()
             || self.settings.auto_resume_opt_out
             || !cx
-                .try_global::<crate::settings::Preferences>()
+                .try_global::<crate::prefs::Preferences>()
                 .is_some_and(|p| p.auto_resume_usage_limit)
         {
             return false;
@@ -1062,7 +1062,7 @@ mod tests {
             .unwrap();
         let id = summary.id;
         cx.update(|cx| {
-            cx.set_global(crate::settings::Preferences {
+            cx.set_global(crate::prefs::Preferences {
                 auto_resume_usage_limit: global,
                 ..Default::default()
             })
@@ -1154,7 +1154,7 @@ mod tests {
             assert!(v.settings.auto_resume_opt_out);
         });
         cx.update(|cx| {
-            cx.set_global(crate::settings::Preferences {
+            cx.set_global(crate::prefs::Preferences {
                 auto_resume_usage_limit: true,
                 ..Default::default()
             })
@@ -1282,7 +1282,7 @@ mod tests {
         assert!(!armed(&view, cx));
         // Turning it off later leaves an already armed session armed.
         view.update(cx, |v, cx| v.set_usage_resume_at_reset(true, cx));
-        cx.update(|cx| cx.set_global(crate::settings::Preferences::default()));
+        cx.update(|cx| cx.set_global(crate::prefs::Preferences::default()));
         view.update(cx, |v, cx| v.sweep_auto_resume(cx));
         assert!(armed(&view, cx));
     }

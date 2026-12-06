@@ -126,7 +126,7 @@ impl GithubView {
         refresh_icon: bool,
         disabled: bool,
     ) -> gpui::Stateful<gpui::Div> {
-        crate::settings::widgets::secondary_button(id, label, false, disabled)
+        crate::prefs::secondary_button(id, label, false, disabled)
             .debug_selector(move || id.to_string())
             .when(refresh_icon, |d| {
                 d.child(icon("refresh-cw", 12.).text_color(content(0.7)))

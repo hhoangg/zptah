@@ -9,7 +9,7 @@ impl Conversation {
         let kind = Kind::from_id(&self.summary.provider);
         let account = self.settings.account.clone();
         let chosen = cx
-            .try_global::<crate::settings::Preferences>()
+            .try_global::<crate::prefs::Preferences>()
             .and_then(|p| p.background_text_model());
         match chosen {
             Some((chosen, model)) => TextModel {

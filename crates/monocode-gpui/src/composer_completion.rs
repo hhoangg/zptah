@@ -566,7 +566,7 @@ impl Completion {
             return;
         }
         let disabled = cx
-            .try_global::<crate::settings::Preferences>()
+            .try_global::<crate::prefs::Preferences>()
             .map(|p| p.disabled_skill_paths.clone())
             .unwrap_or_default();
         if self.disabled_paths != disabled {

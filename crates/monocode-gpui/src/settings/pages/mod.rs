@@ -25,7 +25,6 @@ pub(super) mod web_app;
 mod worktrees;
 
 pub(super) use appearance::parse_hex;
-pub(crate) use appearance::{ACCENTS, swatch};
 pub(super) use cloud::CloudState;
 #[cfg(test)]
 pub(super) use cloud::Load as CloudLoad;

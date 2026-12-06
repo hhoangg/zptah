@@ -1,6 +1,7 @@
 mod accounts;
 mod activity;
 mod agent_dock;
+mod app_control;
 #[cfg(not(target_os = "macos"))]
 mod app_log;
 mod app_menu;
@@ -94,10 +95,12 @@ mod pane_layout;
 mod pane_motion;
 mod panel_root;
 mod particle_text;
+mod paths;
 mod perf_switch;
 mod phase_tile;
 mod pickers;
 mod popover;
+mod prefs;
 mod project_background;
 mod project_search;
 mod project_settings;
@@ -155,6 +158,8 @@ use std::{
     time::Instant,
 };
 actions!(application, [Quit]);
+use paths::bundle_uses_monocode_data;
+pub(crate) use paths::data_dir;
 fn quit(cx: &mut App) {
     if notifications::updater::defer_quit(cx) {
         return;
@@ -185,44 +190,6 @@ fn restart(cx: &mut App) {
     .detach();
 }
 
-fn data_dir() -> PathBuf {
-    if let Some(path) = std::env::var_os("MONOCODE_NATIVE_DATA_DIR") {
-        return path.into();
-    }
-    #[cfg(target_os = "macos")]
-    let base = PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
-        .join("Library/Application Support");
-    #[cfg(windows)]
-    let base = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default());
-    #[cfg(not(any(target_os = "macos", windows)))]
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share")
-        });
-    base.join(monocode_core::brand::DEV_DATA_DIR)
-}
-// The packaged app runs this binary directly: a launcher that execs it changes the
-// process's pid version, and macOS then refuses its menu bar item. The bundle
-// records its data mode in Info.plist instead of passing a flag.
-fn bundle_uses_monocode_data() -> Option<bool> {
-    let exe = std::env::current_exe().ok()?;
-    let plist = std::fs::read_to_string(exe.parent()?.parent()?.join("Info.plist")).ok()?;
-    plist_data_mode(&plist)
-}
-fn plist_data_mode(plist: &str) -> Option<bool> {
-    let rest = plist.split("<key>MonocodeDataMode</key>").nth(1)?;
-    let mode = rest
-        .trim_start()
-        .strip_prefix("<string>")?
-        .split('<')
-        .next()?;
-    match mode {
-        "monocode-data" => Some(true),
-        "dev-data" => Some(false),
-        _ => None,
-    }
-}
 pub fn run() {
     // A transform child of the mentioned-file preview: serves one request and exits, before
     // anything else starts. Otherwise the parent runs its HTML transforms in such children.
@@ -508,6 +475,7 @@ pub fn run() {
             #[cfg(debug_assertions)]
             dev_reload::install(cx);
             cx.set_global(title_raster);
+            app_control::install(cx, app_control::AppControl { quit });
             image_memory::init(cx);
             #[cfg(target_os = "macos")]
             memory_log::start(cx);
@@ -674,16 +642,6 @@ mod native_tests {
                         .cached(StyleRefinement::default().w_full().h(px(76.))),
                 )
         }
-    }
-    #[test]
-    fn bundle_plist_selects_the_data_mode() {
-        let plist = |mode: &str| {
-            format!("<dict>\n<key>MonocodeDataMode</key><string>{mode}</string>\n</dict>")
-        };
-        assert_eq!(plist_data_mode(&plist("monocode-data")), Some(true));
-        assert_eq!(plist_data_mode(&plist("dev-data")), Some(false));
-        assert_eq!(plist_data_mode(&plist("other")), None);
-        assert_eq!(plist_data_mode("<dict></dict>"), None);
     }
     #[gpui::test]
     fn long_history_virtualizes_and_typing_does_not_rebuild_it(cx: &mut TestAppContext) {

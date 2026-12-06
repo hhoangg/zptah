@@ -1016,7 +1016,7 @@ impl Conversation {
             }),
             // Settings changed while the panel is open: count again with the new selection
             // (this also picks up the flag being turned on).
-            cx.observe_global::<crate::settings::Preferences>(|this, cx| this.load_kit_summary(cx)),
+            cx.observe_global::<crate::prefs::Preferences>(|this, cx| this.load_kit_summary(cx)),
             cx.subscribe(&base, |this, base, _: &input::Changed, cx| {
                 let text = base.read(cx).content.to_string();
                 let mut follow = None;

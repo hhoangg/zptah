@@ -174,7 +174,7 @@ references are handled in "How tests move"):
 
 | # | Back-edge (from -> to) | Refs | Fix |
 |---|---|---|---|
-| B0 | `sound`, `project_settings` -> crate root `data_dir`; `notifications`, `monos` -> crate root `quit` (not in the 170, the module scan misses root items) | 7 | `data_dir` (and its two helpers) moves to base `paths`. `quit` and `restart` stay in the shell crate; low callers dispatch the existing `Quit` action or a new `Restart` action instead of calling the function. The checker also flags `crate::<root item>`. |
+| B0 | `sound`, `project_settings` -> crate root `data_dir`; `notifications`, `monos` -> crate root `quit` (not in the 170, the module scan misses root items) | 7 | `data_dir` (and its two helpers) moves to base `paths`. `quit` and `restart` stay in the shell crate; low callers of `quit` call it through a base `app_control` Global that the root installs at startup (rule 3), not through the `Quit` action, whose handler asks about unsaved files and busy terminals. `restart` has no low caller. The checker also flags `crate::<root item>`. |
 | B1 | `theme`, `input`, `editor_scrollbar`, `cloud_kit_ui`, `cloud_dialog_ui`, `file_editor`, `review`, `changes`, `tui_session`, `codespace_pane`, `project_theme`, `contributors`, `conversation`, `transcript`, `pickers`, `quick_composer`, `accounts`, `workspace`, `usage_footer`, `composer_completion`, `emoji_library`, `monos` -> `settings` | about 110 | New module `prefs` in the base layer holding `settings/preferences.rs`, `settings/palettes.rs`, `ModelChoice`, the `Section` enum and `settings/widgets.rs`'s `primary_button`/`secondary_button`. `Preferences` contains `agent_dock::settings::DockPrefs`, so that plain-data type moves to `prefs` too, with every `impl Preferences` block (also
 `settings/notification_preferences.rs:54`). `settings` re-exports them. Opening Settings from below becomes the `OpenSettings(Section)` action. `apply_keybindings` and `command_shortcut` stay in `settings`; their two low callers move behind the action. |
 | B2 | `theme` -> `tab_tile` (`tile_ink`, `tab_tile_inset`) | 2 | Constants move into `theme`. |
@@ -342,8 +342,10 @@ PR 1b, the layer checker:
 Three or four small PRs inside today's crate, each landing on its own:
 
 - 2a: B1, the `prefs` module (preferences, palettes, `ModelChoice`, `Section`, buttons,
-  `DockPrefs`) with re-exports from `settings`; the `OpenSettings(Section)` action; low-layer
-  callers switch to `crate::prefs::*`. Upper-layer callers keep the old paths (re-export).
+  `DockPrefs`) with re-exports from `settings`, and B0 (`paths`, `app_control`); low-layer
+  callers switch to `crate::prefs::*`. Upper-layer callers keep the old paths (re-export). No
+  production caller below Settings opens it at a section after the move, so the
+  `OpenSettings(Section)` action is deferred until one needs it.
 - 2b: B2 and B3 (`theme` constants, blame model, `chrome` module with `icon_action`, `tabular`,
   `spinner`).
 - 2c: B4 and B5 (`patch_perf`, `TextSelection`, `file_location`, `PreviewPath`).

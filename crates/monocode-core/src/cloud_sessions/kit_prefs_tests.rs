@@ -448,7 +448,7 @@ fn cloud_sources_never_read_the_keychain_or_claude_credentials() {
         gpui.join("conversation/cloud_target.rs"),
         gpui.join("conversation/cloud_panel.rs"),
         gpui.join("cloud_presets.rs"),
-        gpui.join("settings/preferences.rs"),
+        gpui.join("prefs/preferences.rs"),
     ];
     files.extend(kit_ui.iter().cloned());
     // Scanned for the Keychain, but it may spawn `git` (not a kit file).

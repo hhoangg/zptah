@@ -931,7 +931,7 @@ fn the_effort_menu_offers_the_levels_of_the_chiefs_model(cx: &mut TestAppContext
 
 #[test]
 fn the_ask_chief_shortcut_registers_only_when_it_is_set() {
-    let mut prefs = crate::settings::Preferences::default();
+    let mut prefs = crate::prefs::Preferences::default();
     assert_eq!(crate::quick_composer::chief_shortcut(&prefs), None);
     prefs
         .keybindings
@@ -949,11 +949,8 @@ fn the_ask_chief_shortcut_registers_only_when_it_is_set() {
     assert_eq!(crate::quick_composer::chief_shortcut(&prefs), None);
     // The binding is listed with no keys by default.
     assert!(
-        crate::settings::command_shortcut(
-            &crate::settings::Preferences::default(),
-            "App: Ask Chief"
-        )
-        .is_some_and(|keys| keys.is_empty())
+        crate::settings::command_shortcut(&crate::prefs::Preferences::default(), "App: Ask Chief")
+            .is_some_and(|keys| keys.is_empty())
     );
     let mut controller = crate::quick_composer::Controller::default();
     assert!(controller.configure_chief(&prefs).is_none());
