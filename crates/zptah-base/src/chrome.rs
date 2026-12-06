@@ -1,7 +1,7 @@
 //! Small pieces of window chrome that low views share: the tabular-digits font feature, the
 //! icon button, the spinner and the action a clicked file link dispatches.
-use crate::theme::*;
 use crate::popover::AnchorSlot;
+use crate::theme::*;
 use gpui::{
     AnyElement, Decorations, FontFeatures, MouseButton, Role, SharedString, Stateful, Window,
     WindowControlArea, div, prelude::*, px,
@@ -103,11 +103,7 @@ pub const WINDOWS_CONTROLS: bool = cfg!(not(test));
 
 pub fn client_controls_width(window: &Window) -> f32 {
     #[cfg(target_os = "linux")]
-    if !window.is_fullscreen()
-        && matches!(
-            window.window_decorations(),
-            Decorations::Client { .. }
-        )
+    if !window.is_fullscreen() && matches!(window.window_decorations(), Decorations::Client { .. })
     {
         return CONTROLS_WIDTH;
     }
@@ -145,10 +141,7 @@ pub fn titlebar_drag_area() -> gpui::Div {
         .on_mouse_down(MouseButton::Left, move |event, window, cx| {
             if (cfg!(target_os = "macos")
                 || (cfg!(target_os = "linux")
-                    && matches!(
-                        window.window_decorations(),
-                        Decorations::Client { .. }
-                    )))
+                    && matches!(window.window_decorations(), Decorations::Client { .. })))
                 && bounds.get().is_some_and(|b| b.contains(&event.position))
             {
                 // Check the measured spacer as well as GPUI's cached hit test:

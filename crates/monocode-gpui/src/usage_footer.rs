@@ -197,11 +197,7 @@ impl UsageFooter {
             .update(cx, |chip, cx| chip.set_classic(classic, cx));
     }
     /// Hands the chip the store it reads cloud workspaces through.
-    pub(crate) fn set_cloud_env(
-        &mut self,
-        env: cloud_chip::Env,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn set_cloud_env(&mut self, env: cloud_chip::Env, cx: &mut Context<Self>) {
         self.cloud.update(cx, |chip, cx| chip.set_env(env, cx));
     }
     /// The cloud status chip, for the shell to wire its click, window focus and project.

@@ -51,12 +51,12 @@ mod preview_path;
 #[cfg(test)]
 mod preview_path_tests;
 mod sandbox_picker;
+#[cfg(target_os = "windows")]
+use crate::chrome::WINDOWS_CONTROLS;
 pub(crate) use crate::chrome::{
     CLOUD_ARCHIVING, DismissMenu, client_controls_width, corner_controls_width, live_elapsed,
     titlebar_drag_area,
 };
-#[cfg(target_os = "windows")]
-use crate::chrome::WINDOWS_CONTROLS;
 pub(crate) use cloud_app_archive::ArchiveFailure;
 mod mobile_chief;
 mod mobile_host;
@@ -159,8 +159,7 @@ use gpui::{
     AnyElement, App, Bounds, BoxShadow, ClipboardItem, Context, CursorStyle, DispatchPhase, Entity,
     FocusHandle, Focusable, FontWeight, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, PathPromptOptions, Pixels, Point, Role, ScrollHandle, SharedString,
-    StyleRefinement, Subscription, Window, actions, canvas, div, prelude::*, px,
-    rgb, rgba,
+    StyleRefinement, Subscription, Window, actions, canvas, div, prelude::*, px, rgb, rgba,
 };
 use monocode_core::{provider::Kind, store::Session, surface::Surface};
 use session_groups::local_reminder_label;

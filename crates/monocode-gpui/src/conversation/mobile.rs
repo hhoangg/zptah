@@ -369,13 +369,15 @@ impl Conversation {
                 label: input.label,
             })
             // Browser cards are answered on the desktop only: the phone just says so.
-            .chain(self.browser_inputs().into_iter().map(|input| {
-                MobilePending {
-                    id: input.request_id,
-                    question: false,
-                    label: format!("{} Answer on the desktop.", input.label),
-                }
-            }))
+            .chain(
+                self.browser_inputs()
+                    .into_iter()
+                    .map(|input| MobilePending {
+                        id: input.request_id,
+                        question: false,
+                        label: format!("{} Answer on the desktop.", input.label),
+                    }),
+            )
             .collect()
     }
 
