@@ -947,7 +947,7 @@ impl Monos {
             return Err("This command is no longer allowed".into());
         };
         let row = access.row(&command.peer_id);
-        let project_id = crate::shell::Shell::mobile_project_id(project);
+        let project_id = crate::mobile_catalog::project_id(project);
         match peer_commands::check_peer_bound_start(
             command,
             row.as_ref(),

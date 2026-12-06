@@ -97,6 +97,7 @@
     "image_memory": "zptah-base",
     "input": "zptah-base",
     "markdown_model": "zptah-base",
+    "mobile_catalog": "zptah-base",
     "modal": "zptah-base",
     "network_monitor": "zptah-base",
     "os_reduce_motion": "zptah-base",
@@ -210,16 +211,12 @@
   },
   "baseline": {
     "production": [
-      { "from": "monos", "to": "mobile", "count": 7 },
-      { "from": "monos", "to": "shell", "count": 13 },
-      { "from": "settings", "to": "shell", "count": 1 },
+      { "from": "monos", "to": "shell", "count": 2 },
       { "from": "workflows", "to": "shell", "count": 1 }
     ],
     "all": [
-      { "from": "monos", "to": "mobile", "count": 7 },
       { "from": "monos", "to": "settings", "count": 1 },
-      { "from": "monos", "to": "shell", "count": 36 },
-      { "from": "settings", "to": "shell", "count": 2 },
+      { "from": "monos", "to": "shell", "count": 24 },
       { "from": "workflows", "to": "shell", "count": 1 }
     ]
   }

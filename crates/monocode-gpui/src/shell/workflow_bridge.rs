@@ -1,29 +1,7 @@
 //! What the global workflow runner asks of the shell: which projects the app has, the defaults of
 //! a new session, installing a session a run started, and the run summary notification.
 use super::*;
-use monocode_core::agent::Settings;
-
-/// The settings a new workflow session starts from: the app's defaults for the harness (the
-/// node's, else the app's default one), read on the UI thread.
-pub(crate) struct WorkflowDefaults {
-    defaults: session_loading::NewSessionDefaults,
-    kind: Kind,
-}
-
-impl WorkflowDefaults {
-    pub(crate) fn kind(&self) -> Kind {
-        self.kind
-    }
-
-    /// Creates the (chat) session row and its starting settings. Call off the UI thread.
-    pub(crate) fn create(
-        self,
-        store: &monocode_core::store::Store,
-        cwd: &str,
-    ) -> Result<(Session, Settings), String> {
-        self.defaults.create(store, cwd, None)
-    }
-}
+use crate::workflows::WorkflowDefaults;
 
 /// A session a workflow run started for one of its steps.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,10 +104,8 @@ impl Shell {
             None => self.new_chat_choice(project),
         };
         let kind = choice.kind;
-        WorkflowDefaults {
-            defaults: session_loading::NewSessionDefaults::read(choice, project, surface, cx),
-            kind,
-        }
+        let defaults = session_loading::NewSessionDefaults::read(choice, project, surface, cx);
+        WorkflowDefaults::new(kind, move |store, cwd| defaults.create(store, cwd, None))
     }
 
     /// The harness and model a new session in `project` starts with: `harness` when the node

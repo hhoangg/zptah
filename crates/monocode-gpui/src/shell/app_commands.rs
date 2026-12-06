@@ -16,13 +16,13 @@ use std::path::PathBuf;
 mod tests;
 
 use crate::chrome::CLOUD_ARCHIVING;
+use crate::monos::shell_access::Placement;
 
 /// The action a workflow step's session calls to record its declared outputs. It is not an
 /// Operator action: any session the app started may call it, and the app only accepts it from the
 /// active session of a running step (see `workflow_output_call`).
 pub(super) const WORKFLOW_OUTPUT: &str = "workflow.output";
 
-type Placement = Option<(i64, Edge)>;
 enum Effect {
     None,
     Start(Box<(Session, Settings, bool, bool, Placement)>),

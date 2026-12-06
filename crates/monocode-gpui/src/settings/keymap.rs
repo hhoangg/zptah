@@ -108,7 +108,7 @@ mod tests {
 
     #[test]
     fn terminal_new_in_home_has_a_keybinding_label() {
-        let binding = KeyBinding::new("cmd-alt-j", crate::shell::NewTerminalHome, None);
+        let binding = KeyBinding::new("cmd-alt-j", crate::chrome::NewTerminalHome, None);
         assert_eq!(command(&binding), Some("Terminal: New in Home"));
     }
 

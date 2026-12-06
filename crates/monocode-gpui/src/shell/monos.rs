@@ -1,21 +1,6 @@
 use super::*;
+pub(crate) use crate::monos::MonoSession;
 use monocode_core::agent::Settings;
-pub(crate) struct MonoSession {
-    pub id: i64,
-    pub title: String,
-    pub cwd: String,
-    pub busy: bool,
-    pub has_messages: bool,
-    pub archived: bool,
-    pub updated_at: u64,
-    pub needs_input: bool,
-    /// Its codespace or sandbox failed to start; it waits for Retry and is not working.
-    pub start_failed: bool,
-    pub branch: Option<String>,
-    pub model: SharedString,
-    /// Runs on a codespace or a sandbox rather than on this machine.
-    pub cloud: bool,
-}
 impl Shell {
     pub(crate) fn mono_install_app(
         &mut self,

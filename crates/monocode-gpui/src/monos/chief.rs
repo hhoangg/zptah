@@ -102,7 +102,7 @@ pub(crate) struct SessionFact {
     /// The project's path, and the name the sidebar shows for it.
     pub project: String,
     pub project_name: String,
-    pub live: Option<crate::mobile::catalog::LiveSession>,
+    pub live: Option<crate::mobile_catalog::LiveSession>,
     /// The `target` and `cloudState` the phone's card would carry, for a cloud session.
     pub cloud: Option<Value>,
 }
@@ -344,7 +344,7 @@ fn session_value(d: &Detail, roster: &Roster, nonce: &str) -> Value {
         "id":fact.id,
         "title":fenced(monocode_core::session_title::display_title(&fact.title, &fact.provider), nonce),
         "harness":fact.provider,
-        "model":crate::mobile::catalog::model_id(kind, d.model.as_deref()),
+        "model":crate::mobile_catalog::model_id(kind, d.model.as_deref()),
         "busy":live.is_some_and(|l| l.busy),
         "busyKnown":live.is_some_and(|l| l.loaded),
         "waiting":live.and_then(|l| l.waiting),
@@ -434,7 +434,7 @@ pub(super) fn digest_sessions(sessions: &[SessionFact], since: u64) -> (Vec<Sess
     (matched, truncated)
 }
 
-fn state_name(live: Option<&crate::mobile::catalog::LiveSession>) -> &'static str {
+fn state_name(live: Option<&crate::mobile_catalog::LiveSession>) -> &'static str {
     match live {
         Some(l) if l.waiting.is_some() => "waiting",
         Some(l) if l.busy => "busy",
@@ -1278,7 +1278,7 @@ impl Monos {
                 .sessions
                 .iter()
                 .map(|fact| {
-                    let metadata = crate::mobile::catalog::metadata(
+                    let metadata = crate::mobile_catalog::metadata(
                         saved.get(&fact.id).unwrap_or(&Default::default()),
                         fact.live.as_ref(),
                     );
@@ -1290,7 +1290,7 @@ impl Monos {
                             if metadata.worktree_removed {
                                 String::new()
                             } else {
-                                crate::mobile::catalog::checkout_branch(
+                                crate::mobile_catalog::checkout_branch(
                                     metadata.worktree_cwd.as_deref().unwrap_or(&fact.cwd),
                                     &mut branches,
                                 )
@@ -1345,7 +1345,7 @@ impl Monos {
             let details = picked
                 .into_iter()
                 .map(|fact| {
-                    let metadata = crate::mobile::catalog::metadata(
+                    let metadata = crate::mobile_catalog::metadata(
                         saved.get(&fact.id).unwrap_or(&Default::default()),
                         fact.live.as_ref(),
                     );
@@ -1357,7 +1357,7 @@ impl Monos {
                             if metadata.worktree_removed {
                                 String::new()
                             } else {
-                                crate::mobile::catalog::checkout_branch(
+                                crate::mobile_catalog::checkout_branch(
                                     metadata.worktree_cwd.as_deref().unwrap_or(&fact.cwd),
                                     &mut branches,
                                 )

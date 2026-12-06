@@ -1,6 +1,5 @@
 //! Capability-checked app actions used by Mono provider subprocesses.
 use super::*;
-use crate::shell::FilesOutcome;
 use monocode_core::mono::workflows::cli::{LEGACY_ID_ERROR, MonoCaller, handle_value};
 use monocode_core::mono::{
     Document, Launch,
@@ -717,7 +716,7 @@ impl Monos {
         cx.spawn(async move |this, cx| {
             let outcome = match answer.recv().await {
                 Ok(result) => result,
-                Err(_) => Err(crate::shell::ArchiveFailure {
+                Err(_) => Err(crate::monos::ArchiveFailure {
                     message:
                         "The outcome of the archive is unknown. Check sessions.list before retrying"
                             .into(),
@@ -1347,7 +1346,7 @@ impl Monos {
                             .upgrade()
                             .is_some_and(|o| o.read(cx).cloud_archive_in_progress(session)))
                 {
-                    let reason = crate::shell::CLOUD_ARCHIVING.into();
+                    let reason = crate::chrome::CLOUD_ARCHIVING.into();
                     self.finish_bound(call, bound.as_deref(), &mono.id, reason, cx);
                     return;
                 }
@@ -1842,7 +1841,7 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.set_enabled
                         return;
                     }
                 };
-                let origin = crate::shell::remote_update::Origin::Mono {
+                let origin = crate::monos::UpdateOrigin::Mono {
                     id: mono.id.clone(),
                     name: mono.label(),
                     session: call.session,

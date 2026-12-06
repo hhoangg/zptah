@@ -102,6 +102,7 @@ mod peer_tests;
 mod reset;
 mod scheduler;
 mod search;
+pub(crate) mod shell_access;
 #[cfg(all(target_os = "macos", not(test)))]
 mod status;
 #[cfg(test)]
@@ -174,6 +175,10 @@ pub(crate) struct ChatOpened;
 pub(crate) use host::{CLOUD_ACCOUNT_NEEDS_TOKEN, workflow_account_check};
 pub(crate) use notifications::{
     NotificationChanged, NotificationFinished, NotificationPosted, NotificationWaiting,
+};
+pub(crate) use shell_access::{
+    ArchiveFailure, FilesOutcome, MonoSession, PendingUpdate, UpdateBegin, UpdateOrigin,
+    UpdateReply,
 };
 pub(crate) use workflows_ui::WorkflowsPage;
 use workflows_ui::{Scope, WfRoute};

@@ -154,7 +154,7 @@ impl Monos {
                     .projects
                     .iter()
                     .map(|path| ProjectRef {
-                        id: crate::shell::Shell::mobile_project_id(path),
+                        id: crate::mobile_catalog::project_id(path),
                         name: projects
                             .iter()
                             .find(|(known, _)| {
@@ -528,7 +528,7 @@ impl Monos {
                 continue;
             };
             let outside = peer_commands::outside_selection(command, &row, |path| {
-                Some(crate::shell::Shell::mobile_project_id(path))
+                Some(crate::mobile_catalog::project_id(path))
             });
             if outside {
                 match narrowed

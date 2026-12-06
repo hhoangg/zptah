@@ -933,7 +933,7 @@ impl Monos {
             // into an 8px inset, keeping the tab icons aligned with actions.
             .pl(px(8.))
             // The window's top-right corner: clear of client-drawn controls.
-            .pr(px(12. + crate::shell::corner_controls_width(window)))
+            .pr(px(12. + crate::chrome::corner_controls_width(window)))
             .border_b_1()
             .border_color(content(0.07))
             .flex()
@@ -1043,7 +1043,7 @@ impl Monos {
                 )
                 .on_click(cx.listener(move |this, _, _, cx| this.select_overview(tab, cx)))
             }))
-            .child(crate::shell::titlebar_drag_area().flex_1().min_w_0())
+            .child(crate::chrome::titlebar_drag_area().flex_1().min_w_0())
             .when(self.overview_tab == OverviewTab::Habits, |d| {
                 d.child(
                     icon_button("mono-import-habit", "Import habit", "arrow-down-circle")
