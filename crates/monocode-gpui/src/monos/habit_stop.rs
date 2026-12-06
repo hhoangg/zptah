@@ -209,8 +209,9 @@ impl Monos {
         }
         let view = self
             .owner
-            .upgrade()
-            .and_then(|owner| owner.update(cx, |owner, cx| owner.mono_ensure_session(session, cx)))
+            .mono_ensure_session(session, cx)
+            .ok()
+            .flatten()
             .ok_or("The session is not open")?;
         view.update(cx, |v, cx| v.stop_if_busy(cx));
         if let Some(mono) = self.roster.get_mut(mono) {

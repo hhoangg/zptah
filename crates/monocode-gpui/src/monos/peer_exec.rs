@@ -453,10 +453,7 @@ impl Monos {
         follow_up: &str,
         cx: &mut Context<Self>,
     ) -> bool {
-        let view = self
-            .owner
-            .upgrade()
-            .and_then(|owner| owner.read(cx).mono_session_entity(session));
+        let view = self.owner.mono_session_entity(session, cx);
         if let Some(view) = view {
             return view.update(cx, |view, cx| view.chief_dequeue(follow_up, cx));
         }
@@ -663,8 +660,9 @@ impl Monos {
         let text = executor::direct_message_text(&command.proposal, &row.name);
         let Some(view) = self
             .owner
-            .upgrade()
-            .and_then(|o| o.update(cx, |o, cx| o.mono_ensure_session(plan.session_id, cx)))
+            .mono_ensure_session(plan.session_id, cx)
+            .ok()
+            .flatten()
         else {
             return refuse(Refusal::Unavailable);
         };

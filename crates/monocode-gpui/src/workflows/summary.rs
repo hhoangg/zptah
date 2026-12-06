@@ -49,11 +49,9 @@ impl Workflows {
             launches,
         } = summary;
         let last_session = launches.iter().rev().find_map(|launch| launch.local_id);
-        if let Some(shell) = self.shell.upgrade() {
+        if self.shell.is_alive() {
             let body = notice_body(&title, &text);
-            shell.update(cx, |shell, cx| {
-                shell.workflow_notice(last_session, &title, &body, cx)
-            });
+            let _ = self.shell.workflow_notice(last_session, &title, &body, cx);
         }
         let cards: Vec<(i64, String)> = launches
             .iter()

@@ -91,7 +91,7 @@ struct Made {
 impl Workflows {
     /// The app project a step names, by full path or folder name (D3: the app's projects only).
     pub(in crate::workflows) fn app_project(&self, named: &str, cx: &App) -> Option<String> {
-        self.shell.upgrade()?.read(cx).workflow_project(named)
+        self.shell.workflow_project(named, cx)
     }
 
     /// Starts a workflow node's session. Everything that can be refused is refused before the
@@ -104,7 +104,9 @@ impl Workflows {
         reply: Sender<Result<StartedSession, String>>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let shell = self.shell.upgrade().ok_or("The app is closing")?;
+        if !self.shell.is_alive() {
+            return Err("The app is closing".into());
+        }
         // A project on another machine has no local terminal: refused before anything is made,
         // so no empty chat is left behind.
         if req.terminal && monocode_core::surface::is_remote(&req.project) {
@@ -175,7 +177,7 @@ impl Workflows {
             mono::cloud_api::validate::validate_target(&input["target"], &input)?;
             let parsed = cloud_api::target_from_input(&input)?;
             if let Some(parsed) = &parsed {
-                shell.read(cx).refuse_new_session_on(parsed)?;
+                self.shell.refuse_new_session_on(parsed, cx).transpose()?;
             }
             cloud = parsed;
         }
@@ -200,9 +202,10 @@ impl Workflows {
         } else {
             monocode_core::surface::Surface::Chat
         };
-        let defaults = shell
-            .read(cx)
-            .workflow_defaults(&project, asked_kind, surface, cx);
+        let defaults = self
+            .shell
+            .workflow_defaults(&project, asked_kind, surface, cx)
+            .ok_or("The app is closing")?;
         let kind = defaults.kind();
         // The account a local step runs with: the one it names, resolved like `sessions.start`
         // does (an id or a label of this harness; `default` is the CLI login). A step that names
@@ -456,22 +459,25 @@ impl Workflows {
             persisted,
         } = made;
         let local = summary.id;
-        if let Some(shell) = self.shell.upgrade() {
+        if self.shell.is_alive() {
             // The state of a terminal step's turn exists before its pane can report anything.
             if terminal_prompt.is_some() {
                 self.live.tui.insert(local, Default::default());
             }
-            let opened = shell.update(cx, |shell, cx| {
-                // Marked before it is installed, so no list ever draws it.
-                shell.workflow_step_started(local, &persisted, step, cx);
-                match &terminal_prompt {
-                    Some(prompt) => shell.workflow_install_tui(summary, &settings, prompt, cx),
-                    None => {
-                        shell.mono_install_app(summary, settings, draft, cx);
-                        true
-                    }
+            // Marked before it is installed, so no list ever draws it.
+            let _ = self
+                .shell
+                .workflow_step_started(local, &persisted, step, cx);
+            let opened = match &terminal_prompt {
+                Some(prompt) => self
+                    .shell
+                    .workflow_install_tui(summary, &settings, prompt, cx)
+                    .unwrap_or(false),
+                None => {
+                    let _ = self.shell.mono_install_app(summary, settings, draft, cx);
+                    true
                 }
-            });
+            };
             if !opened {
                 self.live.tui.remove(&local);
                 return Err("The terminal session could not be opened.".into());
@@ -487,10 +493,7 @@ impl Workflows {
                 settled,
             });
         }
-        let view = self
-            .shell
-            .upgrade()
-            .and_then(|shell| shell.read(cx).mono_session_entity(local));
+        let view = self.shell.mono_session_entity(local, cx);
         let armed = match &view {
             Some(view) => {
                 self.workflow_watch(local, view, cx);

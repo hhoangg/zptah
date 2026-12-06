@@ -113,12 +113,13 @@ mod transcript_card_tests;
 mod work;
 mod workflow_link;
 mod workflows_ui;
+#[cfg(test)]
+use crate::shell::Shell;
 use crate::{
     conversation::{Conversation, MonoSubmitted, SessionChanged},
     input::{self, Input},
     popover::{Anchor, AnchorSlot, Menu, MenuEvent, menu_popover, popover},
     runtime::{Database, locked},
-    shell::Shell,
     theme::*,
 };
 use gpui::{
@@ -177,8 +178,8 @@ pub(crate) use notifications::{
     NotificationChanged, NotificationFinished, NotificationPosted, NotificationWaiting,
 };
 pub(crate) use shell_access::{
-    ArchiveFailure, FilesOutcome, MonoSession, PendingUpdate, UpdateBegin, UpdateOrigin,
-    UpdateReply,
+    ArchiveFailure, FilesOutcome, MonoSession, PendingUpdate, ShellAccess, ShellHandle,
+    UpdateBegin, UpdateOrigin, UpdateReply,
 };
 pub(crate) use workflows_ui::WorkflowsPage;
 use workflows_ui::{Scope, WfRoute};
@@ -224,7 +225,7 @@ pub(crate) struct Monos {
     /// Why the Mono shortcuts could not be registered, for Keybindings.
     pub(crate) hotkey_error: Option<String>,
     parent_window: Option<gpui::AnyWindowHandle>,
-    owner: WeakEntity<Shell>,
+    owner: ShellHandle,
     store: Database,
     root: PathBuf,
     prefs: crate::prefs::Preferences,
@@ -527,7 +528,7 @@ impl Monos {
     /// files are asked about. The window is shown first so the dialog is seen.
     #[cfg(any(target_os = "macos", test))]
     pub(crate) fn request_quit(&mut self, cx: &mut Context<Self>) {
-        let (Some(handle), true) = (self.parent_window, self.owner.upgrade().is_some()) else {
+        let (Some(handle), true) = (self.parent_window, self.owner.is_alive()) else {
             crate::app_control::quit(cx);
             return;
         };
@@ -536,7 +537,7 @@ impl Monos {
         app.defer(move |cx| {
             let asked = handle.update(cx, |_, window, cx| {
                 window.activate_window();
-                let _ = owner.update(cx, |shell, cx| shell.request_quit(window, cx));
+                let _ = owner.request_quit(window, cx);
             });
             if asked.is_err() {
                 crate::app_control::quit(cx);
@@ -651,8 +652,7 @@ impl Monos {
                             let app: &mut App = cx;
                             app.defer(move |cx| {
                                 let _ = handle.update(cx, |_, window, cx| {
-                                    let _ =
-                                        owner.update(cx, |o, cx| o.mono_quick_compose(window, cx));
+                                    let _ = owner.mono_quick_compose(window, cx);
                                 });
                             });
                         }
@@ -733,7 +733,7 @@ impl Monos {
     }
     pub(crate) fn new(
         store: Database,
-        owner: WeakEntity<Shell>,
+        owner: ShellHandle,
         prefs: crate::prefs::Preferences,
         active: Option<String>,
         notice_region: AnchorSlot,
@@ -1561,7 +1561,7 @@ impl Monos {
             let launches = mono.launches.iter().map(|l| l.session_id).collect();
             let owner = self.owner.clone();
             cx.defer(move |cx| {
-                let _ = owner.update(cx, |shell, cx| shell.mono_track_sessions(launches, cx));
+                let _ = owner.mono_track_sessions(launches, cx);
             });
         }
         if let (Some(mut mono), Some(view)) =
@@ -2484,9 +2484,7 @@ impl Monos {
                             let owner = this.owner.clone();
                             let close = close.clone();
                             window.defer(cx, move |window, cx| {
-                                let _ = owner.update(cx, |shell, cx| {
-                                    shell.close_mono_tab(&close, window, cx)
-                                });
+                                let _ = owner.close_mono_tab(&close, window, cx);
                             });
                         })),
                 )
@@ -2499,8 +2497,7 @@ impl Monos {
                             let owner = this.owner.clone();
                             let id = id.clone();
                             window.defer(cx, move |window, cx| {
-                                let _ = owner
-                                    .update(cx, |shell, cx| shell.close_mono_tab(&id, window, cx));
+                                let _ = owner.close_mono_tab(&id, window, cx);
                             });
                         }
                     }),
@@ -2509,7 +2506,7 @@ impl Monos {
                     let owner = this.owner.clone();
                     let id = id.clone();
                     w.defer(cx, move |w, cx| {
-                        let _ = owner.update(cx, |shell, cx| shell.click_mono_tab(&id, w, cx));
+                        let _ = owner.click_mono_tab(&id, w, cx);
                     });
                 }))
                 .into_any_element()

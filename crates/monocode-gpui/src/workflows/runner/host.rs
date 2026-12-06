@@ -242,10 +242,7 @@ impl Workflows {
         cx: &mut Context<Self>,
     ) -> Option<(i64, Entity<Conversation>)> {
         let id = self.workflow_local_id(persisted)?;
-        let view = self
-            .shell
-            .upgrade()?
-            .update(cx, |shell, cx| shell.mono_ensure_session(id, cx))?;
+        let view = self.shell.mono_ensure_session(id, cx).ok().flatten()?;
         Some((id, view))
     }
 
@@ -288,8 +285,7 @@ impl Workflows {
             None
         } else {
             self.shell
-                .upgrade()
-                .and_then(|shell| shell.read(cx).mono_session_entity(session))
+                .mono_session_entity(session, cx)
                 .and_then(|view| view.read(cx).workflow_turns_done())
         };
         Box::pin(settle(
@@ -311,10 +307,7 @@ impl Workflows {
         if let Some(turn) = self.live.tui.get(&session) {
             return Some(turn.busy());
         }
-        let view = self
-            .shell
-            .upgrade()?
-            .update(cx, |shell, cx| shell.mono_ensure_session(session, cx))?;
+        let view = self.shell.mono_ensure_session(session, cx).ok().flatten()?;
         Some(view.read(cx).workflow_working())
     }
 
@@ -331,10 +324,8 @@ impl Workflows {
         if let Some((_, view)) = self.workflow_view(persisted, cx) {
             self.workflow_watch(local, &view, cx);
         }
-        if self.wait_for_turn(local)
-            && let Some(shell) = self.shell.upgrade()
-        {
-            shell.update(cx, |_, cx| cx.notify());
+        if self.wait_for_turn(local) {
+            let _ = self.shell.notify(cx);
         }
         let wake = self.live.wake(local).1.clone();
         Box::pin(idle(cx.weak_entity(), cx.to_async(), local, wake))
@@ -350,10 +341,7 @@ impl Workflows {
         if let Some(turn) = self.live.tui.get(&session) {
             return Some(turn.seen());
         }
-        let view = self
-            .shell
-            .upgrade()?
-            .update(cx, |shell, cx| shell.mono_ensure_session(session, cx))?;
+        let view = self.shell.mono_ensure_session(session, cx).ok().flatten()?;
         let view = view.read(cx);
         if view.is_cloud_session()
             && let Some(wait) = self.workflow_cloud_wait(session, view)
@@ -423,9 +411,7 @@ impl Workflows {
             .workflow_local_id(persisted)
             .filter(|local| self.live.tui.contains_key(local))
         {
-            if let Some(shell) = self.shell.upgrade() {
-                shell.update(cx, |shell, cx| shell.workflow_stop_tui(local, cx));
-            }
+            let _ = self.shell.workflow_stop_tui(local, cx);
             return Ok(());
         }
         if let Some((_, view)) = self.workflow_view(persisted, cx) {
@@ -444,7 +430,7 @@ impl Workflows {
             .workflow_local_id(persisted)
             .filter(|local| self.live.tui.contains_key(local))
         {
-            let summary = self.shell.upgrade()?.read(cx).workflow_tui_summary(local)?;
+            let summary = self.shell.workflow_tui_summary(local, cx)?;
             return Some(SessionInfo {
                 session_id: persisted.into(),
                 local_id: Some(local),
@@ -573,13 +559,14 @@ impl WorkflowHost for AppHost {
         let released = self.with(|w, _| {
             let local = w.live.ids.get(session_id).copied();
             w.workflow_release(session_id);
-            local.zip(w.shell.upgrade())
+            local.zip(w.shell.is_alive().then(|| w.shell.clone()))
         });
         // Outside the update: the shell may end a terminal step's CLI, which tells the runner.
         if let Some(Some((local, shell))) = released {
-            shell.update(&mut self.cx.clone(), |shell, cx| {
-                shell.workflow_step_released(local, cx)
-            });
+            let _ = self
+                .cx
+                .clone()
+                .update(|cx| shell.workflow_step_released(local, cx));
         }
     }
 
@@ -698,7 +685,7 @@ impl WorkflowHost for AppHost {
                 .workflow_local_id(session_id)
                 .filter(|local| w.live.tui.contains_key(local))
             {
-                return w.shell.upgrade()?.read(cx).workflow_tui_dir(local);
+                return w.shell.workflow_tui_dir(local, cx);
             }
             let (_, view) = w.workflow_view(session_id, cx)?;
             let view = view.read(cx);
@@ -776,9 +763,7 @@ impl WorkflowHost for AppHost {
             let (tree, back) = work.await?;
             let path = tree.path.clone();
             let _ = workflows.update(&mut cx, |w, cx| {
-                if let Some(shell) = w.shell.upgrade() {
-                    shell.update(cx, |shell, cx| shell.worktree_reattached(back, &path, cx));
-                }
+                let _ = w.shell.worktree_reattached(back, &path, cx);
             });
             Ok(tree)
         })

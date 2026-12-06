@@ -10,10 +10,9 @@ use serde_json::{Value, json};
 impl Monos {
     /// What each live session a Mono started waits on, with that Mono and the session's title.
     pub(super) fn launched_inputs(&self, cx: &App) -> Vec<(Waiting, String, Pending)> {
-        let Some(owner) = self.owner.upgrade() else {
+        if !self.owner.is_alive() {
             return Vec::new();
-        };
-        let owner = owner.read(cx);
+        }
         let mut seen = HashSet::new();
         let mut out = Vec::new();
         for mono in &self.roster.monos {
@@ -21,7 +20,7 @@ impl Monos {
                 if !seen.insert(launch.session_id) {
                     continue;
                 }
-                let Some(view) = owner.mono_session_entity(launch.session_id) else {
+                let Some(view) = self.owner.mono_session_entity(launch.session_id, cx) else {
                     continue;
                 };
                 let view = view.read(cx);
@@ -93,16 +92,14 @@ impl Monos {
 
     /// The live sessions that wait, with `{kind, summary}` for `sessions.list` / `sessions.read`.
     pub(super) fn waiting_input_values(&self, cx: &App) -> HashMap<i64, Value> {
-        let Some(owner) = self.owner.upgrade() else {
+        let Some(views) = self.owner.mono_session_views(cx) else {
             return HashMap::new();
         };
-        let owner = owner.read(cx);
-        owner
-            .mono_session_views(cx)
+        views
             .into_iter()
             .filter(|session| session.needs_input)
             .filter_map(|session| {
-                let view = owner.mono_session_entity(session.id)?;
+                let view = self.owner.mono_session_entity(session.id, cx)?;
                 let pending = view.read(cx).mono_pending_input(cx)?;
                 Some((session.id, pending.api_value()))
             })
@@ -122,8 +119,7 @@ impl Monos {
         }
         let view = self
             .owner
-            .upgrade()
-            .and_then(|owner| owner.read(cx).mono_session_entity(session))
+            .mono_session_entity(session, cx)
             .ok_or(needs_input::NOTHING_PENDING)?;
         let pending = view
             .read(cx)

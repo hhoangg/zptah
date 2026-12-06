@@ -388,16 +388,17 @@ pub(super) fn launched_state(session: &Conversation, cx: &App) -> &'static str {
 /// in the chat and on the phone.
 pub(crate) fn launch_views(
     mono: &monocode_core::mono::Mono,
-    owner: &crate::shell::Shell,
+    summaries: Vec<crate::monos::MonoSession>,
+    session_entity: impl Fn(i64) -> Option<Entity<crate::conversation::Conversation>>,
+    cloud_badge_of: impl Fn(i64) -> Option<crate::cloud_mark::CloudBadge>,
     cx: &App,
 ) -> HashMap<i64, crate::transcript::LaunchView> {
     // Saved summaries keep cards current without opening their providers.
-    let summaries = owner.mono_session_views(cx);
     // LaunchedSessionCard: each launch's live state, for the chat's cards.
     mono.launches
         .iter()
         .map(|launch| {
-            let session = owner.mono_session_entity(launch.session_id);
+            let session = session_entity(launch.session_id);
             let view = match session {
                 Some(session) => {
                     let session = session.read(cx);
@@ -406,7 +407,7 @@ pub(crate) fn launch_views(
                         state: launched_state(session, cx),
                         harness: session.summary.provider.clone(),
                         cwd: session.summary.cwd.clone(),
-                        cloud: owner.cloud_badge_of(launch.session_id),
+                        cloud: cloud_badge_of(launch.session_id),
                     }
                 }
                 None => {
@@ -430,7 +431,7 @@ pub(crate) fn launch_views(
                         cwd: summary
                             .map(|s| s.cwd.clone())
                             .unwrap_or_else(|| launch.cwd.clone()),
-                        cloud: owner.cloud_badge_of(launch.session_id),
+                        cloud: cloud_badge_of(launch.session_id),
                     }
                 }
             };
@@ -447,11 +448,17 @@ impl Monos {
             return;
         };
         let now = monocode_core::time::now_ms();
-        let launches = self
-            .owner
-            .upgrade()
-            .map(|owner| launch_views(&mono, owner.read(cx), cx))
-            .unwrap_or_default();
+        let launches = if self.owner.is_alive() {
+            launch_views(
+                &mono,
+                self.owner.mono_session_views(cx).unwrap_or_default(),
+                |id| self.owner.mono_session_entity(id, cx),
+                |id| self.owner.cloud_badge_of(id, cx),
+                cx,
+            )
+        } else {
+            Default::default()
+        };
         let transcript = chat.read(cx).transcript.clone();
         transcript.update(cx, |t, cx| t.set_launches(launches, cx));
         // Only mutable cards need a snapshot; never clone the conversation's
@@ -473,11 +480,10 @@ impl Monos {
                 continue;
             };
             if value["type"] == "session" {
-                if let Some(session) = value["sessionId"].as_i64().and_then(|id| {
-                    self.owner
-                        .upgrade()
-                        .and_then(|o| o.read(cx).mono_session_entity(id))
-                }) {
+                if let Some(session) = value["sessionId"]
+                    .as_i64()
+                    .and_then(|id| self.owner.mono_session_entity(id, cx))
+                {
                     let session = session.read(cx);
                     value["title"] = json!(session.summary.title);
                     value["state"] = json!(launched_state(session, cx));

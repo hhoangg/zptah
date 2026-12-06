@@ -219,9 +219,7 @@ impl Monos {
         let body = format!("Sent to #{session} {}", proposal.session_title.trim());
         let owner = self.owner.clone();
         cx.defer(move |cx| {
-            let _ = owner.update(cx, |shell, cx| {
-                shell.deliver_chief_notice(session, &name, body.trim(), cx)
-            });
+            let _ = owner.deliver_chief_notice(session, &name, body.trim(), cx);
         });
     }
 
@@ -236,8 +234,10 @@ impl Monos {
         if self.is_mono_session(session) || self.unmanaged_session(session, 0, cx) {
             return Err("The Chief cannot command this session".into());
         }
-        let owner = self.owner.upgrade().ok_or("The app is closing")?;
-        let views = owner.read(cx).mono_session_views(cx);
+        let views = self
+            .owner
+            .mono_session_views(cx)
+            .ok_or("The app is closing")?;
         let view = views
             .iter()
             .find(|v| v.id == session)
@@ -396,14 +396,17 @@ impl Monos {
         // The value may come back as a list fenced it.
         let wanted = chief::unfence(wanted);
         let wanted = wanted.as_str();
-        let owner = self.owner.upgrade().ok_or("The app is closing")?;
         let monos = self
             .roster
             .monos
             .iter()
             .flat_map(|m| m.projects.clone())
             .collect();
-        resolve_known_project(&owner.read(cx).chief_known_projects(monos), wanted)
+        let known = self
+            .owner
+            .chief_known_projects(monos, cx)
+            .ok_or("The app is closing")?;
+        resolve_known_project(&known, wanted)
     }
 
     /// Where new work in `project` goes, from the Monos whose projects cover it. `wanted` is the
@@ -542,14 +545,14 @@ impl Monos {
         if target.is_some_and(|t| t.cloud)
             && proposal
                 .session_id
-                .and_then(|s| self.owner.upgrade()?.read(cx).mono_session_entity(s))
+                .and_then(|s| self.owner.mono_session_entity(s, cx))
                 .is_none_or(|view| view.read(cx).chief_cloud_asleep())
         {
             notes.push("cloudAsleep");
         }
         if proposal
             .session_id
-            .and_then(|s| self.owner.upgrade()?.read(cx).mono_session_entity(s))
+            .and_then(|s| self.owner.mono_session_entity(s, cx))
             .is_some_and(|view| view.read(cx).chief_queue_paused())
         {
             notes.push("queuePaused");
@@ -690,8 +693,9 @@ impl Monos {
             Route::Direct => {
                 let view = self
                     .owner
-                    .upgrade()
-                    .and_then(|o| o.update(cx, |o, cx| o.mono_ensure_session(session, cx)))
+                    .mono_ensure_session(session, cx)
+                    .ok()
+                    .flatten()
                     .ok_or("Session is no longer available")?;
                 let text = proposal.instruction.clone();
                 let queued = view.update(cx, |v, cx| v.chief_direct(text, cx))?;
@@ -760,11 +764,14 @@ impl Monos {
                 proposal.confirm_via_mono(now, outbox)?;
             }
             Route::Direct => {
-                let owner = self.owner.upgrade().ok_or("The app is closing")?;
+                if !self.owner.is_alive() {
+                    return Err("The app is closing".into());
+                }
                 let text = proposal.instruction.clone();
-                let (session, started) = owner.update(cx, |o, cx| {
-                    o.chief_start_session(&path, title.as_deref(), text, cx)
-                })?;
+                let (session, started) = self
+                    .owner
+                    .chief_start_session(&path, title.as_deref(), text, cx)
+                    .map_err(|_| "The app is closing")??;
                 proposal.confirm_direct(now, None)?;
                 proposal.record_started(session, &started);
             }
@@ -1245,9 +1252,9 @@ impl Monos {
     /// Follows the commands in sessions' queues: delivered becomes `Sent`; a message the owner
     /// removed from the queue becomes `Failed`. Run with the completion checks.
     pub(super) fn chief_sync_follow_ups(&mut self, cx: &mut Context<Self>) {
-        let Some(owner) = self.owner.upgrade() else {
+        if !self.owner.is_alive() {
             return;
-        };
+        }
         let mut moves: Vec<(String, FollowUpStatus)> = Vec::new();
         for p in self.all_proposals() {
             let (ProposalState::QueuedInSession, Some(message), Some(session)) =
@@ -1255,7 +1262,7 @@ impl Monos {
             else {
                 continue;
             };
-            let Some(view) = owner.read(cx).mono_session_entity(session) else {
+            let Some(view) = self.owner.mono_session_entity(session, cx) else {
                 continue;
             };
             // A queue still loading answers `Queued`, so only a loaded queue that neither holds

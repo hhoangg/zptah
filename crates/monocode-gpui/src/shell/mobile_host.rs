@@ -1324,58 +1324,64 @@ impl Shell {
             return HashMap::new();
         };
         let projects = self.mobile_projects(cx);
-        crate::monos::cards::launch_views(&mono, self, cx)
-            .into_iter()
-            .filter_map(|(id, view)| {
-                // A worktree's session belongs to the project it was made from.
-                let cwd = view.cwd.as_str();
-                let project = projects
-                    .iter()
-                    .find(|path| {
-                        monocode_core::files::path_key(path) == monocode_core::files::path_key(cwd)
-                    })
-                    .or_else(|| {
-                        mono.projects.iter().find(|path| {
-                            projects.contains(path) && cwd.starts_with(path.as_str())
-                        })
-                    });
-                let web_only = cloud::web_only_session(self, id, &projects);
-                let card_project = match project {
-                    Some(path) => project_id(path),
-                    None => self
-                        .session_summaries
-                        .get(&id)
-                        .and_then(|summary| cloud::catalog_project_of(self, id, summary, &projects))
-                        .unwrap_or_else(|| cloud::opaque_or_local_id(cwd)),
-                };
-                if !launch_shown(device, web_only, &card_project) {
-                    return None;
-                }
-                let name = match project {
-                    Some(path) => self.appearance(path).label(path),
-                    None => std::path::Path::new(cwd)
-                        .file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
-                        .unwrap_or_default(),
-                };
-                let phone_id = self.mobile.ids.get(&id).cloned().unwrap_or_else(|| {
-                    locked(&self.store)
-                        .ok()
-                        .and_then(|store| store.persisted_session_id(id).ok())
-                        .unwrap_or_else(|| id.to_string())
+        crate::monos::cards::launch_views(
+            &mono,
+            self.mono_session_views(cx),
+            |id| self.mono_session_entity(id),
+            |id| self.cloud_badge_of(id),
+            cx,
+        )
+        .into_iter()
+        .filter_map(|(id, view)| {
+            // A worktree's session belongs to the project it was made from.
+            let cwd = view.cwd.as_str();
+            let project = projects
+                .iter()
+                .find(|path| {
+                    monocode_core::files::path_key(path) == monocode_core::files::path_key(cwd)
+                })
+                .or_else(|| {
+                    mono.projects
+                        .iter()
+                        .find(|path| projects.contains(path) && cwd.starts_with(path.as_str()))
                 });
-                let card = json!({
-                    "id": phone_id,
-                    "projectId": card_project,
-                    "project": name,
-                    "title": monocode_core::session_title::display_title(&view.title, &view.harness),
-                    "harness": view.harness,
-                    // One the desktop can't find any more reads as done.
-                    "state": if view.state == "unavailable" { "done" } else { view.state },
-                });
-                Some((id, card))
-            })
-            .collect()
+            let web_only = cloud::web_only_session(self, id, &projects);
+            let card_project = match project {
+                Some(path) => project_id(path),
+                None => self
+                    .session_summaries
+                    .get(&id)
+                    .and_then(|summary| cloud::catalog_project_of(self, id, summary, &projects))
+                    .unwrap_or_else(|| cloud::opaque_or_local_id(cwd)),
+            };
+            if !launch_shown(device, web_only, &card_project) {
+                return None;
+            }
+            let name = match project {
+                Some(path) => self.appearance(path).label(path),
+                None => std::path::Path::new(cwd)
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            };
+            let phone_id = self.mobile.ids.get(&id).cloned().unwrap_or_else(|| {
+                locked(&self.store)
+                    .ok()
+                    .and_then(|store| store.persisted_session_id(id).ok())
+                    .unwrap_or_else(|| id.to_string())
+            });
+            let card = json!({
+                "id": phone_id,
+                "projectId": card_project,
+                "project": name,
+                "title": monocode_core::session_title::display_title(&view.title, &view.harness),
+                "harness": view.harness,
+                // One the desktop can't find any more reads as done.
+                "state": if view.state == "unavailable" { "done" } else { view.state },
+            });
+            Some((id, card))
+        })
+        .collect()
     }
 
     /// The commands the Chief relayed to the Mono of `target`, by stored proposal id, as the

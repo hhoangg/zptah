@@ -296,7 +296,7 @@ impl Monos {
             if run.view.read(cx).needs_approval() {
                 views.push(run.view.clone());
             }
-            if let Some(owner) = self.owner.upgrade() {
+            if self.owner.is_alive() {
                 for launch in self
                     .roster
                     .monos
@@ -306,9 +306,9 @@ impl Monos {
                         (l.origin_turn >> 32) as i64 == session && !l.completed && !l.dismissed
                     })
                 {
-                    if let Some(view) = owner
-                        .read(cx)
-                        .mono_session_entity(launch.session_id)
+                    if let Some(view) = self
+                        .owner
+                        .mono_session_entity(launch.session_id, cx)
                         .filter(|v| v.read(cx).needs_approval())
                     {
                         views.push(view);
@@ -1486,8 +1486,7 @@ impl Monos {
         let Some(mono) = self.current() else {
             return 0;
         };
-        if let Some(owner) = self.owner.upgrade() {
-            let sessions = owner.read(cx).mono_session_views(cx);
+        if let Some(sessions) = self.owner.mono_session_views(cx) {
             for launch in &mono.launches {
                 (launch.session_id, launch.completed, launch.dismissed).hash(&mut hasher);
                 if let Some(s) = sessions.iter().find(|s| s.id == launch.session_id) {

@@ -210,14 +210,10 @@
     "wheel_glide_tests": "zptah-shell"
   },
   "baseline": {
-    "production": [
-      { "from": "monos", "to": "shell", "count": 2 },
-      { "from": "workflows", "to": "shell", "count": 1 }
-    ],
+    "production": [],
     "all": [
       { "from": "monos", "to": "settings", "count": 1 },
-      { "from": "monos", "to": "shell", "count": 24 },
-      { "from": "workflows", "to": "shell", "count": 1 }
+      { "from": "monos", "to": "shell", "count": 27 }
     ]
   }
 }

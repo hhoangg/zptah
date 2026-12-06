@@ -281,11 +281,7 @@ impl Monos {
         choice: crate::workflows::WaitChoice,
         cx: &mut Context<Self>,
     ) {
-        if let Some(owner) = self.owner.upgrade() {
-            owner.update(cx, |shell, cx| {
-                shell.workflow_answer_wait(local, choice, cx)
-            });
-        }
+        let _ = self.owner.workflow_answer_wait(local, choice, cx);
     }
 
     /// The column: the step bar, the session's line and its view.
@@ -295,13 +291,12 @@ impl Monos {
         };
         let local = shown.local;
         let width = self.wf.session_col.width();
-        let owner = self.owner.upgrade();
-        let line = owner
-            .as_ref()
-            .and_then(|owner| owner.read(cx).workflow_session_line(local, cx));
-        let surface = owner
-            .as_ref()
-            .and_then(|owner| owner.update(cx, |o, cx| o.workflow_session_surface(local, cx)));
+        let line = self.owner.workflow_session_line(local, cx);
+        let surface = self
+            .owner
+            .workflow_session_surface(local, cx)
+            .ok()
+            .flatten();
         let bar = self.session_step_bar(&shown, color, cx);
         div()
             .id("wf-session-column")

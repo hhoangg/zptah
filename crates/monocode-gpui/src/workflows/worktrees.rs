@@ -79,11 +79,11 @@ impl Workflows {
             };
             let paths = look.await?;
             // Nothing may use a folder that is about to go: the Settings guard, on the app's side.
-            if let Some(shell) = shell.upgrade() {
+            if shell.is_alive() {
                 cx.update(|cx| {
-                    paths
-                        .iter()
-                        .try_for_each(|path| shell.read(cx).worktree_users(path, cx).map(|_| ()))
+                    paths.iter().try_for_each(|path| {
+                        shell.worktree_users(path, cx).transpose().map(|_| ())
+                    })
                 })?;
             }
             let work = {
@@ -158,13 +158,11 @@ impl Workflows {
                 })
             };
             let (failure, detached) = work.await?;
-            if let Some(shell) = shell.upgrade() {
+            if shell.is_alive() {
                 cx.update(|cx| {
-                    shell.update(cx, |shell, cx| {
-                        for (path, moved) in detached {
-                            shell.worktree_detached(moved, &path, cx);
-                        }
-                    })
+                    for (path, moved) in detached {
+                        let _ = shell.worktree_detached(moved, &path, cx);
+                    }
                 });
             }
             let _ = this.update(cx, |_, cx| cx.notify());

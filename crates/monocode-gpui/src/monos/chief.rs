@@ -1219,13 +1219,13 @@ impl Monos {
     fn chief_overview(&mut self, call: Call, nonce: String, cx: &mut Context<Self>) {
         let owner = self.owner.clone();
         cx.spawn(async move |this, cx| {
-            let catalog = owner.read_with(cx, |shell, cx| shell.chief_catalog(cx));
+            let catalog = cx.update(|cx| owner.chief_catalog(cx));
             let _ = this.update(cx, |this, cx| match catalog {
-                Ok(catalog) if call.action == "chief.digest" => {
+                Some(catalog) if call.action == "chief.digest" => {
                     this.chief_digest_with(call, nonce, catalog, cx)
                 }
-                Ok(catalog) => this.chief_overview_with(call, nonce, catalog, cx),
-                Err(_) => this.finish_call(call, Err("The app is closing".into()), cx),
+                Some(catalog) => this.chief_overview_with(call, nonce, catalog, cx),
+                None => this.finish_call(call, Err("The app is closing".into()), cx),
             });
         })
         .detach();

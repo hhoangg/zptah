@@ -54,9 +54,7 @@ impl Workflows {
         );
         #[cfg(test)]
         self.live.needs_you.push((local, body.clone()));
-        if let Some(shell) = self.shell.upgrade() {
-            shell.update(cx, |shell, cx| shell.workflow_needs_you(local, &body, cx));
-        }
+        let _ = self.shell.workflow_needs_you(local, &body, cx);
     }
 
     /// Continue was pressed while the session's turn still runs: the banner says the step waits
@@ -82,10 +80,8 @@ impl Workflows {
         let Some(local) = self.workflow_local_id(persisted) else {
             return;
         };
-        if self.live.waits.remove(&local).is_some()
-            && let Some(shell) = self.shell.upgrade()
-        {
-            shell.update(cx, |_, cx| cx.notify());
+        if self.live.waits.remove(&local).is_some() {
+            let _ = self.shell.notify(cx);
         }
     }
 

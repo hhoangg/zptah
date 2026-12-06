@@ -4,6 +4,7 @@ use crate::cloud_wake::fakes::{
     AUTH_OK, FakeHost, Gh, SANDBOX, Sbx, install, install_with_sandbox, sandbox_session, serial,
 };
 use crate::runtime::locked;
+use crate::shell::monos_access::OwnerShell;
 use gpui::TestAppContext;
 use serde_json::{Value, json};
 use std::sync::Arc;

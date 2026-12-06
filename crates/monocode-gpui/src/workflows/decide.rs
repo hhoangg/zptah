@@ -93,7 +93,9 @@ impl Workflows {
         request: &DecisionRequest,
         cx: &App,
     ) -> Result<DecisionSetup, String> {
-        let shell = self.shell.upgrade().ok_or("The app is closing")?;
+        if !self.shell.is_alive() {
+            return Err("The app is closing".into());
+        }
         let home = std::env::var_os("HOME")
             .or_else(|| std::env::var_os("USERPROFILE"))
             .map(PathBuf::from)
@@ -105,9 +107,10 @@ impl Workflows {
             .filter(|p| p.is_dir())
             .unwrap_or(home);
         let named = named_kind(request.harness.as_deref(), request.model.as_deref())?;
-        let (kind, default_model) = shell
-            .read(cx)
-            .workflow_default_choice(project.as_deref().unwrap_or(""), named);
+        let (kind, default_model) = self
+            .shell
+            .workflow_default_choice(project.as_deref().unwrap_or(""), named, cx)
+            .ok_or("The app is closing")?;
         if !monocode_core::session_title::supports(kind) {
             return Err(format!(
                 "{} cannot answer a decision without tools; set the workflow's decisionModel to another harness",
