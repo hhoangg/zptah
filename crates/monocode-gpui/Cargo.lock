@@ -4116,6 +4116,7 @@ dependencies = [
  "zptah-base",
  "zptah-contributors",
  "zptah-conversation",
+ "zptah-monos",
  "zptah-widgets",
 ]
 
@@ -9476,6 +9477,28 @@ dependencies = [
  "unicode-segmentation",
  "zeroize",
  "zptah-base",
+ "zptah-widgets",
+]
+
+[[package]]
+name = "zptah-monos"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "base64 0.22.1",
+ "block2 0.6.2",
+ "chrono",
+ "gpui-pre",
+ "gpui-pre-apple",
+ "log",
+ "monocode-core",
+ "objc2 0.6.4",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "serde",
+ "serde_json",
+ "zptah-base",
+ "zptah-conversation",
  "zptah-widgets",
 ]
 

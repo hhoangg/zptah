@@ -62,7 +62,12 @@
     "data_dir",
     "run"
   ],
-  "shims": {},
+  "shims": {
+    "crates/monocode-gpui/src": [
+      "monos",
+      "workflows"
+    ]
+  },
   "modules": {
     "activity": "zptah-base",
     "app_control": "zptah-base",
@@ -212,9 +217,6 @@
   },
   "baseline": {
     "production": [],
-    "all": [
-      { "from": "monos", "to": "settings", "count": 1 },
-      { "from": "monos", "to": "shell", "count": 27 }
-    ]
+    "all": []
   }
 }
