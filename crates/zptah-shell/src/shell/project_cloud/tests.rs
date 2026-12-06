@@ -1971,7 +1971,11 @@ fn escape_closes_the_innermost_layer_then_the_dialog(cx: &mut TestAppContext) {
                 "/work/monocode".into(),
                 monocode_core::project_appearance::ProjectAppearance {
                     background: Some(monocode_core::project_appearance::Background {
-                        path: concat!(env!("CARGO_MANIFEST_DIR"), "/assets/monocode.png").into(),
+                        path: concat!(
+                            env!("CARGO_MANIFEST_DIR"),
+                            "/../monocode-gpui/assets/monocode.png"
+                        )
+                        .into(),
                         ..Default::default()
                     }),
                     ..Default::default()

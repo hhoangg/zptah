@@ -202,7 +202,7 @@ M=crates/monocode-gpui/Cargo.toml
 cargo fmt --manifest-path $M --all --check
 cargo clippy --locked --manifest-path $M --workspace --all-targets --profile native-dev -- -D warnings
 cargo test   --locked --manifest-path $M -p monocode-core --profile native-dev
-cargo test   --locked --manifest-path $M -p monocode-gpui --profile native-dev -- --test-threads=1
+cargo test   --locked --manifest-path $M -p zptah-shell --profile native-dev -- --test-threads=1
 ```
 
 Core fmt/clippy/tests are what the `native.yml` core job runs on Linux. For GPUI, `native.yml`
