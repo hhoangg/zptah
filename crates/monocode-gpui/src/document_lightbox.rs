@@ -2,7 +2,7 @@
 //! note attachment. It follows `image_lightbox`: an `Open` action, a dark
 //! backdrop, and Close on Escape or a backdrop click.
 use crate::{
-    monos::html::Html,
+    html::Html,
     theme::{black, content, shell_fill, white},
     transcript::TranscriptView,
 };

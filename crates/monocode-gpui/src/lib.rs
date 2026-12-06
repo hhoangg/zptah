@@ -8,23 +8,25 @@ pub(crate) use zptah_base::cloud_fixtures;
 pub(crate) use zptah_base::traffic_lights;
 #[allow(unused_imports)]
 pub(crate) use zptah_base::{
-    activity, app_control, arcade, assets, beta_badge, chrome, cloud_checks, cloud_dialog_ui,
-    cloud_kit_ui, cloud_mark, cloud_presets, composer_box, composer_motion, context_meter, drawer,
-    editor_analysis, editor_scrollbar, file_icons, fixtures, fonts, frame_log, fs_watch, git_cache,
-    git_gate, git_graph, global_hotkey, goal_badge, gpu_trim, image_memory, input, markdown_model,
-    modal, network_monitor, os_reduce_motion, pane_layout, pane_motion, panel_root, particle_text,
-    patch_perf, paths, perf_switch, phase_tile, popover, prefs, pulse, reflow_motion, remote_cache,
-    response_actions, reveal, runtime, segmented, send_morph, session_mark, sound, syntax,
-    tab_label, tab_motion, tab_tile, template_gallery, theme, window_state,
+    activity, app_control, arcade, assets, avatar, beta_badge, chief_id, chrome, cloud_checks,
+    cloud_dialog_ui, cloud_kit_ui, cloud_mark, cloud_presets, composer_box, composer_motion,
+    context_meter, drawer, editor_analysis, editor_scrollbar, file_icons, fixtures, fonts,
+    frame_log, fs_watch, git_cache, git_gate, git_graph, global_hotkey, goal_badge, gpu_trim,
+    image_memory, input, markdown_model, modal, network_monitor, os_reduce_motion, pane_layout,
+    pane_motion, panel_root, particle_text, patch_perf, paths, perf_switch, phase_tile, popover,
+    prefs, pulse, reflow_motion, remote_cache, response_actions, reveal, runtime, segmented,
+    send_morph, session_mark, sound, syntax, tab_label, tab_motion, tab_tile, template_gallery,
+    theme, window_state,
 };
 // The widgets layer lives in the `zptah-widgets` crate; same idea as above.
 #[allow(unused_imports)]
 pub(crate) use zptah_widgets::{
-    changes, cli_auth, cloud_start_view, codespace_pane, diagram_viewer, diff_view, editor_syntax,
-    explorer, file_editor, file_links, file_preview, fix_terminal, git_credential_panel,
-    git_picker, git_status, history, image_lightbox, ink_field, markdown, project_background,
-    project_search, project_settings, project_tabs, project_theme, questions, resource_pressure,
-    review, right_panel, session_review, terminal, visuals, worktree_switcher,
+    changes, cli_auth, cloud_start_view, codespace_pane, color_picker, diagram_viewer, diff_view,
+    editor_syntax, explorer, file_editor, file_links, file_preview, fix_terminal,
+    git_credential_panel, git_picker, git_status, history, html, image_lightbox, ink_field,
+    markdown, project_background, project_search, project_settings, project_tabs, project_theme,
+    questions, resource_pressure, review, right_panel, session_review, terminal, visuals,
+    worktree_switcher,
 };
 // The contributors layer lives in the `zptah-contributors` crate; same idea as above.
 pub(crate) use zptah_contributors::contributors;
@@ -445,6 +447,7 @@ pub fn run() {
             diff_view::bind(cx);
             fonts::init(cx);
             transcript::install_markdown_preview(cx);
+            monos::cards::install(cx);
             terminal::bind(cx);
             // Kept so the app menu shows its Cmd+Q hint. The window's key
             // monitor takes the key press first (shell/quit_gate.rs), so this

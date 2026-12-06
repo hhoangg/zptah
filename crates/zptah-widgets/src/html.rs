@@ -149,7 +149,7 @@ struct FilePage {
     /// Whether the page may run JavaScript. A file shown as a preview runs none.
     scripts: bool,
 }
-pub(crate) struct Html {
+pub struct Html {
     body: String,
     interactive: bool,
     #[cfg(target_os = "macos")]
@@ -195,7 +195,7 @@ fn sandbox(body: &str) -> String {
     )
 }
 impl Html {
-    pub(crate) fn new(body: String) -> Self {
+    pub fn new(body: String) -> Self {
         Self {
             body,
             interactive: true,
@@ -211,7 +211,7 @@ impl Html {
     /// for files downloaded from a cloud workspace, whose relative assets sit beside them.
     /// Only macOS has a web view to load it, so other platforms never build one.
     #[cfg(target_os = "macos")]
-    pub(crate) fn from_file(path: std::path::PathBuf, root: std::path::PathBuf) -> Self {
+    pub fn from_file(path: std::path::PathBuf, root: std::path::PathBuf) -> Self {
         let mut this = Self::new(path.to_string_lossy().into_owned());
         // Canonical forms make the guard's folder comparison reliable (/var vs /private/var).
         let path = std::fs::canonicalize(&path).unwrap_or(path);
@@ -226,15 +226,15 @@ impl Html {
     }
     /// The page runs no JavaScript at all: a file opened as a preview is shown, not executed.
     #[cfg(target_os = "macos")]
-    pub(crate) fn without_scripts(mut self) -> Self {
+    pub fn without_scripts(mut self) -> Self {
         if let Some(file) = self.file.as_mut().and_then(Rc::get_mut) {
             file.scripts = false;
         }
         self
     }
     /// Whether the page may run JavaScript (always, for generated markup in its sandbox).
-    #[cfg(all(target_os = "macos", test))]
-    pub(crate) fn runs_scripts(&self) -> bool {
+    #[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
+    pub fn runs_scripts(&self) -> bool {
         self.file.as_ref().is_none_or(|file| file.scripts)
     }
     #[cfg(target_os = "macos")]
@@ -257,12 +257,12 @@ impl Html {
         }
         self.markup.as_ref().unwrap().html.clone()
     }
-    pub(crate) fn set_interactive(&mut self, interactive: bool) {
+    pub fn set_interactive(&mut self, interactive: bool) {
         if self.interactive != interactive {
             self.interactive = interactive;
         }
     }
-    pub(crate) fn hide(&self) {
+    pub fn hide(&self) {
         #[cfg(target_os = "macos")]
         if let Some(view) = self.view.borrow().as_ref() {
             view.clip.setHidden(true);

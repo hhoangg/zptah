@@ -3,12 +3,9 @@
 //! The app has no localization framework, so a later localization is a change
 //! to this one module. The status texts come from `DockState` only (spec 13).
 
-/// The generic status lines of the hover card (D9). Never a task title, a
-/// question or an error text.
-pub(crate) const TEXT_WAITING: &str = "Waiting for you";
-pub(crate) const TEXT_FAILED: &str = "Error";
-pub(crate) const TEXT_LIMIT: &str = "Usage limit reached";
-pub(crate) const TEXT_WORKING: &str = "Working";
+/// The generic status lines of the hover card (D9) live with the status model.
+#[allow(unused_imports)]
+pub(crate) use crate::conversation::status::{TEXT_FAILED, TEXT_LIMIT, TEXT_WAITING, TEXT_WORKING};
 
 /// The right-click menu (D3).
 pub(crate) const MENU_OPEN_MAIN_WINDOW: &str = "Open in main window";

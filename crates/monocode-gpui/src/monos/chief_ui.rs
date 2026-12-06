@@ -8,8 +8,7 @@ use super::*;
 use crate::transcript::{ChiefCard, ChiefCardAction, ChiefCards, ChiefClick, ChiefTone};
 use mono::chief::{self as core_chief, Proposal, ProposalState, Route, Surface};
 
-/// The id the Chief goes by where a Mono's id would be (the floating panel's selection).
-pub(crate) const CHIEF_ID: &str = core_chief::FILES_ID;
+pub(crate) use zptah_base::chief_id::CHIEF_ID;
 
 fn note_text(note: &str) -> String {
     match note {

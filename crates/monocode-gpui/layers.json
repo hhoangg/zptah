@@ -67,7 +67,9 @@
     "app_control": "zptah-base",
     "arcade": "zptah-base",
     "assets": "zptah-base",
+    "avatar": "zptah-base",
     "beta_badge": "zptah-base",
+    "chief_id": "zptah-base",
     "chrome": "zptah-base",
     "cloud_checks": "zptah-base",
     "cloud_dialog_ui": "zptah-base",
@@ -129,6 +131,7 @@
     "changes": "zptah-widgets",
     "cli_auth": "zptah-widgets",
     "codespace_pane": "zptah-widgets",
+    "color_picker": "zptah-widgets",
     "diagram_viewer": "zptah-widgets",
     "diff_view": "zptah-widgets",
     "editor_syntax": "zptah-widgets",
@@ -141,6 +144,7 @@
     "git_picker": "zptah-widgets",
     "git_status": "zptah-widgets",
     "history": "zptah-widgets",
+    "html": "zptah-widgets",
     "image_lightbox": "zptah-widgets",
     "ink_field": "zptah-widgets",
     "markdown": "zptah-widgets",
@@ -206,28 +210,17 @@
   },
   "baseline": {
     "production": [
-      { "from": "conversation", "to": "agent_dock", "count": 3 },
-      { "from": "conversation", "to": "monos", "count": 1 },
-      { "from": "document_lightbox", "to": "monos", "count": 1 },
       { "from": "monos", "to": "mobile", "count": 7 },
       { "from": "monos", "to": "shell", "count": 13 },
-      { "from": "pickers", "to": "monos", "count": 1 },
       { "from": "settings", "to": "shell", "count": 1 },
-      { "from": "today", "to": "monos", "count": 2 },
-      { "from": "transcript", "to": "monos", "count": 3 },
       { "from": "workflows", "to": "shell", "count": 1 }
     ],
     "all": [
-      { "from": "conversation", "to": "agent_dock", "count": 4 },
-      { "from": "conversation", "to": "monos", "count": 1 },
-      { "from": "document_lightbox", "to": "monos", "count": 1 },
       { "from": "monos", "to": "mobile", "count": 7 },
       { "from": "monos", "to": "settings", "count": 1 },
       { "from": "monos", "to": "shell", "count": 36 },
-      { "from": "pickers", "to": "monos", "count": 1 },
       { "from": "settings", "to": "shell", "count": 2 },
-      { "from": "today", "to": "monos", "count": 2 },
-      { "from": "transcript", "to": "monos", "count": 3 },
+      { "from": "transcript", "to": "monos", "count": 2 },
       { "from": "workflows", "to": "shell", "count": 1 }
     ]
   }

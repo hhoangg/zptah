@@ -16,6 +16,7 @@ fn chat(cx: &mut TestAppContext) -> gpui::WindowHandle<TranscriptView> {
 
 fn chat_mode(cx: &mut TestAppContext, mono: bool) -> gpui::WindowHandle<TranscriptView> {
     cx.update(|cx| {
+        crate::monos::cards::install(cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(

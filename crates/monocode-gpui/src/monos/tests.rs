@@ -366,6 +366,8 @@ pub(crate) fn setup_prepared(
     let db = store.clone();
     let cwd = project.clone();
     let window = cx.update(|cx| {
+        // The app installs this at startup (`run`); the chats here draw Mono cards.
+        super::cards::install(cx);
         cx.open_window(Default::default(), |_, cx| {
             cx.new(|cx| Shell::new(db, Vec::new(), cwd, None, cx))
         })

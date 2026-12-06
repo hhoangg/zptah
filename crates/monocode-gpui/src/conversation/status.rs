@@ -52,7 +52,12 @@ pub(crate) struct SeatFlags {
     pub count: u32,
 }
 
-pub(crate) use super::strings::{TEXT_FAILED, TEXT_LIMIT, TEXT_WAITING, TEXT_WORKING};
+/// The generic status lines of the hover card (D9). Never a task title, a
+/// question or an error text. `agent_dock::strings` re-exports them.
+pub(crate) const TEXT_WAITING: &str = "Waiting for you";
+pub(crate) const TEXT_FAILED: &str = "Error";
+pub(crate) const TEXT_LIMIT: &str = "Usage limit reached";
+pub(crate) const TEXT_WORKING: &str = "Working";
 
 pub(crate) fn state_of(flags: SeatFlags) -> DockState {
     if flags.waiting {

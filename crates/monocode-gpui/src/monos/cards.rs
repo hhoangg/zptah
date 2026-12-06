@@ -634,3 +634,8 @@ impl Monos {
         cx.notify();
     }
 }
+
+/// Hands the transcript the functions that draw the Mono cards (it cannot name this module).
+pub(crate) fn install(cx: &mut App) {
+    cx.set_global(crate::transcript::MonoCards { launch, render });
+}

@@ -1553,7 +1553,7 @@ impl TranscriptView {
                 crate::tab_tile::mark_tile(
                     &crate::tab_tile::ACTIVITY_TILE,
                     crate::tab_tile::Face::Neutral,
-                    crate::monos::avatar::avatar(&mascot, color, "idle", 14., true),
+                    crate::avatar::avatar(&mascot, color, "idle", 14., true),
                 )
                 .flex_shrink_0(),
             )
@@ -2287,7 +2287,7 @@ impl TranscriptView {
                     .px(px(COLUMN_PAD))
                     .pt(px(top))
                     .pb(px(bottom))
-                    .child(crate::monos::cards::launch(id, view.as_ref(), cx)),
+                    .child(MonoCards::launch(id, view.as_ref(), cx)),
             )
             .into_any_element()
     }
@@ -5613,7 +5613,7 @@ impl TranscriptView {
             }
             Body::MonoCard(ref value) => {
                 let chosen = self.reply_after(row.message);
-                crate::monos::cards::render(value, chosen.as_deref(), cx)
+                MonoCards::render(value, chosen.as_deref(), cx)
             }
             Body::MonoDivider => mono_divider::render(),
             Body::Pending(_)
@@ -6883,6 +6883,35 @@ fn paint_edge_fade(bounds: Bounds<Pixels>, begin: bool, window: &mut Window) {
     // a seam above the composer. Only the Metal backend supports a real mask.
     #[cfg(not(target_os = "macos"))]
     let _ = (bounds, begin, window);
+}
+
+/// How the Mono cards in a chat (document, launched session, choices) are drawn. The Monos layer
+/// installs it at startup (`monos::cards::install`), so the transcript does not depend on it.
+/// A missing install panics on the first card, which is how a new entry point that forgets it
+/// gets noticed.
+#[derive(Clone, Copy)]
+pub(crate) struct MonoCards {
+    pub(crate) launch:
+        fn(i64, Option<&LaunchView>, &mut Context<TranscriptView>) -> gpui::AnyElement,
+    pub(crate) render:
+        fn(&serde_json::Value, Option<&str>, &mut Context<TranscriptView>) -> gpui::AnyElement,
+}
+impl gpui::Global for MonoCards {}
+impl MonoCards {
+    fn launch(
+        id: i64,
+        view: Option<&LaunchView>,
+        cx: &mut Context<TranscriptView>,
+    ) -> gpui::AnyElement {
+        (cx.global::<Self>().launch)(id, view, cx)
+    }
+    fn render(
+        value: &serde_json::Value,
+        chosen: Option<&str>,
+        cx: &mut Context<TranscriptView>,
+    ) -> gpui::AnyElement {
+        (cx.global::<Self>().render)(value, chosen, cx)
+    }
 }
 
 /// Installs the constructor the file editor uses for a markdown preview: the same document view
@@ -8655,6 +8684,7 @@ mod scroll_tests {
     #[gpui::test]
     fn mono_document_and_session_cards_are_one_line_like_react(cx: &mut TestAppContext) {
         cx.update(|cx| cx.set_reduce_motion(true));
+        cx.update(crate::monos::cards::install);
         let start = serde_json::to_string(&ToolCall {
             id: "t".into(),
             name: "Bash".into(),
