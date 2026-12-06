@@ -24,7 +24,7 @@ mod activity;
 mod ask;
 #[cfg(test)]
 mod ask_tests;
-pub mod backend;
+pub(crate) mod backend;
 mod chart;
 #[cfg(test)]
 mod chart_tests;
@@ -41,7 +41,7 @@ mod github;
 mod identities;
 #[cfg(test)]
 mod identities_tests;
-pub mod jobs;
+pub(crate) mod jobs;
 mod leaderboard;
 #[cfg(test)]
 mod leaderboard_tests;
@@ -58,7 +58,8 @@ mod ui;
 pub use ask::AskChoices;
 use ask::{AskDialog, AskEvent};
 use backend::{Backend, CoreBackend};
-pub use github::{GithubEvent, GithubView};
+pub(crate) use github::GithubEvent;
+pub use github::GithubView;
 pub use jobs::SyncJobs;
 
 /// Views kept so returning to a project is instant; the oldest goes first.
@@ -252,7 +253,7 @@ impl ContributorsPage {
     }
 
     /// What the views read and write through. The tests give a fake one.
-    pub fn set_backend(&mut self, backend: Arc<dyn Backend>, cx: &mut Context<Self>) {
+    pub(crate) fn set_backend(&mut self, backend: Arc<dyn Backend>, cx: &mut Context<Self>) {
         self.backend = Some(backend.clone());
         for (_, view) in &self.views {
             view.update(cx, |view, cx| view.set_backend(backend.clone(), cx));
@@ -269,7 +270,7 @@ impl ContributorsPage {
     }
 
     /// The project the page shows now.
-    pub fn selected_project(&self) -> Option<String> {
+    pub(crate) fn selected_project(&self) -> Option<String> {
         resolve_project(
             self.project.as_deref(),
             &self.projects,
@@ -286,7 +287,7 @@ impl ContributorsPage {
     }
 
     /// The GitHub view of the selected project, once it exists.
-    pub fn current_view(&self) -> Option<Entity<GithubView>> {
+    pub(crate) fn current_view(&self) -> Option<Entity<GithubView>> {
         let selected = self.selected_project()?;
         self.views
             .iter()
@@ -401,12 +402,12 @@ impl ContributorsPage {
 
     /// The open Ask Agent dialog.
     #[cfg(test)]
-    pub fn ask_dialog(&self) -> Option<Entity<AskDialog>> {
+    pub(crate) fn ask_dialog(&self) -> Option<Entity<AskDialog>> {
         self.ask.clone()
     }
 
     #[cfg(test)]
-    pub fn with_clock(mut self, clock: data::Clock) -> Self {
+    pub(crate) fn with_clock(mut self, clock: data::Clock) -> Self {
         self.clock = clock;
         self
     }
@@ -419,11 +420,11 @@ impl ContributorsPage {
         self.project.as_deref()
     }
 
-    pub fn projects(&self) -> &[String] {
+    pub(crate) fn projects(&self) -> &[String] {
         &self.projects
     }
 
-    pub fn active_project(&self) -> &str {
+    pub(crate) fn active_project(&self) -> &str {
         &self.active_project
     }
 
@@ -442,7 +443,7 @@ impl ContributorsPage {
         &self.jobs
     }
 
-    pub fn set_project(&mut self, project: Option<String>, cx: &mut Context<Self>) {
+    pub(crate) fn set_project(&mut self, project: Option<String>, cx: &mut Context<Self>) {
         if self.project != project {
             self.project = project;
             self.sync_view(cx);

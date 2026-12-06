@@ -28,8 +28,8 @@ use monocode_core::contributors::model::{
 use monocode_core::provider::Kind;
 use std::sync::Arc;
 
-pub const TITLE: &str = "Ask Agent";
-pub const FALLBACK_ERROR: &str = "Could not start the session.";
+pub(crate) const TITLE: &str = "Ask Agent";
+pub(crate) const FALLBACK_ERROR: &str = "Could not start the session.";
 const CONTEXT_HEADING: &str = "Context sent to the agent";
 const SUGGESTIONS_HEADING: &str = "Suggestions";
 const MAX_WIDTH: f32 = 560.;
@@ -42,7 +42,7 @@ pub struct AskChoices {
     pub default: Option<Kind>,
 }
 
-pub enum AskEvent {
+pub(crate) enum AskEvent {
     /// "Start session": the finished request. The dialog waits for the answer.
     Start(Box<AskAgentRequest>),
     /// Cancel, Escape, the X or a press outside, when no start is in flight.
@@ -52,7 +52,7 @@ pub enum AskEvent {
 // ---- rules -----------------------------------------------------------------
 
 /// The chip a checkbox of the context stands for; the fixed chips have none.
-pub fn part_of(id: AskChipId) -> Option<AskContextPart> {
+pub(crate) fn part_of(id: AskChipId) -> Option<AskContextPart> {
     match id {
         AskChipId::People => Some(AskContextPart::People),
         AskChipId::Scores => Some(AskContextPart::Scores),
@@ -63,7 +63,7 @@ pub fn part_of(id: AskChipId) -> Option<AskContextPart> {
 }
 
 /// Removing a chip leaves its part out; pressing it again adds it back.
-pub fn toggle_part(omit: &mut Vec<AskContextPart>, part: AskContextPart) {
+pub(crate) fn toggle_part(omit: &mut Vec<AskContextPart>, part: AskContextPart) {
     if let Some(at) = omit.iter().position(|p| *p == part) {
         omit.remove(at);
     } else {
@@ -72,7 +72,7 @@ pub fn toggle_part(omit: &mut Vec<AskContextPart>, part: AskContextPart) {
 }
 
 /// `question.trim().length > 0 && !starting`; JS `trim` also drops a BOM.
-pub fn can_start(question: &str, starting: bool) -> bool {
+pub(crate) fn can_start(question: &str, starting: bool) -> bool {
     !starting
         && !question
             .trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
@@ -80,7 +80,7 @@ pub fn can_start(question: &str, starting: bool) -> bool {
 }
 
 /// The default provider when it is offered, else the first one offered.
-pub fn preselect(choices: &AskChoices) -> Option<Kind> {
+pub(crate) fn preselect(choices: &AskChoices) -> Option<Kind> {
     choices
         .default
         .filter(|kind| choices.providers.contains(kind))
@@ -88,7 +88,7 @@ pub fn preselect(choices: &AskChoices) -> Option<Kind> {
 }
 
 /// A failure line for the dialog; blank text gets the generic one.
-pub fn error_text(error: &str) -> String {
+pub(crate) fn error_text(error: &str) -> String {
     let text = error.trim();
     if text.is_empty() {
         FALLBACK_ERROR.into()
@@ -98,7 +98,7 @@ pub fn error_text(error: &str) -> String {
 }
 
 /// The footer hint naming the file the session opens with.
-pub fn attached_hint(file_name: &str) -> String {
+pub(crate) fn attached_hint(file_name: &str) -> String {
     format!("Opens a new session with {file_name} attached")
 }
 
@@ -111,7 +111,7 @@ struct Derived {
     file_name: String,
 }
 
-pub struct AskDialog {
+pub(crate) struct AskDialog {
     view: Entity<GithubView>,
     project: String,
     scope: SnapshotScope,
@@ -136,7 +136,7 @@ impl Focusable for AskDialog {
 }
 
 impl AskDialog {
-    pub fn new(
+    pub(crate) fn new(
         view: Entity<GithubView>,
         project: String,
         scope: SnapshotScope,
@@ -170,31 +170,31 @@ impl AskDialog {
     }
 
     #[cfg(test)]
-    pub fn starting(&self) -> bool {
+    pub(crate) fn starting(&self) -> bool {
         self.starting
     }
 
     #[cfg(test)]
-    pub fn error(&self) -> Option<&str> {
+    pub(crate) fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
 
     #[cfg(test)]
-    pub fn harness(&self) -> Option<Kind> {
+    pub(crate) fn harness(&self) -> Option<Kind> {
         self.harness
     }
 
     #[cfg(test)]
-    pub fn options(&self) -> &AskOptions {
+    pub(crate) fn options(&self) -> &AskOptions {
         &self.options
     }
 
-    pub fn question_text(&self, cx: &App) -> String {
+    pub(crate) fn question_text(&self, cx: &App) -> String {
         self.question.read(cx).content.to_string()
     }
 
     /// The shell could not start the session: show why and let the user retry.
-    pub fn failed(&mut self, error: &str, cx: &mut Context<Self>) {
+    pub(crate) fn failed(&mut self, error: &str, cx: &mut Context<Self>) {
         self.starting = false;
         self.error = Some(error_text(error));
         self.question.update(cx, |q, _| q.set_read_only(false));
@@ -231,7 +231,7 @@ impl AskDialog {
         }))
     }
 
-    pub fn start(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn start(&mut self, cx: &mut Context<Self>) {
         if !can_start(&self.question_text(cx), self.starting) {
             return;
         }
@@ -260,7 +260,7 @@ impl AskDialog {
     }
 
     /// A start in flight cannot be taken back, so closing waits for it.
-    pub fn request_close(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn request_close(&mut self, cx: &mut Context<Self>) {
         if !self.starting {
             cx.emit(AskEvent::Close);
         }

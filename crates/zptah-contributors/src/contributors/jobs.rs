@@ -18,7 +18,7 @@ use std::sync::Arc;
 /// What subscribers hear besides `cx.notify()` (which fires on every change
 /// to the list of jobs).
 #[derive(Clone, Debug)]
-pub enum JobsEvent {
+pub(crate) enum JobsEvent {
     /// A sync ended (done, cancelled or failed; `Cancelled` also for an entry
     /// a reconcile dropped): whoever stored its result can read it.
     Ended(SyncEvent),
@@ -121,7 +121,7 @@ impl SyncJobs {
     }
 
     /// `reconcile` with any way of asking (the page asks through its backend).
-    pub fn reconcile_with(
+    pub(crate) fn reconcile_with(
         &mut self,
         status: impl FnOnce() -> Vec<SyncEvent> + Send + 'static,
         cx: &mut Context<Self>,
@@ -144,20 +144,20 @@ impl SyncJobs {
         self.store.jobs()
     }
 
-    pub fn job(&self, key: &str) -> Option<&SyncEvent> {
+    pub(crate) fn job(&self, key: &str) -> Option<&SyncEvent> {
         self.store.get(key)
     }
 
     /// A requested job shows as queued at once; returns its key. Follow with
     /// `api::sync_start`, then `queue_failed` on an error, then `reconcile`.
-    pub fn queue(&mut self, root: &str, job: &StartJob, cx: &mut Context<Self>) -> String {
+    pub(crate) fn queue(&mut self, root: &str, job: &StartJob, cx: &mut Context<Self>) -> String {
         let key = self.store.queue(root, job);
         cx.notify();
         key
     }
 
     /// The core refused the request.
-    pub fn queue_failed(
+    pub(crate) fn queue_failed(
         &mut self,
         root: &str,
         job: &StartJob,
@@ -169,7 +169,7 @@ impl SyncJobs {
     }
 
     /// Forgets every entry of a project, e.g. after clearing its synced data.
-    pub fn forget(&mut self, root: &str, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn forget(&mut self, root: &str, cx: &mut Context<Self>) -> bool {
         let changed = self.store.forget(root);
         if changed {
             cx.notify();
@@ -185,7 +185,7 @@ mod tests {
     use monocode_core::contributors::jobs::{JobState, SyncEvent};
     use monocode_core::contributors::sync::SyncStep;
 
-    pub fn event(root: &str, percent: u8) -> SyncEvent {
+    pub(crate) fn event(root: &str, percent: u8) -> SyncEvent {
         SyncEvent {
             repo_key: format!("{root}/.git"),
             project: root.rsplit('/').next().unwrap().into(),

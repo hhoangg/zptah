@@ -1,10 +1,3 @@
-// Items are `pub` so the crates above can use them. These lints are about library API
-// style and fire on every such item; the code keeps its original shape.
-#![allow(
-    clippy::new_without_default,
-    clippy::len_without_is_empty,
-    clippy::result_unit_err
-)]
 // The base and widgets layers live in their own crates; these re-exports keep every
 // `crate::<module>::...` path in the moved modules valid. Some modules are used only in
 // tests or on one platform, so a re-export can be unused.

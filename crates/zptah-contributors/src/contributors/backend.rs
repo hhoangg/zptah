@@ -22,9 +22,9 @@ use monocode_core::contributors::{
 use std::{collections::BTreeMap, sync::Arc};
 
 /// Person id to palette color, as the user picked them.
-pub type ColorOverrides = BTreeMap<String, &'static str>;
+pub(crate) type ColorOverrides = BTreeMap<String, &'static str>;
 
-pub trait Backend: Send + Sync {
+pub(crate) trait Backend: Send + Sync {
     fn read_config(&self, cwd: &str) -> Result<Option<String>, String>;
     fn write_config(&self, cwd: &str, content: &str) -> Result<(), String>;
     fn read_mailmap(&self, cwd: &str) -> Result<Option<String>, String>;
@@ -67,12 +67,12 @@ pub trait Backend: Send + Sync {
 }
 
 /// The real thing: the core's sync API and the shell store's preferences.
-pub struct CoreBackend {
+pub(crate) struct CoreBackend {
     core: Arc<Contributors>,
     store: Option<Database>,
 }
 impl CoreBackend {
-    pub fn new(core: Arc<Contributors>, store: Option<Database>) -> Self {
+    pub(crate) fn new(core: Arc<Contributors>, store: Option<Database>) -> Self {
         Self { core, store }
     }
 }

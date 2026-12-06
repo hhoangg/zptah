@@ -60,7 +60,7 @@ impl Section {
 
 /// What the tab tells its host.
 #[derive(Clone, Debug)]
-pub enum GithubEvent {
+pub(crate) enum GithubEvent {
     /// An Ask Agent button was pressed with the data on screen; the page opens the dialog.
     Ask(SnapshotScope),
 }
