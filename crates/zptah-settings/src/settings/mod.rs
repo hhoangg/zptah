@@ -800,6 +800,13 @@ impl SettingsView {
     pub fn emoji_library_view(&self) -> Option<Entity<crate::emoji_library::EmojiLibraryView>> {
         self.emoji_library.clone()
     }
+    /// Drops the discovery a new view may have started, so a test never reads the real home
+    /// directory (provider binaries, skills, MCP config).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn stop_discovery_for_test(&mut self) {
+        self.discovery_task = None;
+        self.discovery_loading = false;
+    }
     #[cfg(any(test, feature = "test-support"))]
     pub fn close_management_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_management(window, cx);

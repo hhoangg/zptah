@@ -24,7 +24,7 @@ fn window(
             },
             |_, cx| {
                 cx.new(|cx| {
-                    SettingsView::new(
+                    let mut view = SettingsView::new(
                         section,
                         Preferences::default(),
                         SettingsContext {
@@ -32,7 +32,9 @@ fn window(
                             ..SettingsContext::default()
                         },
                         cx,
-                    )
+                    );
+                    view.stop_discovery_for_test();
+                    view
                 })
             },
         )
