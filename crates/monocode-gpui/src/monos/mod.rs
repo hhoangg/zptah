@@ -107,6 +107,8 @@ mod status;
 #[cfg(test)]
 pub(crate) mod tests;
 mod today_bridge;
+#[cfg(test)]
+mod transcript_card_tests;
 mod work;
 mod workflow_link;
 mod workflows_ui;

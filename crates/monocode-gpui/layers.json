@@ -220,7 +220,6 @@
       { "from": "monos", "to": "settings", "count": 1 },
       { "from": "monos", "to": "shell", "count": 36 },
       { "from": "settings", "to": "shell", "count": 2 },
-      { "from": "transcript", "to": "monos", "count": 2 },
       { "from": "workflows", "to": "shell", "count": 1 }
     ]
   }
