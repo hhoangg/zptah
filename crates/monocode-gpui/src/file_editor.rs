@@ -25,7 +25,6 @@ use std::{
     time::Duration,
 };
 
-pub(crate) mod blame;
 mod chrome;
 mod conflict;
 mod diff;
@@ -89,7 +88,8 @@ pub(crate) struct OpenPath(pub String);
 
 /// File links may include a one-based line and column (`:12:4`, `#L12` or `#L12C4`). The rules
 /// live in core, where the remote `chat.mentionedFile` method reads the same text.
-pub(crate) use monocode_core::files::links::{file_location, split_location};
+pub(crate) use crate::file_links::file_location;
+pub(crate) use monocode_core::files::links::split_location;
 
 pub(crate) enum FileEvent {
     Dirty,

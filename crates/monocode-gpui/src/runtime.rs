@@ -65,7 +65,7 @@ fn publish(
     cancel: &AtomicBool,
     mut update: Update,
 ) -> Result<(), String> {
-    if crate::transcript::patch_perf::enabled() && !update.rows.is_empty() {
+    if crate::patch_perf::enabled() && !update.rows.is_empty() {
         eprintln!(
             "transcript-send start={} rows={} bytes={}",
             update.start,

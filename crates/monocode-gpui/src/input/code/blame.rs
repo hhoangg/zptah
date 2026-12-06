@@ -1,8 +1,8 @@
 //! Git blame in the editor: a column before the line numbers, an annotation
 //! after the cursor line, a hover card and click-to-open. The state and the
-//! wording live in `file_editor::blame`; this paints and hit-tests them.
+//! wording live in `input::blame_model`; this paints and hit-tests them.
 use super::*;
-use crate::file_editor::blame::{self as pure, State, TipRow};
+use crate::input::blame_model::{self as pure, State, TipRow};
 use monocode_core::scm::BlameHunk;
 
 /// 22ch of the editor font, as in the React column.

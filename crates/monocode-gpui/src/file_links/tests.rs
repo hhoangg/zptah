@@ -30,7 +30,7 @@ impl Drop for Fixture {
 
 /// What the app used before: the link joined onto the chat's base, whatever is on disk.
 fn old(raw: &str, base: &str) -> (String, Option<(usize, usize)>) {
-    crate::file_editor::file_location(raw, base)
+    super::file_location(raw, base)
 }
 
 #[test]

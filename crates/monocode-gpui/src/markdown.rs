@@ -2,10 +2,10 @@
 mod cache;
 pub(crate) mod mermaid;
 mod search;
+pub(crate) mod selection;
 use crate::markdown_model::{Block, EmojiPick, InlineRun, TableAlign};
 use crate::syntax::HighlightedDocument;
 use crate::theme::*;
-use crate::transcript::selection::TextSelection;
 pub(crate) use cache::{PreparedRow, RenderCache};
 use gpui::Window;
 use gpui::{
@@ -14,6 +14,7 @@ use gpui::{
     prelude::*, px, rgb,
 };
 pub(crate) use search::{mark_row, mark_styles, row_text};
+use selection::TextSelection;
 
 #[derive(Clone, Debug, PartialEq, gpui::Action)]
 #[action(namespace = markdown, no_json)]
@@ -953,7 +954,7 @@ pub(crate) fn resolve_file_links(row: &mut MarkdownRow, base: &str) {
                 && !target.starts_with("mailto:")
                 && (!target.contains("://") || target.starts_with("file://"))
             {
-                let (path, location) = crate::file_editor::file_location(&target, base);
+                let (path, location) = crate::file_links::file_location(&target, base);
                 run.style.link = Some(location.map_or_else(
                     || path.clone(),
                     |(line, col)| format!("{path}:{line}:{col}"),
@@ -978,7 +979,7 @@ fn open_link(url: &str, window: &mut Window, cx: &mut App) {
     } else if !url.starts_with('#') && (!url.contains("://") || url.starts_with("file://")) {
         // A click previews the file in the app (the document, image or code viewer that fits
         // it); the link menu's "Open in zptah" still opens it in the editor.
-        window.dispatch_action(Box::new(crate::file_preview::PreviewPath(url.into())), cx);
+        window.dispatch_action(Box::new(crate::chrome::PreviewPath(url.into())), cx);
     }
 }
 

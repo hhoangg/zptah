@@ -11,6 +11,7 @@ use gpui::{
 use std::{borrow::Cow, ops::Range};
 use unicode_segmentation::UnicodeSegmentation;
 
+pub(crate) mod blame_model;
 mod code;
 mod command;
 mod context_menu;

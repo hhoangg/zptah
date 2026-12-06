@@ -13,13 +13,12 @@ use crate::{
     theme::*,
 };
 use gpui::{
-    AnyElement, App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, FontFeatures,
-    FontWeight, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Role, SharedString,
-    Stateful, StyleRefinement, Subscription, WeakEntity, Window, div, prelude::*, px,
+    AnyElement, App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Role, SharedString, Stateful,
+    StyleRefinement, Subscription, WeakEntity, Window, div, prelude::*, px,
 };
 use monocode_core::cloud_sessions::claude_setup::SIGN_IN_HINT;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
 
 pub(crate) const WIDTH_MIN: f32 = 220.;
 pub(crate) const WIDTH_MAX: f32 = 640.;
@@ -55,9 +54,7 @@ pub(crate) const RED_400: u32 = 0xff6467;
 /// `--color-background-base` in the default dark theme, hsl(240 0% 9%).
 pub(crate) const BACKGROUND_BASE: u32 = 0x171717;
 
-pub(crate) fn tabular() -> FontFeatures {
-    FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
-}
+pub(crate) use crate::chrome::{icon_action, spinner, tabular};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -128,52 +125,6 @@ pub(crate) fn pane_header(id: &'static str, label: &'static str) -> Stateful<gpu
         .text_size(px(12.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(content(0.85))
-}
-
-/// GitChangesPanel's `IconAction`: a 20px square, ink at 55%.
-pub(crate) fn icon_action(
-    id: impl Into<gpui::ElementId>,
-    label: impl Into<SharedString>,
-    path: &'static str,
-    enabled: bool,
-) -> Stateful<gpui::Div> {
-    let id = id.into();
-    let group: SharedString = format!("icon-action-{id:?}").into();
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label.into())
-        .group(group.clone())
-        .size(px(20.))
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(4.))
-        .when(!enabled, |d| d.opacity(0.4))
-        .when(enabled, |d| d.hover(|s| s.bg(content(0.1))))
-        .child(
-            icon(path, 14.)
-                .text_color(content(0.55))
-                .when(enabled, |i| {
-                    i.group_hover(group, |s| s.text_color(content(1.)))
-                }),
-        )
-}
-
-/// The `animate-spin` Loader.
-#[track_caller]
-pub(crate) fn spinner(id: impl Into<gpui::ElementId>, path: &'static str, side: f32) -> AnyElement {
-    use gpui::{Transformation, percentage};
-    crate::pulse::looping(
-        id,
-        std::time::Duration::from_secs(1),
-        crate::pulse::Rate::Smooth,
-        move |delta| {
-            icon(path, side).with_transformation(Transformation::rotate(percentage(delta)))
-        },
-    )
-    .into_any_element()
 }
 
 pub(crate) fn format_integer(value: i64) -> String {

@@ -14,11 +14,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// A file link was clicked in a chat. The string is the link as bound by the chat: an absolute
-/// path with an optional `:line:col`, or a link that still has to be resolved.
-#[derive(Clone, Debug, PartialEq, gpui::Action)]
-#[action(namespace = file_preview, no_json)]
-pub(crate) struct PreviewPath(pub String);
+pub(crate) use crate::chrome::PreviewPath;
 
 /// Pictures the image lightbox draws. SVG is rasterized by the image loader, never run.
 const IMAGE_EXTENSIONS: &[&str] = &[

@@ -14,6 +14,10 @@ use gpui::{App, Global, Window, WindowId};
 use monocode_core::files::{self, remote::is_remote};
 use std::{collections::HashMap, path::Path};
 
+/// File links may include a one-based line and column (`:12:4`, `#L12` or `#L12C4`). The rules
+/// live in core, where the remote `chat.mentionedFile` method reads the same text.
+pub(crate) use monocode_core::files::links::file_location;
+
 /// The project each window has open, for the link menu, which runs inside a transcript that
 /// cannot see the shell. The shell writes it when it draws.
 #[derive(Default)]
@@ -72,7 +76,7 @@ pub(crate) fn candidate_roots(
 }
 
 /// A link's absolute path and its `:line:col` or `#L12` location, resolved against `base`
-/// (as [`crate::file_editor::file_location`] does) and then re-rooted among `roots`. With no
+/// (as [`file_location`] does) and then re-rooted among `roots`. With no
 /// roots, which is every chat that is not a Mono's, this is exactly `file_location`. The rules
 /// live in `monocode_core::files::links`, shared with the remote file preview.
 pub(crate) fn resolve_link(

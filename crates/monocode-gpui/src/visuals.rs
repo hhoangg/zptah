@@ -391,7 +391,7 @@ impl VisualView {
                             .text_size(px(30.))
                             .line_height(px(38.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .font_features(crate::right_panel::tabular())
+                            .font_features(crate::chrome::tabular())
                             .text_color(color(token))
                             .child(value.clone()),
                     )
