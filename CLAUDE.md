@@ -136,8 +136,8 @@ relinks the large `zptah-shell` test binary (median 1.4 min, p90 4.1 min).
   `#[cfg_attr(not(target_os = "macos"), ignore = "<specific reason>")]` or
   `#[cfg(target_os = "macos")]`. Never weaken an assertion to make a test pass.
 - **Fix at the root, in the shared component.** Prefer the shared pieces (the modal dialog in
-  `crates/monocode-gpui/src/modal.rs`, the popover menus and choice selects in
-  `crates/monocode-gpui/src/popover.rs`, the one `sbx` runner in
+  `crates/zptah-base/src/modal.rs`, the popover menus and choice selects in
+  `crates/zptah-base/src/popover.rs`, the one `sbx` runner in
   `crates/monocode-core/src/sandboxes.rs`) so a fix reaches every caller. The first fix for the dialog
   input barrier went into individual dialogs and covered 2 of about 35.
 - **Review once per request.** Agents do one review per user request, not one per step. The

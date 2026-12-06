@@ -146,7 +146,7 @@ A Linux sandbox cannot compile or run:
 - code under `cfg(target_os = "macos")` and tests gated to macOS (`#[cfg(target_os = "macos")]`
   or `cfg_attr(not(target_os = "macos"), ignore = ...)`),
 - anything that needs Metal, WKWebView, AVPlayer or the Keychain (for example the tests in
-  `crates/monocode-gpui/src/metal_tests.rs`, which are `#[ignore]`d and need a Metal device),
+  `crates/zptah-shell/src/metal_tests.rs`, which are `#[ignore]`d and need a Metal device),
 - Windows-only code and the Windows build,
 - macOS-only `#[ignore]` tests and the native app window.
 
