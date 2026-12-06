@@ -55,16 +55,7 @@ pub(super) struct CloudDeleteTarget {
     pub shared: Vec<super::cloud::SharedUser>,
 }
 
-/// What a delete did about the provider session files.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum FilesOutcome {
-    /// Something was removed from disk.
-    Removed,
-    /// There was nothing to remove, or the harness has no cleanup.
-    Nothing,
-    /// The session is deleted but these problems may have left files behind.
-    Failed(Vec<String>),
-}
+pub(crate) use crate::monos::FilesOutcome;
 
 /// Which CLI owns the session files a delete can also remove.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

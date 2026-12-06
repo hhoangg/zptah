@@ -871,7 +871,7 @@ impl SettingsView {
             .flex()
             .items_center()
             .child(
-                crate::shell::titlebar_drag_area()
+                crate::chrome::titlebar_drag_area()
                     .min_w_0()
                     .flex_1()
                     .flex()

@@ -9,7 +9,7 @@
 //! version with it and posts the result.
 use super::*;
 use crate::{
-    monos::Monos,
+    monos::{Monos, PendingUpdate, UpdateBegin},
     notifications::{platform, update_gate, updater},
 };
 use gpui::{Global, Task};
@@ -17,7 +17,7 @@ use monocode_core::app_update::{
     Installation, Update,
     remote::{self, Decision, Mode, Offer, Outcome, Pending, Request, RunningSession, Version},
 };
-use serde_json::{Value, json};
+use serde_json::json;
 use std::sync::Arc;
 
 /// Where the updater is reached. The app uses the signed feed and the in-app updater; tests
@@ -105,37 +105,8 @@ pub(crate) struct State {
 }
 impl Global for State {}
 
-/// Who asked.
-#[derive(Clone, Debug)]
-pub(crate) enum Origin {
-    /// A Mono, from its chat session `session`.
-    Mono {
-        id: String,
-        name: String,
-        session: i64,
-    },
-    /// A paired web device or phone.
-    Device { name: String },
-}
-impl Origin {
-    fn kind(&self) -> &'static str {
-        match self {
-            Origin::Mono { .. } => "mono",
-            Origin::Device { .. } => "device",
-        }
-    }
-    fn name(&self) -> &str {
-        match self {
-            Origin::Mono { name, .. } | Origin::Device { name } => name,
-        }
-    }
-}
-
-/// The answer to the caller, and what starts once it was sent.
-pub(crate) struct Reply {
-    pub value: Value,
-    pub begin: Option<Begin>,
-}
+pub(crate) use crate::monos::UpdateOrigin as Origin;
+pub(crate) use crate::monos::UpdateReply as Reply;
 pub(crate) struct Begin {
     found: Found,
     pending: Pending,
@@ -144,12 +115,15 @@ pub(crate) struct Begin {
     acknowledged: Vec<RunningSession>,
 }
 
-impl Begin {
+impl PendingUpdate for Begin {
     /// The install can no longer start (the window is gone): forget the request, so nothing
     /// stays recorded or locked for an update that never began.
-    pub(crate) fn abandon(self, store: &Database, cx: &mut App) {
+    fn abandon(self: Box<Self>, store: &Database, cx: &mut App) {
         cx.default_global::<State>().installing = false;
         let _ = locked(store).and_then(|store| clear_if_same(&store, &self.pending));
+    }
+    fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
+        self
     }
 }
 
@@ -378,11 +352,11 @@ impl Shell {
                         }
                         Ok(Reply {
                             value: decision.reply_for(device),
-                            begin: Some(Begin {
+                            begin: Some(UpdateBegin::new(Begin {
                                 found,
                                 pending,
                                 acknowledged,
-                            }),
+                            })),
                         })
                     }
                 }
@@ -449,12 +423,15 @@ impl Shell {
 
     /// Starts the install of an accepted request: call it once the reply was sent. The result
     /// is posted when the install fails (here) or after the restart (next launch).
-    pub(crate) fn remote_update_begin(&mut self, begin: Begin, cx: &mut Context<Self>) {
+    pub(crate) fn remote_update_begin(&mut self, begin: UpdateBegin, cx: &mut Context<Self>) {
+        let Ok(begin) = begin.into_any().downcast::<Begin>() else {
+            return;
+        };
         let Begin {
             found,
             pending,
             acknowledged,
-        } = begin;
+        } = *begin;
         let shell = cx.weak_entity();
         let failed_pending = pending.clone();
         let failed: updater::InstallFailed = Box::new(move |error, cx| {

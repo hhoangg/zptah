@@ -10,7 +10,7 @@ use crate::{monos::CLOUD_ACCOUNT_NEEDS_TOKEN, runtime::locked};
 use async_channel::Sender;
 use gpui::{App, Context};
 use monocode_core::{
-    agent::AccessMode,
+    agent::{AccessMode, Settings},
     app_access as app,
     mono::{
         self,
@@ -22,9 +22,46 @@ use monocode_core::{
         },
     },
     provider::Kind,
-    store::native_model,
+    store::{Session, native_model},
 };
 use serde_json::{Value, json};
+
+/// The settings a new workflow session starts from: the app's defaults for the harness (the
+/// node's, else the app's default one), read on the UI thread.
+pub(crate) struct WorkflowDefaults {
+    kind: Kind,
+    create: CreateSession,
+}
+type CreateSession = Box<
+    dyn FnOnce(&monocode_core::store::Store, &str) -> Result<(Session, Settings), String> + Send,
+>;
+
+impl WorkflowDefaults {
+    pub(crate) fn new(
+        kind: Kind,
+        create: impl FnOnce(&monocode_core::store::Store, &str) -> Result<(Session, Settings), String>
+        + Send
+        + 'static,
+    ) -> Self {
+        Self {
+            kind,
+            create: Box::new(create),
+        }
+    }
+
+    pub(crate) fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    /// Creates the (chat) session row and its starting settings. Call off the UI thread.
+    pub(crate) fn create(
+        self,
+        store: &monocode_core::store::Store,
+        cwd: &str,
+    ) -> Result<(Session, Settings), String> {
+        (self.create)(store, cwd)
+    }
+}
 
 const REMOTE_TERMINAL: &str = "A terminal step runs on this computer, but this step's project is on another machine. Use a chat step.";
 

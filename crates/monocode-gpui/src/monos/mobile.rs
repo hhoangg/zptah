@@ -4,7 +4,7 @@
 //! and its soul and memory as Markdown (`mono.file`, `mono.saveFile`).
 use super::dashboard::{Day, local_day, streak};
 use super::*;
-use crate::shell::monos::MonoSession;
+use crate::monos::MonoSession;
 use crate::visuals::calendar::levels;
 use chrono::{DateTime, Local};
 use monocode_core::mobile::policy::Code;
