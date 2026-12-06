@@ -92,6 +92,26 @@
       "transport": "app"
     },
     {
+      "name": "cloudSettings.get",
+      "class": "read",
+      "transport": "app"
+    },
+    {
+      "name": "cloudSettings.removeAccount",
+      "class": "control",
+      "transport": "app"
+    },
+    {
+      "name": "cloudSettings.removePlan",
+      "class": "control",
+      "transport": "app"
+    },
+    {
+      "name": "cloudSettings.update",
+      "class": "control",
+      "transport": "app"
+    },
+    {
       "name": "commands.list",
       "class": "read",
       "transport": "app"

@@ -270,6 +270,43 @@ const fixtures: Record<MethodName, { params: unknown; result: unknown }> = {
   "terminal.write": { params: { terminalId: "t1", data: "bHMK" }, result: {} },
   "terminal.resize": { params: { terminalId: "t1", cols: 100, rows: 30 }, result: {} },
   "terminal.close": { params: { terminalId: "t1" }, result: {} },
+  "cloudSettings.get": {
+    params: {},
+    result: {
+      copyClaudeSetup: { enabled: false, instructions: true, noticeAccepted: false, notice: "This copies your setup." },
+      github: { signedIn: true, user: "octo", codespaceScope: true },
+      dockerAccounts: [{ id: "da1", dockerId: "alice", status: "valid", statusLabel: "Cloud Sandboxes access", expiresAt: null, usedBy: ["app", "sandbox box-1"] }],
+      projects: [
+        {
+          projectId: "p1",
+          name: "app",
+          defaultBackend: "codespace",
+          sandboxConfigured: true,
+          dockerAccount: "da1",
+          codespace: { baseRef: "", devcontainerPath: "", machine: null, idleTimeoutMinutes: 30 },
+        },
+      ],
+      codespaceIdleMinutes: { min: 5, max: 240 },
+    },
+  },
+  "cloudSettings.update": {
+    params: { projectId: "p1", dockerAccount: null, codespace: { machine: "basicLinux32gb", idleTimeoutMinutes: 60 } },
+    result: {
+      copyClaudeSetup: { enabled: true, instructions: true, noticeAccepted: true, notice: "n" },
+      github: { signedIn: false, user: null, codespaceScope: false },
+      dockerAccounts: [],
+      projects: [],
+      codespaceIdleMinutes: { min: 5, max: 240 },
+    },
+  },
+  "cloudSettings.removePlan": {
+    params: { accountId: "da1" },
+    result: { planId: "plan-1", accountId: "da1", dockerId: "alice", lines: ["The stored token of alice is deleted."], projects: ["app"], live: [{ name: "box-1", state: "running" }], unchecked: [], stale: [], checkError: null },
+  },
+  "cloudSettings.removeAccount": {
+    params: { accountId: "da1", planId: "plan-1", deleteSandboxes: false },
+    result: { outcome: "done", deleted: [], forgotten: 1, projectsReset: 1 },
+  },
   "desktop.update": {
     params: { confirm: true },
     result: { status: "confirmation_required", runningSessions: [{ id: "s1", title: "Fix bug" }] },

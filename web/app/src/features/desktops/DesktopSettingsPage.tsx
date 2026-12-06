@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
 import { isApiError } from "@/features/accounts/api";
+import { CloudSettingsSection } from "@/features/settings/CloudSettingsSection";
 import { DesktopUpdateSection } from "@/features/settings/DesktopUpdateSection";
 import { useDesktopLink, type DesktopLink, type DesktopLinkStatus } from "@/features/settings/desktopLink";
 import { workspaceQuery } from "@/features/settings/desktopQueries";
@@ -186,6 +187,7 @@ function DesktopSettings({ desktop }: { desktop: DesktopDirectory }) {
         )}
       </SettingsCard>
       <DesktopUpdateSection id="desktop-update" desktopId={id} link={link} status={status} pending={!deviceKnown} />
+      <CloudSettingsSection id="desktop-cloud" desktopId={id} link={link} pending={!deviceKnown} />
       <DesktopAccessCard desktopId={id} name={name} />
       <DesktopPeersCard desktopId={id} name={name} />
       <SettingsCard id="desktop-troubleshoot" className={SETTINGS_ANCHOR} title="Troubleshoot">

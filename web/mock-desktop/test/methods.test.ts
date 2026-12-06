@@ -32,7 +32,8 @@ describe("every method of methods.json is served", () => {
   });
 
   // The terminal methods need an open shell, a code and a desktop that advertises `terminal`: test/terminal.test.ts walks them.
-  const withoutTerminal = names.filter((name) => !name.startsWith("terminal."));
+  // `cloudSettings.removeAccount` only applies a plan that `cloudSettings.removePlan` made: test/cloudSettings.test.ts walks it.
+  const withoutTerminal = names.filter((name) => !name.startsWith("terminal.") && name !== "cloudSettings.removeAccount");
 
   it.each(withoutTerminal)("handler of %s returns a result that matches the protocol result schema", async (name) => {
     const device: MockDevice = { fingerprint: "ff", status: "confirmed", permission: "control", selection: { projects: null, monos: null } };

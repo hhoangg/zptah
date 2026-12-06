@@ -31,6 +31,7 @@ import { HandshakeState, NoiseError, fingerprint, generateKeyPair, prologue, typ
 import { SecureChannel } from "./secure-channel.ts";
 import { MockTransfers } from "./transfer.ts";
 import { MockTerminals, type MockTerminalOptions } from "./terminal.ts";
+import { checkCloudUpdateKeys, CloudRefusal } from "./cloudSettings.ts";
 import { CHIEF_CONVERSATION, FIXTURE_HANDLERS, FixtureError, MockWorld, type HandlerContext, type MockDevice, type WatchCursor } from "./fixtures.ts";
 import type { FrameSocket } from "./transport.ts";
 
@@ -513,6 +514,15 @@ export class MockDesktop {
     // `terminal.read` and `terminal.close` stay open so a shell the toggle just killed still delivers its `toggle_off` message.
     if (resolved === "terminal" && session.device.terminal === false && name !== "terminal.read" && name !== "terminal.close") {
       return this.#error(session, rid, "Allow web terminal is off for this device", "disabled");
+    }
+    if (name === "cloudSettings.update") {
+      // The allow-list comes first, as on the host: an unknown or token-like field is `forbidden`, not "invalid".
+      try {
+        checkCloudUpdateKeys(params);
+      } catch (error) {
+        if (error instanceof CloudRefusal) return this.#error(session, rid, error.message, error.code);
+        throw error;
+      }
     }
     const checked = METHODS[name].params.safeParse(params);
     if (!checked.success) return this.#error(session, rid, "Invalid parameters");
