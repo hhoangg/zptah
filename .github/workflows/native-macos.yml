@@ -130,7 +130,9 @@ jobs:
           fi
       - run: npm run native:test:dev
       - run: cargo fmt --manifest-path crates/monocode-gpui/Cargo.toml --all --check
-      # Same command as `npm run native:check:mac`, which `native:check` also runs.
+      # Same command as `npm run native:check:mac`, which `native:check` also runs. It also runs a
+      # `cargo check -p monocode-gpui --bins` without test-support, so production code that only
+      # macOS compiles cannot call a test-support-gated helper unnoticed.
       - run: npm run native:check:mac
 
   # Builds the core and GPUI tests into two nextest archives, one cargo invocation

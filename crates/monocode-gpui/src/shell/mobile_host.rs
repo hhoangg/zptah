@@ -2,6 +2,7 @@
 //! serves devices; the shell answers their requests from its own state, through
 //! the same paths as the sidebar, composer and Changes panel.
 use super::*;
+pub(super) use crate::mobile_catalog::project_id;
 use crate::{
     accounts::Tone,
     mobile::{approvals, catalog as mobile_catalog, cloud, project, transcript as turns},
@@ -235,17 +236,6 @@ fn visual_tree(body: &str) -> Result<Value, String> {
     serde_json::to_value(tree).map_err(|e| e.to_string())
 }
 
-pub(super) fn project_id(path: &str) -> String {
-    let mut out = String::with_capacity(path.len());
-    for byte in path.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
-}
 fn hex(color: u32) -> String {
     format!("#{:06x}", color & 0xff_ffff)
 }

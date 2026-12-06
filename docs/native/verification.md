@@ -66,7 +66,7 @@ The installed-profile integration test is ignored by default because it reads
 personal storage. To run that read-only check explicitly:
 
 ```sh
-cargo test --manifest-path crates/monocode-gpui/Cargo.toml --locked -p monocode-core -p monocode-gpui --profile native-dev installed_desktop_dir_reads -- --ignored
+cargo test --manifest-path crates/monocode-gpui/Cargo.toml --locked --workspace --profile native-dev installed_desktop_dir_reads -- --ignored
 ```
 
 ## Preview 1 candidate — October 25, 2026
@@ -335,14 +335,14 @@ For focused work, run the relevant part:
 ```sh
 npm run native:test:dev
 cargo fmt --manifest-path crates/monocode-gpui/Cargo.toml --all --check
-cargo clippy --manifest-path crates/monocode-gpui/Cargo.toml --locked -p monocode-core -p monocode-gpui --all-targets --profile native-dev -- -D warnings
+cargo clippy --manifest-path crates/monocode-gpui/Cargo.toml --locked --workspace --all-targets --profile native-dev -- -D warnings
 npm run native:test
 ```
 
 On macOS with a Metal device, the renderer regression opens no window:
 
 ```sh
-cargo test --manifest-path crates/monocode-gpui/Cargo.toml --locked -p monocode-core -p monocode-gpui --profile native-dev overlapping_shell_pane -- --ignored
+cargo test --manifest-path crates/monocode-gpui/Cargo.toml --locked --workspace --profile native-dev overlapping_shell_pane -- --ignored
 ```
 
 ## Optional runtime checks

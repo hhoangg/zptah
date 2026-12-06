@@ -51,14 +51,19 @@ mod preview_path;
 #[cfg(test)]
 mod preview_path_tests;
 mod sandbox_picker;
-pub(crate) use crate::chrome::{DismissMenu, live_elapsed};
-pub(crate) use app_commands::CLOUD_ARCHIVING;
+#[cfg(target_os = "windows")]
+use crate::chrome::WINDOWS_CONTROLS;
+pub(crate) use crate::chrome::{
+    DismissMenu, NewTerminalHome, client_controls_width, corner_controls_width, live_elapsed,
+    titlebar_drag_area,
+};
 pub(crate) use cloud_app_archive::ArchiveFailure;
 mod mobile_chief;
 mod mobile_host;
 pub(crate) mod mobile_peer;
 mod mono_panes;
 pub(crate) mod monos;
+pub(crate) mod monos_access;
 pub(crate) mod new_chat_choice;
 #[cfg(test)]
 mod new_chat_choice_tests;
@@ -75,6 +80,7 @@ mod project_removal;
 pub(crate) mod remote_update;
 #[cfg(test)]
 mod remote_update_tests;
+#[cfg(test)]
 pub(crate) use project_removal::FilesOutcome;
 mod cloud_workspaces;
 mod mono_projects;
@@ -155,8 +161,7 @@ use gpui::{
     AnyElement, App, Bounds, BoxShadow, ClipboardItem, Context, CursorStyle, DispatchPhase, Entity,
     FocusHandle, Focusable, FontWeight, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, PathPromptOptions, Pixels, Point, Role, ScrollHandle, SharedString,
-    StyleRefinement, Subscription, Window, WindowControlArea, actions, canvas, div, prelude::*, px,
-    rgb, rgba,
+    StyleRefinement, Subscription, Window, actions, canvas, div, prelude::*, px, rgb, rgba,
 };
 use monocode_core::{provider::Kind, store::Session, surface::Surface};
 use session_groups::local_reminder_label;
@@ -205,7 +210,6 @@ actions!(
         FocusPaneDown,
         ToggleTerminal,
         NewTerminal,
-        NewTerminalHome,
         SplitTerminal,
         ToggleLayout,
         ToggleWorkspaceStyle,
@@ -350,74 +354,6 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("tab", FocusNext, context),
         KeyBinding::new("shift-tab", FocusPrevious, context),
     ]);
-}
-
-/// Windows has no caption of its own (`appears_transparent`), so the app
-/// draws the window controls. Test windows keep the captionless geometry
-/// that Linux tests get from server decorations.
-#[cfg(target_os = "windows")]
-const WINDOWS_CONTROLS: bool = cfg!(not(test));
-
-pub(crate) fn client_controls_width(window: &Window) -> f32 {
-    #[cfg(target_os = "linux")]
-    if !window.is_fullscreen()
-        && matches!(
-            window.window_decorations(),
-            gpui::Decorations::Client { .. }
-        )
-    {
-        return window_chrome::CONTROLS_WIDTH;
-    }
-    #[cfg(target_os = "windows")]
-    if WINDOWS_CONTROLS && !window.is_fullscreen() {
-        return window_chrome::CONTROLS_WIDTH;
-    }
-    let _ = window;
-    0.
-}
-
-/// Client-drawn window controls that hold the corner's right end, inside the
-/// bar: Windows only. Client-decorated Linux shifts the whole bar left of its
-/// controls instead (`titlebar_controls_space`).
-pub(crate) fn corner_controls_width(window: &Window) -> f32 {
-    if cfg!(target_os = "windows") {
-        client_controls_width(window)
-    } else {
-        0.
-    }
-}
-
-/// macOS must receive button clicks as app content. Only blank titlebar
-/// regions initiate native dragging or the system double-click action.
-/// Client-decorated Linux windows also need explicit native drag requests.
-/// Windows hit-tests the drag area as the caption, which drags, snaps and
-/// maximizes on double-click natively.
-pub(crate) fn titlebar_drag_area() -> gpui::Div {
-    let bounds = AnchorSlot::default();
-    div()
-        .relative()
-        .h_full()
-        .child(bounds.probe())
-        .window_control_area(WindowControlArea::Drag)
-        .on_mouse_down(MouseButton::Left, move |event, window, cx| {
-            if (cfg!(target_os = "macos")
-                || (cfg!(target_os = "linux")
-                    && matches!(
-                        window.window_decorations(),
-                        gpui::Decorations::Client { .. }
-                    )))
-                && bounds.get().is_some_and(|b| b.contains(&event.position))
-            {
-                // Check the measured spacer as well as GPUI's cached hit test:
-                // native gestures must never start over a neighboring control.
-                cx.stop_propagation();
-                if event.click_count == 2 {
-                    window.titlebar_double_click();
-                } else if event.click_count == 1 {
-                    window.start_window_move();
-                }
-            }
-        })
 }
 
 /// tabKeys.ts's `adjacentItemId`: the next or previous item, wrapping; from
@@ -1106,6 +1042,10 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Self {
         crate::accounts::install(store.clone(), cx);
+        cx.set_global(crate::notifications::update_gate::WindowSource {
+            running: remote_update::running_in_windows,
+            app_window: remote_update::first_app_window,
+        });
         let data_dir = locked(&store)
             .ok()
             .and_then(|store| store.data_dir().map(std::path::Path::to_path_buf));
@@ -1567,7 +1507,7 @@ impl Shell {
         this.watch_tui_hooks(cx);
         this.probe_installed_providers(cx);
         this.probe_surface_support(cx);
-        let mono_owner = cx.weak_entity();
+        let mono_owner = monos_access::ShellLink::handle(cx.weak_entity());
         let mono_active =
             this.workspace
                 .scope_focus
@@ -1779,7 +1719,7 @@ impl Shell {
         this.sync_workflow_projects();
         this.workflows = Some(crate::workflows::Workflows::create(
             this.store.clone(),
-            cx.weak_entity(),
+            monos_access::ShellLink::handle(cx.weak_entity()),
             &monos,
             cx,
         ));

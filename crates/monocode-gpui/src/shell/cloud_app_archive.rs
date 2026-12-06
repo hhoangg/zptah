@@ -10,21 +10,7 @@ use monocode_core::cloud_sessions::{CloudBackendKind, CloudRef, CloudState};
 use serde_json::{Value, json};
 use std::sync::atomic::AtomicBool;
 
-/// Why an app archive did not finish, and whether the session got archived anyway (its local
-/// copy was saved), so a caller undoes its own bookkeeping only when nothing was archived.
-#[derive(Debug)]
-pub(crate) struct ArchiveFailure {
-    pub message: String,
-    pub archived: bool,
-}
-impl ArchiveFailure {
-    fn untouched(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-            archived: false,
-        }
-    }
-}
+pub(crate) use crate::monos::ArchiveFailure;
 
 impl ArchiveChoice {
     fn parse(text: &str) -> Result<Self, String> {

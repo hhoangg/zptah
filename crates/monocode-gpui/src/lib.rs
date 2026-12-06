@@ -1,4 +1,3 @@
-mod accounts;
 // The base layer lives in the `zptah-base` crate; these re-exports keep every
 // `crate::<module>::...` path in the modules that stay valid. Some modules are used only on
 // macOS or outside tests, so a re-export can be unused on one platform.
@@ -6,50 +5,52 @@ mod accounts;
 pub(crate) use zptah_base::traffic_lights;
 #[allow(unused_imports)]
 pub(crate) use zptah_base::{
-    activity, app_control, arcade, assets, beta_badge, chrome, cloud_checks, cloud_dialog_ui,
-    cloud_kit_ui, cloud_mark, cloud_presets, composer_box, composer_motion, context_meter, drawer,
-    editor_analysis, editor_scrollbar, file_icons, fixtures, fonts, frame_log, fs_watch, git_cache,
-    git_gate, git_graph, global_hotkey, goal_badge, gpu_trim, image_memory, input, markdown_model,
-    modal, network_monitor, os_reduce_motion, pane_layout, pane_motion, panel_root, particle_text,
-    patch_perf, paths, perf_switch, phase_tile, popover, prefs, pulse, reflow_motion, remote_cache,
-    response_actions, reveal, runtime, segmented, send_morph, session_mark, sound, syntax,
-    tab_label, tab_motion, tab_tile, template_gallery, theme, window_state,
+    activity, app_control, arcade, assets, avatar, beta_badge, chief_id, chrome, cloud_checks,
+    cloud_dialog_ui, cloud_kit_ui, cloud_mark, cloud_presets, composer_box, composer_motion,
+    context_meter, drawer, editor_analysis, editor_scrollbar, file_icons, fixtures, fonts,
+    frame_log, fs_watch, git_cache, git_gate, git_graph, global_hotkey, goal_badge, gpu_trim,
+    image_memory, input, markdown_model, mobile_catalog, modal, network_monitor, os_reduce_motion,
+    pane_layout, pane_motion, panel_root, particle_text, patch_perf, paths, perf_switch,
+    phase_tile, popover, prefs, pulse, reflow_motion, remote_cache, response_actions, reveal,
+    runtime, segmented, send_morph, session_mark, sound, syntax, tab_label, tab_motion, tab_tile,
+    template_gallery, theme, window_state,
 };
 // The widgets layer lives in the `zptah-widgets` crate; same idea as above.
 #[allow(unused_imports)]
 pub(crate) use zptah_widgets::{
-    changes, cli_auth, cloud_start_view, codespace_pane, diagram_viewer, diff_view, editor_syntax,
-    explorer, file_editor, file_links, file_preview, fix_terminal, git_credential_panel,
-    git_picker, git_status, history, image_lightbox, ink_field, markdown, project_background,
-    project_search, project_settings, project_tabs, project_theme, questions, resource_pressure,
-    review, right_panel, session_review, terminal, visuals, worktree_switcher,
+    changes, cli_auth, cloud_start_view, codespace_pane, color_picker, diagram_viewer, diff_view,
+    editor_syntax, explorer, file_editor, file_links, file_preview, fix_terminal,
+    git_credential_panel, git_picker, git_status, history, html, image_lightbox, ink_field,
+    markdown, project_background, project_search, project_settings, project_tabs, project_theme,
+    questions, resource_pressure, review, right_panel, session_review, terminal, visuals,
+    worktree_switcher,
 };
-mod agent_dock;
+// The contributors layer lives in the `zptah-contributors` crate; same idea as above.
+pub(crate) use zptah_contributors::contributors;
+// The monos layer lives in the `zptah-monos` crate; `monos` and `workflows` are shim files that also
+// mount the tests which drive a whole shell.
+pub(crate) use zptah_monos::agent_dock;
+// The settings layer lives in the `zptah-settings` crate; same idea as above.
+pub(crate) use zptah_settings::{
+    cloud_settings, cloud_workspaces_dialog, git_identity_settings, settings,
+};
+// The conversation layer lives in the `zptah-conversation` crate; same idea as above.
+pub(crate) use zptah_conversation::{
+    accounts, cloud_actions, cloud_move_dialog, cloud_wake, composer_completion, conversation,
+    document_lightbox, emoji_library, inbox, notes, notifications, pickers, quick_composer, search,
+    sectioned_dialog, today, transcript, tui_session, usage_footer, workspace,
+};
 #[cfg(not(target_os = "macos"))]
 mod app_log;
 mod app_menu;
 #[cfg(target_os = "macos")]
 mod ardia_platform;
-mod attachment_tray;
-mod cloud_actions;
-mod cloud_move_dialog;
-mod cloud_settings;
-mod cloud_wake;
-mod cloud_workspaces_dialog;
-mod composer_completion;
-mod composer_runner;
-mod contributors;
-mod conversation;
 #[cfg(debug_assertions)]
 mod dev_reload;
-mod document_lightbox;
-mod emoji_library;
 #[cfg(test)]
 mod frame_loop_tests;
-mod git_identity_settings;
 #[cfg(target_os = "macos")]
 mod hang_watchdog;
-mod inbox;
 #[cfg(test)]
 mod list_wheel_tests;
 #[cfg(target_os = "macos")]
@@ -62,23 +63,11 @@ mod monos;
 mod mouse_exit_tests;
 #[cfg(target_os = "macos")]
 mod native_log;
-mod notes;
-mod notifications;
-mod pickers;
-mod quick_composer;
 mod quick_open;
-mod search;
-mod sectioned_dialog;
-mod settings;
 mod shell;
-mod today;
-mod transcript;
-mod tui_session;
-mod usage_footer;
 #[cfg(test)]
 mod wheel_glide_tests;
 mod workflows;
-mod workspace;
 
 #[cfg(target_os = "macos")]
 use gpui::KeyBinding;
@@ -442,6 +431,7 @@ pub fn run() {
             diff_view::bind(cx);
             fonts::init(cx);
             transcript::install_markdown_preview(cx);
+            monos::cards::install(cx);
             terminal::bind(cx);
             // Kept so the app menu shows its Cmd+Q hint. The window's key
             // monitor takes the key press first (shell/quit_gate.rs), so this

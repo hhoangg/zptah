@@ -177,7 +177,7 @@ Gaps found in the existing mobile host (QUIC path), defined once here and refere
 
 | Code | Gap |
 |---|---|
-| G1 | Project and Mono selection is only applied client-side in the phone app (`mobile/src/features/connection/selection.ts:21-40`); the host serves every project and any session id |
+| G1 | Project and Mono selection is only applied client-side in the phone app (the removed Expo app's `src/features/connection/selection.ts:21-40`); the host serves every project and any session id |
 | G2 | No deny-list for sensitive files: `.env`, keys and `.git/` contents are listable and readable through `project.file` (`crates/monocode-gpui/src/mobile/project.rs:79-150`) |
 | G3 | No per-device permission: every method is open to any paired device (`crates/monocode-core/src/mobile/host.rs:62-69, 657-663`) |
 | G4 | `runtimeMode: "full-access"` can be enabled remotely through `session.configure` and `session.start`, which means remote arbitrary command execution |
@@ -460,7 +460,7 @@ A **desktop peer** link lets a primary desktop of the same account read, and wit
 
 Rules for the renderer (enforced by lint and tests):
 
-1. No raw HTML: the markdown renderer is a port of `mobile/src/features/sessions/markdownParser.ts` that produces an AST, which is rendered as React elements (any HTML in the input stays literal text). No third-party markdown-to-HTML pipeline is used. There is no sanitizer because there is no HTML sink (the one exception is the scratch element of a Mermaid render, 8.2 "Mermaid"). `dangerouslySetInnerHTML`, `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write` and `eval`/`new Function` are banned by ESLint (`no-restricted-syntax`) and by Trusted Types at runtime.
+1. No raw HTML: the markdown renderer is a port of the removed Expo app's `src/features/sessions/markdownParser.ts` that produces an AST, which is rendered as React elements (any HTML in the input stays literal text). No third-party markdown-to-HTML pipeline is used. There is no sanitizer because there is no HTML sink (the one exception is the scratch element of a Mermaid render, 8.2 "Mermaid"). `dangerouslySetInnerHTML`, `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write` and `eval`/`new Function` are banned by ESLint (`no-restricted-syntax`) and by Trusted Types at runtime.
 2. Link URL allowlist: only `https:`, `http:` (shown with a warning), `mailto:` and in-app `/d/...` relative links; everything else (including `javascript:`, `data:`, `vbscript:`, `blob:`) renders as plain text. Links get `rel="noopener noreferrer nofollow"` and `target="_blank"`. Link text and destination are both shown for external links via a confirm sheet.
 3. Code: `shiki` with the **JavaScript regex engine** (no WASM, so no `wasm-unsafe-eval` in CSP); output is consumed as tokens (`codeToTokens`) and rendered as `<span>` elements with colors from CSS variables, never as an HTML string.
 4. Images: remote images in markdown are not loaded (no `img-src https:`) because an image URL is a data-exfiltration channel; shown as a link. Attachments shown from `blob:`/`data:` URLs created by the app.

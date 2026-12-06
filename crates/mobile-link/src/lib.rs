@@ -1,4 +1,9 @@
-//! Direct, mutually authenticated QUIC used by the desktop and the web companion.
+//! Mutually authenticated QUIC server, shared request rules and identity types, used by
+//! `monocode-core` for the desktop's link and the web companion's relay channel.
+//!
+//! The phone client FFI is gone. The client half (`exchange`, `watch`, `Watch`, the connection
+//! pool and `tls::client`) is now exercised only by this crate's tests; it is kept ungated
+//! because gating it with `#[cfg(test)]` cascades through most of the transport and TLS code.
 mod duplex;
 mod tls;
 mod transport;

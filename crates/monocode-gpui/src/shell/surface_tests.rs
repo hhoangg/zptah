@@ -3,41 +3,9 @@
 //! live here (`providerSurface.ts`, `newSession` / `sessionSurface.test.ts`).
 use super::*;
 use gpui::{TestAppContext, WindowHandle};
+use monocode_core::test_support::NoClis;
 
 const PROJECT: &str = "/work/monocode";
-
-/// Points every provider's CLI at a file that is not there, so a test that
-/// submits a turn cannot run a real CLI (`MONOCODE_<ID>_BINARY` wins discovery).
-pub(crate) struct NoClis(Vec<(String, Option<std::ffi::OsString>)>);
-impl NoClis {
-    pub(crate) fn new() -> Self {
-        let saved = Kind::ALL
-            .into_iter()
-            .map(|kind| {
-                let key = format!("MONOCODE_{}_BINARY", kind.id().to_uppercase());
-                let old = std::env::var_os(&key);
-                // SAFETY: each test runs alone: locally with `--test-threads=1`, on CI as its own
-                // process under cargo-nextest, so no other test thread reads or writes the environment.
-                unsafe { std::env::set_var(&key, "/nonexistent/monoptah-test-cli") };
-                (key, old)
-            })
-            .collect();
-        Self(saved)
-    }
-}
-impl Drop for NoClis {
-    fn drop(&mut self) {
-        for (key, old) in self.0.drain(..) {
-            // SAFETY: as in `new`.
-            unsafe {
-                match old {
-                    Some(value) => std::env::set_var(&key, value),
-                    None => std::env::remove_var(&key),
-                }
-            }
-        }
-    }
-}
 
 /// Every provider opens new sessions as a terminal: a path that still makes a
 /// chat is pinned, not defaulted.

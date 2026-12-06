@@ -69,3 +69,6 @@ pub mod cli;
 pub mod mcp;
 
 pub mod worktree_management;
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;

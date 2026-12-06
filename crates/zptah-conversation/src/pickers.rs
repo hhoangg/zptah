@@ -1,0 +1,2593 @@
+// The pickers that open as flyouts beside a menu row: ModelPicker.tsx's
+// ModelFlyout and SearchableProjectPicker.tsx's ProjectPickerPopover. Each
+// owns a search field; arrows and Enter in it move and pick in the list.
+use crate::{input, theme::*, workspace::project_name};
+use gpui::{
+    AnyElement, Context, Entity, EventEmitter, FocusHandle, Focusable, Role, SharedString,
+    Subscription, Window, div, prelude::*, px,
+};
+use monocode_core::catalog::{self, Model};
+use monocode_core::provider::{self, Kind};
+
+/// Friendly names used before a provider's live catalog arrives.
+pub(crate) const CLAUDE_MODELS: &[(&str, &str)] = &[
+    ("claude-sonnet-5", "Claude Sonnet 5"),
+    ("claude-opus-5", "Claude Opus 5"),
+    ("claude-opus-5-5", "Claude Opus 5.5"),
+    ("claude-fable-5", "Claude Fable 5"),
+    ("claude-opus-4-6", "Opus 4.6"),
+    ("claude-sonnet-4-6", "Sonnet 4.6"),
+    ("claude-haiku-4-5", "Haiku 4.5"),
+    ("claude-opus-4-5", "Opus 4.5"),
+];
+
+/// The display name for a model id; `None` is the provider's default.
+pub fn model_name(kind: Kind, model: Option<&str>) -> SharedString {
+    if model.is_some_and(contains_account_id) {
+        return kind.label().into();
+    }
+    match model {
+        None => kind.label().into(),
+        Some("sonnet") => "Sonnet".into(),
+        Some("opus") => "Opus".into(),
+        Some("haiku") => "Haiku".into(),
+        Some(id) => CLAUDE_MODELS
+            .iter()
+            .find(|(model, _)| *model == id)
+            .map_or_else(
+                || {
+                    if let Some(name) = id.strip_prefix("gpt-") {
+                        let parts = name
+                            .split('-')
+                            .map(|part| match part {
+                                "codex" => "Codex".into(),
+                                "sol" => "Sol".into(),
+                                "astra" => "Astra".into(),
+                                "mini" => "Mini".into(),
+                                "max" => "Max".into(),
+                                other => other.to_owned(),
+                            })
+                            .collect::<Vec<String>>()
+                            .join("-");
+                        format!("GPT-{parts}").into()
+                    } else {
+                        id.to_owned().into()
+                    }
+                },
+                |(_, name)| (*name).into(),
+            ),
+    }
+}
+
+/// Account metadata is never a model label, including stale fixture responses.
+pub fn model_display_name(kind: Kind, id: &str, name: &str) -> SharedString {
+    if name.trim().is_empty() || contains_account_id(name) {
+        model_name(kind, Some(id))
+    } else {
+        name.to_owned().into()
+    }
+}
+/// A model's name from a cached catalog, else its friendly fallback.
+pub fn cached_model_name(kind: Kind, id: Option<&str>) -> SharedString {
+    id.and_then(|id| catalog::cached_name(kind, id).map(|name| model_display_name(kind, id, &name)))
+        .unwrap_or_else(|| model_name(kind, id))
+}
+/// saveRecentModelChoice: the pick moves to the front of the six recents.
+pub fn remember_model(kind: Kind, model: Option<String>, cx: &mut gpui::App) {
+    if cx.has_global::<crate::prefs::Preferences>() {
+        cx.update_global::<crate::prefs::Preferences, _>(|prefs, _| {
+            let choice = crate::prefs::ModelChoice {
+                provider: kind.id().into(),
+                model,
+            };
+            prefs.recent_models.retain(|old| old != &choice);
+            prefs.recent_models.insert(0, choice);
+            prefs.recent_models.truncate(6);
+        });
+    }
+}
+/// The accessible name of a row's favorite star.
+fn favorite_label(starred: bool, name: &str) -> String {
+    if starred {
+        format!("Remove {name} from favorites")
+    } else {
+        format!("Add {name} to favorites")
+    }
+}
+fn contains_account_id(value: &str) -> bool {
+    value.match_indices("account-").any(|(offset, _)| {
+        let tail = &value[offset + "account-".len()..];
+        let end = tail
+            .find(|c: char| !c.is_ascii_hexdigit() && c != '-')
+            .unwrap_or(tail.len());
+        let token = tail[..end].trim_end_matches('-');
+        let canonical = token.len() == 36
+            && token.bytes().enumerate().all(|(i, b)| {
+                if [8, 13, 18, 23].contains(&i) {
+                    b == b'-'
+                } else {
+                    b.is_ascii_hexdigit()
+                }
+            });
+        (token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit())) || canonical
+    })
+}
+
+#[cfg(test)]
+mod model_label_tests {
+    use super::*;
+
+    #[gpui::test]
+    fn remote_model_availability_comes_from_the_host(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let list = cx.new(|cx| {
+                ModelList::new_for(
+                    Kind::Codex,
+                    None,
+                    "remote://env/home/code",
+                    Default::default(),
+                    cx,
+                )
+                .hide_providers(vec!["claude".into()])
+            });
+            list.update(cx, |list, cx| {
+                list.remote_providers = Some(vec![Kind::Claude]);
+                list.missing = vec![Kind::Codex];
+                list.tab = ModelTab::Harness(Kind::Claude);
+                assert!(list.hidden.is_empty());
+                assert!(list.enabled(Kind::Claude));
+                assert!(!list.enabled(Kind::Codex));
+                assert!(!list.enabled(Kind::Cursor));
+                // Until its host catalog arrives, no local Claude aliases
+                // are advertised as available remote models.
+                let entries = list.entries(cx);
+                assert_eq!(entries.len(), 1);
+                assert_eq!(entries[0].id, None);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn new_only_offers_no_other_harness(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(crate::prefs::Preferences {
+                favorite_models: vec![
+                    crate::prefs::ModelChoice {
+                        provider: "codex".into(),
+                        model: Some("gpt".into()),
+                    },
+                    crate::prefs::ModelChoice {
+                        provider: "claude".into(),
+                        model: Some("opus".into()),
+                    },
+                ],
+                model_picker_tab: Some("antigravity".into()),
+                ..Default::default()
+            });
+            let list =
+                cx.new(|cx| ModelList::new_only(Kind::Claude, None, "/p", Default::default(), cx));
+            list.update(cx, |list, cx| {
+                // The remembered tab was another harness's; the list opens on Claude.
+                assert!(matches!(list.tab, ModelTab::Harness(Kind::Claude)));
+                for kind in Kind::ALL {
+                    assert_eq!(list.enabled(kind), kind == Kind::Claude, "{}", kind.id());
+                }
+                list.tab = ModelTab::Favorites;
+                let favorites: Vec<_> = list.entries(cx).iter().map(|e| e.kind).collect();
+                assert_eq!(favorites, vec![Kind::Claude]);
+            });
+        });
+    }
+
+    #[test]
+    fn account_metadata_never_becomes_a_model_label() {
+        for id in [
+            "account-de37caea9106642f26b59835a2e9aa4f",
+            "fixture-account-de37caea-9106-642f-26b5-9835a2e9aa4f",
+        ] {
+            let label = format!("{id} model");
+            assert_eq!(model_name(Kind::Codex, Some(id)).as_ref(), "Codex");
+            assert_eq!(
+                model_display_name(Kind::Codex, id, &label).as_ref(),
+                "Codex"
+            );
+            assert_eq!(
+                model_display_name(Kind::Codex, "gpt-6.1-sol", &label).as_ref(),
+                "GPT-6.1-Sol"
+            );
+        }
+        assert_eq!(
+            model_display_name(Kind::Codex, "custom-model", "My custom model").as_ref(),
+            "My custom model"
+        );
+        assert_eq!(
+            model_name(Kind::Codex, Some("custom-model")).as_ref(),
+            "custom-model"
+        );
+    }
+
+    #[gpui::test]
+    fn remembered_favorites_and_recents_keep_provider_identity_and_busy_rules(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let prefs = crate::prefs::Preferences {
+                model_picker_tab: Some("favorites".into()),
+                favorite_models: vec![
+                    crate::prefs::ModelChoice {
+                        provider: "codex".into(),
+                        model: Some("gpt-saved".into()),
+                    },
+                    crate::prefs::ModelChoice {
+                        provider: "claude".into(),
+                        model: Some("opus".into()),
+                    },
+                ],
+                recent_models: vec![crate::prefs::ModelChoice {
+                    provider: "codex".into(),
+                    model: Some("gpt-recent".into()),
+                }],
+                ..Default::default()
+            };
+            cx.set_global(prefs);
+            let list = cx.new(|cx| {
+                ModelList::new_for(
+                    Kind::Codex,
+                    Some("gpt-saved".into()),
+                    "/work",
+                    Default::default(),
+                    cx,
+                )
+                .allow_provider_switch(false)
+            });
+            let favorites = list.read(cx).entries(cx);
+            assert_eq!(favorites.len(), 2);
+            assert_eq!(favorites[0].kind, Kind::Codex);
+            assert!(favorites[0].enabled);
+            assert_eq!(favorites[1].kind, Kind::Claude);
+            assert!(!favorites[1].enabled);
+            list.update(cx, |list, _| list.tab = ModelTab::Harness(Kind::Codex));
+            let rows = list.read(cx).entries(cx);
+            assert_eq!(rows[1].id.as_deref(), Some("gpt-recent"));
+            assert_eq!(rows[2].id.as_deref(), Some("gpt-saved"));
+            assert_eq!(list.read(cx).current_index(cx), 2);
+        });
+    }
+
+    type Picks = std::rc::Rc<std::cell::RefCell<Vec<(&'static str, Option<String>)>>>;
+
+    /// A rendered picker over `project`, with `models` as `kind`'s live catalog.
+    fn rendered_picker(
+        cx: &mut gpui::TestAppContext,
+        kind: Kind,
+        project: &str,
+        models: &[&str],
+    ) -> (gpui::WindowHandle<ModelList>, Picks, Subscription) {
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| ModelList::new_for(kind, None, project, Default::default(), cx))
+            })
+            .unwrap()
+        });
+        let picks = Picks::default();
+        let output = picks.clone();
+        let events = window
+            .update(cx, |list, _, cx| {
+                list.catalogs = vec![(
+                    kind,
+                    models
+                        .iter()
+                        .map(|id| Model {
+                            id: (*id).into(),
+                            name: (*id).into(),
+                            alias_target: None,
+                            efforts: Vec::new(),
+                            default_effort: None,
+                            fast: false,
+                            thinking: false,
+                            default: false,
+                            tiers: Vec::new(),
+                            controls: Vec::new(),
+                        })
+                        .collect(),
+                )];
+                list.remote_providers = list.remote_project.is_some().then(|| vec![kind]);
+                cx.notify();
+                cx.subscribe(&cx.entity(), move |_, _, picked: &ModelPicked, _| {
+                    output.borrow_mut().push((picked.0.id(), picked.1.clone()))
+                })
+            })
+            .unwrap();
+        (window, picks, events)
+    }
+    /// Debug selectors are `'static`; leaking a few test strings is fine.
+    fn star(ix: usize) -> &'static str {
+        Box::leak(format!("model-star-{ix}").into_boxed_str())
+    }
+    fn click_star(visual: &mut gpui::VisualTestContext, ix: usize) {
+        visual.refresh().unwrap();
+        let bounds = visual
+            .debug_bounds(star(ix))
+            .unwrap_or_else(|| panic!("{} is rendered", star(ix)));
+        visual.simulate_click(bounds.center(), Default::default());
+        visual.refresh().unwrap();
+    }
+    fn favorites(cx: &gpui::App) -> Vec<(String, Option<String>)> {
+        cx.global::<crate::prefs::Preferences>()
+            .favorite_models
+            .iter()
+            .map(|choice| (choice.provider.clone(), choice.model.clone()))
+            .collect()
+    }
+
+    /// A workflow with one session step that stores `model` for `harness`.
+    fn step_storing(harness: &str, model: &str) -> monocode_core::mono::workflows::model::Workflow {
+        step_storing_with(harness, model, None)
+    }
+
+    /// The same step, run with the app account `account`.
+    fn step_storing_with(
+        harness: &str,
+        model: &str,
+        account: Option<&str>,
+    ) -> monocode_core::mono::workflows::model::Workflow {
+        let mut step = serde_json::json!({"id": "hi", "type": "session",
+            "project": "{{inputs.project}}", "prompt": "hi", "checkout": "root", "output": {},
+            "harness": harness, "model": model});
+        if let Some(account) = account {
+            step["account"] = account.into();
+        }
+        let text = serde_json::json!([{
+            "id": "wf-abcd1234", "name": "Picker", "inputs": {"project": {"type": "project"}},
+            "inputValues": {"project": "/work/api"},
+            "nodes": [
+                {"id": "start", "type": "manual"},
+                step
+            ],
+            "edges": [{"from": "start", "to": "hi"}], "enabled": false, "createdAt": 0
+        }])
+        .to_string();
+        monocode_core::mono::workflows::parse::parse_workflows(&text)
+            .pop()
+            .expect("the fixture is a workflow")
+    }
+
+    fn claude_model(id: &str, alias_target: Option<&str>) -> Model {
+        Model {
+            id: id.into(),
+            name: id.into(),
+            alias_target: alias_target.map(Into::into),
+            efforts: Vec::new(),
+            default_effort: None,
+            fast: false,
+            thinking: false,
+            default: false,
+            tiers: Vec::new(),
+            controls: Vec::new(),
+        }
+    }
+
+    /// What the workflow inspector's model picker can write for Claude, then what the validator
+    /// says about it: every option the picker offers, with the catalog it was built from and
+    /// without one (the aliases it offers while the list loads), must validate, and the picker's
+    /// selected state must agree.
+    #[gpui::test]
+    fn every_claude_model_the_picker_offers_validates_and_reads_as_selected(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use monocode_core::mono::workflows::models::{
+            ModelCatalog, Probe, Used, session_node_problem, stored_model_id,
+        };
+        // The list a CLI answered with: concrete ids, aliases of them, and one without Opus.
+        let listed = vec![
+            claude_model("claude-sonnet-5-5", None),
+            claude_model("claude-sonnet-5", None),
+            claude_model("claude-sonnet-4-6", None),
+            claude_model("claude-haiku-4-5", None),
+            claude_model("haiku", Some("claude-haiku-5-5")),
+        ];
+        let mut listed_with_opus = listed.clone();
+        listed_with_opus.push(claude_model("opus", Some("claude-opus-5-5")));
+        let codex = vec![claude_model("gpt-5", None)];
+        // Recents the validator's catalogs do not list (a concrete Claude id, a Codex id) next to
+        // ones it does, and the alias.
+        let recent = |provider: &str, model: &str| crate::prefs::ModelChoice {
+            provider: provider.into(),
+            model: Some(model.into()),
+        };
+        cx.update(|cx| {
+            cx.set_global(crate::prefs::Preferences {
+                favorite_models: vec![
+                    recent("claude", "claude-sonnet-5"),
+                    recent("claude", "opus"),
+                    recent("claude", "claude-fav-elsewhere"),
+                    recent("codex", "gpt-5"),
+                    recent("codex", "gpt-gone"),
+                ],
+                recent_models: vec![
+                    recent("claude", "claude-opus-4-1"),
+                    recent("claude", "opus"),
+                    recent("codex", "gpt-old"),
+                    recent("codex", "gpt-5"),
+                ],
+                ..Default::default()
+            })
+        });
+        for catalog in [None, Some(listed), Some(listed_with_opus)] {
+            let (claude_models, codex_models) = (catalog.clone(), Some(codex.clone()));
+            let validator = ModelCatalog::for_harnesses(
+                &Used::defaults(&[Kind::Claude, Kind::Codex]),
+                |kind, _| Probe {
+                    installed: true,
+                    models: if kind == Kind::Claude {
+                        claude_models.clone()
+                    } else {
+                        codex_models.clone()
+                    },
+                    ..Default::default()
+                },
+            );
+            cx.update(|cx| {
+                let list = cx.new(|cx| {
+                    ModelList::new_for_workflow(Kind::Claude, None, "/work", Default::default(), cx)
+                });
+                // Every kind runs on the default account, as the validator's probe does.
+                assert!(
+                    list.read(cx)
+                        .profiles
+                        .values()
+                        .all(|p| *p == Default::default())
+                );
+                list.update(cx, |list, _| {
+                    list.catalogs = vec![(Kind::Codex, codex.clone())];
+                    if let Some(c) = &catalog {
+                        list.catalogs.push((Kind::Claude, c.clone()));
+                    }
+                });
+                // The step's own harness and another harness's tab.
+                for kind in [Kind::Claude, Kind::Codex] {
+                    list.update(cx, |list, _| list.tab = ModelTab::Harness(kind));
+                    let options = list.read(cx).entries(cx);
+                    assert!(options.len() > 1, "{kind:?} {catalog:?}");
+                    for option in options.iter().filter_map(|e| e.id.as_deref()) {
+                        // Stored as the inspector stores a pick ...
+                        let stored = stored_model_id(kind, Some(option)).unwrap();
+                        let w = step_storing(kind.id(), &stored);
+                        // ... judged by the validator.
+                        assert_eq!(
+                            session_node_problem(&w.nodes[1], &validator),
+                            None,
+                            "{stored}"
+                        );
+                        // And the picker opened on that value shows exactly that option selected.
+                        // (A checkmark belongs to the step's own harness tab only.)
+                        if kind == Kind::Claude {
+                            list.update(cx, |list, _| list.current = Some(option.into()));
+                            let at = list.read(cx).current_index(cx);
+                            let shown = list.read(cx).entries(cx);
+                            assert_eq!(shown[at].id.as_deref(), Some(option));
+                        }
+                    }
+                    list.update(cx, |list, _| list.current = None);
+                    // Every favorite the Favorites tab offers validates; one the catalog does not
+                    // list is not offered.
+                    list.update(cx, |list, _| list.tab = ModelTab::Favorites);
+                    for favorite in list.read(cx).entries(cx) {
+                        if let Some(id) = favorite.id.as_deref() {
+                            let stored = stored_model_id(favorite.kind, Some(id)).unwrap();
+                            let w = step_storing(favorite.kind.id(), &stored);
+                            assert_eq!(
+                                session_node_problem(&w.nodes[1], &validator),
+                                None,
+                                "favorite {stored}"
+                            );
+                            assert!(
+                                id != "claude-fav-elsewhere" && id != "gpt-gone",
+                                "{id} offered"
+                            );
+                        }
+                    }
+                    list.update(cx, |list, _| list.tab = ModelTab::Harness(kind));
+                    // The unlisted recents are not offered.
+                    let ids: Vec<_> = options.iter().filter_map(|e| e.id.as_deref()).collect();
+                    assert!(!ids.contains(&"claude-opus-4-1") && !ids.contains(&"gpt-old"));
+                }
+            });
+        }
+        // A model nobody offers is still flagged, whatever the picker shows as selected.
+        let validator =
+            ModelCatalog::for_harnesses(&Used::defaults(&[Kind::Claude]), |_, _| Probe {
+                installed: true,
+                models: Some(vec![claude_model("claude-sonnet-5", None)]),
+                ..Default::default()
+            });
+        for stored in ["claude:nope", "claude:opus-9"] {
+            let w = step_storing("claude", stored);
+            assert!(
+                session_node_problem(&w.nodes[1], &validator).is_some(),
+                "{stored}"
+            );
+        }
+    }
+
+    /// A step run with an account lists that account's models only: its tab reads the account's
+    /// catalog, the other harnesses stay on the default account, and every option the list
+    /// offers validates against a catalog probed for that same account (and one of the default
+    /// account's own models does not).
+    #[gpui::test]
+    fn a_step_with_an_account_offers_only_the_models_of_that_account_and_each_validates(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use monocode_core::mono::workflows::models::{
+            ModelCatalog, Probe, Used, session_node_problem, stored_model_id,
+        };
+        const WORK: &str = "account-work-fake";
+        let root = std::env::temp_dir().join("wf-step-account-picker-test");
+        let work = monocode_core::accounts::Profile::new(WORK, &root);
+        let default_list = vec![
+            claude_model("claude-sonnet-5", None),
+            claude_model("claude-default-only", None),
+        ];
+        let work_list = vec![
+            claude_model("claude-sonnet-5", None),
+            claude_model("claude-work-only", None),
+        ];
+        // Codex lists other models for the account the project selects there than for the
+        // CLI login.
+        let codex_project = vec![claude_model("gpt-project", None)];
+        let codex_default = vec![claude_model("gpt-default", None)];
+        let probe = {
+            let (default_list, work_list) = (default_list.clone(), work_list.clone());
+            let (codex_project, codex_default) = (codex_project.clone(), codex_default.clone());
+            move |kind: Kind, account: &str| Probe {
+                installed: true,
+                models: Some(match (kind, account) {
+                    (Kind::Codex, "project:/work") => codex_project.clone(),
+                    (Kind::Codex, _) => codex_default.clone(),
+                    (_, WORK) => work_list.clone(),
+                    _ => default_list.clone(),
+                }),
+                ..Default::default()
+            }
+        };
+        let used = [
+            Used::new(Kind::Claude, Some(WORK)),
+            Used::default_of(Kind::Claude),
+            Used::keyed(Kind::Codex, "project:/work".into()),
+        ];
+        let codex_account = monocode_core::accounts::Profile::new("account-codex-fake", &root);
+        let validator = ModelCatalog::for_harnesses(&used, probe);
+        let recent = |provider: &str, model: &str| crate::prefs::ModelChoice {
+            provider: provider.into(),
+            model: Some(model.into()),
+        };
+        cx.update(|cx| {
+            cx.set_global(crate::prefs::Preferences {
+                favorite_models: vec![
+                    recent("claude", "claude-work-only"),
+                    recent("claude", "claude-default-only"),
+                ],
+                ..Default::default()
+            })
+        });
+        cx.update(|cx| {
+            let profiles = std::collections::HashMap::from([
+                (Kind::Claude, work.clone()),
+                (Kind::Codex, codex_account.clone()),
+            ]);
+            let list =
+                cx.new(|cx| ModelList::new_for_workflow(Kind::Claude, None, "/work", profiles, cx));
+            // Each tab reads the catalog of the account the step would run that harness with.
+            assert_eq!(list.read(cx).profiles.get(&Kind::Claude), Some(&work));
+            assert_eq!(
+                list.read(cx).profiles.get(&Kind::Codex),
+                Some(&codex_account)
+            );
+            list.update(cx, |list, _| {
+                list.catalogs = vec![(Kind::Claude, work_list.clone())];
+                list.tab = ModelTab::Harness(Kind::Claude);
+            });
+            let options: Vec<String> = list
+                .read(cx)
+                .entries(cx)
+                .into_iter()
+                .filter_map(|e| e.id)
+                .collect();
+            assert!(
+                options.contains(&"claude-work-only".to_string()),
+                "{options:?}"
+            );
+            assert!(
+                !options.contains(&"claude-default-only".to_string()),
+                "{options:?}"
+            );
+            for option in &options {
+                let stored = stored_model_id(Kind::Claude, Some(option)).unwrap();
+                let w = step_storing_with("claude", &stored, Some(WORK));
+                assert_eq!(
+                    session_node_problem(&w.nodes[1], &validator),
+                    None,
+                    "{stored}"
+                );
+            }
+            // Another harness's tab: the account the project selects there (a step without an
+            // account), and every model it offers validates for the step moved to that harness.
+            list.update(cx, |list, _| {
+                list.catalogs.push((Kind::Codex, codex_project.clone()));
+                list.tab = ModelTab::Harness(Kind::Codex);
+            });
+            let codex_options: Vec<String> = list
+                .read(cx)
+                .entries(cx)
+                .into_iter()
+                .filter_map(|e| e.id)
+                .collect();
+            assert!(
+                codex_options.contains(&"gpt-project".to_string()),
+                "{codex_options:?}"
+            );
+            assert!(!codex_options.contains(&"gpt-default".to_string()));
+            for option in &codex_options {
+                let stored = stored_model_id(Kind::Codex, Some(option)).unwrap();
+                let mut w = step_storing_with("codex", &stored, None);
+                if let monocode_core::mono::workflows::model::NodeKind::Session {
+                    project, ..
+                } = &mut w.nodes[1].kind
+                {
+                    *project = "/work".into();
+                }
+                assert_eq!(
+                    session_node_problem(&w.nodes[1], &validator),
+                    None,
+                    "{stored}"
+                );
+            }
+            list.update(cx, |list, _| list.tab = ModelTab::Harness(Kind::Claude));
+            // A model only the default account lists is flagged for the account's step.
+            let w = step_storing_with("claude", "claude:default-only", Some(WORK));
+            assert!(session_node_problem(&w.nodes[1], &validator).is_some());
+            // The favorites tab offers the favorite the account lists, not the other one.
+            list.update(cx, |list, _| list.tab = ModelTab::Favorites);
+            let favorites: Vec<String> = list
+                .read(cx)
+                .entries(cx)
+                .into_iter()
+                .filter_map(|e| e.id)
+                .collect();
+            assert_eq!(favorites, ["claude-work-only"]);
+        });
+    }
+
+    #[test]
+    fn favorite_star_names_say_what_the_click_does() {
+        assert_eq!(favorite_label(false, "Fast"), "Add Fast to favorites");
+        assert_eq!(favorite_label(true, "Fast"), "Remove Fast from favorites");
+    }
+
+    #[gpui::test]
+    fn star_toggles_a_favorite_without_picking_the_row(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(crate::prefs::Preferences::default()));
+        let (window, picks, _events) =
+            rendered_picker(cx, Kind::Codex, "/work", &["example-model"]);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        // Default (0) and the catalog's model (1) both get a star.
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("model-star-0").is_some());
+        click_star(visual, 1);
+        visual.update(|_, cx| {
+            assert_eq!(
+                favorites(cx),
+                vec![("codex".into(), Some("example-model".into()))]
+            )
+        });
+        assert!(picks.borrow().is_empty(), "the star never picks the row");
+        window
+            .update(visual, |list, _, cx| {
+                assert_eq!(list.current, None);
+                assert!(list.favorite(Kind::Codex, Some("example-model"), cx));
+                assert!(
+                    !cx.global::<crate::prefs::Preferences>()
+                        .recent_models
+                        .iter()
+                        .any(|c| c.model.is_some())
+                );
+                // The Favorites tab now lists it.
+                list.tab = ModelTab::Favorites;
+                let entries = list.entries(cx);
+                assert_eq!(entries.len(), 1);
+                assert_eq!(entries[0].id.as_deref(), Some("example-model"));
+                assert_eq!(entries[0].kind, Kind::Codex);
+                cx.notify();
+            })
+            .unwrap();
+        // Un-starring from the Favorites tab removes it again.
+        click_star(visual, 0);
+        visual.update(|_, cx| assert!(favorites(cx).is_empty()));
+        assert!(picks.borrow().is_empty());
+        window
+            .update(visual, |list, _, cx| assert!(list.entries(cx).is_empty()))
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn picking_the_option_still_picks_and_leaves_favorites_alone(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(crate::prefs::Preferences::default()));
+        let (window, picks, _events) =
+            rendered_picker(cx, Kind::Codex, "/work", &["example-model"]);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.refresh().unwrap();
+        // The option sits left of its star, so aim at the row's left edge.
+        let star = visual.debug_bounds("model-star-1").unwrap();
+        visual.simulate_click(
+            gpui::point(star.left() - gpui::px(80.), star.center().y),
+            Default::default(),
+        );
+        assert_eq!(
+            *picks.borrow(),
+            vec![("codex", Some("example-model".to_owned()))]
+        );
+        visual.update(|_, cx| assert!(favorites(cx).is_empty()));
+    }
+
+    #[gpui::test]
+    fn every_favorite_row_has_a_star(cx: &mut gpui::TestAppContext) {
+        let prefs = crate::prefs::Preferences {
+            favorite_models: vec![
+                crate::prefs::ModelChoice {
+                    provider: "codex".into(),
+                    model: Some("example-model".into()),
+                },
+                crate::prefs::ModelChoice {
+                    provider: "claude".into(),
+                    model: None,
+                },
+            ],
+            ..Default::default()
+        };
+        cx.update(|cx| cx.set_global(prefs));
+        let (window, _picks, _events) = rendered_picker(cx, Kind::Codex, "/work", &[]);
+        window
+            .update(cx, |list, _, cx| {
+                list.tab = ModelTab::Favorites;
+                assert_eq!(list.entries(cx).len(), 2);
+                cx.notify();
+            })
+            .unwrap();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds(star(0)).is_some());
+        assert!(visual.debug_bounds(star(1)).is_some());
+        assert!(visual.debug_bounds(star(2)).is_none());
+    }
+
+    #[gpui::test]
+    fn remote_prefixed_model_is_favorited_and_picked_by_its_full_id(cx: &mut gpui::TestAppContext) {
+        const REMOTE: &str = "hermes:example-vendor:example-model";
+        cx.update(|cx| cx.set_global(crate::prefs::Preferences::default()));
+        let (window, picks, _events) =
+            rendered_picker(cx, Kind::Hermes, "remote://env/home/code", &[REMOTE]);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        // Default (0), then the host's model (1).
+        click_star(visual, 1);
+        visual.update(|_, cx| {
+            assert_eq!(favorites(cx), vec![("hermes".into(), Some(REMOTE.into()))])
+        });
+        window
+            .update(visual, |list, _, cx| {
+                list.tab = ModelTab::Favorites;
+                let entries = list.entries(cx);
+                assert_eq!(entries.len(), 1);
+                assert_eq!(entries[0].kind, Kind::Hermes);
+                assert_eq!(entries[0].id.as_deref(), Some(REMOTE));
+                assert!(entries[0].enabled);
+                list.pick(0, cx);
+                cx.notify();
+            })
+            .unwrap();
+        assert_eq!(*picks.borrow(), vec![("hermes", Some(REMOTE.to_owned()))]);
+        // Toggling again from the Favorites row removes it.
+        click_star(visual, 0);
+        visual.update(|_, cx| assert!(favorites(cx).is_empty()));
+        window
+            .update(visual, |list, _, cx| {
+                assert!(list.entries(cx).is_empty());
+                assert!(!list.favorite(Kind::Hermes, Some(REMOTE), cx));
+            })
+            .unwrap();
+    }
+}
+
+/// The picker's name for a stable Claude alias.
+fn alias_label(id: &str) -> &'static str {
+    match id {
+        "sonnet" => "Sonnet",
+        "opus" => "Opus",
+        _ => "Haiku",
+    }
+}
+
+fn search_field<T: 'static>(
+    label: &'static str,
+    placeholder: &'static str,
+    placeholder_alpha: f32,
+    cx: &mut Context<T>,
+) -> Entity<input::Input> {
+    cx.new(|cx| input::Input::field(label, placeholder, content(placeholder_alpha), cx))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ModelTab {
+    Favorites,
+    Harness(Kind),
+}
+
+struct ModelEntry {
+    kind: Kind,
+    id: Option<String>,
+    name: SharedString,
+    enabled: bool,
+}
+
+/// The model the next turn uses; `None` is the provider's default.
+pub struct ModelPicked(pub Kind, pub Option<String>);
+
+/// ModelFlyout: providers down a rail on the left, a search field over the
+/// selected provider's models on the right. Switching providers is available
+/// between turns.
+pub struct ModelList {
+    provider: Kind,
+    remote_project: Option<String>,
+    remote_providers: Option<Vec<Kind>>,
+    current: Option<String>,
+    profiles: std::collections::HashMap<Kind, monocode_core::accounts::Profile>,
+    catalogs: Vec<(Kind, Vec<Model>)>,
+    errors: Vec<(Kind, String)>,
+    loading: Vec<Kind>,
+    missing: Vec<Kind>,
+    switch_allowed: bool,
+    /// Offers `provider` only and leaves the remembered tab alone (see `new_only`).
+    only: bool,
+    /// A workflow step's list (see `new_for_workflow`): what it offers is what the workflow
+    /// validator accepts.
+    workflow: bool,
+    hidden: Vec<String>,
+    /// QuickModelSelector.tsx: providers as tabs above the search and list.
+    quick: bool,
+    tab: ModelTab,
+    highlighted: usize,
+    search: Entity<input::Input>,
+    _changed: Subscription,
+}
+impl EventEmitter<ModelPicked> for ModelList {}
+impl ModelList {
+    pub fn new_for(
+        provider: Kind,
+        current: Option<String>,
+        project: &str,
+        profile: monocode_core::accounts::Profile,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::build_with(provider, current, project, profile, false, None, cx)
+    }
+    /// The list of a workflow step or decision. A workflow is judged against the catalog of the
+    /// account the step would run each harness with: `profiles` has one per harness (for the
+    /// step's own harness its account, for another the account the step would have after a
+    /// switch to it, the project's selected one when it names none; a decision has none, so
+    /// the default account). Every tab reads that catalog, not the project's selection of the
+    /// composer, and the list offers no recent model, which could be one that catalog does not
+    /// list.
+    pub fn new_for_workflow(
+        provider: Kind,
+        current: Option<String>,
+        project: &str,
+        profiles: std::collections::HashMap<Kind, monocode_core::accounts::Profile>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let profile = profiles.get(&provider).cloned().unwrap_or_default();
+        Self::build_with(
+            provider,
+            current,
+            project,
+            profile,
+            false,
+            Some(profiles),
+            cx,
+        )
+    }
+    /// A list that offers only `provider`: no tab, no favorite and no switch to any other
+    /// harness, and it never changes the remembered tab. The Chief's pickers use it, as it
+    /// runs on Claude Code only. Set up before discovery, so only `provider`'s catalog loads.
+    pub fn new_only(
+        provider: Kind,
+        current: Option<String>,
+        project: &str,
+        profile: monocode_core::accounts::Profile,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::build_with(provider, current, project, profile, true, None, cx)
+    }
+    fn build_with(
+        provider: Kind,
+        current: Option<String>,
+        project: &str,
+        profile: monocode_core::accounts::Profile,
+        only: bool,
+        workflow_profiles: Option<
+            std::collections::HashMap<Kind, monocode_core::accounts::Profile>,
+        >,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let workflow = workflow_profiles.is_some();
+        let mut profiles = crate::accounts::get(cx)
+            .filter(|_| !workflow)
+            .map(|center| {
+                Kind::ALL
+                    .into_iter()
+                    .map(|kind| (kind, center.read(cx).selected(kind, project)))
+                    .collect::<std::collections::HashMap<_, _>>()
+            })
+            .unwrap_or_default();
+        if let Some(given) = workflow_profiles {
+            profiles = given;
+        }
+        profiles.insert(provider, profile);
+        let search = search_field("Search models", "Search models", 0.4, cx);
+        let changed = cx.subscribe(&search, |this, _, _: &input::Changed, cx| {
+            this.highlighted = this.current_index(cx);
+            cx.notify();
+        });
+        let mut list = Self {
+            provider,
+            remote_project: monocode_core::remote::parse_remote_path(project)
+                .map(|_| project.to_owned()),
+            remote_providers: None,
+            current,
+            profiles,
+            catalogs: Vec::new(),
+            errors: Vec::new(),
+            loading: Vec::new(),
+            missing: Vec::new(),
+            switch_allowed: !only,
+            only,
+            workflow,
+            hidden: if only {
+                Kind::ALL
+                    .into_iter()
+                    .filter(|kind| *kind != provider)
+                    .map(|kind| kind.id().to_owned())
+                    .collect()
+            } else {
+                Vec::new()
+            },
+            quick: false,
+            tab: if only {
+                ModelTab::Harness(provider)
+            } else {
+                cx.try_global::<crate::prefs::Preferences>()
+                    .and_then(|prefs| prefs.model_picker_tab.as_deref())
+                    .map(|tab| {
+                        if tab == "favorites" {
+                            ModelTab::Favorites
+                        } else {
+                            ModelTab::Harness(Kind::parse(tab).unwrap_or(provider))
+                        }
+                    })
+                    .unwrap_or(ModelTab::Harness(provider))
+            },
+            highlighted: 0,
+            search,
+            _changed: changed,
+        };
+        list.highlighted = list.current_index(cx);
+        list.probe_installed(cx);
+        list.discover(
+            match list.tab {
+                ModelTab::Harness(kind) => kind,
+                ModelTab::Favorites => provider,
+            },
+            cx,
+        );
+        list
+    }
+    pub(crate) fn hide_providers(mut self, hidden: Vec<String>) -> Self {
+        if self.remote_project.is_some() {
+            return self;
+        }
+        if let ModelTab::Harness(kind) = self.tab
+            && kind != self.provider
+            && hidden.iter().any(|id| id == kind.id())
+        {
+            self.tab = ModelTab::Favorites;
+        }
+        self.hidden = hidden;
+        self
+    }
+    /// The quick composer's inline selector: providers in a row of tabs,
+    /// a favorite star on every model, and no hover-to-switch.
+    pub(crate) fn quick(mut self, cx: &mut Context<Self>) -> Self {
+        self.quick = true;
+        self.search.update(cx, |search, cx| {
+            search.set_placeholder("Search models…", cx)
+        });
+        self
+    }
+    /// Follow a pick made through this list, keeping it open.
+    pub(crate) fn set_current(
+        &mut self,
+        kind: Kind,
+        model: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.provider = kind;
+        self.current = model;
+        cx.notify();
+    }
+    /// The live catalog entry behind a choice, once discovery has run.
+    pub(crate) fn catalog_model(&self, kind: Kind, id: Option<&str>) -> Option<&Model> {
+        let models = &self.catalogs.iter().find(|(k, _)| *k == kind)?.1;
+        match id {
+            Some(id) => models.iter().find(|m| m.id == id),
+            None => models.iter().find(|m| m.default).or(models.first()),
+        }
+    }
+    fn favorite(&self, kind: Kind, id: Option<&str>, cx: &gpui::App) -> bool {
+        cx.try_global::<crate::prefs::Preferences>()
+            .is_some_and(|prefs| {
+                prefs
+                    .favorite_models
+                    .iter()
+                    .any(|c| c.provider == kind.id() && c.model.as_deref() == id)
+            })
+    }
+    fn toggle_favorite(&mut self, kind: Kind, id: Option<String>, cx: &mut Context<Self>) {
+        if !cx.has_global::<crate::prefs::Preferences>() {
+            return;
+        }
+        cx.update_global::<crate::prefs::Preferences, _>(|prefs, _| {
+            let before = prefs.favorite_models.len();
+            prefs
+                .favorite_models
+                .retain(|c| !(c.provider == kind.id() && c.model == id));
+            if prefs.favorite_models.len() == before {
+                prefs.favorite_models.push(crate::prefs::ModelChoice {
+                    provider: kind.id().into(),
+                    model: id,
+                });
+            }
+        });
+        cx.notify();
+    }
+    pub(crate) fn allow_provider_switch(mut self, allowed: bool) -> Self {
+        self.switch_allowed = allowed;
+        self
+    }
+    /// Like the Tauri picker, hide providers whose CLI isn't installed once the
+    /// probe settles. The session's own provider always stays.
+    fn probe_installed(&mut self, cx: &mut Context<Self>) {
+        if cfg!(any(test, feature = "test-support")) || self.remote_project.is_some() {
+            return;
+        }
+        let work = cx.background_executor().spawn(async move {
+            Kind::ALL
+                .into_iter()
+                .filter(|kind| monocode_core::provider::resolve(*kind).is_none())
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let missing = work.await;
+            let _ = this.update(cx, |this, cx| {
+                for kind in missing {
+                    if !this.missing.contains(&kind) {
+                        this.missing.push(kind);
+                    }
+                }
+                if let ModelTab::Harness(selected) = this.tab
+                    && selected != this.provider
+                    && this.missing.contains(&selected)
+                {
+                    this.tab = ModelTab::Harness(this.provider);
+                }
+                if this.query(cx).is_empty() {
+                    this.highlighted = this.current_index(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    fn discover(&mut self, kind: Kind, cx: &mut Context<Self>) {
+        if self.loading.contains(&kind) {
+            return;
+        }
+        if let Some(project) = self.remote_project.clone() {
+            self.loading = Kind::ALL.to_vec();
+            self.errors.clear();
+            if cfg!(any(test, feature = "test-support")) {
+                return;
+            }
+            let work = cx
+                .background_executor()
+                .spawn(async move { catalog::remote_catalog(&project) });
+            cx.spawn(async move |this, cx| {
+                let result = work.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.loading.clear();
+                    match result {
+                        Ok(catalog) => {
+                            this.missing = Kind::ALL
+                                .into_iter()
+                                .filter(|kind| !catalog.providers.contains(kind))
+                                .collect();
+                            this.remote_providers = Some(catalog.providers);
+                            this.catalogs = catalog.models.into_iter().collect();
+                            this.errors = catalog.errors.into_iter().collect();
+                            if let ModelTab::Harness(selected) = this.tab
+                                && this.missing.contains(&selected)
+                                && selected != this.provider
+                            {
+                                this.tab = ModelTab::Harness(this.provider);
+                            }
+                        }
+                        Err(error) => {
+                            this.errors = Kind::ALL
+                                .into_iter()
+                                .map(|kind| (kind, error.clone()))
+                                .collect();
+                        }
+                    }
+                    this.highlighted = this.current_index(cx);
+                    cx.notify();
+                });
+            })
+            .detach();
+            return;
+        }
+        // The catalog cache is process-global, so tests seed it explicitly.
+        if cfg!(any(test, feature = "test-support")) {
+            return;
+        }
+        self.seed_from_cache(kind);
+        if self.query(cx).is_empty() {
+            self.highlighted = self.current_index(cx);
+        }
+        self.refresh(kind, cx);
+    }
+    /// Show the last good list for this account at once, if core has one.
+    fn seed_from_cache(&mut self, kind: Kind) {
+        let profile = self.profiles.get(&kind).cloned().unwrap_or_default();
+        if let Some(models) = catalog::cached_models_for(kind, &profile) {
+            self.catalogs.retain(|(k, _)| *k != kind);
+            self.catalogs.push((kind, models));
+        }
+    }
+    /// Start a background refresh of a local kind. Rows already shown stay.
+    fn refresh(&mut self, kind: Kind, cx: &mut Context<Self>) {
+        if self.loading.contains(&kind) {
+            return;
+        }
+        self.loading.push(kind);
+        self.errors.retain(|(k, _)| *k != kind);
+        if cfg!(any(test, feature = "test-support")) {
+            return;
+        }
+        let work = cx.background_executor().spawn({
+            let profile = self.profiles.get(&kind).cloned().unwrap_or_default();
+            async move {
+                let result = catalog::models_for(kind, &profile);
+                // Missing is a fact about the binary, not about the message it
+                // produced. Resolve on the worker so the UI never probes paths.
+                let missing = result.is_err() && provider::resolve(kind).is_none();
+                (result, missing)
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let (result, missing) = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.apply_discovery(kind, result, cx);
+                this.missing.retain(|k| *k != kind);
+                if missing {
+                    this.missing.push(kind);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    /// Apply one discovery result: Ok replaces the rows, Err keeps any rows
+    /// already shown and records the error.
+    fn apply_discovery(
+        &mut self,
+        kind: Kind,
+        result: Result<Vec<Model>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.loading.retain(|k| *k != kind);
+        self.errors.retain(|(k, _)| *k != kind);
+        match result {
+            Ok(models) => {
+                self.catalogs.retain(|(k, _)| *k != kind);
+                self.catalogs.push((kind, models));
+            }
+            Err(error) => self.errors.push((kind, error)),
+        }
+        if self.query(cx).is_empty() {
+            self.highlighted = self.current_index(cx);
+        }
+        cx.notify();
+    }
+    fn retry(&mut self, kind: Kind, cx: &mut Context<Self>) {
+        if self.remote_project.is_some() {
+            self.discover(kind, cx);
+        } else {
+            self.refresh(kind, cx);
+        }
+        cx.notify();
+    }
+    /// Error with Retry, or a loading line, for the active harness tab.
+    fn status_block(
+        &self,
+        kind: Option<Kind>,
+        quick: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let kind = kind?;
+        if let Some((_, error)) = self.errors.iter().find(|(k, _)| *k == kind) {
+            let retry_id = if quick {
+                "quick-retry-models"
+            } else {
+                "retry-models"
+            };
+            return Some(
+                div()
+                    .px_2()
+                    .py_2()
+                    .text_size(px(12.))
+                    .text_color(content(0.5))
+                    .child(error.clone())
+                    .child(
+                        div()
+                            .id(retry_id)
+                            .debug_selector(move || retry_id.into())
+                            .role(Role::Button)
+                            .aria_label("Retry model discovery")
+                            .cursor_pointer()
+                            .py_2()
+                            .child("Retry")
+                            .on_click(cx.listener(move |this, _, _, cx| this.retry(kind, cx))),
+                    )
+                    .into_any_element(),
+            );
+        }
+        self.loading.contains(&kind).then(|| {
+            div()
+                .px_2()
+                .py_2()
+                .text_size(px(12.))
+                .text_color(content(0.5))
+                .child("Loading models…")
+                .into_any_element()
+        })
+    }
+    pub fn search_focus(&self, cx: &gpui::App) -> FocusHandle {
+        self.search.focus_handle(cx)
+    }
+    fn query(&self, cx: &gpui::App) -> String {
+        self.search.read(cx).content.to_lowercase()
+    }
+    /// Whether the catalog a workflow is judged against (the step's account for its own harness,
+    /// the default account for the others) lists `model` of `kind`: the harness
+    /// default (no model), a model its catalog names, or a Claude alias.
+    fn workflow_lists(&self, kind: Kind, model: Option<&str>) -> bool {
+        let Some(model) = model else {
+            return true;
+        };
+        if kind == Kind::Claude
+            && monocode_core::mono::workflows::models::CLAUDE_ALIASES.contains(&model)
+        {
+            return true;
+        }
+        self.catalogs
+            .iter()
+            .any(|(k, catalog)| *k == kind && catalog.iter().any(|m| m.id == model))
+    }
+    fn entries(&self, cx: &gpui::App) -> Vec<ModelEntry> {
+        let ModelTab::Harness(kind) = self.tab else {
+            let query = self.query(cx);
+            return cx
+                .try_global::<crate::prefs::Preferences>()
+                .into_iter()
+                .flat_map(|prefs| &prefs.favorite_models)
+                .filter_map(|choice| {
+                    let kind = Kind::parse(&choice.provider)?;
+                    if kind != self.provider && self.hidden.iter().any(|id| id == kind.id()) {
+                        return None;
+                    }
+                    // A workflow is judged against the step account's catalog, so a favorite
+                    // that catalog does not list (another account's, or an old one) is not
+                    // offered, as with the recents.
+                    if self.workflow && !self.workflow_lists(kind, choice.model.as_deref()) {
+                        return None;
+                    }
+                    let name = self.saved_model_name(kind, choice.model.as_deref());
+                    let name: SharedString = format!("{} · {}", kind.label(), name).into();
+                    if !query.is_empty() && !name.to_lowercase().contains(&query) {
+                        return None;
+                    }
+                    Some(ModelEntry {
+                        kind,
+                        id: choice.model.clone(),
+                        name,
+                        enabled: self.enabled(kind),
+                    })
+                })
+                .collect();
+        };
+        let enabled = self.enabled(kind);
+        let mut entries = vec![ModelEntry {
+            kind,
+            id: None,
+            name: "Default".into(),
+            enabled,
+        }];
+        if let Some(prefs) = cx
+            .try_global::<crate::prefs::Preferences>()
+            .filter(|_| !self.workflow)
+        {
+            for choice in &prefs.recent_models {
+                if choice.provider == kind.id()
+                    && choice.model.is_some()
+                    && !entries.iter().any(|entry| entry.id == choice.model)
+                {
+                    entries.push(ModelEntry {
+                        kind,
+                        id: choice.model.clone(),
+                        name: self.saved_model_name(kind, choice.model.as_deref()),
+                        enabled,
+                    });
+                }
+            }
+        }
+        if let Some((_, catalog)) = self.catalogs.iter().find(|(k, _)| *k == kind) {
+            let additional: Vec<_> = catalog
+                .iter()
+                .filter(|model| {
+                    model.id != "default"
+                        && !entries
+                            .iter()
+                            .any(|entry| entry.id.as_deref() == Some(model.id.as_str()))
+                })
+                .map(|model| ModelEntry {
+                    kind,
+                    id: Some(model.id.clone()),
+                    name: model_display_name(kind, &model.id, &model.name),
+                    enabled,
+                })
+                .collect();
+            entries.extend(additional);
+        } else if kind == Kind::Claude && self.remote_project.is_none() {
+            // Stable CLI aliases remain usable while discovery is loading.
+            let additional: Vec<_> = monocode_core::mono::workflows::models::CLAUDE_ALIASES
+                .into_iter()
+                .map(|id| (id, alias_label(id)))
+                .filter(|(id, _)| !entries.iter().any(|entry| entry.id.as_deref() == Some(*id)))
+                .map(|(id, name)| ModelEntry {
+                    kind,
+                    id: Some(id.into()),
+                    name: name.into(),
+                    enabled,
+                })
+                .collect();
+            entries.extend(additional);
+        }
+        // An override from the environment that the catalog doesn't name.
+        if kind == self.provider
+            && let Some(id) = &self.current
+            && !entries.iter().any(|e| e.id.as_ref() == Some(id))
+        {
+            entries.push(ModelEntry {
+                kind,
+                id: Some(id.clone()),
+                name: model_name(kind, Some(id)),
+                enabled,
+            });
+        }
+        let query = self.query(cx);
+        entries
+            .into_iter()
+            .filter(|e| {
+                query.is_empty()
+                    || format!("{} {}", e.name, kind.label())
+                        .to_lowercase()
+                        .contains(&query)
+            })
+            .collect()
+    }
+    fn enabled(&self, kind: Kind) -> bool {
+        (kind == self.provider || self.switch_allowed)
+            && !self.missing.contains(&kind)
+            && (self.remote_project.is_none()
+                || self
+                    .remote_providers
+                    .as_ref()
+                    .is_some_and(|providers| providers.contains(&kind)))
+    }
+    fn saved_model_name(&self, kind: Kind, id: Option<&str>) -> SharedString {
+        self.catalogs
+            .iter()
+            .find(|(provider, _)| *provider == kind)
+            .and_then(|(_, models)| models.iter().find(|model| Some(model.id.as_str()) == id))
+            .map(|model| model_display_name(kind, &model.id, &model.name))
+            .unwrap_or_else(|| model_name(kind, id))
+    }
+    fn current_index(&self, cx: &gpui::App) -> usize {
+        self.entries(cx)
+            .iter()
+            .position(|entry| entry.kind == self.provider && entry.id == self.current)
+            .unwrap_or(0)
+    }
+    fn select_tab(&mut self, tab: ModelTab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab == tab {
+            return;
+        }
+        self.tab = tab;
+        if !self.only && cx.has_global::<crate::prefs::Preferences>() {
+            cx.update_global::<crate::prefs::Preferences, _>(|prefs, _| {
+                prefs.model_picker_tab = Some(
+                    match tab {
+                        ModelTab::Favorites => "favorites",
+                        ModelTab::Harness(kind) => kind.id(),
+                    }
+                    .into(),
+                );
+            });
+        }
+        if let ModelTab::Harness(kind) = tab
+            && !self.catalogs.iter().any(|(k, _)| *k == kind)
+            && !self.errors.iter().any(|(k, _)| *k == kind)
+        {
+            self.discover(kind, cx);
+        }
+        self.search.update(cx, |search, cx| {
+            search.take(cx);
+        });
+        self.highlighted = self.current_index(cx);
+        window.focus(&self.search.focus_handle(cx), cx);
+        cx.notify();
+    }
+    fn step(&mut self, direction: isize, cx: &mut Context<Self>) {
+        let count = self.entries(cx).len();
+        if count > 0 {
+            self.highlighted =
+                (self.highlighted as isize + direction).clamp(0, count as isize - 1) as usize;
+            cx.notify();
+        }
+    }
+    fn pick(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if let Some(entry) = self.entries(cx).into_iter().nth(ix)
+            && entry.enabled
+        {
+            remember_model(entry.kind, entry.id.clone(), cx);
+            cx.emit(ModelPicked(entry.kind, entry.id));
+        }
+    }
+    fn tab(&self, tab: ModelTab, cx: &mut Context<Self>) -> AnyElement {
+        let selected = self.tab == tab;
+        let (id, label): (&'static str, SharedString) = match tab {
+            ModelTab::Favorites => ("model-tab-favorites", "Favorites".into()),
+            ModelTab::Harness(kind) => (
+                if kind == Kind::Claude {
+                    "model-tab-claude"
+                } else if kind == Kind::Codex {
+                    "model-tab-codex"
+                } else {
+                    kind.id()
+                },
+                kind.label().into(),
+            ),
+        };
+        div()
+            .id(id)
+            .role(Role::Tab)
+            .aria_label(label)
+            .aria_selected(selected)
+            .group(id)
+            .cursor_pointer()
+            .flex_shrink_0()
+            .size(px(32.))
+            .rounded(px(6.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(selected, |d| d.bg(content(0.12)))
+            .when(!selected, |d| d.hover(|s| s.bg(content(0.08))))
+            .child(match tab {
+                ModelTab::Favorites => icon(if selected { "star-filled" } else { "star" }, 16.)
+                    .text_color(content(if selected { 1. } else { 0.45 }))
+                    .group_hover(id, |s| s.text_color(content(1.)))
+                    .into_any_element(),
+                ModelTab::Harness(kind) => provider_icon(kind.id(), 16.).into_any_element(),
+            })
+            // Hovering an unselected provider selects it, as in the rail.
+            .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+                if *hovered && !this.quick {
+                    this.select_tab(tab, window, cx);
+                }
+            }))
+            .on_click(cx.listener(move |this, _, window, cx| this.select_tab(tab, window, cx)))
+            .into_any()
+    }
+}
+impl Render for ModelList {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.quick {
+            return self.render_quick(cx);
+        }
+        let entries = self.entries(cx);
+        let kind = match self.tab {
+            ModelTab::Harness(kind) => Some(kind),
+            _ => None,
+        };
+        let status = self.status_block(kind, false, cx);
+        let empty = match (self.tab, self.query(cx).is_empty()) {
+            (ModelTab::Favorites, true) if entries.is_empty() => Some("No favorite models"),
+            _ if entries.is_empty() => Some("No matching models"),
+            _ => None,
+        };
+        let rows: Vec<AnyElement> = entries
+            .into_iter()
+            .enumerate()
+            .map(|(ix, entry)| {
+                let highlighted = self.highlighted == ix && entry.enabled;
+                let current = entry.kind == self.provider && entry.id == self.current;
+                let starred = self.favorite(entry.kind, entry.id.as_deref(), cx);
+                let (star_kind, star_id) = (entry.kind, entry.id.clone());
+                let row_group: SharedString = format!("model-row-{ix}").into();
+                div()
+                    .id(("model-row", ix))
+                    .group(row_group.clone())
+                    .flex_shrink_0()
+                    .h(px(32.))
+                    .rounded(px(8.))
+                    .flex()
+                    .items_center()
+                    .text_size(px(13.))
+                    .text_color(content(if entry.enabled { 1. } else { 0.3 }))
+                    .when(highlighted, |d| d.bg(content(0.1)))
+                    .when(!highlighted && entry.enabled, |d| {
+                        d.hover(|s| s.bg(content(0.05)))
+                    })
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        if *hovered {
+                            this.highlighted = ix;
+                            cx.notify();
+                        }
+                    }))
+                    .child(
+                        div()
+                            .id(("model-option", ix))
+                            .role(Role::ListBoxOption)
+                            .aria_label(entry.name.clone())
+                            .aria_selected(current)
+                            .when(!entry.enabled, |d| {
+                                d.aria_description(if self.missing.contains(&entry.kind) {
+                                    if self.remote_project.is_some() { "This provider is not installed on the connected machine. Install it there, then retry model discovery" } else { "This provider is not installed. Install it, then retry model discovery" }
+                                } else {
+                                    "Wait for the current turn to finish before switching providers"
+                                })
+                            })
+                            .cursor_pointer()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .px_1()
+                            .flex()
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .px(px(6.))
+                                    .truncate()
+                                    .child(entry.name.clone()),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| this.pick(ix, cx))),
+                    )
+                    .child(
+                        div()
+                            .id(("model-star", ix))
+                            .debug_selector(move || format!("model-star-{ix}"))
+                            .role(Role::Button)
+                            .aria_label(favorite_label(starred, &entry.name))
+                            .cursor_pointer()
+                            .size(px(24.))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            // Revealed by hovering the row until it is a favorite.
+                            .when(!starred, |d| {
+                                d.opacity(0.)
+                                    .group_hover(row_group.clone(), |s| s.opacity(1.))
+                            })
+                            .child(
+                                icon(if starred { "star-filled" } else { "star" }, 14.)
+                                    .text_color(content(if starred { 0.6 } else { 0.35 })),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_favorite(star_kind, star_id.clone(), cx)
+                            })),
+                    )
+                    .when(current, |d| {
+                        d.child(
+                            div()
+                                .size(px(24.))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon("check-2", 14.).text_color(content(0.55))),
+                        )
+                    })
+                    .into_any()
+            })
+            .collect();
+        div()
+            .id("model-flyout")
+            .role(Role::Dialog)
+            .aria_label("Models")
+            .size_full()
+            .min_h_0()
+            .flex()
+            .capture_action(cx.listener(|this, _: &input::Up, _, cx| {
+                this.step(-1, cx);
+                cx.stop_propagation();
+            }))
+            .capture_action(cx.listener(|this, _: &input::Down, _, cx| {
+                this.step(1, cx);
+                cx.stop_propagation();
+            }))
+            .capture_action(cx.listener(|this, _: &input::Submit, _, cx| {
+                this.pick(this.highlighted, cx);
+                cx.stop_propagation();
+            }))
+            .child(
+                div()
+                    .id("model-providers")
+                    .role(Role::TabList)
+                    .aria_label("Providers")
+                    .w(px(44.))
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_col()
+                    .overflow_y_scroll()
+                    .items_center()
+                    .gap_1()
+                    .p(px(6.))
+                    .border_r_1()
+                    .border_color(content(0.07))
+                    .child(self.tab(ModelTab::Favorites, cx))
+                    .children(
+                        Kind::ALL
+                            .into_iter()
+                            .filter(|kind| {
+                                if self.remote_project.is_some() {
+                                    *kind == self.provider
+                                        || self
+                                            .remote_providers
+                                            .as_ref()
+                                            .is_some_and(|providers| providers.contains(kind))
+                                } else {
+                                    *kind == self.provider
+                                        || (!self.hidden.iter().any(|id| id == kind.id())
+                                            && !self.missing.contains(kind))
+                                }
+                            })
+                            .map(|kind| self.tab(ModelTab::Harness(kind), cx)),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .px_3()
+                            .py(px(10.))
+                            .border_b_1()
+                            .border_color(content(0.07))
+                            .text_color(content(1.))
+                            .child(icon("search", 14.).text_color(content(0.5)))
+                            .child(div().flex_1().min_w_0().child(self.search.clone())),
+                    )
+                    .child(
+                        div()
+                            .id("model-list")
+                            .role(Role::ListBox)
+                            .aria_label("Models")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .p_1()
+                            .flex()
+                            .flex_col()
+                            .when_some(empty, |d, text| {
+                                d.child(
+                                    div()
+                                        .px_2()
+                                        .py_3()
+                                        .text_size(px(12.))
+                                        .text_color(content(0.5))
+                                        .child(text),
+                                )
+                            })
+                            .children(rows)
+                            .children(status),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+impl ModelList {
+    fn render_quick(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let entries = self.entries(cx);
+        let kind = match self.tab {
+            ModelTab::Harness(kind) => Some(kind),
+            _ => None,
+        };
+        let loading = kind.is_some_and(|kind| self.loading.contains(&kind));
+        let status = self.status_block(kind, true, cx);
+        let query = !self.query(cx).is_empty();
+        let empty = entries.is_empty().then(|| {
+            if query {
+                "No matching models"
+            } else if kind.is_none() {
+                "No favorite models"
+            } else if loading {
+                "Loading models…"
+            } else {
+                "No models"
+            }
+        });
+        let favorites = kind.is_none();
+        let rows: Vec<AnyElement> = entries
+            .into_iter()
+            .enumerate()
+            .map(|(ix, entry)| {
+                let highlighted = self.highlighted == ix;
+                let current = entry.kind == self.provider && entry.id == self.current;
+                let starred = self.favorite(entry.kind, entry.id.as_deref(), cx);
+                let (star_kind, star_id) = (entry.kind, entry.id.clone());
+                div()
+                    .id(("quick-model", ix))
+                    .group("quick-model-row")
+                    .flex_shrink_0()
+                    .h(px(32.))
+                    .rounded(px(8.))
+                    .flex()
+                    .items_center()
+                    .when(highlighted, |d| d.bg(content(0.1)))
+                    .when(!highlighted, |d| d.hover(|s| s.bg(content(0.06))))
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        if *hovered {
+                            this.highlighted = ix;
+                            cx.notify();
+                        }
+                    }))
+                    .child(
+                        div()
+                            .id(("quick-model-option", ix))
+                            .role(Role::ListBoxOption)
+                            .aria_label(entry.name.clone())
+                            .aria_selected(current)
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .px_2()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_size(px(13.))
+                            .text_color(content(1.))
+                            .when(!entry.enabled, |d| d.opacity(0.35))
+                            .when(entry.enabled, |d| d.cursor_pointer())
+                            .when(favorites, |d| d.child(provider_icon(entry.kind.id(), 14.)))
+                            .child(div().min_w_0().truncate().child(entry.name.clone()))
+                            .when(current, |d| {
+                                d.child(icon("check-2", 14.).ml_auto().text_color(accent_color()))
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| this.pick(ix, cx))),
+                    )
+                    .child(
+                        div()
+                            .id(("quick-model-star", ix))
+                            .role(Role::Button)
+                            .aria_label(favorite_label(starred, &entry.name))
+                            .group("quick-model-star")
+                            .cursor_pointer()
+                            .size(px(32.))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                icon(if starred { "star-filled" } else { "star" }, 14.)
+                                    .text_color(content(0.35))
+                                    .group_hover("quick-model-star", |s| s.text_color(content(1.))),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_favorite(star_kind, star_id.clone(), cx)
+                            })),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        let tabs: Vec<ModelTab> = std::iter::once(ModelTab::Favorites)
+            .chain(
+                Kind::ALL
+                    .into_iter()
+                    .filter(|kind| {
+                        *kind == self.provider
+                            || (!self.hidden.iter().any(|id| id == kind.id())
+                                && !self.missing.contains(kind))
+                    })
+                    .map(ModelTab::Harness),
+            )
+            .collect();
+        div()
+            .id("quick-model-selector")
+            .role(Role::Group)
+            .aria_label("Model selector")
+            .w_full()
+            .flex()
+            .flex_col()
+            .capture_action(cx.listener(|this, _: &input::Up, _, cx| {
+                this.step(-1, cx);
+                cx.stop_propagation();
+            }))
+            .capture_action(cx.listener(|this, _: &input::Down, _, cx| {
+                this.step(1, cx);
+                cx.stop_propagation();
+            }))
+            .capture_action(cx.listener(|this, _: &input::Submit, _, cx| {
+                this.pick(this.highlighted, cx);
+                cx.stop_propagation();
+            }))
+            .child(
+                div()
+                    .id("quick-model-providers")
+                    .role(Role::TabList)
+                    .aria_label("Providers")
+                    .h(px(44.))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .border_b_1()
+                    .border_color(content(0.08))
+                    .children(tabs.into_iter().map(|tab| {
+                        let selected = self.tab == tab;
+                        let id: SharedString = match tab {
+                            ModelTab::Favorites => "quick-tab-favorites".into(),
+                            ModelTab::Harness(kind) => format!("quick-tab-{}", kind.id()).into(),
+                        };
+                        let label = match tab {
+                            ModelTab::Favorites => "Favorites",
+                            ModelTab::Harness(kind) => kind.label(),
+                        };
+                        div()
+                            .id(id.clone())
+                            .role(Role::Tab)
+                            .aria_label(label)
+                            .aria_selected(selected)
+                            .group(id.clone())
+                            .cursor_pointer()
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(32.))
+                            .rounded(px(8.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(selected, |d| d.bg(content(0.1)))
+                            .when(!selected, |d| {
+                                d.opacity(0.4).hover(|s| s.opacity(1.).bg(content(0.06)))
+                            })
+                            .child(match tab {
+                                ModelTab::Favorites => {
+                                    icon(if selected { "star-filled" } else { "star" }, 16.)
+                                        .text_color(content(1.))
+                                        .into_any_element()
+                                }
+                                ModelTab::Harness(kind) => {
+                                    provider_icon(kind.id(), 16.).into_any_element()
+                                }
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.select_tab(tab, window, cx)
+                            }))
+                    })),
+            )
+            .child(
+                div()
+                    .h(px(40.))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_4()
+                    .border_b_1()
+                    .border_color(content(0.08))
+                    .text_size(px(13.))
+                    .text_color(content(1.))
+                    .child(icon("search", 14.).text_color(content(0.4)))
+                    .child(div().flex_1().min_w_0().child(self.search.clone())),
+            )
+            .child(
+                div()
+                    .id("quick-model-list")
+                    .role(Role::ListBox)
+                    .aria_label("Models")
+                    .h(px(240.))
+                    .flex_shrink_0()
+                    .overflow_y_scroll()
+                    .p_2()
+                    .flex()
+                    .flex_col()
+                    .when_some(empty, |d, text| {
+                        d.child(
+                            div()
+                                .px_2()
+                                .py_6()
+                                .flex()
+                                .justify_center()
+                                .text_size(px(12.))
+                                .text_color(content(0.45))
+                                .child(text),
+                        )
+                    })
+                    .children(rows)
+                    .children(status),
+            )
+            .into_any_element()
+    }
+}
+
+pub enum ProjectPicked {
+    Project(String),
+    Mono(String),
+    New,
+    Remote,
+}
+
+pub struct PickerMono {
+    pub id: String,
+    pub name: String,
+    pub mascot: String,
+    pub color: u32,
+}
+
+/// ProjectPickerPopover: a search field over the projects, the current one
+/// first and checked, and "New project" at the foot.
+pub struct ProjectPicker {
+    appearance:
+        std::collections::HashMap<String, monocode_core::project_appearance::ProjectAppearance>,
+    projects: Vec<String>,
+    monos: Vec<PickerMono>,
+    active_mono: Option<String>,
+    current: String,
+    active: usize,
+    allow_remote: bool,
+    search: Entity<input::Input>,
+    _changed: Subscription,
+}
+impl EventEmitter<ProjectPicked> for ProjectPicker {}
+impl ProjectPicker {
+    pub fn new(projects: &[String], current: &str, cx: &mut Context<Self>) -> Self {
+        let search = search_field("Search projects", "Search projects...", 0.35, cx);
+        let changed = cx.subscribe(&search, |this, _, _: &input::Changed, cx| {
+            this.active = 0;
+            cx.notify();
+        });
+        let mut projects: Vec<String> = projects.to_vec();
+        if let Some(ix) = projects.iter().position(|p| p == current) {
+            let first = projects.remove(ix);
+            projects.insert(0, first);
+        }
+        Self {
+            appearance: Default::default(),
+            projects,
+            monos: Vec::new(),
+            active_mono: None,
+            current: current.into(),
+            active: 0,
+            allow_remote: false,
+            search,
+            _changed: changed,
+        }
+    }
+    pub fn search_focus(&self, cx: &gpui::App) -> FocusHandle {
+        self.search.focus_handle(cx)
+    }
+    pub fn allow_remote(mut self) -> Self {
+        self.allow_remote = true;
+        self
+    }
+    pub fn appearance(
+        mut self,
+        appearance: std::collections::HashMap<
+            String,
+            monocode_core::project_appearance::ProjectAppearance,
+        >,
+    ) -> Self {
+        self.appearance = appearance;
+        self
+    }
+    pub fn monos(
+        mut self,
+        monos: Vec<PickerMono>,
+        active: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        self.active_mono = active.filter(|id| monos.iter().any(|mono| &mono.id == id));
+        if !monos.is_empty() {
+            self.search.update(cx, |search, cx| {
+                search.set_placeholder("Search monos and projects...", cx)
+            });
+        }
+        self.monos = monos;
+        self
+    }
+    fn matching_monos(&self, cx: &gpui::App) -> Vec<&PickerMono> {
+        let query = self.search.read(cx).content.trim().to_lowercase();
+        self.monos
+            .iter()
+            .filter(|mono| mono.name.to_lowercase().contains(&query))
+            .collect()
+    }
+    fn label(&self, path: &str) -> String {
+        self.appearance
+            .get(path)
+            .map_or_else(|| project_name(path), |a| a.label(path))
+    }
+    fn matches(&self, cx: &gpui::App) -> Vec<String> {
+        let query = self.search.read(cx).content.to_lowercase();
+        self.projects
+            .iter()
+            .filter(|path| {
+                query.is_empty()
+                    || format!("{}\n{}", self.label(path), path)
+                        .to_lowercase()
+                        .contains(&query)
+            })
+            .cloned()
+            .collect()
+    }
+    fn step(&mut self, direction: isize, cx: &mut Context<Self>) {
+        let count = self.matching_monos(cx).len() + self.matches(cx).len();
+        if count > 0 {
+            self.active = (self.active as isize + direction).clamp(0, count as isize - 1) as usize;
+            cx.notify();
+        }
+    }
+    fn pick(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let monos = self.matching_monos(cx);
+        if let Some(mono) = monos.get(ix) {
+            cx.emit(ProjectPicked::Mono(mono.id.clone()));
+        } else if let Some(path) = self
+            .matches(cx)
+            .into_iter()
+            .nth(ix.saturating_sub(monos.len()))
+        {
+            cx.emit(ProjectPicked::Project(path));
+        }
+    }
+}
+/// `prettyParent`: the folder holding a project, with the home folder as `~`.
+pub(crate) fn pretty_parent(path: &str) -> String {
+    let parent = std::path::Path::new(path)
+        .parent()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    match std::env::var("HOME") {
+        Ok(home) if !home.is_empty() && parent.starts_with(&home) => {
+            format!("~{}", &parent[home.len()..])
+        }
+        _ => parent,
+    }
+}
+impl Render for ProjectPicker {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let matches = self.matches(cx);
+        let focused = self.search.focus_handle(cx).is_focused(window);
+        let matching_monos = self.matching_monos(cx);
+        let mono_count = matching_monos.len();
+        let mut rows: Vec<AnyElement> = matching_monos
+            .into_iter()
+            .enumerate()
+            .map(|(ix, mono)| {
+                let active = self.active == ix;
+                let current = self.active_mono.as_ref() == Some(&mono.id);
+                div()
+                    .id(("project-picker-mono", ix))
+                    .debug_selector({
+                        let id = mono.id.clone();
+                        move || format!("project-picker-mono-{id}")
+                    })
+                    .role(Role::ListBoxOption)
+                    .aria_label(format!("{}, Mono", mono.name))
+                    .aria_selected(current)
+                    .cursor_pointer()
+                    .flex_shrink_0()
+                    .h(px(36.))
+                    .px(px(10.))
+                    .gap(px(10.))
+                    .rounded(px(8.))
+                    .flex()
+                    .items_center()
+                    .text_color(content(if active { 1. } else { 0.75 }))
+                    .when(active, |d| d.bg(content(0.1)))
+                    .when(!active, |d| {
+                        d.hover(|s| s.bg(content(0.05)).text_color(content(1.)))
+                    })
+                    .child(
+                        div()
+                            .size(px(16.))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(if current {
+                                icon("check-2", 14.)
+                                    .text_color(content(1.))
+                                    .into_any_element()
+                            } else {
+                                crate::avatar::avatar(&mono.mascot, mono.color, "idle", 16., true)
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(13.))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .child(mono.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(11.))
+                            .text_color(content(0.4))
+                            .child("Mono"),
+                    )
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        if *hovered {
+                            this.active = ix;
+                            cx.notify();
+                        }
+                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick(ix, cx)))
+                    .into_any_element()
+            })
+            .collect();
+        rows.extend(matches.into_iter().enumerate().map(|(project_ix, path)| {
+            let ix = mono_count + project_ix;
+            let active = self.active == ix;
+            let current = self.active_mono.is_none() && path == self.current;
+            div()
+                .id(("project-option", ix))
+                .debug_selector(move || format!("project-picker-project-{project_ix}"))
+                .role(Role::ListBoxOption)
+                .aria_label(self.label(&path))
+                .aria_description(path.clone())
+                .aria_selected(current)
+                .cursor_pointer()
+                .flex_shrink_0()
+                .h(px(36.))
+                .px(px(10.))
+                .gap(px(10.))
+                .rounded(px(8.))
+                .flex()
+                .items_center()
+                .text_color(content(if active { 1. } else { 0.75 }))
+                .when(active, |d| d.bg(content(0.1)))
+                .when(!active, |d| {
+                    d.hover(|s| s.bg(content(0.05)).text_color(content(1.)))
+                })
+                .child(
+                    div()
+                        .size(px(16.))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(if current {
+                            icon("check-2", 14.)
+                                .text_color(content(1.))
+                                .into_any_element()
+                        } else {
+                            if path.starts_with("remote://") {
+                                icon("globe", 14.)
+                                    .text_color(content(0.6))
+                                    .into_any_element()
+                            } else {
+                                crate::project_settings::project_icon(
+                                    &self.appearance.get(&path).cloned().unwrap_or_default(),
+                                    &path,
+                                    14.,
+                                )
+                            }
+                        }),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_shrink_0()
+                        .max_w(px(286. - 12. - 20. - 36.))
+                        .truncate()
+                        .text_size(px(13.))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .child(self.label(&path)),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .max_w(px(112.))
+                        .truncate()
+                        .font_family("Menlo")
+                        .text_size(px(11.))
+                        .text_color(content(0.4))
+                        .child(pretty_parent(&path)),
+                )
+                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    if *hovered {
+                        this.active = ix;
+                        cx.notify();
+                    }
+                }))
+                .on_click(cx.listener(move |this, _, _, cx| this.pick(ix, cx)))
+                .into_any()
+        }));
+        let empty = rows.is_empty();
+        div()
+            .id("project-picker")
+            .debug_selector(|| "project-picker".into())
+            .role(Role::Dialog)
+            .aria_label("Project picker")
+            .size_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .capture_action(cx.listener(|this, _: &input::Up, _, cx| {
+                this.step(-1, cx);
+                cx.stop_propagation();
+            }))
+            .capture_action(cx.listener(|this, _: &input::Down, _, cx| {
+                this.step(1, cx);
+                cx.stop_propagation();
+            }))
+            .capture_action(cx.listener(|this, _: &input::Submit, _, cx| {
+                this.pick(this.active, cx);
+                cx.stop_propagation();
+            }))
+            .child(
+                div()
+                    .h(px(44.))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .px_3()
+                    .border_b_1()
+                    .border_color(content(0.07))
+                    .text_color(content(1.))
+                    .child(icon("search", 16.).text_color(content(if focused {
+                        0.7
+                    } else {
+                        0.45
+                    })))
+                    .child(div().flex_1().min_w_0().child(self.search.clone())),
+            )
+            .child(
+                div()
+                    .id("project-list")
+                    .role(Role::ListBox)
+                    .aria_label(if self.monos.is_empty() {
+                        "Projects"
+                    } else {
+                        "Monos and projects"
+                    })
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p(px(6.))
+                    .flex()
+                    .flex_col()
+                    .when(empty, |d| {
+                        d.child(
+                            div()
+                                .px(px(10.))
+                                .py(px(20.))
+                                .flex()
+                                .justify_center()
+                                .text_size(px(12.))
+                                .text_color(content(0.45))
+                                .child(if self.monos.is_empty() {
+                                    "No projects found"
+                                } else {
+                                    "No monos or projects found"
+                                }),
+                        )
+                    })
+                    .children(rows),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .border_t_1()
+                    .border_color(content(0.07))
+                    .p(px(6.))
+                    .child(
+                        div()
+                            .id("project-new")
+                            .role(Role::Button)
+                            .aria_label("New project")
+                            .group("project-new")
+                            .cursor_pointer()
+                            .h(px(36.))
+                            .px(px(10.))
+                            .gap(px(10.))
+                            .rounded(px(8.))
+                            .flex()
+                            .items_center()
+                            .text_size(px(13.))
+                            .text_color(content(0.75))
+                            .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
+                            .child(
+                                icon("plus", 16.)
+                                    .text_color(content(0.75))
+                                    .group_hover("project-new", |s| s.text_color(content(1.))),
+                            )
+                            .child("New project")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ProjectPicked::New))),
+                    )
+                    .when(self.allow_remote, |d| {
+                        d.child(
+                            div()
+                                .id("project-remote")
+                                .role(Role::Button)
+                                .aria_label("Open folder on a machine")
+                                .cursor_pointer()
+                                .h(px(36.))
+                                .px(px(10.))
+                                .gap(px(10.))
+                                .rounded(px(8.))
+                                .flex()
+                                .items_center()
+                                .text_size(px(13.))
+                                .text_color(content(0.75))
+                                .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
+                                .child(icon("globe", 16.).text_color(content(0.75)))
+                                .child("Open folder on a machine…")
+                                .on_click(
+                                    cx.listener(|_, _, _, cx| cx.emit(ProjectPicked::Remote)),
+                                ),
+                        )
+                    }),
+            )
+    }
+}
+
+#[cfg(test)]
+mod model_discovery_tests {
+    use super::*;
+
+    fn model(id: &str) -> Model {
+        Model {
+            id: id.into(),
+            name: id.into(),
+            alias_target: None,
+            efforts: Vec::new(),
+            default_effort: None,
+            fast: false,
+            thinking: false,
+            default: false,
+            tiers: Vec::new(),
+            controls: Vec::new(),
+        }
+    }
+    /// A profile no other test uses, so the shared catalog cache stays isolated.
+    fn profile(name: &str) -> monocode_core::accounts::Profile {
+        monocode_core::accounts::Profile {
+            id: name.into(),
+            root: None,
+        }
+    }
+    fn open(
+        cx: &mut gpui::TestAppContext,
+        account: &monocode_core::accounts::Profile,
+        quick: bool,
+    ) -> gpui::WindowHandle<ModelList> {
+        let account = account.clone();
+        cx.update(|cx| {
+            cx.set_global(crate::prefs::Preferences::default());
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| {
+                    let list = ModelList::new_for(Kind::Codex, None, "/work", account, cx);
+                    if quick { list.quick(cx) } else { list }
+                })
+            })
+            .unwrap()
+        })
+    }
+    fn ids(list: &ModelList, cx: &gpui::App) -> Vec<Option<String>> {
+        list.entries(cx).into_iter().map(|e| e.id).collect()
+    }
+
+    #[gpui::test]
+    fn cached_list_is_shown_on_open(cx: &mut gpui::TestAppContext) {
+        let account = profile("discovery-cached");
+        catalog::seed_cached(Kind::Codex, &account, vec![model("cached-a")]);
+        let window = open(cx, &account, false);
+        window
+            .update(cx, |list, _, cx| {
+                list.seed_from_cache(Kind::Codex);
+                assert_eq!(
+                    ids(list, cx),
+                    vec![None, Some("cached-a".to_string())],
+                    "the last good list is shown before any refresh finishes"
+                );
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn refresh_error_keeps_cached_rows_and_offers_retry(cx: &mut gpui::TestAppContext) {
+        let account = profile("discovery-error-cached");
+        catalog::seed_cached(Kind::Codex, &account, vec![model("cached-a")]);
+        let window = open(cx, &account, false);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        window
+            .update(visual, |list, _, cx| {
+                list.seed_from_cache(Kind::Codex);
+                list.loading.push(Kind::Codex);
+                list.apply_discovery(Kind::Codex, Err("probe failed".into()), cx);
+            })
+            .unwrap();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("retry-models").is_some());
+        window
+            .update(visual, |list, _, cx| {
+                assert_eq!(ids(list, cx).len(), 2, "rows stay");
+                assert!(list.loading.is_empty(), "no Loading models line");
+                assert_eq!(list.errors, vec![(Kind::Codex, "probe failed".into())]);
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn error_without_rows_shows_retry_in_flyout_and_quick(cx: &mut gpui::TestAppContext) {
+        for quick in [false, true] {
+            let account = profile(if quick { "discovery-q" } else { "discovery-f" });
+            let window = open(cx, &account, quick);
+            let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+            window
+                .update(visual, |list, _, cx| {
+                    list.apply_discovery(Kind::Codex, Err("probe failed".into()), cx)
+                })
+                .unwrap();
+            visual.refresh().unwrap();
+            let id = if quick {
+                "quick-retry-models"
+            } else {
+                "retry-models"
+            };
+            assert!(visual.debug_bounds(id).is_some(), "{id} is rendered");
+        }
+    }
+
+    #[gpui::test]
+    fn retry_clears_the_error_and_loads_again(cx: &mut gpui::TestAppContext) {
+        let account = profile("discovery-retry");
+        let window = open(cx, &account, true);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        window
+            .update(visual, |list, _, cx| {
+                list.apply_discovery(Kind::Codex, Err("probe failed".into()), cx);
+            })
+            .unwrap();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("quick-retry-models").is_some());
+        window
+            .update(visual, |list, _, cx| {
+                list.retry(Kind::Codex, cx);
+                assert!(list.errors.is_empty());
+                assert_eq!(list.loading, vec![Kind::Codex]);
+            })
+            .unwrap();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("quick-retry-models").is_none());
+    }
+
+    #[gpui::test]
+    fn success_replaces_rows(cx: &mut gpui::TestAppContext) {
+        let account = profile("discovery-success");
+        catalog::seed_cached(Kind::Codex, &account, vec![model("old")]);
+        let window = open(cx, &account, false);
+        window
+            .update(cx, |list, _, cx| {
+                list.seed_from_cache(Kind::Codex);
+                list.apply_discovery(Kind::Codex, Err("probe failed".into()), cx);
+                list.apply_discovery(Kind::Codex, Ok(vec![model("new")]), cx);
+                assert_eq!(ids(list, cx), vec![None, Some("new".to_string())]);
+                assert!(list.errors.is_empty());
+                assert!(list.loading.is_empty());
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn clicking_retry_starts_loading_again(cx: &mut gpui::TestAppContext) {
+        for quick in [false, true] {
+            let account = profile(if quick {
+                "discovery-click-q"
+            } else {
+                "discovery-click-f"
+            });
+            let window = open(cx, &account, quick);
+            let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+            window
+                .update(visual, |list, _, cx| {
+                    list.apply_discovery(Kind::Codex, Err("probe failed".into()), cx)
+                })
+                .unwrap();
+            visual.refresh().unwrap();
+            let id = if quick {
+                "quick-retry-models"
+            } else {
+                "retry-models"
+            };
+            let bounds = visual.debug_bounds(id).expect("retry is rendered");
+            visual.simulate_click(bounds.center(), Default::default());
+            visual.refresh().unwrap();
+            window
+                .update(visual, |list, _, _| {
+                    assert!(list.errors.is_empty(), "{id} cleared the error");
+                    assert_eq!(list.loading, vec![Kind::Codex]);
+                })
+                .unwrap();
+        }
+    }
+
+    #[gpui::test]
+    fn remote_retry_takes_the_remote_path(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(crate::prefs::Preferences::default()));
+        let list = cx.update(|cx| {
+            cx.new(|cx| {
+                ModelList::new_for(
+                    Kind::Codex,
+                    None,
+                    "remote://env/home/code",
+                    Default::default(),
+                    cx,
+                )
+            })
+        });
+        list.update(cx, |list, cx| {
+            list.apply_discovery(Kind::Codex, Err("host down".into()), cx);
+            list.retry(Kind::Codex, cx);
+            assert_eq!(list.loading, Kind::ALL.to_vec(), "remote catalog reloads");
+            assert!(list.errors.is_empty());
+        });
+    }
+}
