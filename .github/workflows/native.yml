@@ -304,7 +304,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y clang cmake ninja-build pkg-config libfontconfig1-dev libfreetype6-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-randr0-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libasound2-dev libx11-xcb-dev libegl1-mesa-dev libvulkan-dev libdbus-1-dev squashfs-tools desktop-file-utils
       - run: cargo fmt --manifest-path crates/monocode-gpui/Cargo.toml --all --check
-      - run: cargo clippy --manifest-path crates/monocode-gpui/Cargo.toml --locked -p monocode-core -p monocode-gpui --all-targets --profile native-dev -- -D warnings
+      - run: cargo clippy --manifest-path crates/monocode-gpui/Cargo.toml --locked --workspace --all-targets --profile native-dev -- -D warnings
 
   # Action registration guard. GPUI registers actions through `inventory`, so a linker that
   # drops an unreferenced object silently loses keybindings. This builds the real binary and
@@ -353,7 +353,7 @@ jobs:
           workspaces: crates/monocode-gpui
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo check --manifest-path crates/monocode-gpui/Cargo.toml --locked -p monocode-core -p monocode-gpui --all-targets --profile native-dev
+      - run: cargo check --manifest-path crates/monocode-gpui/Cargo.toml --locked --workspace --all-targets --profile native-dev
 
   # The GPUI tests, built once and run in shards. macOS-only tests and the macOS
   # build still run locally.
@@ -388,7 +388,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest@0.9.151
-      - run: cargo nextest archive --manifest-path crates/monocode-gpui/Cargo.toml --locked -p monocode-gpui --cargo-profile native-dev --archive-file "$RUNNER_TEMP/gpui-tests.tar.zst"
+      - run: cargo nextest archive --manifest-path crates/monocode-gpui/Cargo.toml --locked --workspace --exclude monocode-core --cargo-profile native-dev --archive-file "$RUNNER_TEMP/gpui-tests.tar.zst"
       - uses: actions/upload-artifact@v7
         with:
           name: gpui-test-archive

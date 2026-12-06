@@ -421,15 +421,17 @@ fn cloud_sources_never_read_the_keychain_or_claude_credentials() {
     // (the other cloud files run `gh`, `ssh` and `sbx` legitimately).
     let core = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cloud_sessions");
     let gpui = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../monocode-gpui/src");
+    // The base layer lives in its own crate.
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../zptah-base/src");
     let mut files = Vec::new();
     production_sources(&core, &mut files);
     let kit_ui = [
-        gpui.join("cloud_kit_ui.rs"),
+        base.join("cloud_kit_ui.rs"),
         gpui.join("settings/pages/cloud.rs"),
         gpui.join("settings/pages/cloud_backends.rs"),
         gpui.join("settings/pages/cloud_docker.rs"),
         gpui.join("settings/cloud_env.rs"),
-        gpui.join("cloud_checks.rs"),
+        base.join("cloud_checks.rs"),
         gpui.join("fix_terminal.rs"),
         // The project's Cloud settings dialog. secrets/model.rs is scanned for the Keychain
         // below but not listed here: it runs `git remote get-url origin`, which the kit
@@ -442,13 +444,13 @@ fn cloud_sources_never_read_the_keychain_or_claude_credentials() {
         gpui.join("shell/project_cloud.rs"),
         gpui.join("shell/claude_setup.rs"),
         gpui.join("shell.rs"),
-        gpui.join("panel_root.rs"),
+        base.join("panel_root.rs"),
         gpui.join("shell/cloud_picker.rs"),
         gpui.join("shell/sandbox_picker.rs"),
         gpui.join("conversation/cloud_target.rs"),
         gpui.join("conversation/cloud_panel.rs"),
-        gpui.join("cloud_presets.rs"),
-        gpui.join("prefs/preferences.rs"),
+        base.join("cloud_presets.rs"),
+        base.join("prefs/preferences.rs"),
     ];
     files.extend(kit_ui.iter().cloned());
     // Scanned for the Keychain, but it may spawn `git` (not a kit file).

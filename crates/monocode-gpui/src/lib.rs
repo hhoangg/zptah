@@ -1,36 +1,38 @@
 mod accounts;
-mod activity;
+// The base layer lives in the `zptah-base` crate; these re-exports keep every
+// `crate::<module>::...` path in the modules that stay valid. Some modules are used only on
+// macOS or outside tests, so a re-export can be unused on one platform.
+#[cfg(target_os = "macos")]
+pub(crate) use zptah_base::traffic_lights;
+#[allow(unused_imports)]
+pub(crate) use zptah_base::{
+    activity, app_control, arcade, assets, beta_badge, chrome, cloud_checks, cloud_dialog_ui,
+    cloud_kit_ui, cloud_mark, cloud_presets, composer_box, composer_motion, context_meter, drawer,
+    editor_analysis, editor_scrollbar, file_icons, fixtures, fonts, frame_log, fs_watch, git_cache,
+    git_gate, git_graph, global_hotkey, goal_badge, gpu_trim, image_memory, input, markdown_model,
+    modal, network_monitor, os_reduce_motion, pane_layout, pane_motion, panel_root, particle_text,
+    patch_perf, paths, perf_switch, phase_tile, popover, prefs, pulse, reflow_motion, remote_cache,
+    response_actions, reveal, runtime, segmented, send_morph, session_mark, sound, syntax,
+    tab_label, tab_motion, tab_tile, template_gallery, theme, window_state,
+};
 mod agent_dock;
-mod app_control;
 #[cfg(not(target_os = "macos"))]
 mod app_log;
 mod app_menu;
-mod arcade;
 #[cfg(target_os = "macos")]
 mod ardia_platform;
-mod assets;
 mod attachment_tray;
-mod beta_badge;
 mod changes;
-mod chrome;
 mod cli_auth;
 mod cloud_actions;
-mod cloud_checks;
-mod cloud_dialog_ui;
-mod cloud_kit_ui;
-mod cloud_mark;
 mod cloud_move_dialog;
-mod cloud_presets;
 mod cloud_settings;
 mod cloud_start_view;
 mod cloud_wake;
 mod cloud_workspaces_dialog;
 mod codespace_pane;
-mod composer_box;
 mod composer_completion;
-mod composer_motion;
 mod composer_runner;
-mod context_meter;
 mod contributors;
 mod conversation;
 #[cfg(debug_assertions)]
@@ -38,114 +40,65 @@ mod dev_reload;
 mod diagram_viewer;
 mod diff_view;
 mod document_lightbox;
-mod drawer;
-mod editor_analysis;
-mod editor_scrollbar;
 mod editor_syntax;
 mod emoji_library;
 mod explorer;
 mod file_editor;
-mod file_icons;
 mod file_links;
 mod file_preview;
 mod fix_terminal;
-mod fixtures;
-mod fonts;
-mod frame_log;
 #[cfg(test)]
 mod frame_loop_tests;
-mod fs_watch;
-mod git_cache;
 mod git_credential_panel;
-mod git_gate;
-mod git_graph;
 mod git_identity_settings;
 mod git_picker;
 mod git_status;
-mod global_hotkey;
-mod goal_badge;
-mod gpu_trim;
 #[cfg(target_os = "macos")]
 mod hang_watchdog;
 mod history;
 mod image_lightbox;
-mod image_memory;
 mod inbox;
 mod ink_field;
-mod input;
 #[cfg(test)]
 mod list_wheel_tests;
 mod markdown;
-mod markdown_model;
 #[cfg(target_os = "macos")]
 mod memory_log;
 #[cfg(all(test, target_os = "macos"))]
 mod metal_tests;
 mod mobile;
-mod modal;
 mod monos;
 #[cfg(test)]
 mod mouse_exit_tests;
 #[cfg(target_os = "macos")]
 mod native_log;
-mod network_monitor;
 mod notes;
 mod notifications;
-mod os_reduce_motion;
-mod pane_layout;
-mod pane_motion;
-mod panel_root;
-mod particle_text;
-mod patch_perf;
-mod paths;
-mod perf_switch;
-mod phase_tile;
 mod pickers;
-mod popover;
-mod prefs;
 mod project_background;
 mod project_search;
 mod project_settings;
 mod project_tabs;
 mod project_theme;
-mod pulse;
 mod questions;
 mod quick_composer;
 mod quick_open;
-mod reflow_motion;
-mod remote_cache;
 mod resource_pressure;
-mod response_actions;
-mod reveal;
 mod review;
 mod right_panel;
-mod runtime;
 mod search;
 mod sectioned_dialog;
-mod segmented;
-mod send_morph;
-mod session_mark;
 mod session_review;
 mod settings;
 mod shell;
-mod sound;
-mod syntax;
-mod tab_label;
-mod tab_motion;
-mod tab_tile;
-mod template_gallery;
 mod terminal;
-mod theme;
 mod today;
-#[cfg(target_os = "macos")]
-mod traffic_lights;
 mod transcript;
 mod tui_session;
 mod usage_footer;
 mod visuals;
 #[cfg(test)]
 mod wheel_glide_tests;
-mod window_state;
 mod workflows;
 mod workspace;
 mod worktree_switcher;

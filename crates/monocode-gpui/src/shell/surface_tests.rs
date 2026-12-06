@@ -340,7 +340,8 @@ fn a_handoff_or_second_opinion_is_a_chat_whatever_the_preference(cx: &mut TestAp
         .unwrap();
 }
 
-/// Every `.rs` file under the crate's `src/`, as (path from `src/`, source).
+/// Every `.rs` file under the crate's `src/` and under each `crates/zptah-*/src`, as (path from
+/// that `src/`, prefixed with the crate name for the zptah crates, source).
 fn crate_sources() -> Vec<(String, String)> {
     fn walk(dir: &std::path::Path, root: &std::path::Path, out: &mut Vec<(String, String)>) {
         let mut entries: Vec<_> = std::fs::read_dir(dir)
@@ -361,9 +362,33 @@ fn crate_sources() -> Vec<(String, String)> {
             }
         }
     }
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = manifest.join("src");
     let mut out = Vec::new();
     walk(&root, &root, &mut out);
+    // The crates split out of this one (`crates/zptah-*/src`) count as the same crate.
+    let mut siblings: Vec<_> = std::fs::read_dir(manifest.join(".."))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("zptah-"))
+        })
+        .collect();
+    siblings.sort();
+    for sibling in siblings {
+        let src = sibling.join("src");
+        if src.is_dir() {
+            let mut found = Vec::new();
+            walk(&src, &src, &mut found);
+            let prefix = sibling.file_name().unwrap().to_string_lossy().into_owned();
+            out.extend(
+                found
+                    .into_iter()
+                    .map(|(name, text)| (format!("{prefix}/{name}"), text)),
+            );
+        }
+    }
     out
 }
 

@@ -1537,8 +1537,8 @@ test("native-macos.yml starts only by dispatch or nightly schedule, never from a
   const archiveCmds = code.split("\n").filter((l) => l.includes("cargo nextest archive"));
   assert.equal(archiveCmds.length, 2);
   assert.ok(archiveCmds.some((l) => /--locked -p monocode-core --cargo-profile native-dev --archive-file "\$RUNNER_TEMP\/core-tests\.tar\.zst"/.test(l)));
-  assert.ok(archiveCmds.some((l) => /--locked -p monocode-gpui --cargo-profile native-dev --archive-file "\$RUNNER_TEMP\/gpui-tests\.tar\.zst"/.test(l)));
-  for (const l of archiveCmds) assert.equal((l.match(/ -p /g) ?? []).length, 1, l);
+  assert.ok(archiveCmds.some((l) => /--locked --workspace --exclude monocode-core --cargo-profile native-dev --archive-file "\$RUNNER_TEMP\/gpui-tests\.tar\.zst"/.test(l)));
+  for (const l of archiveCmds) assert.equal((l.match(/ -p /g) ?? []).length + (l.match(/ --workspace /g) ?? []).length, 1, l);
   assert.ok(code.includes("shared-key: macos-test-v2"));
   assert.ok(!code.includes("macos-test-v1\n"));
   assert.ok(code.includes("run_archive core") && code.includes("run_archive gpui"));
