@@ -438,11 +438,6 @@ impl ContributorsPage {
         self.core_error.as_deref()
     }
 
-    /// The app-wide job model; follow its `JobsEvent`s.
-    pub fn jobs(&self) -> &Entity<SyncJobs> {
-        &self.jobs
-    }
-
     pub(crate) fn set_project(&mut self, project: Option<String>, cx: &mut Context<Self>) {
         if self.project != project {
             self.project = project;
