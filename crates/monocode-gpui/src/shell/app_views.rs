@@ -802,7 +802,8 @@ enum Start {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::surface_tests::{NoClis, all_terminal, assert_chat, known, since};
+    use crate::shell::surface_tests::{all_terminal, assert_chat, known, since};
+    use monocode_core::test_support::NoClis;
     use gpui::TestAppContext;
     use monocode_core::surface::Surface;
 

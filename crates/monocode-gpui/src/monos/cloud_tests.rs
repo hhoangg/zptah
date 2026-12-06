@@ -356,7 +356,7 @@ fn an_archive_in_flight_blocks_cloud_delete_and_refuses_stop_on_both_backends(
 
 #[gpui::test]
 fn a_mono_lists_reads_and_stops_cloud_sessions_by_their_negative_ids(cx: &mut TestAppContext) {
-    let _clis = crate::shell::surface_tests::NoClis::new();
+    let _clis = monocode_core::test_support::NoClis::new();
     let (s, _, host, _guard) = cloud_setup(cx, "Shutdown");
     let id = cloud_session(&s, cx);
     assert!(
@@ -393,7 +393,7 @@ fn a_mono_lists_reads_and_stops_cloud_sessions_by_their_negative_ids(cx: &mut Te
 
 #[gpui::test]
 fn a_send_to_a_cloud_session_wakes_a_stopped_codespace_and_can_notify(cx: &mut TestAppContext) {
-    let _clis = crate::shell::surface_tests::NoClis::new();
+    let _clis = monocode_core::test_support::NoClis::new();
     let (s, _, host, _guard) = cloud_setup(cx, "Shutdown");
     let id = cloud_session(&s, cx);
     host.0.lock().unwrap().clear();
@@ -421,7 +421,7 @@ fn a_send_to_a_cloud_session_wakes_a_stopped_codespace_and_can_notify(cx: &mut T
 #[gpui::test]
 fn a_send_reconnects_an_available_codespace_and_skips_an_unavailable_one(cx: &mut TestAppContext) {
     for (state, woken) in [("Available", true), ("Failed", false)] {
-        let _clis = crate::shell::surface_tests::NoClis::new();
+        let _clis = monocode_core::test_support::NoClis::new();
         let (s, _, host, _guard) = cloud_setup(cx, state);
         let id = cloud_session(&s, cx);
         host.0.lock().unwrap().clear();
@@ -448,7 +448,7 @@ fn a_send_reconnects_an_available_codespace_and_skips_an_unavailable_one(cx: &mu
 
 #[gpui::test]
 fn a_mono_notified_send_to_a_cloud_session_is_tracked_as_a_launch(cx: &mut TestAppContext) {
-    let _clis = crate::shell::surface_tests::NoClis::new();
+    let _clis = monocode_core::test_support::NoClis::new();
     let (s, _, _, _guard) = cloud_setup(cx, "Available");
     let id = cloud_session(&s, cx);
     run(
@@ -604,7 +604,7 @@ pub(crate) fn claude_account(
 fn a_mono_start_with_a_token_account_pins_it_to_the_new_codespace_and_checks_models_against_it(
     cx: &mut TestAppContext,
 ) {
-    let _clis = crate::shell::surface_tests::NoClis::new();
+    let _clis = monocode_core::test_support::NoClis::new();
     let (s, _gh, _host, _guard) = cloud_setup(cx, "Failed");
     let work = claude_account(&s, "Work", Some("sk-ant-oat01-mono-fixture"), cx);
     let bare = claude_account(&s, "Bare", None, cx);
@@ -677,7 +677,7 @@ fn a_mono_start_with_a_token_account_pins_it_to_the_new_codespace_and_checks_mod
 
 #[gpui::test]
 fn a_draft_for_a_cloud_session_never_wakes_its_codespace(cx: &mut TestAppContext) {
-    let _clis = crate::shell::surface_tests::NoClis::new();
+    let _clis = monocode_core::test_support::NoClis::new();
     let (s, _, host, _guard) = cloud_setup(cx, "Shutdown");
     let id = cloud_session(&s, cx);
     host.0.lock().unwrap().clear();
@@ -703,7 +703,7 @@ fn a_draft_for_a_cloud_session_never_wakes_its_codespace(cx: &mut TestAppContext
 fn a_cloud_session_a_mono_starts_is_listed_and_filed_under_the_local_project(
     cx: &mut TestAppContext,
 ) {
-    let _clis = crate::shell::surface_tests::NoClis::new();
+    let _clis = monocode_core::test_support::NoClis::new();
     let (s, _, _, _guard) = cloud_setup(cx, "Available");
     s.manager
         .update(cx, |m, cx| m.sidebar_preferences(&s.id, true, true, cx));
@@ -743,7 +743,7 @@ fn a_cloud_session_a_mono_starts_is_listed_and_filed_under_the_local_project(
 
 #[gpui::test]
 fn a_mono_returns_a_pending_cloud_session_before_provisioning_finishes(cx: &mut TestAppContext) {
-    let _clis = crate::shell::surface_tests::NoClis::new();
+    let _clis = monocode_core::test_support::NoClis::new();
     let (setup, gh, host, _guard) = cloud_setup(cx, "Failed");
     setup.manager.update(cx, |manager, cx| {
         manager.sidebar_preferences(&setup.id, true, true, cx)
@@ -845,7 +845,7 @@ const DESCRIBE: &str = "request m-sbx-box-1 environment.describe";
 
 #[gpui::test]
 fn a_mono_lists_and_reads_a_sandbox_session_with_the_same_target_shape(cx: &mut TestAppContext) {
-    let _clis = crate::shell::surface_tests::NoClis::new();
+    let _clis = monocode_core::test_support::NoClis::new();
     let ((s, _, host, _guard), _) = sandbox_setup(cx, "Shutdown", "stopped");
     let id = sandbox_cloud_session(&s, cx);
     host.0.lock().unwrap().clear();
@@ -875,7 +875,7 @@ fn a_mono_lists_and_reads_a_sandbox_session_with_the_same_target_shape(cx: &mut 
 /// A Mono's send is explicit enough to resume a sandbox, like a codespace.
 #[gpui::test]
 fn a_send_to_a_session_on_a_stopped_sandbox_wakes_it(cx: &mut TestAppContext) {
-    let _clis = crate::shell::surface_tests::NoClis::new();
+    let _clis = monocode_core::test_support::NoClis::new();
     let ((s, _, host, _guard), _) = sandbox_setup(cx, "Shutdown", "stopped");
     let id = sandbox_cloud_session(&s, cx);
     host.0.lock().unwrap().clear();
@@ -896,7 +896,7 @@ fn a_send_to_a_session_on_a_stopped_sandbox_wakes_it(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_draft_for_a_session_on_a_sandbox_never_wakes_it(cx: &mut TestAppContext) {
-    let _clis = crate::shell::surface_tests::NoClis::new();
+    let _clis = monocode_core::test_support::NoClis::new();
     let ((s, _, host, _guard), _) = sandbox_setup(cx, "Shutdown", "stopped");
     let id = sandbox_cloud_session(&s, cx);
     host.0.lock().unwrap().clear();
@@ -917,7 +917,7 @@ fn a_draft_for_a_session_on_a_sandbox_never_wakes_it(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_mono_starts_a_session_on_an_existing_sandbox_without_a_startup(cx: &mut TestAppContext) {
-    let _clis = crate::shell::surface_tests::NoClis::new();
+    let _clis = monocode_core::test_support::NoClis::new();
     let ((s, _, host, _guard), _) = sandbox_setup(cx, "Shutdown", "stopped");
     let existing = sandbox_cloud_session(&s, cx);
     s.manager
@@ -986,7 +986,7 @@ fn a_mono_starts_a_session_on_an_existing_sandbox_without_a_startup(cx: &mut Tes
 
 #[gpui::test]
 fn a_mono_pulls_evidence_of_a_sandbox_session_through_the_core(cx: &mut TestAppContext) {
-    let _clis = crate::shell::surface_tests::NoClis::new();
+    let _clis = monocode_core::test_support::NoClis::new();
     let ((s, gh, _, _guard), _) = sandbox_setup(cx, "Shutdown", "running");
     let id = sandbox_cloud_session(&s, cx);
     let calls = gh.calls.lock().unwrap().len();
@@ -1679,7 +1679,7 @@ fn a_mono_session_delete_without_cloud_leaves_the_instance_alone(cx: &mut TestAp
 
 #[gpui::test]
 fn the_workflow_account_check_judges_an_account_the_way_a_start_does(cx: &mut TestAppContext) {
-    let _clis = crate::shell::surface_tests::NoClis::new();
+    let _clis = monocode_core::test_support::NoClis::new();
     let (s, _gh, _host, _guard) = cloud_setup(cx, "Failed");
     // Built in pieces: an obviously fake token in the shape the dialog accepts.
     let token = concat!("sk-ant-", "oat01-", "fake-token-for-tests");

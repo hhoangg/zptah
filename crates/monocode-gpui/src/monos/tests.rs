@@ -3490,7 +3490,7 @@ fn notifying(extra: Value) -> Value {
 
 #[gpui::test]
 fn a_chat_launch_reports_under_its_turn_as_a_group_unless_asked_for_each(cx: &mut TestAppContext) {
-    let _clis = crate::shell::surface_tests::NoClis::new();
+    let _clis = monocode_core::test_support::NoClis::new();
     let s = setup(cx);
     for (request, extra) in [
         ("plain", json!({})),
@@ -3523,7 +3523,7 @@ fn a_chat_launch_reports_under_its_turn_as_a_group_unless_asked_for_each(cx: &mu
 
 #[gpui::test]
 fn a_habit_runs_sessions_report_each_to_the_chat_and_the_run_notes_them(cx: &mut TestAppContext) {
-    let _clis = crate::shell::surface_tests::NoClis::new();
+    let _clis = monocode_core::test_support::NoClis::new();
     let s = setup(cx);
     let run = fake_run(&s, cx);
     for (request, extra) in [
@@ -4108,7 +4108,7 @@ fn every_follow_up_is_counted_but_only_created_sessions_are_started(cx: &mut Tes
 
 #[gpui::test]
 fn a_session_the_run_started_is_created_and_reported_with_it(cx: &mut TestAppContext) {
-    let _clis = crate::shell::surface_tests::NoClis::new();
+    let _clis = monocode_core::test_support::NoClis::new();
     let s = setup(cx);
     let run = fake_run(&s, cx);
     let mut input = notifying(json!({}));
@@ -7431,7 +7431,7 @@ fn open_mono_settings_redraw_when_the_accounts_change(cx: &mut TestAppContext) {
 fn a_tick_that_finds_nothing_new_does_not_wake_the_view(cx: &mut TestAppContext) {
     // The needs-input report makes the Mono launch a turn. Without this guard a real CLI found on
     // the machine would run on the test thread and fill the update channel, hanging the test.
-    let _clis = crate::shell::surface_tests::NoClis::new();
+    let _clis = monocode_core::test_support::NoClis::new();
     use std::{cell::Cell, rc::Rc};
     let s = setup(cx);
     let child = launched_child(&s, cx);

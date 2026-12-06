@@ -452,7 +452,8 @@ mod tests {
 
     #[gpui::test]
     fn orchestration_workers_are_chats_whatever_the_preference(cx: &mut TestAppContext) {
-        use crate::shell::surface_tests::{NoClis, all_terminal, assert_chat, known, since};
+        use crate::shell::surface_tests::{all_terminal, assert_chat, known, since};
+        use monocode_core::test_support::NoClis;
         let _clis = NoClis::new();
         let checkout = std::env::temp_dir().join(format!(
             "monocode-orchestration-surface-{}",

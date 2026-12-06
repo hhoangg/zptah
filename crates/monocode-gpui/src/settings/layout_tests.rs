@@ -885,7 +885,7 @@ fn the_cloud_page_has_a_refresh_button_and_stays_when_preferences_change(cx: &mu
 #[gpui::test]
 fn the_default_badge_follows_the_account_chosen_with_the_pin_button(cx: &mut TestAppContext) {
     use monocode_core::{accounts::DEFAULT, provider::Kind};
-    let _clis = crate::shell::surface_tests::NoClis::new();
+    let _clis = monocode_core::test_support::NoClis::new();
     let dir = std::env::temp_dir().join(format!(
         "native-settings-accounts-{}",
         monocode_core::mono::new_id()
