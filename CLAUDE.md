@@ -25,8 +25,8 @@ Full rules and examples: [`docs/git-conventions.md`](docs/git-conventions.md).
   The legacy TS `src/features/automations/` stays (`monoHabits.ts` imports it) and so does the
   `sessions.automation_id` column (shared schema).
 - Ticket scoring was removed from Contributors (`crates/monocode-core/src/contributors/{assessor,ticket_jobs,clickup_tickets,ticket_store,rubric}.rs`,
-  `crates/monocode-core/src/contributors/tickets/`, `crates/zptah-contributors/src/contributors/ticket.rs`,
-  `crates/zptah-contributors/src/contributors/ticket/`, `crates/monocode-gpui/src/settings/pages/ticket_scoring.rs`).
+  `crates/monocode-core/src/contributors/tickets/`, `crates/monocode-gpui/src/contributors/ticket.rs`,
+  `crates/monocode-gpui/src/contributors/ticket/`, `crates/monocode-gpui/src/settings/pages/ticket_scoring.rs`).
   The `contrib_ticket*` tables and `native-ticket-contributors-*` setting keys stay in existing
   databases (not created for new ones).
 - The Tauri app (`src-tauri/`, most of `src/`, `mobile/`, root `index.html`, `vite.config.ts`
