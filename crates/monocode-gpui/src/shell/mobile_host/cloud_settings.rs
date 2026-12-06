@@ -40,7 +40,9 @@ fn field_names(params: &Value) -> String {
 fn removal_account(method: &str, params: &Value) -> Option<String> {
     match method {
         "cloudSettings.removePlan" => remote::parse_remove_plan(params).ok(),
-        "cloudSettings.removeAccount" => remote::parse_remove(params).ok().map(|ask| ask.account_id),
+        "cloudSettings.removeAccount" => {
+            remote::parse_remove(params).ok().map(|ask| ask.account_id)
+        }
         _ => None,
     }
 }

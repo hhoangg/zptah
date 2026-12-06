@@ -333,7 +333,8 @@ fn the_view_names_accounts_and_projects_but_holds_no_token() {
             "copyClaudeSetup",
             "dockerAccounts",
             "github",
-            "projects"
+            "projects",
+            "scoped"
         ]
     );
     let account_keys: Vec<&str> = view["dockerAccounts"][0]
@@ -373,7 +374,10 @@ fn a_device_limited_to_some_projects_does_not_learn_who_uses_an_account() {
         false,
     );
     assert_eq!(view["dockerAccounts"][0]["usedBy"], json!([]));
-    assert_eq!(view["scoped"], true, "the web app must know to hide the global controls");
+    assert_eq!(
+        view["scoped"], true,
+        "the web app must know to hide the global controls"
+    );
     assert!(!view.to_string().contains("secret-project"));
     assert_eq!(view["github"]["signedIn"], false);
 }
