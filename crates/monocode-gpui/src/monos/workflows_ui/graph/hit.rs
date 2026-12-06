@@ -186,8 +186,8 @@ pub(in crate::monos) fn edge_near(p: Point, edges: &[RoutedEdge], slop: f32) -> 
         .min_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, e)| e.id.clone())
 }
+
 #[cfg(test)]
-#[cfg(any(test, feature = "test-support"))]
 pub(in crate::monos) fn edge_at(p: Point, edges: &[RoutedEdge]) -> Option<String> {
     edge_near(p, edges, EDGE_SLOP)
 }
