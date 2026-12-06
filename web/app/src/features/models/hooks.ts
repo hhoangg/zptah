@@ -113,6 +113,9 @@ export function useSessionConfigure(conversationId: string | undefined, onError?
   const settle = useCallback(
     (ok: boolean) => {
       inFlight.current -= 1;
+      // Read the desktop's state back only once the last pick settled: an earlier pick's refetch must
+      // not overwrite the optimistic value of one still pending or in flight.
+      if (inFlight.current === 0 && !pending.current) refreshCatalog();
       if (!mounted.current) return;
       if (!ok) {
         if (inFlight.current === 0 && !pending.current) setStatus("idle");
@@ -123,7 +126,7 @@ export function useSessionConfigure(conversationId: string | undefined, onError?
       if (savedTimer.current) clearTimeout(savedTimer.current);
       savedTimer.current = setTimeout(() => setStatus("idle"), SAVED_NOTICE_MS);
     },
-    [],
+    [refreshCatalog],
   );
 
   const flush = useCallback(() => {
@@ -138,17 +141,15 @@ export function useSessionConfigure(conversationId: string | undefined, onError?
     // `mutateAsync` settles after the screen is gone too, unlike the callbacks of `mutate`.
     sendRef.current(buildModelSettingsParams(conversationId, next, switchAccount)).then(
       () => {
-        refreshCatalog();
         settle(true);
       },
       (error: unknown) => {
-        // The desktop kept its old model: put the cached catalog back to what it reports.
-        refreshCatalog();
+        // The desktop kept its old model: `settle` puts the cached catalog back to what it reports.
         onErrorRef.current?.(error instanceof Error ? error.message : "Could not save.");
         settle(false);
       },
     );
-  }, [conversationId, refreshCatalog, settle]);
+  }, [conversationId, settle]);
 
   const configure = useCallback(
     (selection: ModelSelection, options: { switchAccount?: boolean } = {}) => {
@@ -165,6 +166,9 @@ export function useSessionConfigure(conversationId: string | undefined, onError?
                 ...catalog,
                 current: {
                   ...catalog.current,
+                  // An account belongs to one provider: a pick of another harness without an account of
+                  // its own must not keep showing the previous provider's account until the refetch.
+                  ...(selection.harness !== catalog.current.harness ? { providerAccountId: undefined } : {}),
                   harness: selection.harness,
                   model: selection.model,
                   modelSettings: selection.modelSettings,
