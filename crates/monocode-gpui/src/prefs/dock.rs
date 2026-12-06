@@ -229,6 +229,7 @@ pub(crate) fn display_from_value(value: &str, displays: &[DisplayInfo]) -> Optio
 
 impl DockPrefs {
     /// What the tray item does: the new value of `agent_dock`.
+    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
     pub(crate) fn toggled(&self) -> bool {
         !self.agent_dock
     }
