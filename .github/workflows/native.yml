@@ -305,6 +305,37 @@ jobs:
       - run: cargo fmt --manifest-path crates/monocode-gpui/Cargo.toml --all --check
       - run: cargo clippy --manifest-path crates/monocode-gpui/Cargo.toml --locked -p monocode-core -p monocode-gpui --all-targets --profile native-dev -- -D warnings
 
+  # Action registration guard. GPUI registers actions through `inventory`, so a linker that
+  # drops an unreferenced object silently loses keybindings. This builds the real binary and
+  # compares its registered action names with the checked-in list. A separate job runs in
+  # parallel with the test build and shards, so it adds no wall time to the critical path.
+  actions-guard:
+    name: Action registration (ubuntu-latest)
+    needs: changes
+    if: needs.changes.outputs.native == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/monocode-gpui
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install native Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y clang cmake ninja-build pkg-config libfontconfig1-dev libfreetype6-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-randr0-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libasound2-dev libx11-xcb-dev libegl1-mesa-dev libvulkan-dev libdbus-1-dev squashfs-tools desktop-file-utils
+      - run: cargo build --locked --manifest-path crates/monocode-gpui/Cargo.toml --profile native-dev --bin monocode-gpui
+      - name: Compare registered actions with actions.txt
+        run: |
+          crates/monocode-gpui/target/native-dev/monocode-gpui --list-actions > "$RUNNER_TEMP/actions.txt"
+          if ! diff -u crates/monocode-gpui/actions.txt "$RUNNER_TEMP/actions.txt"; then
+            echo "::error::An action is no longer registered or a new one is missing from crates/monocode-gpui/actions.txt. If the change is intended, regenerate the list with: npm run native:actions:update"
+            exit 1
+          fi
+
   # Windows keeps a compile check of every target (not clippy), so a change that
   # breaks the Windows build fails here and not halfway through a release.
   desktop:
@@ -540,6 +571,7 @@ jobs:
       - risk-data
       - core
       - desktop-lint
+      - actions-guard
       - desktop
       - desktop-test-build
       - desktop-test
@@ -560,7 +592,7 @@ jobs:
           changes_result="$(jq -r '.changes.result' <<<"$NEEDS")"
           failed=0
           printf '%-24s %-10s %s\n' JOB RESULT VERDICT
-          for job in changes risk-data core core-windows-build core-windows-test desktop-lint desktop desktop-test-build desktop-test release-cache release-cache-rpm; do
+          for job in changes risk-data core core-windows-build core-windows-test desktop-lint actions-guard desktop desktop-test-build desktop-test release-cache release-cache-rpm; do
             result="$(jq -r --arg job "$job" '.[$job].result' <<<"$NEEDS")"
             reason=""
             case "$result" in

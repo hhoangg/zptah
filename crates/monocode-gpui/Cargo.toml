@@ -5,6 +5,14 @@ edition = "2024"
 license.workspace = true
 publish = false
 
+[lib]
+doctest = false
+
+[[bin]]
+name = "monocode-gpui"
+path = "src/main.rs"
+test = false
+
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
