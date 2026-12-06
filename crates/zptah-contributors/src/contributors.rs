@@ -97,11 +97,7 @@ fn same_path(a: &str, b: &str) -> bool {
 
 /// The project the page shows: the chosen one, else the active project,
 /// else the first local project; `None` when the app knows no project at all.
-pub fn resolve_project(
-    chosen: Option<&str>,
-    projects: &[String],
-    active: &str,
-) -> Option<String> {
+pub fn resolve_project(chosen: Option<&str>, projects: &[String], active: &str) -> Option<String> {
     if let Some(chosen) = chosen.filter(|chosen| !chosen.is_empty()) {
         return Some(chosen.to_string());
     }
@@ -114,10 +110,7 @@ pub fn resolve_project(
 /// The select's options: the rail's projects, with the shown one listed first
 /// when the rail no longer has it. Two folders can share a name; the path
 /// tells them apart.
-pub fn project_options(
-    projects: &[String],
-    selected: Option<&str>,
-) -> Vec<(String, String)> {
+pub fn project_options(projects: &[String], selected: Option<&str>) -> Vec<(String, String)> {
     let mut paths: Vec<&str> = projects.iter().map(String::as_str).collect();
     if let Some(selected) = selected
         && !projects.iter().any(|path| same_path(path, selected))
@@ -240,11 +233,7 @@ impl ContributorsPage {
         self.store = Some(store);
     }
 
-    pub fn set_core(
-        &mut self,
-        core: Result<Arc<Contributors>, String>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_core(&mut self, core: Result<Arc<Contributors>, String>, cx: &mut Context<Self>) {
         match core {
             Ok(core) => {
                 let fresh = self
@@ -390,12 +379,7 @@ impl ContributorsPage {
     /// the session could not start and lets the user try again.
     /// `start` is the one [`Event::StartSession`] carried: the answer of a start
     /// whose dialog is gone (closed, or replaced by a newer one) is dropped.
-    pub fn ask_finished(
-        &mut self,
-        start: u64,
-        result: Result<(), String>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn ask_finished(&mut self, start: u64, result: Result<(), String>, cx: &mut Context<Self>) {
         let (Some(dialog), true) = (self.ask.clone(), self.ask_start == Some(start)) else {
             return;
         };
