@@ -4,6 +4,7 @@ export * from "./noise.ts";
 export * from "./secure-channel.ts";
 export * from "./transport.ts";
 export * from "./fixtures.ts";
+export * from "./cloudSettings.ts";
 export * from "./desktop.ts";
 export * from "./mentioned.ts";
 export * from "./transfer.ts";

@@ -117,6 +117,10 @@ pub(super) const APP_METHODS: &[&str] = &[
     "cloud.cancelMove",
     "desktop.updateStatus",
     "desktop.update",
+    "cloudSettings.get",
+    "cloudSettings.update",
+    "cloudSettings.removePlan",
+    "cloudSettings.removeAccount",
     "workflows.list",
     "workflows.runs",
 ];

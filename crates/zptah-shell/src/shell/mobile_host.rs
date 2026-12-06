@@ -80,6 +80,8 @@ pub(super) struct Mobile {
     /// The Chief's `chief` field (its proposals with their live notes) as a watch frame carries
     /// it. Built outside a shell update, since the notes read the shell: see `refresh_chief_web`.
     chief_web: Option<Value>,
+    /// Docker account removal plans a web device was shown and has yet to confirm.
+    cloud_plans: Arc<Mutex<monocode_core::mobile::cloud_settings::PendingPlans>>,
 }
 
 #[derive(Clone)]
@@ -1443,6 +1445,10 @@ impl Shell {
             "commands.list" => self.mobile_commands_list(request, cx),
             "accounts.usage" => self.mobile_usage(request, cx),
             "desktop.updateStatus" | "desktop.update" => self.mobile_update(request, cx),
+            "cloudSettings.get"
+            | "cloudSettings.update"
+            | "cloudSettings.removePlan"
+            | "cloudSettings.removeAccount" => self.mobile_cloud_settings(request, cx),
             "visual.dispatch" => self.mobile_visual_dispatch(request, cx),
             "workflows.list" | "workflows.runs" => self.mobile_workflows(request, cx),
             "mono.document" => self.mobile_document(request, cx),
@@ -4620,6 +4626,7 @@ mod browser_setup;
 mod chief_start;
 #[cfg(test)]
 mod cloud_lifecycle_tests;
+mod cloud_settings;
 mod cloud_start;
 #[cfg(test)]
 mod cloud_start_tests;
@@ -5423,6 +5430,135 @@ mod tests {
             permission,
             ..web(None, None)
         }
+    }
+
+    /// Asks and waits for an answer that a worker may give.
+    fn ask_parked(
+        window: &gpui::WindowHandle<Shell>,
+        cx: &mut gpui::TestAppContext,
+        device: &DeviceContext,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, Failure> {
+        let (request, mut answer) =
+            Request::with_receiver(&format!("c-{method}"), method, params, device.clone());
+        window
+            .update(cx, |shell, window, cx| {
+                shell.handle_mobile_request(request, window, cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        answer.try_recv().expect("the cloud settings call answered")
+    }
+
+    /// Cloud settings are the web's, for a Control device, and a remote device can neither name a
+    /// token nor widen what it may change (H-03, G4, H1).
+    #[gpui::test]
+    fn cloud_settings_refuse_phones_readers_limited_devices_and_token_fields(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (window, _, _) = super::super::tests::window(cx);
+        let methods = [
+            ("cloudSettings.get", json!({})),
+            ("cloudSettings.update", json!({"copyInstructions": false})),
+            ("cloudSettings.removePlan", json!({"accountId": "a1"})),
+            (
+                "cloudSettings.removeAccount",
+                json!({"accountId": "a1", "planId": "plan-1", "deleteSandboxes": false}),
+            ),
+        ];
+        for (method, params) in &methods {
+            let refused = ask_parked(&window, cx, &phone(), method, params.clone()).unwrap_err();
+            assert_eq!(
+                policy::code_of_failure(&refused),
+                Some(policy::Code::Unsupported),
+                "{method}"
+            );
+        }
+        let reader = web_device("reader", Permission::Read);
+        for (method, params) in &methods[1..] {
+            let refused = ask_parked(&window, cx, &reader, method, params.clone()).unwrap_err();
+            assert_eq!(
+                policy::code_of_failure(&refused),
+                Some(policy::Code::ReadOnly),
+                "{method}"
+            );
+        }
+        // What is global (the kit, the Docker accounts) is not for a device limited to some projects.
+        let limited = web(Some(vec!["only".into()]), None);
+        for (method, params) in [
+            ("cloudSettings.update", json!({"copyInstructions": false})),
+            ("cloudSettings.removePlan", json!({"accountId": "a1"})),
+        ] {
+            let refused = ask_parked(&window, cx, &limited, method, params).unwrap_err();
+            assert_eq!(
+                policy::code_of_failure(&refused),
+                Some(policy::Code::NotSelected),
+                "{method}"
+            );
+        }
+        // A token, a new account or anything else outside the allow-list is forbidden, and
+        // nothing changes.
+        let before = window
+            .update(cx, |shell, _, _| {
+                shell.workspace.preferences.cloud_kit.clone()
+            })
+            .unwrap();
+        let token = concat!("dckr_pat_", "exampleTokenValue1234567890");
+        for params in [
+            json!({"copyInstructions": false, "token": token}),
+            json!({"copyInstructions": false, "dockerId": "mallory", "pat": token}),
+            json!({"projectId": "p", "codespace": {"baseRef": token}}),
+            json!({"projectId": "p", "dockerAccount": token}),
+        ] {
+            let refused = ask_parked(
+                &window,
+                cx,
+                &web(None, None),
+                "cloudSettings.update",
+                params.clone(),
+            )
+            .unwrap_err();
+            assert!(
+                policy::code_of_failure(&refused) == Some(policy::Code::Forbidden)
+                    || refused.error == "Invalid mobile parameters",
+                "{params}"
+            );
+            assert!(!refused.error.contains("dckr_pat_"));
+        }
+        let after = window
+            .update(cx, |shell, _, _| {
+                shell.workspace.preferences.cloud_kit.clone()
+            })
+            .unwrap();
+        assert_eq!(before, after);
+        // Turning the kit on needs the notice accepted, in the same call.
+        let refused = ask_parked(
+            &window,
+            cx,
+            &web(None, None),
+            "cloudSettings.update",
+            json!({"copyClaudeSetup": true}),
+        )
+        .unwrap_err();
+        assert!(refused.error.contains("accept the notice"));
+        let state = ask_parked(
+            &window,
+            cx,
+            &web(None, None),
+            "cloudSettings.update",
+            json!({"copyClaudeSetup": true, "acknowledgeNotice": true}),
+        )
+        .unwrap();
+        assert_eq!(state["copyClaudeSetup"]["enabled"], true);
+        assert_eq!(state["copyClaudeSetup"]["noticeAccepted"], true);
+        assert!(!state.to_string().contains("dckr_"));
+        let kit = window
+            .update(cx, |shell, _, _| {
+                shell.workspace.preferences.cloud_kit.clone()
+            })
+            .unwrap();
+        assert!(kit.enabled && kit.notice_acknowledged);
     }
 
     #[gpui::test]

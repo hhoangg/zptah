@@ -679,6 +679,38 @@ impl Log {
         }));
     }
 
+    /// One line per `cloudSettings.update`, `cloudSettings.removePlan` and
+    /// `cloudSettings.removeAccount` call, refusals included: who, which method, the NAMES of the
+    /// fields it set (never a value), the account id a removal targeted (`null` for other calls and
+    /// for a call whose id did not parse), and the outcome. A token never reaches this method: the
+    /// allow-list refuses it before anything is applied, and an account id is not token-shaped.
+    pub fn record_cloud_settings(
+        &self,
+        device: &DeviceContext,
+        method: &str,
+        fields: &str,
+        account_id: Option<&str>,
+        outcome: &str,
+    ) {
+        self.append(&json!({
+            "ts": now_ms(),
+            "deviceId": capped(&device.id, ID_CHARS),
+            "fingerprint": null,
+            "transport": "web",
+            "event": "cloudSettings",
+            "method": capped(method, METHOD_CHARS),
+            "projectId": null,
+            "outcome": capped(outcome, DETAIL_CHARS),
+            "commandId": null,
+            "fields": capped(fields, DETAIL_CHARS),
+            "accountId": account_id.map(|id| capped(id, ID_CHARS)),
+            "permission": match device.permission {
+                Permission::Read => "read",
+                Permission::Control => "control",
+            },
+        }));
+    }
+
     /// One line per remote approval answer: decision, conversation, request
     /// and project ids, and the outcome with its refusal code.
     pub fn record_approval_answer(&self, device: &DeviceContext, answer: &ApprovalAnswer) {
@@ -967,6 +999,19 @@ pub fn record_slash_command_with(device: &DeviceContext, run: &SlashCommand) {
     }
 }
 
+/// Records one cloud settings call. A no-op before [`init`].
+pub fn record_cloud_settings_with(
+    device: &DeviceContext,
+    method: &str,
+    fields: &str,
+    account_id: Option<&str>,
+    outcome: &str,
+) {
+    if let Some(log) = global() {
+        log.record_cloud_settings(device, method, fields, account_id, outcome);
+    }
+}
+
 /// Records one Chief proposal command. A no-op before [`init`].
 pub fn record_chief_command_with(device: &DeviceContext, command: &ChiefCommand) {
     if let Some(log) = global() {
@@ -1152,6 +1197,37 @@ mod tests {
         assert_eq!(line["target"], "habit");
         assert_eq!(line["devices"], 2);
         assert_eq!(line["outcome"], "result=retry failed http 500");
+    }
+
+    #[test]
+    fn a_cloud_removal_line_names_the_account_and_never_a_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = Log::new(dir.path());
+        log.record_cloud_settings(
+            &device(),
+            "cloudSettings.removeAccount",
+            "accountId,deleteSandboxes,planId",
+            Some("acct-7"),
+            "ok",
+        );
+        log.record_cloud_settings(
+            &device(),
+            "cloudSettings.update",
+            "copyClaudeSetup",
+            None,
+            "ok",
+        );
+        let lines = lines(dir.path());
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["event"], "cloudSettings");
+        assert_eq!(lines[0]["accountId"], "acct-7");
+        assert_eq!(lines[0]["fields"], "accountId,deleteSandboxes,planId");
+        assert!(lines[1]["accountId"].is_null());
+        let text = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|entry| std::fs::read_to_string(entry.unwrap().path()).ok())
+            .collect::<String>();
+        assert!(!text.contains("dckr_pat"), "{text}");
     }
 
     #[test]

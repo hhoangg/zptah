@@ -511,6 +511,56 @@ export type DeviceSelection = z.infer<typeof DeviceSelectionSchema>;
 
 // --- The table ---
 
+/** Cloud settings read model: no token, PAT, password or address ever appears in it. */
+export const CloudSettingsStateSchema = z.looseObject({
+  copyClaudeSetup: z.looseObject({ enabled: z.boolean(), instructions: z.boolean(), noticeAccepted: z.boolean(), notice: z.string() }),
+  github: z.looseObject({ signedIn: z.boolean(), user: z.string().nullable(), codespaceScope: z.boolean() }),
+  dockerAccounts: z.array(
+    z.looseObject({
+      id: z.string(),
+      dockerId: z.string(),
+      status: z.enum(["valid", "revoked", "missing_scope", "unchecked"]),
+      statusLabel: z.string(),
+      expiresAt: z.number().nullable(),
+      usedBy: z.array(z.string()),
+    }),
+  ),
+  projects: z.array(
+    z.looseObject({
+      projectId: z.string(),
+      name: z.string(),
+      defaultBackend: z.enum(["codespace", "sandbox"]),
+      sandboxConfigured: z.boolean(),
+      dockerAccount: z.string().nullable(),
+      codespace: z.looseObject({
+        baseRef: z.string(),
+        devcontainerPath: z.string(),
+        machine: z.string().nullable(),
+        idleTimeoutMinutes: z.number(),
+      }),
+    }),
+  ),
+  codespaceIdleMinutes: z.looseObject({ min: z.number(), max: z.number() }),
+  /** True for a device limited to some projects: the kit and the Docker accounts are the desktop's, refused with `not_selected`. */
+  scoped: z.boolean().default(false),
+});
+
+/** What removing a Docker account touches; `lines` is the desktop's own confirmation text. */
+export const CloudRemovalPlanSchema = z.looseObject({
+  planId: z.string(),
+  accountId: z.string(),
+  dockerId: z.string(),
+  lines: z.array(z.string()),
+  projects: z.array(z.string()),
+  live: z.array(z.looseObject({ name: z.string(), state: z.string() })),
+  unchecked: z.array(z.string()),
+  stale: z.array(z.string()),
+  checkError: z.string().nullable(),
+});
+
+export type CloudSettingsState = z.infer<typeof CloudSettingsStateSchema>;
+export type CloudRemovalPlan = z.infer<typeof CloudRemovalPlanSchema>;
+
 export const METHODS = {
   // The `/` menu (capability `slashCommands`)
   "commands.list": method({
@@ -1168,6 +1218,53 @@ export const METHODS = {
   "terminal.write": method({ class: "terminal", transport: "host", params: TerminalWriteParamsSchema, result: Open }),
   "terminal.resize": method({ class: "terminal", transport: "host", params: TerminalResizeParamsSchema, result: Open }),
   "terminal.close": method({ class: "terminal", transport: "host", params: TerminalCloseParamsSchema, result: Open }),
+
+  // Cloud settings (Settings > Cloud of the desktop, minus everything that carries a secret).
+  // No method here accepts or returns a token, a PAT or a password: adding or replacing a Docker
+  // account, checking a token and the GitHub sign-in stay on the desktop (security.md, T21).
+  "cloudSettings.get": method({ class: "read", transport: "app", params: Empty, result: CloudSettingsStateSchema }),
+  "cloudSettings.update": method({
+    class: "control",
+    transport: "app",
+    // Strict: an unknown key is refused by the desktop with `forbidden`.
+    params: z.strictObject({
+      copyClaudeSetup: z.boolean().optional(),
+      copyInstructions: z.boolean().optional(),
+      acknowledgeNotice: z.boolean().optional(),
+      projectId: z.string().optional(),
+      defaultBackend: z.enum(["codespace", "sandbox"]).optional(),
+      dockerAccount: z.string().nullable().optional(),
+      codespace: z
+        .strictObject({
+          baseRef: z.string().optional(),
+          devcontainerPath: z.string().optional(),
+          machine: z.string().nullable().optional(),
+          idleTimeoutMinutes: z.number().int().optional(),
+        })
+        .optional(),
+    }),
+    result: CloudSettingsStateSchema,
+  }),
+  "cloudSettings.removePlan": method({
+    class: "control",
+    transport: "app",
+    params: z.strictObject({ accountId: z.string() }),
+    result: CloudRemovalPlanSchema,
+  }),
+  "cloudSettings.removeAccount": method({
+    class: "control",
+    transport: "app",
+    params: z.strictObject({ accountId: z.string(), planId: z.string(), deleteSandboxes: z.boolean() }),
+    result: z.union([
+      z.looseObject({
+        outcome: z.literal("done"),
+        deleted: z.array(z.string()),
+        forgotten: z.number(),
+        projectsReset: z.number(),
+      }),
+      z.looseObject({ outcome: z.literal("changed"), plan: CloudRemovalPlanSchema }),
+    ]),
+  }),
 } as const;
 
 export type MethodName = keyof typeof METHODS;

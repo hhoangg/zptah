@@ -808,6 +808,7 @@ describe("page structure", () => {
     "desktop-notifications",
     "desktop-projects",
     "desktop-update",
+    "desktop-cloud",
     "desktop-access",
     "desktop-linked",
     "desktop-troubleshoot",
