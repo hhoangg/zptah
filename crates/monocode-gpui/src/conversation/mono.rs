@@ -111,7 +111,7 @@ impl Conversation {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         if self.cloud_locked {
-            return Err(crate::shell::CLOUD_ARCHIVING.into());
+            return Err(crate::chrome::CLOUD_ARCHIVING.into());
         }
         if self.auto_stopping {
             return Err(super::auto_stop::AUTO_STOPPING.into());
@@ -354,7 +354,7 @@ impl Conversation {
         cx: &mut Context<Self>,
     ) -> Result<String, String> {
         if self.cloud_locked {
-            return Err(crate::shell::CLOUD_ARCHIVING.into());
+            return Err(crate::chrome::CLOUD_ARCHIVING.into());
         }
         if self.auto_stopping {
             return Err(super::auto_stop::AUTO_STOPPING.into());
@@ -395,7 +395,7 @@ impl Conversation {
             return self.chief_queue(prompt, cx).map(Some);
         }
         if self.cloud_locked {
-            return Err(crate::shell::CLOUD_ARCHIVING.into());
+            return Err(crate::chrome::CLOUD_ARCHIVING.into());
         }
         if self.auto_stopping {
             return Err(super::auto_stop::AUTO_STOPPING.into());

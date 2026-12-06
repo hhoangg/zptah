@@ -161,6 +161,36 @@ fn clear_if_same(store: &monocode_core::store::Store, pending: &Pending) -> Resu
     Ok(())
 }
 
+/// Local work an update would interrupt, across all windows (the source installed for
+/// `update_gate::running`). Needs the windows readable, so call it from a deferred callback.
+pub(crate) fn running_in_windows(cx: &App) -> Vec<RunningSession> {
+    let mut all: Vec<RunningSession> = Vec::new();
+    for window in cx.windows() {
+        let Some(shell) = window.downcast::<Shell>() else {
+            continue;
+        };
+        let Ok(found) = shell
+            .read(cx)
+            .map(|shell| shell.remote_update_running(None, cx))
+        else {
+            continue;
+        };
+        for work in found {
+            if !all.iter().any(|seen| seen.id == work.id) {
+                all.push(work);
+            }
+        }
+    }
+    all
+}
+
+/// The first window that shows a `Shell` (the source installed for `update_gate::window`).
+pub(crate) fn first_app_window(cx: &App) -> Option<gpui::AnyWindowHandle> {
+    cx.windows()
+        .into_iter()
+        .find(|window| window.downcast::<Shell>().is_some())
+}
+
 impl Shell {
     /// The chats that are working now: what a restart would interrupt. `except` is the
     /// session of the caller, which is working because it is asking.

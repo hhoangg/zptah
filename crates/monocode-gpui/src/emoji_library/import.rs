@@ -351,7 +351,7 @@ impl EmojiLibraryView {
             .try_global::<crate::prefs::Preferences>()
             .cloned()
             .unwrap_or_default();
-        let choice = crate::shell::new_chat_choice::resolve(&prefs, &cwd);
+        let choice = crate::prefs::new_chat_choice::resolve(&prefs, &cwd);
         let account = crate::accounts::get(cx)
             .map(|accounts| accounts.read(cx).selected(choice.kind, &cwd))
             .unwrap_or_default();

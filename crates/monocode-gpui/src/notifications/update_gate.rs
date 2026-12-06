@@ -2,8 +2,7 @@
 //! ask the user when work is running. The wording and the "is it needed" rule are
 //! `monocode_core::app_update::confirm`; this file gathers the running work from every window
 //! and shows the dialog (the shared modal, through `window.prompt`).
-use crate::shell::Shell;
-use gpui::{AnyWindowHandle, App, PromptLevel};
+use gpui::{AnyWindowHandle, App, Global, PromptLevel};
 use monocode_core::app_update::{
     confirm::{self, CANCEL, CONFIRM},
     remote::RunningSession,
@@ -24,25 +23,19 @@ pub(crate) fn running(cx: &App) -> Vec<RunningSession> {
     if let Some(over) = cx.try_global::<RunningOverride>() {
         return over.0.borrow().clone();
     }
-    let mut all: Vec<RunningSession> = Vec::new();
-    for window in cx.windows() {
-        let Some(shell) = window.downcast::<Shell>() else {
-            continue;
-        };
-        let Ok(found) = shell
-            .read(cx)
-            .map(|shell| shell.remote_update_running(None, cx))
-        else {
-            continue;
-        };
-        for work in found {
-            if !all.iter().any(|seen| seen.id == work.id) {
-                all.push(work);
-            }
-        }
-    }
-    all
+    cx.try_global::<WindowSource>()
+        .map_or_else(Vec::new, |source| (source.running)(cx))
 }
+
+/// What only the shell can read from its own windows: the running work and the first app
+/// window. The shell installs it when it builds a window (a process with no shell window has
+/// nothing to report).
+#[derive(Clone, Copy)]
+pub(crate) struct WindowSource {
+    pub running: fn(&App) -> Vec<RunningSession>,
+    pub app_window: fn(&App) -> Option<AnyWindowHandle>,
+}
+impl Global for WindowSource {}
 
 /// A dialog a caller may close from outside, because its question was answered elsewhere. The
 /// callback then gets `None`, as for Cancel.
@@ -172,9 +165,8 @@ const RETRY: std::time::Duration = std::time::Duration::from_millis(500);
 fn window(cx: &App) -> Option<AnyWindowHandle> {
     cx.active_window()
         .or_else(|| {
-            cx.windows()
-                .into_iter()
-                .find(|window| window.downcast::<Shell>().is_some())
+            cx.try_global::<WindowSource>()
+                .and_then(|source| (source.app_window)(cx))
         })
         .or_else(|| cx.windows().into_iter().next())
 }

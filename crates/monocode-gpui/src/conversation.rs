@@ -4398,7 +4398,7 @@ impl Render for Conversation {
         self.attachment_drop_target("session-chat", cx)
             .relative()
             .capture_action(
-                cx.listener(|this, _: &crate::shell::DismissMenu, window, cx| {
+                cx.listener(|this, _: &crate::chrome::DismissMenu, window, cx| {
                     if this.close_remote_plan(cx) {
                         cx.stop_propagation();
                         return;

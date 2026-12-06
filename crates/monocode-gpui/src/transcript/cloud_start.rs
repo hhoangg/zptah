@@ -183,7 +183,7 @@ impl TranscriptView {
             _ => div().child(headline.clone()).into_any_element(),
         };
         let elapsed = (start.phase != StartPhase::Ready)
-            .then(|| crate::shell::live_elapsed(record.elapsed_ms(now)));
+            .then(|| crate::chrome::live_elapsed(record.elapsed_ms(now)));
         let failed = start.phase == StartPhase::Failed;
         let header = div()
             .flex()
