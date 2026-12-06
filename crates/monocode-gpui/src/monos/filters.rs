@@ -18,7 +18,7 @@ impl Filters {
     pub(super) fn matches(
         &self,
         launch: &mono::Launch,
-        view: Option<&crate::shell::monos::MonoSession>,
+        view: Option<&crate::monos::MonoSession>,
     ) -> bool {
         if self.show_unavailable {
             return view.is_none();
@@ -168,7 +168,7 @@ impl Monos {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::monos::MonoSession;
+    use crate::monos::MonoSession;
 
     fn view(cloud: bool) -> MonoSession {
         MonoSession {

@@ -28,6 +28,7 @@ pub(crate) use runner::{Live, WaitChoice, WorkflowRunner};
 #[cfg(test)]
 pub(crate) use runner::{SessionRequest, WaitNotice};
 pub(crate) use schedule::begin_quit;
+pub(crate) use sessions::WorkflowDefaults;
 pub(crate) use waits::WaitBanner;
 
 /// How the app judges what a workflow needs, injected so tests never reach real CLIs, shells or

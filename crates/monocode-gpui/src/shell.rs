@@ -54,7 +54,7 @@ mod sandbox_picker;
 #[cfg(target_os = "windows")]
 use crate::chrome::WINDOWS_CONTROLS;
 pub(crate) use crate::chrome::{
-    CLOUD_ARCHIVING, DismissMenu, client_controls_width, corner_controls_width, live_elapsed,
+    DismissMenu, NewTerminalHome, client_controls_width, corner_controls_width, live_elapsed,
     titlebar_drag_area,
 };
 pub(crate) use cloud_app_archive::ArchiveFailure;
@@ -79,6 +79,7 @@ mod project_removal;
 pub(crate) mod remote_update;
 #[cfg(test)]
 mod remote_update_tests;
+#[cfg(test)]
 pub(crate) use project_removal::FilesOutcome;
 mod cloud_workspaces;
 mod mono_projects;
@@ -208,7 +209,6 @@ actions!(
         FocusPaneDown,
         ToggleTerminal,
         NewTerminal,
-        NewTerminalHome,
         SplitTerminal,
         ToggleLayout,
         ToggleWorkspaceStyle,

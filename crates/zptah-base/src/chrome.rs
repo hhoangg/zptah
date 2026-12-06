@@ -64,7 +64,7 @@ pub fn spinner(id: impl Into<gpui::ElementId>, path: &'static str, side: f32) ->
 #[action(namespace = file_preview, no_json)]
 pub struct PreviewPath(pub String);
 
-gpui::actions!(workspace, [DismissMenu]);
+gpui::actions!(workspace, [DismissMenu, NewTerminalHome]);
 
 /// liveAgents.ts's formatLiveElapsed.
 pub fn live_elapsed(ms: u64) -> String {

@@ -40,6 +40,7 @@ pub mod gpu_trim;
 pub mod image_memory;
 pub mod input;
 pub mod markdown_model;
+pub mod mobile_catalog;
 pub mod modal;
 pub mod network_monitor;
 pub mod os_reduce_motion;

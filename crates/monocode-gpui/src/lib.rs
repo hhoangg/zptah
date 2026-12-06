@@ -12,11 +12,11 @@ pub(crate) use zptah_base::{
     cloud_dialog_ui, cloud_kit_ui, cloud_mark, cloud_presets, composer_box, composer_motion,
     context_meter, drawer, editor_analysis, editor_scrollbar, file_icons, fixtures, fonts,
     frame_log, fs_watch, git_cache, git_gate, git_graph, global_hotkey, goal_badge, gpu_trim,
-    image_memory, input, markdown_model, modal, network_monitor, os_reduce_motion, pane_layout,
-    pane_motion, panel_root, particle_text, patch_perf, paths, perf_switch, phase_tile, popover,
-    prefs, pulse, reflow_motion, remote_cache, response_actions, reveal, runtime, segmented,
-    send_morph, session_mark, sound, syntax, tab_label, tab_motion, tab_tile, template_gallery,
-    theme, window_state,
+    image_memory, input, markdown_model, mobile_catalog, modal, network_monitor, os_reduce_motion,
+    pane_layout, pane_motion, panel_root, particle_text, patch_perf, paths, perf_switch,
+    phase_tile, popover, prefs, pulse, reflow_motion, remote_cache, response_actions, reveal,
+    runtime, segmented, send_morph, session_mark, sound, syntax, tab_label, tab_motion, tab_tile,
+    template_gallery, theme, window_state,
 };
 // The widgets layer lives in the `zptah-widgets` crate; same idea as above.
 #[allow(unused_imports)]
