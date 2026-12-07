@@ -122,7 +122,7 @@ pub(super) fn discover(
                     scope: s.scope,
                     path: cli_config.clone(),
                     transport: s.transport,
-                    status: super::pages::mcp_row::STATUS_ONLY_CLI.into(),
+                    status: crate::settings::pages::mcp_row::STATUS_ONLY_CLI.into(),
                     auth: s.auth,
                     only_cli: true,
                 }),
@@ -180,8 +180,8 @@ fn project_status(
     let user = monocode_core::mcp::user_settings_file(account);
     match monocode_core::mcp::approval(&dir, &server.name, user.as_deref()) {
         Approval::Approved => "Configured",
-        Approval::Denied => super::pages::mcp_row::STATUS_REJECTED,
-        Approval::Pending => super::pages::mcp_row::STATUS_NEEDS_APPROVAL,
+        Approval::Denied => crate::settings::pages::mcp_row::STATUS_REJECTED,
+        Approval::Pending => crate::settings::pages::mcp_row::STATUS_NEEDS_APPROVAL,
     }
 }
 
@@ -242,19 +242,22 @@ mod project_status_tests {
 
         assert_eq!(
             status(&config),
-            super::pages::mcp_row::STATUS_NEEDS_APPROVAL
+            crate::settings::pages::mcp_row::STATUS_NEEDS_APPROVAL
         );
         // Approve writes the main working tree's settings; the worktree row follows it.
         settings(&repo, r#"{"enabledMcpjsonServers":["db"]}"#);
         assert_eq!(status(&config), "Configured");
         settings(&repo, r#"{"disabledMcpjsonServers":["db"]}"#);
-        assert_eq!(status(&config), super::pages::mcp_row::STATUS_REJECTED);
+        assert_eq!(
+            status(&config),
+            crate::settings::pages::mcp_row::STATUS_REJECTED
+        );
         // A settings file inside the worktree itself is not where Claude reads approval.
         settings(&repo, "{}");
         settings(&tree, r#"{"enabledMcpjsonServers":["db"]}"#);
         assert_eq!(
             status(&config),
-            super::pages::mcp_row::STATUS_NEEDS_APPROVAL
+            crate::settings::pages::mcp_row::STATUS_NEEDS_APPROVAL
         );
         let _ = std::fs::remove_dir_all(&temp);
     }
