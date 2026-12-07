@@ -755,3 +755,105 @@ fn the_dock_panel_has_no_mono_rail_and_the_tray_panel_still_has_one(cx: &mut Tes
         "the dock panel has no rail"
     );
 }
+
+#[gpui::test]
+fn the_panel_is_placed_on_the_display_of_the_dock(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let dock = placed_dock(&s, cx);
+    let secondary = gpui::DisplayId::new(7);
+    dock.update(cx, |d, _| {
+        d.set_geometry_on_for_test(
+            Rect::new(1876., 300., 44., 96.),
+            Rect::new(0., 38., 1920., 1042.),
+            Edge::Right,
+            secondary,
+        )
+    });
+    click(&dock, &s.id, cx);
+    // What the panel window receives, not only what the dock remembers.
+    let asked = s
+        .manager
+        .read_with(cx, |m, _| m.last_dock_placement_for_test())
+        .expect("the dock asked for a place");
+    assert_eq!(asked.display, Some(secondary));
+    assert_eq!(
+        dock.read_with(cx, |d, _| d.panel_display_for_test()),
+        Some(Some(secondary))
+    );
+}
+
+/// A dock with a window on the test platform's display, as `sync` makes it.
+fn dock_with_window(s: &Setup, cx: &mut TestAppContext) -> Entity<AgentDock> {
+    let dock = placed_dock(s, cx);
+    dock.update(cx, |d, cx| {
+        d.set_platform_for_test(crate::agent_dock::edge_tests::FakeEdge::default().platform());
+        d.set_window_display_for_test(gpui::DisplayId::new(999));
+        d.sync_for_test(cx);
+    });
+    cx.run_until_parked();
+    assert!(dock.read_with(cx, |d, _| d.has_window_for_test()));
+    dock
+}
+
+#[gpui::test]
+fn a_panel_that_rests_open_follows_the_dock_without_taking_focus(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let dock = dock_with_window(&s, cx);
+    click(&dock, &s.id, cx);
+    run_to_end(&dock, cx);
+    let asked = s
+        .manager
+        .read_with(cx, |m, _| m.last_dock_placement_for_test());
+    // The dock window is on another display than its plan now: the real sync reopens it.
+    dock.update(cx, |d, cx| {
+        d.set_window_display_for_test(gpui::DisplayId::new(999));
+        d.sync_for_test(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(shown(&s.manager, cx).as_deref(), Some(s.id.as_str()));
+    assert!(
+        dock.read_with(cx, |d, _| d.panel_place_for_test())
+            .is_some()
+    );
+    assert_eq!(
+        dock.read_with(cx, |d, _| d.panel_direction()),
+        Some(Direction::Opening)
+    );
+    // Moved by the window-only path: never through the open path that focuses.
+    let now = s
+        .manager
+        .read_with(cx, |m, _| m.last_dock_placement_for_test());
+    assert_eq!(
+        asked.map(|p| (p.display, p.panel.x, p.panel.y)),
+        now.map(|p| (p.display, p.panel.x, p.panel.y))
+    );
+}
+
+#[gpui::test]
+fn a_panel_that_animates_is_hidden_when_the_dock_changes_display(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let dock = dock_with_window(&s, cx);
+    click(&dock, &s.id, cx);
+    assert_eq!(shown(&s.manager, cx).as_deref(), Some(s.id.as_str()));
+    dock.update(cx, |d, cx| {
+        d.set_window_display_for_test(gpui::DisplayId::new(999));
+        d.sync_for_test(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(shown(&s.manager, cx), None);
+}
+
+#[gpui::test]
+fn a_panel_hidden_by_another_path_is_not_brought_back_by_the_move(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let dock = dock_with_window(&s, cx);
+    click(&dock, &s.id, cx);
+    run_to_end(&dock, cx);
+    soft_hide(&s.manager, cx);
+    dock.update(cx, |d, cx| {
+        d.set_window_display_for_test(gpui::DisplayId::new(999));
+        d.sync_for_test(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(shown(&s.manager, cx), None);
+}

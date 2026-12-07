@@ -14,7 +14,7 @@ impl DockWindowPlatform for StubDock {
         false
     }
     fn configure(&self, _: &Window, _: DockWindowOptions) {}
-    fn set_frame(&self, _: &Window, _: Bounds<Pixels>) -> bool {
+    fn set_frame(&self, _: &Window, _: Option<gpui::DisplayId>, _: Bounds<Pixels>) -> bool {
         false
     }
     fn set_capture_hidden(&self, _: &Window, _: bool) -> bool {
@@ -31,7 +31,7 @@ impl DockWindowPlatform for StubDock {
     fn set_alpha(&self, _: &Window, _: f32) -> bool {
         false
     }
-    fn set_origin(&self, _: &Window, _: f32, _: f32) -> bool {
+    fn set_origin(&self, _: &Window, _: Option<gpui::DisplayId>, _: f32, _: f32) -> bool {
         false
     }
     fn configure_hover_card(&self, _: &Window, _: bool) {}
