@@ -92,7 +92,7 @@ i[data-ic]{display:inline-flex;flex:none}
 .grid{flex:1;overflow:auto;padding:16px;display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px;align-content:start}
 .card{background:var(--panel);border:1px solid var(--bd);border-radius:8px;overflow:hidden;cursor:pointer}
 .card:hover{border-color:rgba(235,235,235,.2);background:#171717}
-.card .th{height:120px;background:var(--deep);border-bottom:1px solid var(--bd)}
+.card .th{aspect-ratio:16/10;background:var(--deep);border-bottom:1px solid var(--bd)}
 .card .th svg{display:block;width:100%;height:100%}
 .card .cb{padding:10px 12px}.card b{display:block;font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .card .m{display:flex;align-items:center;gap:6px;margin-top:4px;color:var(--mu);font-size:11px}
@@ -170,24 +170,6 @@ i[data-ic]{display:inline-flex;flex:none}
 .slash .pi{padding:3px 8px}.slash .pi.on{background:var(--sel)}
 .slash .ti{width:24px;height:24px;border-radius:6px;background:var(--chip);display:grid;place-items:center;color:var(--tx2)}
 .slash .pi b{font-weight:500;font-size:12.5px}
-/* database */
-.vt{display:flex;gap:2px;border-bottom:1px solid var(--bd);padding:0 20px;align-items:center}
-.vt .t{height:30px;padding:0 12px;display:flex;align-items:center;gap:6px;color:var(--mu);border-bottom:2px solid transparent;margin-bottom:-1px}
-.vt .t.on{color:var(--tx);border-color:var(--tx)}.vt .t:hover{color:var(--tx)}
-.tools{display:flex;gap:8px;align-items:center;padding:10px 20px}
-.fch{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 9px;border-radius:6px;background:rgba(77,163,245,.12);color:#9ccbfa;border:1px solid rgba(77,163,245,.25)}
-.twrap{padding:0 20px;position:relative;overflow:auto;flex:1}
-.tr{display:grid;grid-template-columns:210px 120px 110px 100px 90px 64px 170px 40px;border-bottom:1px solid var(--bd);min-width:904px}
-.tr>div{padding:0 10px;height:34px;display:flex;align-items:center;gap:6px;border-right:1px solid var(--bd);white-space:nowrap;overflow:hidden}
-.tr>div:last-child{border-right:0}
-.tr.h{border-top:1px solid var(--bd);color:var(--mu);font-size:11.5px}.tr.h>div{height:32px}
-.tr:not(.h):not(.f):hover{background:var(--hov)}
-.tr .num{justify-content:flex-end}.tr.f{color:var(--mu);font-size:11px}.tr.f b{color:var(--tx);font-weight:600}
-.pill{display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 8px;border-radius:10px;font-size:11px;font-weight:500}
-.lk{color:var(--ac);overflow:hidden;text-overflow:ellipsis}
-.ftd{position:absolute;left:calc(20px + 904px - 214px);top:42px;width:214px;background:var(--pop);border:1px solid var(--bd);border-radius:8px;box-shadow:0 24px 48px -12px rgba(0,0,0,.3);padding:5px;z-index:5}
-.ftd .pi{padding:5px 8px;gap:8px}.ftd .pi i{color:var(--mu)}.ftd .pi.dis{opacity:.5}.ftd .sh{padding:4px 8px;color:var(--ph);font-size:11px}
-.later{margin-left:auto;font-size:10px;color:var(--wn);background:rgba(251,191,36,.12);padding:0 5px;border-radius:4px;line-height:15px}
 /* sql */
 .sqw{flex:1;display:grid;grid-template-columns:400px 1fr;min-height:0}
 .sqe{background:var(--panel);border-right:1px solid var(--bd);overflow:auto;padding:8px 0;font:12px/1.6 var(--mono);color:var(--tx2)}
@@ -326,7 +308,7 @@ i[data-ic]{display:inline-flex;flex:none}
         </div>
         <div class="pop" id="pop"></div>
         <div class="nsc">
-          <div class="nvr" id="allrow"><i data-ic="notes" data-s="15"></i>All notes<span class="n">43</span></div>
+          <div class="nvr" id="allrow" data-a="all"><i data-ic="notes" data-s="15"></i>All notes<span class="n">43</span></div>
           <div class="nvr"><i data-ic="clock" data-s="15"></i>Recent</div>
           <div class="nvr" id="pinrow"><i data-ic="pin" data-s="15"></i>Pinned<span class="n">3</span></div>
           <div class="nvr" id="trashrow"><i data-ic="trash" data-s="15"></i>Trash<span class="n">4</span></div>
@@ -366,7 +348,7 @@ search:"M11 4a7 7 0 100 14 7 7 0 000-14z M20 20l-4-4",plus:"M12 5v14 M5 12h14",c
 folder:"M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z",pin:"M9 4h6l-1 6 3 3H7l3-3z M12 13v7",
 trash:"M5 7h14 M9 7V4h6v3 M7 7l1 13h8l1-13",clock:"M12 4a8 8 0 100 16 8 8 0 000-16z M12 8v4l3 2",
 md:"M3 6h18v12H3z M7 15V9l2.5 3L12 9v6 M16 9v6 M14.5 13.5L16 15l1.5-1.5",board:"M4 4h8v7H4z M14 13h6v7h-6z M12 8h4v5",
-doc:"M6 3h9l4 4v14H6z M14 3v5h5 M9 12h6 M9 16h4",db:"M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3z M4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6 M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6",
+doc:"M6 3h9l4 4v14H6z M14 3v5h5 M9 12h6 M9 16h4",
 sql:"M4 5h7v5H4z M13 14h7v5h-7z M7.5 10v4h5.5 M11 7.5h5v4",grid:"M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z",
 list:"M8 6h12 M8 12h12 M8 18h12 M4 6h.01 M4 12h.01 M4 18h.01",back:"M19 12H5 M11 6l-6 6 6 6",more:"M5 12h.01 M12 12h.01 M19 12h.01",
 filter:"M4 5h16l-6 8v6l-4-2v-4z",sort:"M7 5v14 M4 16l3 3 3-3 M17 19V5 M14 8l3-3 3 3",check:"M5 12l5 5 9-10",
@@ -384,47 +366,79 @@ star:"M12 4l2.5 5 5.5.8-4 3.9.9 5.5-4.9-2.6-4.9 2.6.9-5.5-4-3.9 5.5-.8z",tgl:"M9
 share:"M12 4v11 M7 9l5-5 5 5 M5 15v5h14v-5",bolt:"M13 3L5 14h6l-1 7 8-11h-6z",formula:"M18 5H8l4 7-4 7h10",pie:"M12 3v9h9 M12 3a9 9 0 109 9",info:"M12 4a8 8 0 100 16 8 8 0 000-16z M12 11v5 M12 8h.01",lock:"M6 11h12v9H6z M8 11V8a4 4 0 018 0v3",side:"M4 5h16v14H4z M9 5v14"};
 const ic=(n,s=16)=>`<svg class="i" viewBox="0 0 24 24" width="${s}" height="${s}"><path d="${P[n]}"/></svg>`;
 const hyd=r=>r.querySelectorAll('i[data-ic]:not([data-d])').forEach(e=>{e.dataset.d=1;e.innerHTML=ic(e.dataset.ic,+e.dataset.s||16)});
-const T={md:{n:'Markdown',c:'#4da3f5',i:'md'},board:{n:'Board',c:'#ec4899',i:'board'},doc:{n:'Document',c:'#f59e0b',i:'doc'},db:{n:'Database',c:'#10b981',i:'db'},sql:{n:'SQL diagram',c:'#8b5cf6',i:'sql'}};
+const T={md:{n:'Markdown',c:'#4da3f5',i:'md'},board:{n:'Board',c:'#ec4899',i:'board'},doc:{n:'Document',c:'#f59e0b',i:'doc'},sql:{n:'SQL diagram',c:'#8b5cf6',i:'sql'}};
 const PJ={'zptah':'#4da3f5','billing-api':'#8b5cf6','website':'#10b981','No project':'rgba(235,235,235,.38)'};
 const tint=c=>`background:${c}22;color:${c}`;
 const NOTES=[
-{t:'md',n:'Rate limiting design',p:'Token bucket per API key with burst of 20 and a Redis backed counter',j:'billing-api',w:'3m',g:['api','infra'],pin:1},
-{t:'board',n:'Gateway architecture sketch',p:'Client, gateway, limiter and Redis with the 429 path',j:'zptah',w:'3h',g:['diagram']},
-{t:'doc',n:'Q1 launch plan',p:'Goals, owners and the week by week milestones',j:'website',w:'2d',g:['planning','launch']},
-{t:'db',n:'Launch tracker',p:'8 rows - Status, Owner, Due, Estimate',j:'website',w:'Dec 7',g:['launch']},
-{t:'sql',n:'Workspace schema',p:'4 tables, 4 relations - users, orgs, projects',j:'zptah',w:'Dec 5',g:['schema','postgres']},
-{t:'md',n:'Incident 2041 postmortem',p:'Timeline, root cause and follow up actions',j:'billing-api',w:'Dec 3',g:['incident']},
-{t:'doc',n:'Onboarding guide',p:'First week checklist for new engineers',j:'No project',w:'Nov 28',g:[]},
-{t:'md',n:'Auth token rotation',p:'Rotate refresh tokens on every use, keep a 30s grace',j:'zptah',w:'Nov 24',g:['auth','security']},
-{t:'board',n:'Retry flow whiteboard',p:'Exponential backoff with jitter, dead letter queue',j:'billing-api',w:'Nov 20',g:['retry']},
-{t:'db',n:'Vendor comparison',p:'6 rows - Price, Region, Support tier',j:'No project',w:'Nov 12',g:[]}];
-const st={screen:'browse',browser:'list',menu:false,cur:'list',sel:0,filter:'All',pane:0,nrw:false,sbo:false,rev:false};
-const TREE=[{id:'work',n:'Work',c:14,o:1,k:[{id:'api',n:'API design',c:6},{id:'inc',n:'Incidents',c:4}]},{id:'per',n:'Personal',c:8},{id:'res',n:'Research',c:9,o:1,k:[{id:'dbs',n:'Databases',c:5}]},{id:'unf',n:'Unfiled',c:12,u:1}];
+{t:'board',n:'Untitled board',p:'Empty board, preview is being generated',j:'zptah',w:'now',g:[],f:'api',ph:1},
+{t:'md',n:'Rate limiting design',p:'Token bucket per API key with burst of 20 and a Redis backed counter',j:'billing-api',w:'3m',g:['api','infra'],pin:1,f:'api'},
+{t:'board',n:'Gateway architecture sketch',p:'Client, gateway, limiter and Redis with the 429 path',j:'zptah',w:'3h',g:['diagram'],f:'api'},
+{t:'doc',n:'Q1 launch plan',p:'Goals, owners and the week by week milestones',j:'website',w:'2d',g:['planning','launch'],f:'work'},
+{t:'doc',n:'Beta rollout runbook',p:'Three invite waves, dashboards to watch and the rollback plan',j:'website',w:'Dec 7',g:['launch'],f:'work'},
+{t:'sql',n:'Workspace schema',p:'4 tables, 4 relations - users, orgs, projects',j:'zptah',w:'Dec 5',g:['schema','postgres'],f:'api'},
+{t:'md',n:'Incident 2041 postmortem',p:'Timeline, root cause and follow up actions',j:'billing-api',w:'Dec 3',g:['incident'],f:'inc'},
+{t:'doc',n:'Onboarding guide',p:'First week checklist for new engineers',j:'No project',w:'Nov 28',g:[],f:'per'},
+{t:'md',n:'Auth token rotation',p:'Rotate refresh tokens on every use, keep a 30s grace',j:'zptah',w:'Nov 24',g:['auth','security'],f:'api'},
+{t:'board',n:'Retry flow whiteboard',p:'Exponential backoff with jitter, dead letter queue',j:'billing-api',w:'Nov 20',g:['retry'],f:'api'},
+{t:'sql',n:'Billing schema v2',p:'5 tables, 4 relations - customers, invoices, payments',j:'No project',w:'Nov 12',g:['billing'],f:'res'}];
+const st={screen:'browse',browser:'list',menu:false,cur:'list',sel:1,filter:'All',folder:null,pane:0,nrw:false,sbo:false,rev:false};
+const TREE=[{id:'work',n:'Work',c:14,o:1,k:[{id:'api',n:'API design',c:6},{id:'inc',n:'Incidents',c:4}]},{id:'per',n:'Personal',c:8},{id:'res',n:'Research',c:9,o:1,k:[{id:'dbs',n:'Storage',c:5}]},{id:'unf',n:'Unfiled',c:12,u:1}];
 const findF=(a,id)=>{for(const f of a){if(f.id===id)return f;if(f.k){const r=findF(f.k,id);if(r)return r}}};
 function tree(a,d){return a.map(f=>`<div class="nvr${f.s?' sel':''}" style="padding-left:${8+d*14}px" data-a="fold" data-id="${f.id}"><span class="chv${f.k?(f.o?' o':''):' e'}">${ic('chevr',12)}</span><i style="color:${f.s?'var(--ac)':'var(--mu)'}">${ic(f.u?'inbox':'folder',15)}</i>${f.n}<span class="n">${f.c}</span></div>`+(f.k&&f.o?tree(f.k,d+1):'')).join('')}
-function renderTree(){const S=st.screen,f=findF(TREE,'api');f.s=['md','conflict','board','doc','db','sql'].includes(S)?1:0;
-document.getElementById('allrow').classList.toggle('sel',['browse','empty','loading','error','importerr','migerr'].includes(S));
+function renderTree(){const S=st.screen,f=findF(TREE,'api');f.s=(['md','conflict','board','doc','sql'].includes(S)||(S==='browse'&&st.folder==='api'))?1:0;
+document.getElementById('allrow').classList.toggle('sel',(S==='browse'&&!st.folder)||['empty','loading','error','importerr','migerr'].includes(S));
 document.getElementById('trashrow').classList.toggle('sel',S==='trash');
 const e=document.getElementById('tree');e.innerHTML=S==='empty'?'<div class="nvr nof">No folders</div>':tree(TREE,0)}
 /* new menu */
-function renderPop(){const it=[['md','Markdown','Plain .md text, live preview','secondary-N'],['board','Board','Whiteboard, shapes, arrows, freehand',''],['doc','Document','Rich blocks, callouts, tables',''],['db','Database','Typed fields, table and board views, CSV import',''],['sql','SQL diagram','CREATE TABLE source with an ER diagram','']];
+function renderPop(){const it=[['md','Markdown','Plain .md text, live preview','secondary-N'],['board','Board','Whiteboard, shapes, arrows, freehand',''],['doc','Document','Rich blocks, callouts, tables',''],['sql','SQL diagram','CREATE TABLE source with an ER diagram','']];
 document.getElementById('pop').innerHTML=it.map(x=>`<div class="pi" data-a="go" data-v="${x[0]}"><div class="ti" style="${tint(T[x[0]].c)}">${ic(x[0]==='md'?'md':T[x[0]].i,16)}</div><div class="tx"><b>${x[1]}</b><small>${x[2]}</small></div>${x[3]?`<kbd>${x[3]}</kbd>`:''}</div>`).join('')+
 `<hr><div class="pi"><div class="ti" style="background:var(--chip);color:var(--tx2)">${ic('folder',16)}</div><div class="tx"><b>New folder</b></div></div><div class="pi"><div class="ti" style="background:var(--chip);color:var(--tx2)">${ic('imp',16)}</div><div class="tx"><b>Import...</b><small>Markdown files, CSV</small></div></div>`}
 /* browse */
-function header(){const ch=['All','Markdown','Board','Document','Database','SQL'].map(c=>`<div class="fc${c===st.filter?' on':''}" data-a="filt" data-v="${c}">${c}</div>`).join('');
-return `<div class="hdr"><div class="bc">${ic('notes',14)}<b>All notes</b></div><div class="chips">${ch}</div><div class="sp"></div><button class="btn gh">${ic('sort',14)}Updated${ic('chevd',12)}</button><div class="seg"><button class="${st.browser==='list'?'on':''}" data-a="go" data-v="list">${ic('list',13)}List</button><button class="${st.browser==='grid'?'on':''}" data-a="go" data-v="grid">${ic('grid',13)}Grid</button></div></div>`}
+function header(){const F=st.screen==='browse'&&st.folder==='api',cnt=NOTES.filter(x=>x.f==='api').length;const ch=['All','Markdown','Board','Document','SQL'].map(c=>`<div class="fc${c===st.filter?' on':''}" data-a="filt" data-v="${c}">${c}</div>`).join('');
+return `<div class="hdr"><div class="bc">${F?`${ic('folder',14)}<span>Work</span><span style="color:var(--ph)">/</span><b>API design</b><span style="color:var(--ph)">${cnt} notes</span>`:`${ic('notes',14)}<b>All notes</b>`}</div><div class="chips">${ch}</div><div class="sp"></div><button class="btn gh">${ic('sort',14)}Updated${ic('chevd',12)}</button><div class="seg"><button class="${st.browser==='list'?'on':''}" data-a="view" data-v="list">${ic('list',13)}List</button><button class="${st.browser==='grid'?'on':''}" data-a="view" data-v="grid">${ic('grid',13)}Grid</button></div></div>`}
 function row(x,i,lk){const T0=T[x.t];return `<div class="nr${i===st.sel?' sel':''}" data-a="open" data-i="${i}" data-t="${x.t}"><div class="ti" style="${tint(T0.c)}">${ic(T0.i,14)}</div><div style="min-width:0"><div class="l1">${x.pin&&!lk?`<i class="pin">${ic('pin',12)}</i>`:''}<b>${x.n}</b>${lk?`<i class="lkg" title="Read-only">${ic('lock',11)}</i>`:''}<span>${x.w}</span></div><div class="pv2">${x.p}</div><div class="l3"><span class="pj"><span class="dot" style="background:${PJ[x.j]}"></span>${x.j}</span>${x.g.slice(0,3).map(g=>`<span class="tg">#${g}</span>`).join('')}</div></div></div>`}
-function thumb(t){const L=(y,w,c='rgba(235,235,235,.18)')=>`<rect x="16" y="${y}" width="${w}" height="5" rx="2.5" fill="${c}"/>`;
-const wrap=s=>`<svg viewBox="0 0 220 120">${s}</svg>`;
-if(t==='md')return wrap(`<rect x="16" y="14" width="90" height="8" rx="3" fill="#4da3f5" opacity=".7"/>`+L(34,180)+L(46,160)+L(58,172)+L(70,120)+`<rect x="16" y="86" width="188" height="22" rx="4" fill="rgba(235,235,235,.07)"/>`+L(94,100,'rgba(52,211,153,.5)'));
-if(t==='board')return wrap(`<g fill="none" stroke="#ebebeb" stroke-opacity=".6" stroke-width="1.5" stroke-linecap="round"><path d="M18 40q20-3 44 0 2 14 0 26-22 3-44 0-2-13 0-26z"/><path d="M92 40q22-3 46 0 2 14 0 26-24 3-46 0-2-13 0-26z"/><path d="M160 74q22-3 44 0 2 14 0 24-22 3-44 0-2-12 0-24z" stroke="#ec4899"/><path d="M64 53q12-2 26 0 M90 53l-6-4 M90 53l-6 4 M140 56q18 4 36 18 M176 74l-8-2 M176 74l-3-8"/></g><rect x="30" y="86" width="44" height="26" rx="2" fill="#fbbf24" opacity=".8" transform="rotate(-4 52 99)"/>`);
-if(t==='doc')return wrap(`<rect x="16" y="14" width="110" height="10" rx="3" fill="rgba(235,235,235,.5)"/>`+L(34,170)+`<rect x="16" y="52" width="9" height="9" rx="2.5" fill="none" stroke="#f59e0b" stroke-width="1.5"/><rect x="32" y="54" width="100" height="5" rx="2.5" fill="rgba(235,235,235,.2)"/><rect x="16" y="68" width="9" height="9" rx="2.5" fill="#f59e0b"/><rect x="32" y="70" width="80" height="5" rx="2.5" fill="rgba(235,235,235,.2)"/><rect x="16" y="84" width="9" height="9" rx="2.5" fill="none" stroke="#f59e0b" stroke-width="1.5"/><rect x="32" y="86" width="116" height="5" rx="2.5" fill="rgba(235,235,235,.2)"/><rect x="16" y="100" width="188" height="12" rx="3" fill="rgba(245,158,11,.14)"/>`);
-if(t==='db'){let s='<g stroke="rgba(235,235,235,.14)" fill="none"><rect x="14" y="14" width="192" height="94" rx="5"/><path d="M14 32H206 M14 52H206 M14 72H206 M14 90H206 M78 14V108 M130 14V108"/></g><rect x="14" y="14" width="192" height="18" rx="5" fill="rgba(235,235,235,.07)"/>';
-[[22,36,38],[22,56,30],[22,76,44],[22,94,26]].forEach(r=>s+=`<rect x="${r[0]}" y="${r[1]}" width="${r[2]}" height="5" rx="2.5" fill="rgba(235,235,235,.22)"/>`);
-[['#4da3f5',36],['#8b5cf6',56],['#4da3f5',76],['#f87171',94]].forEach(r=>s+=`<rect x="86" y="${r[1]-2}" width="30" height="9" rx="4.5" fill="${r[0]}" opacity=".5"/>`);return wrap(s)}
-return wrap(`<g fill="none" stroke="rgba(235,235,235,.3)" stroke-width="1.5"><path d="M82 34H108V82H132 M62 60V86"/></g><g fill="rgba(235,235,235,.05)" stroke="rgba(235,235,235,.35)"><rect x="18" y="16" width="64" height="40" rx="4"/><rect x="132" y="14" width="70" height="40" rx="4"/><rect x="132" y="70" width="70" height="38" rx="4"/><rect x="30" y="76" width="64" height="32" rx="4"/></g><g fill="#8b5cf6" opacity=".7"><rect x="18" y="16" width="64" height="10" rx="4"/><rect x="132" y="14" width="70" height="10" rx="4"/><rect x="132" y="70" width="70" height="10" rx="4"/><rect x="30" y="76" width="64" height="10" rx="4"/></g>`)}
-function card(x,i){const T0=T[x.t];return `<div class="card" data-a="open" data-i="${i}" data-t="${x.t}"><div class="th">${thumb(x.t)}</div><div class="cb"><b>${x.n}</b><div class="m"><span style="${tint(T0.c)};border-radius:4px;padding:0 5px;display:inline-flex;gap:4px;align-items:center">${ic(T0.i,11)}${T0.n}</span>${x.pin?`<i class="pin">${ic('pin',11)}</i>`:''}</div><div class="m2"><span class="pj"><span class="dot" style="background:${PJ[x.j]}"></span>${x.j}</span><span style="margin-left:auto">${x.w}</span></div></div></div>`}
-function browse(o={}){const fl=x=>(!o.lock||x.t==='md')&&(st.filter==='All'||T[x.t].n.startsWith(st.filter));const nm=NOTES.filter(x=>x.t==='md').length;
+/* thumbnails: scaled-down renders of each note's own content */
+const FF="'Comic Sans MS','Chalkboard SE',cursive",MONO="ui-monospace,Menlo,monospace";
+const tsv=s=>`<svg viewBox="0 0 240 150" preserveAspectRatio="xMidYMid slice">${s}</svg>`;
+const tt=(x,y,s,z,f,w,m,a)=>`<text x="${x}" y="${y}" font-size="${z}" fill="${f}" font-weight="${w||400}"${m?` font-family="${m}"`:''}${a?` text-anchor="${a}"`:''}>${s}</text>`;
+function pageT(lines,ac){let y=19,o='';const B='rgba(235,235,235,.62)',H='rgba(235,235,235,.92)';
+const ck=(x,yy,on)=>on?`<rect x="${x}" y="${yy-5.5}" width="6" height="6" rx="1.5" fill="${ac}"/><path d="M${x+1.3} ${yy-2.4}l1.5 1.6 2.4-3" fill="none" stroke="#0f0f0f" stroke-width="1"/>`:`<rect x="${x}" y="${yy-5.5}" width="6" height="6" rx="1.5" fill="none" stroke="${ac}" stroke-width="1"/>`;
+lines.forEach(l=>{const k=l[0],t=l[1];
+if(k==='h1'){o+=tt(14,y,t,10,H,700);y+=15}
+else if(k==='h2'){o+=tt(14,y,t,7.5,H,700);y+=11.5}
+else if(k==='p'){o+=tt(14,y,t,6,B);y+=9}
+else if(k==='b'){o+=`<circle cx="18" cy="${y-2}" r="1.1" fill="${B}"/>`+tt(24,y,t,6,B);y+=9}
+else if(k==='n'){o+=tt(16,y,t,6,B);y+=9}
+else if(k==='c'||k==='u'){o+=ck(14,y,k==='c')+tt(24,y,t,6,k==='c'?'rgba(235,235,235,.38)':B);y+=9.5}
+else if(k==='code'){o+=`<rect x="12" y="${y-6.5}" width="216" height="9" fill="rgba(235,235,235,.08)"/>`+tt(16,y-0.2,t,5.4,'#7ee0b0',400,MONO);y+=9}
+else if(k==='call'){o+=`<rect x="12" y="${y-7}" width="216" height="12" rx="3" fill="rgba(245,158,11,.16)"/><circle cx="20" cy="${y-1}" r="2.2" fill="${ac}"/>`+tt(27,y,t,6,'rgba(235,235,235,.8)');y+=16}
+else if(k==='t'){const hd=l[2];o+=`<path d="M14 ${y+3}H226" stroke="rgba(235,235,235,.14)" stroke-width=".7"/>`+tt(16,y,t[0],5.8,hd?H:B,hd?700:400)+tt(110,y,t[1],5.8,hd?H:B,hd?700:400)+tt(184,y,t[2],5.8,hd?H:B,hd?700:400);y+=9}
+else if(k==='hr'){o+=`<path d="M14 ${y-3}H226" stroke="rgba(235,235,235,.18)" stroke-width=".8"/>`;y+=6}
+else if(k==='g'){y+=t}});return tsv(o)}
+const TH_MD='#4da3f5',TH_DOC='#f59e0b';
+const mkB=()=>{let s=5;const r=()=>{s=(s*9301+49297)%233280;return (s/233280*2-1)*1.5};
+const K='rgba(235,235,235,.8)';
+return{box:(x,y,w,h,st=K,f='none')=>`<path d="M${x+r()},${y+r()} Q${x+w/2},${y+r()} ${x+w+r()},${y+r()} Q${x+w+r()},${y+h/2} ${x+w+r()},${y+h+r()} Q${x+w/2},${y+h+r()} ${x+r()},${y+h+r()} Q${x+r()},${y+h/2} ${x+r()},${y+r()}Z" fill="${f}" stroke="${st}" stroke-width="1.3" stroke-linejoin="round"/>`,
+dia:(cx,cy,w,h,st=K,f='none')=>`<path d="M${cx+r()},${cy-h/2+r()} L${cx+w/2+r()},${cy+r()} L${cx+r()},${cy+h/2+r()} L${cx-w/2+r()},${cy+r()}Z" fill="${f}" stroke="${st}" stroke-width="1.3" stroke-linejoin="round"/>`,
+arr:(a,b,c,d,st=K)=>{const an=Math.atan2(d-b,c-a),l=5,h=k=>`${c-l*Math.cos(an+k)},${d-l*Math.sin(an+k)}`;return `<path d="M${a},${b} Q${(a+c)/2+r()},${(b+d)/2+r()} ${c},${d} M${h(.5)} L${c},${d} L${h(-.5)}" fill="none" stroke="${st}" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>`},
+lab:(x,y,t,c=K,z=7)=>`<text x="${x}" y="${y}" font-size="${z}" fill="${c}" text-anchor="middle" font-family="${FF}">${t}</text>`}};
+function sqlT(tabs,rels){const bx=(t)=>{const h=11+t.r.length*8.5;return `<rect x="${t.x}" y="${t.y}" width="${t.w}" height="${h}" rx="2.5" fill="#141414" stroke="rgba(235,235,235,.28)" stroke-width=".8"/><path d="M${t.x} ${t.y+11}V${t.y+2.5}a2.5 2.5 0 012.5-2.5H${t.x+t.w-2.5}a2.5 2.5 0 012.5 2.5V${t.y+11}Z" fill="rgba(139,92,246,.45)"/>`+tt(t.x+4,t.y+8,t.n,6,'#ebebeb',700)+t.r.map((q,i)=>tt(t.x+4,t.y+19.5+i*8.5,q[0],5,'rgba(235,235,235,.72)',400,MONO)+(q[1]?tt(t.x+t.w-4,t.y+19.5+i*8.5,q[1],4.6,q[1]==='PK'?'#fbbf24':'#4da3f5',700,null,'end'):'')).join('')};
+return tsv(`<g fill="none" stroke="#4da3f5" stroke-opacity=".75" stroke-width="1.1">${rels.map(d=>`<path d="${d}"/>`).join('')}</g>`+tabs.map(bx).join(''))}
+const TH={
+'Rate limiting design':()=>pageT([['h1','Rate limiting design'],['h2','Goals'],['b','Protect the API gateway from bursts'],['b','Keep p99 overhead under 2 ms'],['b','Limits are per key, not per IP'],['h2','Algorithm'],['code','const tokens = await redis.get(key)'],['code','if (tokens &lt; 1) return "429"'],['g',5],['c','Draft limits'],['u','Review with platform']],TH_MD),
+'Incident 2041 postmortem':()=>pageT([['h1','Incident 2041 postmortem'],['p','Timeline: 09:12 alerts fired for 5xx spikes'],['p','Root cause: cache stampede after a deploy'],['h2','Follow up actions'],['b','Add jitter to cache expiry'],['b','Page the on-call engineer sooner'],['g',4],['c','Roll back the bad deploy'],['u','Write the runbook entry'],['u','Add a load test for the cache'],['code','SELECT count(*) FROM errors;']],TH_MD),
+'Auth token rotation':()=>pageT([['h1','Auth token rotation'],['p','Rotate refresh tokens on every use and keep a'],['p','30s grace window so retries do not log users out.'],['h2','Rollout'],['c','Add rotated_at column'],['u','Update the mobile SDK'],['u','Revoke the family on reuse'],['g',3],['code','POST /auth/refresh  -> new token pair'],['code','grace_ms = 30000']],TH_MD),
+'Q1 launch plan':()=>pageT([['h1','Q1 launch plan'],['p','We ship the public beta by week 6 and run'],['call','Heads up: rate limiter live before invites'],['c','Freeze the API surface'],['u','Write the migration guide'],['u','Recruit 20 beta teams'],['g',3],['t',['Milestone','Owner','Week'],1],['t',['API freeze','Mona','2']],['t',['Beta invites','Atlas','6']]],TH_DOC),
+'Beta rollout runbook':()=>pageT([['h1','Beta rollout runbook'],['p','Roll out in three waves and watch the error rate.'],['n','1. Invite wave A (20 teams)'],['n','2. Check dashboards for 24 hours'],['n','3. Open wave B (80 teams)'],['call','Rollback: disable the invite flag'],['t',['Wave','Teams','Day'],1],['t',['A','20','1']],['t',['B','80','3']],['t',['C','200','6']],['g',3],['p','Owner on call: Atlas']],TH_DOC),
+'Onboarding guide':()=>pageT([['h1','Onboarding guide'],['p','First week checklist for new engineers'],['g',3],['c','Get laptop and accounts'],['c','Read the architecture notes'],['u','Ship a first small fix'],['u','Meet your on-call buddy'],['u','Join the team channel'],['hr'],['g',3],['h2','Questions?'],['p','Ask your buddy or post in the team channel.']],TH_DOC),
+'Gateway architecture sketch':()=>{const b=mkB();return tsv(`<g transform="translate(24 8)">`+b.box(2,46,44,26)+b.lab(24,63,'Client')+b.box(62,46,56,26,'#4da3f5','rgba(77,163,245,.14)')+b.lab(90,63,'API gateway','#9ccbfa')+b.box(134,46,56,26,'#4da3f5','rgba(77,163,245,.14)')+b.lab(162,63,'Rate limiter','#9ccbfa')+b.box(134,104,56,26,'#f87171','rgba(248,113,113,.14)')+b.lab(162,121,'Redis','#fca5a5')+b.arr(47,59,61,59)+b.arr(119,59,133,59)+b.arr(162,73,162,103)+b.arr(134,70,108,100,'#f87171')+b.lab(112,92,'429','#fca5a5',6.5)+b.lab(182,92,'INCR + TTL','rgba(235,235,235,.8)',6)+`<g transform="rotate(-3 50 118)"><rect x="12" y="102" width="76" height="32" rx="1.5" fill="#fbbf24"/>${b.lab(50,115,'Burst: 20 req/s','#2b2000',6.5)}${b.lab(50,126,'refill 5/s per key','#2b2000',6.5)}</g></g>`)},
+'Retry flow whiteboard':()=>{const b=mkB();return tsv(b.box(10,22,48,24)+b.lab(34,38,'Send')+b.arr(59,34,82,34)+b.dia(108,34,50,36,'#ec4899','rgba(236,72,153,.12)')+b.lab(108,37,'OK?','#f9a8d4')+b.arr(134,34,164,34)+b.lab(148,29,'yes','rgba(235,235,235,.7)',6)+b.box(166,22,46,24,'#34d399','rgba(52,211,153,.12)')+b.lab(189,38,'Done','#6ee7b7')+b.arr(108,53,108,84)+b.lab(98,72,'no','rgba(235,235,235,.7)',6)+b.box(76,86,64,26)+b.lab(108,96,'Wait',undefined,6.5)+b.lab(108,106,'backoff + jitter','rgba(235,235,235,.7)',5.5)+`<path d="M76 99C48 99 28 90 32 52" fill="none" stroke="rgba(235,235,235,.8)" stroke-width="1.3" stroke-linecap="round"/><path d="M28.5 57L32 48L36 56" fill="none" stroke="rgba(235,235,235,.8)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>`+b.arr(141,99,168,99,'#f87171')+b.lab(154,93,'max 5','#fca5a5',5.5)+b.box(170,86,48,26,'#f87171','rgba(248,113,113,.14)')+b.lab(194,103,'DLQ','#fca5a5')+b.lab(22,64,'retry','rgba(235,235,235,.6)',5.5))},
+'Workspace schema':()=>sqlT([{n:'orgs',x:14,y:12,w:82,r:[['id','PK'],['name'],['created_at']]},{n:'users',x:144,y:12,w:82,r:[['id','PK'],['email'],['name'],['org_id','FK']]},{n:'projects',x:14,y:88,w:82,r:[['id','PK'],['org_id','FK'],['price'],['name']]},{n:'memberships',x:144,y:88,w:82,r:[['user_id','PK'],['org_id','PK'],['role']]}],['M55 48V88','M144 30H96','M185 57V88','M144 112H120V40H96']),
+'Billing schema v2':()=>sqlT([{n:'customers',x:8,y:12,w:66,r:[['id','PK'],['email'],['plan']]},{n:'invoices',x:88,y:12,w:66,r:[['id','PK'],['customer_id','FK'],['total'],['status']]},{n:'line_items',x:168,y:12,w:66,r:[['id','PK'],['invoice_id','FK'],['sku'],['qty']]},{n:'payments',x:88,y:90,w:66,r:[['id','PK'],['invoice_id','FK'],['paid_at']]},{n:'tax_rates',x:8,y:90,w:66,r:[['code','PK'],['rate'],['region']]}],['M74 30H88','M154 30H168','M121 57V90'])};
+const PHB=`<path d="${P.board}"/>`;
+function thumb(x){if(x.ph)return `<svg viewBox="0 0 240 150" preserveAspectRatio="xMidYMid slice"><defs><pattern id="phpat" width="10" height="10" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><path d="M0 0V10" stroke="rgba(235,235,235,.05)" stroke-width="3"/></pattern></defs><rect width="240" height="150" fill="url(#phpat)"/><g transform="translate(104 48) scale(1.4)" fill="none" stroke="rgba(236,72,153,.55)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${PHB}</g><text x="120" y="108" font-size="7" fill="rgba(235,235,235,.45)" text-anchor="middle">Generating preview...</text></svg>`;return (TH[x.n]||(()=>''))()}
+function card(x,i){const T0=T[x.t];return `<div class="card" data-a="open" data-i="${i}" data-t="${x.t}"><div class="th">${thumb(x)}</div><div class="cb"><b>${x.n}</b><div class="m"><span style="${tint(T0.c)};border-radius:4px;padding:0 5px;display:inline-flex;gap:4px;align-items:center">${ic(T0.i,11)}${T0.n}</span>${x.pin?`<i class="pin">${ic('pin',11)}</i>`:''}</div><div class="m2"><span class="pj"><span class="dot" style="background:${PJ[x.j]}"></span>${x.j}</span><span style="margin-left:auto">${x.w}</span></div></div></div>`}
+function browse(o={}){const FO=st.screen==='browse'?st.folder:null;const fl=x=>(!FO||x.f===FO)&&(!o.lock||x.t==='md')&&(st.filter==='All'||T[x.t].n.startsWith(st.filter));const nm=NOTES.filter(x=>x.t==='md').length;
 let b;if(st.browser==='list')b=`<div class="split${st.pane?' open':''}"><div class="lcol">${NOTES.map((x,i)=>fl(x)?row(x,i,o.lock):'').join('')}</div><div class="rpane">${mdNote('preview',{emb:1,lock:o.lock})}</div></div>`;else b=`<div class="grid">${NOTES.map((x,i)=>fl(x)?card(x,i):'').join('')}</div>`;
 return (o.lock?`<div class="mbn"><div class="r">${ic('warn',16)}<span>Notes could not be upgraded. Your notes are safe and shown read-only.</span><button class="btn wnb">Retry</button><button class="btn">Show backup</button></div><div class="d">Verification failed: ${nm} notes before, ${nm-1} after. Nothing was changed. Backup: zptah.db.pre-notes-v2-20261207-091532.bak</div></div>`:'')+header()+b}
 const empty=()=>header()+`<div class="emp"><div class="big">${ic('notes',26)}</div><b>No notes yet</b><p>Create a note or import Markdown files.</p><div class="btns"><button class="btn ac">${ic('plus',14)}New note</button><button class="btn">${ic('imp',14)}Import...</button></div></div>`;
@@ -432,7 +446,7 @@ function loading(){const w=[62,48,70,55,66,44],sr=w.map(x=>`<div class="skr"><di
 const pw=[100,94,97,60,100,88,72].map(x=>`<div class="sk" style="height:10px;width:${x}%"></div>`).join('');
 return header()+`<div class="split"><div class="lcol">${sr}</div><div class="rpane"><div class="skp"><div class="sk" style="height:18px;width:30%"></div><div class="sk" style="height:26px;width:55%;margin-top:6px"></div><div class="sk" style="height:12px;width:40%;margin-bottom:14px"></div>${pw}</div></div></div>`}
 const errorv=()=>header()+`<div class="errw"><div class="errc"><div class="eh">${ic('warn',18)}Notes could not be loaded</div><code>database is locked (retrying stopped after 3 attempts)</code><div class="btns"><button class="btn ac">Retry</button><button class="btn">Copy details</button></div></div></div>`;
-function trash(){const it=[['md','Old retry notes','Draft of the retry policy before the whiteboard'],['doc','Draft pricing page','Plans, limits and the comparison table'],['db','Vendor shortlist','4 rows - Price, Region, Support tier'],['sql','Legacy billing schema','3 tables, 2 relations']];it.unshift(['board','Retry flow whiteboard','Exponential backoff with jitter, dead letter queue','Deleted just now']);
+function trash(){const it=[['md','Old retry notes','Draft of the retry policy before the whiteboard'],['doc','Draft pricing page','Plans, limits and the comparison table'],['md','Vendor shortlist','4 vendors - price, region, support tier'],['sql','Legacy billing schema','3 tables, 2 relations']];it.unshift(['board','Retry flow whiteboard','Exponential backoff with jitter, dead letter queue','Deleted just now']);
 return `<div class="hdr"><div class="bc">${ic('trash',14)}<b>Trash</b></div><span>- items are deleted forever after 30 days</span><div class="sp"></div><button class="btn gh dgh">Empty Trash</button></div><div class="trl">${it.map(x=>`<div class="trr"><div class="ti" style="${tint(T[x[0]].c)}">${ic(T[x[0]].i,14)}</div><div class="tx"><b>${x[1]}</b><span>${x[2]}</span></div><span class="dl">${x[3]||'Deleted 2d ago'}</span><button class="btn">${ic('undo',13)}Restore</button><button class="btn gh dgh">Delete forever</button></div>`).join('')}</div><div class="toast"><span>Moved 'Retry flow whiteboard' to Trash</span><button>Undo</button></div>`}
 const importDlg=()=>`<div class="scrim"><div class="dlg"><h3><i>${ic('warn',16)}</i>Import finished with problems</h3><p>12 of 14 files imported</p><div class="ff"><i>${ic('x',13)}</i><span class="mono">notes/huge.md</span><span>- larger than 1 MB</span></div><div class="ff"><i>${ic('x',13)}</i><span class="mono">notes/bad.md</span><span>- not valid UTF-8</span></div><div class="btns"><button class="btn">Copy report</button><button class="btn pri" data-a="go" data-v="list">Done</button></div></div></div>`;
 /* markdown note */
@@ -458,7 +472,7 @@ const SRC=`<span class="h"># Rate limiting design</span>
 <span class="k">- [ ]</span> Review with platform`;
 const PV=`<h1>Rate limiting design</h1><h2>Goals</h2><ul><li>Protect the <b>API gateway</b> from bursts</li><li>Keep p99 overhead under 2 ms</li><li>Limits are per key, not per IP</li></ul><h2>Algorithm</h2><pre>const tokens = await redis.get(key)
 if (tokens &lt; 1) return "429"</pre><table><tr><th>Plan</th><th>Burst</th><th>Refill</th></tr><tr><td>Free</td><td>20</td><td>5/s</td></tr><tr><td>Pro</td><td>100</td><td>25/s</td></tr></table><div class="ck"><span class="cbx on">${ic('check',10)}</span>Draft limits</div><div class="ck"><span class="cbx"></span>Review with platform</div>`;
-const HD={md:{ti:'Rate limiting design',pj:'billing-api',tg:['api','infra','design'],rev:14,up:'3m ago'},board:{ti:'Gateway architecture sketch',pj:'zptah',tg:['diagram','api','gateway'],rev:22,up:'5s ago'},doc:{ti:'Q1 launch plan',pj:'website',tg:['planning','launch','beta'],rev:31,up:'2d ago'},db:{ti:'Launch tracker',pj:'website',tg:['launch','tracker','beta'],rev:8,up:'4h ago'},sql:{ti:'Workspace schema',pj:'zptah',tg:['schema','postgres','er'],rev:6,up:'2d ago'}};
+const HD={md:{ti:'Rate limiting design',pj:'billing-api',tg:['api','infra','design'],rev:14,up:'3m ago'},board:{ti:'Gateway architecture sketch',pj:'zptah',tg:['diagram','api','gateway'],rev:22,up:'5s ago'},doc:{ti:'Q1 launch plan',pj:'website',tg:['planning','launch','beta'],rev:31,up:'2d ago'},sql:{ti:'Workspace schema',pj:'zptah',tg:['schema','postgres','er'],rev:6,up:'2d ago'}};
 function uh(t,o={}){const h=HD[t],T0=T[t],c=o.c,sep=`<span style="color:var(--ph)">/</span>`;
 const back=o.emb?`<button class="btn gh ic nbk" data-a="npback" title="Back to list">${ic('back',15)}</button>`:`<button class="btn gh ic" data-a="back" title="Back">${ic('back',15)}</button>`;
 const bc=o.emb?'':`<div class="bcn">Work${sep}API design${c?sep:''}</div>`;
@@ -480,7 +494,7 @@ return `<div class="note" data-mode="${mode}">${uh('md',{emb:o.emb,conf:o.conf,l
 let sd=7;const rn=()=>{sd=(sd*9301+49297)%233280;return sd/233280*5-2.5};
 const wob=(x,y,w,h,f='none',s='#ebebeb')=>{const r=rn;return `<path d="M${x+r()},${y+r()} Q${x+w/2},${y+r()} ${x+w+r()},${y+r()} Q${x+w+r()},${y+h/2} ${x+w+r()},${y+h+r()} Q${x+w/2},${y+h+r()} ${x+r()},${y+h+r()} Q${x+r()},${y+h/2} ${x+r()},${y+r()}Z" fill="${f}" stroke="${s}" stroke-width="2" stroke-linejoin="round"/>`};
 const arw=(a,b,c,d,s='#ebebeb')=>{const an=Math.atan2(d-b,c-a),l=11;const h=k=>`${c-l*Math.cos(an+k)},${d-l*Math.sin(an+k)}`;return `<path d="M${a},${b} Q${(a+c)/2+rn()},${(b+d)/2+rn()} ${c},${d} M${h(.45)} L${c},${d} L${h(-.45)}" fill="none" stroke="${s}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>`};
-const txt=(x,y,s,c='#ebebeb',z=18)=>`<text x="${x}" y="${y}" fill="${c}" font-size="${z}" text-anchor="middle" font-family="'Segoe Print','Bradley Hand','Marker Felt',ui-rounded,cursive">${s}</text>`;
+const txt=(x,y,s,c='#ebebeb',z=18)=>`<text x="${x}" y="${y}" fill="${c}" font-size="${z}" text-anchor="middle" font-family="'Comic Sans MS','Chalkboard SE',cursive">${s}</text>`;
 function board(){sd=7;const hs=[[560,190],[655,190],[750,190],[560,230],[750,230],[560,270],[655,270],[750,270]].map(p=>`<rect x="${p[0]-4}" y="${p[1]-4}" width="8" height="8" rx="2" fill="#0f0f0f" stroke="#4da3f5" stroke-width="1.5"/>`).join('');
 const sw=['#ebebeb','#f87171','#34d399','#4da3f5','#fbbf24'].map((c,i)=>`<s style="background:${c}" class="${i?'':'on'}"></s>`).join('');
 const bg=['transparent','rgba(248,113,113,.4)','rgba(52,211,153,.4)','rgba(77,163,245,.4)','rgba(251,191,36,.4)'].map((c,i)=>`<s style="background:${c}" class="${i===3?'on':''}"></s>`).join('');
@@ -510,17 +524,6 @@ return uh('doc')+`<div class="dscroll"><div class="page"><div class="emoji">${ic
 <div class="blk"><table class="dtbl"><tr><th>Milestone</th><th>Owner</th><th>Week</th></tr><tr><td>API freeze</td><td>Mona</td><td>2</td></tr><tr><td>Beta invites</td><td>Atlas</td><td>6</td></tr></table></div>
 <div class="blk"><hr style="border:0;border-top:1px solid rgba(235,235,235,.12);margin:10px 0"></div>
 </div></div></div>`}
-/* database */
-const ST={'Backlog':'#9a9a9a','In progress':'#4da3f5','In review':'#8b5cf6','Blocked':'#f87171'};
-const ROWS=[['Freeze API surface','In progress','Mona','Dec 9',5,0,'zptah.app/api'],['Write migration guide','Backlog','Atlas','Dec 10',3,0,'zptah.app/docs'],['Pricing page copy','In review','Lin','Dec 12',2,0,'zptah.app/pricing'],['Beta invite emails','In progress','Atlas','Dec 14',8,0,'zptah.app/beta'],['Status page setup','Blocked','Omar','Dec 16',1,0,'status.zptah.app'],['Load test report','In review','Mona','Dec 18',5,0,'zptah.app/perf'],['Telemetry opt-in','Backlog','Lin','Dec 21',6,0,'zptah.app/privacy'],['Launch retro','Backlog','Omar','Dec 28',4,0,'zptah.app/retro']];
-function dbv(){const th=[['type','Name'],['sel','Status'],['type','Owner'],['today','Due'],['hash','Estimate'],['cbx','Done'],['link','Link']];
-const ft=[['type','Text'],['hash','Number'],['sel','Select'],['multi','Multi-select'],['today','Date'],['cbx','Checkbox'],['link','URL'],['ref','Relation'],['formula','Formula']];
-return uh('db')+`<div class="vt"><div class="t on">${ic('tbl',14)}Table</div><div class="t">${ic('board',14)}Board</div><div class="t">${ic('list',14)}List</div><div class="t" style="color:var(--ph)">${ic('plus',13)}View</div></div>
-<div class="tools"><span class="fch">${ic('filter',13)}Done is unchecked</span><span class="fch" style="background:var(--chip);color:var(--tx2);border-color:var(--bd)">${ic('sort',13)}Due ascending</span><div class="sp"></div><div class="srch" style="width:150px">${ic('search',13)}<span>Search</span></div><button class="btn">${ic('imp',14)}Import CSV</button><button class="btn ac">${ic('plus',14)}New</button></div>
-<div class="twrap"><div class="tr h">${th.map((h,i)=>`<div class="${i===4?'num':''}">${ic(h[0],13)}${h[1]}</div>`).join('')}<div style="justify-content:center;color:var(--tx);background:var(--hov)">${ic('plus',14)}</div></div>
-${ROWS.map(r=>`<div class="tr"><div style="color:var(--tx);font-weight:500">${r[0]}</div><div><span class="pill" style="background:${ST[r[1]]}26;color:${ST[r[1]]}"><span class="dot" style="background:${ST[r[1]]};width:6px;height:6px;border-radius:50%"></span>${r[1]}</span></div><div><span class="av" style="width:16px;height:16px;font-size:8px">${r[2][0]}</span>${r[2]}</div><div>${r[3]}</div><div class="num">${r[4]}</div><div><span class="cbx${r[5]?' on':''}">${r[5]?ic('check',10):''}</span></div><div class="lk">${r[6]}</div><div></div></div>`).join('')}
-<div class="tr f"><div>Count <b>8</b></div><div></div><div></div><div></div><div class="num">Sum <b>34</b></div><div></div><div></div><div></div></div>
-<div class="ftd"><div class="sh">Field type</div>${ft.map(f=>`<div class="pi${f[1]==='Relation'||f[1]==='Formula'?' dis':''}"><i>${ic(f[0],14)}</i><b style="font-weight:500">${f[1]}</b>${f[1]==='Relation'||f[1]==='Formula'?'<span class="later">later</span>':''}</div>`).join('')}</div></div>`}
 /* sql */
 const SQL=['-- zptah workspace schema','','CREATE TABLE orgs (','  id uuid PRIMARY KEY,','  name text NOT NULL,','  created_at timestamptz',');','','CREATE TABLE users (','  id uuid PRIMARY KEY,','  email citext NOT NULL,','  name text,','  org_id uuid REFERENCES orgs (id)',');','','CREATE TABLE projects (','  id uuid PRIMARY KEY,','  org_id uuid NOT NULL REFERENCES orgs (id),','  price money_cents,','  name text NOT NULL',');','','CREATE TABLE memberships (','  user_id uuid REFERENCES users (id),','  org_id uuid REFERENCES orgs (id),','  role text NOT NULL,','  PRIMARY KEY (user_id, org_id)',');','','CREATE TABLE audit_log (','  id uuid PRIMARY KEY,','  at timestamptz;'];
 function hl(l){if(/^\s*--/.test(l))return `<span class="cm">${l}</span>`;return l.replace(/\b(CREATE TABLE|PRIMARY KEY|REFERENCES|NOT NULL)\b/g,'<span class="kw">$1</span>').replace(/\b(uuid|text|timestamptz|citext|money_cents)\b/g,'<span class="ty">$1</span>').replace(/^(<span class="kw">CREATE TABLE<\/span> )(\w+)/,'$1<span class="tb2">$2</span>')}
@@ -534,7 +537,7 @@ const edges=E.map(e=>`<path d="${e[0]} ${bar(...e[1])} ${crow(...e[2])}" fill="n
 return uh('sql',{c:1})+`<div class="sqtb"><div class="sel2">PostgreSQL${ic('chevd',12)}</div><button class="btn ic" title="Auto layout">${ic('ref',14)}</button><button class="btn ic" title="Fit">${ic('fit',14)}</button><div class="sp"></div><button class="btn">${ic('exp',14)}Export SVG</button><button class="btn">${ic('exp',14)}Export .sql</button></div>`+
 `<div class="sqw"><div class="sqe">${lines.map((l,i)=>`<div><span class="ln">${i+1}</span><span class="${i===ei?'sq':i===ni?'nt':''}">${hl(l)}</span></div>`).join('')}</div><div class="sqc"><div class="cv"><svg class="bd" viewBox="0 0 620 470" preserveAspectRatio="xMidYMid meet" font-family="var(--ui)">${edges}${TB.map(card).join('')}</svg></div><div class="stat"><span>4 tables, 4 relations - 1 error, 1 note</span><span class="inf">${ic('info',13)}line ${ni+1}: custom type 'money_cents' kept as written</span><span class="err">${ic('warn',13)}line ${ei+1}: expected ')' after column list - statement skipped, other tables still shown</span></div></div></div>`}
 /* render */
-const SCR={browse,md:()=>mdNote('split'),conflict:()=>mdNote('split',{conf:1}),board,doc,db:dbv,sql:sqlv,empty,loading,error:errorv,trash,importerr:()=>browse(),migerr:()=>browse({lock:1})};
+const SCR={browse,md:()=>mdNote('split'),conflict:()=>mdNote('split',{conf:1}),board,doc,sql:sqlv,empty,loading,error:errorv,trash,importerr:()=>browse(),migerr:()=>browse({lock:1})};
 function render(){const m=document.getElementById('main'),S=st.screen;m.innerHTML=SCR[S]();hyd(m);
 renderTree();hyd(document.getElementById('tree'));document.getElementById('pop').classList.toggle('on',st.menu);
 document.querySelector('.win').classList.toggle('nrw',st.nrw);document.getElementById('ns').classList.toggle('open',st.sbo);
@@ -543,18 +546,20 @@ const lk=S==='migerr';const nm=NOTES.filter(x=>x.t==='md').length;if(lk){documen
 const md=document.getElementById('modal');md.innerHTML=S==='importerr'?importDlg():'';hyd(md);
 document.querySelectorAll('#strip button').forEach(b=>b.classList.toggle('on',b.dataset.v===st.cur))}
 function go(v,keep){if(!keep)st.nrw=(v==='narrow');st.menu=false;st.pane=0;st.sbo=false;if(v==='narrow')v='list';
-if(v==='list'||v==='grid'){st.browser=v;st.screen='browse';st.cur=st.nrw?'narrow':v}else if(v==='new'){st.screen='browse';st.menu=true;st.cur='new'}else{st.screen=v;st.cur=v}render()}
-const SB=[['list','List'],['grid','Grid'],['new','New menu'],['md','Markdown note'],['board','Board'],['doc','Document'],['db','Database'],['sql','SQL diagram'],['conflict','Conflict'],['empty','Empty'],['loading','Loading'],['error','Load error'],['trash','Trash'],['importerr','Import error'],['migerr','Migration error'],['narrow','Narrow window']];
+if(v==='list'||v==='grid'){st.browser=v;st.folder=v==='grid'?'api':null;st.screen='browse';st.cur=st.nrw?'narrow':v}else if(v==='new'){st.screen='browse';st.menu=true;st.cur='new'}else{st.screen=v;st.cur=v}render()}
+const SB=[['list','List'],['grid','Grid'],['new','New menu'],['md','Markdown note'],['board','Board'],['doc','Document'],['sql','SQL diagram'],['conflict','Conflict'],['empty','Empty'],['loading','Loading'],['error','Load error'],['trash','Trash'],['importerr','Import error'],['migerr','Migration error'],['narrow','Narrow window']];
 document.getElementById('strip').insertAdjacentHTML('beforeend',SB.map(b=>`<button data-v="${b[0]}" data-a="go">${b[1]}</button>`).join('')+'<span class="note2">Shows the final state after all 4 phases</span>');
 document.addEventListener('click',e=>{const a=e.target.closest('[data-a]');if(!a)return;const k=a.dataset.a;
 if(k==='go'){go(a.dataset.v==='md'&&a.closest('#pop')?'md':a.dataset.v,!a.closest('#strip'))}
 else if(k==='menu'){st.menu=!st.menu;st.screen='browse';st.cur=st.menu?'new':st.browser;render()}
-else if(k==='back'){go(st.browser,true)}
+else if(k==='back'){st.screen='browse';st.menu=false;st.pane=0;st.cur=st.nrw?'narrow':st.browser;render()}
+else if(k==='view'){st.browser=a.dataset.v;st.pane=0;st.cur=st.nrw?'narrow':st.browser;render()}
+else if(k==='all'){st.folder=null;st.browser='list';st.screen='browse';st.menu=false;st.pane=0;st.cur=st.nrw?'narrow':'list';render()}
 else if(k==='npback'){st.pane=0;render()}
 else if(k==='sbt'){st.sbo=!st.sbo;render()}
 else if(k==='rev'){st.rev=!st.rev;render()}
 else if(k==='open'){const i=+a.dataset.i,t=a.dataset.t;if(t==='md'&&st.browser==='list'){st.sel=i;st.pane=1;render()}else go(t==='md'?'md':t,true)}
-else if(k==='fold'){const f=findF(TREE,a.dataset.id);if(f.k){f.o=!f.o;renderTree();hyd(document.getElementById('tree'))}}
+else if(k==='fold'){const f=findF(TREE,a.dataset.id);if(f.id==='api'){st.folder='api';st.browser='grid';st.screen='browse';st.menu=false;st.pane=0;st.cur=st.nrw?'narrow':'grid';render()}else if(f.k){f.o=!f.o;renderTree();hyd(document.getElementById('tree'))}}
 else if(k==='filt'){st.filter=a.dataset.v;render()}
 else if(k==='mode'){const n=a.closest('.note');n.dataset.mode=a.dataset.v;a.parentNode.querySelectorAll('button').forEach(b=>b.classList.toggle('on',b===a))}});
 renderTree();renderPop();hyd(document);render();
