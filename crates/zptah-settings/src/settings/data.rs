@@ -25,6 +25,16 @@ pub(super) struct McpServer {
     /// The server exists in the CLI login but not in the account the page shows.
     pub only_cli: bool,
 }
+impl McpServer {
+    /// The Claude Code plugin that provides this server, if any. Such a server is read-only here.
+    pub fn plugin(&self) -> Option<&str> {
+        if self.provider == "claude" {
+            monocode_core::mcp::plugin_of(&self.name)
+        } else {
+            None
+        }
+    }
+}
 #[derive(Default)]
 pub(super) struct Discovery {
     pub binaries: Vec<(Kind, Option<PathBuf>)>,
@@ -49,8 +59,13 @@ pub(super) struct ResultTrees {
     pub error: Option<String>,
 }
 /// `account` is the Claude account whose servers are listed (the one sessions use, or the one the
-/// page selector chose); `None` reads the CLI login's config.
-pub(super) fn discover(cwd: &str, account: Option<&monocode_core::accounts::Profile>) -> Discovery {
+/// page selector chose); `None` reads the CLI login's config. `codex_home` is the selected Codex
+/// account's home; `None` reads the app's own `CODEX_HOME` / `~/.codex`.
+pub(super) fn discover(
+    cwd: &str,
+    account: Option<&monocode_core::accounts::Profile>,
+    codex_home: Option<&std::path::Path>,
+) -> Discovery {
     let mut data = Discovery {
         binaries: Kind::ALL
             .into_iter()
@@ -73,7 +88,7 @@ pub(super) fn discover(cwd: &str, account: Option<&monocode_core::accounts::Prof
             }
         })
         .collect();
-    match monocode_core::mcp::mcp_discover_for(cwd.into(), account) {
+    match monocode_core::mcp::mcp_discover_for(cwd.into(), account, codex_home) {
         Ok(servers) => {
             data.mcp = servers
                 .into_iter()

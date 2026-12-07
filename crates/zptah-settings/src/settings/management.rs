@@ -339,6 +339,7 @@ impl SettingsView {
     }
     pub(super) fn submit_management(&mut self, cx: &mut Context<Self>) {
         let account = self.mcp_profile(cx);
+        let codex_home = self.mcp_codex_home(cx);
         let Some(editor) = &mut self.management else {
             return;
         };
@@ -402,6 +403,7 @@ impl SettingsView {
                     name,
                     body,
                     account.as_ref(),
+                    codex_home.as_deref(),
                 ),
                 Target::Skill => {
                     monocode_core::skills::create_blank(&cwd, &name, scope == "user").map(|_| ())
