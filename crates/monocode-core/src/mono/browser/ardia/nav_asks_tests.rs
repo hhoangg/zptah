@@ -981,3 +981,69 @@ fn at_full_auto_a_plain_reload_or_back_to_a_get_page_is_answered_by_the_level() 
     assert!(b.cards().is_empty(), "{:?}", b.cards());
     assert_eq!(b.r.runner.count("back"), 1);
 }
+
+#[test]
+fn at_full_auto_a_reload_into_a_query_routed_checkout_or_password_change_shows_a_card() {
+    for (answer_url, category) in [
+        (
+            "https://shop.example/index.php?route=checkout/confirm",
+            Category::Payment,
+        ),
+        (
+            "https://shop.example/index.php?action=pay",
+            Category::Payment,
+        ),
+        (
+            "https://shop.example/index.php?route=account/password",
+            Category::AccountSecurity,
+        ),
+    ] {
+        let a = full_auto_after_a_post("https://shop.example/form", answer_url);
+        a.answer(Some(UserAnswer::Deny));
+        let (error, text) = a.call("browser_reload", json!({}));
+        assert!(error && text.contains("Denied"), "{answer_url}: {text}");
+        let cards = a.cards();
+        assert_eq!(cards.len(), 1, "{answer_url}");
+        assert!(categories(&cards[0]).contains(&category), "{answer_url}");
+        assert_eq!(a.r.runner.count("reload"), 0);
+    }
+}
+
+#[test]
+fn at_full_auto_a_reload_into_a_post_follows_the_users_browser_rules() {
+    let with_rule = |rule: &str| {
+        let mut a = full_auto_after_a_post("https://form.example/form", ANSWER);
+        a.cfg.rules = crate::mono::browser::soul_rules::parse(&format!(
+            "## Browser rules\n```browser-rules\n{rule}\n```\n"
+        ));
+        a.configure(vec![a.path("home/proj")]);
+        a.answer(Some(UserAnswer::Deny));
+        a
+    };
+    // An ask rule for the answer's site keeps the ordinary resubmission asking.
+    let a = with_rule("ask: any action on shop.example");
+    let (error, text) = a.call("browser_reload", json!({}));
+    assert!(error && text.contains("Denied"), "{text}");
+    assert_eq!(a.cards().len(), 1);
+    assert!(categories(&a.cards()[0]).contains(&Category::SoulRule));
+    assert_eq!(a.r.runner.count("reload"), 0);
+    // A block rule refuses it without a card.
+    let b = with_rule("block: any action on shop.example");
+    let (error, text) = b.call("browser_reload", json!({}));
+    assert!(
+        error && text.contains("blocked by your browser rules"),
+        "{text}"
+    );
+    assert!(b.cards().is_empty());
+    assert_eq!(b.r.runner.count("reload"), 0);
+}
+
+#[test]
+fn at_full_auto_a_reload_into_a_post_after_an_injection_shows_a_card() {
+    let a = full_auto_after_a_post("https://shop.example/form", ANSWER);
+    a.up.injection_found(0);
+    a.answer(Some(UserAnswer::Deny));
+    let (error, text) = a.call("browser_reload", json!({}));
+    assert!(error && text.contains("Denied"), "{text}");
+    assert!(categories(&a.cards()[0]).contains(&Category::Injection));
+}

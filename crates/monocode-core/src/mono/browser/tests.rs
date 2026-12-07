@@ -675,7 +675,8 @@ fn the_levels_have_clear_names_ids_and_distinct_explanations() {
         "A payment, a card number, a banking or payment site",
         "a change to a password, two-step verification or account recovery",
         "taking over your own open browser tab",
-        "deleting and saving a flow run without asking you",
+        "deleting and saving a new flow run without asking you",
+        "replacing a flow you saved",
         "sending a form again (reloading, or going back or forward onto the page a form answered) unless that page looks like an order, checkout, payment, booking or purchase",
         "sending a form again on an order, checkout, payment, booking, purchase, banking or account-security page",
         "every save is logged",
@@ -690,6 +691,7 @@ fn the_levels_have_clear_names_ids_and_distinct_explanations() {
     for needle in [
         "two-step verification",
         "your own open tab",
+        "replacing a saved flow",
         "saving a flow or sending a form again",
         "sending a form again on an order, checkout, payment, booking, purchase, banking or account-security page",
         "banking sites",

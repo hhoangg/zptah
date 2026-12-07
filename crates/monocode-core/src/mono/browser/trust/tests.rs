@@ -1505,6 +1505,12 @@ fn a_flow_save_is_answered_at_full_auto_and_asks_at_act() {
             "{level:?}"
         );
     }
+    // A save that replaces a flow of the same name and site still asks at Full auto.
+    let mut replacing = flow_save_facts(None);
+    if let super::super::copy::ActionDesc::FlowSave { replaces, .. } = &mut replacing.action {
+        *replaces = true;
+    }
+    assert!(!BrowserLevel::FullAuto.answers_itself(&ev.categories, &replacing, ev.tier));
     // A save on a banking site, or one carrying a kept category, still asks at Full auto.
     let bank = flow_save_facts(Some(super::super::risk::signals::SiteCategory::Banking));
     assert!(!BrowserLevel::FullAuto.answers_itself(&ev.categories, &bank, ev.tier));
@@ -1584,6 +1590,18 @@ fn a_form_sent_again_on_an_order_payment_or_security_page_still_asks_at_full_aut
         ("https://shop.example/cart", Category::Payment),
         ("https://shop.example/confirm-purchase", Category::Payment),
         ("https://shop.vn/don-hang/xac-nhan", Category::Payment),
+        (
+            "https://shop.example/index.php?route=checkout/confirm",
+            Category::Payment,
+        ),
+        (
+            "https://shop.example/index.php?action=pay",
+            Category::Payment,
+        ),
+        (
+            "https://shop.example/index.php?route=account/password",
+            Category::AccountSecurity,
+        ),
         (
             "https://accounts.example/security/2fa",
             Category::AccountSecurity,

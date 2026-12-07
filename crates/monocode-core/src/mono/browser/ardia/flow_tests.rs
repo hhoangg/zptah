@@ -12,7 +12,7 @@ use super::tests::*;
 use super::upstream::flow_model::{self as model, StepKind};
 use super::upstream::*;
 use crate::mono::browser::copy::{ActionDesc, Lang};
-use crate::mono::browser::gate::{Gate, Origins, Policy, Verdict};
+use crate::mono::browser::gate::{Gate, Origins, Policy, Upstream, Verdict};
 use crate::mono::browser::risk::Category;
 use crate::mono::browser::trust::approval::UserAnswer;
 use crate::mono::browser::BrowserLevel;
@@ -1561,4 +1561,90 @@ fn the_flow_kinds_are_read_from_their_commands() {
         SITE
     )
     .is_err());
+}
+
+/// Full auto with recorded steps on `url` and the Mono's rules from `soul`.
+fn full_auto_save_on(url: &str, soul: &str) -> Act {
+    let mut a = flow_act_with(BrowserLevel::FullAuto, no_limits(), quiet_flow());
+    a.cfg.rules = crate::mono::browser::soul_rules::parse(soul);
+    a.configure(vec![a.path("home/proj")]);
+    a.r.runner.lock().flow_steps = Some(json!([
+        {"seq": 1, "command": ["open", url], "url": url, "ok": true, "requests": [], "notKept": 0}
+    ]));
+    a.answer(Some(UserAnswer::Deny));
+    a
+}
+
+fn denied_save_card(a: &Act, name: &str) -> Vec<Category> {
+    let (error, text) = a.call("flow_save", json!({"name": name, "actions": true}));
+    assert!(error && text.contains("Denied"), "{text}");
+    assert_eq!(a.cards().len(), 1, "Full auto shows a card");
+    assert!(
+        a.r.runner.lock().flow_saves.is_empty(),
+        "denied: nothing saved"
+    );
+    a.cards()[0].facts.categories.clone()
+}
+
+#[test]
+fn at_full_auto_a_flow_save_on_a_banking_site_shows_a_card() {
+    let a = full_auto_save_on("https://vietcombank.com.vn/transfer", "");
+    denied_save_card(&a, "pay-rent");
+    assert!(a.cards()[0].facts.site_kind.is_some());
+}
+
+#[test]
+fn at_full_auto_a_flow_save_that_replaces_a_flow_shows_a_card() {
+    // A flow of this name exists on example.com, where the steps start.
+    let a = full_auto_save_on("https://example.com/", "");
+    denied_save_card(&a, NAME);
+    match &a.cards()[0].facts.action {
+        ActionDesc::FlowSave { replaces, .. } => assert!(*replaces),
+        other => panic!("{other:?}"),
+    }
+    // Another name on the same site is a new flow: answered by the level.
+    let b = full_auto_save_on("https://example.com/", "");
+    let (error, text) = b.call("flow_save", json!({"name": "new-flow"}));
+    assert!(!error, "{text}");
+    assert!(b.cards().is_empty());
+}
+
+#[test]
+fn at_full_auto_a_flow_save_after_an_injection_shows_a_card() {
+    let a = full_auto_save_on("https://example.com/", "");
+    a.up.injection_found(0);
+    assert!(denied_save_card(&a, "new-flow").contains(&Category::Injection));
+}
+
+#[test]
+fn at_full_auto_a_flow_save_follows_the_users_browser_rules() {
+    let a = full_auto_save_on(
+        "https://example.com/",
+        "## Browser rules\n```browser-rules\nask: any action on example.com\n```\n",
+    );
+    assert!(denied_save_card(&a, "new-flow").contains(&Category::SoulRule));
+    assert!(a.cards()[0].facts.rule.is_some());
+    // A block rule refuses the save before anything is asked or saved.
+    let b = full_auto_save_on(
+        "https://example.com/",
+        "## Browser rules\n```browser-rules\nblock: any action on example.com\n```\n",
+    );
+    let (error, text) = b.call("flow_save", json!({"name": "new-flow"}));
+    assert!(
+        error && text.contains("blocked by your browser rules"),
+        "{text}"
+    );
+    assert!(b.cards().is_empty());
+    assert!(b.r.runner.lock().flow_saves.is_empty());
+}
+
+#[test]
+fn at_full_auto_a_flow_save_that_reaches_a_banking_site_later_shows_a_card() {
+    let a = full_auto_save_on("https://example.com/", "");
+    a.r.runner.lock().flow_steps = Some(json!([
+        {"seq": 1, "command": ["open", "https://example.com/"], "url": "https://example.com/", "ok": true, "requests": [], "notKept": 0},
+        {"seq": 2, "command": ["open", "https://vietcombank.com.vn/transfer"], "url": "https://vietcombank.com.vn/transfer", "ok": true, "requests": [], "notKept": 0}
+    ]));
+    denied_save_card(&a, "new-flow");
+    assert!(a.cards()[0].facts.site_kind.is_some());
 }

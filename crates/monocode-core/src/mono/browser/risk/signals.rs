@@ -243,9 +243,11 @@ pub fn is_checkout_path(url: &str) -> bool {
 /// that answered a POST) asking at Full auto: a banking or payment site ([`site_category`]),
 /// a checkout path ([`is_checkout_path`]), an order, purchase or booking path, an account
 /// security path, and the payment or account-security phrases of the lexicon in the path
-/// (`/confirm-purchase`, `/change-password`). The categories are [`Category::Payment`],
-/// [`Category::SensitiveSite`] and [`Category::AccountSecurity`], which Full auto never answers
-/// (`full_auto_asks`). Empty for an ordinary page (a search, a comment, a filter form).
+/// (`/confirm-purchase`, `/change-password`), in the path and in the query's keys and values
+/// (`?route=checkout/confirm`, `?route=account/password`, `?action=pay`). The categories are
+/// [`Category::Payment`], [`Category::SensitiveSite`] and [`Category::AccountSecurity`], which
+/// Full auto never answers (`full_auto_asks`). Empty for an ordinary page (a search, a
+/// comment, a filter form).
 pub fn resubmit_risk(url: &str) -> BTreeSet<Category> {
     let mut out = BTreeSet::new();
     if site_category(url).is_some() {
@@ -259,13 +261,32 @@ pub fn resubmit_risk(url: &str) -> BTreeSet<Category> {
         return out;
     };
     let s = sites();
-    let segments: Vec<String> = parsed
+    let mut segments: Vec<String> = parsed
         .path_segments()
         .into_iter()
         .flatten()
         .map(|seg| seg.to_lowercase())
         .filter(|seg| !seg.is_empty())
         .collect();
+    // Query-routed shops and apps put the page in the query (`index.php?route=checkout/confirm`,
+    // `?action=pay`): every key and value, split at `/`, is looked at like a path segment.
+    let query: Vec<String> = parsed
+        .query_pairs()
+        .flat_map(|(k, v)| {
+            [k.into_owned(), v.into_owned()]
+                .into_iter()
+                .flat_map(|part| {
+                    part.split('/')
+                        .map(|p| p.trim().to_lowercase())
+                        .filter(|p| !p.is_empty())
+                        .collect::<Vec<_>>()
+                })
+        })
+        .collect();
+    if query.iter().any(|q| s.checkout_segments.contains(q)) {
+        out.insert(Category::Payment);
+    }
+    segments.extend(query);
     let has = |list: &[String]| segments.iter().any(|seg| list.contains(seg));
     if has(&s.order_segments) {
         out.insert(Category::Payment);

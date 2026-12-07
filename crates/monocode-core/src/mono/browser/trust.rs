@@ -116,12 +116,12 @@ impl BrowserLevel {
         match self {
             Self::ReadOnly => "Looks only: opens pages, reads them, takes screenshots, reads the console and scrolls. It cannot click, drag, type or submit, including clicking at a point of the page.",
             Self::Act => "Reads, clicks, types, fills forms on its own, and asks you first only before risky steps such as payments, deletions, sending, posting and account changes. It also clicks and drags at points of the page and clicks elements that have no role; when it cannot tell what is at a point, it asks. It never types passwords or one-time codes, and an upload always asks.",
-            Self::FullAuto => "Does everything Act for me does, and approves risky steps itself: sending, posting, uploading files, downloading, deleting and saving a flow run without asking you, and so does sending a form again (reloading, or going back or forward onto the page a form answered) unless that page looks like an order, checkout, payment, booking or purchase, a banking or payment site, or an account-security page. An upload still sends only files from the Mono's project or output folder or a path you wrote in the conversation, never dotfiles, credentials or app data, and within the size limit. A saved flow still never keeps uploads, file paths or hidden secrets, and every save is logged. A payment, a card number, a banking or payment site, a change to a password, two-step verification or account recovery, taking over your own open browser tab, sending a form again on an order, checkout, payment, booking, purchase, banking or account-security page, a click or drag at a point where zptah cannot tell what is there (a blind pointer), a browser rule you wrote to be asked, and any step a web page seems to be steering (a suspected prompt injection, or data taken from another site) still ask you, every time, and it still never types passwords or one-time codes. Every step it approves is written to the activity log.",
+            Self::FullAuto => "Does everything Act for me does, and approves risky steps itself: sending, posting, uploading files, downloading, deleting and saving a new flow run without asking you, and so does sending a form again (reloading, or going back or forward onto the page a form answered) unless that page looks like an order, checkout, payment, booking or purchase, a banking or payment site, or an account-security page. An upload still sends only files from the Mono's project or output folder or a path you wrote in the conversation, never dotfiles, credentials or app data, and within the size limit. A saved flow still never keeps uploads, file paths or hidden secrets, and every save is logged. A payment, a card number, a banking or payment site, a change to a password, two-step verification or account recovery, taking over your own open browser tab, replacing a flow you saved, sending a form again on an order, checkout, payment, booking, purchase, banking or account-security page, a click or drag at a point where zptah cannot tell what is there (a blind pointer), a browser rule you wrote to be asked, and any step a web page seems to be steering (a suspected prompt injection, or data taken from another site) still ask you, every time, and it still never types passwords or one-time codes. Every step it approves is written to the activity log.",
         }
     }
 
     /// The warning shown with [`Self::FullAuto`] and before choosing it.
-    pub const FULL_AUTO_WARNING: &'static str = "Text on a web page can trick a Mono into acting (prompt injection). At Full auto it does not ask you first before ordinary sending, posting, uploading, deleting, saving a flow or sending a form again (reload or back onto the answer of a form). Payments, banking sites, password, two-step verification and recovery changes, taking over your own open tab, sending a form again on an order, checkout, payment, booking, purchase, banking or account-security page, clicks at a point where zptah cannot tell what is there (blind pointer), and steps that look page-steered (a suspected prompt injection, or data taken from another site) still ask, but a trick zptah does not recognise could still make it send, post, upload or delete because a page told it to. Use it only with a browser profile kept for this Mono, without your personal or work accounts.";
+    pub const FULL_AUTO_WARNING: &'static str = "Text on a web page can trick a Mono into acting (prompt injection). At Full auto it does not ask you first before ordinary sending, posting, uploading, deleting, saving a flow or sending a form again (reload or back onto the answer of a form). Payments, banking sites, password, two-step verification and recovery changes, taking over your own open tab, replacing a saved flow, sending a form again on an order, checkout, payment, booking, purchase, banking or account-security page, clicks at a point where zptah cannot tell what is there (blind pointer), and steps that look page-steered (a suspected prompt injection, or data taken from another site) still ask, but a trick zptah does not recognise could still make it send, post, upload or delete because a page told it to. Use it only with a browser profile kept for this Mono, without your personal or work accounts.";
 
     /// Whether a card about these categories is answered by the level itself, with no one asked:
     /// at [`Self::FullAuto`] every card except one about money, a change to the account's
@@ -143,7 +143,12 @@ impl BrowserLevel {
     /// [`Category::Upload`]), whose file checks (which folders, no dotfiles, credentials or app
     /// data, the size cap, the re-check for a swapped file) run before and after regardless, and
     /// a flow save, whose content checks (no uploads or file paths, no redacted secrets) run
-    /// before the card regardless. A grant still never covers either at Act.
+    /// before the card regardless. A grant still never covers either at Act. A flow save that
+    /// replaces a flow of the same name and site still asks: it would destroy the user's flow.
+    /// A flow save carries the site of what it records (`site_kind`) and the injection, taint and
+    /// rule signals of the conversation ([`TrustState::hand_card_signals`]), so it still asks on a
+    /// banking or payment site, after a suspected injection, with another site's data or under a
+    /// rule of the user.
     pub fn answers_itself(
         self,
         categories: &BTreeSet<Category>,
@@ -155,7 +160,10 @@ impl BrowserLevel {
                 || categories.contains(&Category::Upload)
                 || matches!(facts.action, ActionDesc::FlowSave { .. }))
             && facts.site_kind.is_none()
-            && !matches!(facts.action, ActionDesc::TabTransfer { .. })
+            && !matches!(
+                facts.action,
+                ActionDesc::TabTransfer { .. } | ActionDesc::FlowSave { replaces: true, .. }
+            )
             && !categories
                 .iter()
                 .any(|c| super::risk::decide::full_auto_asks(*c))
@@ -366,6 +374,17 @@ pub struct Config<'a> {
     pub level: BrowserLevel,
     /// The soul rules in force ([`super::soul_rules::reconcile`]).
     pub rules: &'a Parsed,
+}
+
+/// The signals a hand-built card carries ([`TrustState::hand_card_signals`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HandSignals {
+    /// [`Category::Injection`], [`Category::Tainted`] and [`Category::SoulRule`], as found.
+    pub categories: BTreeSet<Category>,
+    /// The matching `ask` rule lines (or the rules' error), for the card.
+    pub rule: Option<String>,
+    /// The first matching `block` rule.
+    pub blocked: Option<String>,
 }
 
 /// What the gate decided, and what it needs to write the audit row and to apply the answer.
@@ -595,6 +614,40 @@ impl TrustState {
     /// Whether an injection pattern was found in a page of this run.
     pub fn injection_flagged(&self) -> bool {
         self.injection
+    }
+
+    /// What a card built by hand (not by [`Self::evaluate`]: a flow save, a form sent again) still
+    /// has to carry, so Full auto keeps asking where the classifier would: an injection pattern
+    /// found in a page of this run ([`Category::Injection`]), `carried` repeating data read on a
+    /// site other than the one of `url` ([`Category::Tainted`]), and the user's browser rules for
+    /// `url` ([`Category::SoulRule`], also when the rules have an error). A `block` rule is
+    /// returned in [`HandSignals::blocked`].
+    pub fn hand_card_signals(&self, rules: &Parsed, url: &str, carried: &str) -> HandSignals {
+        let mut out = HandSignals::default();
+        if self.injection {
+            out.categories.insert(Category::Injection);
+        }
+        let site = registrable_domain_of(url).unwrap_or_default();
+        if !carried.is_empty() && self.carries_read_data(carried, &site) {
+            out.categories.insert(Category::Tainted);
+        }
+        let matched = rules.matching(&ActionFacts {
+            kind: FactKind::Other,
+            element_text: "",
+            url,
+            send: false,
+            post: false,
+            categories: &out.categories.clone(),
+        });
+        out.blocked = matched.blocked;
+        if matched.ask {
+            out.categories.insert(Category::SoulRule);
+            out.rule = Some(matched.lines.join("; "));
+        } else if rules.fail_closed() {
+            out.categories.insert(Category::SoulRule);
+            out.rule = Some("the browser rules have an error".into());
+        }
+        out
     }
 
     /// Remembers words of page text read at `url`, to spot them being sent to another site.

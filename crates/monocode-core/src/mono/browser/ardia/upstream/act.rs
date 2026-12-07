@@ -1805,8 +1805,32 @@ impl ArdiaUpstream {
         // purchase or account-security page, can repeat a payment or a security change. Those
         // categories are the ones Full auto never answers (see `full_auto_asks`); any other
         // resubmission is answered at Full auto and still asks at Act.
+        // The user's browser rules for the target (an `ask` rule keeps it asking at Full auto, a
+        // `block` rule refuses it) and a suspected injection in this run are added too.
         let mut categories: BTreeSet<Category> = [Category::Unclear].into_iter().collect();
         categories.extend(resubmit_risk(&target));
+        let signals = self
+            .with_trust(id, |state, cfg| {
+                state.hand_card_signals(&cfg.rules, &target, "")
+            })
+            .unwrap_or_default();
+        let summary = format!("{command} {}", audit_url(&target));
+        if let Some(line) = &signals.blocked {
+            let reason = format!("blocked by your browser rules: {line}");
+            self.row(
+                id,
+                tool,
+                &target,
+                &summary,
+                user_tab,
+                None,
+                AuditDecision::Blocked,
+                &reason,
+                None,
+            );
+            return Err(format!("Not allowed: {reason}."));
+        }
+        categories.extend(signals.categories.iter().copied());
         let ev = Evaluation {
             decision: Decision::Ask(categories.iter().copied().collect()),
             tier: Tier::Act,
@@ -1827,7 +1851,7 @@ impl ArdiaUpstream {
         );
         facts.url = target.clone();
         facts.site_kind = site_category(&target);
-        let summary = format!("{command} {}", audit_url(&target));
+        facts.rule = signals.rule.clone();
         match self.ask_card(&act, id, tool, facts, &ev) {
             Ok((answer, card)) => {
                 self.row(

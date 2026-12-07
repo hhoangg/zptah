@@ -1324,12 +1324,51 @@ impl ArdiaUpstream {
                     f["name"].as_str() == Some(name.as_str())
                         && f["site"].as_str() == Some(site.as_str())
                 });
+        // This card is built by hand, not by the classifier, so what the classifier would add is
+        // added here: Full auto answers a save only when none of it is present. The page and the
+        // address of every recorded step are looked at for a banking or payment site and against
+        // the user's rules (a flow can start anywhere and reach a bank later); the steps
+        // (unmasked, looked at and dropped) for data read on another site; the conversation for a
+        // suspected injection.
+        let mut urls: Vec<String> = vec![page.clone()];
+        for url in pending.iter().filter_map(|s| s["url"].as_str()) {
+            if !url.is_empty() && !urls.iter().any(|u| u == url) {
+                urls.push(url.to_owned());
+            }
+        }
+        let carried: String = pending
+            .iter()
+            .flat_map(|s| s["command"].as_array().into_iter().flatten())
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let signals = self
+            .with_trust(id, |state, cfg| {
+                let mut out = crate::mono::browser::trust::HandSignals::default();
+                for url in &urls {
+                    let more = state.hand_card_signals(&cfg.rules, url, &carried);
+                    out.categories.extend(more.categories);
+                    out.rule = out.rule.or(more.rule);
+                    out.blocked = out.blocked.or(more.blocked);
+                }
+                out
+            })
+            .ok_or(super::act::NO_ACT)?;
+        if let Some(line) = &signals.blocked {
+            fail_row(&format!("blocked by your browser rules: {line}"));
+            return Err(format!(
+                "Not allowed: blocked by your browser rules: {line}. Nothing was saved."
+            ));
+        }
         let ev = Evaluation {
-            decision: Decision::Ask(Vec::new()),
+            decision: Decision::Ask(signals.categories.iter().copied().collect()),
             tier: Tier::Always,
-            categories: Default::default(),
+            categories: signals.categories.clone(),
             site: registrable_domain_of(&page).unwrap_or_default(),
-            reason: "a save writes into the flow store the user shares".into(),
+            reason: match &signals.rule {
+                Some(rule) => format!("soul rule: {rule}"),
+                None => "a save writes into the flow store the user shares".into(),
+            },
         };
         let mut facts = CardFacts::new(
             &act.mono_label,
@@ -1341,9 +1380,11 @@ impl ArdiaUpstream {
                 listed,
                 replaces,
             },
-            Vec::new(),
+            ev.categories.iter().copied().collect(),
         );
         facts.url = page.clone();
+        facts.site_kind = urls.iter().find_map(|u| site_category(u));
+        facts.rule = signals.rule.clone();
         facts.agent_details = description.clone();
         facts.purpose = args["purpose"]
             .as_str()
