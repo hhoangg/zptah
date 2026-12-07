@@ -88,9 +88,30 @@ pub fn list_skills(
     cwd: String,
     disabled_paths: Option<Vec<String>>,
 ) -> Result<Vec<DiscoveredSkill>, String> {
+    list_skills_for(cwd, disabled_paths, None)
+}
+
+/// Same as [`list_skills`] for one Claude account: its skills folder, plugin registry and
+/// `enabledPlugins` come from the account's config dir (see [`crate::accounts::claude_home`]).
+/// `None` is the CLI login (`CLAUDE_CONFIG_DIR`, else `~/.claude`). An account whose directory
+/// cannot be resolved lists no Claude user skills or plugins rather than another account's.
+pub fn list_skills_for(
+    cwd: String,
+    disabled_paths: Option<Vec<String>>,
+    account: Option<&crate::accounts::Profile>,
+) -> Result<Vec<DiscoveredSkill>, String> {
     let project = expand_home(&cwd);
     let home = dirs_home().map(PathBuf::from);
-    let mut skills = list_skills_from(&project, home.as_deref(), disabled_paths.as_deref());
+    let claude_home = match account {
+        Some(profile) => crate::accounts::claude_home(profile),
+        None => crate::accounts::claude_home(&crate::accounts::Profile::default()),
+    };
+    let mut skills = list_skills_in(
+        &project,
+        home.as_deref(),
+        claude_home.as_deref(),
+        disabled_paths.as_deref(),
+    );
     let disabled = DisabledFilter::new(disabled_paths.as_deref());
     let codex_home = std::env::var_os("CODEX_HOME")
         .map(PathBuf::from)
@@ -116,9 +137,20 @@ pub fn list_skills(
     Ok(skills)
 }
 
+#[cfg(test)]
 pub(crate) fn list_skills_from(
     project: &Path,
     home: Option<&Path>,
+    disabled_paths: Option<&[String]>,
+) -> Vec<DiscoveredSkill> {
+    let claude_home = home.map(|home| home.join(".claude"));
+    list_skills_in(project, home, claude_home.as_deref(), disabled_paths)
+}
+
+fn list_skills_in(
+    project: &Path,
+    home: Option<&Path>,
+    claude_home: Option<&Path>,
     disabled_paths: Option<&[String]>,
 ) -> Vec<DiscoveredSkill> {
     let disabled_filter = DisabledFilter::new(disabled_paths);
@@ -153,8 +185,11 @@ pub(crate) fn list_skills_from(
         add_root(home.join(".agents/skills"), "user", "agents");
     }
 
+    add_root(project.join(".claude/skills"), "project", "claude");
+    if let Some(claude_home) = claude_home {
+        add_root(claude_home.join("skills"), "user", "claude");
+    }
     for (dir, source) in [
-        (".claude/skills", "claude"),
         (".cursor/skills", "cursor"),
         (".codex/skills", "codex"),
         (".opencode/skills", "opencode"),
@@ -190,7 +225,10 @@ pub(crate) fn list_skills_from(
             "devin",
         );
         add_root(project.join(".devin/skills"), "project", "devin");
-        for (root, scope, namespace) in claude_plugin_skill_roots(home, project) {
+    }
+    if let Some(claude_home) = claude_home {
+        let home = home.unwrap_or(claude_home);
+        for (root, scope, namespace) in claude_plugin_skill_roots(home, claude_home, project) {
             add_namespaced_root(
                 &mut by_name,
                 root,
@@ -230,8 +268,12 @@ fn add_namespaced_root(
     }
 }
 
-fn claude_plugin_skill_roots(home: &Path, project: &Path) -> Vec<(PathBuf, &'static str, String)> {
-    let registry = home.join(".claude/plugins/installed_plugins.json");
+fn claude_plugin_skill_roots(
+    home: &Path,
+    claude_home: &Path,
+    project: &Path,
+) -> Vec<(PathBuf, &'static str, String)> {
+    let registry = claude_home.join("plugins/installed_plugins.json");
     let Ok(raw) = std::fs::read_to_string(registry) else {
         return Vec::new();
     };
@@ -244,7 +286,7 @@ fn claude_plugin_skill_roots(home: &Path, project: &Path) -> Vec<(PathBuf, &'sta
 
     let mut roots = Vec::new();
     for (plugin_id, installed) in plugins {
-        if !claude_plugin_enabled(home, project, plugin_id) {
+        if !claude_plugin_enabled(claude_home, project, plugin_id) {
             continue;
         }
         let namespace = plugin_id
@@ -305,7 +347,7 @@ fn resolve_home_path(raw: &str, home: &Path) -> PathBuf {
     }
 }
 
-fn claude_plugin_enabled(home: &Path, project: &Path, plugin_id: &str) -> bool {
+fn claude_plugin_enabled(claude_home: &Path, project: &Path, plugin_id: &str) -> bool {
     if let Some(enabled) = managed_plugin_setting(plugin_id) {
         return enabled;
     }
@@ -313,7 +355,7 @@ fn claude_plugin_enabled(home: &Path, project: &Path, plugin_id: &str) -> bool {
     for settings in [
         project_root.join(".claude/settings.local.json"),
         project_root.join(".claude/settings.json"),
-        home.join(".claude/settings.json"),
+        claude_home.join("settings.json"),
     ] {
         if let Some(enabled) = plugin_setting(&settings, plugin_id) {
             return enabled;
@@ -976,6 +1018,75 @@ mod tests {
     }
 
     #[test]
+    fn a_claude_account_lists_its_own_skills_and_plugins_not_the_default_ones() {
+        let project = tmp("proj-account");
+        let home = tmp("home-account");
+        let storage = tmp("storage-account");
+        let work = crate::accounts::Profile::new("work", &storage.0);
+        let account_home = crate::accounts::claude_home(&work).unwrap();
+        assert_eq!(
+            account_home,
+            storage.0.join("provider-accounts/claude/work")
+        );
+        write_skill(
+            &home.0.join(".claude/skills"),
+            "default-only",
+            "---\nname: default-only\ndescription: Default account\n---\n",
+        );
+        write_skill(
+            &account_home.join("skills"),
+            "work-only",
+            "---\nname: work-only\ndescription: Work account\n---\n",
+        );
+        let plugin = account_home.join("plugins/cache/community/kit/1.0.0");
+        write_skill(
+            &plugin.join("skills"),
+            "plan",
+            "---\nname: plan\ndescription: Work plugin\n---\n",
+        );
+        std::fs::write(
+            account_home.join("plugins/installed_plugins.json"),
+            serde_json::json!({"version":2,"plugins":{
+                "kit@community":[{"scope":"user","installPath":plugin}],
+                "off@community":[{"scope":"user","installPath":plugin}]
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            account_home.join("settings.json"),
+            r#"{"enabledPlugins":{"off@community":false}}"#,
+        )
+        .unwrap();
+
+        let skills = list_skills_in(&project.0, Some(&home.0), Some(&account_home), None);
+        let names: Vec<_> = skills.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["kit:plan", "work-only"]);
+
+        let default = list_skills_from(&project.0, Some(&home.0), None);
+        let names: Vec<_> = default.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["default-only"]);
+    }
+
+    #[test]
+    fn an_account_without_storage_lists_no_claude_user_skills() {
+        let project = tmp("proj-no-storage");
+        let home = tmp("home-no-storage");
+        write_skill(
+            &home.0.join(".claude/skills"),
+            "default-only",
+            "---\nname: default-only\ndescription: Default account\n---\n",
+        );
+        let orphan = crate::accounts::Profile {
+            id: "work".into(),
+            root: None,
+        };
+        assert_eq!(crate::accounts::claude_home(&orphan), None);
+        let skills = list_skills_in(&project.0, Some(&home.0), None, None);
+        assert!(skills.is_empty());
+    }
+
+    #[test]
     fn discovers_installed_claude_plugin_skills() {
         let project = tmp("proj-claude-plugin");
         let home = tmp("home-claude-plugin");
@@ -1094,7 +1205,7 @@ mod tests {
         write_plugin_setting(&home.0, "settings.json", "workflow-kit@community", false);
         write_plugin_setting(&project.0, "settings.json", "workflow-kit@community", true);
         assert!(claude_plugin_enabled(
-            &home.0,
+            &home.0.join(".claude"),
             &nested,
             "workflow-kit@community"
         ));
@@ -1105,7 +1216,7 @@ mod tests {
             false,
         );
         assert!(!claude_plugin_enabled(
-            &home.0,
+            &home.0.join(".claude"),
             &nested,
             "workflow-kit@community"
         ));

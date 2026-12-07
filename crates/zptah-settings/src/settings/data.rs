@@ -48,7 +48,7 @@ pub(super) struct ResultTrees {
     pub main: String,
     pub error: Option<String>,
 }
-/// `account` is the Claude account whose servers are listed (the one sessions use, or the one the
+/// `account` is the Claude account whose servers, skills and plugins are listed (the one sessions use, or the one the
 /// page selector chose); `None` reads the CLI login's config.
 pub(super) fn discover(cwd: &str, account: Option<&monocode_core::accounts::Profile>) -> Discovery {
     let mut data = Discovery {
@@ -58,7 +58,7 @@ pub(super) fn discover(cwd: &str, account: Option<&monocode_core::accounts::Prof
             .collect(),
         ..Default::default()
     };
-    data.skills = monocode_core::skills::list_skills(cwd.into(), None)
+    data.skills = monocode_core::skills::list_skills_for(cwd.into(), None, account)
         .unwrap_or_default()
         .into_iter()
         .map(|s| {
