@@ -1083,11 +1083,13 @@ pub fn claude_health_within(cwd: &str, timeout: Duration) -> Result<String, Stri
 }
 
 /// `claude mcp list` that ends after `max` and never past `deadline`. The time left is measured
-/// after the binary is resolved, because that can take seconds in a login shell.
+/// after the binary is resolved, because that can take seconds in a login shell. `account` is
+/// the Claude account whose config the list reads; `None` is the CLI login.
 pub fn claude_health_until(
     cwd: &str,
     max: Duration,
     deadline: std::time::Instant,
+    account: Option<&crate::accounts::Profile>,
 ) -> Result<String, String> {
     let binary = resolve_mcp_binary("claude", None)?;
     let left = deadline.saturating_duration_since(std::time::Instant::now());
@@ -1100,7 +1102,7 @@ pub fn claude_health_until(
         vec!["mcp".into(), "list".into()],
         cwd.into(),
         timeout,
-        None,
+        account,
     )
 }
 
