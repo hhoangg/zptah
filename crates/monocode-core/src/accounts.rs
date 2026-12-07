@@ -211,6 +211,13 @@ impl Profile {
     }
 }
 
+/// The Claude config dir an account's sessions run with: the account's own directory, or for the
+/// CLI login `CLAUDE_CONFIG_DIR`, else `~/.claude`. `None` when it cannot be resolved (an account
+/// without storage, or no home directory). Skills, plugins and their settings read from here.
+pub fn claude_home(profile: &Profile) -> Option<PathBuf> {
+    profile.home(Kind::Claude).ok()
+}
+
 pub fn home() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))

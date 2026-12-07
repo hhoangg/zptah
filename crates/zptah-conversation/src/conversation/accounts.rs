@@ -120,6 +120,19 @@ impl Conversation {
             self.settings.account.root = Some(center.read(cx).root.clone());
         }
     }
+    /// Tells the composer's `/` menu which account's skills and plugins to list.
+    pub(crate) fn sync_completion_account(&mut self, cx: &mut Context<Self>) {
+        let account = &self.settings.account;
+        let profile = if account.id == monocode_core::accounts::DEFAULT || self.is_remote() {
+            Profile::default()
+        } else {
+            crate::accounts::get(cx)
+                .map(|center| center.read(cx).profile(&account.id))
+                .unwrap_or_else(|| account.clone())
+        };
+        self.completion
+            .update(cx, |completion, cx| completion.set_account(profile, cx));
+    }
     pub fn account_model(&self) -> Option<&str> {
         self.model.as_deref().or(self.resolved_model.as_deref())
     }
@@ -128,6 +141,7 @@ impl Conversation {
             return;
         }
         self.settings.account = profile;
+        self.sync_completion_account(cx);
         self.catalog.clear();
         self.resolved_model = None;
         self.refresh_catalog(cx);
@@ -427,6 +441,7 @@ impl Conversation {
                     );
                 }
                 this.settings.account = profile;
+                this.sync_completion_account(cx);
                 this.catalog.clear();
                 this.refresh_catalog(cx);
                 this.save_settings(cx);

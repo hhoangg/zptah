@@ -395,13 +395,6 @@ pub fn project_claude_account(cwd: &str) -> Option<crate::accounts::Profile> {
         .filter(|profile| profile.id != crate::accounts::DEFAULT)
 }
 
-/// The `CODEX_HOME` of the Codex account `cwd`'s project has selected, or `None` for the CLI login
-/// (the environment's `CODEX_HOME` or `~/.codex` then applies) or when no accounts are registered.
-pub fn project_codex_home(cwd: &str) -> Option<std::path::PathBuf> {
-    let profile = profile_of(Kind::Codex, &format!("{PROJECT_ACCOUNT}{cwd}")).ok()?;
-    profile.directory(Kind::Codex).ok().flatten()
-}
-
 type Listings = std::collections::HashMap<
     (Kind, crate::accounts::Profile),
     std::sync::Arc<std::sync::Mutex<()>>,
