@@ -13,7 +13,7 @@ Before this change, cloud configuration was spread over four places with differe
 | --- | --- | --- |
 | Codespaces setup dialog | `crates/monocode-gpui/src/codespaces_dialog.rs` | GitHub user Codespaces secrets only (`CLAUDE_CODE_OAUTH_TOKEN` through `claude setup-token`). Nothing stored locally; machine `basicLinux32gb`, idle timeout 30 minutes and retention 72 hours were hard-coded in `crates/monocode-core/src/codespaces.rs`. |
 | Docker Sandbox setup dialog | `crates/monocode-gpui/src/docker_dialog.rs` | Repo URL, base branch, devcontainer path, Git credential, Claude account, compute, runtime limit (`DockerProjectConfig`, setting `docker-sandbox-projects.v1`). |
-| Settings > Remote > Cloud defaults | `crates/zptah-settings/src/settings/pages/cloud.rs` | The Claude setup kit. |
+| Settings > Remote > Cloud defaults card | `crates/zptah-settings/src/settings/pages/cloud.rs` | The Claude setup kit. |
 | Composer RUN ON CLOUD | `conversation/cloud_target.rs`, `conversation/cloud_panel.rs` | Per-session overrides; rows differ per backend and overrides are not marked. |
 
 A codespace could not use an app Claude account. `sbx login` is one Docker account per
@@ -291,8 +291,9 @@ One sbx seam:
 - Covered callers: start (diagnose, create, inspect, exec steps), reconnect and wake, the
   background state poll, stop, archive and delete (including the store's delete path), move
   to cloud and back, convert, evidence pull, Mono `cloud.*` actions, and the readiness checks.
-- Account failures surface as "Docker account <id>: token revoked or expired. Replace it in
-  Settings > Remote > Docker Sandbox." in Settings, in the project's Ready checklist and in startup errors.
+- Account failures surface as "Docker Sandboxes did not accept this Docker account's token. Replace it in
+  Settings > Remote." in Settings, in the project's Ready checklist and in startup errors. The Docker
+  accounts row is in the Docker Sandbox card.
 
 Unverified (handled defensively, listed for manual verification):
 - Whether `sbx` create, attach, exec and the long-lived ssh tunnel keep working after the
@@ -375,8 +376,8 @@ Changing the Project settings dialog; GitLab or `glab`; Host changes.
 5. Archive and delete the sandbox sessions; confirm both sandboxes are removed from the right
    accounts.
 6. Revoke account 2's PAT on Docker Hub. Within 15 minutes, start or reconnect in project B:
-   expect "token revoked or expired. Replace it in Settings > Remote > Docker Sandbox." Replace token is in
-   Settings > Remote > Docker Sandbox (the account's row) and in the Ready checklist of the project's Cloud
+   expect "Docker Sandboxes did not accept this Docker account's token. Replace it in Settings > Remote."
+   Replace token is in the Docker Sandbox card of Settings > Remote (the account's row) and in the Ready checklist of the project's Cloud
    settings dialog; replace it and retry.
 7. With `sbx login` signed in as account 1 and project B on account 2, run
    `sbx --cloud ls` in a terminal (machine login) and confirm the app's project B sandboxes
