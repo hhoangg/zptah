@@ -83,12 +83,12 @@ pub(super) fn discover(
             data.mcp = servers
                 .into_iter()
                 .map(|s| McpServer {
+                    status: project_status(&s, account).into(),
                     name: s.name,
                     provider: s.provider,
                     scope: s.scope,
                     path: s.config_path.into(),
                     transport: s.transport,
-                    status: if s.enabled { "Configured" } else { "Disabled" }.into(),
                     auth: s.auth,
                     only_cli: false,
                 })
@@ -144,4 +144,28 @@ pub(super) fn discover(
         }
     }
     data
+}
+
+/// Status before Claude reports a live one. A `.mcp.json` server shows what the settings say
+/// about its approval.
+fn project_status(
+    server: &monocode_core::mcp::McpConnection,
+    account: Option<&monocode_core::accounts::Profile>,
+) -> &'static str {
+    use monocode_core::mcp::Approval;
+    if !server.enabled {
+        return "Disabled";
+    }
+    if server.provider != "claude" || server.scope != "project" {
+        return "Configured";
+    }
+    let Some(dir) = Path::new(&server.config_path).parent() else {
+        return "Configured";
+    };
+    let user = monocode_core::mcp::user_settings_file(account);
+    match monocode_core::mcp::approval(dir, &server.name, user.as_deref()) {
+        Approval::Approved => "Configured",
+        Approval::Denied => super::pages::mcp_row::STATUS_REJECTED,
+        Approval::Pending => super::pages::mcp_row::STATUS_NEEDS_APPROVAL,
+    }
 }

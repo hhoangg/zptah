@@ -395,12 +395,16 @@ pub fn project_root(project: &Path) -> PathBuf {
 /// worktree reads the main working tree's settings and trust, so that is where this writes.
 pub fn approve_for(cwd: &str, profile: &Profile, name: &str) -> Result<(), String> {
     let home = dirs_home().map(|h| std::fs::canonicalize(&h).unwrap_or_else(|_| PathBuf::from(h)));
-    approve(
-        &config_file(profile)?,
-        &project_root(&expand_home(cwd)),
-        home.as_deref(),
-        name,
-    )
+    let project = expand_home(cwd);
+    let root = project_root(&project);
+    // A `.mcp.json` in a sub-folder of the repository is approved where it lives.
+    let target = home
+        .as_deref()
+        .and_then(|home| super::project_dir_with_server(&project, home, name))
+        .and_then(|dir| std::fs::canonicalize(dir).ok())
+        .filter(|dir| dir.starts_with(&root))
+        .unwrap_or(root);
+    approve(&config_file(profile)?, &target, home.as_deref(), name)
 }
 
 /// The command that signs in to an MCP server, with the environment of the account it runs as.

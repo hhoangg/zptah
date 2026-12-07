@@ -6,11 +6,13 @@ use serde_json::Value;
 use crate::scm::shell::dirs_home;
 
 mod account;
+mod project;
 pub use account::{
     account_env, add_from_cli_login, approve, approve_for, auth_kind, claude_health_for,
     config_file, only_in_cli_login, only_in_cli_login_for, plain_login_error, AuthKind, CliOnly,
     LoginCommand,
 };
+pub use project::{approval, project_dir_with_server, user_settings_file, Approval};
 
 fn expand_home(path: &str) -> PathBuf {
     crate::scm::expand_home(Path::new(path))
@@ -612,7 +614,7 @@ fn discover_in(
             claude,
             config
                 .get("projects")
-                .and_then(|projects| projects.get(project.to_string_lossy().as_ref()))
+                .and_then(|projects| project_entry(projects, project))
                 .and_then(|entry| entry.get("mcpServers")),
         );
     }
@@ -702,6 +704,16 @@ fn discover_in(
         ))
     });
     connections
+}
+
+/// `projects[<folder>]`, keyed by the path as typed or, for a symlinked folder, its real path.
+fn project_entry<'a>(projects: &'a Value, project: &Path) -> Option<&'a Value> {
+    projects
+        .get(project.to_string_lossy().as_ref())
+        .or_else(|| {
+            let real = std::fs::canonicalize(project).ok()?;
+            projects.get(real.to_string_lossy().as_ref())
+        })
 }
 
 fn add_json_file(
@@ -1114,6 +1126,16 @@ pub fn remove(
     if !matches!(scope, "local" | "project" | "user") {
         return Err("Invalid MCP scope".into());
     }
+    // `.mcp.json` is found in parent folders, and `claude mcp remove --scope project` edits the
+    // one in its working directory, so run it in the folder that defines the server.
+    let cwd = match (scope, dirs_home()) {
+        ("project", Some(home)) => {
+            project_dir_with_server(&expand_home(cwd), Path::new(&home), name)
+                .map(|dir| dir.to_string_lossy().into_owned())
+        }
+        _ => None,
+    }
+    .unwrap_or_else(|| cwd.to_owned());
     mcp_command(
         resolve_mcp_binary("claude", None)?,
         vec![
@@ -1123,7 +1145,7 @@ pub fn remove(
             "--scope".into(),
             scope.into(),
         ],
-        cwd.into(),
+        cwd,
         Duration::from_secs(30),
         account,
     )
@@ -1212,6 +1234,22 @@ pub fn parse_claude_health(text: &str) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn local_servers_are_found_through_a_symlinked_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let real = root.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let real = std::fs::canonicalize(&real).unwrap();
+        let projects = serde_json::json!({
+            real.to_string_lossy(): {"mcpServers": {"db": {}}}
+        });
+        assert!(project_entry(&projects, &link).is_some());
+        assert!(project_entry(&projects, &root.path().join("other")).is_none());
+    }
 
     #[test]
     fn login_command_rejects_bad_input_before_resolving_a_binary() {
