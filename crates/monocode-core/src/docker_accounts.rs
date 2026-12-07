@@ -620,9 +620,9 @@ impl DockerAccounts {
             &nonce,
             &ciphertext,
         )
-        .map_err(|_| "Could not read the saved Docker token. Replace it in Settings > Cloud.")?;
+        .map_err(|_| "Could not read the saved Docker token. Replace it in Settings > Remote.")?;
         let pat = std::str::from_utf8(&plain).map_err(|_| {
-            "Could not read the saved Docker token. Replace it in Settings > Cloud."
+            "Could not read the saved Docker token. Replace it in Settings > Remote."
         })?;
         Ok(Some((docker_id, nonce, Secret::new(pat.to_owned()))))
     }
@@ -703,11 +703,11 @@ impl std::fmt::Display for DockerAuthError {
             }
             Self::Revoked { docker_id } => write!(
                 f,
-                "Docker account {docker_id}: token revoked or expired. Replace it in Settings > Cloud."
+                "Docker account {docker_id}: token revoked or expired. Replace it in Settings > Remote."
             ),
             Self::MissingScope { docker_id } => write!(
                 f,
-                "Docker account {docker_id}: missing Cloud Sandboxes access. Replace the token in Settings > Cloud."
+                "Docker account {docker_id}: missing Cloud Sandboxes access. Replace the token in Settings > Remote."
             ),
             Self::Network { docker_id, detail } => write!(
                 f,

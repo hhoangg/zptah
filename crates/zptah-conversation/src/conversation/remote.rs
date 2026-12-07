@@ -904,10 +904,7 @@ impl Conversation {
         let error = if !self.loaded {
             Some("Wait for this remote conversation to load.".to_owned())
         } else if !self.remote_state.online {
-            Some(
-                "The machine is offline. Reconnect in Settings → Connections, then Retry."
-                    .to_owned(),
-            )
+            Some("The machine is offline. Reconnect in Settings > Remote, then Retry.".to_owned())
         } else if self.remote_state.pending {
             Some(
                 self.remote_state

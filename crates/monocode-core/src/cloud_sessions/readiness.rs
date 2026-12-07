@@ -40,7 +40,7 @@ pub enum Fix {
     /// Run this command in a terminal. For [`SBX_SSH_COMMAND`] the caller runs it as the
     /// project's Docker account.
     Command(&'static str),
-    /// The Docker account's token must be replaced in Settings > Cloud.
+    /// The Docker account's token must be replaced in Settings > Remote.
     ReplaceToken,
 }
 

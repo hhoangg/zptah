@@ -137,7 +137,7 @@ pub(crate) fn send(host: &dyn Host, op: &HostOp) -> Result<(), String> {
         .machines()?
         .into_iter()
         .find(|machine| machine.environment_id == op.environment_id)
-        .ok_or("Machine is no longer connected. Reconnect in Settings → Connections.")?;
+        .ok_or("Machine is no longer connected. Reconnect in Settings > Remote.")?;
     let (method, mut params) = match &op.kind {
         HostOpKind::Archived(flag) => ("sessions.update", json!({"archived": flag})),
         HostOpKind::Delete => ("sessions.delete", json!({})),

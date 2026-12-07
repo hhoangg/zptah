@@ -286,7 +286,7 @@ pub fn pack(
     {
         files_ok = false;
         warnings.push(
-            "Skills and plugins were not sent: the selection is larger than 50 MB compressed. Untick some in Settings > Cloud."
+            "Skills and plugins were not sent: the selection is larger than 50 MB compressed. Untick some in Settings > Remote."
                 .into(),
         );
     }

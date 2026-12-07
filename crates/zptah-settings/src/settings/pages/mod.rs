@@ -40,10 +40,15 @@ impl SettingsView {
     pub(super) fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         match self.section {
             Section::General => self.general_page(cx),
-            Section::Connections => {
-                // Settings → Connections holds the machines and the web app.
+            // Settings > Remote holds the machines, then what used to be the Cloud page.
+            Section::Remote => {
                 let mut page = self.connections_page(cx);
-                page.extend(self.web_app_page(cx));
+                page.extend(self.cloud_page(cx));
+                page
+            }
+            // Settings > Devices holds the screens that reach this desktop.
+            Section::Devices => {
+                let mut page = self.web_app_page(cx);
                 page.extend(self.desktop_peers_page(cx));
                 page
             }
@@ -58,7 +63,6 @@ impl SettingsView {
             Section::Inbox => self.inbox_page(cx),
             Section::Archive => self.archive_page(cx),
             Section::Worktrees => self.worktrees_page(cx),
-            Section::Cloud => self.cloud_page(cx),
             Section::Import => self.import_page(cx),
         }
     }

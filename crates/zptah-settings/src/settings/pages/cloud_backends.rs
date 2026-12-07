@@ -1,4 +1,4 @@
-//! Settings > Cloud > Backends: a checklist per backend (GitHub Codespaces, Docker Sandbox)
+//! Settings > Remote > Backends: a checklist per backend (GitHub Codespaces, Docker Sandbox)
 //! with Check again and Fix. Checks run on the background executor when the section opens
 //! and on Check again. Fix opens the shared fix terminal and checks again when it exits.
 use crate::{

@@ -42,7 +42,7 @@ impl SettingsView {
     /// Web pairing status changes on its own: read it every second while the
     /// page is open.
     pub(in crate::settings) fn watch_mobile(&mut self, cx: &mut Context<Self>) {
-        if self.section != Section::Connections {
+        if self.section != Section::Devices {
             self.mobile.poll = None;
             return;
         }
@@ -65,7 +65,7 @@ impl SettingsView {
 
     /// Leaving the page closes the web pairing code.
     pub(in crate::settings) fn leave_mobile(&mut self, cx: &mut Context<Self>) {
-        if self.section != Section::Connections {
+        if self.section != Section::Devices {
             return;
         }
         self.leave_web_app(cx);
@@ -74,7 +74,7 @@ impl SettingsView {
 
     /// Escape closes the web app dialogs.
     pub(in crate::settings) fn dismiss_mobile(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.section != Section::Connections {
+        if self.section != Section::Devices {
             return false;
         }
         self.dismiss_web_app(cx) || self.dismiss_peers(cx)
@@ -83,8 +83,7 @@ impl SettingsView {
     /// The web app dialogs, presented by Shell alongside the other window
     /// overlays so their scrim and centering cover the entire viewport.
     pub fn mobile_overlay_open(&self) -> bool {
-        self.section == Section::Connections
-            && (self.web_overlay_open() || self.peers_overlay_open())
+        self.section == Section::Devices && (self.web_overlay_open() || self.peers_overlay_open())
     }
 
     pub fn mobile_overlay(

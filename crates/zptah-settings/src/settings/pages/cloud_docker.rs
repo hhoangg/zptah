@@ -1,4 +1,4 @@
-//! Settings > Cloud > Docker accounts: the accounts Docker Sandbox projects sign in with.
+//! Settings > Remote > Docker accounts: the accounts Docker Sandbox projects sign in with.
 //! One row per account (Docker ID, status, token expiry, projects using it) with Check again,
 //! Replace token and Remove, plus an inline form to add one.
 //!

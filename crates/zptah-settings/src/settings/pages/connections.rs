@@ -132,6 +132,11 @@ fn paragraph(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
+/// A machine created by Codespaces or Docker Sandbox, not one the user added over SSH.
+fn is_cloud_machine(machine: &Machine) -> bool {
+    machine.codespace.is_some() || machine.sandbox.is_some()
+}
+
 fn remove_machine(remote: &Connections, machine: Machine, revoke: bool) -> Result<Machine, String> {
     if revoke {
         remote.request(&machine.id, "devices.revokeSelf", json!({})).map_err(|reason| format!(
@@ -227,7 +232,7 @@ impl SettingsView {
     }
 
     pub(in crate::settings) fn watch_connections(&mut self, cx: &mut Context<Self>) {
-        if self.section != Section::Connections || self.ctx.remote.is_none() {
+        if self.section != Section::Remote || self.ctx.remote.is_none() {
             return;
         }
         self.initialize_connection_fields(cx);
@@ -263,10 +268,7 @@ impl SettingsView {
     }
 
     pub(in crate::settings) fn dismiss_connections(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.section != Section::Connections
-            || self.connections.busy
-            || self.connections.revoking
-        {
+        if self.section != Section::Remote || self.connections.busy || self.connections.revoking {
             return false;
         }
         if self.connections.removing.take().is_some() {
@@ -293,7 +295,7 @@ impl SettingsView {
         let weak = cx.weak_entity();
         window.on_next_frame(move |window, cx| {
             let _ = weak.update(cx, |this, cx| {
-                if this.section != Section::Connections || !this.connections.busy {
+                if this.section != Section::Remote || !this.connections.busy {
                     return;
                 }
                 if let Some(target) = this.connections.progress.get() {
@@ -321,7 +323,7 @@ impl SettingsView {
     }
 
     fn refresh_connections(&mut self, cx: &mut Context<Self>) {
-        if self.section != Section::Connections
+        if self.section != Section::Remote
             || self.connections.busy
             || self.connections.refresh.is_some()
         {
@@ -700,7 +702,7 @@ impl SettingsView {
         let mut page = vec![div().relative().child(self.reveal_probe("remote-machines"))
             .flex().items_end().justify_between().gap_4()
             .child(div().min_w_0().flex_1()
-                .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child("Your machines"))
+                .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child("My machines"))
                 .child(paragraph("Run agents on another computer and return to them from your laptop. The host keeps working when you close zptah here.").mt_1()))
             .when(!self.connections.adding, |d| d.child(
                 secondary_button("add-machine", "Add machine", false, disabled).child(icon("plus", 16.)).child("Add machine")
@@ -732,6 +734,9 @@ impl SettingsView {
                         )
                     })
                     .unwrap_or_else(|| machine.endpoint.clone());
+                // A codespace or sandbox belongs to its project's Cloud settings: it is never
+                // removed from this list.
+                let cloud = is_cloud_machine(&machine);
                 let update = self.connections.needs_update.contains(&id);
                 let reconnect_id = id.clone();
                 let update_id = id.clone();
@@ -750,12 +755,12 @@ impl SettingsView {
                                 .child("Update Host").on_click(cx.listener(move |this, _, _, cx| this.begin_connection(Some(update_id.clone()), true, cx)))))
                             .child(secondary_button(SharedString::from(format!("reconnect-{id}")), "Reconnect", false, disabled)
                                 .child("Reconnect").on_click(cx.listener(move |this, _, _, cx| this.begin_connection(Some(reconnect_id.clone()), false, cx))))))
-                        .child(secondary_button(SharedString::from(format!("remove-machine-{id}")), format!("Remove {}", machine.name), true, disabled)
+                        .when(!cloud, |d| d.child(secondary_button(SharedString::from(format!("remove-machine-{id}")), format!("Remove {}", machine.name), true, disabled)
                             .child(icon("trash", 16.)).on_click(cx.listener(move |this, _, _, cx| {
                                 if this.connections.busy || this.connections.revoking { return; }
                                 this.connections.error.clear(); this.connections.removing = Some(remove_id.clone()); cx.notify();
-                            }))))
-                    .when(self.connections.removing.as_ref() == Some(&id), |d| d.child(self.remove_connection_confirmation(machine.clone(), cx))));
+                            })))))
+                    .when(!cloud && self.connections.removing.as_ref() == Some(&id), |d| d.child(self.remove_connection_confirmation(machine.clone(), cx))));
             }
             page.push(list.into_any_element());
         } else if self.connections.loaded && !self.connections.adding {
@@ -978,6 +983,21 @@ mod tests {
 
     use super::*;
     use std::io::{BufRead, Read, Write};
+
+    #[test]
+    fn cloud_machines_are_told_apart_from_ssh_machines() {
+        let machine = |codespace: Option<&str>| Machine {
+            id: "m".into(),
+            name: "m".into(),
+            endpoint: String::new(),
+            environment_id: String::new(),
+            ssh: None,
+            codespace: codespace.map(str::to_owned),
+            sandbox: None,
+        };
+        assert!(!is_cloud_machine(&machine(None)));
+        assert!(is_cloud_machine(&machine(Some("my-codespace"))));
+    }
 
     #[test]
     fn failed_revocation_preserves_connection_until_local_only_removal() {

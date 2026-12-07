@@ -1,4 +1,4 @@
-//! Settings > Cloud: the Backends checklist and the Docker accounts. Everything outside the
+//! Settings > Remote: the Backends checklist and the Docker accounts. Everything outside the
 //! window is a fake: Docker Hub, `gh`, the home folder and the program lookup. No test
 //! reaches the network, a real `gh` or `sbx`, or the user's files.
 use super::*;
@@ -317,7 +317,7 @@ fn open(world: &World, cx: &mut TestAppContext) -> WindowHandle<SettingsView> {
     window
         .update(cx, |view, _, cx| {
             view.selected_project = "/work/app".into();
-            view.select_section(Section::Cloud, cx);
+            view.select_section(Section::Remote, cx);
         })
         .unwrap();
     settle(cx);
@@ -450,7 +450,7 @@ fn the_page_shows_backends_and_docker_accounts_before_the_kit(cx: &mut TestAppCo
         .update(visual, |view, _, _| {
             assert_eq!(
                 view.section.description(),
-                "Applies to every project. Repository, machine and credentials of each project live in its Cloud settings dialog."
+                "Where agents run besides this computer: your machines, Docker Sandbox and Codespaces."
             );
         })
         .unwrap();

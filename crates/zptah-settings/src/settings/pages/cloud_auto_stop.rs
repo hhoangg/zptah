@@ -1,4 +1,4 @@
-//! Settings > Cloud > Cost control: stop a cloud workspace that nothing needs any more. It only
+//! Settings > Remote > Cost control: stop a cloud workspace that nothing needs any more. It only
 //! ever stops (the work is kept and the next send resumes it); it never deletes.
 use crate::settings::SettingsView;
 use gpui::{AnyElement, Context};

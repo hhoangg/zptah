@@ -1,4 +1,4 @@
-//! The Settings > Connections > Web app section and its dialogs.
+//! The Settings > Devices > Web app section and its dialogs.
 use super::pages::{mobile::qr, web_app as web};
 use super::*;
 use gpui::{
@@ -126,7 +126,7 @@ pub(super) fn preview(cx: &mut TestAppContext) -> WindowHandle<Preview> {
                 cx.new(|cx| {
                     let settings = cx.new(|cx| {
                         let mut view = SettingsView::new(
-                            Section::Connections,
+                            Section::Devices,
                             Preferences::default(),
                             SettingsContext {
                                 web: Some(WebStatus::default()),
