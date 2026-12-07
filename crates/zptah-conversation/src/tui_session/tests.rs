@@ -361,9 +361,10 @@ fn claude_hooks_need_the_preference_a_data_folder_and_a_non_windows_host() {
             .position(|arg| arg == "--settings")
             .map(|at| args[at + 1].clone())
     };
+    // Switch off: Claude runs with every hook disabled, the app's own included.
     assert_eq!(
-        settings_json(&prepare(request(&store, &summary)).unwrap()),
-        None
+        settings_json(&prepare(request(&store, &summary)).unwrap()).as_deref(),
+        Some(r#"{"disableAllHooks":true}"#)
     );
     let on = prepare(Request {
         hooks: true,
@@ -395,8 +396,10 @@ fn claude_hooks_need_the_preference_a_data_folder_and_a_non_windows_host() {
     })
     .unwrap();
     assert_eq!(settings_json(&none), None);
-    // Other providers have no hooks.
+    // Other providers have no hooks, so the switch changes nothing for them.
     let codex = terminal_session(&store, "codex", None);
+    let off = prepare(request(&store, &codex)).unwrap();
+    assert!(off.launch.args.is_empty());
     let bare = prepare(Request {
         hooks: true,
         ..request(&store, &codex)

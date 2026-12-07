@@ -493,11 +493,12 @@ impl AgentDock {
                 cx.notify();
             }
         });
+        let display = geometry.display;
         // Resizing runs AppKit callbacks, so it waits until no update is on the stack.
         cx.spawn(async move |_, cx| {
             cx.update(|cx| {
                 let _ = handle.update(cx, |_, window, cx| {
-                    super::set_window_frame(window, frame, cx);
+                    super::set_window_frame(window, display, frame, cx);
                 });
             });
         })
