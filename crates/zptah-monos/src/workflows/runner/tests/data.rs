@@ -90,7 +90,7 @@ fn the_base_of_a_followup_round_is_the_head_when_that_round_starts(cx: &mut Test
 }
 
 #[gpui::test]
-fn a_terminal_step_has_no_reply_but_the_rest(cx: &mut TestAppContext) {
+fn a_legacy_terminal_step_runs_as_a_chat_with_a_reply(cx: &mut TestAppContext) {
     let rig = Rig::new(&["ignored"]);
     let def = workflow(
         vec![
@@ -103,10 +103,11 @@ fn a_terminal_step_has_no_reply_but_the_rest(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let run = rig.last_run();
     assert_eq!(run.status, RunStatus::Done);
-    assert!(rig.fake.world().starts[0].terminal);
+    assert_eq!(rig.fake.world().starts.len(), 1);
     assert_eq!(
         keys(&run, "ship"),
         [
+            "reply",
             "sessionId",
             "worktree",
             "branch",
@@ -253,36 +254,6 @@ fn an_extraction_answer_without_the_block_fails_the_step(cx: &mut TestAppContext
     rig.start(cx, &simple(json!({"summary": {"type": "string"}})));
     cx.run_until_parked();
     assert_eq!(rig.last_run().status, RunStatus::Failed);
-}
-
-#[gpui::test]
-fn a_terminal_step_with_a_field_missing_fails_and_is_not_extracted(cx: &mut TestAppContext) {
-    let rig = Rig::new(&["ok"]);
-    rig.fake
-        .extraction(Ok(fenced(json!({"summary": "never used"}))));
-    let def = workflow(
-        vec![
-            trigger(),
-            session(
-                "ship",
-                json!({"summary": {"type": "string"}}),
-                json!({"surface": "terminal"}),
-            ),
-        ],
-        vec![edge("start", "ship")],
-    );
-    rig.start(cx, &def);
-    cx.run_until_parked();
-    let run = rig.last_run();
-    assert_eq!(run.status, RunStatus::Failed);
-    let error = node(&run, "ship").error.clone().unwrap();
-    assert!(
-        error.contains("terminal session")
-            && error.contains("workflow.output")
-            && error.contains("summary"),
-        "{error}"
-    );
-    assert!(rig.fake.world().extract_calls.is_empty());
 }
 
 #[gpui::test]

@@ -583,7 +583,6 @@ impl Shell {
         let revision = self.navigation_revision;
         let work = cx.background_executor().spawn(async move {
             let store = locked(&store)?;
-            // Always a chat: the app drives this session, whatever the surface preference.
             let mut summary = store.create(kind.id(), &cwd)?;
             if !note.title.trim().is_empty() {
                 store.title(summary.id, &note.title)?;
@@ -713,15 +712,6 @@ impl Shell {
         let mut settings = self.project_session_settings(kind, &cwd, cx);
         // The resolver may fall back to the last model picked anywhere.
         settings.model = choice.model;
-        // applyInboxStart: the provider's surface, kept as a terminal only when its
-        // CLI takes a first prompt (the start prompt becomes it); else a chat.
-        // A draft is always a chat: a terminal could not show the attachment.
-        let draft = matches!(start, Start::Draft { .. });
-        let preferred = if draft {
-            monocode_core::surface::Surface::Chat
-        } else {
-            monocode_core::surface::session_surface(kind, &cwd, self.provider_surface(kind))
-        };
         let store = self.store.clone();
         self.navigation_revision += 1;
         let revision = self.navigation_revision;
@@ -730,7 +720,7 @@ impl Shell {
                 return Err(missing_folder.into());
             }
             let store = locked(&store)?;
-            let mut summary = store.create_with_surface(kind.id(), &cwd, preferred)?;
+            let mut summary = store.create(kind.id(), &cwd)?;
             summary.title = title;
             summary.work_item = work_item;
             store.title(summary.id, &summary.title)?;
@@ -749,21 +739,13 @@ impl Shell {
             let _ = this.update_in(cx, |this, window, cx| match result {
                 Ok((summary, settings, start)) => {
                     let id = summary.id;
-                    let terminal = summary.surface.is_tui();
                     this.add(summary, cx);
                     let activate = match start {
                         Start::Send(prompt) => {
-                            if terminal {
-                                if let Some(tui) = this.tui_sessions.get(&id) {
-                                    tui.update(cx, |tui, _| tui.set_initial_prompt(prompt));
-                                }
-                            } else {
-                                this.sessions[&id]
-                                    .update(cx, |view, cx| view.quick_submit(prompt, settings, cx));
-                            }
-                            // A terminal only runs while shown, so it is always opened; a
-                            // chat runs in the background if the user has moved on.
-                            terminal || this.navigation_revision == revision
+                            this.sessions[&id]
+                                .update(cx, |view, cx| view.quick_submit(prompt, settings, cx));
+                            // The chat runs in the background if the user has moved on.
+                            this.navigation_revision == revision
                         }
                         Start::Draft { text, today_key } => {
                             this.refresh_today_sessions(cx);
@@ -792,7 +774,7 @@ impl Shell {
 
 /// How a session started from a work item begins.
 enum Start {
-    /// Send this prompt (a terminal takes it as the CLI's first prompt).
+    /// Send this prompt.
     Send(String),
     /// Leave `text` unsent in a chat composer; `today_key` names the Today task
     /// its `@today/<key>` token points at.
@@ -802,9 +784,8 @@ enum Start {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::surface_tests::{all_terminal, assert_chat, known, since};
+    use crate::shell::surface_tests::{assert_chat, known, since};
     use gpui::TestAppContext;
-    use monocode_core::surface::Surface;
     use monocode_core::test_support::NoClis;
 
     fn item(dir: &std::path::Path) -> monocode_core::inbox::Item {
@@ -830,7 +811,6 @@ mod tests {
     fn start(
         cx: &mut TestAppContext,
         provider: &str,
-        surface: Surface,
         prompt: &str,
     ) -> (
         gpui::WindowHandle<Shell>,
@@ -842,11 +822,6 @@ mod tests {
         let before = window
             .update(cx, |shell, _, cx| {
                 shell.workspace.preferences.default_provider = Some(provider.into());
-                shell
-                    .workspace
-                    .preferences
-                    .provider_surfaces
-                    .insert(provider.into(), surface);
                 let before = known(shell);
                 shell.start_inbox_session(item(&project), prompt.into(), cx);
                 before
@@ -864,30 +839,13 @@ mod tests {
     }
 
     #[gpui::test]
-    fn start_work_keeps_a_terminal_when_the_cli_takes_a_first_prompt(cx: &mut TestAppContext) {
-        let (window, _, id) = start(cx, "claude", Surface::Tui, "Work on this pull request");
+    fn start_work_is_a_chat_that_sends_the_prompt_and_links_the_item(cx: &mut TestAppContext) {
+        let _clis = NoClis::new();
+        let (window, _, id) = start(cx, "claude", "Work on this pull request");
         window
-            .update(cx, |shell, _, cx| {
-                assert_eq!(shell.session_summaries[&id].surface, Surface::Tui);
-                assert!(shell.tui_sessions.contains_key(&id));
-                assert!(!shell.sessions.contains_key(&id));
+            .update(cx, |shell, _, _| {
+                assert_chat(shell, id);
                 assert_eq!(shell.workspace.active, Some(id));
-                let args: Vec<_> = shell.tui_sessions[&id]
-                    .read(cx)
-                    .terminal()
-                    .unwrap()
-                    .read(cx)
-                    .launched()
-                    .unwrap()
-                    .args
-                    .iter()
-                    .map(|arg| arg.to_string_lossy().into_owned())
-                    .collect();
-                assert_eq!(
-                    args.last().map(String::as_str),
-                    Some("Work on this pull request"),
-                    "the start prompt is the CLI's first prompt"
-                );
                 // The session still names and links the work item.
                 assert_eq!(shell.session_summaries[&id].title, "#7 · Fix retries");
                 assert_eq!(
@@ -902,59 +860,12 @@ mod tests {
     }
 
     #[gpui::test]
-    fn start_work_is_a_chat_when_the_cli_cannot_take_a_first_prompt(cx: &mut TestAppContext) {
-        let _clis = NoClis::new();
-        let (window, _, id) = start(cx, "codex", Surface::Tui, "Work on this pull request");
-        window
-            .update(cx, |shell, _, _| {
-                assert_chat(shell, id);
-                assert!(shell.tui_sessions.is_empty());
-            })
-            .unwrap();
-    }
-
-    #[gpui::test]
-    fn start_work_follows_a_chat_preference(cx: &mut TestAppContext) {
-        let _clis = NoClis::new();
-        let (window, _, id) = start(cx, "claude", Surface::Chat, "Work on this pull request");
-        window
-            .update(cx, |shell, _, _| assert_chat(shell, id))
-            .unwrap();
-    }
-
-    #[gpui::test]
-    fn start_work_is_a_chat_on_a_database_without_terminal_support(cx: &mut TestAppContext) {
-        let _clis = NoClis::new();
-        let (window, _, _) = crate::shell::tests::window(cx);
-        let project = dir();
-        let before = window
-            .update(cx, |shell, _, cx| {
-                shell.workspace.preferences.default_provider = Some("claude".into());
-                all_terminal(shell);
-                shell.surface_supported = false;
-                let before = known(shell);
-                shell.start_inbox_session(item(&project), "Work on it".into(), cx);
-                before
-            })
-            .unwrap();
-        cx.run_until_parked();
-        window
-            .update(cx, |shell, _, _| {
-                let ids = since(shell, &before);
-                assert_eq!(ids.len(), 1);
-                assert_chat(shell, ids[0]);
-            })
-            .unwrap();
-    }
-
-    #[gpui::test]
     fn start_today_opens_a_chat_with_an_unsent_mention(cx: &mut TestAppContext) {
         let (window, _, _) = crate::shell::tests::window(cx);
         let project = dir();
         let before = window
             .update(cx, |shell, _, cx| {
                 shell.workspace.preferences.default_provider = Some("claude".into());
-                all_terminal(shell);
                 let before = known(shell);
                 let task = monocode_core::today::Task {
                     key: "clickup:42".into(),
@@ -973,7 +884,6 @@ mod tests {
                 assert_eq!(ids.len(), 1);
                 let id = ids[0];
                 assert_chat(shell, id);
-                assert!(shell.tui_sessions.is_empty());
                 assert_eq!(shell.workspace.active, Some(id));
                 assert_eq!(shell.session_summaries[&id].title, "Ship it");
                 let view = shell.sessions[&id].read(cx);
@@ -985,11 +895,10 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_note_added_to_a_chat_is_a_chat_whatever_the_preference(cx: &mut TestAppContext) {
+    fn a_note_added_to_a_chat_is_a_chat(cx: &mut TestAppContext) {
         let (window, _, _) = crate::shell::tests::window(cx);
         let before = window
             .update(cx, |shell, window, cx| {
-                all_terminal(shell);
                 let before = known(shell);
                 shell.note_to_chat(
                     monocode_core::notes::Note {
@@ -1016,7 +925,6 @@ mod tests {
                 let ids = since(shell, &before);
                 assert_eq!(ids.len(), 1);
                 assert_chat(shell, ids[0]);
-                // The note rides on the chat composer, which a terminal would drop.
                 assert_eq!(
                     shell.sessions[&ids[0]].read(cx).input.read(cx).content,
                     "@note/plan "

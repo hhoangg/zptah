@@ -6,10 +6,8 @@ use crate::{
     theme::*,
 };
 use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
-use monocode_core::{provider::Kind, surface::Surface};
+use monocode_core::provider::Kind;
 
-/// Shown instead of the session surface control when the database cannot store a terminal session.
-const NO_TERMINAL_HINT: &str = "Terminal sessions need a newer database.";
 impl SettingsView {
     pub(super) fn providers_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let p = self.prefs.clone();
@@ -222,32 +220,6 @@ impl SettingsView {
                     ),
                 );
             }
-            // How a new session opens. The icons of the web app's control have no
-            // native widget here, so both options are text.
-            if !self.ctx.no_terminal_sessions {
-                let surface = p
-                    .provider_surfaces
-                    .get(kind.id())
-                    .copied()
-                    .unwrap_or_default();
-                controls.push(self.segmented(
-                    format!("session-surface-{}", kind.id()),
-                    format!("{} session surface", kind.label()),
-                    surface.id(),
-                    &[
-                        (Surface::Chat.id(), "Chat"),
-                        (Surface::Tui.id(), "Terminal (TUI)"),
-                    ],
-                    cx,
-                    move |this, value, cx| {
-                        if let Some(surface) = Surface::parse(value) {
-                            this.update(cx, |p| {
-                                p.provider_surfaces.insert(kind.id().into(), surface);
-                            })
-                        }
-                    },
-                ));
-            }
             if installed.is_some() {
                 controls.push(
                     div()
@@ -297,14 +269,7 @@ impl SettingsView {
                     )
                 })
                 .unwrap_or_else(|| kind.unavailable_hint());
-            let description = if self.ctx.no_terminal_sessions {
-                format!("{description} {NO_TERMINAL_HINT}")
-            } else {
-                description
-            };
-            // Search reveals the first provider row for the shared surface setting.
-            let id = (index == 0).then_some("session-surface");
-            clis.push(self.row(id, index == 0, label, Some(description.into()), controls));
+            clis.push(self.row(None, index == 0, label, Some(description.into()), controls));
         }
         if self.discovery_loading {
             clis.insert(0, note("Checking installed CLIs…"));
@@ -383,7 +348,7 @@ impl SettingsView {
         )];
         let advanced=vec![
             self.row(Some("idle-agents"),true,"Keep idle agents ready",Some("Keep up to this many idle agents running for faster follow-ups. Uses additional memory.".into()),vec![self.segmented("idle-agents","Keep idle agents ready",&p.idle_agents.to_string(),&[("0","None"),("1","1"),("2","2"),("3","3"),("5","5")],cx,|this,value,cx|if let Ok(value)=value.parse(){this.update(cx,|p|p.idle_agents=value)})]),
-            self.row(Some("claude-hooks"),false,"Claude Code hooks",Some("Run your configured Claude Code hooks. Off disables all of them, including project hooks, in chat and terminal sessions and in the cloud. Chat and cloud apply it on the next turn; a terminal session needs a restart. The terminal busy indicator also stops while off.".into()),vec![self.toggle("claude-hooks","Claude Code hooks",p.claude_hooks,false,cx,|this,on,cx|this.update(cx,|p|p.claude_hooks=on))]),
+            self.row(Some("claude-hooks"),false,"Claude Code hooks",Some("Run your configured Claude Code hooks. Off disables all of them, including project hooks, in chat sessions and in the cloud. It applies on the next turn.".into()),vec![self.toggle("claude-hooks","Claude Code hooks",p.claude_hooks,false,cx,|this,on,cx|this.update(cx,|p|p.claude_hooks=on))]),
             self.row(Some("claude-entrypoint"),false,"Identify as zptah to Claude (experimental)",Some("Report zptah as the client instead of the default sdk-cli, which community tests show uses the 5-hour limit up to ~2x faster. Anthropic hasn't confirmed this or whether relabeling is allowed. Applies to new sessions.".into()),vec![self.toggle("claude-entrypoint","Identify as zptah to Claude",p.claude_entrypoint,false,cx,|this,on,cx|this.update(cx,|p|p.claude_entrypoint=on))])];
         vec![
             self.group(

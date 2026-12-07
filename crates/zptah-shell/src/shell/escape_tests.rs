@@ -271,18 +271,6 @@ fn quick_open_escape_does_not_stop_the_session(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn provider_prompt_escape_does_not_stop_the_session(cx: &mut TestAppContext) {
-    overlay_case(
-        cx,
-        |shell, w, cx| {
-            shell.installed_providers = Some(monocode_core::provider::Kind::ALL.to_vec());
-            shell.open_provider_prompt(None, w, cx)
-        },
-        |shell, _| shell.provider_prompt.is_some(),
-    );
-}
-
-#[gpui::test]
 fn whats_new_overlay_escape_does_not_stop_the_session(cx: &mut TestAppContext) {
     overlay_case(
         cx,

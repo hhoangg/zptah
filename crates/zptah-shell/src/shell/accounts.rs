@@ -138,8 +138,6 @@ impl Shell {
         let revision = self.navigation_revision;
         let work = cx.background_executor().spawn(async move {
             let store = locked(&store)?;
-            // A continuation keeps its source's surface. Only a chat gets here (a
-            // terminal session returns above), so this is a chat.
             let summary = store.create(kind.id(), &cwd)?;
             store.save_agent_settings(summary.id, &settings)?;
             Ok::<_, String>((summary, settings))
@@ -386,7 +384,7 @@ mod tests {
 
     #[gpui::test]
     fn switching_account_continues_in_the_sources_surface_a_chat(cx: &mut gpui::TestAppContext) {
-        use crate::shell::surface_tests::{all_terminal, assert_chat, known, since};
+        use crate::shell::surface_tests::{assert_chat, known, since};
         let (window, _, id) = crate::shell::tests::window(cx);
         let before = window
             .update(cx, |shell, _, cx| {
@@ -407,7 +405,6 @@ mod tests {
                 );
                 // Only a running turn continues in a new session; an idle one switches in place.
                 shell.sessions[&id].update(cx, |v, _| v.busy = true);
-                all_terminal(shell);
                 let before = known(shell);
                 shell.select_provider_account(
                     Kind::Claude,

@@ -18,7 +18,6 @@ use monocode_core::{
     provider::Kind,
     session_groups::Groups,
     store::{Session, WorkflowStepMark},
-    surface::Surface,
 };
 use serde_json::Value;
 use std::any::Any;
@@ -134,14 +133,11 @@ impl ShellAccess for ShellLink {
         &self,
         project: &str,
         harness: Option<Kind>,
-        surface: Surface,
         cx: &App,
     ) -> Option<WorkflowDefaults> {
-        self.0.upgrade().map(|shell| {
-            shell
-                .read(cx)
-                .workflow_defaults(project, harness, surface, cx)
-        })
+        self.0
+            .upgrade()
+            .map(|shell| shell.read(cx).workflow_defaults(project, harness, cx))
     }
     fn workflow_default_choice(
         &self,
@@ -157,12 +153,6 @@ impl ShellAccess for ShellLink {
         self.0
             .upgrade()
             .map(|shell| shell.read(cx).worktree_users(path, cx))
-    }
-    fn workflow_tui_summary(&self, id: i64, cx: &App) -> Option<Session> {
-        self.0.upgrade()?.read(cx).workflow_tui_summary(id)
-    }
-    fn workflow_tui_dir(&self, id: i64, cx: &App) -> Option<String> {
-        self.0.upgrade()?.read(cx).workflow_tui_dir(id)
     }
     fn app_placement(
         &self,
@@ -320,17 +310,6 @@ impl ShellAccess for ShellLink {
             shell.workflow_step_started(id, persisted, mark, cx)
         })
     }
-    fn workflow_install_tui(
-        &self,
-        summary: Session,
-        settings: &Settings,
-        prompt: &str,
-        cx: &mut App,
-    ) -> gpui::Result<bool> {
-        self.0.update(cx, |shell, cx| {
-            shell.workflow_install_tui(summary, settings, prompt, cx)
-        })
-    }
     fn worktree_detached(
         &self,
         detached: Vec<(Session, Settings)>,
@@ -363,14 +342,6 @@ impl ShellAccess for ShellLink {
     fn workflow_needs_you(&self, id: i64, body: &str, cx: &mut App) -> gpui::Result<()> {
         self.0
             .update(cx, |shell, cx| shell.workflow_needs_you(id, body, cx))
-    }
-    fn workflow_stop_tui(&self, id: i64, cx: &mut App) -> gpui::Result<()> {
-        self.0
-            .update(cx, |shell, cx| shell.workflow_stop_tui(id, cx))
-    }
-    fn workflow_step_released(&self, local: i64, cx: &mut App) -> gpui::Result<()> {
-        self.0
-            .update(cx, |shell, cx| shell.workflow_step_released(local, cx))
     }
     fn notify(&self, cx: &mut App) -> gpui::Result<()> {
         self.0.update(cx, |_, cx| cx.notify())

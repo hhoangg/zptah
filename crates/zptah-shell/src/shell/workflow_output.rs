@@ -1,9 +1,8 @@
 //! `workflow.output`: the session of a running workflow step records the step's declared
 //! outputs. The call carries no run id. The bridge has already checked the session's token, so
 //! `call.session` is who is asking; the app finds the step whose active session that is.
-//! Chat and terminal sessions both come through here (the caller is looked up in the session
-//! summaries, not only among the open chats), and the answer is a receipt like any other mutating
-//! app action.
+//! The caller is looked up in the session summaries, not only among the open chats, and the answer
+//! is a receipt like any other mutating app action.
 use super::*;
 use monocode_core::mono::bridge::Call;
 

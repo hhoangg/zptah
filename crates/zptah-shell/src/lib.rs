@@ -38,7 +38,7 @@ pub(crate) use zptah_settings::{
 pub(crate) use zptah_conversation::{
     accounts, cloud_actions, cloud_move_dialog, cloud_wake, composer_completion, conversation,
     document_lightbox, emoji_library, inbox, notes, notifications, pickers, quick_composer, search,
-    sectioned_dialog, today, transcript, tui_session, usage_footer, workspace,
+    sectioned_dialog, today, transcript, usage_footer, workspace,
 };
 #[cfg(not(target_os = "macos"))]
 mod app_log;
@@ -160,9 +160,11 @@ pub fn run() {
         }
         return;
     }
-    // A Claude hook callback: never opens a window, prints, or touches the DB.
+    // The terminal mode is gone, but a Claude process an older build launched may still
+    // call `<exe> tui-hook ...` from its per-launch settings. It must exit 0 quietly and
+    // never fall through to opening the app window.
     if cli_args.first().is_some_and(|a| a == "tui-hook") {
-        std::process::exit(monocode_core::tui_hook::run(cli_args.into_iter().skip(1)));
+        std::process::exit(0);
     }
     if cli_args.first().is_some_and(|a| a == "app") {
         match monocode_core::mono::bridge::client(&cli_args[1..]) {
