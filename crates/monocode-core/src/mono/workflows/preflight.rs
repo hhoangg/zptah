@@ -544,7 +544,8 @@ impl PreflightProbe for NativeProbe {
         let mut first_error: Option<String> = None;
         let mut any_ok = false;
         for cwd in cwds {
-            match crate::mcp::mcp_discover(cwd.clone()) {
+            let account = super::models::project_claude_account(cwd);
+            match crate::mcp::mcp_discover_for(cwd.clone(), account.as_ref()) {
                 Ok(found) => {
                     any_ok = true;
                     for c in found {
@@ -579,7 +580,55 @@ impl PreflightProbe for NativeProbe {
             started.get_or_insert_with(Instant::now).elapsed()
         };
         let budget = HEALTH_TIMEOUT.checked_sub(spent)?;
-        let text = crate::mcp::claude_health_until(cwd, budget, self.deadline).ok()?;
+        let account = super::models::project_claude_account(cwd);
+        let text =
+            crate::mcp::claude_health_until(cwd, budget, self.deadline, account.as_ref()).ok()?;
         Some(crate::mcp::parse_claude_health(&text))
+    }
+}
+
+#[cfg(test)]
+mod account_tests {
+    use super::*;
+    use crate::accounts::Profile;
+
+    /// Registers the resolver for the whole process, so this is the only test that does it
+    /// (each test runs in its own process under nextest).
+    #[test]
+    fn mcp_servers_come_from_the_account_the_project_selected() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("provider-accounts/claude/work");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(".claude.json"),
+            r#"{"mcpServers":{"only-in-work":{"command":"echo"}}}"#,
+        )
+        .unwrap();
+        let cwd = root.path().join("project").display().to_string();
+
+        let probe = NativeProbe::new(Instant::now() + Duration::from_secs(5));
+        let before = probe.mcp_servers(std::slice::from_ref(&cwd)).unwrap();
+        assert!(!before.iter().any(|c| c.name == "only-in-work"));
+
+        let account_root = root.path().to_path_buf();
+        let selected = cwd.clone();
+        super::super::models::set_account_profiles(Arc::new(move |_, selector| {
+            let project = selector
+                .strip_prefix(super::super::models::PROJECT_ACCOUNT)
+                .ok_or("not a project selector")?;
+            if project != selected {
+                return Err("unknown project".into());
+            }
+            Ok(Profile::new("work", &account_root))
+        }));
+
+        let after = probe.mcp_servers(std::slice::from_ref(&cwd)).unwrap();
+        assert!(after
+            .iter()
+            .any(|c| c.name == "only-in-work" && c.provider == "claude" && c.scope == "user"));
+        // A project the book does not know about keeps the CLI login's config.
+        let other = root.path().join("other").display().to_string();
+        let other = probe.mcp_servers(&[other]).unwrap();
+        assert!(!other.iter().any(|c| c.name == "only-in-work"));
     }
 }
