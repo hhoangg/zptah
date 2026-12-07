@@ -685,19 +685,6 @@ impl Shell {
                 match self
                     .app_target(&input, call.session, &project, true, cx)
                     .and_then(|id| {
-                        // A terminal session has no conversation to drive.
-                        if self.is_terminal(id) {
-                            return Err(
-                                if matches!(
-                                    action.as_str(),
-                                    "sessions.send" | "sessions.draft" | "sessions.stop"
-                                ) {
-                                    "A terminal session takes no prompts.".into()
-                                } else {
-                                    "A terminal session is managed from its own tab.".into()
-                                },
-                            );
-                        }
                         self.ensure_session(id, cx)
                             .map(|view| (id, view))
                             .ok_or("Session not found".into())

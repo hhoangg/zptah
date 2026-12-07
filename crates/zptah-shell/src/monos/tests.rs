@@ -2545,13 +2545,8 @@ fn sidebar_right_click_opens_mono_menu_outside_the_mono_and_edits_its_look(
 }
 
 #[gpui::test]
-fn sessions_a_mono_makes_are_chats_whatever_the_preference(cx: &mut TestAppContext) {
+fn sessions_a_mono_makes_are_chats(cx: &mut TestAppContext) {
     let s = setup(cx);
-    s.window
-        .update(cx, |shell, _, _| {
-            crate::shell::surface_tests::all_terminal(shell)
-        })
-        .unwrap();
     // A new Mono's own conversation.
     let handle: gpui::AnyWindowHandle = s.window.into();
     handle
@@ -2575,17 +2570,23 @@ fn sessions_a_mono_makes_are_chats_whatever_the_preference(cx: &mut TestAppConte
     .unwrap()
     .unwrap();
     let child = start["sessionId"].as_i64().unwrap();
-    for id in [second, child] {
-        assert_eq!(
-            locked(&s.store).unwrap().session_surface(id).unwrap(),
-            monocode_core::surface::Surface::Chat,
-            "{id}"
-        );
-    }
+    assert_ne!(child, second);
     cx.update(|cx| {
         let owner = s.manager.read(cx).owner.upgrade().unwrap();
         let shell = owner.read(cx);
         assert!(shell.mono_session_entity(child).is_some());
+        assert!(
+            shell.mono_session_entity(child).is_some(),
+            "{child} is a chat with a conversation"
+        );
+        // The Mono's own conversation is a stored chat of a provider, nothing else.
+        let stored = crate::runtime::locked(&s.manager.read(cx).store)
+            .unwrap()
+            .mono_session(second)
+            .unwrap()
+            .expect("the Mono's session is stored");
+        assert_eq!(stored.id, second);
+        assert!(!stored.provider.is_empty());
     });
 }
 

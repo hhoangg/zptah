@@ -547,17 +547,17 @@ fn a_new_output_field_can_be_renamed_and_removed(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_session_step_edits_its_surface_and_mode_and_lists_its_built_in_outputs(
-    cx: &mut TestAppContext,
-) {
+fn a_session_step_edits_its_mode_and_lists_its_built_in_outputs(cx: &mut TestAppContext) {
     let s = setup(cx);
     let mut visual = open_board(&s, &ticket(json!({})), cx);
     let visual = &mut visual;
     event(&s, visual, GraphEvent::Click("fetch".into()));
     let shown =
         |visual: &mut VisualTestContext, id: &'static str| visual.debug_bounds(id).is_some();
-    assert!(shown(visual, "segmented-wf-surface-chat"));
     assert!(shown(visual, "segmented-wf-mode-of-step-waitForMe"));
+    // The removed terminal mode leaves no "Opens as" choice behind.
+    assert!(!shown(visual, "segmented-wf-surface-chat"));
+    assert!(!shown(visual, "segmented-wf-surface-terminal"));
     assert!(!shown(visual, "wf-surface-reason"));
     let NodeKind::Session { surface, mode, .. } = node_of(&s, visual, "fetch").kind else {
         panic!()
@@ -566,72 +566,19 @@ fn a_session_step_edits_its_surface_and_mode_and_lists_its_built_in_outputs(
     // Chat steps list the reply and the git facts as built-ins.
     assert!(shown(visual, "wf-builtin-outputs"));
     click(visual, "segmented-wf-mode-of-step-waitForMe");
-    click(visual, "segmented-wf-surface-terminal");
     let NodeKind::Session { surface, mode, .. } = node_of(&s, visual, "fetch").kind else {
         panic!()
     };
-    assert_eq!(surface.as_deref(), Some("terminal"));
+    assert_eq!(surface, None);
     assert_eq!(mode.as_deref(), Some("waitForMe"));
-    // The built-ins of a terminal step have no reply.
-    use monocode_core::mono::workflows::{model::SessionSurface, output::session_builtins};
-    assert!(!session_builtins(SessionSurface::Terminal, false).contains(&"reply"));
-    assert_eq!(
-        session_builtins(SessionSurface::Chat, true),
-        ["reply", "sessionId"]
-    );
-    // Back to the defaults: nothing is written for them.
+    use monocode_core::mono::workflows::output::session_builtins;
+    assert_eq!(session_builtins(true), ["reply", "sessionId"]);
+    // Back to the default: nothing is written for it.
     click(visual, "segmented-wf-mode-of-step-auto");
-    click(visual, "segmented-wf-surface-chat");
     let NodeKind::Session { surface, mode, .. } = node_of(&s, visual, "fetch").kind else {
         panic!()
     };
     assert_eq!((surface, mode), (None, None));
-}
-
-#[gpui::test]
-fn terminal_is_disabled_with_the_reason_when_the_step_cannot_run_in_a_terminal(
-    cx: &mut TestAppContext,
-) {
-    let s = setup(cx);
-    let mut visual = open_board(&s, &ticket(json!({})), cx);
-    let visual = &mut visual;
-    do_with(&s, visual, |m, cx| {
-        m.board_node_edit(
-            "fetch",
-            |n| {
-                if let NodeKind::Session { harness, model, .. } = &mut n.kind {
-                    *harness = Some("codex".into());
-                    *model = None;
-                }
-            },
-            cx,
-        )
-    });
-    event(&s, visual, GraphEvent::Click("fetch".into()));
-    assert!(visual.debug_bounds("wf-surface-reason").is_some());
-    // Pressing it changes nothing.
-    click(visual, "segmented-wf-surface-terminal");
-    let NodeKind::Session { surface, .. } = node_of(&s, visual, "fetch").kind else {
-        panic!()
-    };
-    assert_eq!(surface, None);
-    // A step that already is a terminal one can still be put back to chat.
-    do_with(&s, visual, |m, cx| {
-        m.board_node_edit(
-            "fetch",
-            |n| {
-                if let NodeKind::Session { surface, .. } = &mut n.kind {
-                    *surface = Some("terminal".into());
-                }
-            },
-            cx,
-        )
-    });
-    click(visual, "segmented-wf-surface-chat");
-    let NodeKind::Session { surface, .. } = node_of(&s, visual, "fetch").kind else {
-        panic!()
-    };
-    assert_eq!(surface, None);
 }
 
 #[gpui::test]

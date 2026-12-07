@@ -13,10 +13,6 @@ use crate::transcript::Row;
 pub const CANNOT_STORE: &str =
     "A cloud message cannot be saved in this conversation yet. Nothing was written.";
 
-/// Why the append refuses a terminal session: its blocks are never stored.
-pub const TERMINAL_UNSUPPORTED: &str =
-    "Continue in cloud does not support terminal sessions yet. Nothing was changed.";
-
 /// Gives a block built from Host rows the fields that make it project to the same rows again.
 /// `merge` builds a plain block from a row group; a qualified Host prompt and a Host plan carry
 /// extra markers that the projection needs.
@@ -66,10 +62,6 @@ impl Store {
     /// Whether the session keeps its history in the paged desktop tables. Their row indexes
     /// are relative to a per-store window, so an absolute `moved_at_row` is not stable.
     fn shared_refuse_indexed(&self, id: i64) -> Result<(), String> {
-        // A terminal session never stores blocks, so an append would report rows it lost.
-        if id >= 0 && self.shared_surface(id)?.is_tui() {
-            return Err(TERMINAL_UNSUPPORTED.into());
-        }
         let original = self.persisted_session_id(id)?;
         if self.shared_indexed(&original)? {
             return Err(INDEXED_UNSUPPORTED.into());

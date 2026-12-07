@@ -785,11 +785,10 @@ fn app_launch_submission_uses_the_saved_message_identity(cx: &mut TestAppContext
 
 #[gpui::test]
 fn a_session_an_agent_starts_is_a_chat_whatever_the_preference(cx: &mut TestAppContext) {
-    use crate::shell::surface_tests::{all_terminal, assert_chat, known, since};
+    use crate::shell::surface_tests::{assert_chat, known, since};
     let (window, _, active) = crate::shell::tests::window(cx);
     let (result, before) = window
         .update(cx, |shell, window, cx| {
-            all_terminal(shell);
             shell.sessions[&active].update(cx, |v, cx| {
                 v.install_transfer(
                     Settings {
@@ -2456,33 +2455,4 @@ fn a_remote_or_cloud_session_gets_no_terminals(cx: &mut TestAppContext) {
     // An unknown session.
     let error = call(window, 987_654, "rc-u", "terminals.list", json!({}), cx).unwrap_err();
     assert!(error.contains("Unknown session"), "{error}");
-}
-
-#[gpui::test]
-fn a_terminal_session_that_has_the_app_env_is_refused_the_session_actions(cx: &mut TestAppContext) {
-    let (window, _, caller) = setup(cx);
-    // A terminal step's CLI runs with the app session variable, but it has no chat behind it.
-    let tui = window
-        .update(cx, |shell, _, cx| {
-            let cwd = shell.sessions[&caller].read(cx).summary.cwd.clone();
-            let summary = crate::runtime::locked(&shell.store)
-                .unwrap()
-                .create_with_surface("claude", &cwd, monocode_core::surface::Surface::Tui)
-                .unwrap();
-            let id = summary.id;
-            shell.add(summary, cx);
-            id
-        })
-        .unwrap();
-    for (n, (action, expected)) in [
-        ("today.current", "Unknown session"),
-        ("terminals.list", "Unknown session"),
-        ("sessions.list", "Operator is not enabled"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let error = call(window, tui, &format!("tui-{n}"), action, json!({}), cx).unwrap_err();
-        assert!(error.contains(expected), "{action}: {error}");
-    }
 }

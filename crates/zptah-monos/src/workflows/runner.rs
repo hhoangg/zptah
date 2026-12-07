@@ -80,8 +80,6 @@ fn now() -> u64 {
 #[derive(Clone, Copy)]
 struct SessionKind {
     mode: SessionMode,
-    /// The step runs the provider's CLI: no `reply`, no extraction.
-    terminal: bool,
     /// The step runs in a cloud instance: no git built-ins.
     cloud: bool,
 }
@@ -810,14 +808,9 @@ impl Exec {
         };
         let timeout_ms =
             (timeout_minutes.unwrap_or(DEFAULT_SESSION_TIMEOUT_MINUTES as f64) * 60_000.0) as u64;
-        let (mode, terminal) = self
+        let mode = self
             .node_of(&node_id)
-            .map(|n| {
-                (
-                    n.kind.session_mode(),
-                    n.kind.session_surface().is_terminal(),
-                )
-            })
+            .map(|n| n.kind.session_mode())
             .unwrap_or_default();
         // The declared outputs are recorded by a command the session runs. A cloud session
         // cannot reach this app, so it gets no hint and is read by the fallback instead. The hint
@@ -936,7 +929,6 @@ impl Exec {
                 access,
                 work_item: work_item.filter(|_| !is_cloud),
                 target: cloud,
-                terminal,
             };
             // The start runs on its own so Stop does not wait for one that hangs.
             let (done, started) = async_channel::bounded(1);
@@ -1024,7 +1016,6 @@ impl Exec {
         // a turn they stopped or one that failed leaves a session they can still talk to. Only
         // a session that is gone fails the step.
         let user_has_it = mode == SessionMode::WaitForMe
-            && !terminal
             && target.is_none()
             && !outcome.by_limit
             && matches!(outcome.status, Status::Cancelled | Status::Failed)
@@ -1067,7 +1058,6 @@ impl Exec {
                 &output,
                 SessionKind {
                     mode,
-                    terminal,
                     cloud: target.is_some(),
                 },
                 base,
@@ -1104,7 +1094,7 @@ impl Exec {
     /// what the session recorded with `workflow.output` (a `workflow-output` block the session
     /// wrote on its own counts too); the ones still missing are read from the conversation by a
     /// hidden call with the session's own harness, model and account (never by asking the user's
-    /// session again), and a terminal session, which has no transcript to read, fails the step.
+    /// session again).
     /// The built-in fields are added last. Err is why the step fails.
     #[allow(clippy::too_many_arguments)]
     async fn finish_session(
@@ -1119,9 +1109,7 @@ impl Exec {
     ) -> Result<OrderedMap<Json>, String> {
         if kind.mode == SessionMode::WaitForMe {
             self.wait_for_user(node_id, branch, session_id).await?;
-            if !kind.terminal {
-                reply = self.reply_of(session_id, reply);
-            }
+            reply = self.reply_of(session_id, reply);
         }
         if !self.live() {
             return Err(STOPPED_BY_USER.into());
@@ -1141,12 +1129,6 @@ impl Exec {
             missing = missing_fields(declared, &output);
         }
         if !missing.is_empty() {
-            let names = missing.keys().cloned().collect::<Vec<_>>().join(", ");
-            if kind.terminal {
-                return Err(format!(
-                    "The terminal session did not record these output fields with workflow.output: {names}"
-                ));
-            }
             let found = self.extract(session_id, &missing).await?;
             for (name, value) in found.iter() {
                 output.insert(name.clone(), value.clone());
@@ -1211,7 +1193,7 @@ impl Exec {
         Ok(found)
     }
 
-    /// The fields every session step has without declaring anything: `reply` (chat only),
+    /// The fields every session step has without declaring anything: `reply`,
     /// `sessionId`, and, for a step on this computer, what Git says about its checkout.
     async fn builtins(
         self: &Rc<Self>,
@@ -1221,9 +1203,7 @@ impl Exec {
         base: Option<String>,
     ) -> OrderedMap<Json> {
         let mut out = OrderedMap::new();
-        if !kind.terminal {
-            out.insert("reply", Json::String(reply.to_string()));
-        }
+        out.insert("reply", Json::String(reply.to_string()));
         out.insert("sessionId", Json::String(session_id.to_string()));
         if !kind.cloud {
             let facts = self.host.session_facts(session_id, base).await;

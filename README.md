@@ -15,7 +15,6 @@ Install and sign in to at least one supported agent first. See [provider setup](
 - Run many sessions as tabs, split panes side by side, group sessions in folders and pin tabs.
 - Supported agents: Claude Code, Codex, Cursor, Grok Build, OpenCode, Antigravity, Pi, omp, fx, Hermes Agent and Devin. Missing CLIs are detected at startup and disabled with an install hint.
 - Several accounts per provider (Claude, Codex, Devin), usage and remaining-limit footer, and a resource pressure view to stop heavy agents.
-- Per provider, open sessions as an app chat or in the provider's own terminal UI. See [terminal sessions](docs/tui-sessions.md).
 - Attach files and images, queue follow-ups, answer agent questions, rewind turns, and use slash commands and skills.
 - MCP servers and skills managed in Settings.
 - Start a message with `/operator` to let an agent open sessions, split panes and manage worktrees and notes. See [agent access](docs/agent-access.md).

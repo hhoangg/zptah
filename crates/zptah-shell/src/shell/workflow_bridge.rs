@@ -36,14 +36,6 @@ impl Shell {
         }
     }
 
-    /// The run is done with step session `local`. A terminal step's CLI that nothing shows any
-    /// more ends with it.
-    pub(crate) fn workflow_step_released(&mut self, local: i64, cx: &mut Context<Self>) {
-        if self.step_tuis.remove(&local) {
-            self.update_chat_visibility(cx);
-        }
-    }
-
     /// Reads the marks the store holds, once at startup and before the first frame: the table is
     /// small, and a list drawn or pushed to a phone before the marks arrived would show the
     /// sessions of every step. They are not taken from the run files, so the sessions of a
@@ -94,7 +86,6 @@ impl Shell {
         &self,
         project: &str,
         harness: Option<Kind>,
-        surface: Surface,
         cx: &App,
     ) -> WorkflowDefaults {
         let choice = match harness {
@@ -104,7 +95,7 @@ impl Shell {
             None => self.new_chat_choice(project),
         };
         let kind = choice.kind;
-        let defaults = session_loading::NewSessionDefaults::read(choice, project, surface, cx);
+        let defaults = session_loading::NewSessionDefaults::read(choice, project, cx);
         WorkflowDefaults::new(kind, move |store, cwd| defaults.create(store, cwd, None))
     }
 

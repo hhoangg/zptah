@@ -117,7 +117,7 @@ impl Shell {
     pub(super) fn ask_choices(&self, project: &str) -> AskChoices {
         let hidden = self.workspace.preferences.hidden_for(project);
         AskChoices {
-            providers: super::provider_prompt::new_session_providers(
+            providers: super::new_session_entry::new_session_providers(
                 &hidden,
                 self.installed_providers.as_deref(),
             ),

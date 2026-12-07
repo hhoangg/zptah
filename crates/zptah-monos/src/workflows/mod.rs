@@ -23,7 +23,6 @@ pub mod runner;
 pub mod schedule;
 mod sessions;
 mod summary;
-mod terminal;
 mod waits;
 pub mod worktrees;
 

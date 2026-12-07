@@ -109,10 +109,7 @@ impl Shell {
         }
         let cwd = match self.ensure_session(owner, cx) {
             Some(session) => session.read(cx).summary.cwd.clone(),
-            None => match self.terminal_summary(owner) {
-                Some(summary) => summary.cwd.clone(),
-                None => return,
-            },
+            None => return,
         };
         self.workspace.project = cwd;
         if let Some(monos) = &self.monos {

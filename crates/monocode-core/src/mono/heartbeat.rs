@@ -532,7 +532,6 @@ mod tests {
             archived: false,
             pinned: false,
             work_item: None,
-            surface: Default::default(),
         }
     }
     fn row(role: &str, text: &str, first: bool) -> Row {

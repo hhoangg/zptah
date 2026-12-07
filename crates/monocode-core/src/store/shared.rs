@@ -12,7 +12,6 @@ mod window;
 pub use window::{HistoryPage, PAGE_TURNS};
 
 use super::{Reminder, Session, Store};
-use crate::surface::Surface;
 use crate::{
     agent::Settings,
     context::Usage,
@@ -636,10 +635,22 @@ impl Store {
                 ("pinned", "0"),
                 ("linked_work_item_json", "NULL"),
                 ("sidebar_hidden", "0"),
-                ("surface", "NULL"),
             ]
             .into_iter()
-            .map(|(name, default)| self.shared_field(name, default)),
+            .map(|(name, default)| {
+                let columns = &self.shared.as_ref().unwrap().columns;
+                // A session created by the removed terminal mode has no blocks: it stays
+                // listed while it has a conversation id, whatever later saves wrote to
+                // `has_user_message`.
+                if name == "has_user_message"
+                    && columns.contains(name)
+                    && columns.contains("surface")
+                {
+                    "(COALESCE(has_user_message,0) OR (COALESCE(surface,'')='tui' AND trim(COALESCE(provider_session_id,''))<>''))".to_string()
+                } else {
+                    self.shared_field(name, default)
+                }
+            }),
         )
         .collect::<Vec<_>>()
         .join(",");
@@ -679,7 +690,6 @@ impl Store {
                 archived: sql(row.get(7))?,
                 pinned: sql(row.get(8))?,
                 work_item: sql(row.get::<_, Option<String>>(9))?.and_then(|raw| parse(&raw).ok()),
-                surface: Surface::from_stored(sql(row.get::<_, Option<String>>(11))?.as_deref()),
             });
         }
         // Keep the source sidebar's compatibility exception for hidden
@@ -698,25 +708,6 @@ impl Store {
         });
         Ok(result)
     }
-    pub(super) fn shared_surface_supported(&self) -> bool {
-        self.shared.as_ref().unwrap().columns.contains("surface")
-    }
-    /// The `surface` column; rows without a value, or a database without the
-    /// column, are chats.
-    pub(super) fn shared_surface(&self, id: i64) -> Result<Surface, String> {
-        if !self.shared_surface_supported() {
-            return Ok(Surface::Chat);
-        }
-        let stored: Option<Option<String>> = sql(self
-            .conn
-            .query_row(
-                "SELECT surface FROM sessions WHERE id=?1",
-                [self.persisted_session_id(id)?],
-                |r| r.get(0),
-            )
-            .optional())?;
-        Ok(Surface::from_stored(stored.flatten().as_deref()))
-    }
     /// When the session was created (Unix milliseconds), for a session of the shared database.
     pub(super) fn shared_created_at(&self, id: i64) -> Result<Option<u64>, String> {
         let created: Option<Option<i64>> = sql(self
@@ -729,13 +720,8 @@ impl Store {
             .optional())?;
         Ok(created.flatten().and_then(|at| u64::try_from(at).ok()))
     }
-    pub(super) fn shared_create(
-        &self,
-        provider: &str,
-        cwd: &str,
-        surface: Surface,
-    ) -> Result<Session, String> {
-        self.shared_create_surface(provider, cwd, &crate::accounts::request_id(), surface)
+    pub(super) fn shared_create(&self, provider: &str, cwd: &str) -> Result<Session, String> {
+        self.shared_create_named(provider, cwd, &crate::accounts::request_id())
             .map(|(session, _)| session)
     }
     pub(super) fn shared_create_named(
@@ -744,21 +730,7 @@ impl Store {
         cwd: &str,
         original: &str,
     ) -> Result<(Session, bool), String> {
-        self.shared_create_surface(provider, cwd, original, Surface::Chat)
-    }
-    fn shared_create_surface(
-        &self,
-        provider: &str,
-        cwd: &str,
-        original: &str,
-        surface: Surface,
-    ) -> Result<(Session, bool), String> {
         self.shared_writable()?;
-        let surface = if self.shared_surface_supported() {
-            surface
-        } else {
-            Surface::Chat
-        };
         let label = crate::provider::Kind::parse(provider)
             .ok_or_else(|| format!("Unknown provider: {provider}"))?
             .label();
@@ -783,19 +755,9 @@ impl Store {
         }
         let now = crate::time::now_ms().min(i64::MAX as u64) as i64;
         let title = format!("New {label} session");
-        let tui = surface.is_tui().then(|| surface.id());
-        let (column, value) = if tui.is_some() {
-            (",surface", ",?7")
-        } else {
-            ("", "")
-        };
-        sql(self.conn.execute(&format!("INSERT INTO sessions(id,cwd,harness,model,model_settings,runtime_mode,title,blocks_json,created_at,updated_at{column})
-            VALUES(?1,?2,?3,?4,'{{}}','supervised',?5,'[]',?6,?6{value})"),
-            rusqlite::params_from_iter(
-                [&original as &dyn rusqlite::ToSql, &cwd, &provider, &format!("{provider}:default"), &title, &now]
-                    .into_iter()
-                    .chain(tui.as_ref().map(|id| id as &dyn rusqlite::ToSql)),
-            )))?;
+        sql(self.conn.execute("INSERT INTO sessions(id,cwd,harness,model,model_settings,runtime_mode,title,blocks_json,created_at,updated_at)
+            VALUES(?1,?2,?3,?4,'{}','supervised',?5,'[]',?6,?6)",
+            params![original, cwd, provider, format!("{provider}:default"), title, now]))?;
         Ok((
             Session {
                 id,
@@ -808,7 +770,6 @@ impl Store {
                 archived: false,
                 pinned: false,
                 work_item: None,
-                surface,
             },
             true,
         ))
@@ -1327,11 +1288,6 @@ impl Store {
         Ok(older)
     }
     pub(super) fn shared_store_blocks(&self, id: i64, blocks: &[Value]) -> Result<(), String> {
-        // A terminal session never stores blocks: writing them would clear
-        // `has_user_message`, which is what keeps it in the session list.
-        if id >= 0 && self.shared_surface(id)?.is_tui() {
-            return Ok(());
-        }
         let original = self.persisted_session_id(id)?;
         let (has_user, draft) = if let Some(from) = self.shared_window(id, &original)? {
             self.shared_store_indexed_blocks(&original, from, blocks)?;
