@@ -391,19 +391,19 @@ pub fn project_root(project: &Path) -> PathBuf {
     }
 }
 
+/// The folder whose `.claude/settings*.json` decides the approval of project servers for a
+/// session in `project`: the canonical git root, which for a git worktree (also one nested in
+/// the main tree, like `.claude/worktrees/x`) is the main working tree. [`approve_for`] writes
+/// there and the settings page reads from there, so Approve and the status cannot disagree.
+pub fn approval_folder(project: &Path) -> PathBuf {
+    project_root(project)
+}
+
 /// [`approve`] for an account and a project path as the app knows them. A session in a git
 /// worktree reads the main working tree's settings and trust, so that is where this writes.
 pub fn approve_for(cwd: &str, profile: &Profile, name: &str) -> Result<(), String> {
     let home = dirs_home().map(|h| std::fs::canonicalize(&h).unwrap_or_else(|_| PathBuf::from(h)));
-    let project = expand_home(cwd);
-    let root = project_root(&project);
-    // A `.mcp.json` in a sub-folder of the repository is approved where it lives.
-    let target = home
-        .as_deref()
-        .and_then(|home| super::project_dir_with_server(&project, home, name))
-        .and_then(|dir| std::fs::canonicalize(dir).ok())
-        .filter(|dir| dir.starts_with(&root))
-        .unwrap_or(root);
+    let target = approval_folder(&expand_home(cwd));
     approve(&config_file(profile)?, &target, home.as_deref(), name)
 }
 
@@ -455,6 +455,42 @@ pub fn plain_login_error(name: &str, account: &str, output: &str) -> Option<Stri
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    }
+
+    #[test]
+    fn approval_folder_is_the_git_root_for_repo_sub_folders_and_nested_worktrees() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = std::fs::canonicalize(temp.path()).unwrap().join("repo");
+        std::fs::create_dir_all(repo.join("sub")).unwrap();
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        let nested = repo.join(".claude/worktrees/x");
+        git(
+            &repo,
+            &["worktree", "add", "-q", nested.to_str().unwrap(), "-b", "x"],
+        );
+        assert_eq!(approval_folder(&repo), repo);
+        // A `.mcp.json` sub-folder does not retarget: Claude keys settings by the git root.
+        assert_eq!(approval_folder(&repo.join("sub")), repo);
+        // A worktree nested in the main tree still writes the main tree's settings.
+        assert_eq!(approval_folder(&nested), repo);
+        // Not a git repo: the canonical path itself.
+        let plain = std::fs::canonicalize(temp.path()).unwrap().join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        assert_eq!(approval_folder(&plain), plain);
+    }
 
     fn project(root: &Path) -> PathBuf {
         let project = root.join("work/app");

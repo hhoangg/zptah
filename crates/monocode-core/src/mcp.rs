@@ -8,9 +8,9 @@ use crate::scm::shell::dirs_home;
 mod account;
 mod project;
 pub use account::{
-    account_env, add_from_cli_login, approve, approve_for, auth_kind, claude_health_for,
-    config_file, only_in_cli_login, only_in_cli_login_for, plain_login_error, AuthKind, CliOnly,
-    LoginCommand,
+    account_env, add_from_cli_login, approval_folder, approve, approve_for, auth_kind,
+    claude_health_for, config_file, only_in_cli_login, only_in_cli_login_for, plain_login_error,
+    AuthKind, CliOnly, LoginCommand,
 };
 pub use project::{approval, project_dir_with_server, user_settings_file, Approval};
 
