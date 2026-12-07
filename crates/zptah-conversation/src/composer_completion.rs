@@ -741,8 +741,8 @@ impl Completion {
             let files =
                 monocode_core::files::list_project_files_sync_cancellable(&cwd, Some(&cancel));
             let account = monocode_core::mono::workflows::models::project_claude_account(&cwd);
-            let mcp =
-                monocode_core::mcp::mcp_discover_for(cwd, account.as_ref()).unwrap_or_default();
+            let mcp = monocode_core::mcp::mcp_discover_for(cwd, account.as_ref(), None)
+                .unwrap_or_default();
             (skills, files, notes, mcp, workflows, today)
         });
         cx.spawn(async move |this, cx| {
