@@ -186,7 +186,7 @@ impl Section {
             Section::Keybindings => "Keyboard shortcuts",
             Section::Chat => "Chat",
             Section::Editor => "Editor & terminal",
-            Section::Providers => "Providers",
+            Section::Providers => "Providers & accounts",
             Section::Mcp => "MCP",
             Section::Skills => "Skills",
             Section::Monos => "Monos",
@@ -257,7 +257,7 @@ impl Section {
                 "editor terminal files file tabs word wrap format save diff code review blame notes working agents panels excluded"
             }
             Section::Providers => {
-                "account sign in login model harness claude codex gemini cli default hooks"
+                "providers account sign in login model harness claude codex gemini cli default hooks"
             }
             Section::Mcp => {
                 "tools servers connections oauth authenticate login claude codex cursor opencode"

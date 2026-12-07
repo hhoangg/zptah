@@ -810,6 +810,20 @@ mod tests {
     }
 
     #[test]
+    fn providers_is_labelled_providers_and_accounts_and_found_by_its_old_name() {
+        assert_eq!(Section::Providers.label(), "Providers & accounts");
+        assert_eq!(Section::Providers.id(), "providers");
+        for query in ["providers", "providers & accounts"] {
+            assert!(
+                search(query, "X11", false)
+                    .iter()
+                    .any(|r| r.section == Section::Providers && r.setting.is_none()),
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
     fn auto_resume_is_a_chat_setting_found_by_its_words() {
         for query in ["auto resume", "usage limit", "resume"] {
             assert!(
