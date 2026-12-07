@@ -1,6 +1,6 @@
 # ClickUp inbox
 
-Open **Settings → Inbox → ClickUp**, paste a personal API token, and select
+Open **Settings → Integrations → ClickUp**, paste a personal API token, and select
 **Connect**. Create the token in ClickUp under **Settings → Apps → API Token**
 (it starts with `pk_`). The token is validated before it is saved. OAuth apps are
 not supported by this integration.

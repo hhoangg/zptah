@@ -255,7 +255,7 @@ toolchain and libraries, and reports a missing token as a warning.
 
 A running workspace costs money whether or not anyone uses it. A Docker sandbox bills per runtime
 second (after the credit, to the card) until its runtime limit ends it, and a session that is
-finished or forgotten leaves it running. **Settings > Cloud > Cost control** makes the app stop such
+finished or forgotten leaves it running. **Settings > Remote > Cloud defaults > Cost control** makes the app stop such
 a workspace. It only ever **stops**: nothing is deleted, the state is kept, and the session shows the
 usual Stopped state with Resume. The next message you send resumes it, exactly as after a manual Stop.
 
