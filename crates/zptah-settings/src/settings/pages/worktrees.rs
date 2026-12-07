@@ -8,7 +8,8 @@ use crate::{
 };
 use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
 impl SettingsView {
-    pub(super) fn worktrees_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// The Worktrees card of Projects: the project to manage, its worktrees and a button to add one.
+    pub(super) fn worktrees_group(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let project = self.project_picker(cx);
         let ready = !self.discovery_loading
             && self.discovery.worktrees.error.is_none()
@@ -283,6 +284,20 @@ impl SettingsView {
                 self.discovery.worktrees.default_root.display()
             )));
         }
-        page
+        self.group(
+            Some("worktrees"),
+            false,
+            "Worktrees",
+            Some("Extra working copies of a project, one per branch.".into()),
+            None,
+            vec![
+                div()
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .children(page)
+                    .into_any_element(),
+            ],
+        )
     }
 }

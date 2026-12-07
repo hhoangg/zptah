@@ -45,7 +45,7 @@ fn hide_dock_turns_the_preference_off_and_stops_the_dock(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn dock_settings_opens_settings_at_the_dock_page(cx: &mut TestAppContext) {
+fn dock_settings_opens_settings_at_the_dock_card(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_reduce_motion(true));
     let s = setup(cx);
     let dock = start_dock(&s, cx);
@@ -62,7 +62,7 @@ fn dock_settings_opens_settings_at_the_dock_page(cx: &mut TestAppContext) {
             shell.settings.as_ref().map(|view| view.read(cx).section)
         })
         .unwrap();
-    assert_eq!(section, Some(Section::AgentDock));
+    assert_eq!(section, Some(Section::Monos));
     assert!(
         dock_preference(&s, cx),
         "opening Settings keeps the dock on"
@@ -81,7 +81,7 @@ fn dock_settings_opens_settings_when_they_were_closed(cx: &mut TestAppContext) {
             shell.settings.as_ref().map(|view| view.read(cx).section)
         })
         .unwrap();
-    assert_eq!(section, Some(Section::AgentDock));
+    assert_eq!(section, Some(Section::Monos));
 }
 
 #[gpui::test]

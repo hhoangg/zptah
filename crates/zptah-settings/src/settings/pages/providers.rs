@@ -346,10 +346,6 @@ impl SettingsView {
                 },
             )],
         )];
-        let advanced=vec![
-            self.row(Some("idle-agents"),true,"Keep idle agents ready",Some("Keep up to this many idle agents running for faster follow-ups. Uses additional memory.".into()),vec![self.segmented("idle-agents","Keep idle agents ready",&p.idle_agents.to_string(),&[("0","None"),("1","1"),("2","2"),("3","3"),("5","5")],cx,|this,value,cx|if let Ok(value)=value.parse(){this.update(cx,|p|p.idle_agents=value)})]),
-            self.row(Some("claude-hooks"),false,"Claude Code hooks",Some("Run your configured Claude Code hooks. Off disables all of them, including project hooks, in chat sessions and in the cloud. It applies on the next turn.".into()),vec![self.toggle("claude-hooks","Claude Code hooks",p.claude_hooks,false,cx,|this,on,cx|this.update(cx,|p|p.claude_hooks=on))]),
-            self.row(Some("claude-entrypoint"),false,"Identify as zptah to Claude (experimental)",Some("Report zptah as the client instead of the default sdk-cli, which community tests show uses the 5-hour limit up to ~2x faster. Anthropic hasn't confirmed this or whether relabeling is allowed. Applies to new sessions.".into()),vec![self.toggle("claude-entrypoint","Identify as zptah to Claude",p.claude_entrypoint,false,cx,|this,on,cx|this.update(cx,|p|p.claude_entrypoint=on))])];
         vec![
             self.group(
                 Some("provider-accounts"),
@@ -376,63 +372,6 @@ impl SettingsView {
                 None,
                 background,
             ),
-            self.group(None, false, "Advanced", None, None, advanced),
-            self.hooks_group(),
         ]
-    }
-
-    /// Read-only list of the hooks Claude Code would run for the selected project and account.
-    fn hooks_group(&self) -> AnyElement {
-        let hooks = &self.discovery.hooks;
-        let rows: Vec<AnyElement> = if hooks.is_empty() {
-            vec![self.row(
-                None,
-                true,
-                if self.discovery_loading {
-                    "Loading hooks"
-                } else {
-                    "No hooks found"
-                },
-                None,
-                vec![],
-            )]
-        } else {
-            hooks
-                .iter()
-                .enumerate()
-                .map(|(ix, hook)| {
-                    let label = match &hook.matcher {
-                        Some(matcher) => format!("{} · {matcher}", hook.event),
-                        None => hook.event.clone(),
-                    };
-                    let scope = hook_scope_label(hook);
-                    let detail = if hook.command.is_empty() {
-                        format!("{scope} · {}", hook.kind)
-                    } else {
-                        format!("{scope} · {}", hook.command)
-                    };
-                    self.row(None, ix == 0, label, Some(detail.into()), vec![])
-                })
-                .collect()
-        };
-        self.group(
-            Some("claude-hooks-list"),
-            false,
-            "Claude Code hooks in use",
-            Some("Read-only. Turning off Claude Code hooks above disables all of these. Edit them in the files named here.".into()),
-            None,
-            rows,
-        )
-    }
-}
-
-fn hook_scope_label(hook: &monocode_core::claude_hooks::HookEntry) -> String {
-    match hook.scope.as_str() {
-        "managed" => "Managed".into(),
-        "account" => "Account settings".into(),
-        "project" => "Project .claude/settings.json".into(),
-        "local" => "Project .claude/settings.local.json".into(),
-        "plugin" => format!("Plugin {}", hook.plugin.as_deref().unwrap_or("hooks")),
-        other => other.into(),
     }
 }

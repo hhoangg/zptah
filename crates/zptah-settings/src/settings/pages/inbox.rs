@@ -4,8 +4,10 @@ use crate::{
 };
 use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
 impl SettingsView {
-    pub(super) fn inbox_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut page = vec![self.project_notification_settings(cx)];
+    /// Settings > Integrations: the services that feed the Inbox. The per-project notification
+    /// choices that used to head this page are on General.
+    pub(super) fn integrations_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut page = Vec::new();
         for (id, title, description, label, hint) in [
             (
                 "github",
@@ -101,7 +103,7 @@ impl SettingsView {
             page.push(
                 self.group(
                     Some(id),
-                    false,
+                    page.is_empty(),
                     div()
                         .flex()
                         .items_center()

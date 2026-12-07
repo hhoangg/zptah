@@ -2,7 +2,7 @@
 //! groups and the index Settings search jumps through.
 pub use crate::prefs::Section;
 
-pub(crate) const GROUPS: [(&str, &[Section]); 4] = [
+pub(crate) const GROUPS: [(&str, &[Section]); 6] = [
     (
         "General",
         &[Section::General, Section::Appearance, Section::Keybindings],
@@ -14,18 +14,18 @@ pub(crate) const GROUPS: [(&str, &[Section]); 4] = [
             Section::Chat,
             Section::Mcp,
             Section::Skills,
-            Section::Monos,
-            Section::Chief,
         ],
     ),
+    ("Monos", &[Section::Monos, Section::Chief]),
     (
         "Workspace & projects",
-        &[Section::Editor, Section::Archive, Section::Worktrees],
+        &[Section::Editor, Section::Projects],
     ),
     (
         "Connect",
-        &[Section::Remote, Section::Devices, Section::Inbox],
+        &[Section::Remote, Section::Devices, Section::Integrations],
     ),
+    ("Advanced", &[Section::Advanced]),
 ];
 
 /// SETTINGS_INDEX: (id, section, label, keywords).
@@ -109,10 +109,22 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "chief web device send control",
     ),
     (
+        "project-settings",
+        Section::Projects,
+        "Project settings",
+        "project appearance cloud git identity theme dialog open each project",
+    ),
+    (
         "project-worktrees",
-        Section::Worktrees,
-        "Project worktrees",
-        "git branch working copy create delete manage",
+        Section::Projects,
+        "Worktrees",
+        "worktree git branch working copy create delete manage project",
+    ),
+    (
+        "archive",
+        Section::Projects,
+        "Archive",
+        "archived conversations projects unarchive restore delete hidden",
     ),
     (
         "update",
@@ -206,7 +218,7 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
     ),
     (
         "wayland-window-decorations",
-        Section::Appearance,
+        Section::Advanced,
         "Wayland window decorations",
         "wayland linux compositor title bar titlebar border decorations minimize maximize close",
     ),
@@ -399,61 +411,61 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
     ),
     (
         "claude-hooks",
-        Section::Providers,
+        Section::Advanced,
         "Claude Code hooks",
         "pretooluse settings.json block command notification",
     ),
     (
         "claude-entrypoint",
-        Section::Providers,
+        Section::Advanced,
         "Identify as zptah to Claude",
         "entrypoint sdk-cli label usage limit 5-hour window rate experimental",
     ),
     (
         "idle-agents",
-        Section::Providers,
+        Section::Advanced,
         "Keep idle agents ready",
         "memory ram cpu performance process warm park background",
     ),
     (
         "project-notifications",
-        Section::Inbox,
+        Section::General,
         "Project notifications",
-        "mute resume sounds banners reminders categories",
+        "inbox mute resume sounds banners reminders categories per project notifications",
     ),
     (
         "github",
-        Section::Inbox,
+        Section::Integrations,
         "GitHub",
         "gh cli connect pull request sign in",
     ),
     (
         "gitlab",
-        Section::Inbox,
+        Section::Integrations,
         "GitLab",
         "token self-managed merge request connect",
     ),
     (
         "azuredevops",
-        Section::Inbox,
+        Section::Integrations,
         "ADO",
         "azure devops boards repos pull request pat organization connect",
     ),
     (
         "jira",
-        Section::Inbox,
+        Section::Integrations,
         "Jira",
         "atlassian cloud site email api token issues projects connect",
     ),
     (
         "clickup",
-        Section::Inbox,
+        Section::Integrations,
         "ClickUp",
         "api token tasks spaces workspace connect",
     ),
     (
         "linear",
-        Section::Inbox,
+        Section::Integrations,
         "Linear",
         "api key issues teams connect",
     ),
@@ -465,49 +477,49 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
     ),
     (
         "agent-dock",
-        Section::AgentDock,
+        Section::Monos,
         "Show Agent Dock",
         "dock seats monos edge tray menu bar floating",
     ),
     (
         "agent-dock-display",
-        Section::AgentDock,
+        Section::Monos,
         "Agent Dock display",
         "dock screen monitor main window follow",
     ),
     (
         "agent-dock-edge",
-        Section::AgentDock,
+        Section::Monos,
         "Agent Dock edge",
         "dock side left right screen",
     ),
     (
         "agent-dock-size",
-        Section::AgentDock,
+        Section::Monos,
         "Agent Dock size",
         "dock scale bigger smaller seats",
     ),
     (
         "agent-dock-autohide",
-        Section::AgentDock,
+        Section::Monos,
         "Agent Dock auto-hide",
         "dock hide tuck edge hover pointer away",
     ),
     (
         "agent-dock-reset",
-        Section::AgentDock,
+        Section::Monos,
         "Reset Agent Dock position",
         "reset position dock move drag default middle",
     ),
     (
         "agent-dock-monos",
-        Section::AgentDock,
+        Section::Monos,
         "Agent Dock seats",
         "seats seat monos mono list sidebar",
     ),
     (
         "show-archived",
-        Section::Archive,
+        Section::Projects,
         "Show archived in the sidebar",
         "hidden conversations list",
     ),
@@ -552,6 +564,14 @@ fn row_hidden_on(id: &str, os: &str) -> bool {
     }
 }
 
+/// The rows of the Agent Dock card of Monos: they exist only where the dock does.
+fn is_dock_row(id: &str) -> bool {
+    id.starts_with("agent-dock")
+}
+
+/// What finds the Monos page for the dock, on a system that has one.
+const DOCK_WORDS: &str = "agent dock edge seats floating beta tray menu bar";
+
 /// `search` with the Agent Dock gate and the operating system given, so Linux tests can see
 /// every answer: the dock page exists only where the dock does, and a few rows on one system.
 pub(crate) fn search_on(query: &str, compositor: &str, dock: bool, os: &str) -> Vec<SearchResult> {
@@ -564,7 +584,7 @@ pub(crate) fn search_on(query: &str, compositor: &str, dock: bool, os: &str) -> 
         if id == "wayland-window-decorations" && compositor != "Wayland" {
             continue;
         }
-        if (section == Section::AgentDock && !dock) || row_hidden_on(id, os) {
+        if (is_dock_row(id) && !dock) || row_hidden_on(id, os) {
             continue;
         }
         if let Some(s) = score(&needle, label, keywords) {
@@ -579,10 +599,17 @@ pub(crate) fn search_on(query: &str, compositor: &str, dock: bool, os: &str) -> 
         }
     }
     for section in Section::ALL {
-        if section == Section::AgentDock && !dock {
-            continue;
-        }
-        let keywords = format!("{} {}", section.description(), section.keywords());
+        // The Agent Dock is a card of Monos, so its words belong to the page only where it exists.
+        let dock_words = if section == Section::Monos && dock {
+            DOCK_WORDS
+        } else {
+            ""
+        };
+        let keywords = format!(
+            "{} {} {dock_words}",
+            section.description(),
+            section.keywords()
+        );
         if let Some(s) = score(&needle, section.label(), &keywords) {
             scored.push((
                 s + 0.5,
@@ -606,17 +633,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_agent_dock_page_is_searchable_only_where_the_dock_exists() {
+    fn the_agent_dock_card_is_searchable_only_where_the_dock_exists() {
+        let dock_rows = |found: &[SearchResult]| {
+            found
+                .iter()
+                .any(|r| r.section == Section::Monos && r.setting.is_some_and(is_dock_row))
+        };
         for query in ["agent dock", "dock edge", "reset position", "size"] {
             let on = search_on(query, "X11", true, "macos");
+            assert!(dock_rows(&on), "{query}: found where the dock exists");
             assert!(
-                on.iter().any(|r| r.section == Section::AgentDock),
-                "{query}: found where the dock exists"
-            );
-            assert!(
-                search_on(query, "X11", false, "macos")
-                    .iter()
-                    .all(|r| r.section != Section::AgentDock),
+                !dock_rows(&search_on(query, "X11", false, "macos")),
                 "{query}: hidden where it does not"
             );
         }
@@ -627,8 +654,7 @@ mod tests {
             assert!(
                 found
                     .iter()
-                    .any(|r| r.section == Section::AgentDock
-                        && r.setting == Some("agent-dock-monos")),
+                    .any(|r| r.section == Section::Monos && r.setting == Some("agent-dock-monos")),
                 "{query}: {found:?}"
             );
             assert!(
@@ -638,18 +664,70 @@ mod tests {
                 "{query}: hidden where the dock does not exist"
             );
         }
-        let page = search_on("agent dock", "X11", true, "macos")
-            .into_iter()
-            .find(|r| r.setting.is_none() && r.section == Section::AgentDock)
-            .expect("the page itself");
-        assert_eq!(page.label, "Agent Dock");
+        // The Monos page itself answers "agent dock" only where the dock exists.
+        let page = |dock: bool| {
+            search_on("agent dock", "X11", dock, "macos")
+                .into_iter()
+                .any(|r| r.setting.is_none() && r.section == Section::Monos)
+        };
+        assert!(page(true));
+        assert!(!page(false));
+        // No dock row is left on a page of its own.
+        for (id, section, ..) in INDEX {
+            if is_dock_row(id) {
+                assert_eq!(*section, Section::Monos, "{id}");
+            }
+        }
         // The test platform has no dock window layer, like Windows and Linux.
         assert_eq!(
-            search("agent dock", "X11")
-                .iter()
-                .any(|r| r.section == Section::AgentDock),
+            dock_rows(&search("agent dock", "X11")),
             crate::prefs::dock::window_layer_supported()
         );
+    }
+    #[test]
+    fn projects_advanced_and_integrations_hold_the_rows_that_moved() {
+        let row = |id: &str| INDEX.iter().find(|(row, ..)| *row == id).unwrap().1;
+        for (id, section) in [
+            ("project-settings", Section::Projects),
+            ("project-worktrees", Section::Projects),
+            ("archive", Section::Projects),
+            ("show-archived", Section::Projects),
+            ("claude-hooks", Section::Advanced),
+            ("claude-entrypoint", Section::Advanced),
+            ("idle-agents", Section::Advanced),
+            ("wayland-window-decorations", Section::Advanced),
+            ("project-notifications", Section::General),
+            ("github", Section::Integrations),
+            ("linear", Section::Integrations),
+        ] {
+            assert_eq!(row(id), section, "{id}");
+        }
+        let hit = |query: &str, section: Section, setting: Option<&str>| {
+            let found = search_on(query, "Wayland", true, "macos");
+            assert!(
+                found
+                    .iter()
+                    .any(|r| r.section == section && r.setting == setting),
+                "{query}: {found:?}"
+            );
+        };
+        // The old page names find the new pages and rows.
+        hit("inbox", Section::Integrations, None);
+        hit("inbox", Section::General, Some("project-notifications"));
+        hit("archive", Section::Projects, Some("archive"));
+        hit("worktrees", Section::Projects, Some("project-worktrees"));
+        hit("import", Section::Advanced, None);
+        hit("experimental", Section::Advanced, None);
+        hit("integrations", Section::Integrations, None);
+        hit(
+            "project settings",
+            Section::Projects,
+            Some("project-settings"),
+        );
+        hit("hooks", Section::Advanced, Some("claude-hooks"));
+        hit("idle agents", Section::Advanced, Some("idle-agents"));
+        assert_eq!(Section::Integrations.label(), "Integrations");
+        assert_eq!(Section::Integrations.id(), "integrations");
     }
     #[test]
     fn editor_and_terminal_rows_are_found_on_their_new_page() {
@@ -722,7 +800,7 @@ mod tests {
                 .iter()
                 .find(|r| r.setting == Some("wayland-window-decorations"))
                 .unwrap();
-            assert_eq!(result.section, Section::Appearance);
+            assert_eq!(result.section, Section::Advanced);
             for compositor in ["X11", "Headless", ""] {
                 assert!(
                     search(query, compositor)
@@ -752,7 +830,7 @@ mod tests {
         assert!(
             clickup
                 .iter()
-                .any(|r| r.section == Section::Inbox && r.setting == Some("clickup")),
+                .any(|r| r.section == Section::Integrations && r.setting == Some("clickup")),
             "{clickup:?}"
         );
         assert!(
@@ -761,7 +839,7 @@ mod tests {
                 .any(|r| r.setting == Some("clickup"))
         );
         assert!(
-            Section::Inbox.keywords().contains("clickup"),
+            Section::Integrations.keywords().contains("jira"),
             "section keywords"
         );
         // The removed terminal mode leaves no search entry behind.
@@ -777,7 +855,7 @@ mod tests {
         assert!(
             pages
                 .iter()
-                .any(|r| r.section == Section::Archive && r.setting.is_none())
+                .any(|r| r.section == Section::Projects && r.setting.is_none())
         );
     }
 
@@ -804,36 +882,45 @@ mod tests {
         hit("connections", Section::Devices, None);
         hit("command panel", Section::General, Some("search-panel"));
         // The old page names still find their pages and rows.
-        hit("integrations", Section::Inbox, None);
+        hit("integrations", Section::Integrations, None);
         hit("remote", Section::Remote, None);
     }
 
     #[test]
-    fn cloud_and_connections_are_not_pages_and_connect_group_lists_the_new_ones() {
-        let (_, connect) = GROUPS.iter().find(|(name, _)| *name == "Connect").unwrap();
+    fn cloud_and_connections_are_not_pages_and_the_rail_has_six_groups() {
+        let names: Vec<_> = GROUPS.iter().map(|(name, _)| *name).collect();
         assert_eq!(
-            *connect,
-            [Section::Remote, Section::Devices, Section::Inbox]
+            names,
+            [
+                "General",
+                "Agents & models",
+                "Monos",
+                "Workspace & projects",
+                "Connect",
+                "Advanced"
+            ]
         );
-        let (_, workspace) = GROUPS
-            .iter()
-            .find(|(name, _)| *name == "Workspace & projects")
-            .unwrap();
-        assert_eq!(workspace[0], Section::Editor);
+        let group = |name: &str| GROUPS.iter().find(|(n, _)| *n == name).unwrap().1;
+        assert_eq!(
+            group("Connect"),
+            [Section::Remote, Section::Devices, Section::Integrations]
+        );
+        assert_eq!(group("Monos"), [Section::Monos, Section::Chief]);
+        assert_eq!(
+            group("Workspace & projects"),
+            [Section::Editor, Section::Projects]
+        );
+        assert_eq!(group("Advanced"), [Section::Advanced]);
         for old in ["connections", "cloud"] {
             assert_eq!(Section::resolve(old).unwrap().section, Section::Remote);
         }
-        // Every searchable page but the dock and import sits in exactly one rail group.
+        // Every page sits in exactly one rail group.
         for section in Section::ALL {
             let groups = GROUPS
                 .iter()
                 .filter(|(_, sections)| sections.contains(&section))
                 .count();
-            assert_eq!(
-                groups,
-                usize::from(section != Section::AgentDock),
-                "{section:?}"
-            );
+            assert_eq!(groups, 1, "{section:?}");
         }
     }
 

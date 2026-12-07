@@ -98,7 +98,7 @@ fn mono_mascot_is_beside_name_and_sidebar_switch_stays_visible(cx: &mut TestAppC
 
 #[gpui::test]
 fn agent_dock_buttons_have_labels_titled_rows_and_line_up_with_the_toggle(cx: &mut TestAppContext) {
-    let window = window(Section::AgentDock, Vec::new(), cx);
+    let window = window(Section::Monos, Vec::new(), cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     let bounds = |visual: &mut VisualTestContext, id: &'static str| {
         visual

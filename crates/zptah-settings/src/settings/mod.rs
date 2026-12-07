@@ -42,7 +42,7 @@ use gpui::{
 };
 use std::{cell::RefCell, collections::HashMap, time::Duration};
 
-/// A session the Archive page lists.
+/// A session the Archive card of Projects lists.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ArchivedSession {
     pub id: i64,
@@ -67,7 +67,7 @@ pub struct SettingsContext {
     pub archived: Vec<ArchivedSession>,
     /// Projects archived from the rail, as (path, label).
     pub archived_projects: Vec<(String, String)>,
-    /// Projects the Worktrees, Providers and Inbox pages offer.
+    /// Projects the Projects, Providers and MCP pages offer.
     pub projects: Vec<(String, String)>,
     pub sessions: Vec<(i64, String, bool)>,
     pub quick_error: Option<String>,
@@ -131,13 +131,15 @@ impl PartialEq for SettingsContext {
 }
 pub enum SettingsEvent {
     WhatsNew,
-    /// "Reset position" on the Agent Dock page: the shell resets the display the dock is on.
+    /// "Reset position" on the Agent Dock card: the shell resets the display the dock is on.
     ResetDockPosition,
-    /// Restart the app, so it opens the data the Import page copied in.
+    /// Restart the app, so it opens the data the Import card copied in.
     RestartApp,
     CheckAppUpdates,
     CheckHarnessUpdates,
     ManageInboxProvider(String),
+    /// A row of Projects: open the Project settings dialog of this project path.
+    OpenProjectSettings(String),
     /// General's Work day starts at, in minutes after midnight.
     TodayRollover(u32),
     Changed(Box<Preferences>),
@@ -377,7 +379,7 @@ pub struct SettingsView {
     recorder_focus: FocusHandle,
     recording_error: Option<String>,
     management: Option<management::Editor>,
-    /// Worktree paths ticked for bulk delete on the Worktrees page.
+    /// Worktree paths ticked for bulk delete in the Worktrees card.
     selected_trees: std::collections::HashSet<String>,
     management_generation: u64,
     binary_anchors: RefCell<HashMap<monocode_core::provider::Kind, AnchorSlot>>,
@@ -953,7 +955,7 @@ impl SettingsView {
         )
     }
 
-    /// Whether the rail lists Import from Monoptah.
+    /// Whether Advanced shows the Import from Monoptah card.
     pub fn import_visible(&self) -> bool {
         self.import.visible()
     }
@@ -1161,7 +1163,6 @@ pub fn nav(
     select: impl Fn(Section, &mut Window, &mut App) + Clone + 'static,
     back: impl Fn(&mut Window, &mut App) + 'static,
     web_waiting: usize,
-    import_visible: bool,
 ) -> AnyElement {
     let row = |id: SharedString, label: &'static str, path: &'static str, active: bool| {
         div()
@@ -1250,48 +1251,32 @@ pub fn nav(
                                 .text_color(content(0.35))
                                 .child(*group),
                         )
-                        .children(
-                            sections
-                                .iter()
-                                .copied()
-                                .chain(
-                                    (*group == "Agents & models"
-                                        && crate::prefs::dock::window_layer_supported())
-                                    .then_some(Section::AgentDock),
+                        .children(sections.iter().copied().map(|item| {
+                            let select = select.clone();
+                            row(
+                                format!("settings-nav-{}", item.id()).into(),
+                                item.label(),
+                                item.icon(),
+                                item == section,
+                            )
+                            .when(item == Section::Devices && web_waiting > 0, |d| {
+                                d.child(
+                                    div()
+                                        .id("settings-nav-devices-badge")
+                                        .debug_selector(|| "settings-nav-devices-badge".into())
+                                        .aria_label(format!("{web_waiting} waiting"))
+                                        .flex_shrink_0()
+                                        .rounded_full()
+                                        .bg(accent_color())
+                                        .px(px(6.))
+                                        .text_size(px(11.))
+                                        .line_height(px(16.))
+                                        .text_color(gpui::white())
+                                        .child(web_waiting.to_string()),
                                 )
-                                .chain(
-                                    (*group == "General" && import_visible)
-                                        .then_some(Section::Import),
-                                )
-                                .map(|item| {
-                                    let select = select.clone();
-                                    row(
-                                        format!("settings-nav-{}", item.id()).into(),
-                                        item.label(),
-                                        item.icon(),
-                                        item == section,
-                                    )
-                                    .when(item == Section::Devices && web_waiting > 0, |d| {
-                                        d.child(
-                                            div()
-                                                .id("settings-nav-devices-badge")
-                                                .debug_selector(|| {
-                                                    "settings-nav-devices-badge".into()
-                                                })
-                                                .aria_label(format!("{web_waiting} waiting"))
-                                                .flex_shrink_0()
-                                                .rounded_full()
-                                                .bg(accent_color())
-                                                .px(px(6.))
-                                                .text_size(px(11.))
-                                                .line_height(px(16.))
-                                                .text_color(gpui::white())
-                                                .child(web_waiting.to_string()),
-                                        )
-                                    })
-                                    .on_click(move |_, window, cx| select(item, window, cx))
-                                }),
-                        )
+                            })
+                            .on_click(move |_, window, cx| select(item, window, cx))
+                        }))
                 }))
                 .into_any_element(),
         )

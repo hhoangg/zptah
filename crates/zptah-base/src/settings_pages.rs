@@ -1,12 +1,12 @@
 //! The registry of Settings pages that live above Settings, and the narrow surface they draw on.
 //!
 //! `zptah-settings` owns the Settings window, its rail, its search and its row, toggle, select
-//! and slider building blocks. The Monos, Chief and Agent Dock pages belong to `zptah-monos`,
+//! and slider building blocks. The Monos and Chief pages (and the Agent Dock card of Monos) belong to `zptah-monos`,
 //! which sits beside Settings, not below it. Each of those pages registers a [`SettingsPage`]
 //! with the [`SettingsPages`] global at startup; Settings looks the page up by [`Section`] and
 //! calls its render function with a [`PageHost`], the part of the Settings view a page may use.
 //! Titles, the rail order and the search index stay with Settings (`Section::label`, `GROUPS`,
-//! `INDEX`), and so does where a page is shown (the dock page only where the window layer
+//! `INDEX`), and so does where a card is shown (the Agent Dock card only where the window layer
 //! exists, see `prefs::dock::window_layer_supported`).
 use crate::prefs::{Preferences, Section};
 use crate::theme::*;
@@ -44,12 +44,14 @@ pub trait PageControl {
     fn update(&mut self, change: &dyn Fn(&mut Preferences));
     /// A Mono's "show sessions in the sidebar" switch changed.
     fn mono_sidebar(&mut self, id: String, show: bool, folders: bool);
-    /// "Reset position" on the Agent Dock page.
+    /// "Reset position" on the Agent Dock card.
     fn reset_dock_position(&mut self);
     /// Open the confirmation that resets a Mono to its defaults.
     fn reset_mono(&mut self, mono: MonoSetting, window: &mut Window);
     /// Switch to another page, as a click in the rail does.
     fn open_section(&mut self, section: Section);
+    /// Scroll to a row of the page that is open and flash it.
+    fn show_row(&mut self, row: &'static str);
 }
 
 /// The part of the Settings view a registered page draws with. Every method is what Settings'

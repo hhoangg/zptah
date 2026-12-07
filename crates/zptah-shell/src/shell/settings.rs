@@ -244,6 +244,9 @@ impl Shell {
             |this, _, event: &SettingsEvent, window, cx| match event {
                 SettingsEvent::Section(section) => this.select_settings(*section, cx),
                 SettingsEvent::ResetDockPosition => this.reset_dock_position(cx),
+                SettingsEvent::OpenProjectSettings(path) => {
+                    this.open_project_settings(path.clone(), None, None, window, cx)
+                }
                 SettingsEvent::ManageInboxProvider(provider) => {
                     this.open_inbox(window, cx);
                     if let Some(inbox) = &this.inbox {
@@ -877,7 +880,7 @@ mod tests {
         let (window, _, _) = window(cx);
         window
             .update(cx, |shell, w, cx| {
-                shell.open_settings(Section::Worktrees, w, cx)
+                shell.open_settings(Section::Projects, w, cx)
             })
             .unwrap();
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
@@ -888,8 +891,8 @@ mod tests {
                 view.update(cx, |v, cx| v.start_delete_for_test("/wt/a", w, cx));
                 shell.close_settings(w, cx);
                 assert!(shell.settings.is_some(), "blocked while deleting");
-                shell.select_settings(Section::Archive, cx);
-                assert_eq!(view.read(cx).section, Section::Worktrees);
+                shell.select_settings(Section::Providers, cx);
+                assert_eq!(view.read(cx).section, Section::Projects);
                 shell.finish_worktree_action("/wt/a", Ok(()), cx);
                 shell.close_settings(w, cx);
                 assert!(shell.settings.is_none(), "closes once the delete is done");
@@ -1000,7 +1003,7 @@ mod tests {
                 })
                 .unwrap()
         };
-        assert_eq!(state(visual), (Section::Inbox, None));
+        assert_eq!(state(visual), (Section::Integrations, None));
         assert!(opened(visual, "cloud#cloud-kit"));
         assert_eq!(
             state(visual),
@@ -1018,6 +1021,22 @@ mod tests {
             state(visual),
             (Section::Devices, Some("web-app".to_owned()))
         );
+        // The pages that became cards of another page land on the card.
+        for (id, section, row) in [
+            ("archive", Section::Projects, "archive"),
+            ("worktrees", Section::Projects, "worktrees"),
+            ("agent-dock", Section::Monos, "agent-dock"),
+            ("import", Section::Advanced, "import"),
+            (
+                "inbox#project-notifications",
+                Section::General,
+                "project-notifications",
+            ),
+            ("providers#claude-hooks", Section::Advanced, "claude-hooks"),
+        ] {
+            assert!(opened(visual, id), "{id}");
+            assert_eq!(state(visual), (section, Some(row.to_owned())), "{id}");
+        }
     }
     #[gpui::test]
     fn settings_nav_search_steps_through_results_with_arrows(cx: &mut TestAppContext) {
@@ -1108,9 +1127,7 @@ mod tests {
         );
         assert!(visual.debug_bounds("settings-toggle-sounds").is_some());
         assert!(visual.debug_bounds("sidebar-content").is_none());
-        // Every searchable section is paired with its rail selector, except two this
-        // test does not click: Chief (it has its own tests) and the Agent Dock (the rail
-        // lists it only where the dock window exists, so never on Linux).
+        // Every section is paired with its rail selector, except Chief (it has its own tests).
         let rail_pairs = [
             (Section::General, "settings-nav-general"),
             (Section::Remote, "settings-nav-remote"),
@@ -1123,11 +1140,11 @@ mod tests {
             (Section::Mcp, "settings-nav-mcp"),
             (Section::Skills, "settings-nav-skills"),
             (Section::Monos, "settings-nav-monos"),
-            (Section::Inbox, "settings-nav-inbox"),
-            (Section::Archive, "settings-nav-archive"),
-            (Section::Worktrees, "settings-nav-worktrees"),
+            (Section::Projects, "settings-nav-projects"),
+            (Section::Integrations, "settings-nav-integrations"),
+            (Section::Advanced, "settings-nav-advanced"),
         ];
-        let excluded = [Section::Chief, Section::AgentDock];
+        let excluded = [Section::Chief];
         for section in Section::ALL {
             assert!(
                 excluded.contains(&section) || rail_pairs.iter().any(|(s, _)| *s == section),

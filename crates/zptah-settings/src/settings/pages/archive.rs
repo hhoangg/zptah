@@ -7,8 +7,9 @@ use crate::{
 };
 use gpui::{AnyElement, Context, Role, SharedString, div, prelude::*, px};
 impl SettingsView {
+    /// The Archive card of Projects, then the lists it opens onto.
     pub(super) fn archive_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut rows = vec![self.row(
+        let show_archived = self.row(
             Some("show-archived"),
             true,
             "Show archived in the sidebar",
@@ -21,13 +22,14 @@ impl SettingsView {
                 cx,
                 |this, on, cx| this.update(cx, |p| p.show_archived = on),
             )],
-        )];
+        );
+        let mut rows = Vec::new();
         if self.ctx.cwd.is_empty() {
             rows.push(note("Open a project to see its archived conversations."));
         } else if self.ctx.archived.is_empty() {
             rows.push(note("No archived conversations in this project."));
         }
-        for session in &self.ctx.archived {
+        for (ix, session) in self.ctx.archived.iter().enumerate() {
             let id = session.id;
             let date = chrono::DateTime::from_timestamp_millis(
                 session.updated_at.min(i64::MAX as u64) as i64,
@@ -40,8 +42,7 @@ impl SettingsView {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .border_t_1()
-                    .border_color(content(0.05))
+                    .when(ix > 0, |d| d.border_t_1().border_color(content(0.05)))
                     .px_4()
                     .py(px(10.))
                     .child(provider_icon(&session.provider, 14.))
@@ -159,8 +160,16 @@ impl SettingsView {
         }
         vec![
             self.group(
+                Some("archive"),
+                false,
+                "Archive",
+                Some("Conversations and projects you archived. They stay out of the sidebar until restored.".into()),
                 None,
-                true,
+                vec![show_archived],
+            ),
+            self.group(
+                None,
+                false,
                 "Archived projects",
                 Some("Archive a project from the rail to keep its chats without listing it in the sidebar.".into()),
                 None,

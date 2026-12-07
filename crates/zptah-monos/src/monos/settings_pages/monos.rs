@@ -154,5 +154,10 @@ pub(super) fn monos_page(host: &mut dyn PageHost) -> Vec<AnyElement> {
     }
     let mut page = vec![host.group(None,true,"Monos".into_any_element(),None,None,rows),host.group(Some("mono-list"),false,"Your monos".into_any_element(),Some("Show or hide sessions started by each Mono. Hidden sessions remain available from the Mono's chat.".into()),None,roster)];
     page.extend(emoji_library_section(host));
+    // The Agent Dock card closes the page, where the dock exists: the emoji library keeps its
+    // place under the list of Monos, which "Manage emoji library" scrolls to.
+    if crate::agent_dock::settings_page::shown() {
+        page.push(crate::agent_dock::settings_page::agent_dock_card(host));
+    }
     page
 }
