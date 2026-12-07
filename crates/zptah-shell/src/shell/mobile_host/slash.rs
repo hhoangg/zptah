@@ -94,7 +94,7 @@ impl Shell {
             return Ok(Some((
                 chat.summary.cwd.clone(),
                 chat.mobile_menu_context(read_only, cx),
-                chat.settings.account.clone(),
+                chat.completion_profile(cx),
             )));
         }
         let cwd = self.mobile_project_path(

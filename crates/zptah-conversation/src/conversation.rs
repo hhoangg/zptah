@@ -1977,6 +1977,7 @@ impl Conversation {
         self.model = settings.model.clone();
         self.settings = settings;
         self.attach_account(cx);
+        self.sync_completion_account(cx);
         self.loaded = true;
         self.status = "Ready".into();
         self.refresh_catalog(cx);
