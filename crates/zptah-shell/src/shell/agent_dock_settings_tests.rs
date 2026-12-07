@@ -27,7 +27,7 @@ fn the_tray_toggle_updates_the_preference_settings_reads(cx: &mut TestAppContext
     let (window, _, _) = super::tests::window(cx);
     window
         .update(cx, |shell, w, cx| {
-            shell.open_settings(Section::AgentDock, w, cx)
+            shell.open_settings(Section::Monos, w, cx)
         })
         .unwrap();
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
@@ -60,10 +60,13 @@ fn reset_position_clears_the_offset_of_the_display_the_dock_is_on(cx: &mut TestA
     let (window, _, _) = super::tests::window(cx);
     window
         .update(cx, |shell, w, cx| {
-            shell.open_settings(Section::AgentDock, w, cx)
+            shell.open_settings(Section::Monos, w, cx)
         })
         .unwrap();
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    // The Agent Dock card closes the Monos page: a tall window shows it without scrolling.
+    visual.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(4000.)));
     visual.run_until_parked();
     let (_, displays) = visual.update(|_, cx| crate::agent_dock::display_infos(cx));
     assert!(!displays.is_empty(), "the test platform has a display");

@@ -190,7 +190,8 @@ impl SettingsView {
             ),
         ];
         vec![
-            self.group(None, true, "Alerts", None, None, alerts),
+            self.group(None, true, "Notifications", None, None, alerts),
+            self.project_notification_settings(cx),
             self.group(None, false, "Window", None, None, workspace),
             self.group(None, false, "About", None, None, about),
         ]

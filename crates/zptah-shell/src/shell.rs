@@ -1604,7 +1604,7 @@ impl Shell {
             |_, _, _: &crate::monos::OpenInboxSettings, cx| {
                 cx.spawn(async move |this, cx| {
                     let _ = this.update_in(cx, |this, window, cx| {
-                        this.open_settings_id("inbox", window, cx);
+                        this.open_settings_id("integrations", window, cx);
                     });
                 })
                 .detach();
@@ -7614,7 +7614,6 @@ impl Shell {
             let select = cx.weak_entity();
             let back = select.clone();
             let web_waiting = self.web_badge(cx);
-            let import_visible = settings.read(cx).import_visible();
             return crate::settings::nav(
                 section,
                 search,
@@ -7625,7 +7624,6 @@ impl Shell {
                     let _ = back.update(cx, |this, cx| this.close_settings(window, cx));
                 },
                 web_waiting,
-                import_visible,
             );
         }
         if self.workspace.classic_layout {

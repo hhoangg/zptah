@@ -225,9 +225,9 @@ impl SettingsView {
                 .into_any_element(),
         );
         vec![self.group(
-            None,
-            true,
-            "Monoptah data",
+            Some("import"),
+            false,
+            "Import from Monoptah",
             Some(SharedString::from(
                 "Copy what Monoptah saved on this computer into zptah. This works once, into an empty zptah.",
             )),

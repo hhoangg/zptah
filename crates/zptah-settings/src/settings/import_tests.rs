@@ -1,4 +1,4 @@
-//! Settings > Import from Monoptah. The data folders are temporary and the process list is a
+//! Settings > Advanced > Import from Monoptah. The data folders are temporary and the process list is a
 //! fake: no test looks at the real Monoptah or zptah data or at the real processes.
 use super::*;
 use gpui::{
@@ -113,17 +113,33 @@ fn visible(window: &WindowHandle<SettingsView>, visual: &mut VisualTestContext) 
 }
 
 #[gpui::test]
-fn the_section_is_hidden_without_monoptah_data(cx: &mut TestAppContext) {
+fn the_card_is_hidden_without_monoptah_data(cx: &mut TestAppContext) {
     let none = folders(false);
     let window = open(cx, &none, vec![]);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     assert!(!visible(&window, visual));
-    // It is also not one of the searchable pages.
-    assert!(!Section::ALL.contains(&Section::Import));
+    // The old page is an anchor of Advanced, which has its own rail item either way.
+    let old = Section::resolve("import").unwrap();
+    assert_eq!(
+        (old.section, old.row.as_deref()),
+        (Section::Advanced, Some("import"))
+    );
     assert!(
-        !model::GROUPS
+        model::GROUPS
             .iter()
-            .any(|(_, s)| s.contains(&Section::Import))
+            .any(|(_, s)| s.contains(&Section::Advanced))
+    );
+    window
+        .update(visual, |view, _, cx| {
+            view.select_section(Section::Advanced, cx)
+        })
+        .unwrap();
+    settle(visual);
+    assert!(visual.debug_bounds("import-start").is_none());
+    assert!(
+        visual
+            .debug_bounds("settings-row-claude-entrypoint")
+            .is_some()
     );
     let found = folders(true);
     let window = open(cx, &found, vec![]);
@@ -142,7 +158,7 @@ fn a_running_monoptah_blocks_the_import_with_a_message(cx: &mut TestAppContext) 
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     window
         .update(visual, |view, _, cx| {
-            view.select_section(Section::Import, cx)
+            view.select_section(Section::Advanced, cx)
         })
         .unwrap();
     settle(visual);
@@ -170,7 +186,7 @@ fn a_prepared_import_asks_for_a_restart_and_the_section_goes_away_after_it(
                 }
             })
             .detach();
-            view.select_section(Section::Import, cx)
+            view.select_section(Section::Advanced, cx)
         })
         .unwrap();
     settle(visual);

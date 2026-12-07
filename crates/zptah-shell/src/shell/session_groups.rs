@@ -1387,7 +1387,7 @@ impl Shell {
                     }
                     Some(Err((_, error))) => {
                         this.error = Some(format!(
-                            "The session was deleted. Its worktree was kept: {error} You can manage it in Settings > Worktrees."
+                            "The session was deleted. Its worktree was kept: {error} You can manage it in Settings > Projects."
                         ))
                     }
                     None => {}

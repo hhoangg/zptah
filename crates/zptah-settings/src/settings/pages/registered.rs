@@ -1,4 +1,4 @@
-//! The pages registered from above (Monos, Chief, Agent Dock): `SettingsPages` holds their render
+//! The pages registered from above (Monos with its Agent Dock card, and Chief): `SettingsPages` holds their render
 //! functions, and this file is the view of Settings they draw with. Both types forward to the
 //! same helpers the pages of this crate use, so a registered page is laid out the same way.
 use super::super::management::Target;
@@ -151,5 +151,8 @@ impl PageControl for Control<'_, '_> {
     fn open_section(&mut self, section: Section) {
         self.view.select_section(section, self.cx);
         self.cx.emit(SettingsEvent::Section(section));
+    }
+    fn show_row(&mut self, row: &'static str) {
+        self.view.show_row(row, self.cx);
     }
 }

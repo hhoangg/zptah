@@ -20,14 +20,12 @@ pub enum Section {
     Skills,
     Monos,
     Chief,
-    Inbox,
-    Archive,
-    Worktrees,
-    /// In [`Section::ALL`], but search and the rail list it only where
-    /// `agent_dock::platform::platform().supported()` is true.
-    AgentDock,
-    /// Not in [`Section::ALL`]: the rail adds it while Monoptah data can be imported.
-    Import,
+    /// The services that feed the Inbox (it was the Inbox page).
+    Integrations,
+    /// Project settings, worktrees and the archive.
+    Projects,
+    /// Experimental and platform rows, and the Monoptah import while there is data to import.
+    Advanced,
 }
 
 /// What [`Section::resolve`] found: the page and the row to land on, if any.
@@ -39,21 +37,24 @@ pub struct Resolved {
 
 /// Old page names and the page (and row) that holds them now. A page that moves gets its id
 /// here, pointing at its new home, so links, commands and saved values keep working. Connections
-/// and Cloud became Remote (the web app and desktop peers rows are on Devices).
+/// and Cloud became Remote (the web app and desktop peers rows are on Devices), Inbox became
+/// Integrations, and Archive, Worktrees, Agent Dock and Import became cards of Projects, Monos
+/// and Advanced.
 const ALIASES: &[(&str, Section, Option<&str>)] = &[
     ("connections", Section::Remote, None),
     ("cloud", Section::Remote, Some("cloud-kit")),
-    ("agent-dock", Section::AgentDock, None),
-    ("inbox", Section::Inbox, None),
-    ("archive", Section::Archive, None),
-    ("worktrees", Section::Worktrees, None),
-    ("import", Section::Import, None),
+    ("agent-dock", Section::Monos, Some("agent-dock")),
+    ("inbox", Section::Integrations, None),
+    ("archive", Section::Projects, Some("archive")),
+    ("worktrees", Section::Projects, Some("worktrees")),
+    ("import", Section::Advanced, Some("import")),
 ];
 
 /// Rows of an old page that moved to a different page than the page's own alias: the web app
 /// and desktop peers rows of Connections are on Devices, and the editor, terminal and panel rows
 /// of General, Chat and Appearance are on Editor (tab animations, the mascot and the empty
-/// session are on Appearance).
+/// session are on Appearance). The per-project notifications of Inbox are on General, and the
+/// Claude, Wayland and idle agent rows of Providers and Appearance are on Advanced.
 const ROW_ALIASES: &[(&str, &str, Section)] = &[
     ("connections", "web-app", Section::Devices),
     ("connections", "desktop-peers", Section::Devices),
@@ -70,6 +71,16 @@ const ROW_ALIASES: &[(&str, &str, Section)] = &[
     ("general", "tab-animations", Section::Appearance),
     ("chat", "composer-mascot", Section::Appearance),
     ("chat", "empty-session", Section::Appearance),
+    ("inbox", "project-notifications", Section::General),
+    ("providers", "claude-hooks", Section::Advanced),
+    ("providers", "claude-hooks-list", Section::Advanced),
+    ("providers", "claude-entrypoint", Section::Advanced),
+    ("providers", "idle-agents", Section::Advanced),
+    (
+        "appearance",
+        "wayland-window-decorations",
+        Section::Advanced,
+    ),
 ];
 
 /// A saved value may name a page that moved ("connections", "cloud"), so it reads through
@@ -77,17 +88,23 @@ const ROW_ALIASES: &[(&str, &str, Section)] = &[
 impl<'de> Deserialize<'de> for Section {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let text = String::deserialize(deserializer)?;
-        let found = Section::resolve(&text).map(|found| found.section).or(
+        let found = Section::resolve(&text).or(
             // The derived `Serialize` writes the variant name in lowercase.
-            (text == "agentdock").then_some(Section::AgentDock),
+            // The dock page was saved as "agentdock" before it joined Monos.
+            (text == "agentdock").then_some(Resolved {
+                section: Section::Monos,
+                row: None,
+            }),
         );
-        found.ok_or_else(|| serde::de::Error::custom(format!("unknown settings page: {text}")))
+        found
+            .map(|found| found.section)
+            .ok_or_else(|| serde::de::Error::custom(format!("unknown settings page: {text}")))
     }
 }
 
 impl Section {
-    /// The searchable pages.
-    pub const ALL: [Section; 16] = [
+    /// Every page, in search order.
+    pub const ALL: [Section; 15] = [
         Section::General,
         Section::Remote,
         Section::Devices,
@@ -99,31 +116,10 @@ impl Section {
         Section::Mcp,
         Section::Skills,
         Section::Monos,
-        Section::Inbox,
-        Section::Archive,
-        Section::Worktrees,
+        Section::Integrations,
+        Section::Projects,
         Section::Chief,
-        Section::AgentDock,
-    ];
-    /// Every page, including those [`Section::ALL`] leaves out.
-    const EVERY: [Section; 17] = [
-        Section::General,
-        Section::Remote,
-        Section::Devices,
-        Section::Appearance,
-        Section::Keybindings,
-        Section::Chat,
-        Section::Editor,
-        Section::Providers,
-        Section::Mcp,
-        Section::Skills,
-        Section::Monos,
-        Section::Chief,
-        Section::Inbox,
-        Section::Archive,
-        Section::Worktrees,
-        Section::AgentDock,
-        Section::Import,
+        Section::Advanced,
     ];
     /// Opens a Settings page by the id a link, command or saved value carries: a page id or an
     /// old name, optionally followed by `#row` to land on a row. The rows `ALIASES` names win
@@ -140,7 +136,7 @@ impl Section {
             .find(|(alias, _, _)| *alias == name)
             .map(|&(_, section, row)| (section, row))
             .or_else(|| {
-                Self::EVERY
+                Self::ALL
                     .into_iter()
                     .find(|section| section.id() == name)
                     .map(|section| (section, None))
@@ -172,16 +168,14 @@ impl Section {
             Section::Skills => "skills",
             Section::Monos => "monos",
             Section::Chief => "chief",
-            Section::Inbox => "inbox",
-            Section::Archive => "archive",
-            Section::Worktrees => "worktrees",
-            Section::AgentDock => "agent-dock",
-            Section::Import => "import",
+            Section::Integrations => "integrations",
+            Section::Projects => "projects",
+            Section::Advanced => "advanced",
         }
     }
     /// Whether the page's title carries the Beta badge.
     pub fn is_beta(self) -> bool {
-        matches!(self, Section::Chief | Section::AgentDock)
+        matches!(self, Section::Chief)
     }
     pub fn label(self) -> &'static str {
         match self {
@@ -192,16 +186,14 @@ impl Section {
             Section::Keybindings => "Keyboard shortcuts",
             Section::Chat => "Chat",
             Section::Editor => "Editor & terminal",
-            Section::Providers => "Providers",
+            Section::Providers => "Providers & accounts",
             Section::Mcp => "MCP",
             Section::Skills => "Skills",
             Section::Monos => "Monos",
             Section::Chief => "Chief",
-            Section::Inbox => "Inbox",
-            Section::Archive => "Archive",
-            Section::Worktrees => "Worktrees",
-            Section::AgentDock => "Agent Dock",
-            Section::Import => "Import from Monoptah",
+            Section::Integrations => "Integrations",
+            Section::Projects => "Projects",
+            Section::Advanced => "Advanced",
         }
     }
     pub fn description(self) -> &'static str {
@@ -234,16 +226,14 @@ impl Section {
             Section::Chief => {
                 "Experimental. An assistant above your Monos that proposes commands for your sessions."
             }
-            Section::Inbox => {
-                "Manage Inbox services and notification preferences for each project."
+            Section::Integrations => {
+                "Services that feed the Inbox: connect GitHub, GitLab, Jira and more."
             }
-            Section::Archive => "Projects and conversations you have archived.",
-            Section::Worktrees => "Manage additional worktrees for each project.",
-            Section::AgentDock => {
-                "An always-visible dock at the screen edge with one seat for each of your Monos."
+            Section::Projects => {
+                "Each project's own settings, its worktrees, and the projects and conversations you have archived."
             }
-            Section::Import => {
-                "Bring your conversations, settings and sign-ins over from Monoptah, once."
+            Section::Advanced => {
+                "Experimental and platform-specific settings. Most people never need these."
             }
         }
     }
@@ -267,21 +257,23 @@ impl Section {
                 "editor terminal files file tabs word wrap format save diff code review blame notes working agents panels excluded"
             }
             Section::Providers => {
-                "account sign in login model harness claude codex gemini cli default hooks"
+                "providers account sign in login model harness claude codex gemini cli default hooks"
             }
             Section::Mcp => {
                 "tools servers connections oauth authenticate login claude codex cursor opencode"
             }
             Section::Skills => "skill instructions prompt",
-            Section::Monos => "mono resident agent mascot claim project title bar",
+            Section::Monos => "mono resident agent mascot claim project title bar emoji library",
             Section::Chief => "chief assistant commands send propose soul memory experimental",
-            Section::Inbox => {
-                "github gitlab linear jira clickup atlassian azure devops connect token integration integrations"
+            Section::Integrations => {
+                "inbox github gitlab linear jira clickup atlassian azure devops connect token integration sources"
             }
-            Section::Archive => "archived restore delete hidden projects",
-            Section::Worktrees => "git branch worktree working copy project projects create delete",
-            Section::AgentDock => "agent dock edge seats monos floating beta tray menu bar icon",
-            Section::Import => "monoptah migrate copy move transfer data",
+            Section::Projects => {
+                "project settings archive archived restore delete hidden worktrees worktree git branch working copy create"
+            }
+            Section::Advanced => {
+                "experimental platform claude hooks identify entrypoint idle agents wayland decorations"
+            }
         }
     }
     /// SettingsRail.tsx's SECTION_ICONS.
@@ -299,11 +291,9 @@ impl Section {
             Section::Skills => "sparkles",
             Section::Monos => "ghost",
             Section::Chief => "sparkles",
-            Section::Inbox => "inbox-hi",
-            Section::Archive => "archive",
-            Section::Worktrees => "folder-tree",
-            Section::AgentDock => "ghost",
-            Section::Import => "archive",
+            Section::Integrations => "inbox-hi",
+            Section::Projects => "folder-tree",
+            Section::Advanced => "settings",
         }
     }
 }
@@ -314,13 +304,9 @@ mod tests {
 
     #[test]
     fn every_page_id_resolves_to_its_page() {
-        for section in Section::EVERY {
+        for section in Section::ALL {
             let found = Section::resolve(section.id()).unwrap();
             assert_eq!((found.section, found.row), (section, None));
-        }
-        assert!(Section::EVERY.len() >= Section::ALL.len());
-        for section in Section::ALL {
-            assert!(Section::EVERY.contains(&section));
         }
     }
 
@@ -330,7 +316,8 @@ mod tests {
             assert!(Section::resolve(alias).is_some(), "{alias}");
         }
         let found = Section::resolve("Agent-Dock").unwrap();
-        assert_eq!(found.section, Section::AgentDock);
+        assert_eq!(found.section, Section::Monos);
+        assert_eq!(found.row.as_deref(), Some("agent-dock"));
     }
 
     #[test]
@@ -387,13 +374,78 @@ mod tests {
     }
 
     #[test]
+    fn merged_pages_resolve_to_a_card_of_their_new_page() {
+        for (old, section, row) in [
+            ("inbox", Section::Integrations, None),
+            ("archive", Section::Projects, Some("archive")),
+            ("worktrees", Section::Projects, Some("worktrees")),
+            ("agent-dock", Section::Monos, Some("agent-dock")),
+            ("import", Section::Advanced, Some("import")),
+            (
+                "archive#show-archived",
+                Section::Projects,
+                Some("show-archived"),
+            ),
+            (
+                "worktrees#project-worktrees",
+                Section::Projects,
+                Some("project-worktrees"),
+            ),
+            (
+                "agent-dock#agent-dock-edge",
+                Section::Monos,
+                Some("agent-dock-edge"),
+            ),
+            ("inbox#github", Section::Integrations, Some("github")),
+            (
+                "inbox#project-notifications",
+                Section::General,
+                Some("project-notifications"),
+            ),
+            (
+                "providers#claude-hooks",
+                Section::Advanced,
+                Some("claude-hooks"),
+            ),
+            (
+                "providers#claude-entrypoint",
+                Section::Advanced,
+                Some("claude-entrypoint"),
+            ),
+            (
+                "providers#idle-agents",
+                Section::Advanced,
+                Some("idle-agents"),
+            ),
+            (
+                "providers#agent-clis",
+                Section::Providers,
+                Some("agent-clis"),
+            ),
+            (
+                "appearance#wayland-window-decorations",
+                Section::Advanced,
+                Some("wayland-window-decorations"),
+            ),
+        ] {
+            let found = Section::resolve(old).unwrap();
+            assert_eq!(found.section, section, "{old}");
+            assert_eq!(found.row.as_deref(), row, "{old}");
+        }
+    }
+
+    #[test]
     fn saved_values_deserialize_through_resolve() {
         let read = |text: &str| serde_json::from_str::<Section>(text).ok();
         assert_eq!(read("\"connections\""), Some(Section::Remote));
         assert_eq!(read("\"cloud\""), Some(Section::Remote));
         assert_eq!(read("\"devices\""), Some(Section::Devices));
-        assert_eq!(read("\"agentdock\""), Some(Section::AgentDock));
-        assert_eq!(read("\"agent-dock\""), Some(Section::AgentDock));
+        assert_eq!(read("\"agentdock\""), Some(Section::Monos));
+        assert_eq!(read("\"agent-dock\""), Some(Section::Monos));
+        assert_eq!(read("\"inbox\""), Some(Section::Integrations));
+        assert_eq!(read("\"archive\""), Some(Section::Projects));
+        assert_eq!(read("\"worktrees\""), Some(Section::Projects));
+        assert_eq!(read("\"import\""), Some(Section::Advanced));
         assert_eq!(read("\"nope\""), None);
         assert_eq!(
             serde_json::to_string(&Section::Remote).unwrap(),
