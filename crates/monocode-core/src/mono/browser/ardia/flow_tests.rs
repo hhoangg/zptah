@@ -1496,11 +1496,14 @@ fn flow_save_runs_unasked_at_full_auto_is_logged_and_still_asks_at_act() {
     let (error, text) = a.call("flow_save", json!({"name": "other-flow"}));
     assert!(error && text.contains("did not save"), "{text}");
     assert!(a.cards().is_empty());
-    assert_eq!(
-        a.r.runner.lock().flow_saves.len(),
-        1,
-        "refused: nothing more saved"
-    );
+    // The attempt reached Ardia (which refused it) and nothing was asked.
+    assert_eq!(a.r.runner.lock().flow_saves.len(), 2);
+    assert!(a
+        .rows_of("flow_save")
+        .last()
+        .unwrap()
+        .reason
+        .starts_with("Ardia refused the save"));
     // Act still asks, and a denial there saves nothing.
     let b = flow_act_with(BrowserLevel::Act, no_limits(), quiet_flow());
     recorded_steps(&b);
