@@ -153,15 +153,24 @@ pub fn mcp_add_for(
                 );
                 write_opencode_server(&path, &name, server, major)
             }
-            "claude" | "codex" => add_mcp_via_cli(
+            "claude" => add_mcp_via_cli(
                 &provider,
                 &scope,
                 &cwd,
                 &name,
                 &server,
                 binary_path.as_deref(),
-                account.filter(|_| provider == "claude"),
+                account,
             ),
+            "codex" => {
+                if scope != "user" {
+                    return Err("Codex adds user-scoped servers only".into());
+                }
+                let codex_home = std::env::var_os("CODEX_HOME")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| Path::new(&home).join(".codex"));
+                write_codex_server(&codex_home.join("config.toml"), &name, &server)
+            }
             _ => Err("Unsupported MCP provider".into()),
         }
     }
@@ -411,6 +420,29 @@ fn write_json_file(
     mut update: impl FnMut(&mut Value) -> Result<(), String>,
     keep_mode: bool,
 ) -> Result<(), String> {
+    write_config_file(
+        path,
+        |raw| {
+            let mut root: Value = match raw {
+                Some(raw) => serde_json::from_str(raw)
+                    .or_else(|_| serde_json::from_str(&strip_jsonc(raw)))
+                    .map_err(|e| format!("Existing config is invalid JSON: {e}"))?,
+                None => serde_json::json!({}),
+            };
+            update(&mut root)?;
+            serde_json::to_vec_pretty(&root).map_err(|e| e.to_string())
+        },
+        keep_mode,
+    )
+}
+
+/// [`write_json_file`] for any format: `update` gets the current text (`None` when the file does
+/// not exist yet) and returns the new bytes. Same locking, atomic rename and permissions.
+fn write_config_file(
+    path: &Path,
+    mut update: impl FnMut(Option<&str>) -> Result<Vec<u8>, String>,
+    keep_mode: bool,
+) -> Result<(), String> {
     let parent = path.parent().ok_or("Invalid config path")?;
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let name = path
@@ -439,16 +471,12 @@ fn write_json_file(
     lock.lock().map_err(|e| e.to_string())?;
     for _ in 0..5 {
         let before = stamp(&path);
-        let mut root: Value = if path.exists() {
-            let raw = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-            serde_json::from_str(&raw)
-                .or_else(|_| serde_json::from_str(&strip_jsonc(&raw)))
-                .map_err(|e| format!("Existing config is invalid JSON: {e}"))?
+        let raw = if path.exists() {
+            Some(std::fs::read_to_string(&path).map_err(|e| e.to_string())?)
         } else {
-            serde_json::json!({})
+            None
         };
-        update(&mut root)?;
-        let encoded = serde_json::to_vec_pretty(&root).map_err(|e| e.to_string())?;
+        let encoded = update(raw.as_deref())?;
         let temporary = parent.join(format!(
             ".{}.{}.tmp",
             name.to_string_lossy(),
@@ -848,11 +876,21 @@ fn mcp_command(
     timeout: Duration,
     account: Option<&crate::accounts::Profile>,
 ) -> Result<String, String> {
+    mcp_command_stdin(binary, args, cwd, timeout, account, None)
+}
+fn mcp_command_stdin(
+    binary: PathBuf,
+    args: Vec<String>,
+    cwd: String,
+    timeout: Duration,
+    account: Option<&crate::accounts::Profile>,
+    stdin: Option<&[u8]>,
+) -> Result<String, String> {
     let env = match account {
         Some(account) => account_env(account)?,
         None => crate::cli::Env::default(),
     };
-    crate::cli::output_with(&binary, &args, &expand_home(&cwd), timeout, &env, None)
+    crate::cli::output_with(&binary, &args, &expand_home(&cwd), timeout, &env, stdin)
 }
 pub(crate) fn add_mcp_via_cli(
     provider: &str,
@@ -863,13 +901,14 @@ pub(crate) fn add_mcp_via_cli(
     binary_path: Option<&str>,
     account: Option<&crate::accounts::Profile>,
 ) -> Result<(), String> {
-    let (binary, args) = mcp_add_args(provider, scope, name, config, binary_path)?;
-    mcp_command(
+    let (binary, args, json) = mcp_add_args(provider, scope, name, config, binary_path)?;
+    mcp_command_stdin(
         binary,
         args,
         cwd.to_owned(),
         Duration::from_secs(30),
         account,
+        Some(&json),
     )?;
     Ok(())
 }
@@ -896,42 +935,67 @@ pub(crate) fn opencode_major_version(cwd: &str, binary_path: Option<&str>) -> Re
         .ok_or_else(|| format!("Unsupported OpenCode version: {version}"))
 }
 
+/// `claude mcp add-json <name> - --scope <scope>`, with the server JSON returned separately to go
+/// through stdin: it may hold headers or env values with keys, and an argument list is readable by
+/// every local process (`ps`) and lands in crash reports.
 fn mcp_add_args(
     provider: &str,
     scope: &str,
     name: &str,
     config: &serde_json::Value,
     binary_path: Option<&str>,
-) -> Result<(PathBuf, Vec<String>), String> {
-    if provider == "claude" {
-        if !matches!(scope, "local" | "project" | "user") {
-            return Err("Invalid Claude MCP scope".into());
-        }
-        let binary = resolve_mcp_binary("claude", binary_path)?;
-        let config = serde_json::to_string(config).map_err(|e| e.to_string())?;
-        return Ok((
-            binary,
-            vec![
-                "mcp".into(),
-                "add-json".into(),
-                name.into(),
-                config,
-                "--scope".into(),
-                scope.into(),
-            ],
-        ));
+) -> Result<(PathBuf, Vec<String>, Vec<u8>), String> {
+    if provider != "claude" {
+        return Err("Unsupported MCP provider".into());
     }
-    if provider == "codex" && scope != "user" {
-        return Err("Codex CLI adds user-scoped servers only".into());
+    if !matches!(scope, "local" | "project" | "user") {
+        return Err("Invalid Claude MCP scope".into());
     }
-    let binary = match provider {
-        "codex" => resolve_mcp_binary("codex", binary_path)?,
-        _ => return Err("Unsupported MCP provider".into()),
-    };
+    let binary = resolve_mcp_binary("claude", binary_path)?;
+    let json = serde_json::to_vec(config).map_err(|e| e.to_string())?;
+    let args = ["mcp", "add-json", name, "-", "--scope", scope]
+        .map(String::from)
+        .to_vec();
+    Ok((binary, args, json))
+}
+
+/// Adds a server to Codex's `config.toml` as `[mcp_servers.<name>]`. Written directly (atomic,
+/// 0600) rather than through `codex mcp add --env K=V`, so env values never reach an argument
+/// list. Comments and other settings in the file are kept.
+fn write_codex_server(path: &Path, name: &str, config: &Value) -> Result<(), String> {
+    let entry = codex_server_table(config)?;
+    write_config_file(
+        path,
+        |raw| {
+            let mut doc: toml_edit::DocumentMut = raw
+                .unwrap_or_default()
+                .parse()
+                // The parse error quotes the offending line, which may hold a secret.
+                .map_err(|_| "Existing config.toml is invalid TOML".to_owned())?;
+            let servers = doc
+                .entry("mcp_servers")
+                .or_insert_with(|| {
+                    let mut table = toml_edit::Table::new();
+                    table.set_implicit(true);
+                    toml_edit::Item::Table(table)
+                })
+                .as_table_mut()
+                .ok_or("Existing mcp_servers must be a table")?;
+            if servers.contains_key(name) {
+                return Err(format!("{name} is already configured in this file"));
+            }
+            servers.insert(name, toml_edit::Item::Table(entry.clone()));
+            Ok(doc.to_string().into_bytes())
+        },
+        false,
+    )
+}
+
+fn codex_server_table(config: &Value) -> Result<toml_edit::Table, String> {
     let object = config
         .as_object()
         .ok_or("Server configuration must be an object")?;
-    let remote = object.get("url").and_then(serde_json::Value::as_str);
+    let remote = object.get("url").and_then(Value::as_str);
     let allowed: &[&str] = if remote.is_some() {
         &["type", "url", "bearerTokenEnvVar"]
     } else {
@@ -939,73 +1003,50 @@ fn mcp_add_args(
     };
     if let Some(key) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
         return Err(format!(
-            "{provider} add cannot preserve '{key}'; edit its config file instead"
+            "codex add cannot preserve '{key}'; edit its config file instead"
         ));
     }
-    let kind = object.get("type").and_then(serde_json::Value::as_str);
+    let kind = object.get("type").and_then(Value::as_str);
     if remote.is_some() && !matches!(kind, None | Some("http") | Some("remote")) {
-        return Err(format!("{provider} CLI supports HTTP URLs only"));
+        return Err("codex supports HTTP URLs only".into());
     }
     if remote.is_none() && !matches!(kind, None | Some("stdio") | Some("local")) {
         return Err("Local server type must be stdio".into());
     }
-    let mut args = vec!["mcp".into(), "add".into(), name.into()];
+    let mut table = toml_edit::Table::new();
     if let Some(url) = remote {
         let parsed = url::Url::parse(url).map_err(|_| "Invalid server URL")?;
         if !matches!(parsed.scheme(), "http" | "https") {
             return Err("MCP URL must use HTTP or HTTPS".into());
         }
-        args.extend(["--url".into(), url.into()]);
-        if let Some(var) = object
-            .get("bearerTokenEnvVar")
-            .and_then(serde_json::Value::as_str)
-        {
-            args.extend(["--bearer-token-env-var".into(), var.into()]);
+        table.insert("url", toml_edit::value(url));
+        if let Some(var) = object.get("bearerTokenEnvVar").and_then(Value::as_str) {
+            table.insert("bearer_token_env_var", toml_edit::value(var));
         }
-    } else {
-        args.extend(mcp_key_values(config, "env", "--env")?);
-        let command = object
-            .get("command")
-            .and_then(serde_json::Value::as_str)
-            .filter(|s| !s.is_empty())
-            .ok_or("Local server needs a command")?;
-        let parameters = object
-            .get("args")
-            .map(|value| value.as_array().ok_or("args must be an array"))
-            .transpose()?;
-        args.push("--".into());
-        args.push(command.into());
-        for parameter in parameters.into_iter().flatten() {
-            args.push(
-                parameter
-                    .as_str()
-                    .ok_or("args must contain strings")?
-                    .into(),
-            );
+        return Ok(table);
+    }
+    let command = object
+        .get("command")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or("Local server needs a command")?;
+    table.insert("command", toml_edit::value(command));
+    if let Some(args) = object.get("args") {
+        let mut array = toml_edit::Array::new();
+        for arg in args.as_array().ok_or("args must be an array")? {
+            array.push(arg.as_str().ok_or("args must contain strings")?);
         }
+        table.insert("args", toml_edit::value(array));
     }
-    Ok((binary, args))
-}
-
-fn mcp_key_values(
-    config: &serde_json::Value,
-    field: &str,
-    flag: &str,
-) -> Result<Vec<String>, String> {
-    let Some(value) = config.get(field) else {
-        return Ok(Vec::new());
-    };
-    let values = value
-        .as_object()
-        .ok_or_else(|| format!("{field} must be an object"))?;
-    let mut args = Vec::new();
-    for (key, value) in values {
-        let value = value
-            .as_str()
-            .ok_or_else(|| format!("{field} values must be strings"))?;
-        args.extend([flag.to_owned(), format!("{key}={value}")]);
+    if let Some(env) = object.get("env") {
+        let mut env_table = toml_edit::Table::new();
+        for (key, value) in env.as_object().ok_or("env must be an object")? {
+            let value = value.as_str().ok_or("env values must be strings")?;
+            env_table.insert(key, toml_edit::value(value));
+        }
+        table.insert("env", toml_edit::Item::Table(env_table));
     }
-    Ok(args)
+    Ok(table)
 }
 
 /// The command that signs in to an MCP server. For Claude it carries the environment of `account`
@@ -1736,6 +1777,109 @@ mod tests {
         assert_eq!(found.len(), 2);
         assert!(found.iter().all(|server| server.scope == "user"));
         assert!(found.iter().any(|server| server.name == "servers"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn claude_add_keeps_the_server_json_off_the_argument_list() {
+        let config = serde_json::json!({
+            "type": "http",
+            "url": "https://mcp.example.test/mcp",
+            "headers": {"Authorization": "Bearer fake-test-value"}
+        });
+        let (_, args, stdin) =
+            mcp_add_args("claude", "user", "demo", &config, Some("/bin/true")).unwrap();
+        assert_eq!(args, ["mcp", "add-json", "demo", "-", "--scope", "user"]);
+        assert!(args.iter().all(|arg| !arg.contains("fake-test-value")));
+        let sent: Value = serde_json::from_slice(&stdin).unwrap();
+        assert_eq!(sent, config);
+        assert!(mcp_add_args("claude", "bogus", "demo", &config, Some("/bin/true")).is_err());
+        assert!(mcp_add_args("codex", "user", "demo", &config, Some("/bin/true")).is_err());
+    }
+
+    #[test]
+    fn codex_add_writes_config_toml_and_keeps_existing_content() {
+        let root =
+            std::env::temp_dir().join(format!("monocode-codex-add-{}", rand::random::<u128>()));
+        let path = root.join("config.toml");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            &path,
+            "# my settings\nmodel = \"o3\"\n\n[mcp_servers.old]\ncommand = \"old\"\n",
+        )
+        .unwrap();
+        write_codex_server(
+            &path,
+            "local",
+            &serde_json::json!({
+                "command": "npx",
+                "args": ["-y", "pkg"],
+                "env": {"API_KEY": "fake-test-value"}
+            }),
+        )
+        .unwrap();
+        write_codex_server(
+            &path,
+            "remote",
+            &serde_json::json!({"url": "https://mcp.example.test", "bearerTokenEnvVar": "TOKEN_VAR"}),
+        )
+        .unwrap();
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("# my settings"));
+        let parsed: toml::Value = toml::from_str(&raw).unwrap();
+        assert_eq!(parsed["model"].as_str(), Some("o3"));
+        let servers = &parsed["mcp_servers"];
+        assert_eq!(servers["old"]["command"].as_str(), Some("old"));
+        assert_eq!(servers["local"]["command"].as_str(), Some("npx"));
+        assert_eq!(servers["local"]["args"][1].as_str(), Some("pkg"));
+        assert_eq!(
+            servers["local"]["env"]["API_KEY"].as_str(),
+            Some("fake-test-value")
+        );
+        assert_eq!(
+            servers["remote"]["url"].as_str(),
+            Some("https://mcp.example.test")
+        );
+        assert_eq!(
+            servers["remote"]["bearer_token_env_var"].as_str(),
+            Some("TOKEN_VAR")
+        );
+        let mut found = Vec::new();
+        add_toml_file(&mut found, "codex", "user", &path);
+        assert_eq!(found.len(), 3);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn codex_add_rejects_duplicates_and_unsupported_fields_without_writing() {
+        let root =
+            std::env::temp_dir().join(format!("monocode-codex-bad-{}", rand::random::<u128>()));
+        let path = root.join("config.toml");
+        std::fs::create_dir_all(&root).unwrap();
+        let original = "[mcp_servers.same]\ncommand = \"x\"\n";
+        std::fs::write(&path, original).unwrap();
+        assert!(write_codex_server(&path, "same", &serde_json::json!({"command": "y"})).is_err());
+        assert!(write_codex_server(
+            &path,
+            "other",
+            &serde_json::json!({"url": "https://a.test", "headers": {"A": "b"}})
+        )
+        .is_err());
+        assert!(
+            write_codex_server(&path, "other", &serde_json::json!({"url": "ftp://a.test"}))
+                .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        let leftovers = std::fs::read_dir(&root).unwrap().count();
+        assert_eq!(leftovers, 1);
         std::fs::remove_dir_all(root).unwrap();
     }
 }
