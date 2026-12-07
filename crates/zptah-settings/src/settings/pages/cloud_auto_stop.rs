@@ -1,4 +1,4 @@
-//! Settings > Remote > Cost control: stop a cloud workspace that nothing needs any more. It only
+//! Settings > Remote > Docker Sandbox and GitHub Codespaces cost control: stop a cloud workspace that nothing needs any more. It only
 //! ever stops (the work is kept and the next send resumes it); it never deletes.
 use crate::settings::SettingsView;
 use gpui::{AnyElement, Context};
@@ -37,15 +37,20 @@ fn minutes_of(option: &str) -> Option<u32> {
 }
 
 impl SettingsView {
-    /// The "Stop idle workspaces" group: one idle time and one "when unused" switch per backend.
-    pub(in crate::settings) fn auto_stop_group(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// The cost control rows, sandbox ones first: one idle time and one "when unused" switch
+    /// per backend. The sandbox pair goes in the Docker Sandbox card, the codespace pair in
+    /// the GitHub Codespaces card.
+    pub(in crate::settings) fn auto_stop_rows(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> (Vec<AnyElement>, Vec<AnyElement>) {
         let prefs = self.prefs.cloud_auto_stop;
         let sandbox = prefs.policy(CloudBackendKind::DockerSandbox);
         let codespace = prefs.policy(CloudBackendKind::Codespaces);
         let rows = vec![
             self.row(
                 Some("cloud-auto-stop-sandbox"),
-                true,
+                false,
                 SANDBOX_IDLE,
                 Some(
                     format!(
@@ -126,17 +131,9 @@ impl SettingsView {
                 )],
             ),
         ];
-        self.group(
-            Some("cloud-auto-stop"),
-            false,
-            "Cost control",
-            Some(
-                "zptah stops a workspace that is no longer needed, and only stops it: nothing is deleted and your work is kept. Send a message in its session to resume it. A turn that is running, a queued message, an unsaved copy or an open terminal keeps a workspace running. Workspaces without a zptah session are never stopped here; use Cloud workspaces for those."
-                    .into(),
-            ),
-            None,
-            rows,
-        )
+        let mut sandbox_rows = rows;
+        let codespace_rows = sandbox_rows.split_off(2);
+        (sandbox_rows, codespace_rows)
     }
 }
 

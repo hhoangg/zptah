@@ -191,23 +191,15 @@ impl SettingsView {
         Some(crate::fix_terminal::dialog(&open.view, window))
     }
 
-    pub(in crate::settings) fn backends_group(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// The Docker Sandbox backend row: status chips, Fix and Check again.
+    pub(in crate::settings) fn sandbox_backend_row(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let checking = self.cloud.backends.checking;
-        let codespaces_row = self.backend_row(
-            Backend::Codespaces,
-            "GitHub Codespaces",
-            self.codespace_chips(),
-            self.cloud
-                .backends
-                .codespaces
-                .as_ref()
-                .is_some_and(|gh| gh.fix().is_some()),
-            checking,
-            cx,
-        );
-        let sandbox_row = self.backend_row(
+        self.backend_row(
             Backend::Sandbox,
-            "Docker Sandbox",
+            "Backend",
             self.sandbox_chips(),
             self.cloud
                 .backends
@@ -215,22 +207,37 @@ impl SettingsView {
                 .is_some_and(|sbx| sbx.fix().is_some()),
             checking,
             cx,
-        );
-        let mut rows = vec![codespaces_row, sandbox_row];
+        )
+    }
+
+    /// The GitHub Codespaces backend row, then the Fix hint and error that cover both
+    /// backends (they stay in this card, the later of the two).
+    pub(in crate::settings) fn codespace_backend_rows(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let checking = self.cloud.backends.checking;
+        let mut rows = vec![
+            self.backend_row(
+                Backend::Codespaces,
+                "Backend",
+                self.codespace_chips(),
+                self.cloud
+                    .backends
+                    .codespaces
+                    .as_ref()
+                    .is_some_and(|gh| gh.fix().is_some()),
+                checking,
+                cx,
+            ),
+        ];
         if let Some(hint) = self.fix_hint() {
             rows.push(note(hint));
         }
         if let Some(error) = self.cloud.backends.fix_error.clone() {
             rows.push(note(error));
         }
-        self.group(
-            Some("cloud-backends"),
-            true,
-            "Backends",
-            Some("Sign-ins this Mac uses to create cloud workspaces".into()),
-            None,
-            rows,
-        )
+        rows
     }
 
     /// What Fix will run, so the user knows before pressing it. Both commands when both
@@ -352,7 +359,7 @@ impl SettingsView {
         ];
         controls.extend(fix.map(IntoElement::into_any_element));
         controls.push(check.into_any_element());
-        self.row(None, backend == Backend::Codespaces, label, None, controls)
+        self.row(None, true, label, None, controls)
     }
 }
 

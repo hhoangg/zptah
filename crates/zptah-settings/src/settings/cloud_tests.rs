@@ -1,4 +1,4 @@
-//! Settings > Remote: the Backends checklist and the Docker accounts. Everything outside the
+//! Settings > Remote: the backend checks, the Docker accounts and the cloud defaults. Everything outside the
 //! window is a fake: Docker Hub, `gh`, the home folder and the program lookup. No test
 //! reaches the network, a real `gh` or `sbx`, or the user's files.
 use super::*;
@@ -440,12 +440,20 @@ fn the_page_shows_backends_and_docker_accounts_before_the_kit(cx: &mut TestAppCo
     ] {
         assert!(has(visual, id), "{id} is not drawn");
     }
-    let backends = visual.debug_bounds("cloud-check-codespaces").unwrap();
-    let docker = visual.debug_bounds("docker-add-button").unwrap();
-    let kit = visual
-        .debug_bounds("settings-toggle-cloud-kit-enabled")
-        .unwrap();
-    assert!(backends.top() < docker.top() && docker.top() < kit.top());
+    let top =
+        |visual: &mut VisualTestContext, id: &'static str| visual.debug_bounds(id).unwrap().top();
+    // Docker Sandbox card (backend, accounts, auto-stop), then Codespaces (backend,
+    // auto-stop), then the Cloud defaults.
+    let order = [
+        "cloud-check-sandbox",
+        "docker-add-button",
+        "cloud-check-codespaces",
+        "settings-toggle-cloud-kit-enabled",
+    ];
+    for pair in order.windows(2) {
+        let (a, b) = (top(visual, pair[0]), top(visual, pair[1]));
+        assert!(a < b, "{} is not above {}", pair[0], pair[1]);
+    }
     window
         .update(visual, |view, _, _| {
             assert_eq!(
@@ -1585,4 +1593,50 @@ fn a_finished_save_cannot_be_pressed_again_into_a_validation_error(cx: &mut Test
     visual.run_until_parked();
     assert_eq!(notice(&window, visual), line);
     assert_eq!(world.hub.calls.lock().unwrap().len(), calls);
+}
+
+#[gpui::test]
+fn the_remote_page_has_the_four_cards_in_order_and_every_old_row_reveals(cx: &mut TestAppContext) {
+    let world = World::new();
+    let window = open(&world, cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.refresh().unwrap();
+    let tops = window
+        .update(visual, |view, _, _| {
+            let top = |id: &str| {
+                view.targets
+                    .borrow()
+                    .get(id)
+                    .and_then(|slot| slot.get())
+                    .map(|bounds| bounds.top())
+                    .unwrap_or_else(|| panic!("no reveal target {id}"))
+            };
+            // My machines, Docker Sandbox, GitHub Codespaces, Cloud defaults.
+            let cards = [
+                "remote-machines",
+                "docker-sandbox",
+                "codespaces",
+                "cloud-kit",
+            ];
+            // The ids search and the old Cloud links land on stay revealable.
+            for id in [
+                "cloud-backends",
+                "cloud-docker-accounts",
+                "cloud-kit-enabled",
+            ] {
+                top(id);
+            }
+            // Each backend's auto-stop rows sit in its own card.
+            let ids = [
+                "docker-sandbox",
+                "cloud-auto-stop-sandbox",
+                "codespaces",
+                "cloud-auto-stop-codespace",
+                "cloud-kit",
+            ];
+            assert!(ids.windows(2).all(|pair| top(pair[0]) < top(pair[1])));
+            cards.map(top)
+        })
+        .unwrap();
+    assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "{tops:?}");
 }

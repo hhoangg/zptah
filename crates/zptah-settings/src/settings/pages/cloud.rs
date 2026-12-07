@@ -123,13 +123,43 @@ impl SettingsView {
 
     pub(super) fn cloud_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let kit = self.prefs.cloud_kit.clone();
-        let mut page = vec![self.backends_group(cx), self.docker_group(cx)];
+        let (sandbox_stop, codespace_stop) = self.auto_stop_rows(cx);
+        // The card ids are the reveal targets: `cloud-backends` (the "Cloud sign-ins" search
+        // row) lands on the Docker Sandbox card, the first of the two backend cards.
+        let mut sandbox_rows = vec![self.sandbox_backend_row(cx)];
+        sandbox_rows.extend(self.docker_rows(cx));
+        sandbox_rows.extend(sandbox_stop);
+        let mut codespace_rows = self.codespace_backend_rows(cx);
+        codespace_rows.extend(codespace_stop);
+        let sandbox_card = self.group(
+            Some("docker-sandbox"),
+            false,
+            "Docker Sandbox",
+            Some("zptah stops a workspace that is no longer needed, and only stops it: nothing is deleted and your work is kept. Send a message in its session to resume it.".into()),
+            None,
+            sandbox_rows,
+        );
+        let mut page = vec![
+            div()
+                .relative()
+                .child(self.reveal_probe("cloud-backends"))
+                .child(sandbox_card)
+                .into_any_element(),
+            self.group(
+                Some("codespaces"),
+                false,
+                "GitHub Codespaces",
+                None,
+                None,
+                codespace_rows,
+            ),
+        ];
         page.push(self.group(
             Some("cloud-kit"),
             false,
-            "Claude setup",
+            "Cloud defaults",
             Some(
-                "Copy your skills, MCP servers, plugins and instructions to new cloud workspaces, so Claude works there the way it does here."
+                "Applies to every new sandbox and codespace. Per-project repo, machine and secrets live in the project's Cloud settings. Copy your skills, MCP servers, plugins and instructions to new cloud workspaces, so Claude works there the way it does here."
                     .into(),
             ),
             None,
@@ -153,7 +183,6 @@ impl SettingsView {
         }
         page.push(self.kit_instructions(&kit, cx));
         page.push(self.kit_items(&kit, cx));
-        page.push(self.auto_stop_group(cx));
         page
     }
 
