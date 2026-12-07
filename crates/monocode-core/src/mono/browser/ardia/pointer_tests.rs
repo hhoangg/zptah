@@ -908,8 +908,11 @@ fn at_full_auto_dropping_on_an_upload_zone_runs_without_a_card() {
     assert!(!error, "{text}");
     assert!(a.cards().is_empty(), "{:?}", a.cards());
     assert!(presses(&a) >= 2, "{:?}", log(&a));
+    // Every pointer step Full auto approves is logged as `auto`, with the resolved drop target.
     let rows = a.rows_of("browser_drag");
-    assert_eq!(rows.last().unwrap().decision, "full_auto", "{rows:?}");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].decision, "auto", "{rows:?}");
+    assert!(rows[0].summary.contains("\"Attach\""), "{rows:?}");
 }
 
 /// Stops the turn while the call that is hanging is in flight, and returns the call's answer.
