@@ -57,6 +57,7 @@ pub mod user_links;
 pub mod visual;
 pub mod visual_bridge;
 
+pub mod claude_hooks;
 pub mod composer;
 pub mod contributions;
 pub mod orchestration;
