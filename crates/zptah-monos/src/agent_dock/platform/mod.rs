@@ -56,9 +56,18 @@ pub trait DockWindowPlatform {
     /// buttons and the capture policy. Click-through is option C (10.3): the
     /// window is exactly the seat column, so there is nothing to configure.
     fn configure(&self, window: &Window, options: DockWindowOptions);
-    /// Moves and resizes the dock window to `bounds` (global GPUI
-    /// coordinates). Returns whether the platform window took it.
-    fn set_frame(&self, window: &Window, bounds: Bounds<Pixels>) -> bool;
+    /// Moves and resizes a window to `bounds`, relative to the top-left of
+    /// `display` (GPUI's window bounds are). The display is the one the rect
+    /// was planned for, not the one the window is on now: a reused window
+    /// follows its dock to another display. When `display` is `None` or no
+    /// longer connected, the window's own screen, then the main one, is used.
+    /// Returns whether the platform window took it.
+    fn set_frame(
+        &self,
+        window: &Window,
+        display: Option<gpui::DisplayId>,
+        bounds: Bounds<Pixels>,
+    ) -> bool;
     /// Hides the dock from capture and sharing (10.4). Returns whether it took
     /// effect.
     fn set_capture_hidden(&self, window: &Window, hidden: bool) -> bool;
@@ -78,9 +87,10 @@ pub trait DockWindowPlatform {
     /// `alphaValue` of a window, `0..=1`. The window stays ordered in, so its
     /// layout is ready and showing it costs no relayout.
     fn set_alpha(&self, window: &Window, alpha: f32) -> bool;
-    /// Moves a window to `x`, `y` (top-left, relative to its display like
+    /// Moves a window to `x`, `y` (top-left, relative to `display` like
     /// `set_frame`) without resizing it. Returns whether it took.
-    fn set_origin(&self, window: &Window, x: f32, y: f32) -> bool;
+    fn set_origin(&self, window: &Window, display: Option<gpui::DisplayId>, x: f32, y: f32)
+    -> bool;
     /// Applies the hover card style (10.6): a never-key, mouse-transparent
     /// window at the dock's level, with no shadow and the capture policy. It is
     /// ordered out until a seat is hovered.

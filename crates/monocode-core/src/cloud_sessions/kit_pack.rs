@@ -914,6 +914,19 @@ fn build_mcp(
         }
         let mut out = object.clone();
         for field in &fresh {
+            if let SecretLocation::Arg { index, prefix } = &field.location {
+                let secret = secret_name(name, &format!("ARG_{}", index + 1), &mut used);
+                if let Some(arg) = out
+                    .get_mut("args")
+                    .and_then(Value::as_array_mut)
+                    .and_then(|args| args.get_mut(*index))
+                {
+                    *arg = Value::String(format!("{prefix}${{{secret}}}"));
+                }
+                part.secrets
+                    .push((secret, Zeroizing::new(field.value.expose().to_owned())));
+                continue;
+            }
             let (group, key, label) = match &field.location {
                 SecretLocation::Env(key) => (Some("env"), key.as_str(), key.clone()),
                 SecretLocation::Header(key) => {
@@ -922,6 +935,7 @@ fn build_mcp(
                 SecretLocation::UrlQuery
                 | SecretLocation::UrlUserinfo
                 | SecretLocation::UrlFragment => (None, "url", "URL".to_owned()),
+                SecretLocation::Arg { .. } => continue,
             };
             let secret = secret_name(name, &label, &mut used);
             // `${HOME}/x` or `${X:-d}` mixed into text is not expanded as a whole value the
