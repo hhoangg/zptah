@@ -358,6 +358,10 @@ impl Completion {
     }
     /// The account whose skills and plugins the menu lists; a change reloads them. Only a Claude
     /// session reads its account's folders, so any other provider keeps the CLI login's.
+    #[cfg(test)]
+    pub(crate) fn account(&self) -> &monocode_core::accounts::Profile {
+        &self.account
+    }
     pub(crate) fn set_account(
         &mut self,
         account: monocode_core::accounts::Profile,
