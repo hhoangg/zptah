@@ -55,6 +55,16 @@ const text = (value: unknown, label: string, max = 128): string => {
   return value;
 };
 
+/** The app's "Claude Code hooks" switch on a turn command; only an explicit boolean counts. */
+function claudeHooksField(v: { claudeHooks?: unknown }): {
+  claudeHooks?: boolean;
+} {
+  if (v.claudeHooks === undefined) return {};
+  if (typeof v.claudeHooks !== "boolean")
+    throw new Error("Invalid Claude hooks setting");
+  return { claudeHooks: v.claudeHooks };
+}
+
 export function modelSettings(value: unknown): Record<string, string> {
   if (value == null) return {};
   if (!value || typeof value !== "object" || Array.isArray(value))
@@ -123,7 +133,13 @@ export function parseCommand(input: unknown): HostCommand {
       runtimeMode: v.runtimeMode as Session["runtimeMode"],
     };
   }
-  if (v.type === "compact") return { type: "compact", commandId, sessionId };
+  if (v.type === "compact")
+    return {
+      type: "compact",
+      commandId,
+      sessionId,
+      ...claudeHooksField(v),
+    };
   if (v.type === "send" || v.type === "draft") {
     const attachments = parseRemoteAttachments(v.attachments);
     if (
@@ -161,6 +177,7 @@ export function parseCommand(input: unknown): HostCommand {
       ...(v.type === "send" && v.planBlockId !== undefined
         ? { planBlockId: text(v.planBlockId, "plan block ID") }
         : {}),
+      ...(v.type === "send" ? claudeHooksField(v) : {}),
     };
   }
   if (v.type === "removeDraft")
@@ -693,6 +710,7 @@ export class HostEngine {
               command.type === "compact" ? null : command.text,
               command.type === "send" ? command.intent : undefined,
               attachments,
+              command.claudeHooks,
             );
             if (firstTurn && command.type === "send") {
               this.generateFirstTurnNames(
@@ -845,6 +863,7 @@ export class HostEngine {
     prompt: string | null,
     intent?: "default" | "plan" | "build",
     attachments: Session["blocks"][number]["attachments"] = [],
+    claudeHooks?: boolean,
   ): void {
     const { session, runId } = value;
     const provider = this.provider(session.harness);
@@ -863,6 +882,7 @@ export class HostEngine {
               modelSettings: session.modelSettings,
               runtimeMode: session.runtimeMode,
               intent,
+              ...(claudeHooks === undefined ? {} : { claudeHooks }),
               onEvent: (event) => this.event(session.id, runId!, event),
             };
             if (prompt === null) await provider.compact!(input);
