@@ -56,6 +56,23 @@ pub(in crate::settings) fn row_view(server: &McpServer) -> RowView {
         };
     }
     let claude = server.provider == "claude";
+    if server.plugin().is_some() {
+        // Managed by its plugin and maybe not installed in other accounts: only this account's
+        // sign-in is offered, never approval or "for all accounts".
+        let view = match (server.auth, server.status.as_str()) {
+            (AuthKind::Oauth, STATUS_NEEDS_AUTH) => RowView {
+                primary: Primary::SignIn,
+                ..NONE
+            },
+            (AuthKind::Oauth, STATUS_CONNECTED | STATUS_FAILED) => RowView { menu: true, ..NONE },
+            (AuthKind::Header, _) => RowView {
+                note: Some("Uses a key in its config"),
+                ..NONE
+            },
+            _ => NONE,
+        };
+        return view;
+    }
     if claude
         && matches!(
             server.status.as_str(),
@@ -260,6 +277,25 @@ mod tests {
             auth,
             only_cli: false,
         }
+    }
+
+    #[test]
+    fn plugin_servers_only_offer_this_accounts_sign_in() {
+        let view = |status: &str, auth| {
+            let mut s = server("claude", status, auth);
+            s.name = "plugin:docs-kit:search".into();
+            s.scope = monocode_core::mcp::PLUGIN_SCOPE.into();
+            assert_eq!(s.plugin(), Some("docs-kit"));
+            row_view(&s)
+        };
+        let needs = view(STATUS_NEEDS_AUTH, AuthKind::Oauth);
+        assert_eq!(needs.primary, Primary::SignIn);
+        assert!(!needs.all_accounts);
+        let connected = view(STATUS_CONNECTED, AuthKind::Oauth);
+        assert!(connected.menu && !connected.all_accounts);
+        assert_eq!(view(STATUS_NEEDS_APPROVAL, AuthKind::None), NONE);
+        assert_eq!(view(STATUS_REJECTED, AuthKind::Oauth), NONE);
+        assert_eq!(view("Configured", AuthKind::Oauth), NONE);
     }
 
     #[test]

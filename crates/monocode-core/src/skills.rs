@@ -273,7 +273,36 @@ fn claude_plugin_skill_roots(
     claude_home: &Path,
     project: &Path,
 ) -> Vec<(PathBuf, &'static str, String)> {
-    let registry = claude_home.join("plugins/installed_plugins.json");
+    let mut roots = claude_plugins(claude_home, home, project)
+        .into_iter()
+        .map(|plugin| {
+            (
+                plugin.install_path.join("skills"),
+                plugin.scope,
+                plugin.name,
+            )
+        })
+        .collect::<Vec<_>>();
+    roots.sort_by_key(|(_, scope, _)| if *scope == "project" { 0 } else { 1 });
+    roots
+}
+
+/// A Claude Code plugin that is installed and enabled for a project.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClaudePlugin {
+    /// The plugin name, the part of its id before `@marketplace`.
+    pub name: String,
+    /// "user", or "project" for a plugin installed for this project only.
+    pub scope: &'static str,
+    pub install_path: PathBuf,
+}
+
+/// The plugins enabled for `project` in the Claude config dir `config_dir` (`~/.claude` for the
+/// default account, the account's own dir otherwise): `<config_dir>/plugins/installed_plugins.json`
+/// filtered by `enabledPlugins` from managed, project local, project and `<config_dir>/settings.json`
+/// settings, in that order. A plugin no setting names counts as enabled, as Claude Code does.
+pub fn claude_plugins(config_dir: &Path, home: &Path, project: &Path) -> Vec<ClaudePlugin> {
+    let registry = config_dir.join("plugins/installed_plugins.json");
     let Ok(raw) = std::fs::read_to_string(registry) else {
         return Vec::new();
     };
@@ -284,9 +313,9 @@ fn claude_plugin_skill_roots(
         return Vec::new();
     };
 
-    let mut roots = Vec::new();
+    let mut found = Vec::new();
     for (plugin_id, installed) in plugins {
-        if !claude_plugin_enabled(claude_home, project, plugin_id) {
+        if !claude_plugin_enabled_in(config_dir, project, plugin_id) {
             continue;
         }
         let namespace = plugin_id
@@ -321,15 +350,14 @@ fn claude_plugin_skill_roots(
                 Some("user") | None => "user",
                 Some(_) => continue,
             };
-            roots.push((
-                resolve_home_path(install_path, home).join("skills"),
+            found.push(ClaudePlugin {
+                name: namespace.to_string(),
                 scope,
-                namespace.to_string(),
-            ));
+                install_path: resolve_home_path(install_path, home),
+            });
         }
     }
-    roots.sort_by_key(|(_, scope, _)| if *scope == "project" { 0 } else { 1 });
-    roots
+    found
 }
 
 fn resolve_home_path(raw: &str, home: &Path) -> PathBuf {
@@ -347,7 +375,7 @@ fn resolve_home_path(raw: &str, home: &Path) -> PathBuf {
     }
 }
 
-fn claude_plugin_enabled(claude_home: &Path, project: &Path, plugin_id: &str) -> bool {
+fn claude_plugin_enabled_in(config_dir: &Path, project: &Path, plugin_id: &str) -> bool {
     if let Some(enabled) = managed_plugin_setting(plugin_id) {
         return enabled;
     }
@@ -355,7 +383,7 @@ fn claude_plugin_enabled(claude_home: &Path, project: &Path, plugin_id: &str) ->
     for settings in [
         project_root.join(".claude/settings.local.json"),
         project_root.join(".claude/settings.json"),
-        claude_home.join("settings.json"),
+        config_dir.join("settings.json"),
     ] {
         if let Some(enabled) = plugin_setting(&settings, plugin_id) {
             return enabled;
@@ -1204,7 +1232,7 @@ mod tests {
         std::fs::create_dir_all(&nested).unwrap();
         write_plugin_setting(&home.0, "settings.json", "workflow-kit@community", false);
         write_plugin_setting(&project.0, "settings.json", "workflow-kit@community", true);
-        assert!(claude_plugin_enabled(
+        assert!(claude_plugin_enabled_in(
             &home.0.join(".claude"),
             &nested,
             "workflow-kit@community"
@@ -1215,7 +1243,7 @@ mod tests {
             "workflow-kit@community",
             false,
         );
-        assert!(!claude_plugin_enabled(
+        assert!(!claude_plugin_enabled_in(
             &home.0.join(".claude"),
             &nested,
             "workflow-kit@community"
