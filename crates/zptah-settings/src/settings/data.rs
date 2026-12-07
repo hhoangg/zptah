@@ -212,9 +212,9 @@ mod project_status_tests {
     fn project_status_reads_the_folder_approve_writes() {
         let temp = std::env::temp_dir().join(format!("zptah-status-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&temp);
-        let repo = std::fs::canonicalize(std::fs::create_dir_all(&temp).map(|_| &temp).unwrap())
-            .unwrap()
-            .join("repo");
+        std::fs::create_dir_all(&temp).unwrap();
+        // Git gets the plain path (it cannot take the `\\?\` form `canonicalize` returns on Windows).
+        let repo = temp.join("repo");
         let tree = repo.join(".claude/worktrees/x");
         std::fs::create_dir_all(&repo).unwrap();
         let git = |dir: &Path, args: &[&str]| {

@@ -472,15 +472,28 @@ mod tests {
     #[test]
     fn approval_folder_is_the_git_root_for_repo_sub_folders_and_nested_worktrees() {
         let temp = tempfile::tempdir().unwrap();
-        let repo = std::fs::canonicalize(temp.path()).unwrap().join("repo");
-        std::fs::create_dir_all(repo.join("sub")).unwrap();
-        git(&repo, &["init", "-q"]);
-        git(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
-        let nested = repo.join(".claude/worktrees/x");
+        // Git gets the plain path: it cannot take the `\\?\` form `canonicalize` returns on Windows.
+        let plain_repo = temp.path().join("repo");
+        std::fs::create_dir_all(plain_repo.join("sub")).unwrap();
+        git(&plain_repo, &["init", "-q"]);
         git(
-            &repo,
-            &["worktree", "add", "-q", nested.to_str().unwrap(), "-b", "x"],
+            &plain_repo,
+            &["commit", "-q", "--allow-empty", "-m", "init"],
         );
+        let plain_nested = plain_repo.join(".claude/worktrees/x");
+        git(
+            &plain_repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                plain_nested.to_str().unwrap(),
+                "-b",
+                "x",
+            ],
+        );
+        let repo = std::fs::canonicalize(&plain_repo).unwrap();
+        let nested = std::fs::canonicalize(&plain_nested).unwrap();
         assert_eq!(approval_folder(&repo), repo);
         // A `.mcp.json` sub-folder does not retarget: Claude keys settings by the git root.
         assert_eq!(approval_folder(&repo.join("sub")), repo);
