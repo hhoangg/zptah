@@ -4152,8 +4152,6 @@ impl Shell {
             .detach();
     }
 
-    /// The desktop footer's usage windows for a provider's accounts, from the
-    /// same cache; only an explicit refresh probes again.
     /// `host.health`: CPU, memory, load and the heavy processes the sessions started, for a web
     /// device's status chip. A reading is taken at most every `MIN_INTERVAL` however many devices
     /// ask, off the UI thread; everyone else is served the last one. Read only, and a device sees
@@ -4204,28 +4202,31 @@ impl Shell {
         health: &monocode_core::host_health::Health,
         cx: &mut Context<Self>,
     ) {
-        let value = self.host_health_value(health, &request.device.projects, cx);
+        let value = self.host_health_value(health, &request.device, cx);
         request.reply(Ok(value));
     }
 
-    /// The reading as a device with this project selection may see it: a process of a session
-    /// outside the selection (or one whose project is unknown) is left out.
+    /// The reading as this device may see it: a process of a session the device could not open
+    /// through `mobile_target` (project or Mono selection, web-only for a phone) is left out, so
+    /// the two rules cannot drift apart.
     fn host_health_value(
         &mut self,
         health: &monocode_core::host_health::Health,
-        selection: &Option<Vec<String>>,
+        device: &DeviceContext,
         cx: &App,
     ) -> Value {
         health.to_value(|session| {
-            let visible = match (selection, self.mobile_session_project(session, cx)) {
-                (None, _) => true,
-                (selection, Some(project)) => in_selection(selection, &project),
-                (Some(_), None) => false,
-            };
-            visible.then(|| self.mobile_session_id(session))
+            let wire = self.mobile_session_id(session);
+            matches!(
+                self.mobile_target(&wire, device, cx),
+                Ok(Target::Session(_))
+            )
+            .then_some(wire)
         })
     }
 
+    /// The desktop footer's usage windows for a provider's accounts, from the
+    /// same cache; only an explicit refresh probes again.
     fn mobile_usage(&mut self, request: Request, cx: &mut Context<Self>) {
         let kind = match request.params["provider"].as_str() {
             Some("claude") => Kind::Claude,
@@ -5419,7 +5420,7 @@ mod tests {
                     },
                 };
                 let listed = |shell: &mut Shell, selection: Option<Vec<String>>, cx: &App| {
-                    shell.host_health_value(&health, &selection, cx)["processes"].clone()
+                    shell.host_health_value(&health, &web(selection, None), cx)["processes"].clone()
                 };
                 // No selection and the session's own project: listed under the wire id, by name only.
                 for selection in [None, Some(vec![own.clone()])] {
@@ -5432,9 +5433,27 @@ mod tests {
                 for selection in [Some(vec!["other".to_owned()]), Some(vec![])] {
                     assert_eq!(listed(shell, selection, cx), json!([]));
                 }
-                let value = shell.host_health_value(&health, &Some(vec![]), cx);
+                let value = shell.host_health_value(&health, &web(Some(vec![]), None), cx);
                 assert_eq!(value["cpuPercent"], 97.);
                 assert_eq!(value["highUsage"]["active"], true);
+                // A Mono's own session follows the Mono selection (H-02), as `mobile_target` does.
+                let monos = shell.monos.clone().unwrap();
+                let owner = monos.update(cx, |monos, _| {
+                    let mono = monos.roster.create(Vec::new()).id.clone();
+                    monos.roster.get_mut(&mono).unwrap().session_id = Some(id);
+                    mono
+                });
+                for (monos, shown) in [
+                    (Some(vec!["other".to_owned()]), false),
+                    (Some(vec![]), false),
+                    (Some(vec![owner]), true),
+                    (None, true),
+                ] {
+                    let processes =
+                        shell.host_health_value(&health, &web(None, monos), cx)["processes"]
+                            .clone();
+                    assert_eq!(processes.as_array().is_some_and(|p| !p.is_empty()), shown);
+                }
             })
             .unwrap();
     }
