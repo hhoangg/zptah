@@ -517,7 +517,7 @@ fn cloud_window(cx: &mut TestAppContext) -> WindowHandle<SettingsView> {
     window
         .update(cx, |view, _, cx| {
             view.selected_project = "/work/app".into();
-            view.select_section(Section::Cloud, cx);
+            view.select_section(Section::Remote, cx);
         })
         .unwrap();
     cx.run_until_parked();
@@ -755,11 +755,11 @@ fn the_cloud_page_has_a_refresh_button_and_stays_when_preferences_change(cx: &mu
         .unwrap();
     window
         .update(visual, |view, _, cx| {
-            assert_eq!(view.section, Section::Cloud);
+            assert_eq!(view.section, Section::Remote);
             view.set_preferences(&Preferences::default(), cx);
             assert_eq!(
                 view.section,
-                Section::Cloud,
+                Section::Remote,
                 "the page has no flag any more"
             );
         })

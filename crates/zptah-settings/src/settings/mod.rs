@@ -615,7 +615,7 @@ impl SettingsView {
                 }
             });
         }
-        if self.section == Section::Cloud {
+        if self.section == Section::Remote {
             self.refresh_cloud(cx);
         }
         let cwd = self.selected_project.clone();
@@ -673,7 +673,7 @@ impl SettingsView {
             if let Some(center) = crate::accounts::get(cx) {
                 center.update(cx, |center, _| center.hide_emails());
             }
-            if self.section == Section::Cloud {
+            if self.section == Section::Remote {
                 self.leave_cloud(cx);
             }
             // An import dialog does not keep running on a page that is not shown.
@@ -695,7 +695,7 @@ impl SettingsView {
             if section == Section::Mcp {
                 self.refresh_mcp_health(cx);
             }
-            if section == Section::Cloud {
+            if section == Section::Remote {
                 self.refresh_cloud(cx);
             }
             self.select_open = None;
@@ -1254,7 +1254,6 @@ pub fn nav(
                             sections
                                 .iter()
                                 .copied()
-                                .chain((*group == "Agents").then_some(Section::Cloud))
                                 .chain(
                                     (*group == "Agents"
                                         && crate::prefs::dock::window_layer_supported())
@@ -1271,12 +1270,12 @@ pub fn nav(
                                         item.icon(),
                                         item == section,
                                     )
-                                    .when(item == Section::Connections && web_waiting > 0, |d| {
+                                    .when(item == Section::Devices && web_waiting > 0, |d| {
                                         d.child(
                                             div()
-                                                .id("settings-nav-connections-badge")
+                                                .id("settings-nav-devices-badge")
                                                 .debug_selector(|| {
-                                                    "settings-nav-connections-badge".into()
+                                                    "settings-nav-devices-badge".into()
                                                 })
                                                 .aria_label(format!("{web_waiting} waiting"))
                                                 .flex_shrink_0()

@@ -947,7 +947,7 @@ mod tests {
             .unwrap();
     }
     #[gpui::test]
-    fn the_cloud_page_is_always_in_the_rail(cx: &mut TestAppContext) {
+    fn the_remote_page_is_always_in_the_rail(cx: &mut TestAppContext) {
         cx.update(|cx| {
             cx.set_reduce_motion(true);
             cx.set_global(crate::cloud_kit_ui::KitScanner(
@@ -964,14 +964,14 @@ mod tests {
         visual.run_until_parked();
         assert!(visual.debug_bounds("settings-nav-mcp").is_some());
         visual.refresh().unwrap();
-        let row = visual.debug_bounds("settings-nav-cloud").unwrap();
+        let row = visual.debug_bounds("settings-nav-remote").unwrap();
         visual.simulate_click(row.center(), Default::default());
         visual.run_until_parked();
         window
             .update(visual, |shell, _, cx| {
                 assert_eq!(
                     shell.settings.as_ref().unwrap().read(cx).section,
-                    Section::Cloud
+                    Section::Remote
                 )
             })
             .unwrap();
@@ -1004,10 +1004,20 @@ mod tests {
         assert!(opened(visual, "cloud#cloud-kit"));
         assert_eq!(
             state(visual),
-            (Section::Cloud, Some("cloud-kit".to_owned()))
+            (Section::Remote, Some("cloud-kit".to_owned()))
         );
         assert!(opened(visual, "connections"));
-        assert_eq!(state(visual).0, Section::Connections);
+        assert_eq!(state(visual).0, Section::Remote);
+        assert!(opened(visual, "connections#desktop-peers"));
+        assert_eq!(
+            state(visual),
+            (Section::Devices, Some("desktop-peers".to_owned()))
+        );
+        assert!(opened(visual, "devices#web-app"));
+        assert_eq!(
+            state(visual),
+            (Section::Devices, Some("web-app".to_owned()))
+        );
     }
     #[gpui::test]
     fn settings_nav_search_steps_through_results_with_arrows(cx: &mut TestAppContext) {
@@ -1103,7 +1113,8 @@ mod tests {
         // lists it only where the dock window exists, so never on Linux).
         let rail_pairs = [
             (Section::General, "settings-nav-general"),
-            (Section::Connections, "settings-nav-connections"),
+            (Section::Remote, "settings-nav-remote"),
+            (Section::Devices, "settings-nav-devices"),
             (Section::Appearance, "settings-nav-appearance"),
             (Section::Keybindings, "settings-nav-keybindings"),
             (Section::Chat, "settings-nav-chat"),
@@ -1111,7 +1122,6 @@ mod tests {
             (Section::Mcp, "settings-nav-mcp"),
             (Section::Skills, "settings-nav-skills"),
             (Section::Monos, "settings-nav-monos"),
-            (Section::Cloud, "settings-nav-cloud"),
             (Section::Inbox, "settings-nav-inbox"),
             (Section::Archive, "settings-nav-archive"),
             (Section::Worktrees, "settings-nav-worktrees"),

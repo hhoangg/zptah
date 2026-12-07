@@ -1345,7 +1345,7 @@ impl Tunnel {
                 let _ = stderr_closed.recv_timeout(Duration::from_secs(2));
                 let errors = tunnel.stderr.lock().unwrap().clone();
                 let message = format!(
-                    "SSH connection failed: {}. Open Settings → Connections and reconnect to check access.",
+                    "SSH connection failed: {}. Open Settings > Remote and reconnect to check access.",
                     errors.trim()
                 );
                 if is_address_in_use(&errors) {
@@ -1368,7 +1368,7 @@ impl Tunnel {
             }
             if Instant::now() >= deadline {
                 return Err(
-                    "SSH timed out. Open Settings → Connections and reconnect to authenticate."
+                    "SSH timed out. Open Settings > Remote and reconnect to authenticate."
                         .to_string()
                         .into(),
                 );

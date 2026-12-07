@@ -10,7 +10,7 @@ pub(super) const CLAUDE_TOKEN_NOTE: &str = "GitHub only injects a changed secret
 pub(super) const PRIVACY_NOTE: &str = "zptah keeps no copy of these values. They go straight to GitHub as user Codespaces secrets for this repository.";
 pub(super) const NO_REPO_LINE: &str =
     "No GitHub repository found: the project needs a git origin on github.com.";
-// The gh checks live in `cloud_checks`, shared with Settings > Cloud.
+// The gh checks live in `cloud_checks`, shared with Settings > Remote.
 pub(super) use crate::cloud_checks::Gh;
 #[cfg(test)]
 pub(super) use crate::cloud_checks::gh_state;

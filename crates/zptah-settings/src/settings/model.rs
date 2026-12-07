@@ -2,15 +2,10 @@
 //! groups and the index Settings search jumps through.
 pub use crate::prefs::Section;
 
-pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
+pub(crate) const GROUPS: [(&str, &[Section]); 4] = [
     (
         "App",
-        &[
-            Section::General,
-            Section::Connections,
-            Section::Appearance,
-            Section::Keybindings,
-        ],
+        &[Section::General, Section::Appearance, Section::Keybindings],
     ),
     (
         "Agents",
@@ -23,9 +18,10 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
             Section::Chief,
         ],
     ),
+    ("Workspace", &[Section::Archive, Section::Worktrees]),
     (
-        "Workspace",
-        &[Section::Inbox, Section::Archive, Section::Worktrees],
+        "Connect",
+        &[Section::Remote, Section::Devices, Section::Inbox],
     ),
 ];
 
@@ -33,33 +29,45 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
 pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
     (
         "remote-machines",
-        Section::Connections,
-        "Your machines",
-        "ssh remote connect host server environment",
+        Section::Remote,
+        "My machines",
+        "your machines connections ssh remote connect host server environment",
     ),
     (
         "web-app",
-        Section::Connections,
+        Section::Devices,
         "Web app",
         "browser pair paired devices passkey phone remote control web link",
     ),
     (
         "desktop-peers",
-        Section::Connections,
+        Section::Devices,
         "Desktop peers",
         "another desktop computer read status commands pair sync peer",
     ),
     (
+        "docker-sandbox",
+        Section::Remote,
+        "Docker Sandbox",
+        "sbx sandbox docker accounts auto-stop cost idle backend",
+    ),
+    (
+        "codespaces",
+        Section::Remote,
+        "GitHub Codespaces",
+        "codespace github gh auto-stop cost idle backend",
+    ),
+    (
         "cloud-backends",
-        Section::Cloud,
+        Section::Remote,
         "Cloud sign-ins",
         "cloud codespace sandbox docker account token gh backend workspaces",
     ),
     (
         "cloud-kit",
-        Section::Cloud,
-        "Claude setup",
-        "cloud kit copy skills mcp plugins instructions secrets new workspaces",
+        Section::Remote,
+        "Cloud defaults",
+        "claude setup cloud kit copy skills mcp plugins instructions secrets new workspaces",
     ),
     (
         "mcp-servers",
@@ -731,24 +739,44 @@ mod tests {
                 "{query}: {found:?}"
             );
         };
-        hit("cloud", Section::Cloud, None);
-        hit("claude setup", Section::Cloud, Some("cloud-kit"));
-        hit("web app", Section::Connections, Some("web-app"));
-        hit("desktop peers", Section::Connections, Some("desktop-peers"));
+        hit("cloud", Section::Remote, None);
+        hit("claude setup", Section::Remote, Some("cloud-kit"));
+        hit("cloud sign-ins", Section::Remote, Some("cloud-backends"));
+        hit("docker sandbox", Section::Remote, Some("docker-sandbox"));
+        hit("codespace", Section::Remote, Some("codespaces"));
+        hit("cloud defaults", Section::Remote, Some("cloud-kit"));
+        hit("web app", Section::Devices, Some("web-app"));
+        hit("desktop peers", Section::Devices, Some("desktop-peers"));
+        hit("connections", Section::Remote, None);
+        hit("connections", Section::Devices, None);
         hit("command panel", Section::General, Some("search-panel"));
         // The old page names still find their pages and rows.
         hit("integrations", Section::Inbox, None);
-        hit("remote", Section::Connections, None);
+        hit("remote", Section::Remote, None);
     }
 
     #[test]
-    fn the_cloud_page_is_listed_for_search_and_has_no_rail_group() {
-        assert!(Section::ALL.contains(&Section::Cloud));
-        assert!(
-            GROUPS
-                .iter()
-                .all(|(_, sections)| !sections.contains(&Section::Cloud))
+    fn cloud_and_connections_are_not_pages_and_connect_group_lists_the_new_ones() {
+        let (_, connect) = GROUPS.iter().find(|(name, _)| *name == "Connect").unwrap();
+        assert_eq!(
+            *connect,
+            [Section::Remote, Section::Devices, Section::Inbox]
         );
+        for old in ["connections", "cloud"] {
+            assert_eq!(Section::resolve(old).unwrap().section, Section::Remote);
+        }
+        // Every searchable page but the dock and import sits in exactly one rail group.
+        for section in Section::ALL {
+            let groups = GROUPS
+                .iter()
+                .filter(|(_, sections)| sections.contains(&section))
+                .count();
+            assert_eq!(
+                groups,
+                usize::from(section != Section::AgentDock),
+                "{section:?}"
+            );
+        }
     }
 
     #[test]

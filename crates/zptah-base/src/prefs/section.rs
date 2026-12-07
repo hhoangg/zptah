@@ -1,13 +1,14 @@
 //! The Settings pages, as plain data the low layers can name (the Settings view and its rail
 //! groups stay in `settings`).
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Section {
     #[default]
     General,
-    Connections,
+    Remote,
+    Devices,
     Appearance,
     Keybindings,
     Chat,
@@ -19,8 +20,6 @@ pub enum Section {
     Inbox,
     Archive,
     Worktrees,
-    /// In [`Section::ALL`], but the rail lists it itself, outside its groups.
-    Cloud,
     /// In [`Section::ALL`], but search and the rail list it only where
     /// `agent_dock::platform::platform().supported()` is true.
     AgentDock,
@@ -36,11 +35,11 @@ pub struct Resolved {
 }
 
 /// Old page names and the page (and row) that holds them now. A page that moves gets its id
-/// here, pointing at its new home, so links, commands and saved values keep working. Today every
-/// page is still where its id says, so these point at the page itself.
+/// here, pointing at its new home, so links, commands and saved values keep working. Connections
+/// and Cloud became Remote (the web app and desktop peers rows are on Devices).
 const ALIASES: &[(&str, Section, Option<&str>)] = &[
-    ("connections", Section::Connections, None),
-    ("cloud", Section::Cloud, None),
+    ("connections", Section::Remote, None),
+    ("cloud", Section::Remote, Some("cloud-kit")),
     ("agent-dock", Section::AgentDock, None),
     ("inbox", Section::Inbox, None),
     ("archive", Section::Archive, None),
@@ -48,11 +47,32 @@ const ALIASES: &[(&str, Section, Option<&str>)] = &[
     ("import", Section::Import, None),
 ];
 
+/// Rows of an old page that moved to a different page than the page's own alias: the web app
+/// and desktop peers rows of Connections are on Devices.
+const ROW_ALIASES: &[(&str, &str, Section)] = &[
+    ("connections", "web-app", Section::Devices),
+    ("connections", "desktop-peers", Section::Devices),
+];
+
+/// A saved value may name a page that moved ("connections", "cloud"), so it reads through
+/// [`Section::resolve`]. The row an alias carries is dropped: a saved page has no row.
+impl<'de> Deserialize<'de> for Section {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        let found = Section::resolve(&text).map(|found| found.section).or(
+            // The derived `Serialize` writes the variant name in lowercase.
+            (text == "agentdock").then_some(Section::AgentDock),
+        );
+        found.ok_or_else(|| serde::de::Error::custom(format!("unknown settings page: {text}")))
+    }
+}
+
 impl Section {
-    /// The searchable pages. The rail lists [`Section::Cloud`] itself, outside its groups.
+    /// The searchable pages.
     pub const ALL: [Section; 15] = [
         Section::General,
-        Section::Connections,
+        Section::Remote,
+        Section::Devices,
         Section::Appearance,
         Section::Keybindings,
         Section::Chat,
@@ -64,13 +84,13 @@ impl Section {
         Section::Archive,
         Section::Worktrees,
         Section::Chief,
-        Section::Cloud,
         Section::AgentDock,
     ];
     /// Every page, including those [`Section::ALL`] leaves out.
     const EVERY: [Section; 16] = [
         Section::General,
-        Section::Connections,
+        Section::Remote,
+        Section::Devices,
         Section::Appearance,
         Section::Keybindings,
         Section::Chat,
@@ -82,7 +102,6 @@ impl Section {
         Section::Inbox,
         Section::Archive,
         Section::Worktrees,
-        Section::Cloud,
         Section::AgentDock,
         Section::Import,
     ];
@@ -106,6 +125,14 @@ impl Section {
                     .find(|section| section.id() == name)
                     .map(|section| (section, None))
             })?;
+        let section = row
+            .and_then(|row| {
+                ROW_ALIASES
+                    .iter()
+                    .find(|(alias, alias_row, _)| *alias == name && *alias_row == row)
+                    .map(|&(_, _, section)| section)
+            })
+            .unwrap_or(section);
         Some(Resolved {
             section,
             row: row.map(str::to_owned).or(alias_row.map(str::to_owned)),
@@ -114,7 +141,8 @@ impl Section {
     pub fn id(self) -> &'static str {
         match self {
             Section::General => "general",
-            Section::Connections => "connections",
+            Section::Remote => "remote",
+            Section::Devices => "devices",
             Section::Appearance => "appearance",
             Section::Keybindings => "keybindings",
             Section::Chat => "chat",
@@ -126,7 +154,6 @@ impl Section {
             Section::Inbox => "inbox",
             Section::Archive => "archive",
             Section::Worktrees => "worktrees",
-            Section::Cloud => "cloud",
             Section::AgentDock => "agent-dock",
             Section::Import => "import",
         }
@@ -138,7 +165,8 @@ impl Section {
     pub fn label(self) -> &'static str {
         match self {
             Section::General => "General",
-            Section::Connections => "Connections",
+            Section::Remote => "Remote",
+            Section::Devices => "Devices",
             Section::Appearance => "Appearance",
             Section::Keybindings => "Keybindings",
             Section::Chat => "Chat",
@@ -150,7 +178,6 @@ impl Section {
             Section::Inbox => "Inbox",
             Section::Archive => "Archive",
             Section::Worktrees => "Worktrees",
-            Section::Cloud => "Cloud",
             Section::AgentDock => "Agent Dock",
             Section::Import => "Import from Monoptah",
         }
@@ -160,7 +187,12 @@ impl Section {
             Section::General => {
                 "The build you are running, how zptah reaches you, and the panels it shows."
             }
-            Section::Connections => "Connect your machines and run agents remotely through SSH.",
+            Section::Remote => {
+                "Where agents run besides this computer: your machines, Docker Sandbox and Codespaces."
+            }
+            Section::Devices => {
+                "Other screens that reach this desktop: the web app and your other desktops."
+            }
             Section::Appearance => {
                 "Theme, tint, translucency, workspace layout, and conversation backgrounds."
             }
@@ -186,9 +218,6 @@ impl Section {
             }
             Section::Archive => "Projects and conversations you have archived.",
             Section::Worktrees => "Manage additional worktrees for each project.",
-            Section::Cloud => {
-                "Applies to every project. Repository, machine and credentials of each project live in its Cloud settings dialog."
-            }
             Section::AgentDock => {
                 "An always-visible dock at the screen edge with one seat for each of your Monos."
             }
@@ -200,8 +229,11 @@ impl Section {
     pub fn keywords(self) -> &'static str {
         match self {
             Section::General => "version update sounds notifications notes rail",
-            Section::Connections => {
-                "ssh remote host machine server environment always on devices web app browser desktop peers pair"
+            Section::Remote => {
+                "connections cloud ssh remote host machine server environment always on codespace sandbox docker account token gh backend kit claude setup secrets sign in copy cost"
+            }
+            Section::Devices => {
+                "connections web app browser desktop peers pair paired phone another desktop"
             }
             Section::Appearance => {
                 "theme dark light color accent glass blur zoom scale wallpaper rail sidebar"
@@ -224,9 +256,6 @@ impl Section {
             }
             Section::Archive => "archived restore delete hidden projects",
             Section::Worktrees => "git branch worktree working copy project projects create delete",
-            Section::Cloud => {
-                "cloud codespace sandbox docker account token gh backend ssh kit claude setup secrets sign in copy remote"
-            }
             Section::AgentDock => "agent dock edge seats monos floating beta tray menu bar icon",
             Section::Import => "monoptah migrate copy move transfer data",
         }
@@ -235,7 +264,8 @@ impl Section {
     pub fn icon(self) -> &'static str {
         match self {
             Section::General => "sliders",
-            Section::Connections => "internet",
+            Section::Remote => "cloud-upload",
+            Section::Devices => "internet",
             Section::Appearance => "palette",
             Section::Keybindings => "keyboard",
             Section::Chat => "message-square",
@@ -247,7 +277,6 @@ impl Section {
             Section::Inbox => "inbox-hi",
             Section::Archive => "archive",
             Section::Worktrees => "folder-tree",
-            Section::Cloud => "cloud-upload",
             Section::AgentDock => "ghost",
             Section::Import => "archive",
         }
@@ -282,11 +311,48 @@ mod tests {
     #[test]
     fn a_row_after_the_hash_wins_and_unknown_ids_are_none() {
         let found = Section::resolve("cloud#cloud-kit").unwrap();
-        assert_eq!(found.section, Section::Cloud);
+        assert_eq!(found.section, Section::Remote);
         assert_eq!(found.row.as_deref(), Some("cloud-kit"));
+        let found = Section::resolve("cloud#cloud-backends").unwrap();
+        assert_eq!(found.row.as_deref(), Some("cloud-backends"));
         assert_eq!(Section::resolve("general#").unwrap().row, None);
         assert_eq!(Section::resolve("nope"), None);
         assert_eq!(Section::resolve(""), None);
         assert_eq!(Section::resolve("#cloud-kit"), None);
+    }
+
+    #[test]
+    fn old_connections_and_cloud_pages_map_to_remote() {
+        let found = Section::resolve("connections").unwrap();
+        assert_eq!((found.section, found.row), (Section::Remote, None));
+        let found = Section::resolve("cloud").unwrap();
+        assert_eq!(found.section, Section::Remote);
+        assert_eq!(found.row.as_deref(), Some("cloud-kit"));
+    }
+
+    #[test]
+    fn old_connections_rows_land_on_devices() {
+        for row in ["web-app", "desktop-peers"] {
+            let found = Section::resolve(&format!("connections#{row}")).unwrap();
+            assert_eq!(found.section, Section::Devices, "{row}");
+            assert_eq!(found.row.as_deref(), Some(row));
+        }
+        let found = Section::resolve("connections#remote-machines").unwrap();
+        assert_eq!(found.section, Section::Remote);
+    }
+
+    #[test]
+    fn saved_values_deserialize_through_resolve() {
+        let read = |text: &str| serde_json::from_str::<Section>(text).ok();
+        assert_eq!(read("\"connections\""), Some(Section::Remote));
+        assert_eq!(read("\"cloud\""), Some(Section::Remote));
+        assert_eq!(read("\"devices\""), Some(Section::Devices));
+        assert_eq!(read("\"agentdock\""), Some(Section::AgentDock));
+        assert_eq!(read("\"agent-dock\""), Some(Section::AgentDock));
+        assert_eq!(read("\"nope\""), None);
+        assert_eq!(
+            serde_json::to_string(&Section::Remote).unwrap(),
+            "\"remote\""
+        );
     }
 }

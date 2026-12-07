@@ -151,9 +151,7 @@ impl RemoteSession {
             .list()?
             .into_iter()
             .find(|machine| machine.environment_id == self.project.environment_id)
-            .ok_or_else(|| {
-                "Machine is no longer connected. Reconnect in Settings → Connections.".into()
-            })
+            .ok_or_else(|| "Machine is no longer connected. Reconnect in Settings > Remote.".into())
     }
 }
 fn overlay_binding(session: &mut RemoteSession, projects: &BTreeMap<String, RemoteProject>) {

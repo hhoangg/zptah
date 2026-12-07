@@ -1,5 +1,5 @@
 //! The "Claude setup" row of the cloud start panel and the codespace picker: a summary of the
-//! global kit, a link to Settings > Cloud and an on/off switch for this one start (design
+//! global kit, a link to Settings > Remote and an on/off switch for this one start (design
 //! 3.2.2). The selection itself is only edited in Settings.
 //!
 //! Only counts reach this row, never item values. The scan runs on a worker.
@@ -182,7 +182,7 @@ pub fn summary_line(id: &'static str, summary: &Summary, globally_enabled: bool)
         .child(text)
 }
 
-/// The link that opens Settings > Cloud.
+/// The link that opens Settings > Remote.
 pub fn settings_link(id: &'static str) -> Stateful<Div> {
     div()
         .id(id)
