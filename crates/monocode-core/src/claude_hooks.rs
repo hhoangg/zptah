@@ -9,9 +9,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::skills::{
-    claude_plugin_skill_roots, claude_settings_project_root, managed_settings_root,
-};
+use crate::skills::{claude_plugins, claude_settings_project_root, managed_settings_root};
 
 /// Longest command shown, in characters.
 pub const MAX_COMMAND_CHARS: usize = 200;
@@ -26,7 +24,7 @@ pub struct HookEntry {
     pub scope: String,
     /// The file the hook is declared in.
     pub source: String,
-    /// The plugin id for scope `plugin`.
+    /// The plugin name for scope `plugin`.
     pub plugin: Option<String>,
     pub event: String,
     pub matcher: Option<String>,
@@ -104,50 +102,17 @@ pub(crate) fn list_hooks_in(
     );
     if let Some(claude_home) = claude_home {
         let home = home.unwrap_or(claude_home);
-        let mut seen = std::collections::HashSet::new();
-        for (skills_root, _, _) in claude_plugin_skill_roots(home, claude_home, project) {
-            let Some(install) = skills_root.parent() else {
-                continue;
-            };
-            if !seen.insert(install.to_path_buf()) {
-                continue;
-            }
-            let plugin = plugin_id_for(claude_home, install);
+        for plugin in claude_plugins(claude_home, home, project) {
             add_file(
                 &mut out,
-                &install.join("hooks/hooks.json"),
+                &plugin.install_path.join("hooks/hooks.json"),
                 "plugin",
-                plugin,
+                Some(plugin.name),
             );
         }
     }
     out.truncate(MAX_HOOKS);
     out
-}
-
-/// The registry key whose `installPath` is `install`, for the label of a plugin hook.
-fn plugin_id_for(claude_home: &Path, install: &Path) -> Option<String> {
-    let raw = std::fs::read_to_string(claude_home.join("plugins/installed_plugins.json")).ok()?;
-    let value: Value = serde_json::from_str(&raw).ok()?;
-    let home = crate::scm::shell::dirs_home().map(PathBuf::from)?;
-    for (id, installed) in value.get("plugins")?.as_object()? {
-        let entries: Vec<&Value> = match installed.as_array() {
-            Some(list) => list.iter().collect(),
-            None => vec![installed],
-        };
-        for entry in entries {
-            let path = entry.get("installPath").and_then(Value::as_str)?;
-            let path = if let Some(rest) = path.strip_prefix("~/") {
-                home.join(rest)
-            } else {
-                PathBuf::from(path)
-            };
-            if path == install {
-                return Some(id.clone());
-            }
-        }
-    }
-    None
 }
 
 fn add_file(out: &mut Vec<HookEntry>, file: &Path, scope: &str, plugin: Option<String>) {

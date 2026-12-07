@@ -112,7 +112,7 @@ fn lists_only_enabled_plugins_hooks() {
     let plugin: Vec<_> = hooks.iter().filter(|h| h.scope == "plugin").collect();
     assert_eq!(plugin.len(), 1);
     assert_eq!(plugin[0].command, "on.sh");
-    assert_eq!(plugin[0].plugin.as_deref(), Some("on@m"));
+    assert_eq!(plugin[0].plugin.as_deref(), Some("on"));
 }
 
 #[test]
