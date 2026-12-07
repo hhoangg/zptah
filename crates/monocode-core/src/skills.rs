@@ -375,11 +375,6 @@ fn resolve_home_path(raw: &str, home: &Path) -> PathBuf {
     }
 }
 
-#[cfg(test)]
-fn claude_plugin_enabled(home: &Path, project: &Path, plugin_id: &str) -> bool {
-    claude_plugin_enabled_in(&home.join(".claude"), project, plugin_id)
-}
-
 fn claude_plugin_enabled_in(config_dir: &Path, project: &Path, plugin_id: &str) -> bool {
     if let Some(enabled) = managed_plugin_setting(plugin_id) {
         return enabled;
@@ -1237,7 +1232,7 @@ mod tests {
         std::fs::create_dir_all(&nested).unwrap();
         write_plugin_setting(&home.0, "settings.json", "workflow-kit@community", false);
         write_plugin_setting(&project.0, "settings.json", "workflow-kit@community", true);
-        assert!(claude_plugin_enabled(
+        assert!(claude_plugin_enabled_in(
             &home.0.join(".claude"),
             &nested,
             "workflow-kit@community"
@@ -1248,7 +1243,7 @@ mod tests {
             "workflow-kit@community",
             false,
         );
-        assert!(!claude_plugin_enabled(
+        assert!(!claude_plugin_enabled_in(
             &home.0.join(".claude"),
             &nested,
             "workflow-kit@community"

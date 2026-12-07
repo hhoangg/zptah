@@ -120,16 +120,21 @@ impl Conversation {
             self.settings.account.root = Some(center.read(cx).root.clone());
         }
     }
+    /// The account whose skills and plugins a `/` menu lists for this session: the default
+    /// account for a remote session or the CLI login, otherwise the resolved profile. Shared by
+    /// the desktop composer and the mobile `commands.list`, so both menus agree.
+    pub fn completion_profile(&self, cx: &App) -> Profile {
+        let account = &self.settings.account;
+        if account.id == monocode_core::accounts::DEFAULT || self.is_remote() {
+            return Profile::default();
+        }
+        crate::accounts::get(cx)
+            .map(|center| center.read(cx).profile(&account.id))
+            .unwrap_or_else(|| account.clone())
+    }
     /// Tells the composer's `/` menu which account's skills and plugins to list.
     pub(crate) fn sync_completion_account(&mut self, cx: &mut Context<Self>) {
-        let account = &self.settings.account;
-        let profile = if account.id == monocode_core::accounts::DEFAULT || self.is_remote() {
-            Profile::default()
-        } else {
-            crate::accounts::get(cx)
-                .map(|center| center.read(cx).profile(&account.id))
-                .unwrap_or_else(|| account.clone())
-        };
+        let profile = self.completion_profile(cx);
         self.completion
             .update(cx, |completion, cx| completion.set_account(profile, cx));
     }
@@ -823,6 +828,32 @@ pub(super) fn usage_reset_label(limit: &Limit, now: i64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn install_transfer_points_the_slash_menu_at_the_transferred_account(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let store = Arc::new(std::sync::Mutex::new(
+            monocode_core::store::Store::open(Path::new(":memory:")).unwrap(),
+        ));
+        let summary = locked(&store)
+            .unwrap()
+            .create("claude", "/fixture")
+            .unwrap();
+        cx.update(|cx| crate::accounts::install(store.clone(), cx));
+        let view = cx.new(|cx| Conversation::new(summary, store, cx));
+        view.update(cx, |view, cx| {
+            assert_eq!(
+                view.completion.read(cx).account().id,
+                monocode_core::accounts::DEFAULT
+            );
+            let mut settings = view.settings.clone();
+            settings.account = Profile::new("work", Path::new("/ignored"));
+            view.install_transfer(settings, None, cx);
+            assert_eq!(view.completion.read(cx).account().id, "work");
+            assert_eq!(view.completion_profile(cx).id, "work");
+        });
+    }
 
     #[gpui::test]
     fn account_recovery_uses_the_terminal_limit_without_reviving_an_older_failure(

@@ -60,9 +60,9 @@ pub(super) struct ResultTrees {
     pub main: String,
     pub error: Option<String>,
 }
-/// `account` is the Claude account whose servers are listed (the one sessions use, or the one the
-/// page selector chose); `None` reads the CLI login's config. `codex_home` is the selected Codex
-/// account's home; `None` reads the app's own `CODEX_HOME` / `~/.codex`.
+/// `account` is the Claude account whose servers, skills and plugins are listed (the one sessions
+/// use, or the one the page selector chose); `None` reads the CLI login's config. `codex_home` is
+/// the selected Codex account's home; `None` reads the app's own `CODEX_HOME` / `~/.codex`.
 pub(super) fn discover(
     cwd: &str,
     account: Option<&monocode_core::accounts::Profile>,
