@@ -546,12 +546,15 @@ fn score(needle: &str, label: &str, keywords: &str) -> Option<f32> {
 }
 
 /// searchSettings: individual settings first, then whole sections.
-pub(crate) fn search(query: &str, compositor: &str) -> Vec<SearchResult> {
-    search_on(
+/// `import` is whether Monoptah data can be imported now: the Import card of Advanced exists
+/// only then.
+pub(crate) fn search(query: &str, compositor: &str, import: bool) -> Vec<SearchResult> {
+    search_with(
         query,
         compositor,
         crate::prefs::dock::window_layer_supported(),
         std::env::consts::OS,
+        import,
     )
 }
 
@@ -572,9 +575,24 @@ fn is_dock_row(id: &str) -> bool {
 /// What finds the Monos page for the dock, on a system that has one.
 const DOCK_WORDS: &str = "agent dock edge seats floating beta tray menu bar";
 
-/// `search` with the Agent Dock gate and the operating system given, so Linux tests can see
-/// every answer: the dock page exists only where the dock does, and a few rows on one system.
+/// What finds Advanced for the Monoptah import, while there is data to import.
+const IMPORT_WORDS: &str = "import monoptah migrate copy move transfer data";
+
+/// `search_with` as tests ask it: nothing to import.
+#[cfg(test)]
 pub(crate) fn search_on(query: &str, compositor: &str, dock: bool, os: &str) -> Vec<SearchResult> {
+    search_with(query, compositor, dock, os, false)
+}
+
+/// `search` with the Agent Dock gate and the operating system given, so Linux tests can see
+/// every answer: the dock card exists only where the dock does, and a few rows on one system.
+pub(crate) fn search_with(
+    query: &str,
+    compositor: &str,
+    dock: bool,
+    os: &str,
+    import: bool,
+) -> Vec<SearchResult> {
     let needle = query.trim().to_lowercase();
     if needle.is_empty() {
         return Vec::new();
@@ -605,8 +623,13 @@ pub(crate) fn search_on(query: &str, compositor: &str, dock: bool, os: &str) -> 
         } else {
             ""
         };
+        let import_words = if section == Section::Advanced && import {
+            IMPORT_WORDS
+        } else {
+            ""
+        };
         let keywords = format!(
-            "{} {} {dock_words}",
+            "{} {} {dock_words} {import_words}",
             section.description(),
             section.keywords()
         );
@@ -680,7 +703,7 @@ mod tests {
         }
         // The test platform has no dock window layer, like Windows and Linux.
         assert_eq!(
-            dock_rows(&search("agent dock", "X11")),
+            dock_rows(&search("agent dock", "X11", false)),
             crate::prefs::dock::window_layer_supported()
         );
     }
@@ -716,7 +739,14 @@ mod tests {
         hit("inbox", Section::General, Some("project-notifications"));
         hit("archive", Section::Projects, Some("archive"));
         hit("worktrees", Section::Projects, Some("project-worktrees"));
-        hit("import", Section::Advanced, None);
+        // The import words find Advanced only while Monoptah data can be imported.
+        let import_hit = |import: bool| {
+            search_with("monoptah", "X11", true, "macos", import)
+                .iter()
+                .any(|r| r.section == Section::Advanced && r.setting.is_none())
+        };
+        assert!(import_hit(true));
+        assert!(!import_hit(false));
         hit("experimental", Section::Advanced, None);
         hit("integrations", Section::Integrations, None);
         hit(
@@ -732,7 +762,7 @@ mod tests {
     #[test]
     fn editor_and_terminal_rows_are_found_on_their_new_page() {
         let hit = |query: &str, section: Section, setting: Option<&str>| {
-            let found = search(query, "X11");
+            let found = search(query, "X11", false);
             assert!(
                 found
                     .iter()
@@ -783,7 +813,7 @@ mod tests {
     fn auto_resume_is_a_chat_setting_found_by_its_words() {
         for query in ["auto resume", "usage limit", "resume"] {
             assert!(
-                search(query, "Wayland")
+                search(query, "Wayland", false)
                     .iter()
                     .any(|r| r.section == Section::Chat
                         && r.setting == Some("auto-resume-usage-limit")),
@@ -795,7 +825,7 @@ mod tests {
     #[test]
     fn wayland_decorations_are_searchable_only_on_wayland() {
         for query in ["Wayland", "window decorations", "compositor", "title bar"] {
-            let results = search(query, "Wayland");
+            let results = search(query, "Wayland", false);
             let result = results
                 .iter()
                 .find(|r| r.setting == Some("wayland-window-decorations"))
@@ -803,7 +833,7 @@ mod tests {
             assert_eq!(result.section, Section::Advanced);
             for compositor in ["X11", "Headless", ""] {
                 assert!(
-                    search(query, compositor)
+                    search(query, compositor, false)
                         .iter()
                         .all(|r| r.setting != Some("wayland-window-decorations"))
                 );
@@ -813,20 +843,20 @@ mod tests {
 
     #[test]
     fn rows_win_their_own_name_and_shared_appearance_rows_are_searchable() {
-        let results = search("theme", "Wayland");
+        let results = search("theme", "Wayland", false);
         assert_eq!(results[0].setting, Some("theme"));
         assert_eq!(results[1].setting, Some("workspace-theme"));
         assert!(
-            search("hue", "Wayland")
+            search("hue", "Wayland", false)
                 .iter()
                 .any(|r| r.setting == Some("hue"))
         );
         assert!(
-            search("workspace theme", "Wayland")
+            search("workspace theme", "Wayland", false)
                 .iter()
                 .any(|r| r.setting == Some("workspace-theme"))
         );
-        let clickup = search("clickup", "Wayland");
+        let clickup = search("clickup", "Wayland", false);
         assert!(
             clickup
                 .iter()
@@ -834,7 +864,7 @@ mod tests {
             "{clickup:?}"
         );
         assert!(
-            search("spaces", "Wayland")
+            search("spaces", "Wayland", false)
                 .iter()
                 .any(|r| r.setting == Some("clickup"))
         );
@@ -845,13 +875,13 @@ mod tests {
         // The removed terminal mode leaves no search entry behind.
         for query in ["session surface", "tui"] {
             assert!(
-                !search(query, "Wayland")
+                !search(query, "Wayland", false)
                     .iter()
                     .any(|r| r.section == Section::Providers),
                 "{query}"
             );
         }
-        let pages = search("archive", "Wayland");
+        let pages = search("archive", "Wayland", false);
         assert!(
             pages
                 .iter()

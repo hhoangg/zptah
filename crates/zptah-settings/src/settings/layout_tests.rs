@@ -890,7 +890,10 @@ fn advanced_holds_the_experimental_rows_and_no_empty_cards(cx: &mut TestAppConte
             ] {
                 top(id);
             }
+            // Experimental: Identify as zptah, hooks, idle agents; then the hooks list.
             assert!(top("experimental") <= top("claude-entrypoint"));
+            assert!(top("claude-entrypoint") < top("claude-hooks"));
+            assert!(top("claude-hooks") < top("idle-agents"));
             assert!(top("idle-agents") < top("claude-hooks-list"));
             // The test platform is not Wayland and has no Monoptah data.
             assert!(target_top(view, "platform").is_none());

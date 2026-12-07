@@ -34,9 +34,6 @@ impl SettingsView {
             page.push(
                 div()
                     .mt_4()
-                    .rounded_xl()
-                    .border_1()
-                    .border_color(content(0.1))
                     .px_4()
                     .py_8()
                     .flex()
@@ -129,9 +126,6 @@ impl SettingsView {
             page.push(
                 div()
                     .mt_2()
-                    .rounded_xl()
-                    .border_1()
-                    .border_color(content(0.1))
                     .overflow_hidden()
                     .children(trees.into_iter().enumerate().map(|(ix, tree)| {
                         let t = &tree.tree;

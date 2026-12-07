@@ -272,7 +272,7 @@ impl Section {
                 "project settings archive archived restore delete hidden worktrees worktree git branch working copy create"
             }
             Section::Advanced => {
-                "experimental platform import monoptah migrate copy move transfer data claude hooks identify entrypoint idle agents wayland decorations"
+                "experimental platform claude hooks identify entrypoint idle agents wayland decorations"
             }
         }
     }

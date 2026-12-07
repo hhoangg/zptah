@@ -35,8 +35,8 @@ pub(crate) fn agent_dock_card(host: &mut dyn PageHost) -> AnyElement {
         .mt(px(-3.))
         .debug_selector(|| "settings-agent-dock-reset".into())
         .on_click(host.click(Rc::new(|ctl, _| ctl.reset_dock_position())));
-    let link = secondary_button("agent-dock-open-monos", "Show Monos", false, false)
-        .child("Show Monos")
+    let link = secondary_button("agent-dock-open-monos", "Go to Your monos", false, false)
+        .child("Go to Your monos")
         .mt(px(-3.))
         .debug_selector(|| "settings-agent-dock-monos".into())
         .on_click(host.click(Rc::new(|ctl, _| ctl.show_row("mono-list"))));

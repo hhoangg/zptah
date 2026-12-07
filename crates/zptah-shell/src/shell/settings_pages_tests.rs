@@ -140,3 +140,27 @@ fn agent_dock_buttons_have_labels_titled_rows_and_line_up_with_the_toggle(cx: &m
         );
     }
 }
+
+#[gpui::test]
+fn the_dock_seats_button_scrolls_to_the_monos_list(cx: &mut TestAppContext) {
+    let window = window(Section::Monos, Vec::new(), cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    // The Agent Dock card closes the page: a tall window shows it without scrolling.
+    visual.simulate_resize(size(px(1200.), px(4000.)));
+    visual.run_until_parked();
+    assert_eq!(
+        window
+            .update(visual, |view, _, _| view.revealed_row().map(str::to_owned))
+            .unwrap(),
+        None
+    );
+    let button = visual.debug_bounds("settings-agent-dock-monos").unwrap();
+    visual.simulate_click(button.center(), Default::default());
+    visual.run_until_parked();
+    assert_eq!(
+        window
+            .update(visual, |view, _, _| view.revealed_row().map(str::to_owned))
+            .unwrap(),
+        Some("mono-list".to_owned())
+    );
+}

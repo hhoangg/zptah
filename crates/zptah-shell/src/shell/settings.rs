@@ -1349,4 +1349,30 @@ mod tests {
             })
             .unwrap();
     }
+
+    #[gpui::test]
+    fn a_projects_row_opens_the_project_settings_dialog(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, _, _) = window(cx);
+        window
+            .update(cx, |shell, w, cx| {
+                shell.open_settings(Section::Projects, w, cx)
+            })
+            .unwrap();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, _| {
+                assert!(shell.project_settings.is_none())
+            })
+            .unwrap();
+        let button = visual.debug_bounds("open-project-settings-0").unwrap();
+        visual.simulate_click(button.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, _| {
+                assert!(shell.project_settings.is_some(), "the dialog opened")
+            })
+            .unwrap();
+    }
 }
