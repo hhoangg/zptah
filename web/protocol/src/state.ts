@@ -32,6 +32,8 @@ export const KNOWN_CAPABILITIES = [
   "visualControls",
   /** The desktop answers `workflows.list` and `workflows.runs`: the read-only Workflows screen. */
   "workflows",
+  /** The desktop answers `host.health`: its CPU, memory and the heavy processes of its sessions. */
+  "hostHealth",
 ] as const;
 export type KnownCapability = (typeof KNOWN_CAPABILITIES)[number];
 

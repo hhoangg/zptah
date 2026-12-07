@@ -433,6 +433,55 @@ fn a_phone_is_refused_every_web_only_session_but_keeps_a_moved_one(cx: &mut Test
         .unwrap();
 }
 
+/// `host.health` names a session's processes only to a device that could open the session: a
+/// phone gets none for a web-only session, a web device does.
+#[gpui::test]
+fn host_health_leaves_out_the_processes_of_web_only_sessions_for_a_phone(cx: &mut TestAppContext) {
+    use monocode_core::host_health::{Health, Measurement};
+    use monocode_core::resources::OwnedProcess;
+    let (window, w) = world(cx);
+    window
+        .update(cx, |shell, _, cx| {
+            let process = |session: i64| OwnedProcess {
+                pid: 7,
+                identity: "7:1:1".into(),
+                session,
+                command: "cargo build".into(),
+                cpu_percent: 120.,
+                memory_bytes: 1 << 30,
+                agent: false,
+            };
+            let phone = device(DeviceKind::Phone, None);
+            let web = device(DeviceKind::Web, None);
+            for web_only in [w.codespace, w.sandbox, w.stopped, w.remote] {
+                let health = Health {
+                    measurement: Measurement {
+                        processes: vec![process(web_only), process(w.local)],
+                        ..Measurement::default()
+                    },
+                    high_usage: false,
+                    reasons: Vec::new(),
+                };
+                let names = |shell: &mut Shell, device: &DeviceContext, cx: &App| {
+                    let value = shell.host_health_value(&health, device, cx);
+                    value["processes"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|p| p["sessionId"].as_str().unwrap().to_owned())
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(
+                    names(shell, &phone, cx),
+                    vec![shell.mobile_session_id(w.local)],
+                    "{web_only}"
+                );
+                assert_eq!(names(shell, &web, cx).len(), 2, "{web_only}");
+            }
+        })
+        .unwrap();
+}
+
 /// M2: no phone push for a session only web devices see (its project id would carry the
 /// `remote://` path, and during a start the instance name); everything a phone lists keeps it.
 #[gpui::test]

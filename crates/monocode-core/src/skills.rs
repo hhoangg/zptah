@@ -80,6 +80,25 @@ fn normalize_path_for_compare(path: &str) -> String {
     path.to_string()
 }
 
+static DISABLED_PATHS: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+
+/// The skill files switched off in Settings, kept here so a send (which runs away from the UI
+/// thread) hides them as well. The app refreshes it whenever preferences change.
+pub fn set_disabled_paths(paths: &[String]) {
+    if let Ok(mut current) = DISABLED_PATHS.write() {
+        current.clear();
+        current.extend_from_slice(paths);
+    }
+}
+
+/// The paths last given to [`set_disabled_paths`].
+pub fn disabled_paths() -> Vec<String> {
+    DISABLED_PATHS
+        .read()
+        .map(|paths| paths.clone())
+        .unwrap_or_default()
+}
+
 /// Skills visible for the open project: `.agents/skills` first, then native
 /// harness folders. Same name: earlier roots win.
 /// Excludes disabled paths before deduplication so lower-priority enabled
@@ -147,7 +166,7 @@ pub(crate) fn list_skills_from(
     list_skills_in(project, home, claude_home.as_deref(), disabled_paths)
 }
 
-fn list_skills_in(
+pub(crate) fn list_skills_in(
     project: &Path,
     home: Option<&Path>,
     claude_home: Option<&Path>,
@@ -373,11 +392,6 @@ fn resolve_home_path(raw: &str, home: &Path) -> PathBuf {
     } else {
         home.join(path)
     }
-}
-
-#[cfg(test)]
-fn claude_plugin_enabled(home: &Path, project: &Path, plugin_id: &str) -> bool {
-    claude_plugin_enabled_in(&home.join(".claude"), project, plugin_id)
 }
 
 fn claude_plugin_enabled_in(config_dir: &Path, project: &Path, plugin_id: &str) -> bool {
@@ -1237,7 +1251,7 @@ mod tests {
         std::fs::create_dir_all(&nested).unwrap();
         write_plugin_setting(&home.0, "settings.json", "workflow-kit@community", false);
         write_plugin_setting(&project.0, "settings.json", "workflow-kit@community", true);
-        assert!(claude_plugin_enabled(
+        assert!(claude_plugin_enabled_in(
             &home.0.join(".claude"),
             &nested,
             "workflow-kit@community"
@@ -1248,7 +1262,7 @@ mod tests {
             "workflow-kit@community",
             false,
         );
-        assert!(!claude_plugin_enabled(
+        assert!(!claude_plugin_enabled_in(
             &home.0.join(".claude"),
             &nested,
             "workflow-kit@community"

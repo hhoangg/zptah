@@ -10,3 +10,11 @@
 .auth-backdrop {
   background: radial-gradient(900px 380px at 50% -80px, rgba(77, 163, 245, 0.14), transparent 70%), #0a0a0a;
 }
+
+/* WebKit paints the area above the document (the status bar strip of the installed iOS app) with the html background,
+   not with theme-color. Without this the strip is the flat page colour and the glow starts below it at full strength.
+   This is the glow's colour at the top centre of the document: 80px into the 380px radius, so alpha = 0.14 * (1 - (80 / 380) / 0.7)
+   = 0.098 of rgb(77, 163, 245) over #0a0a0a. authBackdrop.test.ts keeps it in step with .auth-backdrop. */
+html:has(.auth-backdrop) {
+  background: #111921;
+}
