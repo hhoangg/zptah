@@ -65,6 +65,10 @@ pub type Levels = [LevelRule; 3];
 const RUN: Levels = [LevelRule::Run, LevelRule::Run, LevelRule::Run];
 const ACT: Levels = [LevelRule::Deny, LevelRule::Risk, LevelRule::Risk];
 const ALWAYS_ASK: Levels = [LevelRule::Deny, LevelRule::AlwaysAsk, LevelRule::AlwaysAsk];
+/// An upload: always asks at Act; at Full auto the level answers it like any other risky step
+/// (a payment, a banking site, a rule of the user or a page-steered step still asks), after the
+/// same file checks.
+const UPLOAD: Levels = [LevelRule::Deny, LevelRule::AlwaysAsk, LevelRule::Risk];
 
 /// The index of a level in a [`Levels`] array.
 pub const fn level_index(level: BrowserLevel) -> usize {
@@ -330,7 +334,7 @@ pub const ROWS: &[ToolRow] = &[
         classifier: "browser_file_upload",
         handler: Handler::Act,
         resolves_target: true,
-        levels: ALWAYS_ASK,
+        levels: UPLOAD,
         repeatable: false,
         needs_uploads: true,
     },

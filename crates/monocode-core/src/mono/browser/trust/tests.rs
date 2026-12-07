@@ -1358,7 +1358,54 @@ fn always_evaluation(reason: &str, categories: &[Category]) -> Evaluation {
 }
 
 #[test]
-fn no_level_answers_a_tier_always_evaluation_the_ardia_path_can_build() {
+fn full_auto_answers_an_upload_but_act_and_the_kept_categories_still_ask() {
+    use super::super::copy::{ActionDesc, CardFacts};
+    let upload = |cats: &[Category]| {
+        let mut all = vec![Category::Upload];
+        all.extend_from_slice(cats);
+        always_evaluation("upload", &all)
+    };
+    let facts = |action: ActionDesc| CardFacts::new("Mono", "shop.example", action, Vec::new());
+    let file = ActionDesc::Upload {
+        names: vec!["a.txt".into()],
+    };
+    let ev = upload(&[]);
+    assert!(BrowserLevel::FullAuto.answers_itself(&ev.categories, &facts(file.clone()), ev.tier));
+    // A drop into a drop zone is an upload too (its card is not an `Upload` action).
+    assert!(BrowserLevel::FullAuto.answers_itself(
+        &ev.categories,
+        &facts(ActionDesc::Other),
+        ev.tier
+    ));
+    for level in [BrowserLevel::ReadOnly, BrowserLevel::Act] {
+        assert!(!level.answers_itself(&ev.categories, &facts(file.clone()), ev.tier));
+    }
+    for kept in [
+        Category::Payment,
+        Category::CredentialEntry,
+        Category::SensitiveSite,
+        Category::AccountSecurity,
+        Category::SoulRule,
+        Category::Injection,
+        Category::Tainted,
+        Category::BlindPointer,
+        Category::UserBrowser,
+    ] {
+        let ev = upload(&[kept]);
+        assert!(
+            !BrowserLevel::FullAuto.answers_itself(&ev.categories, &facts(file.clone()), ev.tier),
+            "{kept:?}"
+        );
+    }
+    // A banking or payment site still asks, whatever the categories.
+    let mut on_bank = facts(file);
+    on_bank.site_kind = Some(super::super::risk::signals::SiteCategory::Banking);
+    assert!(!BrowserLevel::FullAuto.answers_itself(&ev.categories, &on_bank, ev.tier));
+}
+
+#[test]
+fn no_level_answers_a_tier_always_evaluation_the_ardia_path_can_build_except_an_upload_at_full_auto(
+) {
     use super::super::copy::{ActionDesc, CardFacts};
     let s = state();
     let args = json!({"declared_risk": []});
@@ -1376,14 +1423,26 @@ fn no_level_answers_a_tier_always_evaluation_the_ardia_path_can_build() {
             "https://shop.example/",
         ),
     );
+    // An upload is the one `Tier::Always` evaluation Full auto answers (the user chose to let
+    // the Mono upload there); Act and Read only never do.
+    assert_eq!(upload.tier, Tier::Always);
+    assert!(upload.categories.contains(&Category::Upload));
+    let file = CardFacts::new(
+        "Mono",
+        "shop.example",
+        ActionDesc::Upload {
+            names: vec!["a.pdf".into()],
+        },
+        Vec::new(),
+    );
+    for level in BrowserLevel::ALL {
+        assert_eq!(
+            level.answers_itself(&upload.categories, &file, upload.tier),
+            level == BrowserLevel::FullAuto,
+            "upload at {level:?}"
+        );
+    }
     let cases: Vec<(&str, Evaluation, ActionDesc)> = vec![
-        (
-            "upload",
-            upload,
-            ActionDesc::Upload {
-                names: vec!["a.pdf".into()],
-            },
-        ),
         ("approval tool", approval, ActionDesc::Other),
         (
             "tab takeover",
@@ -1426,17 +1485,24 @@ fn no_level_answers_a_tier_always_evaluation_the_ardia_path_can_build() {
 }
 
 #[test]
-fn the_full_auto_copy_no_longer_says_uploads_run_unasked() {
+fn the_full_auto_copy_says_uploads_run_unasked_and_act_still_asks() {
     for text in [
         BrowserLevel::FullAuto.explanation(),
         BrowserLevel::FULL_AUTO_WARNING,
     ] {
-        assert!(!text.contains("posting, uploading"), "{text}");
-        assert!(!text.contains("sending, posting, uploading"), "{text}");
+        assert!(text.contains("posting, uploading"), "{text}");
+        assert!(!text.contains("uploading a file, taking over"), "{text}");
+        assert!(!text.contains("banking sites, uploading files"), "{text}");
         assert!(text.contains("blind pointer"), "{text}");
         assert!(text.to_lowercase().contains("uploading"), "{text}");
         assert!(!text.contains('\u{2014}') && !text.contains('\u{2013}'));
     }
+    assert!(BrowserLevel::FullAuto
+        .explanation()
+        .contains("never dotfiles, credentials or app data"));
+    assert!(BrowserLevel::Act
+        .explanation()
+        .contains("an upload always asks"));
     assert!(BrowserLevel::Act
         .explanation()
         .contains("at points of the page"));

@@ -872,7 +872,7 @@ fn dropping_onto_a_list_after_a_foreign_read_is_not_tainted() {
 }
 
 #[test]
-fn dropping_on_an_upload_zone_by_name_or_next_to_a_file_input_always_asks() {
+fn at_act_dropping_on_an_upload_zone_by_name_or_next_to_a_file_input_always_asks() {
     for zone in [
         PEl::new("html:1>body:2>div:3", "DIV", [700.0, 500.0, 200.0, 100.0])
             .text("Upload files here")
@@ -892,6 +892,24 @@ fn dropping_on_an_upload_zone_by_name_or_next_to_a_file_input_always_asks() {
         assert_eq!(cards.len(), 1, "{cards:?}");
         assert!(cards[0].facts.categories.contains(&Category::Upload));
     }
+}
+
+#[test]
+fn at_full_auto_dropping_on_an_upload_zone_runs_without_a_card() {
+    let zone = PEl::new("html:1>body:2>div:3", "DIV", [700.0, 500.0, 200.0, 100.0])
+        .text("Attach")
+        .file_zone()
+        .interactive();
+    let a = pa(BrowserLevel::FullAuto, page_with(vec![zone]));
+    let (error, text) = a.call(
+        "browser_drag",
+        json!({"from": {"x": 750, "y": 130}, "to": {"x": 800, "y": 520}}),
+    );
+    assert!(!error, "{text}");
+    assert!(a.cards().is_empty(), "{:?}", a.cards());
+    assert!(presses(&a) >= 2, "{:?}", log(&a));
+    let rows = a.rows_of("browser_drag");
+    assert_eq!(rows.last().unwrap().decision, "full_auto", "{rows:?}");
 }
 
 /// Stops the turn while the call that is hanging is in flight, and returns the call's answer.
