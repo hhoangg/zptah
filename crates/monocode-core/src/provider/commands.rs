@@ -48,13 +48,20 @@ pub fn prepare_prompt(
     text: &str,
     cwd: &str,
     attachments: &[PathBuf],
+    account: &crate::accounts::Profile,
 ) -> Result<String, String> {
     let text = native_prompt(kind, text);
     if matches!(kind, Kind::Omp | Kind::Devin) && text.trim_start().starts_with('/') {
         crate::composer::validate_attachments(attachments)?;
         return Ok(text);
     }
-    crate::composer::prepare_prompt(&text, cwd, attachments)
+    // Only a Claude session reads its account's folders; other providers keep the CLI login's.
+    crate::composer::prepare_prompt(
+        &text,
+        cwd,
+        attachments,
+        (kind == Kind::Claude).then_some(account),
+    )
 }
 
 pub(super) fn parse_commands(kind: Kind, rows: &Value) -> Vec<NativeCommand> {
@@ -248,7 +255,8 @@ mod tests {
                 Kind::Omp,
                 "/omp:plan @missing-file",
                 "/missing-project",
-                &[]
+                &[],
+                &Default::default()
             )
             .unwrap(),
             "/plan @missing-file"
@@ -258,7 +266,8 @@ mod tests {
                 Kind::Devin,
                 "/custom @missing-file",
                 "/missing-project",
-                &[]
+                &[],
+                &Default::default()
             )
             .unwrap(),
             "/custom @missing-file"

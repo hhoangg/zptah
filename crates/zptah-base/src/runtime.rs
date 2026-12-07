@@ -629,7 +629,8 @@ fn run_turn_using(
             });
             checkpoint = Some((cwd.to_owned(), id));
         }
-        let mut prompt = provider::prepare_prompt(kind, &prompt, cwd, &settings.attachments)?;
+        let mut prompt =
+            provider::prepare_prompt(kind, &prompt, cwd, &settings.attachments, &settings.account)?;
         if !raw_native_command && prompt.contains("@note:") {
             let notes = locked(&store)?.notes()?;
             for note in notes {

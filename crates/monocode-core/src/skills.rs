@@ -80,6 +80,25 @@ fn normalize_path_for_compare(path: &str) -> String {
     path.to_string()
 }
 
+static DISABLED_PATHS: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+
+/// The skill files switched off in Settings, kept here so a send (which runs away from the UI
+/// thread) hides them as well. The app refreshes it whenever preferences change.
+pub fn set_disabled_paths(paths: &[String]) {
+    if let Ok(mut current) = DISABLED_PATHS.write() {
+        current.clear();
+        current.extend_from_slice(paths);
+    }
+}
+
+/// The paths last given to [`set_disabled_paths`].
+pub fn disabled_paths() -> Vec<String> {
+    DISABLED_PATHS
+        .read()
+        .map(|paths| paths.clone())
+        .unwrap_or_default()
+}
+
 /// Skills visible for the open project: `.agents/skills` first, then native
 /// harness folders. Same name: earlier roots win.
 /// Excludes disabled paths before deduplication so lower-priority enabled
@@ -147,7 +166,7 @@ pub(crate) fn list_skills_from(
     list_skills_in(project, home, claude_home.as_deref(), disabled_paths)
 }
 
-fn list_skills_in(
+pub(crate) fn list_skills_in(
     project: &Path,
     home: Option<&Path>,
     claude_home: Option<&Path>,
