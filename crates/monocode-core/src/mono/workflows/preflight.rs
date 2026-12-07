@@ -545,7 +545,9 @@ impl PreflightProbe for NativeProbe {
         let mut any_ok = false;
         for cwd in cwds {
             let account = super::models::project_claude_account(cwd);
-            match crate::mcp::mcp_discover_for(cwd.clone(), account.as_ref(), None) {
+            let codex_home = super::models::project_codex_home(cwd);
+            match crate::mcp::mcp_discover_for(cwd.clone(), account.as_ref(), codex_home.as_deref())
+            {
                 Ok(found) => {
                     any_ok = true;
                     for c in found {
