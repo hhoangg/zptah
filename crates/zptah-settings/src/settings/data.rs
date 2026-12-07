@@ -96,12 +96,12 @@ pub(super) fn discover(
             data.mcp = servers
                 .into_iter()
                 .map(|s| McpServer {
+                    status: project_status(&s, account).into(),
                     name: s.name,
                     provider: s.provider,
                     scope: s.scope,
                     path: s.config_path.into(),
                     transport: s.transport,
-                    status: if s.enabled { "Configured" } else { "Disabled" }.into(),
                     auth: s.auth,
                     only_cli: false,
                 })
@@ -122,7 +122,7 @@ pub(super) fn discover(
                     scope: s.scope,
                     path: cli_config.clone(),
                     transport: s.transport,
-                    status: super::pages::mcp_row::STATUS_ONLY_CLI.into(),
+                    status: crate::settings::pages::mcp_row::STATUS_ONLY_CLI.into(),
                     auth: s.auth,
                     only_cli: true,
                 }),
@@ -157,4 +157,108 @@ pub(super) fn discover(
         }
     }
     data
+}
+
+/// Status before Claude reports a live one. A `.mcp.json` server shows what the settings say
+/// about its approval.
+fn project_status(
+    server: &monocode_core::mcp::McpConnection,
+    account: Option<&monocode_core::accounts::Profile>,
+) -> &'static str {
+    use monocode_core::mcp::Approval;
+    if !server.enabled {
+        return "Disabled";
+    }
+    if server.provider != "claude" || server.scope != "project" {
+        return "Configured";
+    }
+    let Some(dir) = Path::new(&server.config_path).parent() else {
+        return "Configured";
+    };
+    // The folder Approve writes to, so the row follows what Approve just did (worktrees too).
+    let dir = monocode_core::mcp::approval_folder(dir);
+    let user = monocode_core::mcp::user_settings_file(account);
+    match monocode_core::mcp::approval(&dir, &server.name, user.as_deref()) {
+        Approval::Approved => "Configured",
+        Approval::Denied => crate::settings::pages::mcp_row::STATUS_REJECTED,
+        Approval::Pending => crate::settings::pages::mcp_row::STATUS_NEEDS_APPROVAL,
+    }
+}
+
+#[cfg(test)]
+mod project_status_tests {
+    use super::*;
+    use monocode_core::mcp::McpConnection;
+
+    fn server(config_path: &Path) -> McpConnection {
+        McpConnection {
+            provider: "claude".into(),
+            name: "db".into(),
+            scope: "project".into(),
+            config_path: config_path.to_string_lossy().into_owned(),
+            transport: "http".into(),
+            enabled: true,
+            auth: monocode_core::mcp::AuthKind::None,
+        }
+    }
+
+    fn settings(folder: &Path, text: &str) {
+        let file = folder.join(".claude/settings.local.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+
+    #[test]
+    fn project_status_reads_the_folder_approve_writes() {
+        let temp = std::env::temp_dir().join(format!("zptah-status-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        std::fs::create_dir_all(&temp).unwrap();
+        // Git gets the plain path (it cannot take the `\\?\` form `canonicalize` returns on Windows).
+        let repo = temp.join("repo");
+        let tree = repo.join(".claude/worktrees/x");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |dir: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir)
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+        };
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        git(
+            &repo,
+            &["worktree", "add", "-q", tree.to_str().unwrap(), "-b", "x"],
+        );
+        // An account whose own settings are empty, so only the project files decide.
+        let account = monocode_core::accounts::Profile::new("t", &temp);
+        let status = |config: &Path| project_status(&server(config), Some(&account));
+        let config = tree.join(".mcp.json");
+
+        assert_eq!(
+            status(&config),
+            crate::settings::pages::mcp_row::STATUS_NEEDS_APPROVAL
+        );
+        // Approve writes the main working tree's settings; the worktree row follows it.
+        settings(&repo, r#"{"enabledMcpjsonServers":["db"]}"#);
+        assert_eq!(status(&config), "Configured");
+        settings(&repo, r#"{"disabledMcpjsonServers":["db"]}"#);
+        assert_eq!(
+            status(&config),
+            crate::settings::pages::mcp_row::STATUS_REJECTED
+        );
+        // A settings file inside the worktree itself is not where Claude reads approval.
+        settings(&repo, "{}");
+        settings(&tree, r#"{"enabledMcpjsonServers":["db"]}"#);
+        assert_eq!(
+            status(&config),
+            crate::settings::pages::mcp_row::STATUS_NEEDS_APPROVAL
+        );
+        let _ = std::fs::remove_dir_all(&temp);
+    }
 }
