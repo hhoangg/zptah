@@ -59,8 +59,13 @@ pub(super) struct ResultTrees {
     pub error: Option<String>,
 }
 /// `account` is the Claude account whose servers are listed (the one sessions use, or the one the
-/// page selector chose); `None` reads the CLI login's config.
-pub(super) fn discover(cwd: &str, account: Option<&monocode_core::accounts::Profile>) -> Discovery {
+/// page selector chose); `None` reads the CLI login's config. `codex_home` is the selected Codex
+/// account's home; `None` reads the app's own `CODEX_HOME` / `~/.codex`.
+pub(super) fn discover(
+    cwd: &str,
+    account: Option<&monocode_core::accounts::Profile>,
+    codex_home: Option<&std::path::Path>,
+) -> Discovery {
     let mut data = Discovery {
         binaries: Kind::ALL
             .into_iter()
@@ -83,7 +88,7 @@ pub(super) fn discover(cwd: &str, account: Option<&monocode_core::accounts::Prof
             }
         })
         .collect();
-    match monocode_core::mcp::mcp_discover_for(cwd.into(), account) {
+    match monocode_core::mcp::mcp_discover_for(cwd.into(), account, codex_home) {
         Ok(servers) => {
             data.mcp = servers
                 .into_iter()

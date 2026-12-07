@@ -162,6 +162,15 @@ impl SettingsView {
         Some(center.profile(&id))
     }
 
+    /// The `CODEX_HOME` of the Codex account sessions in this project use. `None` for the default
+    /// account (the app's own `CODEX_HOME` / `~/.codex` applies) and when there is no account store.
+    pub(in crate::settings) fn mcp_codex_home(&self, cx: &App) -> Option<std::path::PathBuf> {
+        let center = crate::accounts::get(cx)?;
+        let center = center.read(cx);
+        let id = center.book.selected(Kind::Codex, &self.selected_project);
+        center.profile(&id).directory(Kind::Codex).ok().flatten()
+    }
+
     fn mcp_menu_anchor(&self, ix: usize) -> AnchorSlot {
         self.mcp_menu_anchors
             .borrow_mut()
@@ -1307,6 +1316,7 @@ impl SettingsView {
     ) {
         let expected = cwd.clone();
         let expected_project = cwd.clone();
+        let codex_home = self.mcp_codex_home(cx);
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = async_channel::unbounded::<Msg>();
         let flag = cancel.clone();
@@ -1322,6 +1332,7 @@ impl SettingsView {
                     &provider,
                     &name,
                     account.as_ref(),
+                    codex_home.as_deref(),
                 ) {
                     Ok(login) => {
                         let spec = cli_auth::Spec {
