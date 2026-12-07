@@ -1064,6 +1064,7 @@ impl Conversation {
                     let environment = std::mem::take(&mut this.settings.environment);
                     this.settings = settings;
                     this.attach_account(cx);
+                    this.sync_completion_account(cx);
                     this.settings.mono = mono;
                     this.settings.environment = environment;
                     // A limit saved before the global switch was on is armed now.
@@ -2702,6 +2703,7 @@ impl Conversation {
             }
             if let Some(pending) = restored {
                 self.settings.account = pending.account;
+                self.sync_completion_account(cx);
                 self.summary.provider_id = pending.provider_id;
                 self.settings.pending_provider_switch = None;
                 self.settings.handoff = None;
@@ -2733,6 +2735,7 @@ impl Conversation {
                 self.settings.account = crate::accounts::get(cx)
                     .map(|center| center.read(cx).selected(picked.0, &self.summary.cwd))
                     .unwrap_or_default();
+                self.sync_completion_account(cx);
                 self.summary.provider_id = None;
                 if let Some(pending) = &self.settings.pending_provider_switch {
                     self.settings.handoff = Some(monocode_core::agent::Handoff {

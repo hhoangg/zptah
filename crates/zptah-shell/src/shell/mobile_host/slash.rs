@@ -77,7 +77,7 @@ impl Shell {
         &mut self,
         request: &Request,
         cx: &mut Context<Self>,
-    ) -> Result<Option<(String, MenuContext)>, Failure> {
+    ) -> Result<Option<(String, MenuContext, monocode_core::accounts::Profile)>, Failure> {
         let read_only = request.device.permission != policy::Permission::Control;
         if let Some(conversation) = string(&request.params, "conversationId") {
             let Target::Session(id) = self.mobile_target(&conversation, &request.device, cx)?
@@ -94,6 +94,7 @@ impl Shell {
             return Ok(Some((
                 chat.summary.cwd.clone(),
                 chat.mobile_menu_context(read_only, cx),
+                chat.settings.account.clone(),
             )));
         }
         let cwd = self.mobile_project_path(
@@ -108,7 +109,10 @@ impl Shell {
             .as_deref()
             .and_then(Kind::parse)
             .unwrap_or_else(|| self.mobile_defaults(&cwd, cx).0);
-        Ok(Some((cwd, new_session_context(kind, read_only))))
+        let account = crate::accounts::get(cx)
+            .map(|center| center.read(cx).selected(kind, &cwd))
+            .unwrap_or_default();
+        Ok(Some((cwd, new_session_context(kind, read_only), account)))
     }
 
     /// `commands.list` (a read): the rows of the `/` menu for a conversation, or for a new
@@ -119,13 +123,16 @@ impl Shell {
             Ok(None) => return request.reply(Ok(json!({"commands": []}))),
             Err(error) => return request.reply(Err(error)),
         };
-        let (cwd, context) = inputs;
+        let (cwd, context, account) = inputs;
+        // Only a Claude session reads its account's folders; other providers keep the CLI login's.
+        let account = (context.provider == Some(Kind::Claude)).then_some(account);
         let disabled = cx
             .try_global::<crate::settings::Preferences>()
             .map(|preferences| preferences.disabled_skill_paths.clone())
             .unwrap_or_default();
         let work = cx.background_executor().spawn(async move {
-            monocode_core::skills::list_skills(cwd, Some(disabled)).unwrap_or_default()
+            monocode_core::skills::list_skills_for(cwd, Some(disabled), account.as_ref())
+                .unwrap_or_default()
         });
         cx.spawn(async move |_, _| {
             let skills = work.await;

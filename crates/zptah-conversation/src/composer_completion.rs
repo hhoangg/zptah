@@ -143,6 +143,8 @@ pub(crate) struct Completion {
     selected_mcp: Vec<(String, monocode_core::mcp::McpConnection)>,
     mcp_open: bool,
     disabled_paths: Vec<String>,
+    /// The Claude account whose skills and plugins the `/` menu lists (the session's account).
+    account: monocode_core::accounts::Profile,
     known: std::collections::HashSet<String>,
     /// `@today/<key>` tokens that name a task: those marked by a draft and those the store lists.
     today_tokens: std::collections::HashSet<String>,
@@ -233,6 +235,7 @@ impl Completion {
             selected_mcp: Vec::new(),
             mcp_open: false,
             disabled_paths: Vec::new(),
+            account: Default::default(),
             known: [
                 "/plan",
                 "/operator",
@@ -347,6 +350,21 @@ impl Completion {
         self.loading = false;
         self.token = None;
         self.dismissed = None;
+        self.sync(cx);
+    }
+    /// The account whose skills and plugins the menu lists; a change reloads them. Only a Claude
+    /// session reads its account's folders, so any other provider keeps the CLI login's.
+    pub(crate) fn set_account(
+        &mut self,
+        account: monocode_core::accounts::Profile,
+        cx: &mut Context<Self>,
+    ) {
+        if self.account.id == account.id && self.account.root == account.root {
+            return;
+        }
+        self.account = account;
+        self.loaded = None;
+        self.token = None;
         self.sync(cx);
     }
     pub(crate) fn set_provider(&mut self, provider: &str, cx: &mut Context<Self>) {
@@ -690,6 +708,8 @@ impl Completion {
         let cwd = self.cwd.clone();
         let generation = self.generation;
         let disabled = self.disabled_paths.clone();
+        let account =
+            (self.provider == monocode_core::provider::Kind::Claude).then(|| self.account.clone());
         let store = self.store.clone();
         let mono = self.mono.clone();
         let work = cx.background_executor().spawn(async move {
@@ -712,8 +732,12 @@ impl Completion {
                         .and_then(|s| s.today_mention_keys().ok())
                 })
                 .unwrap_or_default();
-            let skills =
-                monocode_core::skills::list_skills(cwd.clone(), Some(disabled)).unwrap_or_default();
+            let skills = monocode_core::skills::list_skills_for(
+                cwd.clone(),
+                Some(disabled),
+                account.as_ref(),
+            )
+            .unwrap_or_default();
             let files =
                 monocode_core::files::list_project_files_sync_cancellable(&cwd, Some(&cancel));
             let account = monocode_core::mono::workflows::models::project_claude_account(&cwd);
