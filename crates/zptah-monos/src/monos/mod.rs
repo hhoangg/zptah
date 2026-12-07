@@ -315,6 +315,9 @@ pub struct Monos {
     pub dock_panel: Option<gpui::WindowHandle<floating::Floating>>,
     /// The dock panel's window is being made (its creation is deferred).
     dock_panel_opening: bool,
+    /// The last place the dock asked for, for tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) last_dock_placement: Option<DockPlacement>,
     /// The last seat asked for while it was being made.
     dock_panel_request: Option<(String, DockPlacement)>,
     /// What the sessions the Monos started tell the dock, kept current by the tick.
@@ -837,6 +840,8 @@ impl Monos {
             failed_seen: Default::default(),
             dock_panel: None,
             dock_panel_opening: false,
+            #[cfg(any(test, feature = "test-support"))]
+            last_dock_placement: None,
             dock_panel_request: None,
             dock_launch: Default::default(),
             dock_main_display: None,

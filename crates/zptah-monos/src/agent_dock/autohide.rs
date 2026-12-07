@@ -377,6 +377,8 @@ pub(crate) struct TuckApply {
     handle: WindowHandle<DockView>,
     /// `None` while a drag places the window itself: only the pose changes.
     frame: Option<Rect>,
+    /// The display the frame is relative to.
+    display: Option<gpui::DisplayId>,
     pose: TuckPose,
 }
 
@@ -453,12 +455,13 @@ impl Driver {
 fn apply_tuck(next: &TuckApply, cx: &mut App) {
     let pose = next.pose;
     let frame = next.frame;
+    let display = next.display;
     let _ = next.handle.update(cx, |view, window, cx| {
         if view.set_tuck(pose) {
             cx.notify();
         }
         if let Some(frame) = frame {
-            super::set_window_frame(window, frame, cx);
+            super::set_window_frame(window, display, frame, cx);
         }
     });
 }
@@ -522,6 +525,7 @@ impl AgentDock {
             // A drag (or its settle) owns the window frame; a tuck frame would
             // fight it. The sync that ends the drag applies the final frame.
             frame: (!self.drag_busy()).then_some(frame),
+            display: geometry.display,
             pose,
         })
     }

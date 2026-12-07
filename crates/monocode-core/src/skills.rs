@@ -313,7 +313,14 @@ pub(crate) fn list_skills_in(
     }
     if let Some(claude_home) = claude_home {
         let home = home.unwrap_or(claude_home);
-        for (install, scope, namespace) in claude_plugin_roots(home, claude_home, project) {
+        let mut plugins = claude_plugins(claude_home, home, project);
+        plugins.sort_by_key(|plugin| plugin.scope != "project");
+        for ClaudePlugin {
+            name: namespace,
+            scope,
+            install_path: install,
+        } in plugins
+        {
             add_namespaced_root(
                 &mut by_name,
                 install.join("skills"),
@@ -477,14 +484,22 @@ fn first_body_line(text: &str) -> String {
         .collect()
 }
 
-/// The install folder of every enabled Claude plugin of the account, with its scope and the
-/// namespace its skills, commands and agents are listed under.
-fn claude_plugin_roots(
-    home: &Path,
-    claude_home: &Path,
-    project: &Path,
-) -> Vec<(PathBuf, &'static str, String)> {
-    let registry = claude_home.join("plugins/installed_plugins.json");
+/// A Claude Code plugin that is installed and enabled for a project.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClaudePlugin {
+    /// The plugin name, the part of its id before `@marketplace`.
+    pub name: String,
+    /// "user", or "project" for a plugin installed for this project only.
+    pub scope: &'static str,
+    pub install_path: PathBuf,
+}
+
+/// The plugins enabled for `project` in the Claude config dir `config_dir` (`~/.claude` for the
+/// default account, the account's own dir otherwise): `<config_dir>/plugins/installed_plugins.json`
+/// filtered by `enabledPlugins` from managed, project local, project and `<config_dir>/settings.json`
+/// settings, in that order. A plugin no setting names counts as enabled, as Claude Code does.
+pub fn claude_plugins(config_dir: &Path, home: &Path, project: &Path) -> Vec<ClaudePlugin> {
+    let registry = config_dir.join("plugins/installed_plugins.json");
     let Ok(raw) = std::fs::read_to_string(registry) else {
         return Vec::new();
     };
@@ -495,9 +510,9 @@ fn claude_plugin_roots(
         return Vec::new();
     };
 
-    let mut roots = Vec::new();
+    let mut found = Vec::new();
     for (plugin_id, installed) in plugins {
-        if !claude_plugin_enabled(claude_home, project, plugin_id) {
+        if !claude_plugin_enabled_in(config_dir, project, plugin_id) {
             continue;
         }
         let namespace = plugin_id
@@ -532,15 +547,14 @@ fn claude_plugin_roots(
                 Some("user") | None => "user",
                 Some(_) => continue,
             };
-            roots.push((
-                resolve_home_path(install_path, home),
+            found.push(ClaudePlugin {
+                name: namespace.to_string(),
                 scope,
-                namespace.to_string(),
-            ));
+                install_path: resolve_home_path(install_path, home),
+            });
         }
     }
-    roots.sort_by_key(|(_, scope, _)| if *scope == "project" { 0 } else { 1 });
-    roots
+    found
 }
 
 fn resolve_home_path(raw: &str, home: &Path) -> PathBuf {
@@ -558,7 +572,12 @@ fn resolve_home_path(raw: &str, home: &Path) -> PathBuf {
     }
 }
 
-fn claude_plugin_enabled(claude_home: &Path, project: &Path, plugin_id: &str) -> bool {
+#[cfg(test)]
+fn claude_plugin_enabled(home: &Path, project: &Path, plugin_id: &str) -> bool {
+    claude_plugin_enabled_in(&home.join(".claude"), project, plugin_id)
+}
+
+fn claude_plugin_enabled_in(config_dir: &Path, project: &Path, plugin_id: &str) -> bool {
     if let Some(enabled) = managed_plugin_setting(plugin_id) {
         return enabled;
     }
@@ -566,7 +585,7 @@ fn claude_plugin_enabled(claude_home: &Path, project: &Path, plugin_id: &str) ->
     for settings in [
         project_root.join(".claude/settings.local.json"),
         project_root.join(".claude/settings.json"),
-        claude_home.join("settings.json"),
+        config_dir.join("settings.json"),
     ] {
         if let Some(enabled) = plugin_setting(&settings, plugin_id) {
             return enabled;

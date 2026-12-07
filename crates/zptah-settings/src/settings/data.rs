@@ -25,6 +25,16 @@ pub(super) struct McpServer {
     /// The server exists in the CLI login but not in the account the page shows.
     pub only_cli: bool,
 }
+impl McpServer {
+    /// The Claude Code plugin that provides this server, if any. Such a server is read-only here.
+    pub fn plugin(&self) -> Option<&str> {
+        if self.provider == "claude" {
+            monocode_core::mcp::plugin_of(&self.name)
+        } else {
+            None
+        }
+    }
+}
 #[derive(Default)]
 pub(super) struct Discovery {
     pub binaries: Vec<(Kind, Option<PathBuf>)>,
