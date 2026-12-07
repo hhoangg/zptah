@@ -132,7 +132,7 @@ fn never_returns_env_values_and_masks_secrets() {
         assert!(!all.contains(leak), "leaked {leak}: {all}");
     }
     assert!(hooks[0].command.contains("--mode fast"));
-    assert!(hooks[0].command.starts_with("API_KEY="));
+    assert!(hooks[0].command.starts_with("API_KEY="), "{}", hooks[0].command);
 }
 
 #[test]
