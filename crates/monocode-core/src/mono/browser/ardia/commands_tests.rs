@@ -369,7 +369,9 @@ fn the_level_table_holds_for_every_row_and_level() {
     use LevelRule::{AlwaysAsk, Deny, Risk, Run};
     let expect = |tool: &str| -> [LevelRule; 3] {
         match tool {
-            "browser_upload" | "flow_save" | APPROVAL_TOOL => [Deny, AlwaysAsk, AlwaysAsk],
+            "flow_save" | APPROVAL_TOOL => [Deny, AlwaysAsk, AlwaysAsk],
+            // Full auto answers an upload itself after the file checks; Act always asks.
+            "browser_upload" => [Deny, AlwaysAsk, Risk],
             t if OLD_READ.contains(&t) => [Run, Run, Run],
             t if OLD_ACT.contains(&t) || POINTER.contains(&t) => [Deny, Risk, Risk],
             t => panic!("no expectation for {t}"),

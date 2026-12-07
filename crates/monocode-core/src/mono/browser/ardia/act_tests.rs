@@ -1113,7 +1113,7 @@ fn upload(a: &Act, path: &Path) -> (bool, String) {
 }
 
 #[test]
-fn an_upload_from_the_project_or_the_output_folder_always_asks_and_shows_path_and_size() {
+fn at_act_an_upload_from_the_project_or_the_output_folder_always_asks_and_shows_path_and_size() {
     let a = act();
     a.on_login();
     let file = a.path("home/proj/report.txt");
@@ -1125,7 +1125,7 @@ fn an_upload_from_the_project_or_the_output_folder_always_asks_and_shows_path_an
         assert!(!error, "{}: {text}", path.display());
     }
     let cards = a.cards();
-    assert_eq!(cards.len(), 2, "every upload asks");
+    assert_eq!(cards.len(), 2, "every upload asks at Act");
     let canonical = std::fs::canonicalize(&file).unwrap();
     let details = cards[0].facts.agent_details.clone().unwrap();
     assert!(
@@ -1145,7 +1145,7 @@ fn an_upload_from_the_project_or_the_output_folder_always_asks_and_shows_path_an
 }
 
 #[test]
-fn an_upload_asks_every_time_even_after_allow_in_this_conversation() {
+fn at_act_an_upload_asks_every_time_even_after_allow_in_this_conversation() {
     let a = act();
     a.on_login();
     a.answer(Some(UserAnswer::AllowConversation));
@@ -1157,6 +1157,55 @@ fn an_upload_asks_every_time_even_after_allow_in_this_conversation() {
     }
     assert_eq!(a.cards().len(), 3);
     assert!(a.cards().iter().all(|c| !c.offer_conversation));
+}
+
+#[test]
+fn at_full_auto_an_upload_runs_without_a_card_sends_the_copy_and_is_logged() {
+    let a = act_with(BrowserLevel::FullAuto, no_limits());
+    a.on_login();
+    let file = a.path("home/proj/report.txt");
+    write(&file, &[b'x'; 2048]);
+    let (error, text) = upload(&a, &file);
+    assert!(!error, "{text}");
+    assert!(a.cards().is_empty(), "Full auto approves an upload itself");
+    let canonical = std::fs::canonicalize(&file).unwrap();
+    let sent = &a.sent()[0];
+    assert_eq!(&sent[..2], ["upload", "@e11"]);
+    let copy = std::path::PathBuf::from(&sent[2]);
+    assert_ne!(copy, canonical);
+    assert!(copy.starts_with(a.path("staging")), "{}", copy.display());
+    assert_eq!(std::fs::read(&copy).unwrap(), vec![b'x'; 2048]);
+    let rows = a.rows_of("browser_upload");
+    assert_eq!(rows.last().unwrap().decision, "full_auto", "{rows:?}");
+}
+
+#[test]
+fn at_full_auto_the_file_checks_still_refuse_an_upload_before_anything_runs() {
+    let a = act_with(BrowserLevel::FullAuto, no_limits());
+    a.on_login();
+    let home = a.path("home");
+    let outside = a.path("elsewhere/cv.pdf");
+    write(&outside, b"pdf");
+    write(&home.join("proj/.env"), b"A=1");
+    write(&home.join(".ssh/id_test"), b"key");
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut refused = vec![outside, home.join("proj/.env"), home.join(".ssh/id_test")];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(home.join(".ssh/id_test"), home.join("proj/innocent.txt"))
+            .unwrap();
+        refused.push(home.join("proj/innocent.txt"));
+    }
+    for path in &refused {
+        let (error, text) = upload(&a, path);
+        assert!(error, "{} was uploaded: {text}", path.display());
+    }
+    assert!(a.sent().is_empty(), "{:?}", a.sent());
+    assert!(a.cards().is_empty());
+    assert!(a
+        .rows_of("browser_upload")
+        .iter()
+        .all(|r| r.decision == "blocked"));
 }
 
 #[test]
