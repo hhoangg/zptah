@@ -1604,7 +1604,7 @@ impl Shell {
             |_, _, _: &crate::monos::OpenInboxSettings, cx| {
                 cx.spawn(async move |this, cx| {
                     let _ = this.update_in(cx, |this, window, cx| {
-                        this.open_settings(crate::settings::Section::Inbox, window, cx)
+                        this.open_settings_id("inbox", window, cx);
                     });
                 })
                 .detach();
@@ -1638,7 +1638,7 @@ impl Shell {
                         // The dock never activates the app, so settings could
                         // open behind another app.
                         crate::monos::bring_app_forward(window, cx);
-                        this.open_settings(crate::settings::Section::AgentDock, window, cx)
+                        this.open_settings_id("agent-dock", window, cx);
                     });
                 })
                 .detach();
@@ -1949,7 +1949,7 @@ impl Shell {
             |_, _, _: &crate::conversation::cloud_target::OpenCloudSettings, cx| {
                 cx.spawn(async move |this, cx| {
                     let _ = this.update_in(cx, |this, window, cx| {
-                        this.open_settings(crate::settings::Section::Cloud, window, cx)
+                        this.open_settings_id("cloud", window, cx);
                     });
                 })
                 .detach();

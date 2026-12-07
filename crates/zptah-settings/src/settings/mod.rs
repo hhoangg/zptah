@@ -777,6 +777,14 @@ impl SettingsView {
             .update(cx, |input, cx| input.set_text(String::new(), cx));
         self.reveal_setting(result.setting.map(str::to_owned), cx);
     }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn revealed_row(&self) -> Option<&str> {
+        self.revealed.as_deref()
+    }
+    /// Land on a row of the current page, from a link or a command rather than a search result.
+    pub fn show_row(&mut self, row: &str, cx: &mut Context<Self>) {
+        self.reveal_setting(Some(row.to_owned()), cx);
+    }
     /// Scroll to a row or group and flash it for 1.8s.
     fn reveal_setting(&mut self, setting: Option<String>, cx: &mut Context<Self>) {
         self.revealed = setting;

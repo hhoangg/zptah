@@ -187,6 +187,41 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_settings_row(section, None, window, cx);
+    }
+    /// Opens a page by the id a link or command carries, or an old page name (`Section::resolve`),
+    /// landing on the row the alias names. False for an unknown id, with nothing opened.
+    pub(super) fn open_settings_id(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(found) = Section::resolve(id) else {
+            return false;
+        };
+        self.open_settings_row(found.section, found.row.as_deref(), window, cx);
+        true
+    }
+    /// Opens a page and, with a row, scrolls to it and flashes it like a search result does.
+    pub(super) fn open_settings_row(
+        &mut self,
+        section: Section,
+        row: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_settings_page(section, window, cx);
+        if let (Some(row), Some(view)) = (row, self.settings.clone()) {
+            view.update(cx, |view, cx| view.show_row(row, cx));
+        }
+    }
+    fn open_settings_page(
+        &mut self,
+        section: Section,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.leave_app_search(cx);
         self.close_preview(cx);
         self.menu = None;
@@ -942,6 +977,39 @@ mod tests {
             .unwrap();
     }
     #[gpui::test]
+    fn settings_open_by_id_resolves_aliases_and_lands_on_the_row(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, _, _) = super::tests::window(cx);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let opened = |visual: &mut gpui::VisualTestContext, id: &'static str| {
+            window
+                .update(visual, |shell, w, cx| shell.open_settings_id(id, w, cx))
+                .unwrap()
+        };
+        assert!(!opened(visual, "no-such-page"));
+        window
+            .update(visual, |shell, _, _| assert!(shell.settings.is_none()))
+            .unwrap();
+        assert!(opened(visual, "inbox"));
+        visual.run_until_parked();
+        let state = |visual: &mut gpui::VisualTestContext| {
+            window
+                .update(visual, |shell, _, cx| {
+                    let view = shell.settings.as_ref().unwrap().read(cx);
+                    (view.section, view.revealed_row().map(str::to_owned))
+                })
+                .unwrap()
+        };
+        assert_eq!(state(visual), (Section::Inbox, None));
+        assert!(opened(visual, "cloud#cloud-kit"));
+        assert_eq!(
+            state(visual),
+            (Section::Cloud, Some("cloud-kit".to_owned()))
+        );
+        assert!(opened(visual, "connections"));
+        assert_eq!(state(visual).0, Section::Connections);
+    }
+    #[gpui::test]
     fn settings_nav_search_steps_through_results_with_arrows(cx: &mut TestAppContext) {
         cx.update(|cx| {
             super::super::bind_keys(cx);
@@ -1043,6 +1111,7 @@ mod tests {
             (Section::Mcp, "settings-nav-mcp"),
             (Section::Skills, "settings-nav-skills"),
             (Section::Monos, "settings-nav-monos"),
+            (Section::Cloud, "settings-nav-cloud"),
             (Section::Inbox, "settings-nav-inbox"),
             (Section::Archive, "settings-nav-archive"),
             (Section::Worktrees, "settings-nav-worktrees"),

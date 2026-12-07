@@ -38,6 +38,30 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "ssh remote connect host server environment",
     ),
     (
+        "web-app",
+        Section::Connections,
+        "Web app",
+        "browser pair paired devices passkey phone remote control web link",
+    ),
+    (
+        "desktop-peers",
+        Section::Connections,
+        "Desktop peers",
+        "another desktop computer read status commands pair sync peer",
+    ),
+    (
+        "cloud-backends",
+        Section::Cloud,
+        "Cloud sign-ins",
+        "cloud codespace sandbox docker account token gh backend workspaces",
+    ),
+    (
+        "cloud-kit",
+        Section::Cloud,
+        "Claude setup",
+        "cloud kit copy skills mcp plugins instructions secrets new workspaces",
+    ),
+    (
         "mcp-servers",
         Section::Mcp,
         "MCP servers",
@@ -108,6 +132,18 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         Section::General,
         "Quick composer",
         "spotlight global shortcut hotkey floating prompt anywhere",
+    ),
+    (
+        "search-panel",
+        Section::General,
+        "Search as command panel",
+        "floating panel palette spotlight page tab command search",
+    ),
+    (
+        "close-to-tray",
+        Section::General,
+        "Close to tray",
+        "windows system tray hide window quit background keep running",
     ),
     (
         "today-rollover",
@@ -411,6 +447,12 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "api key issues teams connect",
     ),
     (
+        "mono-menu-bar-icon",
+        Section::Monos,
+        "Menu bar icon",
+        "macos menu bar tray status icon quick composer chat mono",
+    ),
+    (
         "agent-dock",
         Section::AgentDock,
         "Show Agent Dock",
@@ -486,12 +528,22 @@ pub(crate) fn search(query: &str, compositor: &str) -> Vec<SearchResult> {
         query,
         compositor,
         crate::prefs::dock::window_layer_supported(),
+        std::env::consts::OS,
     )
 }
 
-/// `search` with the Agent Dock gate given, so Linux tests can see both
-/// answers: the page and its settings exist only where the dock does.
-pub(crate) fn search_on(query: &str, compositor: &str, dock: bool) -> Vec<SearchResult> {
+/// Rows that exist on one operating system only.
+fn row_hidden_on(id: &str, os: &str) -> bool {
+    match id {
+        "close-to-tray" => os != "windows",
+        "mono-menu-bar-icon" => os != "macos",
+        _ => false,
+    }
+}
+
+/// `search` with the Agent Dock gate and the operating system given, so Linux tests can see
+/// every answer: the dock page exists only where the dock does, and a few rows on one system.
+pub(crate) fn search_on(query: &str, compositor: &str, dock: bool, os: &str) -> Vec<SearchResult> {
     let needle = query.trim().to_lowercase();
     if needle.is_empty() {
         return Vec::new();
@@ -501,7 +553,7 @@ pub(crate) fn search_on(query: &str, compositor: &str, dock: bool) -> Vec<Search
         if id == "wayland-window-decorations" && compositor != "Wayland" {
             continue;
         }
-        if section == Section::AgentDock && !dock {
+        if (section == Section::AgentDock && !dock) || row_hidden_on(id, os) {
             continue;
         }
         if let Some(s) = score(&needle, label, keywords) {
@@ -545,13 +597,13 @@ mod tests {
     #[test]
     fn the_agent_dock_page_is_searchable_only_where_the_dock_exists() {
         for query in ["agent dock", "dock edge", "reset position", "size"] {
-            let on = search_on(query, "X11", true);
+            let on = search_on(query, "X11", true, "macos");
             assert!(
                 on.iter().any(|r| r.section == Section::AgentDock),
                 "{query}: found where the dock exists"
             );
             assert!(
-                search_on(query, "X11", false)
+                search_on(query, "X11", false, "macos")
                     .iter()
                     .all(|r| r.section != Section::AgentDock),
                 "{query}: hidden where it does not"
@@ -560,7 +612,7 @@ mod tests {
         // The Seats row is found by its own name and its words, and only where
         // the dock exists.
         for query in ["seats", "seat", "agent dock seats"] {
-            let found = search_on(query, "X11", true);
+            let found = search_on(query, "X11", true, "macos");
             assert!(
                 found
                     .iter()
@@ -569,13 +621,13 @@ mod tests {
                 "{query}: {found:?}"
             );
             assert!(
-                search_on(query, "X11", false)
+                search_on(query, "X11", false, "macos")
                     .iter()
                     .all(|r| r.setting != Some("agent-dock-monos")),
                 "{query}: hidden where the dock does not exist"
             );
         }
-        let page = search_on("agent dock", "X11", true)
+        let page = search_on("agent dock", "X11", true, "macos")
             .into_iter()
             .find(|r| r.setting.is_none() && r.section == Section::AgentDock)
             .expect("the page itself");
@@ -666,5 +718,50 @@ mod tests {
                 .iter()
                 .any(|r| r.section == Section::Archive && r.setting.is_none())
         );
+    }
+
+    #[test]
+    fn connect_and_cloud_settings_are_searchable() {
+        let hit = |query: &str, section: Section, setting: Option<&str>| {
+            let found = search_on(query, "X11", true, "macos");
+            assert!(
+                found
+                    .iter()
+                    .any(|r| r.section == section && r.setting == setting),
+                "{query}: {found:?}"
+            );
+        };
+        hit("cloud", Section::Cloud, None);
+        hit("claude setup", Section::Cloud, Some("cloud-kit"));
+        hit("web app", Section::Connections, Some("web-app"));
+        hit("desktop peers", Section::Connections, Some("desktop-peers"));
+        hit("command panel", Section::General, Some("search-panel"));
+        // The old page names still find their pages and rows.
+        hit("integrations", Section::Inbox, None);
+        hit("remote", Section::Connections, None);
+    }
+
+    #[test]
+    fn the_cloud_page_is_listed_for_search_and_has_no_rail_group() {
+        assert!(Section::ALL.contains(&Section::Cloud));
+        assert!(
+            GROUPS
+                .iter()
+                .all(|(_, sections)| !sections.contains(&Section::Cloud))
+        );
+    }
+
+    #[test]
+    fn platform_rows_are_searchable_only_on_their_system() {
+        let find = |query: &str, os: &str, id: &str| {
+            search_on(query, "X11", true, os)
+                .iter()
+                .any(|r| r.setting == Some(id))
+        };
+        assert!(find("close to tray", "windows", "close-to-tray"));
+        assert!(!find("close to tray", "macos", "close-to-tray"));
+        assert!(!find("close to tray", "linux", "close-to-tray"));
+        assert!(find("menu bar icon", "macos", "mono-menu-bar-icon"));
+        assert!(!find("menu bar icon", "windows", "mono-menu-bar-icon"));
     }
 }

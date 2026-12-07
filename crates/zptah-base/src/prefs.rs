@@ -17,4 +17,4 @@ pub use buttons::{RED, primary_button, red, secondary_button};
 pub use notification_rules::{CATEGORIES, path_key, valid_project};
 pub use palettes::{ACCENTS, PALETTES, palette, swatch};
 pub use preferences::{ModelChoice, Preferences, UI_SCALE_PERCENTS};
-pub use section::Section;
+pub use section::{Resolved, Section};

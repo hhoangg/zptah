@@ -4,7 +4,7 @@
 //! devices that wait for confirmation while Settings is closed.
 use super::*;
 use crate::notifications::platform;
-use crate::settings::{Section, SettingsEvent, WebPolicyFlag};
+use crate::settings::{SettingsEvent, WebPolicyFlag};
 use gpui::{Global, Task};
 use monocode_core::mobile::{
     AccessChange, DeviceKind, WebStatus,
@@ -286,7 +286,7 @@ impl Shell {
         let Some((_, device_id)) = self.web_terminal_indicator(cx) else {
             return;
         };
-        self.open_settings(Section::Connections, window, cx);
+        self.open_settings_id("connections", window, cx);
         if let Some(view) = self.settings.clone() {
             view.update(cx, |view, cx| view.show_web_device(device_id, cx));
         }

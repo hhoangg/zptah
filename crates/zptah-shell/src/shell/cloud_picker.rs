@@ -633,7 +633,7 @@ impl Shell {
                         summary, record, ..
                     } => this.open_cloud_start(summary.clone(), record.clone(), window, cx),
                     Picked::OpenSettings => {
-                        this.open_settings(crate::settings::Section::Cloud, window, cx)
+                        this.open_settings_id("cloud", window, cx);
                     }
                     Picked::Cancel => {}
                 }

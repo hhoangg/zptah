@@ -420,6 +420,7 @@ impl SettingsView {
     fn web_app_header(&self) -> AnyElement {
         div()
             .relative()
+            .child(self.reveal_probe("web-app"))
             .mt_10()
             .pt_8()
             .border_t_1()
