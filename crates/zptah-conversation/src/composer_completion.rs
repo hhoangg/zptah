@@ -717,8 +717,10 @@ impl Completion {
             let files =
                 monocode_core::files::list_project_files_sync_cancellable(&cwd, Some(&cancel));
             let account = monocode_core::mono::workflows::models::project_claude_account(&cwd);
+            let codex_home = monocode_core::mono::workflows::models::project_codex_home(&cwd);
             let mcp =
-                monocode_core::mcp::mcp_discover_for(cwd, account.as_ref()).unwrap_or_default();
+                monocode_core::mcp::mcp_discover_for(cwd, account.as_ref(), codex_home.as_deref())
+                    .unwrap_or_default();
             (skills, files, notes, mcp, workflows, today)
         });
         cx.spawn(async move |this, cx| {
