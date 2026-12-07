@@ -9,20 +9,20 @@
 --ui:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",system-ui,Roboto,"Helvetica Neue",Arial,sans-serif;--mono:"JetBrains Mono",ui-monospace,Menlo,monospace}
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{background:#050505;color:var(--tx);font:12px/1.4 var(--ui);-webkit-font-smoothing:antialiased}
-body{min-width:1320px;padding-bottom:40px}
+body{min-width:880px;padding-bottom:40px}
 button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 svg.i{fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;flex:none}
 i[data-ic]{display:inline-flex;flex:none}
 .mono{font-family:var(--mono)}
 /* mockup control strip */
-.strip{width:1280px;margin:18px auto 12px;display:flex;align-items:center;gap:6px;padding:8px 10px;border:1px dashed rgba(255,255,255,.22);border-radius:8px;background:#0b0b0b;font-family:var(--mono);font-size:11px}
+.strip{width:100%;max-width:1320px;margin:18px auto 12px;display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:8px 10px;border:1px dashed rgba(255,255,255,.22);border-radius:8px;background:#0b0b0b;font-family:var(--mono);font-size:11px}
 .strip .lbl{color:#8a8a8a;margin-right:6px;text-transform:uppercase;letter-spacing:.06em;font-size:10px}
 .strip button{padding:5px 10px;border-radius:5px;border:1px solid rgba(255,255,255,.14);color:#b5b5b5}
 .strip button:hover{background:rgba(255,255,255,.07)}
 .strip .note2{margin-left:auto;color:#8a8a8a;font-size:10.5px}
 .strip button.on{background:#e8e8e8;color:#111;border-color:#e8e8e8}
 /* window */
-.win{width:1280px;height:800px;margin:0 auto;border-radius:10px;overflow:hidden;background:var(--bg);border:1px solid rgba(235,235,235,.12);box-shadow:0 40px 80px -20px rgba(0,0,0,.8);display:grid;grid-template-rows:40px 1fr;position:relative}
+.win{width:100%;max-width:1320px;min-width:880px;container:win/inline-size;height:800px;margin:0 auto;border-radius:10px;overflow:hidden;background:var(--bg);border:1px solid rgba(235,235,235,.12);box-shadow:0 40px 80px -20px rgba(0,0,0,.8);display:grid;grid-template-rows:40px 1fr;position:relative}
 .tb{display:flex;align-items:center;padding:0 12px;gap:14px;border-bottom:1px solid var(--bd);background:var(--bg)}
 .lights{display:flex;gap:8px;width:56px}.lights s{width:12px;height:12px;border-radius:50%;display:block}
 .tabs{display:flex;gap:4px;align-items:center;height:100%;padding-top:6px}
@@ -34,7 +34,7 @@ i[data-ic]{display:inline-flex;flex:none}
 .rail .r{width:36px;height:36px;border-radius:8px;display:grid;place-items:center;color:var(--mu)}
 .rail .r:hover{background:var(--hov);color:var(--tx)}.rail .r.on{background:var(--sel);color:var(--tx)}
 .rail .sp{flex:1}
-.nv{display:grid;grid-template-columns:240px 1fr;min-height:0;min-width:0}
+.nv{display:grid;grid-template-columns:240px 1fr;min-height:0;min-width:0;position:relative}
 /* notes sidebar */
 .ns{position:relative;background:var(--bg);border-right:1px solid var(--bd);display:flex;flex-direction:column;min-height:0}
 .ns .rs{position:absolute;right:-3px;top:0;bottom:0;width:6px;cursor:col-resize;z-index:5}.ns .rs:hover{background:rgba(77,163,245,.35)}
@@ -62,9 +62,9 @@ i[data-ic]{display:inline-flex;flex:none}
 .pop hr{border:0;border-top:1px solid var(--bd);margin:4px 2px}
 /* main */
 .main{background:var(--pane);min-width:0;min-height:0;display:flex;flex-direction:column;position:relative}
-.hdr{height:36px;flex:none;display:flex;align-items:center;gap:10px;padding:0 12px;border-bottom:1px solid var(--bd);color:var(--mu)}
+.hdr{height:36px;flex:none;display:flex;align-items:center;gap:10px;padding:0 12px;overflow:hidden;border-bottom:1px solid var(--bd);color:var(--mu)}
 .hdr .bc{color:var(--tx2);display:flex;align-items:center;gap:6px;white-space:nowrap}.hdr .bc b{font-weight:500;color:var(--tx)}
-.chips{display:flex;gap:4px;margin-left:12px}
+.chips{display:flex;gap:4px;margin-left:12px;min-width:0;overflow:hidden}
 .fc{height:22px;padding:0 9px;border-radius:11px;color:var(--mu);display:flex;align-items:center;gap:5px}
 .fc:hover{background:var(--hov)}.fc.on{background:var(--chip);color:var(--tx)}
 .sp{flex:1}
@@ -77,7 +77,7 @@ i[data-ic]{display:inline-flex;flex:none}
 .seg{display:flex;background:var(--chip);border-radius:6px;padding:2px;gap:2px}
 .seg button{height:20px;padding:0 8px;border-radius:5px;color:var(--mu);display:flex;align-items:center;gap:5px}
 .seg button.on{background:#2a2a2a;color:var(--tx);box-shadow:0 1px 2px rgba(0,0,0,.4)}
-.split{flex:1;display:grid;grid-template-columns:320px 1fr;min-height:0}
+.split{flex:1;display:grid;grid-template-columns:320px 1fr;min-height:0;min-width:0}
 .lcol{border-right:1px solid var(--bd);overflow:auto;padding:6px}
 .nr{display:grid;grid-template-columns:22px 1fr;gap:8px;padding:9px 8px;border-radius:7px;cursor:pointer;position:relative}
 .nr:hover{background:var(--hov)}.nr.sel{background:var(--sel)}
@@ -171,7 +171,6 @@ i[data-ic]{display:inline-flex;flex:none}
 .slash .ti{width:24px;height:24px;border-radius:6px;background:var(--chip);display:grid;place-items:center;color:var(--tx2)}
 .slash .pi b{font-weight:500;font-size:12.5px}
 /* database */
-.dbt{padding:16px 20px 0}.dbt h2{font-size:20px;font-weight:600;margin-bottom:10px}
 .vt{display:flex;gap:2px;border-bottom:1px solid var(--bd);padding:0 20px;align-items:center}
 .vt .t{height:30px;padding:0 12px;display:flex;align-items:center;gap:6px;color:var(--mu);border-bottom:2px solid transparent;margin-bottom:-1px}
 .vt .t.on{color:var(--tx);border-color:var(--tx)}.vt .t:hover{color:var(--tx)}
@@ -191,7 +190,7 @@ i[data-ic]{display:inline-flex;flex:none}
 .later{margin-left:auto;font-size:10px;color:var(--wn);background:rgba(251,191,36,.12);padding:0 5px;border-radius:4px;line-height:15px}
 /* sql */
 .sqw{flex:1;display:grid;grid-template-columns:400px 1fr;min-height:0}
-.sqe{background:var(--panel);border-right:1px solid var(--bd);overflow:auto;padding:10px 0;font:12px/1.75 var(--mono);color:var(--tx2)}
+.sqe{background:var(--panel);border-right:1px solid var(--bd);overflow:auto;padding:8px 0;font:12px/1.6 var(--mono);color:var(--tx2)}
 .sqe div{display:flex;white-space:pre}.sqe .ln{width:40px;text-align:right;padding-right:12px;color:var(--ph);flex:none;user-select:none}
 .sqe .kw{color:var(--vi)}.sqe .ty{color:var(--or)}.sqe .tb2{color:var(--ac)}.sqe .cm{color:var(--ph)}.sqe .wr{background:rgba(251,191,36,.10);box-shadow:inset 2px 0 var(--wn);width:100%}
 .sqc{position:relative;display:flex;flex-direction:column;min-width:0}
@@ -199,6 +198,101 @@ i[data-ic]{display:inline-flex;flex:none}
 .stat{height:28px;flex:none;border-top:1px solid var(--bd);display:flex;align-items:center;gap:14px;padding:0 14px;color:var(--mu);font-size:11.5px;background:var(--bg)}
 .stat .okk{color:var(--ok);display:flex;gap:6px;align-items:center}.stat .wn{color:var(--wn);display:flex;gap:6px;align-items:center;font-family:var(--mono);font-size:11px}
 .sel2{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 9px;border-radius:6px;background:var(--chip);color:var(--tx2)}
+/* unified note header */
+.uh{padding:10px 20px;border-bottom:1px solid var(--bd);flex:none;min-width:0}
+.uh.nb{border-bottom:0}
+.uh .r1,.uh .r2{display:flex;align-items:center;gap:8px;min-width:0}
+.uh .r2{margin-top:6px;gap:10px}
+.uh .ttl{font-size:20px;margin:0;flex:1 1 auto;width:auto;min-width:80px;text-overflow:ellipsis}
+.uh.c{display:flex;align-items:center;gap:8px;height:42px;padding:0 12px}
+.uh.c .ttl{font-size:14px;flex:1 1 120px}
+.uh .sv{display:flex;align-items:center;gap:8px;color:var(--mu);white-space:nowrap;font-size:11.5px}
+.uh .sep{width:3px;height:3px;border-radius:50%;background:var(--ph)}
+.uh .bcn{display:flex;gap:6px;color:var(--mu);white-space:nowrap}
+.uh.c .pjchip{height:20px;font-size:11px}
+.uh .tags2{display:flex;gap:6px;align-items:center;flex:none}
+.uh .tags2 .tg{line-height:20px;font-size:11px;padding:0 7px;border-radius:5px}
+.uh .tags2 .add{color:var(--ph);font-size:11px;padding:0 6px}
+.uh .tg.cmp{display:inline-flex;align-items:center;gap:4px;line-height:20px;font-size:11px;padding:0 7px;border-radius:5px;white-space:nowrap}
+.btn.nbk{display:none}
+.hint{margin:6px 20px 0;color:var(--mu);font-size:11.5px}
+.sbs{margin:8px 20px 0;border:1px solid var(--bd);border-radius:8px;background:var(--panel);overflow:hidden}
+.sbs .sbh,.sbs .hk{display:grid;grid-template-columns:1fr 1fr}
+.sbs .sbh{color:var(--mu);font-size:11px;border-bottom:1px solid var(--bd)}
+.sbs .sbh span{padding:5px 12px}.sbs .sbh span+span,.sbs .hk>div+div{border-left:1px solid var(--bd)}
+.sbs .hk{font:12px/1.7 var(--mono)}.sbs .hk+.hk{border-top:1px solid var(--bd)}
+.sbs .hk>div{padding:5px 12px;white-space:pre;display:flex;justify-content:space-between;align-items:flex-start;gap:10px;min-width:0}
+.sbs .hk .r{background:rgba(248,113,113,.12);color:#fca5a5}.sbs .hk .a{background:rgba(52,211,153,.12);color:#6ee7b7}
+.sbs .hk .btn{font:11px var(--ui);height:22px;flex:none}
+/* sql extras */
+.sqtb{display:flex;align-items:center;gap:8px;padding:6px 12px;border-bottom:1px solid var(--bd);flex:none}
+.sqe .sq{text-decoration:underline wavy var(--dg);text-underline-offset:3px;text-decoration-thickness:1px}
+.sqe .nt{box-shadow:inset 2px 0 rgba(235,235,235,.3);width:100%}
+.stat{height:auto;flex-direction:column;align-items:flex-start;gap:3px;padding:6px 14px}
+.stat .inf{color:var(--mu);display:flex;gap:6px;align-items:center;font-family:var(--mono);font-size:11px}
+.stat .err{color:var(--dg);display:flex;gap:6px;align-items:center;font-family:var(--mono);font-size:11px}
+/* sidebar mini strip */
+.ns-full{display:flex;flex-direction:column;flex:1;min-height:0}
+.ns-mini{display:none}.tgb{display:none;width:24px;height:24px;border-radius:5px;place-items:center;color:var(--mu);align-self:flex-end}.tgb:hover{background:var(--hov)}
+.mi{width:32px;height:32px;border-radius:7px;display:grid;place-items:center;color:var(--mu)}.mi:hover{background:var(--hov);color:var(--tx)}.mi.on{background:var(--sel);color:var(--tx)}
+.mi.pl{background:var(--ac);color:#06182a}.mi.pl.dis{opacity:.35}
+.newb.dis{opacity:.35;cursor:not-allowed;filter:none}
+.ns .nof{color:var(--ph);cursor:default}.ns .nof:hover{background:none}
+/* states */
+@keyframes sh{0%{background-position:200% 0}100%{background-position:-200% 0}}
+.sk{background:linear-gradient(90deg,rgba(235,235,235,.06) 25%,rgba(235,235,235,.13) 50%,rgba(235,235,235,.06) 75%);background-size:200% 100%;animation:sh 1.4s linear infinite;border-radius:4px}
+@media (prefers-reduced-motion:reduce){.sk{animation:none}}
+.skr{display:grid;grid-template-columns:22px 1fr;gap:8px;padding:11px 8px}
+.skp{flex:1;padding:20px;display:flex;flex-direction:column;gap:10px}
+.emp,.errw{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;text-align:center}
+.emp .big{width:56px;height:56px;border-radius:14px;background:var(--chip);display:grid;place-items:center;color:var(--mu);margin-bottom:6px}
+.emp b{font-size:16px;font-weight:600}.emp p{color:var(--mu);font-size:12.5px}
+.emp .btns{display:flex;gap:8px;margin-top:10px}.emp .btn,.errc .btn,.dlg .btn{height:28px;padding:0 12px}
+.errc{width:440px;border:1px solid rgba(248,113,113,.3);background:rgba(248,113,113,.07);border-radius:10px;padding:18px 20px;display:flex;flex-direction:column;gap:6px}
+.errc .eh{display:flex;align-items:center;gap:8px;color:var(--dg);font-size:14px;font-weight:600}
+.errc code{font:11.5px var(--mono);color:var(--tx2);background:var(--chip);padding:6px 8px;border-radius:6px;margin:6px 0 8px;display:block}
+.errc .btns,.dlg .btns{display:flex;gap:8px}.dlg .btns{justify-content:flex-end;margin-top:16px}
+.btn.dgh{color:var(--dg)}.btn.dgh:hover{background:rgba(248,113,113,.12)}
+.trl{flex:1;overflow:auto;padding:4px 14px}
+.trr{display:flex;align-items:center;gap:12px;padding:10px 8px;border-bottom:1px solid var(--bd)}
+.trr .ti{width:22px;height:22px;border-radius:6px;display:grid;place-items:center;flex:none}
+.trr .tx{flex:1;min-width:0}.trr b{display:block;font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.trr .tx span{display:block;color:var(--mu);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.trr .dl{color:var(--ph);font-size:11px;white-space:nowrap}
+.toast{position:absolute;left:50%;bottom:22px;transform:translateX(-50%);display:flex;align-items:center;gap:16px;padding:9px 10px 9px 16px;background:var(--pop);border:1px solid rgba(235,235,235,.14);border-radius:8px;box-shadow:0 12px 32px -8px rgba(0,0,0,.6);z-index:20;white-space:nowrap}
+.toast button{color:var(--ac);font-weight:600;padding:2px 8px;border-radius:5px}.toast button:hover{background:var(--hov)}
+#modal{position:absolute;inset:0;z-index:50}#modal:empty{display:none}
+.scrim{position:absolute;inset:0;background:rgba(0,0,0,.6);display:grid;place-items:center}
+.dlg{width:400px;max-width:calc(100% - 32px);background:var(--pop);border:1px solid rgba(235,235,235,.12);border-radius:10px;padding:18px;box-shadow:0 24px 60px -12px rgba(0,0,0,.7)}
+.dlg h3{font-size:14px;font-weight:600;display:flex;align-items:center;gap:8px}.dlg h3 i{color:var(--wn)}
+.dlg p{color:var(--tx2);margin:8px 0 10px}
+.dlg .ff{display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:6px;background:var(--chip);margin-top:6px;font-size:12px}
+.dlg .ff i{color:var(--dg)}.dlg .ff .mono{color:var(--tx);font-size:11.5px}.dlg .ff span:last-child{color:var(--mu)}
+.mbn{flex:none;padding:10px 14px;background:rgba(251,191,36,.09);border-bottom:1px solid rgba(251,191,36,.32);color:var(--wn)}
+.mbn .r{display:flex;align-items:center;gap:10px}.mbn .r span{flex:1;color:#f5dd9a}
+.mbn .d{margin:5px 0 0 26px;font:11px var(--mono);color:rgba(245,221,154,.7)}
+.btn.wnb{background:rgba(251,191,36,.18);color:#fde68a}.btn.wnb:hover{background:rgba(251,191,36,.28)}
+.lkg{color:var(--ph);display:inline-flex}
+.win.nrw{max-width:900px}
+/* responsive: sidebar strip below 1100px, single pane at 900px and below */
+@container win (max-width:1099px){
+.nv{grid-template-columns:44px 1fr}
+.ns .rs,.ns-full{display:none}
+.ns-mini{display:flex;flex-direction:column;align-items:center;gap:4px;padding:8px 0}
+.ns.open .ns-full{display:flex;position:absolute;left:0;top:0;bottom:0;width:240px;background:var(--bg);border-right:1px solid var(--bd);box-shadow:12px 0 32px -12px rgba(0,0,0,.6);z-index:25}
+.ns.open .tgb{display:grid;margin:6px 8px 0 0}
+.ns.open .top{padding-top:0}
+}
+@container win (max-width:900px){
+.split{grid-template-columns:1fr}
+.split .rpane{display:none}
+.split.open .lcol{display:none}
+.split.open .rpane{display:flex}
+.lcol{border-right:0}
+.btn.nbk{display:inline-flex}
+.hide-nr{display:none}
+.uh .r2{flex-wrap:wrap}
+}
 </style>
 </head>
 <body>
@@ -222,18 +316,20 @@ i[data-ic]{display:inline-flex;flex:none}
       <div class="r" title="Settings"><i data-ic="settings" data-s="18"></i></div>
     </div>
     <div class="nv">
-      <aside class="ns">
+      <aside class="ns" id="ns">
         <div class="rs"></div>
+        <div class="ns-full">
         <div class="top">
+          <button class="tgb" data-a="sbt" title="Collapse sidebar"><i data-ic="side" data-s="14"></i></button>
           <div class="srch"><i data-ic="search" data-s="14"></i><span>Search notes</span></div>
-          <button class="newb" data-a="menu"><i data-ic="plus" data-s="14"></i>New<i data-ic="chevd" data-s="12"></i></button>
+          <button class="newb" id="newb" data-a="menu"><i data-ic="plus" data-s="14"></i>New<i data-ic="chevd" data-s="12"></i></button>
         </div>
         <div class="pop" id="pop"></div>
         <div class="nsc">
           <div class="nvr" id="allrow"><i data-ic="notes" data-s="15"></i>All notes<span class="n">43</span></div>
           <div class="nvr"><i data-ic="clock" data-s="15"></i>Recent</div>
-          <div class="nvr"><i data-ic="pin" data-s="15"></i>Pinned<span class="n">3</span></div>
-          <div class="nvr"><i data-ic="trash" data-s="15"></i>Trash<span class="n">2</span></div>
+          <div class="nvr" id="pinrow"><i data-ic="pin" data-s="15"></i>Pinned<span class="n">3</span></div>
+          <div class="nvr" id="trashrow"><i data-ic="trash" data-s="15"></i>Trash<span class="n">4</span></div>
           <div class="sec">Folders<button title="New folder"><i data-ic="plus" data-s="14"></i></button></div>
           <div id="tree"></div>
           <div class="sec">Projects</div>
@@ -242,10 +338,23 @@ i[data-ic]{display:inline-flex;flex:none}
           <div class="nvr"><span class="dot" style="background:var(--gr)"></span>website<span class="n">6</span></div>
           <div class="nvr"><span class="dot" style="background:transparent;box-shadow:inset 0 0 0 1.5px var(--ph)"></span>No project<span class="n">12</span></div>
         </div>
+        </div>
+        <div class="ns-mini">
+          <button class="mi" data-a="sbt" title="Expand sidebar"><i data-ic="side" data-s="16"></i></button>
+          <button class="mi" title="Search"><i data-ic="search" data-s="16"></i></button>
+          <button class="mi pl" id="minipl" title="New"><i data-ic="plus" data-s="16"></i></button>
+          <div style="width:20px;border-top:1px solid var(--bd);margin:4px 0"></div>
+          <button class="mi on" title="All notes"><i data-ic="notes" data-s="16"></i></button>
+          <button class="mi" title="Recent"><i data-ic="clock" data-s="16"></i></button>
+          <button class="mi" title="Pinned"><i data-ic="pin" data-s="16"></i></button>
+          <button class="mi" title="Trash"><i data-ic="trash" data-s="16"></i></button>
+          <button class="mi" title="Folders"><i data-ic="folder" data-s="16"></i></button>
+        </div>
       </aside>
       <main class="main" id="main"></main>
     </div>
   </div>
+  <div id="modal"></div>
 </div>
 
 <script>
@@ -272,7 +381,7 @@ warn:"M12 4l9 16H3z M12 10v4 M12 17h.01",x:"M6 6l12 12 M18 6L6 18",drag:"M9 6h.0
 code:"M8 7l-5 5 5 5 M16 7l5 5-5 5",quote:"M7 7h4v5H7z M13 7h4v5h-4z",div:"M4 12h16",call:"M4 5h16v14H4z M8 10h.01 M11 10h5 M11 14h5",
 bul:"M9 7h11 M9 12h11 M9 17h11 M5 7h.01 M5 12h.01 M5 17h.01",tbl:"M4 5h16v14H4z M4 10h16 M4 15h16 M10 5v14",emb:"M4 4h8v7H4z M14 13h6v7h-6z",
 star:"M12 4l2.5 5 5.5.8-4 3.9.9 5.5-4.9-2.6-4.9 2.6.9-5.5-4-3.9 5.5-.8z",tgl:"M9 6l6 6-6 6",ref:"M4 12a8 8 0 0114-5l2 2 M20 4v5h-5 M20 12a8 8 0 01-14 5l-2-2 M4 20v-5h5",
-share:"M12 4v11 M7 9l5-5 5 5 M5 15v5h14v-5",bolt:"M13 3L5 14h6l-1 7 8-11h-6z",formula:"M18 5H8l4 7-4 7h10",pie:"M12 3v9h9 M12 3a9 9 0 109 9"};
+share:"M12 4v11 M7 9l5-5 5 5 M5 15v5h14v-5",bolt:"M13 3L5 14h6l-1 7 8-11h-6z",formula:"M18 5H8l4 7-4 7h10",pie:"M12 3v9h9 M12 3a9 9 0 109 9",info:"M12 4a8 8 0 100 16 8 8 0 000-16z M12 11v5 M12 8h.01",lock:"M6 11h12v9H6z M8 11V8a4 4 0 018 0v3",side:"M4 5h16v14H4z M9 5v14"};
 const ic=(n,s=16)=>`<svg class="i" viewBox="0 0 24 24" width="${s}" height="${s}"><path d="${P[n]}"/></svg>`;
 const hyd=r=>r.querySelectorAll('i[data-ic]:not([data-d])').forEach(e=>{e.dataset.d=1;e.innerHTML=ic(e.dataset.ic,+e.dataset.s||16)});
 const T={md:{n:'Markdown',c:'#4da3f5',i:'md'},board:{n:'Board',c:'#ec4899',i:'board'},doc:{n:'Document',c:'#f59e0b',i:'doc'},db:{n:'Database',c:'#10b981',i:'db'},sql:{n:'SQL diagram',c:'#8b5cf6',i:'sql'}};
@@ -289,11 +398,14 @@ const NOTES=[
 {t:'md',n:'Auth token rotation',p:'Rotate refresh tokens on every use, keep a 30s grace',j:'zptah',w:'Nov 24',g:['auth','security']},
 {t:'board',n:'Retry flow whiteboard',p:'Exponential backoff with jitter, dead letter queue',j:'billing-api',w:'Nov 20',g:['retry']},
 {t:'db',n:'Vendor comparison',p:'6 rows - Price, Region, Support tier',j:'No project',w:'Nov 12',g:[]}];
-const st={screen:'browse',browser:'list',menu:false,cur:'list',sel:0,filter:'All'};
+const st={screen:'browse',browser:'list',menu:false,cur:'list',sel:0,filter:'All',pane:0,nrw:false,sbo:false,rev:false};
 const TREE=[{id:'work',n:'Work',c:14,o:1,k:[{id:'api',n:'API design',c:6},{id:'inc',n:'Incidents',c:4}]},{id:'per',n:'Personal',c:8},{id:'res',n:'Research',c:9,o:1,k:[{id:'dbs',n:'Databases',c:5}]},{id:'unf',n:'Unfiled',c:12,u:1}];
 const findF=(a,id)=>{for(const f of a){if(f.id===id)return f;if(f.k){const r=findF(f.k,id);if(r)return r}}};
 function tree(a,d){return a.map(f=>`<div class="nvr${f.s?' sel':''}" style="padding-left:${8+d*14}px" data-a="fold" data-id="${f.id}"><span class="chv${f.k?(f.o?' o':''):' e'}">${ic('chevr',12)}</span><i style="color:${f.s?'var(--ac)':'var(--mu)'}">${ic(f.u?'inbox':'folder',15)}</i>${f.n}<span class="n">${f.c}</span></div>`+(f.k&&f.o?tree(f.k,d+1):'')).join('')}
-function renderTree(){const f=findF(TREE,'api');f.s=st.screen==='browse'?0:1;document.getElementById('allrow').classList.toggle('sel',st.screen==='browse');const e=document.getElementById('tree');e.innerHTML=tree(TREE,0)}
+function renderTree(){const S=st.screen,f=findF(TREE,'api');f.s=['md','conflict','board','doc','db','sql'].includes(S)?1:0;
+document.getElementById('allrow').classList.toggle('sel',['browse','empty','loading','error','importerr','migerr'].includes(S));
+document.getElementById('trashrow').classList.toggle('sel',S==='trash');
+const e=document.getElementById('tree');e.innerHTML=S==='empty'?'<div class="nvr nof">No folders</div>':tree(TREE,0)}
 /* new menu */
 function renderPop(){const it=[['md','Markdown','Plain .md text, live preview','secondary-N'],['board','Board','Whiteboard, shapes, arrows, freehand',''],['doc','Document','Rich blocks, callouts, tables',''],['db','Database','Typed fields, table and board views, CSV import',''],['sql','SQL diagram','CREATE TABLE source with an ER diagram','']];
 document.getElementById('pop').innerHTML=it.map(x=>`<div class="pi" data-a="go" data-v="${x[0]}"><div class="ti" style="${tint(T[x[0]].c)}">${ic(x[0]==='md'?'md':T[x[0]].i,16)}</div><div class="tx"><b>${x[1]}</b><small>${x[2]}</small></div>${x[3]?`<kbd>${x[3]}</kbd>`:''}</div>`).join('')+
@@ -301,7 +413,7 @@ document.getElementById('pop').innerHTML=it.map(x=>`<div class="pi" data-a="go" 
 /* browse */
 function header(){const ch=['All','Markdown','Board','Document','Database','SQL'].map(c=>`<div class="fc${c===st.filter?' on':''}" data-a="filt" data-v="${c}">${c}</div>`).join('');
 return `<div class="hdr"><div class="bc">${ic('notes',14)}<b>All notes</b></div><div class="chips">${ch}</div><div class="sp"></div><button class="btn gh">${ic('sort',14)}Updated${ic('chevd',12)}</button><div class="seg"><button class="${st.browser==='list'?'on':''}" data-a="go" data-v="list">${ic('list',13)}List</button><button class="${st.browser==='grid'?'on':''}" data-a="go" data-v="grid">${ic('grid',13)}Grid</button></div></div>`}
-function row(x,i){const T0=T[x.t];return `<div class="nr${i===st.sel?' sel':''}" data-a="open" data-i="${i}" data-t="${x.t}"><div class="ti" style="${tint(T0.c)}">${ic(T0.i,14)}</div><div style="min-width:0"><div class="l1">${x.pin?`<i class="pin">${ic('pin',12)}</i>`:''}<b>${x.n}</b><span>${x.w}</span></div><div class="pv2">${x.p}</div><div class="l3"><span class="pj"><span class="dot" style="background:${PJ[x.j]}"></span>${x.j}</span>${x.g.slice(0,3).map(g=>`<span class="tg">#${g}</span>`).join('')}</div></div></div>`}
+function row(x,i,lk){const T0=T[x.t];return `<div class="nr${i===st.sel?' sel':''}" data-a="open" data-i="${i}" data-t="${x.t}"><div class="ti" style="${tint(T0.c)}">${ic(T0.i,14)}</div><div style="min-width:0"><div class="l1">${x.pin&&!lk?`<i class="pin">${ic('pin',12)}</i>`:''}<b>${x.n}</b>${lk?`<i class="lkg" title="Read-only">${ic('lock',11)}</i>`:''}<span>${x.w}</span></div><div class="pv2">${x.p}</div><div class="l3"><span class="pj"><span class="dot" style="background:${PJ[x.j]}"></span>${x.j}</span>${x.g.slice(0,3).map(g=>`<span class="tg">#${g}</span>`).join('')}</div></div></div>`}
 function thumb(t){const L=(y,w,c='rgba(235,235,235,.18)')=>`<rect x="16" y="${y}" width="${w}" height="5" rx="2.5" fill="${c}"/>`;
 const wrap=s=>`<svg viewBox="0 0 220 120">${s}</svg>`;
 if(t==='md')return wrap(`<rect x="16" y="14" width="90" height="8" rx="3" fill="#4da3f5" opacity=".7"/>`+L(34,180)+L(46,160)+L(58,172)+L(70,120)+`<rect x="16" y="86" width="188" height="22" rx="4" fill="rgba(235,235,235,.07)"/>`+L(94,100,'rgba(52,211,153,.5)'));
@@ -312,9 +424,17 @@ if(t==='db'){let s='<g stroke="rgba(235,235,235,.14)" fill="none"><rect x="14" y
 [['#4da3f5',36],['#8b5cf6',56],['#4da3f5',76],['#f87171',94]].forEach(r=>s+=`<rect x="86" y="${r[1]-2}" width="30" height="9" rx="4.5" fill="${r[0]}" opacity=".5"/>`);return wrap(s)}
 return wrap(`<g fill="none" stroke="rgba(235,235,235,.3)" stroke-width="1.5"><path d="M82 34H108V82H132 M62 60V86"/></g><g fill="rgba(235,235,235,.05)" stroke="rgba(235,235,235,.35)"><rect x="18" y="16" width="64" height="40" rx="4"/><rect x="132" y="14" width="70" height="40" rx="4"/><rect x="132" y="70" width="70" height="38" rx="4"/><rect x="30" y="76" width="64" height="32" rx="4"/></g><g fill="#8b5cf6" opacity=".7"><rect x="18" y="16" width="64" height="10" rx="4"/><rect x="132" y="14" width="70" height="10" rx="4"/><rect x="132" y="70" width="70" height="10" rx="4"/><rect x="30" y="76" width="64" height="10" rx="4"/></g>`)}
 function card(x,i){const T0=T[x.t];return `<div class="card" data-a="open" data-i="${i}" data-t="${x.t}"><div class="th">${thumb(x.t)}</div><div class="cb"><b>${x.n}</b><div class="m"><span style="${tint(T0.c)};border-radius:4px;padding:0 5px;display:inline-flex;gap:4px;align-items:center">${ic(T0.i,11)}${T0.n}</span>${x.pin?`<i class="pin">${ic('pin',11)}</i>`:''}</div><div class="m2"><span class="pj"><span class="dot" style="background:${PJ[x.j]}"></span>${x.j}</span><span style="margin-left:auto">${x.w}</span></div></div></div>`}
-function browse(){const fl=x=>st.filter==='All'||T[x.t].n.startsWith(st.filter);
-let b;if(st.browser==='list')b=`<div class="split"><div class="lcol">${NOTES.map((x,i)=>fl(x)?row(x,i):'').join('')}</div><div class="rpane">${mdNote('preview',{emb:1})}</div></div>`;else b=`<div class="grid">${NOTES.map((x,i)=>fl(x)?card(x,i):'').join('')}</div>`;
-return header()+b}
+function browse(o={}){const fl=x=>(!o.lock||x.t==='md')&&(st.filter==='All'||T[x.t].n.startsWith(st.filter));const nm=NOTES.filter(x=>x.t==='md').length;
+let b;if(st.browser==='list')b=`<div class="split${st.pane?' open':''}"><div class="lcol">${NOTES.map((x,i)=>fl(x)?row(x,i,o.lock):'').join('')}</div><div class="rpane">${mdNote('preview',{emb:1,lock:o.lock})}</div></div>`;else b=`<div class="grid">${NOTES.map((x,i)=>fl(x)?card(x,i):'').join('')}</div>`;
+return (o.lock?`<div class="mbn"><div class="r">${ic('warn',16)}<span>Notes could not be upgraded. Your notes are safe and shown read-only.</span><button class="btn wnb">Retry</button><button class="btn">Show backup</button></div><div class="d">Verification failed: ${nm} notes before, ${nm-1} after. Nothing was changed. Backup: zptah.db.pre-notes-v2-20261207-091532.bak</div></div>`:'')+header()+b}
+const empty=()=>header()+`<div class="emp"><div class="big">${ic('notes',26)}</div><b>No notes yet</b><p>Create a note or import Markdown files.</p><div class="btns"><button class="btn ac">${ic('plus',14)}New note</button><button class="btn">${ic('imp',14)}Import...</button></div></div>`;
+function loading(){const w=[62,48,70,55,66,44],sr=w.map(x=>`<div class="skr"><div class="sk" style="width:22px;height:22px;border-radius:6px"></div><div><div class="sk" style="height:12px;width:${x}%"></div><div class="sk" style="height:9px;width:92%;margin-top:9px"></div><div class="sk" style="height:9px;width:38%;margin-top:7px"></div></div></div>`).join('');
+const pw=[100,94,97,60,100,88,72].map(x=>`<div class="sk" style="height:10px;width:${x}%"></div>`).join('');
+return header()+`<div class="split"><div class="lcol">${sr}</div><div class="rpane"><div class="skp"><div class="sk" style="height:18px;width:30%"></div><div class="sk" style="height:26px;width:55%;margin-top:6px"></div><div class="sk" style="height:12px;width:40%;margin-bottom:14px"></div>${pw}</div></div></div>`}
+const errorv=()=>header()+`<div class="errw"><div class="errc"><div class="eh">${ic('warn',18)}Notes could not be loaded</div><code>database is locked (retrying stopped after 3 attempts)</code><div class="btns"><button class="btn ac">Retry</button><button class="btn">Copy details</button></div></div></div>`;
+function trash(){const it=[['md','Old retry notes','Draft of the retry policy before the whiteboard'],['doc','Draft pricing page','Plans, limits and the comparison table'],['db','Vendor shortlist','4 rows - Price, Region, Support tier'],['sql','Legacy billing schema','3 tables, 2 relations']];it.unshift(['board','Retry flow whiteboard','Exponential backoff with jitter, dead letter queue','Deleted just now']);
+return `<div class="hdr"><div class="bc">${ic('trash',14)}<b>Trash</b></div><span>- items are deleted forever after 30 days</span><div class="sp"></div><button class="btn gh dgh">Empty Trash</button></div><div class="trl">${it.map(x=>`<div class="trr"><div class="ti" style="${tint(T[x[0]].c)}">${ic(T[x[0]].i,14)}</div><div class="tx"><b>${x[1]}</b><span>${x[2]}</span></div><span class="dl">${x[3]||'Deleted 2d ago'}</span><button class="btn">${ic('undo',13)}Restore</button><button class="btn gh dgh">Delete forever</button></div>`).join('')}</div><div class="toast"><span>Moved 'Retry flow whiteboard' to Trash</span><button>Undo</button></div>`}
+const importDlg=()=>`<div class="scrim"><div class="dlg"><h3><i>${ic('warn',16)}</i>Import finished with problems</h3><p>12 of 14 files imported</p><div class="ff"><i>${ic('x',13)}</i><span class="mono">notes/huge.md</span><span>- larger than 1 MB</span></div><div class="ff"><i>${ic('x',13)}</i><span class="mono">notes/bad.md</span><span>- not valid UTF-8</span></div><div class="btns"><button class="btn">Copy report</button><button class="btn pri" data-a="go" data-v="list">Done</button></div></div></div>`;
 /* markdown note */
 const SRC=`<span class="h"># Rate limiting design</span>
 
@@ -338,15 +458,24 @@ const SRC=`<span class="h"># Rate limiting design</span>
 <span class="k">- [ ]</span> Review with platform`;
 const PV=`<h1>Rate limiting design</h1><h2>Goals</h2><ul><li>Protect the <b>API gateway</b> from bursts</li><li>Keep p99 overhead under 2 ms</li><li>Limits are per key, not per IP</li></ul><h2>Algorithm</h2><pre>const tokens = await redis.get(key)
 if (tokens &lt; 1) return "429"</pre><table><tr><th>Plan</th><th>Burst</th><th>Refill</th></tr><tr><td>Free</td><td>20</td><td>5/s</td></tr><tr><td>Pro</td><td>100</td><td>25/s</td></tr></table><div class="ck"><span class="cbx on">${ic('check',10)}</span>Draft limits</div><div class="ck"><span class="cbx"></span>Review with platform</div>`;
-function mdNote(mode,o={}){const T0=T.md;const m=(v,l)=>`<button class="${mode===v?'on':''}" data-a="mode" data-v="${v}">${l}</button>`;
-const ban=o.conf?`<div class="banner">${ic('warn',16)}<span>Mono Atlas changed this note while you were editing (rev 14 -> 15). Your unsaved changes were kept.</span><button class="btn">Review changes</button><button class="btn">Keep mine</button><button class="btn">Take theirs</button></div><div class="diff"><div class="dh">Yours vs Mono Atlas (rev 15)</div><div class="r">- | Free | 20    | 5/s    |</div><div class="a">+ | Free | 30    | 5/s    |</div><div class="x">  | Pro  | 100   | 25/s   |</div><div class="a">+ - Limits reset at 00:00 UTC</div></div>`:'';
-return `<div class="note" data-mode="${mode}"><div class="nh"><div class="row">${o.emb?'':`<button class="btn gh ic" data-a="back" title="Back">${ic('back',15)}</button><div class="bc" style="display:flex;gap:6px;color:var(--mu)">Work<span style="color:var(--ph)">/</span>API design<span style="color:var(--ph)">/</span><span style="color:var(--tx)">Rate limiting design</span></div>`}<span class="badge" style="${tint(T0.c)}">${ic('md',12)}Markdown</span><div class="sp"></div><button class="btn pri">${ic('chat',14)}Add to chat</button><button class="btn ic" title="Pin"><i class="pin" style="display:flex">${ic('pin',14)}</i></button><button class="btn ic" title="More">${ic('more',14)}</button></div>
-<input class="ttl" value="Rate limiting design" spellcheck="false"><div class="meta"><span class="pjchip"><span class="dot" style="background:var(--vi)"></span>billing-api${ic('chevd',11)}</span><span class="mono" style="font-size:11px">@note/rate-limiting-design</span><i class="sep"></i>${o.conf?'<span style="color:var(--wn)">Unsaved changes</span>':'<span style="color:var(--ok)">Saved - rev 14</span>'}<i class="sep"></i><span>Updated 3m ago</span></div>
-<div class="tags"><span class="tg">#api</span><span class="tg">#infra</span><span class="tg">#design</span><span class="add">Add tag...</span></div></div>
+const HD={md:{ti:'Rate limiting design',pj:'billing-api',tg:['api','infra','design'],rev:14,up:'3m ago'},board:{ti:'Gateway architecture sketch',pj:'zptah',tg:['diagram','api','gateway'],rev:22,up:'5s ago'},doc:{ti:'Q1 launch plan',pj:'website',tg:['planning','launch','beta'],rev:31,up:'2d ago'},db:{ti:'Launch tracker',pj:'website',tg:['launch','tracker','beta'],rev:8,up:'4h ago'},sql:{ti:'Workspace schema',pj:'zptah',tg:['schema','postgres','er'],rev:6,up:'2d ago'}};
+function uh(t,o={}){const h=HD[t],T0=T[t],c=o.c,sep=`<span style="color:var(--ph)">/</span>`;
+const back=o.emb?`<button class="btn gh ic nbk" data-a="npback" title="Back to list">${ic('back',15)}</button>`:`<button class="btn gh ic" data-a="back" title="Back">${ic('back',15)}</button>`;
+const bc=o.emb?'':`<div class="bcn">Work${sep}API design${c?sep:''}</div>`;
+const badge=`<span class="badge" style="${tint(T0.c)}">${ic(T0.i,12)}${T0.n}</span>`;
+const title=`<input class="ttl" value="${h.ti}" spellcheck="false"${o.lock?' readonly':''}>`;
+const pj=`<span class="pjchip"><span class="dot" style="background:${PJ[h.pj]}"></span>${h.pj}${ic('chevd',11)}</span>`;
+const tags=c?`<span class="tg cmp">${ic('hash',11)}${h.tg.length} tags</span>`:`<div class="tags2">${h.tg.map(g=>`<span class="tg">#${g}</span>`).join('')}<span class="add">Add tag...</span></div>`;
+const sv=`<div class="sv">${o.lock?'<span style="color:var(--mu)">Read-only</span>':o.conf?'<span style="color:var(--wn)">Unsaved changes</span>':`<span style="color:var(--ok)">Saved - rev ${h.rev}</span>`}<i class="sep"></i><span class="hide-nr">Updated ${h.up}</span></div>`;
+const act=`<button class="btn pri">${ic('chat',14)}Add to chat</button>${o.lock?'':`<button class="btn ic" title="Pin"><i class="pin" style="display:flex">${ic('pin',14)}</i></button>`}<button class="btn ic" title="More">${ic('more',14)}</button>`;
+if(c)return `<div class="uh c">${back}${bc}${badge}${title}${pj}${tags}${sv}${act}</div>`;
+return `<div class="uh${o.nb?' nb':''}"><div class="r1">${back}${bc}${badge}<div class="sp"></div>${sv}${act}</div><div class="r2">${title}${pj}${tags}</div></div>`}
+function mdNote(mode,o={}){const m=(v,l)=>o.lock&&v!=='preview'?`<button style="opacity:.35;cursor:not-allowed" disabled>${l}</button>`:`<button class="${mode===v?'on':''}" data-a="mode" data-v="${v}">${l}</button>`;
+const hk=`<div class="hk"><div class="r">| Free | 20    | 5/s    |</div><div class="a"><span>| Free | 30    | 5/s    |</span><button class="btn">Use theirs</button></div></div><div class="hk"><div class="x" style="color:var(--ph)">(no such line)</div><div class="a"><span>- Limits reset at 00:00 UTC</span><button class="btn">Use theirs</button></div></div>`;
+const ban=o.conf?`<div class="banner">${ic('warn',16)}<span>Mono Atlas changed this note while you were editing (rev 14 -> 15). Your unsaved changes were kept.</span><button class="btn" data-a="rev">Review changes</button><button class="btn">Keep mine</button><button class="btn">Take theirs</button></div><div class="hint">Autosave is paused until you choose. Keep mine and Take theirs can be undone.</div>`+(st.rev?`<div class="sbs"><div class="sbh"><span>Yours</span><span>Mono Atlas (rev 15)</span></div>${hk}</div>`:`<div class="diff"><div class="dh">Mono Atlas changes since you opened (rev 14 -> 15)</div><div class="r">- | Free | 20    | 5/s    |</div><div class="a">+ | Free | 30    | 5/s    |</div><div class="x">  | Pro  | 100   | 25/s   |</div><div class="a">+ - Limits reset at 00:00 UTC</div></div>`):'';
+return `<div class="note" data-mode="${mode}">${uh('md',{emb:o.emb,conf:o.conf,lock:o.lock,nb:1})}
 <div class="mbar"><div class="seg">${m('edit','Edit')}${m('split','Split')}${m('preview','Preview')}</div><div class="sp"></div></div>${ban}
 <div class="ed" style="${o.conf?'margin-top:10px;border-top:1px solid var(--bd)':''}"><div class="src">${o.conf?SRC.replace('| Free | 20    | 5/s    |','<span class="yl">| Free | 20    | 5/s    |</span>'):SRC}</div><div class="pvw">${PV}</div></div></div>`}
-/* generic note header for other types */
-function nhead(t,title,extra=''){const T0=T[t];return `<div class="hdr"><button class="btn gh ic" data-a="back">${ic('back',15)}</button><div class="bc">Work<span style="color:var(--ph)">/</span>API design<span style="color:var(--ph)">/</span><b>${title}</b></div><span class="badge" style="${tint(T0.c)}">${ic(T0.i,12)}${T0.n}</span>${extra?'':'<span style="color:var(--ok)">Saved</span>'}<div class="sp"></div>${extra}<button class="btn pri">${ic('chat',14)}Add to chat</button><button class="btn ic">${ic('pin',14)}</button><button class="btn ic">${ic('more',14)}</button></div>`}
 /* board */
 let sd=7;const rn=()=>{sd=(sd*9301+49297)%233280;return sd/233280*5-2.5};
 const wob=(x,y,w,h,f='none',s='#ebebeb')=>{const r=rn;return `<path d="M${x+r()},${y+r()} Q${x+w/2},${y+r()} ${x+w+r()},${y+r()} Q${x+w+r()},${y+h/2} ${x+w+r()},${y+h+r()} Q${x+w/2},${y+h+r()} ${x+r()},${y+h+r()} Q${x+r()},${y+h/2} ${x+r()},${y+r()}Z" fill="${f}" stroke="${s}" stroke-width="2" stroke-linejoin="round"/>`};
@@ -356,7 +485,7 @@ function board(){sd=7;const hs=[[560,190],[655,190],[750,190],[560,230],[750,230
 const sw=['#ebebeb','#f87171','#34d399','#4da3f5','#fbbf24'].map((c,i)=>`<s style="background:${c}" class="${i?'':'on'}"></s>`).join('');
 const bg=['transparent','rgba(248,113,113,.4)','rgba(52,211,153,.4)','rgba(77,163,245,.4)','rgba(251,191,36,.4)'].map((c,i)=>`<s style="background:${c}" class="${i===3?'on':''}"></s>`).join('');
 const tl=[['cursor',0],['hand',0],['rect',1],['dia',0],['ell',0],['arrow',0],['line',0],['pen',0],['type',0],['img',0],['eras',0]];
-return nhead('board','Gateway architecture sketch')+`<div class="cv"><svg class="bd" viewBox="-130 0 1030 600" preserveAspectRatio="xMidYMid meet">
+return uh('board',{c:1})+`<div class="cv"><svg class="bd" viewBox="-130 0 1030 600" preserveAspectRatio="xMidYMid meet">
 ${wob(100,200,150,70,'rgba(235,235,235,.05)')}${txt(175,243,'Client')}
 ${wob(340,200,170,70,'rgba(77,163,245,.14)','#4da3f5')}${txt(425,243,'API gateway','#9ccbfa')}
 ${wob(560,200,190,70,'rgba(77,163,245,.14)','#4da3f5')}${txt(655,243,'Rate limiter','#9ccbfa')}
@@ -372,7 +501,7 @@ ${txt(715,330,'INCR + TTL','#ebebeb',15)}${txt(470,340,'429',  '#fca5a5',17)}
 /* document */
 function doc(){const dh=`<div class="dh"><i>${ic('plus',14)}</i><i>${ic('drag',14)}</i></div>`;
 const sl=[['type','Text'],['type','Heading 1'],['type','Heading 2'],['cbx','To-do'],['bul','Bullet list'],['call','Callout'],['tbl','Table']];
-return nhead('doc','Q1 launch plan')+`<div class="dscroll"><div class="page"><div class="emoji">${ic('star',30)}</div><div class="dh1">Q1 launch plan</div>
+return uh('doc')+`<div class="dscroll"><div class="page"><div class="emoji">${ic('star',30)}</div>
 <div class="blk h1b">${dh}Goals for the quarter</div>
 <div class="blk hv">${dh}We ship the <b>public beta</b> by week 6. See the <a>rollout checklist</a> and run <code>zptah doctor</code> before every release candidate.</div>
 <div class="blk"><div class="call"><span class="ci">${ic('bolt',16)}</span><div><b>Heads up:</b> the rate limiter must be live before the beta invite wave.</div></div></div>
@@ -386,42 +515,50 @@ const ST={'Backlog':'#9a9a9a','In progress':'#4da3f5','In review':'#8b5cf6','Blo
 const ROWS=[['Freeze API surface','In progress','Mona','Dec 9',5,0,'zptah.app/api'],['Write migration guide','Backlog','Atlas','Dec 10',3,0,'zptah.app/docs'],['Pricing page copy','In review','Lin','Dec 12',2,0,'zptah.app/pricing'],['Beta invite emails','In progress','Atlas','Dec 14',8,0,'zptah.app/beta'],['Status page setup','Blocked','Omar','Dec 16',1,0,'status.zptah.app'],['Load test report','In review','Mona','Dec 18',5,0,'zptah.app/perf'],['Telemetry opt-in','Backlog','Lin','Dec 21',6,0,'zptah.app/privacy'],['Launch retro','Backlog','Omar','Dec 28',4,0,'zptah.app/retro']];
 function dbv(){const th=[['type','Name'],['sel','Status'],['type','Owner'],['today','Due'],['hash','Estimate'],['cbx','Done'],['link','Link']];
 const ft=[['type','Text'],['hash','Number'],['sel','Select'],['multi','Multi-select'],['today','Date'],['cbx','Checkbox'],['link','URL'],['ref','Relation'],['formula','Formula']];
-return nhead('db','Launch tracker')+`<div class="dbt"><h2>Launch tracker</h2></div><div class="vt"><div class="t on">${ic('tbl',14)}Table</div><div class="t">${ic('board',14)}Board</div><div class="t">${ic('list',14)}List</div><div class="t" style="color:var(--ph)">${ic('plus',13)}View</div></div>
+return uh('db')+`<div class="vt"><div class="t on">${ic('tbl',14)}Table</div><div class="t">${ic('board',14)}Board</div><div class="t">${ic('list',14)}List</div><div class="t" style="color:var(--ph)">${ic('plus',13)}View</div></div>
 <div class="tools"><span class="fch">${ic('filter',13)}Done is unchecked</span><span class="fch" style="background:var(--chip);color:var(--tx2);border-color:var(--bd)">${ic('sort',13)}Due ascending</span><div class="sp"></div><div class="srch" style="width:150px">${ic('search',13)}<span>Search</span></div><button class="btn">${ic('imp',14)}Import CSV</button><button class="btn ac">${ic('plus',14)}New</button></div>
 <div class="twrap"><div class="tr h">${th.map((h,i)=>`<div class="${i===4?'num':''}">${ic(h[0],13)}${h[1]}</div>`).join('')}<div style="justify-content:center;color:var(--tx);background:var(--hov)">${ic('plus',14)}</div></div>
 ${ROWS.map(r=>`<div class="tr"><div style="color:var(--tx);font-weight:500">${r[0]}</div><div><span class="pill" style="background:${ST[r[1]]}26;color:${ST[r[1]]}"><span class="dot" style="background:${ST[r[1]]};width:6px;height:6px;border-radius:50%"></span>${r[1]}</span></div><div><span class="av" style="width:16px;height:16px;font-size:8px">${r[2][0]}</span>${r[2]}</div><div>${r[3]}</div><div class="num">${r[4]}</div><div><span class="cbx${r[5]?' on':''}">${r[5]?ic('check',10):''}</span></div><div class="lk">${r[6]}</div><div></div></div>`).join('')}
 <div class="tr f"><div>Count <b>8</b></div><div></div><div></div><div></div><div class="num">Sum <b>34</b></div><div></div><div></div><div></div></div>
 <div class="ftd"><div class="sh">Field type</div>${ft.map(f=>`<div class="pi${f[1]==='Relation'||f[1]==='Formula'?' dis':''}"><i>${ic(f[0],14)}</i><b style="font-weight:500">${f[1]}</b>${f[1]==='Relation'||f[1]==='Formula'?'<span class="later">later</span>':''}</div>`).join('')}</div></div>`}
 /* sql */
-const SQL=['-- zptah workspace schema','','CREATE TABLE orgs (','  id uuid PRIMARY KEY,','  name text NOT NULL,','  created_at timestamptz',');','','CREATE TABLE users (','  id uuid PRIMARY KEY,','  email citext NOT NULL,','  name text,','  org_id uuid REFERENCES orgs (id)',');','','CREATE TABLE projects (','  id uuid PRIMARY KEY,','  org_id uuid NOT NULL REFERENCES orgs (id),','  name text NOT NULL',');','','CREATE TABLE memberships (','  user_id uuid REFERENCES users (id),','  org_id uuid REFERENCES orgs (id),','  role text NOT NULL,','  PRIMARY KEY (user_id, org_id)',');'];
-function hl(l){if(/^\s*--/.test(l))return `<span class="cm">${l}</span>`;return l.replace(/\b(CREATE TABLE|PRIMARY KEY|REFERENCES|NOT NULL)\b/g,'<span class="kw">$1</span>').replace(/\b(uuid|text|timestamptz|citext)\b/g,'<span class="ty">$1</span>').replace(/^(<span class="kw">CREATE TABLE<\/span> )(\w+)/,'$1<span class="tb2">$2</span>')}
-function sqlv(){const lines=SQL,wi=lines.findIndex(l=>l.includes('citext'));
-const TB=[{n:'orgs',x:40,y:40,r:[['id','uuid','PK'],['name','text',''],['created_at','timestamptz','']]},{n:'users',x:360,y:40,r:[['id','uuid','PK'],['email','citext','','?'],['name','text',''],['org_id','uuid','FK']]},{n:'projects',x:40,y:290,r:[['id','uuid','PK'],['org_id','uuid','FK'],['name','text','']]},{n:'memberships',x:360,y:290,r:[['user_id','uuid','PK FK'],['org_id','uuid','PK FK'],['role','text','']]}];
-const card=t=>{const h=28+t.r.length*22;return `<g><rect x="${t.x}" y="${t.y}" width="200" height="${h}" rx="7" fill="#141414" stroke="rgba(235,235,235,.18)"/><path d="M${t.x},${t.y+28}V${t.y+7}a7,7 0 017-7H${t.x+193}a7,7 0 017,7V${t.y+28}Z" fill="rgba(139,92,246,.22)"/><text x="${t.x+12}" y="${t.y+18}" fill="#ebebeb" font-size="12" font-weight="600">${t.n}</text>`+t.r.map((r,i)=>{const y=t.y+28+i*22+15;return `<text x="${t.x+12}" y="${y}" fill="#ebebeb" fill-opacity=".85" font-size="11" font-family="var(--mono)">${r[0]}</text><text x="${t.x+96}" y="${y}" fill="#f59e0b" fill-opacity=".85" font-size="10.5" font-family="var(--mono)">${r[1]}</text>`+(r[3]?`<circle cx="${t.x+96+r[1].length*6.4+10}" cy="${y-3.5}" r="6" fill="rgba(251,191,36,.18)" stroke="#fbbf24" stroke-width="1"/><text x="${t.x+96+r[1].length*6.4+10}" y="${y}" text-anchor="middle" fill="#fbbf24" font-size="9" font-weight="700">?</text>`:'')+(r[2]?`<text x="${t.x+190}" y="${y}" text-anchor="end" fill="${r[2]==='PK'?'#fbbf24':r[2]==='FK'?'#4da3f5':'#fbbf24'}" font-size="9.5" font-weight="700">${r[2]}</text>`:'')}).join('')+`</g>`};
+const SQL=['-- zptah workspace schema','','CREATE TABLE orgs (','  id uuid PRIMARY KEY,','  name text NOT NULL,','  created_at timestamptz',');','','CREATE TABLE users (','  id uuid PRIMARY KEY,','  email citext NOT NULL,','  name text,','  org_id uuid REFERENCES orgs (id)',');','','CREATE TABLE projects (','  id uuid PRIMARY KEY,','  org_id uuid NOT NULL REFERENCES orgs (id),','  price money_cents,','  name text NOT NULL',');','','CREATE TABLE memberships (','  user_id uuid REFERENCES users (id),','  org_id uuid REFERENCES orgs (id),','  role text NOT NULL,','  PRIMARY KEY (user_id, org_id)',');','','CREATE TABLE audit_log (','  id uuid PRIMARY KEY,','  at timestamptz;'];
+function hl(l){if(/^\s*--/.test(l))return `<span class="cm">${l}</span>`;return l.replace(/\b(CREATE TABLE|PRIMARY KEY|REFERENCES|NOT NULL)\b/g,'<span class="kw">$1</span>').replace(/\b(uuid|text|timestamptz|citext|money_cents)\b/g,'<span class="ty">$1</span>').replace(/^(<span class="kw">CREATE TABLE<\/span> )(\w+)/,'$1<span class="tb2">$2</span>')}
+function sqlv(){const lines=SQL,ni=lines.findIndex(l=>l.includes('money_cents')),ei=lines.findIndex(l=>l.includes('at timestamptz;'));
+const TB=[{n:'orgs',x:40,y:40,r:[['id','uuid','PK'],['name','text',''],['created_at','timestamptz','']]},{n:'users',x:360,y:40,r:[['id','uuid','PK'],['email','citext',''],['name','text',''],['org_id','uuid','FK']]},{n:'projects',x:40,y:290,r:[['id','uuid','PK'],['org_id','uuid','FK'],['price','money_cents','','custom'],['name','text','']]},{n:'memberships',x:360,y:290,r:[['user_id','uuid','PK FK'],['org_id','uuid','PK FK'],['role','text','']]}];
+const card=t=>{const h=28+t.r.length*22;return `<g><rect x="${t.x}" y="${t.y}" width="200" height="${h}" rx="7" fill="#141414" stroke="rgba(235,235,235,.18)"/><path d="M${t.x},${t.y+28}V${t.y+7}a7,7 0 017-7H${t.x+193}a7,7 0 017,7V${t.y+28}Z" fill="rgba(139,92,246,.22)"/><text x="${t.x+12}" y="${t.y+18}" fill="#ebebeb" font-size="12" font-weight="600">${t.n}</text>`+t.r.map((r,i)=>{const y=t.y+28+i*22+15;return `<text x="${t.x+12}" y="${y}" fill="#ebebeb" fill-opacity=".85" font-size="11" font-family="var(--mono)">${r[0]}</text><text x="${t.x+96}" y="${y}" fill="#f59e0b" fill-opacity=".85" font-size="10.5" font-family="var(--mono)">${r[1]}</text>`+(r[3]?`<rect x="${t.x+170}" y="${y-9}" width="26" height="12" rx="6" fill="rgba(235,235,235,.07)" stroke="rgba(235,235,235,.18)"/><text x="${t.x+183}" y="${y-0.5}" text-anchor="middle" fill="rgba(235,235,235,.5)" font-size="7.5">custom</text>`:'')+(r[2]?`<text x="${t.x+190}" y="${y}" text-anchor="end" fill="${r[2]==='PK'?'#fbbf24':r[2]==='FK'?'#4da3f5':'#fbbf24'}" font-size="9.5" font-weight="700">${r[2]}</text>`:'')}).join('')+`</g>`};
 const crow=(x,y,dx,dy)=>{const px=-dy,py=dx,bx=x+dx*12,by=y+dy*12;return `M${bx},${by}L${x+px*7},${y+py*7}M${bx},${by}L${x-px*7},${y-py*7}M${bx},${by}L${x},${y}`};
 const bar=(x,y,dx,dy)=>{const px=-dy,py=dx,cx=x+dx*9,cy=y+dy*9;return `M${cx+px*7},${cy+py*7}L${cx-px*7},${cy-py*7}`};
 const E=[['M80,134V290',[80,134,0,1],[80,290,0,-1]],['M360,351H290V84H240',[240,84,1,0],[360,351,-1,0]],['M360,145H330V74H240',[240,74,1,0],[360,145,-1,0]],['M440,290V156',[440,156,0,1],[440,290,0,-1]]];
 const edges=E.map(e=>`<path d="${e[0]} ${bar(...e[1])} ${crow(...e[2])}" fill="none" stroke="#4da3f5" stroke-opacity=".75" stroke-width="1.5" stroke-linejoin="round"/>`).join('');
-return nhead('sql','Workspace schema',`<div class="sel2">PostgreSQL${ic('chevd',12)}</div><button class="btn ic" title="Auto layout">${ic('ref',14)}</button><button class="btn ic" title="Fit">${ic('fit',14)}</button><button class="btn">${ic('exp',14)}Export SVG</button><button class="btn">${ic('exp',14)}Export .sql</button>`)+
-`<div class="sqw"><div class="sqe">${lines.map((l,i)=>`<div><span class="ln">${i+1}</span><span class="${i===wi?'wr':''}">${hl(l)}</span></div>`).join('')}</div><div class="sqc"><div class="cv"><svg class="bd" viewBox="0 0 620 470" preserveAspectRatio="xMidYMid meet" font-family="var(--ui)">${edges}${TB.map(card).join('')}</svg></div><div class="stat"><span class="okk">${ic('check',13)}4 tables, 4 relations - parsed OK</span><span class="wn">${ic('warn',13)}line ${wi+1}: unknown type 'citext' kept as written</span></div></div></div>`}
+return uh('sql',{c:1})+`<div class="sqtb"><div class="sel2">PostgreSQL${ic('chevd',12)}</div><button class="btn ic" title="Auto layout">${ic('ref',14)}</button><button class="btn ic" title="Fit">${ic('fit',14)}</button><div class="sp"></div><button class="btn">${ic('exp',14)}Export SVG</button><button class="btn">${ic('exp',14)}Export .sql</button></div>`+
+`<div class="sqw"><div class="sqe">${lines.map((l,i)=>`<div><span class="ln">${i+1}</span><span class="${i===ei?'sq':i===ni?'nt':''}">${hl(l)}</span></div>`).join('')}</div><div class="sqc"><div class="cv"><svg class="bd" viewBox="0 0 620 470" preserveAspectRatio="xMidYMid meet" font-family="var(--ui)">${edges}${TB.map(card).join('')}</svg></div><div class="stat"><span>4 tables, 4 relations - 1 error, 1 note</span><span class="inf">${ic('info',13)}line ${ni+1}: custom type 'money_cents' kept as written</span><span class="err">${ic('warn',13)}line ${ei+1}: expected ')' after column list - statement skipped, other tables still shown</span></div></div></div>`}
 /* render */
-const SCR={browse,md:()=>mdNote('split'),conflict:()=>mdNote('split',{conf:1}),board,doc,db:dbv,sql:sqlv};
-function render(){const m=document.getElementById('main');m.innerHTML=SCR[st.screen]();hyd(m);
+const SCR={browse,md:()=>mdNote('split'),conflict:()=>mdNote('split',{conf:1}),board,doc,db:dbv,sql:sqlv,empty,loading,error:errorv,trash,importerr:()=>browse(),migerr:()=>browse({lock:1})};
+function render(){const m=document.getElementById('main'),S=st.screen;m.innerHTML=SCR[S]();hyd(m);
 renderTree();hyd(document.getElementById('tree'));document.getElementById('pop').classList.toggle('on',st.menu);
+document.querySelector('.win').classList.toggle('nrw',st.nrw);document.getElementById('ns').classList.toggle('open',st.sbo);
+document.querySelectorAll('.nsc .n').forEach(e=>{if(e.dataset.o===undefined)e.dataset.o=e.textContent;e.textContent=S==='empty'?'0':(S==='trash'&&e.closest('#trashrow')?'5':e.dataset.o)});
+const lk=S==='migerr';const nm=NOTES.filter(x=>x.t==='md').length;if(lk){document.getElementById('allrow').querySelector('.n').textContent=nm;document.getElementById('tree').innerHTML='<div class="nvr nof">Available after the upgrade</div>'}['pinrow','trashrow'].forEach(i=>document.getElementById(i).style.display=lk?'none':'');document.querySelectorAll('.nsc .sec~.nvr .n').forEach(e=>{if(e.closest('#tree'))return;e.style.visibility=lk?'hidden':''});document.getElementById('newb').classList.toggle('dis',lk);document.getElementById('newb').disabled=lk;document.getElementById('minipl').classList.toggle('dis',lk);
+const md=document.getElementById('modal');md.innerHTML=S==='importerr'?importDlg():'';hyd(md);
 document.querySelectorAll('#strip button').forEach(b=>b.classList.toggle('on',b.dataset.v===st.cur))}
-function go(v){if(v==='list'||v==='grid'){st.browser=v;st.screen='browse';st.menu=false;st.cur=v}else if(v==='new'){st.screen='browse';st.menu=true;st.cur='new'}else{st.screen=v;st.menu=false;st.cur=v}render()}
-const SB=[['list','List'],['grid','Grid'],['new','New menu'],['md','Markdown note'],['board','Board'],['doc','Document'],['db','Database'],['sql','SQL diagram'],['conflict','Conflict']];
+function go(v,keep){if(!keep)st.nrw=(v==='narrow');st.menu=false;st.pane=0;st.sbo=false;if(v==='narrow')v='list';
+if(v==='list'||v==='grid'){st.browser=v;st.screen='browse';st.cur=st.nrw?'narrow':v}else if(v==='new'){st.screen='browse';st.menu=true;st.cur='new'}else{st.screen=v;st.cur=v}render()}
+const SB=[['list','List'],['grid','Grid'],['new','New menu'],['md','Markdown note'],['board','Board'],['doc','Document'],['db','Database'],['sql','SQL diagram'],['conflict','Conflict'],['empty','Empty'],['loading','Loading'],['error','Load error'],['trash','Trash'],['importerr','Import error'],['migerr','Migration error'],['narrow','Narrow window']];
 document.getElementById('strip').insertAdjacentHTML('beforeend',SB.map(b=>`<button data-v="${b[0]}" data-a="go">${b[1]}</button>`).join('')+'<span class="note2">Shows the final state after all 4 phases</span>');
 document.addEventListener('click',e=>{const a=e.target.closest('[data-a]');if(!a)return;const k=a.dataset.a;
-if(k==='go'){go(a.dataset.v==='md'&&a.closest('#pop')?'md':a.dataset.v)}
+if(k==='go'){go(a.dataset.v==='md'&&a.closest('#pop')?'md':a.dataset.v,!a.closest('#strip'))}
 else if(k==='menu'){st.menu=!st.menu;st.screen='browse';st.cur=st.menu?'new':st.browser;render()}
-else if(k==='back'){go(st.browser)}
-else if(k==='open'){const i=+a.dataset.i,t=a.dataset.t;if(t==='md'&&st.browser==='list'){st.sel=i;render()}else go(t==='md'?'md':t)}
+else if(k==='back'){go(st.browser,true)}
+else if(k==='npback'){st.pane=0;render()}
+else if(k==='sbt'){st.sbo=!st.sbo;render()}
+else if(k==='rev'){st.rev=!st.rev;render()}
+else if(k==='open'){const i=+a.dataset.i,t=a.dataset.t;if(t==='md'&&st.browser==='list'){st.sel=i;st.pane=1;render()}else go(t==='md'?'md':t,true)}
 else if(k==='fold'){const f=findF(TREE,a.dataset.id);if(f.k){f.o=!f.o;renderTree();hyd(document.getElementById('tree'))}}
 else if(k==='filt'){st.filter=a.dataset.v;render()}
 else if(k==='mode'){const n=a.closest('.note');n.dataset.mode=a.dataset.v;a.parentNode.querySelectorAll('button').forEach(b=>b.classList.toggle('on',b===a))}});
 renderTree();renderPop();hyd(document);render();
-if(SCR[location.hash.slice(1)]||['list','grid','new'].includes(location.hash.slice(1)))go(location.hash.slice(1));
+{const h=location.hash.slice(1);if(h==='conflict-review'){st.rev=true;go('conflict')}else if(SCR[h]||['list','grid','new','narrow'].includes(h))go(h)}
 </script>
 </body>
 </html>
