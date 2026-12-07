@@ -59,6 +59,7 @@ pub(super) const APP_METHODS: &[&str] = &[
     "commands.list",
     "commands.run",
     "accounts.usage",
+    "host.health",
     "session.configure",
     "project.changes",
     "project.worktrees",

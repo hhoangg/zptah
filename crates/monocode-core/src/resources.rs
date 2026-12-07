@@ -133,6 +133,23 @@ pub fn identity(_pid: u32) -> Option<String> {
     None
 }
 
+/// The kernel's memory pressure level (1 normal, 2 warning, 4 critical).
+#[cfg(target_os = "macos")]
+pub(crate) fn kernel_memory_pressure() -> Option<u32> {
+    let mut pressure: u32 = 0;
+    let mut length = std::mem::size_of_val(&pressure);
+    let ok = unsafe {
+        libc::sysctlbyname(
+            c"kern.memorystatus_vm_pressure_level".as_ptr(),
+            &mut pressure as *mut _ as *mut _,
+            &mut length,
+            std::ptr::null_mut(),
+            0,
+        )
+    } == 0;
+    ok.then_some(pressure)
+}
+
 /// System CPU since the previous call, and the kernel's memory pressure level.
 pub fn usage() -> Usage {
     #[cfg(target_os = "macos")]
@@ -165,22 +182,179 @@ pub fn usage() -> Usage {
             }
             *previous = Some(ticks);
         }
-        let mut pressure: u32 = 0;
-        let mut length = std::mem::size_of_val(&pressure);
-        let ok = libc::sysctlbyname(
-            c"kern.memorystatus_vm_pressure_level".as_ptr(),
-            &mut pressure as *mut _ as *mut _,
-            &mut length,
-            std::ptr::null_mut(),
-            0,
-        ) == 0;
+        let memory_pressure = kernel_memory_pressure();
         Usage {
             cpu_percent,
-            memory_pressure: ok.then_some(pressure),
+            memory_pressure,
         }
     }
     #[cfg(not(target_os = "macos"))]
     Usage::default()
+}
+
+/// Total and busy CPU ticks since boot, to turn two readings into a percentage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CpuTicks {
+    pub total: u64,
+    pub idle: u64,
+}
+
+/// Busy share of the time between two readings, 0 to 100.
+pub(crate) fn cpu_percent_between(before: CpuTicks, now: CpuTicks) -> Option<f64> {
+    let total = now.total.checked_sub(before.total).filter(|t| *t > 0)?;
+    let idle = now.idle.saturating_sub(before.idle).min(total);
+    Some(100.0 * (total - idle) as f64 / total as f64)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn cpu_ticks() -> Option<CpuTicks> {
+    unsafe {
+        use std::sync::OnceLock;
+        static HOST: OnceLock<u32> = OnceLock::new();
+        let host = *HOST.get_or_init(|| mach_host_self());
+        let mut ticks = [0u32; 4];
+        let mut count = 4;
+        (libc::host_statistics(
+            host,
+            libc::HOST_CPU_LOAD_INFO,
+            ticks.as_mut_ptr() as *mut i32,
+            &mut count,
+        ) == 0)
+            .then(|| CpuTicks {
+                total: ticks.iter().map(|t| *t as u64).sum(),
+                idle: ticks[2] as u64,
+            })
+    }
+}
+#[cfg(target_os = "linux")]
+pub(crate) fn cpu_ticks() -> Option<CpuTicks> {
+    parse_proc_stat(&std::fs::read_to_string("/proc/stat").ok()?)
+}
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub(crate) fn cpu_ticks() -> Option<CpuTicks> {
+    None
+}
+
+/// The aggregate `cpu` line of /proc/stat: user nice system idle iowait irq softirq steal.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn parse_proc_stat(text: &str) -> Option<CpuTicks> {
+    let line = text.lines().find(|line| line.starts_with("cpu "))?;
+    let fields: Vec<u64> = line
+        .split_whitespace()
+        .skip(1)
+        .take(8)
+        .map(|field| field.parse().ok())
+        .collect::<Option<_>>()?;
+    (fields.len() >= 5).then(|| CpuTicks {
+        total: fields.iter().sum(),
+        idle: fields[3] + fields[4],
+    })
+}
+
+/// Memory in use out of what the machine has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Memory {
+    pub used_bytes: u64,
+    pub total_bytes: u64,
+}
+
+/// /proc/meminfo: used is total minus what is available without swapping.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn parse_meminfo(text: &str) -> Option<Memory> {
+    let kilobytes = |key: &str| -> Option<u64> {
+        let line = text.lines().find(|line| line.starts_with(key))?;
+        line.split_whitespace().nth(1)?.parse::<u64>().ok()
+    };
+    let total = kilobytes("MemTotal:")?.saturating_mul(1024);
+    let available = kilobytes("MemAvailable:")?.saturating_mul(1024);
+    (total > 0).then(|| Memory {
+        used_bytes: total.saturating_sub(available),
+        total_bytes: total,
+    })
+}
+
+/// `vm_stat` output: used is active, wired and compressed pages, as Activity Monitor counts it.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn parse_vm_stat(text: &str, total_bytes: u64) -> Option<Memory> {
+    let page = text
+        .lines()
+        .next()?
+        .split("page size of ")
+        .nth(1)?
+        .split_whitespace()
+        .next()?
+        .parse::<u64>()
+        .ok()?;
+    let pages = |key: &str| -> u64 {
+        text.lines()
+            .find(|line| line.starts_with(key))
+            .and_then(|line| line.split(':').nth(1))
+            .and_then(|value| value.trim().trim_end_matches('.').parse().ok())
+            .unwrap_or(0)
+    };
+    let used = pages("Pages active")
+        .saturating_add(pages("Pages wired down"))
+        .saturating_add(pages("Pages occupied by compressor"));
+    (total_bytes > 0 && used > 0).then(|| Memory {
+        used_bytes: used.saturating_mul(page).min(total_bytes),
+        total_bytes,
+    })
+}
+
+/// A pressure level (1 normal, 2 warning, 4 critical) from how little memory is left, for
+/// systems whose kernel has no such level.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn pressure_from_memory(memory: Memory) -> u32 {
+    let free = memory.total_bytes.saturating_sub(memory.used_bytes);
+    if free * 20 < memory.total_bytes {
+        4
+    } else if free * 10 < memory.total_bytes {
+        2
+    } else {
+        1
+    }
+}
+
+/// Memory in use and the pressure level, `None` where the system gives neither.
+#[cfg(target_os = "macos")]
+pub(crate) fn memory() -> (Option<Memory>, Option<u32>) {
+    let text = |program: &str, args: &[&str]| {
+        Command::new(program)
+            .args(args)
+            .env("LC_ALL", "C")
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+    };
+    let total = text("/usr/sbin/sysctl", &["-n", "hw.memsize"])
+        .and_then(|out| out.trim().parse::<u64>().ok());
+    let memory = total
+        .zip(text("/usr/bin/vm_stat", &[]))
+        .and_then(|(total, out)| parse_vm_stat(&out, total));
+    (memory, kernel_memory_pressure())
+}
+#[cfg(target_os = "linux")]
+pub(crate) fn memory() -> (Option<Memory>, Option<u32>) {
+    let memory = std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|text| parse_meminfo(&text));
+    (memory, memory.map(pressure_from_memory))
+}
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub(crate) fn memory() -> (Option<Memory>, Option<u32>) {
+    (None, None)
+}
+
+/// The 1, 5 and 15 minute load averages.
+#[cfg(unix)]
+pub(crate) fn load_average() -> Option<[f64; 3]> {
+    let mut load = [0f64; 3];
+    (unsafe { libc::getloadavg(load.as_mut_ptr(), 3) } == 3).then_some(load)
+}
+#[cfg(not(unix))]
+pub(crate) fn load_average() -> Option<[f64; 3]> {
+    None
 }
 
 fn process_snapshot() -> Result<HashMap<u32, Process>, String> {

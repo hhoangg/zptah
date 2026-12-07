@@ -44,6 +44,7 @@ describe("FEATURES", () => {
       slashCommands: "The / menu",
       visualControls: "Controls in visuals",
       workflows: "Workflows",
+      hostHealth: "The desktop's health",
     });
   });
 });

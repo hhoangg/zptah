@@ -815,7 +815,8 @@
       "monoBrowser",
       "monoBrowserSetup",
       "visualControls",
-      "workflows"
+      "workflows",
+      "hostHealth"
     ],
     "messages": [
       {
@@ -845,7 +846,8 @@
           "monoBrowser",
           "monoBrowserSetup",
           "visualControls",
-          "workflows"
+          "workflows",
+          "hostHealth"
         ],
         "desktop": {
           "name": "Example Desktop",

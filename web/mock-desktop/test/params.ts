@@ -84,6 +84,7 @@ export const SAMPLE_PARAMS: Record<MethodName, Record<string, unknown>> = {
   "cloudSettings.update": { copyInstructions: false },
   "cloudSettings.removePlan": { accountId: "da-bob" },
   "cloudSettings.removeAccount": { accountId: "da-bob", planId: "plan-0", deleteSandboxes: false },
+  "host.health": {},
   "workflows.list": {},
   "workflows.runs": { workflowId: "wf-nightly" },
 };

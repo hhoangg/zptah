@@ -444,6 +444,9 @@ pub const METHODS: &[Entry] = &[
     app("commands.list", Class::Read),
     app("commands.run", Class::Control),
     app("accounts.usage", Class::Param),
+    // CPU, memory, load and the heavy processes of this desktop's sessions (executable names only, never arguments), cut to
+    // the sessions of the device's selection. Read only: nothing can be stopped from a device.
+    app("host.health", Class::Read),
     app("session.configure", Class::Control),
     app("project.changes", Class::Read),
     app("project.worktrees", Class::Read),
@@ -1236,6 +1239,8 @@ fn capabilities_with(flags: &PolicyFlags, approvals_gate: bool) -> Vec<String> {
     list.push("slashCommands".to_owned());
     // `workflows.list` and `workflows.runs` (reads): the read-only Workflows screen.
     list.push("workflows".to_owned());
+    // `host.health` (a read): CPU, memory and the heavy processes, for the status chip of the footer.
+    list.push("hostHealth".to_owned());
     list
 }
 
@@ -2088,7 +2093,8 @@ mod tests {
                 "mentionedFiles2",
                 "fileTransfer",
                 "slashCommands",
-                "workflows"
+                "workflows",
+                "hostHealth"
             ]
         );
         assert_eq!(
@@ -2102,7 +2108,8 @@ mod tests {
                 "mentionedFiles2",
                 "fileTransfer",
                 "slashCommands",
-                "workflows"
+                "workflows",
+                "hostHealth"
             ]
         );
         // The gate alone does not list approvals: the desktop toggle is needed too.
@@ -2114,7 +2121,8 @@ mod tests {
                 "mentionedFiles2",
                 "fileTransfer",
                 "slashCommands",
-                "workflows"
+                "workflows",
+                "hostHealth"
             ]
         );
         let toggle = PolicyFlags {
@@ -2129,7 +2137,8 @@ mod tests {
                 "mentionedFiles2",
                 "fileTransfer",
                 "slashCommands",
-                "workflows"
+                "workflows",
+                "hostHealth"
             ]
         );
         assert_eq!(
@@ -2141,7 +2150,8 @@ mod tests {
                 "mentionedFiles2",
                 "fileTransfer",
                 "slashCommands",
-                "workflows"
+                "workflows",
+                "hostHealth"
             ]
         );
         assert_eq!(
@@ -2156,7 +2166,8 @@ mod tests {
                 "mentionedFiles2",
                 "fileTransfer",
                 "slashCommands",
-                "workflows"
+                "workflows",
+                "hostHealth"
             ]
         );
     }
@@ -2181,7 +2192,8 @@ mod tests {
                 "mentionedFiles2",
                 "fileTransfer",
                 "slashCommands",
-                "workflows"
+                "workflows",
+                "hostHealth"
             ]
         );
         assert_eq!(
@@ -2193,7 +2205,8 @@ mod tests {
                 "mentionedFiles2",
                 "fileTransfer",
                 "slashCommands",
-                "workflows"
+                "workflows",
+                "hostHealth"
             ]
         );
         assert_eq!(
@@ -2207,7 +2220,8 @@ mod tests {
                 "mentionedFiles2",
                 "fileTransfer",
                 "slashCommands",
-                "workflows"
+                "workflows",
+                "hostHealth"
             ]
         );
         assert_eq!(
@@ -2218,7 +2232,8 @@ mod tests {
                 "mentionedFiles2",
                 "fileTransfer",
                 "slashCommands",
-                "workflows"
+                "workflows",
+                "hostHealth"
             ]
         );
     }
@@ -2300,7 +2315,8 @@ mod tests {
                 "mentionedFiles2",
                 "fileTransfer",
                 "slashCommands",
-                "workflows"
+                "workflows",
+                "hostHealth"
             ]
         );
         assert_eq!(
@@ -2312,7 +2328,8 @@ mod tests {
                 "mentionedFiles2",
                 "fileTransfer",
                 "slashCommands",
-                "workflows"
+                "workflows",
+                "hostHealth"
             ]
         );
     }

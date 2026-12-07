@@ -1580,5 +1580,17 @@ export const FIXTURE_HANDLERS: { [M in MethodName]: HandlerOf<M> } = {
   "cloudSettings.removePlan": (p, { world }) => cloudCall(() => world.cloudSettings.removePlan(p.accountId)),
   "cloudSettings.removeAccount": (p, { world }) => cloudCall(() => world.cloudSettings.removeAccount(p.accountId, p.planId, p.deleteSandboxes)),
   "workflows.list": (_p, { world }) => workflowsList(world.now()),
+  // A calm machine with one heavy build, so the footer chip and its list have something to show.
+  "host.health": (_p, { world }) => ({
+    cpuPercent: 34.2,
+    memory: { usedBytes: 9_400_000_000, totalBytes: 17_179_869_184 },
+    load: [2.1, 1.8, 1.6],
+    highUsage: { active: false, reasons: [] },
+    processes: [...world.sessions.keys()]
+      .filter((id) => !id.startsWith("mono:"))
+      .slice(0, 1)
+      .map((sessionId) => ({ pid: 4242, name: "cargo", sessionId, cpuPercent: 180.5, memoryBytes: 900_000_000, agent: false })),
+    intervalMs: 3000,
+  }),
   "workflows.runs": (p, { world }) => workflowRuns(p.workflowId, world.now(), [...world.sessions.keys()].filter((id) => !id.startsWith("mono:")).slice(0, 2)),
 };

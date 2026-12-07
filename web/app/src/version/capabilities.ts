@@ -23,6 +23,7 @@ export const FEATURES: Readonly<Record<KnownCapability, string>> = {
   slashCommands: "The / menu",
   visualControls: "Controls in visuals",
   workflows: "Workflows",
+  hostHealth: "The desktop's health",
 };
 
 export type { KnownCapability };
