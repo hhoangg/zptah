@@ -105,10 +105,12 @@ pub fn mcp_add(
     name: String,
     config: String,
 ) -> Result<(), String> {
-    mcp_add_for(cwd, provider, scope, name, config, None)
+    mcp_add_for(cwd, provider, scope, name, config, None, None)
 }
 
-/// [`mcp_add`] where a Claude server goes into `account`'s own config instead of the CLI login's.
+/// [`mcp_add`] where a Claude server goes into `account`'s own config instead of the CLI login's,
+/// and a Codex server into `codex_home` (the selected Codex account's `CODEX_HOME`) instead of the
+/// app's `CODEX_HOME` / `~/.codex`.
 pub fn mcp_add_for(
     cwd: String,
     provider: String,
@@ -116,6 +118,7 @@ pub fn mcp_add_for(
     name: String,
     config: String,
     account: Option<&crate::accounts::Profile>,
+    codex_home: Option<&Path>,
 ) -> Result<(), String> {
     let (name, server) = server_from_json(&provider, &name, &config)?;
     let binary_path = crate::provider::resolve(crate::provider::Kind::from_id(&provider))
@@ -166,8 +169,9 @@ pub fn mcp_add_for(
                 if scope != "user" {
                     return Err("Codex adds user-scoped servers only".into());
                 }
-                let codex_home = std::env::var_os("CODEX_HOME")
-                    .map(PathBuf::from)
+                let codex_home = codex_home
+                    .map(Path::to_path_buf)
+                    .or_else(|| std::env::var_os("CODEX_HOME").map(PathBuf::from))
                     .unwrap_or_else(|| Path::new(&home).join(".codex"));
                 write_codex_server(&codex_home.join("config.toml"), &name, &server)
             }
@@ -533,18 +537,22 @@ pub struct McpConnection {
 }
 
 pub fn mcp_discover(cwd: String) -> Result<Vec<McpConnection>, String> {
-    mcp_discover_for(cwd, None)
+    mcp_discover_for(cwd, None, None)
 }
 
-/// [`mcp_discover`] where Claude's user and local servers come from `account`'s own config.
+/// [`mcp_discover`] where Claude's user and local servers come from `account`'s own config and
+/// Codex's user servers from `codex_home` (the selected Codex account's `CODEX_HOME`).
 pub fn mcp_discover_for(
     cwd: String,
     account: Option<&crate::accounts::Profile>,
+    codex_home: Option<&Path>,
 ) -> Result<Vec<McpConnection>, String> {
     {
         let home = dirs_home().ok_or("Home directory not found")?;
         let project = expand_home(&cwd);
-        let codex_home = std::env::var_os("CODEX_HOME").map(PathBuf::from);
+        let codex_home = codex_home
+            .map(Path::to_path_buf)
+            .or_else(|| std::env::var_os("CODEX_HOME").map(PathBuf::from));
         let desktop_config = claude_desktop_config(Path::new(&home));
         let opencode_config = std::env::var_os("OPENCODE_CONFIG").map(PathBuf::from);
         let claude = match account {
@@ -1125,12 +1133,14 @@ fn codex_server_table(config: &Value) -> Result<toml_edit::Table, String> {
 
 /// The command that signs in to an MCP server. For Claude it carries the environment of `account`
 /// (the account the sessions use), so the sign-in lands in that account's secure storage. The caller
-/// runs it on a pseudo-terminal, because the provider CLIs refuse to sign in without one.
+/// runs it on a pseudo-terminal, because the provider CLIs refuse to sign in without one. For Codex
+/// the environment sets `CODEX_HOME` to `codex_home`, the selected Codex account's home.
 pub fn login_command(
     cwd: &str,
     provider: &str,
     name: &str,
     account: Option<&crate::accounts::Profile>,
+    codex_home: Option<&Path>,
 ) -> Result<LoginCommand, String> {
     if name.trim().is_empty() || name.chars().any(char::is_control) {
         return Err("Invalid MCP server name".into());
@@ -1140,15 +1150,26 @@ pub fn login_command(
         "opencode" => "auth",
         _ => return Err("Unsupported MCP provider".into()),
     };
-    let env = match account.filter(|_| provider == "claude") {
-        Some(account) => account_env(account)?,
-        None => crate::cli::Env::default(),
-    };
+    let env = login_env(provider, account, codex_home)?;
     Ok(LoginCommand {
         binary: resolve_mcp_binary(provider, None)?,
         args: vec!["mcp".into(), action.into(), name.into()],
         cwd: expand_home(cwd),
         env,
+    })
+}
+fn login_env(
+    provider: &str,
+    account: Option<&crate::accounts::Profile>,
+    codex_home: Option<&Path>,
+) -> Result<crate::cli::Env, String> {
+    Ok(match (provider, account, codex_home) {
+        ("claude", Some(account), _) => account_env(account)?,
+        ("codex", _, Some(home)) => crate::cli::Env {
+            set: vec![("CODEX_HOME".into(), home.as_os_str().to_owned())],
+            remove: Vec::new(),
+        },
+        _ => crate::cli::Env::default(),
     })
 }
 pub fn remove(
@@ -1277,15 +1298,15 @@ mod tests {
     #[test]
     fn login_command_rejects_bad_input_before_resolving_a_binary() {
         assert_eq!(
-            login_command("/p", "claude", "bad\nname", None).unwrap_err(),
+            login_command("/p", "claude", "bad\nname", None, None).unwrap_err(),
             "Invalid MCP server name"
         );
         assert_eq!(
-            login_command("/p", "claude", " ", None).unwrap_err(),
+            login_command("/p", "claude", " ", None, None).unwrap_err(),
             "Invalid MCP server name"
         );
         assert_eq!(
-            login_command("/p", "nope", "x", None).unwrap_err(),
+            login_command("/p", "nope", "x", None, None).unwrap_err(),
             "Unsupported MCP provider"
         );
     }
@@ -2103,5 +2124,59 @@ mod tests {
         let leftovers = std::fs::read_dir(&root).unwrap().count();
         assert_eq!(leftovers, 1);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn codex_add_and_discovery_use_the_given_account_home() {
+        let base =
+            std::env::temp_dir().join(format!("monocode-codex-home-{}", rand::random::<u128>()));
+        let project = base.join("project");
+        let account = base.join("provider-accounts/codex/work");
+        std::fs::create_dir_all(&project).unwrap();
+        let cwd = project.to_string_lossy().into_owned();
+        mcp_add_for(
+            cwd.clone(),
+            "codex".into(),
+            "user".into(),
+            "fixture-server".into(),
+            r#"{"command":"true"}"#.into(),
+            None,
+            Some(&account),
+        )
+        .unwrap();
+        assert!(account.join("config.toml").is_file());
+        let found = mcp_discover_for(cwd, None, Some(&account)).unwrap();
+        let names: Vec<_> = found
+            .iter()
+            .filter(|c| c.provider == "codex" && c.scope == "user")
+            .map(|c| (c.name.as_str(), c.config_path.as_str()))
+            .collect();
+        assert_eq!(
+            names,
+            vec![(
+                "fixture-server",
+                account.join("config.toml").to_str().unwrap()
+            )]
+        );
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn codex_sign_in_runs_with_the_account_home() {
+        let home = Path::new("/fixture/provider-accounts/codex/work");
+        let env = login_env("codex", None, Some(home)).unwrap();
+        assert_eq!(
+            env.set,
+            vec![("CODEX_HOME".to_owned(), home.as_os_str().to_owned())]
+        );
+        assert!(env.remove.is_empty());
+        assert_eq!(
+            login_env("codex", None, None).unwrap(),
+            crate::cli::Env::default()
+        );
+        assert_eq!(
+            login_env("cursor", None, Some(home)).unwrap(),
+            crate::cli::Env::default()
+        );
     }
 }
