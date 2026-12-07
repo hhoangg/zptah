@@ -112,6 +112,9 @@ struct AccountSnapshot {
     book: monocode_core::accounts::Book,
     credentials: HashMap<String, monocode_core::accounts::ClaudeCredential>,
 }
+/// The project, the account and which watched paths exist.
+type CatalogKey = (String, String, Vec<bool>);
+
 pub(crate) struct Completion {
     input: Entity<input::Input>,
     store: Option<crate::runtime::Database>,
@@ -160,8 +163,9 @@ pub(crate) struct Completion {
     loading: bool,
     loaded: Option<Instant>,
     /// Re-reads the skills and commands when their folders change on disk. Keyed by what it
-    /// watches, so a new project or account starts a new one.
-    catalog_watch: Option<((String, String), gpui::Task<()>)>,
+    /// watches and which of its paths exist, so a new project or account, or a folder made
+    /// after the watch started, starts a new one.
+    catalog_watch: Option<(CatalogKey, gpui::Task<()>)>,
     error: Option<String>,
     generation: usize,
     cancel: Arc<AtomicBool>,
@@ -712,12 +716,14 @@ impl Completion {
     fn watch_catalog(&mut self, cx: &mut Context<Self>) {
         let account =
             (self.provider == monocode_core::provider::Kind::Claude).then(|| self.account.clone());
+        let targets = monocode_core::skills::watch_targets(&self.cwd, account.as_ref());
         let key = (
             self.cwd.clone(),
             account
                 .as_ref()
                 .map(|account| format!("{}:{:?}", account.id, account.root))
                 .unwrap_or_default(),
+            crate::fs_watch::target_presence(&targets),
         );
         if self
             .catalog_watch
@@ -726,7 +732,6 @@ impl Completion {
         {
             return;
         }
-        let targets = monocode_core::skills::watch_targets(&self.cwd, account.as_ref());
         let task = cx.spawn(async move |this, cx| {
             let Some((_watch, changes)) = cx
                 .background_executor()

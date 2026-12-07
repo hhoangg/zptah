@@ -44,9 +44,12 @@ pub fn watch(roots: &[PathBuf]) -> Option<(Watch, async_channel::Receiver<()>)> 
     watching.then_some((Watch { _watcher: watcher }, rx))
 }
 
-/// Watches the given files and folders, which may not exist yet: a missing one is seen
-/// through its parent folder (when that exists). Only a change at or under one of them signals.
-/// Unlike [`watch`] it never watches a whole checkout, so it suits a few config paths.
+/// Watches the given files and folders, which may not exist yet: a missing one is seen through
+/// its nearest existing ancestor folder, so its creation (or the creation of a missing folder on
+/// the way to it, such as `.claude/`) signals. Only a change at or under a target, or the
+/// creation of a folder on the way to one, signals. A folder seen that way is not watched
+/// recursively yet: callers key the watch on [`target_presence`] and start a new one when it
+/// changes. Unlike [`watch`] it never watches a whole checkout, so it suits a few config paths.
 pub fn watch_targets(targets: &[PathBuf]) -> Option<(Watch, async_channel::Receiver<()>)> {
     let (tx, rx) = async_channel::bounded(1);
     let wanted = targets.to_vec();
@@ -60,8 +63,9 @@ pub fn watch_targets(targets: &[PathBuf]) -> Option<(Watch, async_channel::Recei
     for target in targets {
         let watched = if target.is_dir() {
             watcher.watch(target, RecursiveMode::Recursive)
-        } else if let Some(parent) = target.parent().filter(|parent| parent.is_dir()) {
-            // A file, or a folder not made yet: its parent reports it. Repeats are harmless.
+        } else if let Some(parent) = target.ancestors().skip(1).find(|dir| dir.is_dir()) {
+            // A file, or a folder not made yet: the nearest folder that exists reports it (or the
+            // first missing folder on the way to it). Repeats are harmless.
             watcher.watch(parent, RecursiveMode::NonRecursive)
         } else {
             continue;
@@ -71,12 +75,22 @@ pub fn watch_targets(targets: &[PathBuf]) -> Option<(Watch, async_channel::Recei
     watching.then_some((Watch { _watcher: watcher }, rx))
 }
 
+/// Which of `targets` exist now. A watch from [`watch_targets`] is keyed on it, so a target that
+/// appears (or goes) gets a new watch: a folder made after the watch started is then watched
+/// recursively, not only through its parent.
+pub fn target_presence(targets: &[PathBuf]) -> Vec<bool> {
+    targets.iter().map(|target| target.exists()).collect()
+}
+
 fn hits_targets(event: &notify::Result<notify::Event>, targets: &[PathBuf]) -> bool {
     match event {
         Ok(event) => {
             !event.kind.is_access()
                 && event.paths.iter().any(|path| {
-                    relevant(path) && targets.iter().any(|target| path.starts_with(target))
+                    relevant(path)
+                        && targets
+                            .iter()
+                            .any(|target| path.starts_with(target) || target.starts_with(path))
                 })
         }
         Err(_) => true,
@@ -171,6 +185,9 @@ mod tests {
         assert!(hit("/home/.claude/settings.json"));
         assert!(!hit("/home/.claude/history.jsonl"));
         assert!(!hit("/home/.claude/settings.json.bak"));
+        // A folder on the way to a target (made when the project had no `.claude/`) signals.
+        assert!(hit("/home/.claude"));
+        assert!(!hit("/home/other"));
         assert!(super::hits_targets(
             &Err(notify::Error::generic("lost")),
             &targets
@@ -192,6 +209,42 @@ mod tests {
             assert!(edits <= MAX_EDITS, "no signal for {}", commands.display());
             std::fs::create_dir_all(&commands).unwrap();
             std::fs::write(commands.join("review.md"), format!("go {edits}")).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_target_under_a_missing_folder_signals_when_the_folder_is_made() {
+        const MAX_EDITS: u32 = 6000;
+        let root =
+            std::env::temp_dir().join(format!("monocode-fs-targets-deep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        // The project has no `.claude/` at all.
+        let commands = root.join(".claude/commands");
+        let targets = [commands.clone()];
+        assert_eq!(super::target_presence(&targets), vec![false]);
+        let (_watch, changes) = super::watch_targets(&targets).unwrap();
+        let mut edits = 0;
+        while changes.is_empty() {
+            edits += 1;
+            assert!(edits <= MAX_EDITS, "no signal for {}", commands.display());
+            std::fs::create_dir_all(&commands).unwrap();
+            std::fs::write(commands.join("review.md"), format!("go {edits}")).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // The key changed, so the caller starts a new watch, which watches the folder itself.
+        assert_eq!(super::target_presence(&targets), vec![true]);
+        let (_again, changes) = super::watch_targets(&targets).unwrap();
+        let nested = commands.join("team");
+        std::fs::create_dir_all(&nested).unwrap();
+        let mut edits = 0;
+        while changes.is_empty() {
+            edits += 1;
+            assert!(edits <= MAX_EDITS, "no signal for {}", nested.display());
+            std::fs::write(nested.join("ship.md"), format!("go {edits}")).unwrap();
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         std::fs::remove_dir_all(&root).unwrap();

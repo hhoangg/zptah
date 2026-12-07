@@ -302,8 +302,11 @@ fn prepare_prompt_with(
     let mut blocks = Vec::new();
     let mut context_bytes = 0;
     if text.split_whitespace().any(|word| word.starts_with('/')) {
+        // Only real skills are expanded here. A slash command file is listed in the `/` menu but
+        // not inlined: Claude expands its own commands (with `$ARGUMENTS`, `!` lines, `@` files
+        // and frontmatter), and another harness would get the raw file with literal placeholders.
         for skill in skills(cwd.to_owned())? {
-            if invoked(text, &skill) {
+            if skill.source != crate::skills::COMMAND_SOURCE && invoked(text, &skill) {
                 let body = read_text(Path::new(&skill.path), 256 * 1024)?;
                 context_bytes += body.len();
                 if context_bytes > 512 * 1024 {
@@ -607,5 +610,32 @@ mod tests {
         })
         .unwrap();
         assert!(prompt.contains("Account body."));
+    }
+    #[test]
+    fn a_slash_command_is_listed_but_never_inlined() {
+        let root =
+            std::env::temp_dir().join(format!("monocode-composer-command-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let commands = root.join("proj/.claude/commands");
+        std::fs::create_dir_all(&commands).unwrap();
+        std::fs::write(commands.join("ship.md"), "Ship $ARGUMENTS now.").unwrap();
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let project = root.join("proj");
+        let listed = crate::skills::list_skills_in(&project, Some(&home), None, None);
+        assert!(listed
+            .iter()
+            .any(|s| s.name == "ship" && s.source == crate::skills::COMMAND_SOURCE));
+        let prompt = prepare_prompt_with("/ship go", project.to_str().unwrap(), &[], |cwd| {
+            Ok(crate::skills::list_skills_in(
+                Path::new(&cwd),
+                Some(&home),
+                None,
+                None,
+            ))
+        })
+        .unwrap();
+        assert_eq!(prompt, "/ship go");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

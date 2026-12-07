@@ -161,7 +161,7 @@ fn account_claude_home(account: Option<&crate::accounts::Profile>) -> Option<Pat
 }
 
 /// The files and folders whose change alters [`list_skills_for`] for this project and account:
-/// the skill, command and agent folders, the plugin registry and the settings that enable plugins.
+/// the skill and command folders, the plugin registry and the settings that enable plugins.
 /// Some may not exist yet; a watcher on them also sees them appear.
 pub fn watch_targets(cwd: &str, account: Option<&crate::accounts::Profile>) -> Vec<PathBuf> {
     watch_targets_in(
@@ -329,15 +329,15 @@ pub(crate) fn list_skills_in(
                 &namespace,
                 disabled_filter.as_ref(),
             );
-            for (dir, source) in [("commands", COMMAND_SOURCE), ("agents", AGENT_SOURCE)] {
-                add_markdown_root(
-                    &mut by_name,
-                    install.join(dir),
-                    (scope, source),
-                    Some(&namespace),
-                    disabled_filter.as_ref(),
-                );
-            }
+            // A plugin's `agents/` are subagent prompts, not slash commands (Claude has no
+            // `/plugin:agent`), so they are not listed in the `/` menu.
+            add_markdown_root(
+                &mut by_name,
+                install.join("commands"),
+                (scope, COMMAND_SOURCE),
+                Some(&namespace),
+                disabled_filter.as_ref(),
+            );
         }
     }
 
@@ -371,12 +371,10 @@ fn add_namespaced_root(
 
 /// `source` of a skill entry that is a Claude slash command file.
 pub const COMMAND_SOURCE: &str = "claude-command";
-/// `source` of a skill entry that is a Claude subagent file.
-pub const AGENT_SOURCE: &str = "claude-agent";
-/// Folders nested deeper than this under a commands or agents folder are not read.
+/// Folders nested deeper than this under a commands folder are not read.
 const MAX_MARKDOWN_DEPTH: usize = 3;
 
-/// Lists the `*.md` files of a commands or agents folder. A file in a subfolder is named
+/// Lists the `*.md` files of a commands folder. A file in a subfolder is named
 /// `folder:file`, as Claude does; `namespace` (a plugin's name) goes in front of all of them.
 fn add_markdown_root(
     by_name: &mut HashMap<String, DiscoveredSkill>,
@@ -1712,7 +1710,7 @@ mod tests {
     }
 
     #[test]
-    fn lists_commands_and_agents_of_enabled_plugins_only() {
+    fn lists_commands_of_enabled_plugins_only_and_never_their_agents() {
         let project = tmp("proj-plugin-md");
         let home = tmp("home-plugin-md");
         let kit = home.0.join(".claude/plugins/cache/community/kit/1.0.0");
@@ -1733,7 +1731,7 @@ mod tests {
 
         let skills = list_skills_from(&project.0, Some(&home.0), None);
         assert_eq!(named(&skills, "kit:lint").source, COMMAND_SOURCE);
-        assert_eq!(named(&skills, "kit:reviewer").source, AGENT_SOURCE);
+        assert!(!skills.iter().any(|skill| skill.name == "kit:reviewer"));
 
         write_plugin_setting(&home.0, "settings.json", "kit@community", false);
         let skills = list_skills_from(&project.0, Some(&home.0), None);

@@ -343,6 +343,9 @@ impl SliderKind {
     }
 }
 
+/// The watched skill paths and which of them exist.
+type SkillsWatchKey = (Vec<std::path::PathBuf>, Vec<bool>);
+
 pub struct SettingsView {
     pub section: Section,
     prefs: Preferences,
@@ -404,7 +407,8 @@ pub struct SettingsView {
     discovery_loading: bool,
     discovery_task: Option<Task<()>>,
     /// What the skill and command watcher watches, and the task that re-reads on a change.
-    skills_watch: Option<(Vec<std::path::PathBuf>, Task<()>)>,
+    /// Keyed by the watched paths and which of them exist (a folder made later re-arms it).
+    skills_watch: Option<(SkillsWatchKey, Task<()>)>,
     selected_project: String,
     provider_scope: String,
     mcp_filter: String,
@@ -660,10 +664,11 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         let targets = monocode_core::skills::watch_targets(cwd, account);
+        let key = (targets.clone(), crate::fs_watch::target_presence(&targets));
         if self
             .skills_watch
             .as_ref()
-            .is_some_and(|(have, _)| *have == targets)
+            .is_some_and(|(have, _)| *have == key)
         {
             return;
         }
@@ -689,7 +694,7 @@ impl SettingsView {
                 }
             }
         });
-        self.skills_watch = Some((targets, task));
+        self.skills_watch = Some((key, task));
     }
     pub fn set_context(&mut self, ctx: SettingsContext, cx: &mut Context<Self>) {
         if self.ctx != ctx {
