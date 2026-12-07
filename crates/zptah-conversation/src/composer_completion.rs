@@ -159,6 +159,9 @@ pub(crate) struct Completion {
     scroll: gpui::ScrollHandle,
     loading: bool,
     loaded: Option<Instant>,
+    /// Re-reads the skills and commands when their folders change on disk. Keyed by what it
+    /// watches, so a new project or account starts a new one.
+    catalog_watch: Option<((String, String), gpui::Task<()>)>,
     error: Option<String>,
     generation: usize,
     cancel: Arc<AtomicBool>,
@@ -257,6 +260,7 @@ impl Completion {
             scroll: gpui::ScrollHandle::new(),
             loading: false,
             loaded: None,
+            catalog_watch: None,
             error: None,
             generation: 0,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -699,10 +703,58 @@ impl Completion {
         })
         .detach();
     }
+    /// Watches the folders the skill and command list comes from, so a new or edited one shows
+    /// in the next menu without the 30 second wait.
+    fn watch_catalog(&mut self, cx: &mut Context<Self>) {
+        let account =
+            (self.provider == monocode_core::provider::Kind::Claude).then(|| self.account.clone());
+        let key = (
+            self.cwd.clone(),
+            account
+                .as_ref()
+                .map(|account| format!("{}:{:?}", account.id, account.root))
+                .unwrap_or_default(),
+        );
+        if self
+            .catalog_watch
+            .as_ref()
+            .is_some_and(|(have, _)| *have == key)
+        {
+            return;
+        }
+        let targets = monocode_core::skills::watch_targets(&self.cwd, account.as_ref());
+        let task = cx.spawn(async move |this, cx| {
+            let Some((_watch, changes)) = cx
+                .background_executor()
+                .spawn(async move { crate::fs_watch::watch_targets(&targets) })
+                .await
+            else {
+                return;
+            };
+            while changes.recv().await.is_ok() {
+                // An install or a save writes several files: read once they settle.
+                cx.background_executor()
+                    .timer(Duration::from_millis(300))
+                    .await;
+                while changes.try_recv().is_ok() {}
+                let alive = this.update(cx, |this, cx| {
+                    this.loaded = None;
+                    if this.token.is_some() && !this.loading {
+                        this.load(cx);
+                    }
+                });
+                if alive.is_err() {
+                    return;
+                }
+            }
+        });
+        self.catalog_watch = Some((key, task));
+    }
     fn load(&mut self, cx: &mut Context<Self>) {
         self.loading = true;
         self.error = None;
         self.cancel = Arc::new(AtomicBool::new(false));
+        self.watch_catalog(cx);
         self.load_native(cx);
         let cancel = self.cancel.clone();
         let cwd = self.cwd.clone();

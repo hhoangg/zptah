@@ -44,6 +44,45 @@ pub fn watch(roots: &[PathBuf]) -> Option<(Watch, async_channel::Receiver<()>)> 
     watching.then_some((Watch { _watcher: watcher }, rx))
 }
 
+/// Watches the given files and folders, which may not exist yet: a missing one is seen
+/// through its parent folder (when that exists). Only a change at or under one of them signals.
+/// Unlike [`watch`] it never watches a whole checkout, so it suits a few config paths.
+pub fn watch_targets(targets: &[PathBuf]) -> Option<(Watch, async_channel::Receiver<()>)> {
+    let (tx, rx) = async_channel::bounded(1);
+    let wanted = targets.to_vec();
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        if hits_targets(&event, &wanted) {
+            let _ = tx.try_send(());
+        }
+    })
+    .ok()?;
+    let mut watching = false;
+    for target in targets {
+        let watched = if target.is_dir() {
+            watcher.watch(target, RecursiveMode::Recursive)
+        } else if let Some(parent) = target.parent().filter(|parent| parent.is_dir()) {
+            // A file, or a folder not made yet: its parent reports it. Repeats are harmless.
+            watcher.watch(parent, RecursiveMode::NonRecursive)
+        } else {
+            continue;
+        };
+        watching |= watched.is_ok();
+    }
+    watching.then_some((Watch { _watcher: watcher }, rx))
+}
+
+fn hits_targets(event: &notify::Result<notify::Event>, targets: &[PathBuf]) -> bool {
+    match event {
+        Ok(event) => {
+            !event.kind.is_access()
+                && event.paths.iter().any(|path| {
+                    relevant(path) && targets.iter().any(|target| path.starts_with(target))
+                })
+        }
+        Err(_) => true,
+    }
+}
+
 fn wakes_readers(event: &notify::Result<notify::Event>) -> bool {
     match event {
         Ok(event) => !event.kind.is_access() && event.paths.iter().any(|p| relevant(p)),
@@ -82,7 +121,7 @@ fn relevant(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::relevant;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn source_index_and_refs_wake_readers_but_build_output_does_not() {
@@ -118,6 +157,44 @@ mod tests {
         ))
         .add_path("/repo/main.rs".into()));
         assert!(!super::wakes_readers(&access));
+    }
+
+    #[test]
+    fn only_a_change_at_or_under_a_target_signals() {
+        let targets = [
+            PathBuf::from("/home/.claude/commands"),
+            PathBuf::from("/home/.claude/settings.json"),
+        ];
+        let hit = |path: &str| super::hits_targets(&modified(path), &targets);
+        assert!(hit("/home/.claude/commands"));
+        assert!(hit("/home/.claude/commands/review.md"));
+        assert!(hit("/home/.claude/settings.json"));
+        assert!(!hit("/home/.claude/history.jsonl"));
+        assert!(!hit("/home/.claude/settings.json.bak"));
+        assert!(super::hits_targets(
+            &Err(notify::Error::generic("lost")),
+            &targets
+        ));
+    }
+
+    #[test]
+    fn a_target_made_after_the_watch_started_signals() {
+        const MAX_EDITS: u32 = 6000;
+        let root = std::env::temp_dir().join(format!("monocode-fs-targets-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let commands = root.join("commands");
+        let (_watch, changes) = super::watch_targets(std::slice::from_ref(&commands)).unwrap();
+        // The stream opens at a time the OS chooses: repeat the change until it reports one.
+        let mut edits = 0;
+        while changes.is_empty() {
+            edits += 1;
+            assert!(edits <= MAX_EDITS, "no signal for {}", commands.display());
+            std::fs::create_dir_all(&commands).unwrap();
+            std::fs::write(commands.join("review.md"), format!("go {edits}")).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
