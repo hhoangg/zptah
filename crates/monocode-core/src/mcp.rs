@@ -523,15 +523,89 @@ pub fn mcp_discover_for(
             Some(account) => config_file(account)?,
             None => Path::new(&home).join(".claude.json"),
         };
-        Ok(discover_in(
+        let claude_dir = match account {
+            Some(account) => account.directory(crate::provider::Kind::Claude)?,
+            None => None,
+        }
+        .unwrap_or_else(|| Path::new(&home).join(".claude"));
+        let mut connections = discover_in(
             Path::new(&home),
             &project,
             codex_home.as_deref(),
             &desktop_config,
             opencode_config.as_deref(),
             &claude,
-        ))
+        );
+        connections.extend(plugin_servers(&claude_dir, Path::new(&home), &project));
+        Ok(connections)
     }
+}
+
+/// The scope of a server that a Claude Code plugin provides. Such a server is read-only here:
+/// it is managed with `/plugin`, not `claude mcp add/remove`.
+pub const PLUGIN_SCOPE: &str = "plugin";
+
+/// The plugin of a server named the way `claude mcp list` names plugin servers,
+/// `plugin:<plugin>:<server>`.
+pub fn plugin_of(name: &str) -> Option<&str> {
+    let (plugin, server) = name.strip_prefix("plugin:")?.split_once(':')?;
+    (!plugin.is_empty() && !server.is_empty()).then_some(plugin)
+}
+
+/// MCP servers from the Claude Code plugins enabled for `project` in the Claude config dir
+/// `claude_dir`: each plugin's `.mcp.json` and the `mcpServers` of its `.claude-plugin/plugin.json`
+/// (an object, a path to a JSON file, or a list of those). They are named
+/// `plugin:<plugin>:<server>`, as `claude mcp list` reports them, and have the scope
+/// [`PLUGIN_SCOPE`].
+pub fn plugin_servers(claude_dir: &Path, home: &Path, project: &Path) -> Vec<McpConnection> {
+    let mut connections: Vec<McpConnection> = Vec::new();
+    for plugin in crate::skills::claude_plugins(claude_dir, home, project) {
+        let root = &plugin.install_path;
+        let mut sources: Vec<(PathBuf, Value)> = Vec::new();
+        let dot_mcp = root.join(".mcp.json");
+        if let Some(config) = read_json(&dot_mcp) {
+            sources.push((dot_mcp, config));
+        }
+        let manifest = root.join(".claude-plugin/plugin.json");
+        if let Some(declared) = read_json(&manifest).and_then(|m| m.get("mcpServers").cloned()) {
+            let items = match declared {
+                Value::Array(items) => items,
+                other => vec![other],
+            };
+            for item in items {
+                match item {
+                    Value::String(relative) => {
+                        let path = root.join(relative.trim_start_matches("./"));
+                        // A path must stay inside the plugin.
+                        if Path::new(&relative).is_relative()
+                            && !relative.starts_with(['/', '\\'])
+                            && !relative.split(['/', '\\']).any(|part| part == "..")
+                        {
+                            if let Some(config) = read_json(&path) {
+                                sources.push((path, config));
+                            }
+                        }
+                    }
+                    object @ Value::Object(_) => sources.push((manifest.clone(), object)),
+                    _ => {}
+                }
+            }
+        }
+        for (path, config) in sources {
+            // Both `{"mcpServers": {...}}` and a bare map of servers are accepted.
+            let servers = config.get("mcpServers").cloned().unwrap_or(config);
+            let mut found = Vec::new();
+            add_json_servers(&mut found, "claude", PLUGIN_SCOPE, &path, Some(&servers));
+            for mut server in found {
+                server.name = format!("plugin:{}:{}", plugin.name, server.name);
+                if !connections.iter().any(|c| c.name == server.name) {
+                    connections.push(server);
+                }
+            }
+        }
+    }
+    connections.sort_by(|a, b| a.name.cmp(&b.name));
+    connections
 }
 
 #[cfg(test)]
@@ -1107,7 +1181,7 @@ pub fn claude_health_until(
 /// Reads `claude mcp list` output into (server name, status) pairs. The status is one of
 /// "Connected", "Needs authentication", "Needs approval" (a `.mcp.json` server waiting for the
 /// user's approval), "Rejected", "Failed", "Disabled" or "Configured". Lines that do not
-/// start with a plain server name are skipped.
+/// start with a plain server name or a plugin's `plugin:<plugin>:<server>` are skipped.
 pub fn parse_claude_health(text: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for line in text.lines() {
@@ -1115,10 +1189,16 @@ pub fn parse_claude_health(text: &str) -> Vec<(String, String)> {
             continue;
         };
         let name = name.trim();
-        if name.is_empty()
-            || !name
+        // A plugin's server is `plugin:<plugin>:<server>`; its parts follow the plain rule.
+        let plain = name
+            .strip_prefix("plugin:")
+            .filter(|_| plugin_of(name).is_some())
+            .unwrap_or(name);
+        if plain.is_empty()
+            || !plain
                 .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':'))
+            || (plain.len() == name.len() && plain.contains(':'))
         {
             continue;
         }
@@ -1164,6 +1244,142 @@ mod tests {
         assert_eq!(
             login_command("/p", "nope", "x", None).unwrap_err(),
             "Unsupported MCP provider"
+        );
+    }
+
+    /// An account config dir with three installed plugins: `docs-kit` (enabled, servers in
+    /// `.mcp.json`), `tracker` (enabled, servers in `plugin.json` and a referenced file) and
+    /// `muted` (disabled in the account's settings).
+    fn plugin_fixture(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
+        let home = root.join("home");
+        let account = root.join("provider-accounts/claude/work");
+        let project = root.join("project");
+        std::fs::create_dir_all(project.join(".git")).unwrap();
+        let docs = account.join("plugins/cache/market/docs-kit/1.0.0");
+        let tracker = account.join("plugins/cache/market/tracker/2.0.0");
+        let muted = account.join("plugins/cache/market/muted/1.0.0");
+        for dir in [&docs, &tracker, &muted] {
+            std::fs::create_dir_all(dir.join(".claude-plugin")).unwrap();
+        }
+        let write = |path: PathBuf, value: Value| {
+            std::fs::write(path, serde_json::to_string(&value).unwrap()).unwrap()
+        };
+        write(
+            account.join("plugins/installed_plugins.json"),
+            serde_json::json!({"version": 2, "plugins": {
+                "docs-kit@market": [{"scope": "user", "installPath": docs}],
+                "tracker@market": [{"scope": "user", "installPath": tracker}],
+                "muted@market": [{"scope": "user", "installPath": muted}],
+            }}),
+        );
+        write(
+            account.join("settings.json"),
+            serde_json::json!({"enabledPlugins": {"muted@market": false, "docs-kit@market": true}}),
+        );
+        write(
+            docs.join(".mcp.json"),
+            serde_json::json!({"mcpServers": {
+                "search": {"type": "http", "url": "https://docs.example.invalid/mcp"},
+                "local": {"command": "${CLAUDE_PLUGIN_ROOT}/bin/server"},
+            }}),
+        );
+        write(
+            tracker.join(".claude-plugin/plugin.json"),
+            serde_json::json!({"name": "tracker", "mcpServers": [
+                {"issues": {"type": "sse", "url": "https://tracker.example.invalid/sse"}},
+                "./more.json",
+                "../escape.json",
+                "/etc/escape.json",
+            ]}),
+        );
+        write(
+            tracker.join("more.json"),
+            serde_json::json!({"boards": {"url": "https://boards.example.invalid/mcp",
+                "headers": {"Authorization": "Bearer ${BOARDS_KEY}"}}}),
+        );
+        write(
+            tracker.parent().unwrap().join("escape.json"),
+            serde_json::json!({"outside": {"command": "nope"}}),
+        );
+        write(
+            muted.join(".mcp.json"),
+            serde_json::json!({"hidden": {"command": "nope"}}),
+        );
+        (home, account, project)
+    }
+
+    #[test]
+    fn lists_servers_of_the_enabled_plugins_of_an_account() {
+        let root = tempfile::tempdir().unwrap();
+        let (home, account, project) = plugin_fixture(root.path());
+        let found = plugin_servers(&account, &home, &project);
+        let names = found.iter().map(|c| c.name.as_str()).collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            [
+                "plugin:docs-kit:local",
+                "plugin:docs-kit:search",
+                "plugin:tracker:boards",
+                "plugin:tracker:issues",
+            ]
+        );
+        let get = |n: &str| found.iter().find(|c| c.name == n).unwrap();
+        assert!(found
+            .iter()
+            .all(|c| c.provider == "claude" && c.scope == PLUGIN_SCOPE));
+        assert_eq!(get("plugin:docs-kit:search").transport, "http");
+        assert_eq!(get("plugin:docs-kit:search").auth, AuthKind::Oauth);
+        assert_eq!(get("plugin:docs-kit:local").transport, "stdio");
+        assert_eq!(get("plugin:docs-kit:local").auth, AuthKind::None);
+        assert_eq!(get("plugin:tracker:issues").transport, "sse");
+        assert_eq!(get("plugin:tracker:boards").auth, AuthKind::Header);
+        assert!(get("plugin:tracker:boards")
+            .config_path
+            .ends_with("more.json"));
+        assert!(get("plugin:tracker:issues")
+            .config_path
+            .ends_with("plugin.json"));
+        assert_eq!(plugin_of("plugin:tracker:issues"), Some("tracker"));
+        assert_eq!(plugin_of("tracker"), None);
+    }
+
+    #[test]
+    fn plugin_servers_follow_the_account_and_project_settings() {
+        let root = tempfile::tempdir().unwrap();
+        let (home, account, project) = plugin_fixture(root.path());
+        // Another account's dir has no plugins.
+        assert!(plugin_servers(&root.path().join("other"), &home, &project).is_empty());
+        // Project settings outrank the account's settings.
+        std::fs::create_dir_all(project.join(".claude")).unwrap();
+        std::fs::write(
+            project.join(".claude/settings.json"),
+            r#"{"enabledPlugins": {"docs-kit@market": false, "muted@market": true}}"#,
+        )
+        .unwrap();
+        let names = plugin_servers(&account, &home, &project)
+            .into_iter()
+            .map(|c| c.name)
+            .collect::<Vec<_>>();
+        assert!(names.contains(&"plugin:muted:hidden".to_string()));
+        assert!(!names.iter().any(|n| n.starts_with("plugin:docs-kit:")));
+    }
+
+    #[test]
+    fn keeps_plugin_rows_in_claude_health() {
+        let text = "plugin:docs-kit:search: https://docs.example.invalid/mcp (HTTP) - ! Needs authentication\n\
+            plugin:tracker:issues: https://t.example.invalid (SSE) - \u{2713} Connected\n\
+            plugin::x: npx x - Connected\n\
+            other:thing: npx y - Connected\n";
+        let got = parse_claude_health(text);
+        assert_eq!(
+            got,
+            [
+                (
+                    "plugin:docs-kit:search".to_string(),
+                    "Needs authentication".to_string()
+                ),
+                ("plugin:tracker:issues".to_string(), "Connected".to_string()),
+            ]
         );
     }
 
@@ -1213,7 +1429,11 @@ mod tests {
         assert_eq!(status("off"), Some("Disabled"));
         assert_eq!(status("linear"), Some("Needs authentication"));
         assert_eq!(status("ok"), Some("Connected"));
-        assert_eq!(got.len(), 5);
+        assert_eq!(
+            status("plugin:context7:context7"),
+            Some("Needs authentication")
+        );
+        assert_eq!(got.len(), 6);
     }
 
     #[test]
