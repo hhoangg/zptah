@@ -15,7 +15,7 @@ reference. What survives of `src/` is only what the remote Host imports and what
 | `crates/zptah-widgets/` | Editor, terminal, markdown, review and the other reusable views |
 | `crates/zptah-contributors/` | Contributors view |
 | `crates/zptah-conversation/` | Composer, transcript, Today, inbox, notes and search |
-| `crates/zptah-monos/` | Monos, the Agent Dock, workflows, and the Monos, Chief and Agent Dock settings pages |
+| `crates/zptah-monos/` | Monos, the Agent Dock, workflows, and the Monos (with its Agent Dock card) and Chief settings pages |
 | `crates/zptah-settings/` | Settings window and cloud settings; a sibling of `zptah-monos` that shows its pages through the registry |
 | `crates/zptah-shell/` | The shell and app wiring, above all the other `zptah-*` crates |
 | `crates/monocode-gpui/Cargo.toml` | Independent native Cargo workspace, profiles and dependency patches |
