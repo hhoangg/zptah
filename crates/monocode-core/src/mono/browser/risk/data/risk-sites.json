@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "comment": "Site categories (spec 7.4). A domain covers itself and its subdomains. Seeded from DEFAULT_BLOCKED_ORIGINS and FINANCE_HOST_PARTS plus Vietnamese banks and wallets. checkout_segments and action_segments are URL path segments; registrable_suffixes lists the multi-label public suffixes that registrable_domain knows.",
+  "comment": "Site categories (spec 7.4). A domain covers itself and its subdomains. Seeded from DEFAULT_BLOCKED_ORIGINS and FINANCE_HOST_PARTS plus Vietnamese banks and wallets. checkout_segments and action_segments are URL path segments; order_segments and account_security_segments are URL path segments that keep a form sent again (reload, back or forward onto a POST answer) asking at Full auto; registrable_suffixes lists the multi-label public suffixes that registrable_domain knows.",
   "categories": {
     "banking": [
       "vietcombank.com.vn", "techcombank.com.vn", "techcombank.com", "mbbank.com.vn", "bidv.com.vn",
@@ -31,6 +31,8 @@
     "checkout", "payment", "payments", "pay", "billing", "subscribe", "wallet", "transfer",
     "thanh-toan", "dat-hang"
   ],
+  "order_segments": ["order", "orders", "place-order", "purchase", "purchases", "buy", "cart", "basket", "booking", "bookings", "book", "reservation", "reservations", "reserve", "donate", "invoice", "invoices", "don-hang", "dat-cho", "dat-ve", "dat-phong", "mua-hang", "gio-hang"],
+  "account_security_segments": ["security", "password", "passwords", "change-password", "reset-password", "2fa", "mfa", "two-factor", "2-step", "otp", "recovery", "passkeys", "passkey", "authenticator", "bao-mat", "mat-khau", "doi-mat-khau"],
   "action_segments": ["delete", "remove", "unsubscribe", "logout", "confirm", "huy", "xoa"],
   "registrable_suffixes": [
     "com.vn", "net.vn", "org.vn", "edu.vn", "gov.vn", "co.uk", "org.uk", "ac.uk", "gov.uk",

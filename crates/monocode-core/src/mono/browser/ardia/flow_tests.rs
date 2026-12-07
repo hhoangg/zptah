@@ -1479,35 +1479,49 @@ fn flow_save_needs_steps_says_when_it_replaces_and_reports_a_refusal() {
 }
 
 #[test]
-fn flow_save_asks_at_full_auto_and_a_denied_card_saves_nothing() {
-    // Saving writes into the flow store the user shares: the level never answers it.
+fn flow_save_runs_unasked_at_full_auto_is_logged_and_still_asks_at_act() {
+    // Full auto approves the save itself: no card, and the audit row says the level approved it.
     let a = flow_act_with(BrowserLevel::FullAuto, no_limits(), quiet_flow());
     recorded_steps(&a);
     a.answer(Some(UserAnswer::Deny));
     let (error, text) = a.call("flow_save", json!({"name": "my-flow"}));
+    assert!(!error, "{text}");
+    assert!(a.cards().is_empty(), "Full auto shows no card for a save");
+    assert_eq!(a.r.runner.lock().flow_saves.len(), 1);
+    let row = a.rows_of("flow_save").last().unwrap().clone();
+    assert_eq!(row.decision, "full_auto");
+    assert_eq!(row.reason, "Full auto approved the save");
+    // Ardia's own refusal (a flow with uploads, file paths or masked secrets) still stops it.
+    a.r.runner.lock().flow_save_refused = Some("the flow uses a file".into());
+    let (error, text) = a.call("flow_save", json!({"name": "other-flow"}));
+    assert!(error && text.contains("did not save"), "{text}");
+    assert!(a.cards().is_empty());
+    assert_eq!(
+        a.r.runner.lock().flow_saves.len(),
+        1,
+        "refused: nothing more saved"
+    );
+    // Act still asks, and a denial there saves nothing.
+    let b = flow_act_with(BrowserLevel::Act, no_limits(), quiet_flow());
+    recorded_steps(&b);
+    b.answer(Some(UserAnswer::Deny));
+    let (error, text) = b.call("flow_save", json!({"name": "my-flow"}));
     assert!(error && text.contains("Denied"), "{text}");
-    assert_eq!(a.cards().len(), 1, "Full auto shows a card for a save");
-    assert_eq!(a.cards()[0].tool, "flow_save");
+    assert_eq!(b.cards().len(), 1);
+    assert_eq!(b.cards()[0].tool, "flow_save");
     assert!(
-        a.r.runner.lock().flow_saves.is_empty(),
+        b.r.runner.lock().flow_saves.is_empty(),
         "denied: nothing saved"
     );
     assert_eq!(
-        a.rows_of("flow_save").last().unwrap().decision,
+        b.rows_of("flow_save").last().unwrap().decision,
         "asked_denied"
     );
-    // Allowed once: the card was shown again and the flow is saved.
-    a.answer(Some(UserAnswer::AllowOnce));
-    let (error, text) = a.call("flow_save", json!({"name": "my-flow"}));
-    assert!(!error, "{text}");
-    assert_eq!(a.cards().len(), 2);
-    assert_eq!(a.r.runner.lock().flow_saves.len(), 1);
-    // Act still asks as before.
-    let b = flow_act_with(BrowserLevel::Act, no_limits(), quiet_flow());
-    recorded_steps(&b);
+    b.answer(Some(UserAnswer::AllowOnce));
     let (error, text) = b.call("flow_save", json!({"name": "my-flow"}));
     assert!(!error, "{text}");
-    assert_eq!(b.cards().len(), 1);
+    assert_eq!(b.cards().len(), 2);
+    assert_eq!(b.r.runner.lock().flow_saves.len(), 1);
 }
 
 #[test]

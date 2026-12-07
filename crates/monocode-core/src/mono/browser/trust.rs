@@ -116,31 +116,34 @@ impl BrowserLevel {
         match self {
             Self::ReadOnly => "Looks only: opens pages, reads them, takes screenshots, reads the console and scrolls. It cannot click, drag, type or submit, including clicking at a point of the page.",
             Self::Act => "Reads, clicks, types, fills forms on its own, and asks you first only before risky steps such as payments, deletions, sending, posting and account changes. It also clicks and drags at points of the page and clicks elements that have no role; when it cannot tell what is at a point, it asks. It never types passwords or one-time codes, and an upload always asks.",
-            Self::FullAuto => "Does everything Act for me does, and approves risky steps itself: sending, posting, uploading files, downloading and deleting run without asking you. An upload still sends only files from the Mono's project or output folder or a path you wrote in the conversation, never dotfiles, credentials or app data, and within the size limit. A payment, a card number, a banking or payment site, a change to a password, two-step verification or account recovery, taking over your own open browser tab, sending a form again by reloading or going back to the page a form answered, saving a flow, a click or drag at a point where zptah cannot tell what is there (a blind pointer), a browser rule you wrote to be asked, and any step a web page seems to be steering (a suspected prompt injection, or data taken from another site) still ask you, every time, and it still never types passwords or one-time codes. Every step it approves is written to the activity log.",
+            Self::FullAuto => "Does everything Act for me does, and approves risky steps itself: sending, posting, uploading files, downloading, deleting and saving a flow run without asking you, and so does sending a form again (reloading, or going back or forward onto the page a form answered) unless that page looks like an order, checkout, payment, booking or purchase, a banking or payment site, or an account-security page. An upload still sends only files from the Mono's project or output folder or a path you wrote in the conversation, never dotfiles, credentials or app data, and within the size limit. A saved flow still never keeps uploads, file paths or hidden secrets, and every save is logged. A payment, a card number, a banking or payment site, a change to a password, two-step verification or account recovery, taking over your own open browser tab, sending a form again on an order, checkout, payment, booking, purchase, banking or account-security page, a click or drag at a point where zptah cannot tell what is there (a blind pointer), a browser rule you wrote to be asked, and any step a web page seems to be steering (a suspected prompt injection, or data taken from another site) still ask you, every time, and it still never types passwords or one-time codes. Every step it approves is written to the activity log.",
         }
     }
 
     /// The warning shown with [`Self::FullAuto`] and before choosing it.
-    pub const FULL_AUTO_WARNING: &'static str = "Text on a web page can trick a Mono into acting (prompt injection). At Full auto it does not ask you first before ordinary sending, posting, uploading or deleting. Payments, banking sites, password, two-step verification and recovery changes, taking over your own open tab, sending a form again (reload or back onto the answer of a form), saving a flow, clicks at a point where zptah cannot tell what is there (blind pointer), and steps that look page-steered (a suspected prompt injection, or data taken from another site) still ask, but a trick zptah does not recognise could still make it send, post, upload or delete because a page told it to. Use it only with a browser profile kept for this Mono, without your personal or work accounts.";
+    pub const FULL_AUTO_WARNING: &'static str = "Text on a web page can trick a Mono into acting (prompt injection). At Full auto it does not ask you first before ordinary sending, posting, uploading, deleting, saving a flow or sending a form again (reload or back onto the answer of a form). Payments, banking sites, password, two-step verification and recovery changes, taking over your own open tab, sending a form again on an order, checkout, payment, booking, purchase, banking or account-security page, clicks at a point where zptah cannot tell what is there (blind pointer), and steps that look page-steered (a suspected prompt injection, or data taken from another site) still ask, but a trick zptah does not recognise could still make it send, post, upload or delete because a page told it to. Use it only with a browser profile kept for this Mono, without your personal or work accounts.";
 
     /// Whether a card about these categories is answered by the level itself, with no one asked:
     /// at [`Self::FullAuto`] every card except one about money, a change to the account's
     /// security, a rule of the user or a step the page is steering
     /// ([`super::risk::decide::full_auto_asks`]), one on a banking or payment site (whatever
     /// categories the caller found: some cards are built by hand, without the classifier), and
-    /// the one about taking over the user's own open tab, which is outside the Mono's profile,
-    /// the one about sending a form again (a reload, back or forward onto the answer of a POST
-    /// is only ever asked about for that, and a POST is not safe to repeat), and the one about
-    /// saving a flow, which writes into the store the user shares.
+    /// the one about taking over the user's own open tab, which is outside the Mono's profile.
+    ///
+    /// Sending a form again (a reload, back or forward onto the answer of a POST) is answered
+    /// at Full auto unless the target looks like an order, checkout, payment, booking, purchase,
+    /// banking or account-security page: the card carries the categories of
+    /// [`super::risk::signals::resubmit_risk`] then (`Payment`, `SensitiveSite`,
+    /// `AccountSecurity`), which this level never answers.
     ///
     /// A [`Tier::Always`] evaluation is never answered by a level (spec 5, "Always ask is
-    /// `Tier::Always`"), so a flow save or a tab takeover asks at Full auto and a card built
-    /// without categories still asks. The one exception is an upload (`browser_upload`, or a
-    /// drop into a file input or drop zone, both carrying [`Category::Upload`]): the user chose
-    /// Full auto to let the Mono upload, so the level answers it like any other risky step. The
-    /// file checks (which folders, no dotfiles, credentials or app data, the size cap, the
-    /// re-check for a swapped file) run before and after regardless, and a grant still never
-    /// covers an upload at Act.
+    /// `Tier::Always`"), so a tab takeover asks at Full auto and a card built without categories
+    /// still asks. Two exceptions, both the user's choice of Full auto: an upload
+    /// (`browser_upload`, or a drop into a file input or drop zone, both carrying
+    /// [`Category::Upload`]), whose file checks (which folders, no dotfiles, credentials or app
+    /// data, the size cap, the re-check for a swapped file) run before and after regardless, and
+    /// a flow save, whose content checks (no uploads or file paths, no redacted secrets) run
+    /// before the card regardless. A grant still never covers either at Act.
     pub fn answers_itself(
         self,
         categories: &BTreeSet<Category>,
@@ -148,16 +151,11 @@ impl BrowserLevel {
         tier: Tier,
     ) -> bool {
         self == Self::FullAuto
-            && (tier != Tier::Always || categories.contains(&Category::Upload))
+            && (tier != Tier::Always
+                || categories.contains(&Category::Upload)
+                || matches!(facts.action, ActionDesc::FlowSave { .. }))
             && facts.site_kind.is_none()
-            && !matches!(
-                facts.action,
-                ActionDesc::TabTransfer { .. }
-                    | ActionDesc::Reload
-                    | ActionDesc::GoBack
-                    | ActionDesc::GoForward
-                    | ActionDesc::FlowSave { .. }
-            )
+            && !matches!(facts.action, ActionDesc::TabTransfer { .. })
             && !categories
                 .iter()
                 .any(|c| super::risk::decide::full_auto_asks(*c))

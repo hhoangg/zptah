@@ -1397,7 +1397,12 @@ impl ArdiaUpstream {
         let approved = AuditDecision::for_answer(answer, false);
         match self.flow_browse(id, &cmd, &[name.as_str()], BROWSE_TIMEOUT) {
             Ok(data) => {
-                row(&summary, approved, "the user approved the save");
+                let reason = if matches!(answer, Answer::AutoAllowed) {
+                    "Full auto approved the save"
+                } else {
+                    "the user approved the save"
+                };
+                row(&summary, approved, reason);
                 let saved = &data["flow"];
                 Ok(format!(
                     "### Result\nSaved the flow \"{}\" for {} ({}, {} parameter(s)). It is in Ardia's flow store, shared with the user.\n",

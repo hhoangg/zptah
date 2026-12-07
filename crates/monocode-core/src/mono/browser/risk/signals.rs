@@ -167,6 +167,10 @@ pub struct Sites {
     categories: BTreeMap<SiteCategory, Vec<String>>,
     pub checkout_segments: Vec<String>,
     pub action_segments: Vec<String>,
+    /// Path segments of an order, purchase, booking or donation page.
+    pub order_segments: Vec<String>,
+    /// Path segments of a password, two-step verification or account recovery page.
+    pub account_security_segments: Vec<String>,
     registrable_suffixes: Vec<String>,
 }
 
@@ -233,6 +237,51 @@ pub fn is_checkout_path(url: &str) -> bool {
             s.checkout_segments.contains(&seg)
         })
     })
+}
+
+/// The categories that keep a form sent again on `url` (a reload, back or forward onto a page
+/// that answered a POST) asking at Full auto: a banking or payment site ([`site_category`]),
+/// a checkout path ([`is_checkout_path`]), an order, purchase or booking path, an account
+/// security path, and the payment or account-security phrases of the lexicon in the path
+/// (`/confirm-purchase`, `/change-password`). The categories are [`Category::Payment`],
+/// [`Category::SensitiveSite`] and [`Category::AccountSecurity`], which Full auto never answers
+/// (`full_auto_asks`). Empty for an ordinary page (a search, a comment, a filter form).
+pub fn resubmit_risk(url: &str) -> BTreeSet<Category> {
+    let mut out = BTreeSet::new();
+    if site_category(url).is_some() {
+        out.insert(Category::SensitiveSite);
+        out.insert(Category::Payment);
+    }
+    if is_checkout_path(url) {
+        out.insert(Category::Payment);
+    }
+    let Ok(parsed) = url::Url::parse(url) else {
+        return out;
+    };
+    let s = sites();
+    let segments: Vec<String> = parsed
+        .path_segments()
+        .into_iter()
+        .flatten()
+        .map(|seg| seg.to_lowercase())
+        .filter(|seg| !seg.is_empty())
+        .collect();
+    let has = |list: &[String]| segments.iter().any(|seg| list.contains(seg));
+    if has(&s.order_segments) {
+        out.insert(Category::Payment);
+    }
+    if has(&s.account_security_segments) {
+        out.insert(Category::AccountSecurity);
+    }
+    for seg in &segments {
+        let words = seg.replace(['-', '_', '.'], " ");
+        for c in lexicon().text_categories(&words, false, true) {
+            if matches!(c, Category::Payment | Category::AccountSecurity) {
+                out.insert(c);
+            }
+        }
+    }
+    out
 }
 
 /// The registrable domain of a URL.

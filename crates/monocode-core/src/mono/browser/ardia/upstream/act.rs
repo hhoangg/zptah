@@ -39,7 +39,7 @@ use super::*;
 use crate::mono::browser::ardia::runner::literal_value;
 use crate::mono::browser::copy::{ActionDesc, CardFacts};
 use crate::mono::browser::risk::decide::Decision;
-use crate::mono::browser::risk::signals::{is_checkout_path, registrable_domain_of, site_category};
+use crate::mono::browser::risk::signals::{registrable_domain_of, resubmit_risk, site_category};
 use crate::mono::browser::risk::Category;
 use crate::mono::browser::trust::approval::{
     offers_conversation, NoticeKind, Outcome, Request, UserAnswer,
@@ -882,8 +882,8 @@ impl ArdiaUpstream {
         // passes (acts, uploads, flows, tabs, the Mono's own approval request).
         // The Mono's own approval request is judged `Tier::Always` by the tier table, but at Full
         // auto the level has always answered it (the level explanation says so): phase 1 keeps
-        // that. An upload card is answered at Full auto too (`answers_itself`); every other
-        // always-ask card (flow save, tab takeover) is never answered.
+        // that. An upload card and a flow save are answered at Full auto too (`answers_itself`);
+        // the other always-ask card (tab takeover) is never answered.
         let tier = if tool == APPROVAL_TOOL {
             Tier::Act
         } else {
@@ -1800,17 +1800,13 @@ impl ArdiaUpstream {
             return Err(NO_ACT.into());
         };
         let user_tab = self.is_user_tab(id, &tab);
-        // This card is built by hand, not by the classifier, so the site is looked at here: a form
-        // sent again on a banking or payment site, or on a checkout page, can repeat a payment.
-        // Those categories are the ones Full auto never answers (see `full_auto_asks`).
+        // This card is built by hand, not by the classifier, so the target is looked at here: a
+        // form sent again on a banking or payment site, or on a checkout, order, booking,
+        // purchase or account-security page, can repeat a payment or a security change. Those
+        // categories are the ones Full auto never answers (see `full_auto_asks`); any other
+        // resubmission is answered at Full auto and still asks at Act.
         let mut categories: BTreeSet<Category> = [Category::Unclear].into_iter().collect();
-        if site_category(&target).is_some() {
-            categories.insert(Category::SensitiveSite);
-            categories.insert(Category::Payment);
-        }
-        if is_checkout_path(&target) {
-            categories.insert(Category::Payment);
-        }
+        categories.extend(resubmit_risk(&target));
         let ev = Evaluation {
             decision: Decision::Ask(categories.iter().copied().collect()),
             tier: Tier::Act,

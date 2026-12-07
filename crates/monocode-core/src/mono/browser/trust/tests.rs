@@ -1453,17 +1453,6 @@ fn no_level_answers_a_tier_always_evaluation_the_ardia_path_can_build_except_an_
             },
         ),
         (
-            "flow save",
-            always_evaluation("a save writes into the flow store", &[]),
-            ActionDesc::FlowSave {
-                name: "f".into(),
-                site: "shop.example".into(),
-                steps: 1,
-                listed: Vec::new(),
-                replaces: false,
-            },
-        ),
-        (
             "always evaluation with no categories and a plain card",
             always_evaluation("any", &[]),
             ActionDesc::Other,
@@ -1482,6 +1471,148 @@ fn no_level_answers_a_tier_always_evaluation_the_ardia_path_can_build_except_an_
     // Control: the same plain card with an Act tier is still answered at Full auto.
     let facts = CardFacts::new("Mono", "shop.example", ActionDesc::Other, Vec::new());
     assert!(BrowserLevel::FullAuto.answers_itself(&BTreeSet::new(), &facts, Tier::Act));
+}
+
+fn flow_save_facts(
+    site_kind: Option<super::super::risk::signals::SiteCategory>,
+) -> super::super::copy::CardFacts {
+    use super::super::copy::{ActionDesc, CardFacts};
+    let mut f = CardFacts::new(
+        "Mono",
+        "shop.example",
+        ActionDesc::FlowSave {
+            name: "f".into(),
+            site: "shop.example".into(),
+            steps: 1,
+            listed: Vec::new(),
+            replaces: false,
+        },
+        Vec::new(),
+    );
+    f.site_kind = site_kind;
+    f
+}
+
+#[test]
+fn a_flow_save_is_answered_at_full_auto_and_asks_at_act() {
+    // The card `flow_save` builds: `Tier::Always`, no categories.
+    let ev = always_evaluation("a save writes into the flow store the user shares", &[]);
+    let facts = flow_save_facts(None);
+    assert!(BrowserLevel::FullAuto.answers_itself(&ev.categories, &facts, ev.tier));
+    for level in [BrowserLevel::Act, BrowserLevel::ReadOnly] {
+        assert!(
+            !level.answers_itself(&ev.categories, &facts, ev.tier),
+            "{level:?}"
+        );
+    }
+    // A save on a banking site, or one carrying a kept category, still asks at Full auto.
+    let bank = flow_save_facts(Some(super::super::risk::signals::SiteCategory::Banking));
+    assert!(!BrowserLevel::FullAuto.answers_itself(&ev.categories, &bank, ev.tier));
+    for kept in [
+        Category::Payment,
+        Category::Injection,
+        Category::Tainted,
+        Category::SoulRule,
+    ] {
+        let ev = always_evaluation("save", &[kept]);
+        assert!(
+            !BrowserLevel::FullAuto.answers_itself(&ev.categories, &facts, ev.tier),
+            "{kept:?}"
+        );
+    }
+}
+
+/// The evaluation `ask_before_history` builds for a form sent again onto `url`.
+fn resubmit(url: &str) -> (Evaluation, super::super::copy::CardFacts) {
+    use super::super::copy::{ActionDesc, CardFacts};
+    use super::super::risk::signals::{resubmit_risk, site_category};
+    let mut categories = set(&[Category::Unclear]);
+    categories.extend(resubmit_risk(url));
+    let ev = Evaluation {
+        decision: Decision::Ask(categories.iter().copied().collect()),
+        tier: Tier::Act,
+        categories,
+        site: "shop.example".into(),
+        reason: "reloading may send the form again".into(),
+    };
+    let mut facts = CardFacts::new("Mono", "shop.example", ActionDesc::Reload, Vec::new());
+    facts.url = url.into();
+    facts.site_kind = site_category(url);
+    (ev, facts)
+}
+
+#[test]
+fn an_ordinary_form_sent_again_runs_at_full_auto_and_asks_at_act() {
+    use super::super::copy::ActionDesc;
+    for url in [
+        "https://forum.example/thread/12/reply",
+        "https://search.example/results?q=shoes",
+        "https://news.example/comments",
+        "https://shop.example/account/profile",
+    ] {
+        let (ev, facts) = resubmit(url);
+        assert_eq!(ev.categories, set(&[Category::Unclear]), "{url}");
+        for action in [
+            ActionDesc::Reload,
+            ActionDesc::GoBack,
+            ActionDesc::GoForward,
+        ] {
+            let mut facts = facts.clone();
+            facts.action = action;
+            assert!(
+                BrowserLevel::FullAuto.answers_itself(&ev.categories, &facts, ev.tier),
+                "{url}"
+            );
+            for level in [BrowserLevel::Act, BrowserLevel::ReadOnly] {
+                assert!(
+                    !level.answers_itself(&ev.categories, &facts, ev.tier),
+                    "{url} at {level:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_form_sent_again_on_an_order_payment_or_security_page_still_asks_at_full_auto() {
+    for (url, wanted) in [
+        ("https://shop.example/checkout/done", Category::Payment),
+        ("https://shop.example/order/confirmation", Category::Payment),
+        ("https://shop.example/orders/123", Category::Payment),
+        ("https://travel.example/booking/complete", Category::Payment),
+        ("https://hotel.example/reservations/new", Category::Payment),
+        ("https://shop.example/cart", Category::Payment),
+        ("https://shop.example/confirm-purchase", Category::Payment),
+        ("https://shop.vn/don-hang/xac-nhan", Category::Payment),
+        (
+            "https://accounts.example/security/2fa",
+            Category::AccountSecurity,
+        ),
+        (
+            "https://site.example/settings/change-password",
+            Category::AccountSecurity,
+        ),
+        (
+            "https://site.example/user/two-factor",
+            Category::AccountSecurity,
+        ),
+        (
+            "https://vietcombank.com.vn/transfer",
+            Category::SensitiveSite,
+        ),
+    ] {
+        let (ev, facts) = resubmit(url);
+        assert!(
+            ev.categories.contains(&wanted),
+            "{url}: {:?}",
+            ev.categories
+        );
+        assert!(
+            !BrowserLevel::FullAuto.answers_itself(&ev.categories, &facts, ev.tier),
+            "{url}"
+        );
+        assert!(!BrowserLevel::Act.answers_itself(&ev.categories, &facts, ev.tier));
+    }
 }
 
 #[test]
