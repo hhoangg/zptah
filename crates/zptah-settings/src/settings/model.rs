@@ -4,21 +4,24 @@ pub use crate::prefs::Section;
 
 pub(crate) const GROUPS: [(&str, &[Section]); 4] = [
     (
-        "App",
+        "General",
         &[Section::General, Section::Appearance, Section::Keybindings],
     ),
     (
-        "Agents",
+        "Agents & models",
         &[
-            Section::Chat,
             Section::Providers,
+            Section::Chat,
             Section::Mcp,
             Section::Skills,
             Section::Monos,
             Section::Chief,
         ],
     ),
-    ("Workspace", &[Section::Archive, Section::Worktrees]),
+    (
+        "Workspace & projects",
+        &[Section::Editor, Section::Archive, Section::Worktrees],
+    ),
     (
         "Connect",
         &[Section::Remote, Section::Devices, Section::Inbox],
@@ -131,7 +134,7 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
     ),
     (
         "notes",
-        Section::General,
+        Section::Editor,
         "Notes",
         "notebook markdown rail scratchpad",
     ),
@@ -161,37 +164,37 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
     ),
     (
         "working-agents",
-        Section::General,
+        Section::Editor,
         "Working agents",
         "live running sessions rail card",
     ),
     (
         "action-opens-terminal",
-        Section::General,
+        Section::Editor,
         "Show terminal for actions",
-        "actions commands run script dock background",
+        "terminal actions commands run script dock background",
     ),
     (
         "terminal-placement",
-        Section::General,
-        "Terminal",
+        Section::Editor,
+        "Terminal placement",
         "terminal placement dock bottom side right panel title bar tab shell focused layout",
     ),
     (
         "file-tabs",
-        Section::General,
+        Section::Editor,
         "File tabs",
         "editor open top workspace normal session pane beside chat",
     ),
     (
         "file-word-wrap",
-        Section::General,
+        Section::Editor,
         "Word wrap",
         "files editor long lines horizontal scroll wrapping",
     ),
     (
         "tab-animations",
-        Section::General,
+        Section::Appearance,
         "Tab animations",
         "motion open close resize transition",
     ),
@@ -270,7 +273,7 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
     ),
     (
         "show-excluded-files",
-        Section::Appearance,
+        Section::Editor,
         "Show excluded files",
         "explorer gitignore ignored hidden files tree",
     ),
@@ -336,31 +339,31 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
     ),
     (
         "composer-mascot",
-        Section::Chat,
+        Section::Appearance,
         "Composer mascot",
         "runner animation coin fun",
     ),
     (
         "format-on-save",
-        Section::Chat,
+        Section::Editor,
         "Format on save",
-        "prettier quotes editor save format",
+        "prettier quotes editor files save format",
     ),
     (
         "inline-blame",
-        Section::Chat,
+        Section::Editor,
         "Inline blame",
-        "git blame author line editor annotation history",
+        "git blame author line editor code review annotation history",
     ),
     (
         "diff-view",
-        Section::Chat,
+        Section::Editor,
         "Diff view",
-        "unified editor review changes working tree",
+        "unified editor review code review changes working tree",
     ),
     (
         "empty-session",
-        Section::Chat,
+        Section::Appearance,
         "Empty session",
         "ink dither trails ripple games pacman snake arcade fun",
     ),
@@ -649,6 +652,56 @@ mod tests {
         );
     }
     #[test]
+    fn editor_and_terminal_rows_are_found_on_their_new_page() {
+        let hit = |query: &str, section: Section, setting: Option<&str>| {
+            let found = search(query, "X11");
+            assert!(
+                found
+                    .iter()
+                    .any(|r| r.section == section && r.setting == setting),
+                "{query}: {found:?}"
+            );
+        };
+        hit("editor", Section::Editor, None);
+        hit("terminal", Section::Editor, None);
+        hit("code review", Section::Editor, Some("diff-view"));
+        hit("diff", Section::Editor, Some("diff-view"));
+        hit("files", Section::Editor, Some("format-on-save"));
+        hit("blame", Section::Editor, Some("inline-blame"));
+        hit(
+            "terminal placement",
+            Section::Editor,
+            Some("terminal-placement"),
+        );
+        hit("excluded", Section::Editor, Some("show-excluded-files"));
+        hit("word wrap", Section::Editor, Some("file-word-wrap"));
+        hit("notes", Section::Editor, Some("notes"));
+        hit("working agents", Section::Editor, Some("working-agents"));
+        hit(
+            "tab animations",
+            Section::Appearance,
+            Some("tab-animations"),
+        );
+        hit("mascot", Section::Appearance, Some("composer-mascot"));
+        hit("empty session", Section::Appearance, Some("empty-session"));
+        // The rows left their old pages.
+        for (id, old) in [
+            ("format-on-save", Section::Chat),
+            ("diff-view", Section::Chat),
+            ("file-tabs", Section::General),
+            ("notes", Section::General),
+            ("show-excluded-files", Section::Appearance),
+            ("composer-mascot", Section::Chat),
+        ] {
+            let row = INDEX.iter().find(|(row, ..)| *row == id).unwrap();
+            assert_ne!(row.1, old, "{id}");
+        }
+        assert_eq!(Section::Keybindings.label(), "Keyboard shortcuts");
+        assert_eq!(Section::Keybindings.id(), "keybindings");
+        hit("keyboard shortcuts", Section::Keybindings, None);
+    }
+
+    #[test]
     fn auto_resume_is_a_chat_setting_found_by_its_words() {
         for query in ["auto resume", "usage limit", "resume"] {
             assert!(
@@ -762,6 +815,11 @@ mod tests {
             *connect,
             [Section::Remote, Section::Devices, Section::Inbox]
         );
+        let (_, workspace) = GROUPS
+            .iter()
+            .find(|(name, _)| *name == "Workspace & projects")
+            .unwrap();
+        assert_eq!(workspace[0], Section::Editor);
         for old in ["connections", "cloud"] {
             assert_eq!(Section::resolve(old).unwrap().section, Section::Remote);
         }

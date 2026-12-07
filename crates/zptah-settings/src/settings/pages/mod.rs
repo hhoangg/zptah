@@ -8,6 +8,7 @@ pub(super) mod cloud_backends;
 pub(super) mod cloud_docker;
 mod connections;
 mod desktop_peers;
+mod editor;
 mod general;
 mod import;
 mod inbox;
@@ -55,6 +56,7 @@ impl SettingsView {
             Section::Appearance => self.appearance_page(window, cx),
             Section::Keybindings => self.keybindings_page(cx),
             Section::Chat => self.chat_page(cx),
+            Section::Editor => self.editor_page(cx),
             Section::Providers => self.providers_page(cx),
             Section::Mcp => self.mcp_page(cx),
             Section::Skills => self.skills_page(cx),

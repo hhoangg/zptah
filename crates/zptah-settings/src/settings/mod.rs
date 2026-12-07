@@ -1255,12 +1255,13 @@ pub fn nav(
                                 .iter()
                                 .copied()
                                 .chain(
-                                    (*group == "Agents"
+                                    (*group == "Agents & models"
                                         && crate::prefs::dock::window_layer_supported())
                                     .then_some(Section::AgentDock),
                                 )
                                 .chain(
-                                    (*group == "App" && import_visible).then_some(Section::Import),
+                                    (*group == "General" && import_visible)
+                                        .then_some(Section::Import),
                                 )
                                 .map(|item| {
                                     let select = select.clone();
