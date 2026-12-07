@@ -19,7 +19,7 @@ pub enum Section {
     Inbox,
     Archive,
     Worktrees,
-    /// Not in [`Section::ALL`] (so Settings search does not list it yet); the rail adds it.
+    /// In [`Section::ALL`], but the rail lists it itself, outside its groups.
     Cloud,
     /// In [`Section::ALL`], but search and the rail list it only where
     /// `agent_dock::platform::platform().supported()` is true.
@@ -28,9 +28,29 @@ pub enum Section {
     Import,
 }
 
+/// What [`Section::resolve`] found: the page and the row to land on, if any.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Resolved {
+    pub section: Section,
+    pub row: Option<String>,
+}
+
+/// Old page names and the page (and row) that holds them now. A page that moves gets its id
+/// here, pointing at its new home, so links, commands and saved values keep working. Today every
+/// page is still where its id says, so these point at the page itself.
+const ALIASES: &[(&str, Section, Option<&str>)] = &[
+    ("connections", Section::Connections, None),
+    ("cloud", Section::Cloud, None),
+    ("agent-dock", Section::AgentDock, None),
+    ("inbox", Section::Inbox, None),
+    ("archive", Section::Archive, None),
+    ("worktrees", Section::Worktrees, None),
+    ("import", Section::Import, None),
+];
+
 impl Section {
-    /// The searchable pages. [`Section::Cloud`] is added by the rail.
-    pub const ALL: [Section; 14] = [
+    /// The searchable pages. The rail lists [`Section::Cloud`] itself, outside its groups.
+    pub const ALL: [Section; 15] = [
         Section::General,
         Section::Connections,
         Section::Appearance,
@@ -44,8 +64,53 @@ impl Section {
         Section::Archive,
         Section::Worktrees,
         Section::Chief,
+        Section::Cloud,
         Section::AgentDock,
     ];
+    /// Every page, including those [`Section::ALL`] leaves out.
+    const EVERY: [Section; 16] = [
+        Section::General,
+        Section::Connections,
+        Section::Appearance,
+        Section::Keybindings,
+        Section::Chat,
+        Section::Providers,
+        Section::Mcp,
+        Section::Skills,
+        Section::Monos,
+        Section::Chief,
+        Section::Inbox,
+        Section::Archive,
+        Section::Worktrees,
+        Section::Cloud,
+        Section::AgentDock,
+        Section::Import,
+    ];
+    /// Opens a Settings page by the id a link, command or saved value carries: a page id or an
+    /// old name, optionally followed by `#row` to land on a row. The rows `ALIASES` names win
+    /// unless the id carries its own. An unknown id is `None`, so the caller does what it did
+    /// before.
+    pub fn resolve(id: &str) -> Option<Resolved> {
+        let (name, row) = match id.split_once('#') {
+            Some((name, row)) => (name, Some(row).filter(|row| !row.is_empty())),
+            None => (id, None),
+        };
+        let name = name.trim().to_ascii_lowercase();
+        let (section, alias_row) = ALIASES
+            .iter()
+            .find(|(alias, _, _)| *alias == name)
+            .map(|&(_, section, row)| (section, row))
+            .or_else(|| {
+                Self::EVERY
+                    .into_iter()
+                    .find(|section| section.id() == name)
+                    .map(|section| (section, None))
+            })?;
+        Some(Resolved {
+            section,
+            row: row.map(str::to_owned).or(alias_row.map(str::to_owned)),
+        })
+    }
     pub fn id(self) -> &'static str {
         match self {
             Section::General => "general",
@@ -135,7 +200,9 @@ impl Section {
     pub fn keywords(self) -> &'static str {
         match self {
             Section::General => "version update sounds notifications notes rail",
-            Section::Connections => "ssh remote host machine server environment always on",
+            Section::Connections => {
+                "ssh remote host machine server environment always on devices web app browser desktop peers pair"
+            }
             Section::Appearance => {
                 "theme dark light color accent glass blur zoom scale wallpaper rail sidebar"
             }
@@ -153,14 +220,14 @@ impl Section {
             Section::Monos => "mono resident agent mascot claim project title bar",
             Section::Chief => "chief assistant commands send propose soul memory experimental",
             Section::Inbox => {
-                "github gitlab linear jira clickup atlassian azure devops connect token integration"
+                "github gitlab linear jira clickup atlassian azure devops connect token integration integrations"
             }
-            Section::Archive => "archived restore delete hidden",
-            Section::Worktrees => "git branch worktree working copy project create delete",
+            Section::Archive => "archived restore delete hidden projects",
+            Section::Worktrees => "git branch worktree working copy project projects create delete",
             Section::Cloud => {
-                "codespace sandbox docker account token gh backend ssh kit claude setup secrets sign in copy"
+                "cloud codespace sandbox docker account token gh backend ssh kit claude setup secrets sign in copy remote"
             }
-            Section::AgentDock => "dock edge seats monos floating beta tray menu bar",
+            Section::AgentDock => "agent dock edge seats monos floating beta tray menu bar icon",
             Section::Import => "monoptah migrate copy move transfer data",
         }
     }
@@ -184,5 +251,42 @@ impl Section {
             Section::AgentDock => "ghost",
             Section::Import => "archive",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_page_id_resolves_to_its_page() {
+        for section in Section::EVERY {
+            let found = Section::resolve(section.id()).unwrap();
+            assert_eq!((found.section, found.row), (section, None));
+        }
+        assert!(Section::EVERY.len() >= Section::ALL.len());
+        for section in Section::ALL {
+            assert!(Section::EVERY.contains(&section));
+        }
+    }
+
+    #[test]
+    fn old_names_resolve_through_the_alias_table() {
+        for (alias, _, _) in ALIASES {
+            assert!(Section::resolve(alias).is_some(), "{alias}");
+        }
+        let found = Section::resolve("Agent-Dock").unwrap();
+        assert_eq!(found.section, Section::AgentDock);
+    }
+
+    #[test]
+    fn a_row_after_the_hash_wins_and_unknown_ids_are_none() {
+        let found = Section::resolve("cloud#cloud-kit").unwrap();
+        assert_eq!(found.section, Section::Cloud);
+        assert_eq!(found.row.as_deref(), Some("cloud-kit"));
+        assert_eq!(Section::resolve("general#").unwrap().row, None);
+        assert_eq!(Section::resolve("nope"), None);
+        assert_eq!(Section::resolve(""), None);
+        assert_eq!(Section::resolve("#cloud-kit"), None);
     }
 }
