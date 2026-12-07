@@ -100,6 +100,8 @@ pub(crate) struct Request {
     pub fresh: bool,
     /// The CLI's first prompt, for a conversation that has none yet.
     pub initial_prompt: Option<String>,
+    /// The "Claude Code hooks" switch. Off runs Claude with `disableAllHooks`, which also stops the
+    /// busy and idle reports, so the terminal shows no turn spinner.
     pub hooks: bool,
     /// The app capability of the session (`MONOCODE_APP_*`), so the CLI can call `app` actions
     /// such as `workflow.output`. Empty when the app has no bridge.
@@ -184,7 +186,8 @@ pub(crate) fn prepare(request: Request) -> Result<Prepared, String> {
     let has_worktree = settings.worktree_cwd.is_some();
     let binary = binary(kind)?;
     // Busy and idle come from Claude Code hooks calling back into this
-    // executable; without a data folder there is nowhere to spool them.
+    // executable; without a data folder there is nowhere to spool them. With the
+    // switch off no hook runs at all (`disable_hooks`), the app's own included.
     let hook = (hooks && kind == Kind::Claude && !cfg!(windows))
         .then(|| {
             let cli = std::env::current_exe().ok()?;
@@ -204,6 +207,7 @@ pub(crate) fn prepare(request: Request) -> Result<Prepared, String> {
         new_id: claim.clone(),
         initial_prompt,
         hook,
+        disable_hooks: !hooks,
         windows: cfg!(windows),
     });
     {

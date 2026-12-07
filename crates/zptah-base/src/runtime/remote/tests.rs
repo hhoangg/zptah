@@ -318,6 +318,27 @@ fn question_labels_map_to_host_ids_and_resolved_approvals_disappear() {
 }
 
 #[test]
+fn the_hooks_switch_goes_to_the_host_on_claude_turns_only() {
+    let on = Settings::default();
+    let off = Settings {
+        disable_claude_hooks: true,
+        ..Default::default()
+    };
+    assert_eq!(claude_hooks_field("claude", "send", &on), Some(json!(true)));
+    assert_eq!(
+        claude_hooks_field("claude", "send", &off),
+        Some(json!(false))
+    );
+    assert_eq!(
+        claude_hooks_field("claude", "compact", &off),
+        Some(json!(false))
+    );
+    assert_eq!(claude_hooks_field("claude", "draft", &off), None);
+    assert_eq!(claude_hooks_field("claude", "removeDraft", &off), None);
+    assert_eq!(claude_hooks_field("codex", "send", &off), None);
+}
+
+#[test]
 fn model_ids_and_codex_controls_match_host_wire_schema() {
     assert_eq!(
         host_model("codex", Some("gpt-6.1-sol")).unwrap(),

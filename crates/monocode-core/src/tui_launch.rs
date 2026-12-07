@@ -22,6 +22,9 @@ const HOOK_EVENTS: [&str; 5] = [
     "Notification",
 ];
 
+/// The `--settings` JSON that switches every Claude Code hook off.
+pub const DISABLE_HOOKS_SETTINGS: &str = r#"{"disableAllHooks":true}"#;
+
 pub struct LaunchInput {
     pub kind: Kind,
     /// Resolved CLI path (`tui_binary`), so a configured binary is honoured.
@@ -37,6 +40,10 @@ pub struct LaunchInput {
     pub initial_prompt: Option<String>,
     /// (this executable, spool dir) so Claude hooks report busy/idle. None = no hooks.
     pub hook: Option<(PathBuf, PathBuf)>,
+    /// The "Claude Code hooks" switch is off: Claude runs with `disableAllHooks`, so no user,
+    /// project or plugin hook runs. That also stops the app's own hook (`hook` is ignored), so a
+    /// terminal turn no longer shows the busy spinner.
+    pub disable_hooks: bool,
     /// Windows runs a hook command through Git Bash or PowerShell and no one command is safe in both.
     pub windows: bool,
 }
@@ -77,8 +84,10 @@ pub fn build(input: LaunchInput) -> TuiLaunch {
         }
         args.extend(["--permission-mode".into(), input.access.claude().into()]);
     }
-    if input.kind == Kind::Claude && !input.windows {
-        if let Some((cli, spool)) = &input.hook {
+    if input.kind == Kind::Claude {
+        if input.disable_hooks {
+            args.extend(["--settings".into(), DISABLE_HOOKS_SETTINGS.into()]);
+        } else if let (Some((cli, spool)), false) = (&input.hook, input.windows) {
             args.extend(["--settings".into(), hook_settings_json(cli, spool).into()]);
         }
     }
@@ -314,6 +323,7 @@ mod tests {
             new_id: None,
             initial_prompt: None,
             hook: None,
+            disable_hooks: false,
             windows: false,
         }
     }
@@ -553,6 +563,37 @@ mod tests {
     #[test]
     fn no_settings_without_a_hook() {
         assert!(!args(&build(claude())).contains(&"--settings".to_string()));
+    }
+
+    #[test]
+    fn switch_off_disables_every_hook_and_drops_the_app_hook() {
+        let launch = build(LaunchInput {
+            hook: hook(),
+            disable_hooks: true,
+            ..claude()
+        });
+        let argv = args(&launch);
+        assert_eq!(argv.iter().filter(|a| *a == "--settings").count(), 1);
+        let json: serde_json::Value = serde_json::from_str(after(&argv, "--settings")).unwrap();
+        assert_eq!(json, serde_json::json!({"disableAllHooks": true}));
+        // The same on Windows, where the app hook is never registered.
+        let windows = build(LaunchInput {
+            disable_hooks: true,
+            windows: true,
+            ..claude()
+        });
+        assert_eq!(after(&args(&windows), "--settings"), DISABLE_HOOKS_SETTINGS);
+    }
+
+    #[test]
+    fn switch_off_changes_nothing_for_other_providers() {
+        for kind in Kind::ALL.into_iter().filter(|k| *k != Kind::Claude) {
+            let args = args(&build(LaunchInput {
+                disable_hooks: true,
+                ..input(kind)
+            }));
+            assert!(!args.contains(&"--settings".to_string()), "{kind:?}");
+        }
     }
 
     #[test]
