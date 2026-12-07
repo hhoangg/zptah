@@ -655,6 +655,7 @@ pub fn secret_field_names(server: &KitMcpServer) -> Vec<String> {
             SecretLocation::UrlQuery => "URL query".into(),
             SecretLocation::UrlUserinfo => "URL user and password".into(),
             SecretLocation::UrlFragment => "URL fragment".into(),
+            SecretLocation::Arg { index, .. } => format!("argument {}", index + 1),
         })
         .collect()
 }
