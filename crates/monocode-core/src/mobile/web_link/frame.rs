@@ -527,6 +527,7 @@ pub const KNOWN_CAPABILITIES: &[&str] = &[
     "monoBrowserSetup",
     "visualControls",
     "workflows",
+    "hostHealth",
 ];
 
 /// Codes in the ERROR relay frame body.

@@ -25,6 +25,7 @@ pub mod git_identity;
 pub mod github_star;
 pub mod goal;
 pub mod harness_updates;
+pub mod host_health;
 pub mod inbox;
 pub mod mobile;
 pub mod mono;

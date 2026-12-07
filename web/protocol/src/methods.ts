@@ -84,6 +84,35 @@ const SessionAck = z.looseObject({ sessionId: z.string().optional() });
 const ModelSettings = z.record(z.string().max(64), z.string().max(64));
 const WorktreePath = z.string().optional();
 
+// --- Host health (host.health, capability `hostHealth`) ---
+
+/** A heavy process a session of this desktop started. Only the executable name: arguments can hold secrets. */
+export const HostProcessSchema = z.looseObject({
+  pid: z.number().int().nonnegative(),
+  name: z.string().max(64),
+  /** The session that owns it, as the catalog names it. */
+  sessionId: z.string().min(1).max(256),
+  cpuPercent: z.number().nonnegative(),
+  memoryBytes: z.number().nonnegative(),
+  /** The provider process itself rather than a tool it started. */
+  agent: z.boolean(),
+});
+
+export const HostHealthResultSchema = z.looseObject({
+  /** `null` while the desktop has no reading (its first one) or its system gives none. */
+  cpuPercent: z.number().min(0).nullable(),
+  memory: z.looseObject({ usedBytes: z.number().nonnegative(), totalBytes: z.number().positive() }).nullable(),
+  /** The 1, 5 and 15 minute load averages (not on Windows). */
+  load: z.tuple([z.number(), z.number(), z.number()]).nullable(),
+  /** CPU or memory has stayed high for a while, by the thresholds of the desktop's own warning. */
+  highUsage: z.looseObject({ active: z.boolean(), reasons: z.array(z.string()) }),
+  processes: z.array(HostProcessSchema).max(32),
+  /** How often the desktop takes a new reading; asking more often only repeats the last one. */
+  intervalMs: z.number().int().positive(),
+});
+export type HostHealth = z.infer<typeof HostHealthResultSchema>;
+export type HostProcess = z.infer<typeof HostProcessSchema>;
+
 // --- Catalog (workspace.list, sessions.list) ---
 
 export const SessionCardSchema = z.looseObject({
@@ -1060,6 +1089,8 @@ export const METHODS = {
   "chief.profile": method({ class: "read", transport: "app", params: Empty, result: ChiefProfileResultSchema }),
   "chief.proposals": method({ class: "read", transport: "app", params: Empty, result: ChiefProposalsResultSchema }),
   // Read only list of the machines linked to this desktop, from its cache. An older desktop answers "unsupported".
+  // Read only: the desktop's CPU, memory and heavy session processes. Nothing can be stopped from the web.
+  "host.health": method({ class: "read", transport: "app", params: Empty, result: HostHealthResultSchema }),
   "chief.machines": method({ class: "read", transport: "app", params: Empty, result: ChiefMachinesResultSchema }),
   // A Control device may change only the Chief's look and its own model and notify setting. Everything else (enabled,
   // harness, account, allowWebSend, soul) is refused by the schema, so a remote device cannot widen its own power.

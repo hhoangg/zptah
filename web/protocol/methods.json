@@ -197,6 +197,11 @@
       "transport": "app"
     },
     {
+      "name": "host.health",
+      "class": "read",
+      "transport": "app"
+    },
+    {
       "name": "models.list",
       "class": "read",
       "transport": "app"

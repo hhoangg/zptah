@@ -82,6 +82,16 @@ pub(super) struct Mobile {
     chief_web: Option<Value>,
     /// Docker account removal plans a web device was shown and has yet to confirm.
     cloud_plans: Arc<Mutex<monocode_core::mobile::cloud_settings::PendingPlans>>,
+    /// `host.health`: the sustained-usage count, the last reading and the calls waiting on one.
+    health: HostHealth,
+}
+
+#[derive(Default)]
+struct HostHealth {
+    tracker: monocode_core::host_health::Tracker,
+    last: Option<monocode_core::host_health::Health>,
+    measuring: bool,
+    waiting: Vec<Request>,
 }
 
 #[derive(Clone)]
@@ -1444,6 +1454,7 @@ impl Shell {
             "models.list" => self.mobile_models(request, cx),
             "commands.list" => self.mobile_commands_list(request, cx),
             "accounts.usage" => self.mobile_usage(request, cx),
+            "host.health" => self.mobile_host_health(request, cx),
             "desktop.updateStatus" | "desktop.update" => self.mobile_update(request, cx),
             "cloudSettings.get"
             | "cloudSettings.update"
@@ -4143,6 +4154,78 @@ impl Shell {
 
     /// The desktop footer's usage windows for a provider's accounts, from the
     /// same cache; only an explicit refresh probes again.
+    /// `host.health`: CPU, memory, load and the heavy processes the sessions started, for a web
+    /// device's status chip. A reading is taken at most every `MIN_INTERVAL` however many devices
+    /// ask, off the UI thread; everyone else is served the last one. Read only, and a device sees
+    /// only the sessions of its own selection.
+    fn mobile_host_health(&mut self, request: Request, cx: &mut Context<Self>) {
+        use monocode_core::host_health::{self, Due};
+        let now = std::time::Instant::now();
+        let due = self.mobile.health.tracker.due(now);
+        if self.mobile.health.measuring {
+            self.mobile.health.waiting.push(request);
+            return;
+        }
+        if due == Due::No
+            && let Some(health) = self.mobile.health.last.clone()
+        {
+            return self.reply_host_health(request, &health, cx);
+        }
+        self.mobile.health.measuring = true;
+        self.mobile.health.waiting.push(request);
+        let fresh = due == Due::Fresh;
+        cx.spawn(async move |this, cx| {
+            if fresh {
+                host_health::forget_cpu();
+            }
+            let measurement = cx
+                .background_executor()
+                .spawn(async { host_health::measure() })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                let health = shell.mobile.health.tracker.observe(
+                    measurement,
+                    std::time::Instant::now(),
+                    fresh,
+                );
+                shell.mobile.health.measuring = false;
+                shell.mobile.health.last = Some(health.clone());
+                for request in std::mem::take(&mut shell.mobile.health.waiting) {
+                    shell.reply_host_health(request, &health, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn reply_host_health(
+        &mut self,
+        request: Request,
+        health: &monocode_core::host_health::Health,
+        cx: &mut Context<Self>,
+    ) {
+        let value = self.host_health_value(health, &request.device.projects, cx);
+        request.reply(Ok(value));
+    }
+
+    /// The reading as a device with this project selection may see it: a process of a session
+    /// outside the selection (or one whose project is unknown) is left out.
+    fn host_health_value(
+        &mut self,
+        health: &monocode_core::host_health::Health,
+        selection: &Option<Vec<String>>,
+        cx: &App,
+    ) -> Value {
+        health.to_value(|session| {
+            let visible = match (selection, self.mobile_session_project(session, cx)) {
+                (None, _) => true,
+                (selection, Some(project)) => in_selection(selection, &project),
+                (Some(_), None) => false,
+            };
+            visible.then(|| self.mobile_session_id(session))
+        })
+    }
+
     fn mobile_usage(&mut self, request: Request, cx: &mut Context<Self>) {
         let kind = match request.params["provider"].as_str() {
             Some("claude") => Kind::Claude,
@@ -5300,6 +5383,60 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         assert!(fake.installs.lock().unwrap().is_empty());
+    }
+
+    #[gpui::test]
+    fn host_health_lists_only_the_processes_of_selected_sessions(cx: &mut gpui::TestAppContext) {
+        use monocode_core::host_health::{Health, Measurement};
+        use monocode_core::resources::OwnedProcess;
+        let (window, id, _) = super::super::tests::window(cx);
+        window
+            .update(cx, |shell, _, cx| {
+                let session = shell.session_summaries.get(&id).unwrap().clone();
+                let key = monocode_core::files::path_key(&session.cwd);
+                let own = shell
+                    .mobile_projects(cx)
+                    .iter()
+                    .find(|p| monocode_core::files::path_key(p) == key)
+                    .map(|p| project_id(p))
+                    .expect("the session lives in a rail project");
+                let wire = shell.mobile_session_id(id);
+                let health = Health {
+                    high_usage: true,
+                    reasons: vec![monocode_core::resources::Reason::Cpu],
+                    measurement: Measurement {
+                        cpu_percent: Some(97.),
+                        processes: vec![OwnedProcess {
+                            pid: 7,
+                            identity: "7:1:1".into(),
+                            session: id,
+                            command: "cargo build --secret-flag".into(),
+                            cpu_percent: 120.,
+                            memory_bytes: 1 << 30,
+                            agent: false,
+                        }],
+                        ..Measurement::default()
+                    },
+                };
+                let listed = |shell: &mut Shell, selection: Option<Vec<String>>, cx: &App| {
+                    shell.host_health_value(&health, &selection, cx)["processes"].clone()
+                };
+                // No selection and the session's own project: listed under the wire id, by name only.
+                for selection in [None, Some(vec![own.clone()])] {
+                    let processes = listed(shell, selection, cx);
+                    assert_eq!(processes[0]["sessionId"], json!(wire));
+                    assert_eq!(processes[0]["name"], "cargo");
+                    assert!(!processes.to_string().contains("secret-flag"));
+                }
+                // Other projects, or none at all: the machine's numbers stay, the processes go.
+                for selection in [Some(vec!["other".to_owned()]), Some(vec![])] {
+                    assert_eq!(listed(shell, selection, cx), json!([]));
+                }
+                let value = shell.host_health_value(&health, &Some(vec![]), cx);
+                assert_eq!(value["cpuPercent"], 97.);
+                assert_eq!(value["highUsage"]["active"], true);
+            })
+            .unwrap();
     }
 
     #[gpui::test]
