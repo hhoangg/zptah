@@ -676,7 +676,7 @@ fn the_levels_have_clear_names_ids_and_distinct_explanations() {
         "a change to a password, two-step verification or account recovery",
         "taking over your own open browser tab",
         "deleting and saving a new flow run without asking you",
-        "replacing a flow you saved",
+        "replacing a saved flow",
         "sending a form again (reloading, or going back or forward onto the page a form answered) unless that page looks like an order, checkout, payment, booking or purchase",
         "sending a form again on an order, checkout, payment, booking, purchase, banking or account-security page",
         "every save is logged",

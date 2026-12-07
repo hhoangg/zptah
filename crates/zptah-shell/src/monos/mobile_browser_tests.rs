@@ -39,11 +39,11 @@ fn a_remote_browser_change_is_checked_saved_and_logged(cx: &mut TestAppContext) 
     );
     assert_eq!(settings["fullAutoWarning"], BrowserLevel::FULL_AUTO_WARNING);
     // The web shows the desktop's own copy, so it follows every change of the Full auto rules:
-    // a form sent again on an order or payment page and blind pointer clicks still ask at that
-    // level, a saved flow and an ordinary form sent again do not.
+    // a form sent again on an order or payment page, replacing a saved flow and blind pointer
+    // clicks still ask at that level, saving a new flow and an ordinary form sent again do not.
     for phrase in [
         "sending a form again on an order, checkout, payment, booking, purchase, banking or account-security page",
-        "saving a flow",
+        "replacing a saved flow",
         "blind pointer",
     ] {
         assert!(
@@ -55,6 +55,12 @@ fn a_remote_browser_change_is_checked_saved_and_logged(cx: &mut TestAppContext) 
             "{phrase} is missing from the Full auto explanation"
         );
     }
+    assert!(BrowserLevel::FULL_AUTO_WARNING.contains("saving a flow"));
+    assert!(
+        BrowserLevel::FullAuto
+            .explanation()
+            .contains("saving a new flow run without asking you")
+    );
     let levels = settings["levels"].as_array().unwrap();
     assert_eq!(levels.len(), BrowserLevel::ALL.len());
     for (sent, level) in levels.iter().zip(BrowserLevel::ALL) {
