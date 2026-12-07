@@ -988,6 +988,7 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
+                "hostHealth",
                 "monoEmoji",
                 "visualControls"
             ])
@@ -1006,6 +1007,7 @@ mod tests {
                 "fileTransfer",
                 "slashCommands",
                 "workflows",
+                "hostHealth",
                 "monoEmoji",
                 "visualControls"
             ])
@@ -1037,7 +1039,8 @@ mod tests {
                 "mentionedFiles2",
                 "fileTransfer",
                 "slashCommands",
-                "workflows"
+                "workflows",
+                "hostHealth"
             ])
         );
         policy::set_flags(PolicyFlags {
@@ -1053,7 +1056,8 @@ mod tests {
                 "mentionedFiles2",
                 "fileTransfer",
                 "slashCommands",
-                "workflows"
+                "workflows",
+                "hostHealth"
             ])
         );
         policy::set_flags(before);
@@ -1075,7 +1079,7 @@ mod tests {
                 "state": "confirmed",
                 "permission": "read",
                 "proto": 1,
-                "capabilities": ["cloud", "mentionedFiles", "mentionedFiles2", "fileTransfer", "slashCommands", "workflows", "monoEmoji", "visualControls"],
+                "capabilities": ["cloud", "mentionedFiles", "mentionedFiles2", "fileTransfer", "slashCommands", "workflows", "hostHealth", "monoEmoji", "visualControls"],
                 "desktop": {"name": "Test Desktop", "version": "1.2.3"},
             })]
         );
@@ -1117,7 +1121,8 @@ mod tests {
                 "mentionedFiles2",
                 "fileTransfer",
                 "slashCommands",
-                "workflows"
+                "workflows",
+                "hostHealth"
             ])
         );
         assert_eq!(
@@ -1129,7 +1134,8 @@ mod tests {
                 "mentionedFiles2",
                 "fileTransfer",
                 "slashCommands",
-                "workflows"
+                "workflows",
+                "hostHealth"
             ])
         );
     }

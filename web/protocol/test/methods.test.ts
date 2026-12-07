@@ -203,6 +203,17 @@ const fixtures: Record<MethodName, { params: unknown; result: unknown }> = {
     result: { enabled: true, name: "Boss", mascot: "owl", color: "#aabbcc", status: "idle", openCount: 1, allowWebSend: false, notifyOnDelivery: false, harness: { id: "claude", ok: true, line: "Claude Code" } },
   },
   "chief.proposals": { params: {}, result: { enabled: true, proposals: [chiefProposal], openCount: 1, allowWebSend: false } },
+  "host.health": {
+    params: {},
+    result: {
+      cpuPercent: 42.5,
+      memory: { usedBytes: 8_000_000_000, totalBytes: 16_000_000_000 },
+      load: [1.2, 1.5, 1.7],
+      highUsage: { active: false, reasons: [] },
+      processes: [{ pid: 4242, name: "cargo", sessionId: "s1", cpuPercent: 180.5, memoryBytes: 900_000_000, agent: false }],
+      intervalMs: 3000,
+    },
+  },
   "chief.machines": {
     params: {},
     result: {
@@ -770,6 +781,27 @@ describe("chief.update", () => {
     for (const bad of [{}, { name: "   " }, { name: "x".repeat(41) }, { color: "#abc" }, { color: "#gggggg" }, { notifyOnDelivery: "yes" }]) {
       expect(params.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
     }
+  });
+});
+
+describe("host.health", () => {
+  const result = METHODS["host.health"].result;
+  const reading = { cpuPercent: null, memory: null, load: null, highUsage: { active: false, reasons: [] }, processes: [], intervalMs: 3000 };
+  it("is a read over the app transport and takes no parameters", () => {
+    expect(METHODS["host.health"]).toMatchObject({ class: "read", transport: "app" });
+    expect(classify("host.health")).toBe("read");
+    expect(METHODS["host.health"].params.safeParse({}).success).toBe(true);
+  });
+  it("accepts a first reading with nothing measured, keeps unknown fields and reasons", () => {
+    expect(result.safeParse(reading).success).toBe(true);
+    const parsed = result.parse({ ...reading, extra: 1, highUsage: { active: true, reasons: ["cpu", "future"] } });
+    expect(parsed).toMatchObject({ extra: 1, highUsage: { reasons: ["cpu", "future"] } });
+  });
+  it("refuses a negative CPU, an empty memory total and a process without its session", () => {
+    expect(result.safeParse({ ...reading, cpuPercent: -1 }).success).toBe(false);
+    expect(result.safeParse({ ...reading, memory: { usedBytes: 1, totalBytes: 0 } }).success).toBe(false);
+    const process = { pid: 1, name: "n", cpuPercent: 1, memoryBytes: 1, agent: false };
+    expect(result.safeParse({ ...reading, processes: [process] }).success).toBe(false);
   });
 });
 

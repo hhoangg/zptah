@@ -7,14 +7,13 @@
     <meta name="theme-color" content="#131313" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
-    <!-- Keep this "default", not "black-translucent". On iOS 26 a home-screen app with black-translucent paints from y=0
-         under the status bar, but its layout viewport (100dvh, innerHeight) is 48pt (the status bar) shorter than the
-         screen. The bottom 48pt are never painted, so a composer pinned to the bottom is cut off or floats above a gap, and
-         no CSS can draw into that band. With "default" the web view starts below the status bar (env top 0) and runs to
-         the screen bottom, so 100dvh frames fit exactly. The status bar takes the page background (#131313 dark, light in
-         light). iOS reads this tag only when the app is added to the Home Screen: an existing install must be removed and
-         added again. -->
-    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <!-- No apple-mobile-web-app-status-bar-style tag, on purpose. "black-translucent" makes iOS 26 paint from y=0 with a
+         layout viewport (100dvh) 48pt shorter than the screen, so a bottom-pinned composer is cut off (see #158). Since
+         iOS 26.1 a status bar style tag is reported to make iOS draw a system scrim over the top of the page; with "default"
+         this shows as a light band fading into a dark page. WebKit says the key is deprecated and that without it the
+         status bar takes the page colour (WebKit bug 317153). Without the tag the web view is expected to still start
+         below the status bar. iOS reads this only when the app is added to the Home Screen: an existing install must be
+         removed and added again. -->
     <link rel="icon" href="/favicon.ico" sizes="32x32" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180" />
