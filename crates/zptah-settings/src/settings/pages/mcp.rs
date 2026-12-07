@@ -530,262 +530,313 @@ impl SettingsView {
         if servers.is_empty() {
             page.push(note("No MCP servers configured for this provider."));
         } else {
-            page.push(
+            // Plugin servers come last and render in their own group.
+            let mut servers = servers;
+            servers.sort_by_key(|s| s.plugin().is_some());
+            let mut rows = servers
+                .into_iter()
+                .enumerate()
+                .map(|(ix, server)| {
+                    let plugin = server.plugin().map(str::to_owned);
+                    let mut row = div()
+                        .id(SharedString::from(format!("mcp-server-{ix}")))
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_3()
+                        .px_4()
+                        .py(px(14.))
+                        .border_b_1()
+                        .border_color(content(0.05))
+                        .child(provider_icon(
+                            if server.provider == "claude_desktop" {
+                                "claude"
+                            } else {
+                                &server.provider
+                            },
+                            16.,
+                        ))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .child(server.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .mt_1()
+                                        .text_size(px(12.))
+                                        .text_color(content(0.45))
+                                        .child(format!(
+                                            "{} · {} · {} · {}",
+                                            if server.provider == "claude_desktop" {
+                                                "Claude Desktop"
+                                            } else {
+                                                monocode_core::provider::Kind::from_id(
+                                                    &server.provider,
+                                                )
+                                                .label()
+                                            },
+                                            server.scope,
+                                            server.transport,
+                                            server.status
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(11.))
+                                        .text_color(content(0.35))
+                                        .child(server.path.display().to_string()),
+                                ),
+                        );
+                    let view = mcp_row::row_view(&server);
+                    if let Some(name) = &plugin {
+                        row = row.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(content(0.55))
+                                .child(format!("From plugin {name}")),
+                        );
+                    }
+                    if let Some(text) = view.note {
+                        row = row.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(content(0.55))
+                                .child(text),
+                        );
+                    }
+                    let signing = self
+                        .mcp_signin
+                        .as_ref()
+                        .filter(|s| s.is_for(&self.selected_project, &server));
+                    let sign_in_button = |id: String, idle: &'static str| {
+                        let label = if signing.is_some() {
+                            "Signing in…"
+                        } else {
+                            idle
+                        };
+                        let login = server.clone();
+                        secondary_button(SharedString::from(id), label, false, busy)
+                            .child(label)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.mcp_action(login.clone(), false, cx)
+                            }))
+                    };
+                    match view.primary {
+                        Primary::SignIn => {
+                            let idle = if plugin.is_some() {
+                                "Authenticate"
+                            } else {
+                                "Sign in"
+                            };
+                            row = row.child(sign_in_button(format!("mcp-login-{ix}"), idle));
+                        }
+                        Primary::Approve => {
+                            let target = server.clone();
+                            row = row.child(
+                                secondary_button(
+                                    SharedString::from(format!("mcp-approve-{ix}")),
+                                    "Approve",
+                                    false,
+                                    busy,
+                                )
+                                .child("Approve")
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        this.mcp_approve(target.clone(), window, cx)
+                                    },
+                                )),
+                            );
+                        }
+                        Primary::AddToAccount => {
+                            let target = server.clone();
+                            let label = format!("Add to {account_label}");
+                            row = row.child(
+                                secondary_button(
+                                    SharedString::from(format!("mcp-add-account-{ix}")),
+                                    label.clone(),
+                                    false,
+                                    busy,
+                                )
+                                .child(label)
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        this.mcp_add_to_account(target.clone(), window, cx)
+                                    },
+                                )),
+                            );
+                        }
+                        Primary::None => {}
+                    }
+                    let multiple = account_count > 1;
+                    if view.all_accounts && multiple && view.primary == Primary::SignIn {
+                        let target = server.clone();
+                        row = row.child(
+                            secondary_button(
+                                SharedString::from(format!("mcp-login-all-{ix}")),
+                                "Sign in for all accounts",
+                                false,
+                                busy,
+                            )
+                            .child("Sign in for all accounts")
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| this.start_sign_in_all(target.clone(), cx),
+                            )),
+                        );
+                    }
+                    if view.menu {
+                        let target = server.clone();
+                        let anchor = self.mcp_menu_anchor(ix);
+                        let trigger = anchor.clone();
+                        row = row.child(
+                            secondary_button(
+                                SharedString::from(format!("mcp-menu-{ix}")),
+                                "More sign-in actions",
+                                false,
+                                busy,
+                            )
+                            .relative()
+                            .child(anchor.probe())
+                            .child(icon("more-horizontal", 14.))
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    if !busy {
+                                        this.open_mcp_menu(
+                                            target.clone(),
+                                            multiple && view.all_accounts,
+                                            trigger.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                },
+                            )),
+                        );
+                    }
+                    if let Some(state) = signing {
+                        row = row.child(state.controls(&ix.to_string(), cx));
+                    }
+                    if server.only_cli || plugin.is_some() {
+                        // Not in this account, or managed by its plugin (`/plugin`): there is
+                        // nothing to remove here.
+                    } else if server.provider == "claude" {
+                        let mut remove = server.clone();
+                        if server.path.as_os_str().is_empty() {
+                            let name = server.name.clone();
+                            let scope = self
+                                .mcp_remove_scopes
+                                .get(&name)
+                                .cloned()
+                                .unwrap_or_else(|| "local".into());
+                            remove.scope = scope.clone();
+                            row = row.child(self.segmented(
+                                "mcp-remove-scope",
+                                "Scope to remove this server from",
+                                &scope,
+                                &[("local", "Local"), ("project", "Project"), ("user", "User")],
+                                cx,
+                                move |this, value, cx| {
+                                    this.mcp_remove_scopes.insert(name.clone(), value.into());
+                                    cx.notify();
+                                },
+                            ));
+                        }
+                        row = row.child(
+                            secondary_button(
+                                SharedString::from(format!("mcp-remove-{ix}")),
+                                "Remove",
+                                false,
+                                busy,
+                            )
+                            .child("Remove")
+                            .on_click(cx.listener(
+                                move |_, _, window, cx| {
+                                    let prompt = window.prompt(
+                                        gpui::PromptLevel::Warning,
+                                        "Remove MCP server",
+                                        Some(&format!(
+                                            "Remove {} from {} scope?",
+                                            remove.name, remove.scope
+                                        )),
+                                        &["Remove", "Cancel"],
+                                        cx,
+                                    );
+                                    let server = remove.clone();
+                                    cx.spawn(async move |this, cx| {
+                                        if prompt.await == Ok(0) {
+                                            let _ = this.update(cx, |this, cx| {
+                                                this.mcp_action(server, true, cx)
+                                            });
+                                        }
+                                    })
+                                    .detach();
+                                },
+                            )),
+                        );
+                    } else {
+                        let path = server.path;
+                        row = row.child(
+                            secondary_button(
+                                SharedString::from(format!("mcp-show-{ix}")),
+                                "Show config",
+                                false,
+                                false,
+                            )
+                            .child("Show config")
+                            .on_click(move |_, _, cx| cx.reveal_path(&path)),
+                        );
+                    }
+                    (plugin.is_some(), row)
+                })
+                .collect::<Vec<_>>();
+            let plugin_rows = rows
+                .iter()
+                .position(|(plugin, _)| *plugin)
+                .map(|at| rows.split_off(at))
+                .unwrap_or_default();
+            let group = |id: &'static str, rows: Vec<(bool, gpui::Stateful<gpui::Div>)>| {
                 div()
-                    .mt_6()
+                    .id(id)
                     .overflow_hidden()
                     .rounded_xl()
                     .border_1()
                     .border_color(content(0.1))
                     .bg(content(0.03))
-                    .children(servers.into_iter().enumerate().map(|(ix, server)| {
-                        let mut row = div()
-                            .id(SharedString::from(format!("mcp-server-{ix}")))
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_3()
-                            .px_4()
-                            .py(px(14.))
-                            .border_b_1()
-                            .border_color(content(0.05))
-                            .child(provider_icon(
-                                if server.provider == "claude_desktop" {
-                                    "claude"
-                                } else {
-                                    &server.provider
-                                },
-                                16.,
-                            ))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .child(
-                                        div()
-                                            .text_size(px(13.))
-                                            .font_weight(gpui::FontWeight::MEDIUM)
-                                            .child(server.name.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .mt_1()
-                                            .text_size(px(12.))
-                                            .text_color(content(0.45))
-                                            .child(format!(
-                                                "{} · {} · {} · {}",
-                                                if server.provider == "claude_desktop" {
-                                                    "Claude Desktop"
-                                                } else {
-                                                    monocode_core::provider::Kind::from_id(
-                                                        &server.provider,
-                                                    )
-                                                    .label()
-                                                },
-                                                server.scope,
-                                                server.transport,
-                                                server.status
-                                            )),
-                                    )
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .text_size(px(11.))
-                                            .text_color(content(0.35))
-                                            .child(server.path.display().to_string()),
-                                    ),
-                            );
-                        let view = mcp_row::row_view(&server);
-                        if let Some(text) = view.note {
-                            row = row.child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(content(0.55))
-                                    .child(text),
-                            );
-                        }
-                        let signing = self
-                            .mcp_signin
-                            .as_ref()
-                            .filter(|s| s.is_for(&self.selected_project, &server));
-                        let sign_in_button = |id: String, idle: &'static str| {
-                            let label = if signing.is_some() {
-                                "Signing in…"
-                            } else {
-                                idle
-                            };
-                            let login = server.clone();
-                            secondary_button(SharedString::from(id), label, false, busy)
-                                .child(label)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.mcp_action(login.clone(), false, cx)
-                                }))
-                        };
-                        match view.primary {
-                            Primary::SignIn => {
-                                row =
-                                    row.child(sign_in_button(format!("mcp-login-{ix}"), "Sign in"));
-                            }
-                            Primary::Approve => {
-                                let target = server.clone();
-                                row = row.child(
-                                    secondary_button(
-                                        SharedString::from(format!("mcp-approve-{ix}")),
-                                        "Approve",
-                                        false,
-                                        busy,
-                                    )
-                                    .child("Approve")
-                                    .on_click(cx.listener(
-                                        move |this, _, window, cx| {
-                                            this.mcp_approve(target.clone(), window, cx)
-                                        },
-                                    )),
-                                );
-                            }
-                            Primary::AddToAccount => {
-                                let target = server.clone();
-                                let label = format!("Add to {account_label}");
-                                row = row.child(
-                                    secondary_button(
-                                        SharedString::from(format!("mcp-add-account-{ix}")),
-                                        label.clone(),
-                                        false,
-                                        busy,
-                                    )
-                                    .child(label)
-                                    .on_click(cx.listener(
-                                        move |this, _, window, cx| {
-                                            this.mcp_add_to_account(target.clone(), window, cx)
-                                        },
-                                    )),
-                                );
-                            }
-                            Primary::None => {}
-                        }
-                        let multiple = account_count > 1;
-                        if view.all_accounts && multiple && view.primary == Primary::SignIn {
-                            let target = server.clone();
-                            row = row.child(
-                                secondary_button(
-                                    SharedString::from(format!("mcp-login-all-{ix}")),
-                                    "Sign in for all accounts",
-                                    false,
-                                    busy,
-                                )
-                                .child("Sign in for all accounts")
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.start_sign_in_all(target.clone(), cx)
-                                    },
-                                )),
-                            );
-                        }
-                        if view.menu {
-                            let target = server.clone();
-                            let anchor = self.mcp_menu_anchor(ix);
-                            let trigger = anchor.clone();
-                            row = row.child(
-                                secondary_button(
-                                    SharedString::from(format!("mcp-menu-{ix}")),
-                                    "More sign-in actions",
-                                    false,
-                                    busy,
-                                )
-                                .relative()
-                                .child(anchor.probe())
-                                .child(icon("more-horizontal", 14.))
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| {
-                                        if !busy {
-                                            this.open_mcp_menu(
-                                                target.clone(),
-                                                multiple,
-                                                trigger.clone(),
-                                                window,
-                                                cx,
-                                            );
-                                        }
-                                    },
-                                )),
-                            );
-                        }
-                        if let Some(state) = signing {
-                            row = row.child(state.controls(&ix.to_string(), cx));
-                        }
-                        if server.only_cli {
-                            // Not in this account: there is nothing to remove or show here.
-                        } else if server.provider == "claude" {
-                            let mut remove = server.clone();
-                            if server.path.as_os_str().is_empty() {
-                                let name = server.name.clone();
-                                let scope = self
-                                    .mcp_remove_scopes
-                                    .get(&name)
-                                    .cloned()
-                                    .unwrap_or_else(|| "local".into());
-                                remove.scope = scope.clone();
-                                row = row.child(self.segmented(
-                                    "mcp-remove-scope",
-                                    "Scope to remove this server from",
-                                    &scope,
-                                    &[("local", "Local"), ("project", "Project"), ("user", "User")],
-                                    cx,
-                                    move |this, value, cx| {
-                                        this.mcp_remove_scopes.insert(name.clone(), value.into());
-                                        cx.notify();
-                                    },
-                                ));
-                            }
-                            row = row.child(
-                                secondary_button(
-                                    SharedString::from(format!("mcp-remove-{ix}")),
-                                    "Remove",
-                                    false,
-                                    busy,
-                                )
-                                .child("Remove")
-                                .on_click(cx.listener(
-                                    move |_, _, window, cx| {
-                                        let prompt = window.prompt(
-                                            gpui::PromptLevel::Warning,
-                                            "Remove MCP server",
-                                            Some(&format!(
-                                                "Remove {} from {} scope?",
-                                                remove.name, remove.scope
-                                            )),
-                                            &["Remove", "Cancel"],
-                                            cx,
-                                        );
-                                        let server = remove.clone();
-                                        cx.spawn(async move |this, cx| {
-                                            if prompt.await == Ok(0) {
-                                                let _ = this.update(cx, |this, cx| {
-                                                    this.mcp_action(server, true, cx)
-                                                });
-                                            }
-                                        })
-                                        .detach();
-                                    },
-                                )),
-                            );
-                        } else {
-                            let path = server.path;
-                            row = row.child(
-                                secondary_button(
-                                    SharedString::from(format!("mcp-show-{ix}")),
-                                    "Show config",
-                                    false,
-                                    false,
-                                )
-                                .child("Show config")
-                                .on_click(move |_, _, cx| cx.reveal_path(&path)),
-                            );
-                        }
-                        row
-                    }))
-                    .into_any_element(),
-            );
+                    .children(rows.into_iter().map(|(_, row)| row))
+            };
+            if !rows.is_empty() {
+                page.push(group("mcp-servers", rows).mt_6().into_any_element());
+            }
+            if !plugin_rows.is_empty() {
+                page.push(
+                    div()
+                        .mt_6()
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child("Plugins"),
+                        )
+                        .child(
+                            div()
+                                .mt_1()
+                                .text_size(px(12.))
+                                .text_color(content(0.55))
+                                .child(
+                                    "Servers from the Claude Code plugins enabled for this \
+                                     account. Manage them with /plugin in Claude Code.",
+                                ),
+                        )
+                        .child(group("mcp-plugin-servers", plugin_rows).mt_3())
+                        .into_any_element(),
+                );
+            }
         }
         page.push(note("Live connection status is available for Claude Code."));
         page
@@ -833,10 +884,15 @@ impl SettingsView {
                                     }
                                 }
                                 if !found {
+                                    let scope = if monocode_core::mcp::plugin_of(name).is_some() {
+                                        monocode_core::mcp::PLUGIN_SCOPE
+                                    } else {
+                                        "local"
+                                    };
                                     this.discovery.mcp.push(McpServer {
                                         name: name.into(),
                                         provider: "claude".into(),
-                                        scope: "local".into(),
+                                        scope: scope.into(),
                                         path: Default::default(),
                                         transport: if http { "http" } else { "" }.into(),
                                         status: status.into(),
