@@ -594,6 +594,7 @@ impl Shell {
         monocode_core::provider::configure_idle_agents(
             self.workspace.preferences.idle_agents as usize,
         );
+        monocode_core::skills::set_disabled_paths(&self.workspace.preferences.disabled_skill_paths);
         monocode_core::accounts::set_claude_entrypoint(
             self.workspace.preferences.claude_entrypoint,
         );

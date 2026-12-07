@@ -217,7 +217,7 @@ impl SettingsView {
             .map(|d| if preview_open { d.px_4() } else { d.px_8() })
             .child(page_header(
                 "Skills",
-                "Discover and manage file skills from project, personal, and harness folders.",
+                "Discover and manage file skills from project, personal, and harness folders. Turning a skill off hides it in zptah and stops zptah expanding it; Claude and Codex may still load it themselves from their own folders.",
                 false,
             ))
             .child(

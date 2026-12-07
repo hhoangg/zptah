@@ -292,7 +292,7 @@ mod tests {
             )],
         );
         let prepared =
-            crate::composer::prepare_prompt(&attached, root.to_str().unwrap(), &[]).unwrap();
+            crate::composer::prepare_prompt(&attached, root.to_str().unwrap(), &[], None).unwrap();
         // The user's own skill loads; the one named only in task text does not.
         assert!(prepared.contains("Body of mine."));
         assert!(!prepared.contains("Body of deploy."));
