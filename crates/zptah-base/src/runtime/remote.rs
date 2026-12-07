@@ -82,6 +82,12 @@ pub(crate) fn host_model(provider: &str, model: Option<&str>) -> Result<String, 
         format!("{provider}:{model}")
     })
 }
+/// `claudeHooks` for a `send` or `compact` command: Claude turns only, as the app's switch says.
+fn claude_hooks_field(provider: &str, operation: &str, settings: &Settings) -> Option<Value> {
+    (provider == "claude" && matches!(operation, "send" | "compact"))
+        .then(|| json!(!settings.disable_claude_hooks))
+}
+
 fn model_settings(provider: &str, settings: &Settings) -> HashMap<String, String> {
     monocode_core::remote::protocol::wire_model_settings(provider, settings)
 }
@@ -789,6 +795,11 @@ pub(crate) fn run_with_client_mirrored(
                 operation
             };
             let mut send = command(operation, binding.session_id.as_deref());
+            // The Host has no preferences of its own: it runs Claude with `disableAllHooks` when
+            // this app's "Claude Code hooks" switch is off (the project's hooks run in the cloud).
+            if let Some(hooks) = claude_hooks_field(&summary.provider, operation, &settings) {
+                send["claudeHooks"] = hooks;
+            }
             // The first turn after a move to the cloud (design 4.2.2, 4.9 R5): a session that
             // moved as a summary carries its handoff, and the paths of the old machine in the
             // earlier messages are explained once. Both are part of the durable command, so a

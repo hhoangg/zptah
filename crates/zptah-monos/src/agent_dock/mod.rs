@@ -24,6 +24,7 @@ pub(crate) mod motion;
 pub(crate) mod neck;
 pub use crate::prefs::placement;
 pub mod platform;
+pub(crate) mod screen_frame;
 pub mod settings;
 pub(crate) mod settings_page;
 pub(crate) mod shape_view;
@@ -111,6 +112,18 @@ struct OpenPanel {
     motion: PanelMotion,
     /// The final rect of the real panel; the slide is relative to it.
     place: Rect,
+    /// The display `place` is relative to: the dock's when the panel opened.
+    display: Option<gpui::DisplayId>,
+}
+
+/// What becomes of the dock's panel while the dock moves to another display.
+enum PanelCarry {
+    /// No panel is open: nothing to do.
+    Stay,
+    /// The panel rests open: it follows its seat to the new display.
+    Follow(SeatId, PanelMotion),
+    /// The panel is animating: it is hidden.
+    Hide,
 }
 
 /// What one animation step applies to the windows.
@@ -121,6 +134,8 @@ pub(crate) struct Step {
     ghost_visible: Option<bool>,
     panel: Option<WindowHandle<crate::monos::Floating>>,
     place: Rect,
+    /// The display `place` and the ghost frame are relative to.
+    display: Option<gpui::DisplayId>,
     /// Nothing more to step: the driver stops.
     finished: bool,
 }
@@ -335,13 +350,14 @@ impl AgentDock {
         };
         let panel = monos.read(cx).dock_panel_handle();
         let place = open.place;
+        let display = open.display;
         // Window updates wait until no update is on the stack.
         cx.defer(move |cx| {
             if let Some(panel) = panel {
                 let _ = panel.update(cx, |view, window, cx| {
                     let platform = platform::platform();
                     platform.set_alpha(window, 1.);
-                    platform.set_origin(window, place.x, place.y);
+                    platform.set_origin(window, display, place.x, place.y);
                     view.set_content(1., (0., 0.), cx);
                 });
             }
@@ -378,6 +394,7 @@ impl AgentDock {
             ghost_visible,
             panel: None,
             place: Rect::default(),
+            display: self.geometry.and_then(|g| g.display),
             finished: true,
         };
         cx.defer(move |cx| apply_step(&step, cx));
@@ -488,6 +505,7 @@ impl AgentDock {
         {
             return;
         }
+        let layout_changed = self.last_displays != infos;
         self.last_displays = infos.clone();
         self.last_main = self.main_display;
         let prefs = snapshot.prefs.clone();
@@ -521,7 +539,12 @@ impl AgentDock {
         // The geometry may have changed with no tuck change.
         self.edge_sync(cx);
         // The rect is relative to its display, so another display reopens.
+        // A panel that rests open follows the dock (re-placed once the dock has
+        // reopened); one that is animating is hidden, as closing the dock ends
+        // its animation where it is.
+        let mut carry = PanelCarry::Stay;
         if self.window.is_some() && self.window_display != display {
+            carry = self.take_panel_for_close(cx);
             self.close(cx);
             self.last_displays = infos;
             self.last_main = self.main_display;
@@ -573,17 +596,96 @@ impl AgentDock {
                 cx.spawn(async move |_, cx| {
                     cx.update(|cx| {
                         let _ = handle.update(cx, |_, window, cx| {
-                            set_window_frame(window, frame_rect, cx);
+                            set_window_frame(window, display, frame_rect, cx);
                         });
                     });
                 })
                 .detach();
             }
+            // The same display with another frame (rearranged, resolution, the
+            // macOS Dock shown or hidden): a resting panel is clamped again.
+            if layout_changed && let Some((seat, motion)) = self.resting_panel(cx) {
+                self.panel = None;
+                self.carry_panel(seat, motion, cx);
+            }
             self.update_fullscreen(cx);
             return;
         }
         self.open(&plan, display, frame, cx);
+        self.finish_carry(carry, cx);
         self.update_fullscreen(cx);
+    }
+
+    /// What becomes of the dock's panel when the dock window closes to reopen
+    /// on another display. A panel that rests open is taken out of the
+    /// controller first, so closing does not reset it onto the old display
+    /// before it is re-placed. One that is animating is hidden. With no panel
+    /// open nothing changes.
+    fn take_panel_for_close(&mut self, cx: &App) -> PanelCarry {
+        if let Some((seat, motion)) = self.resting_panel(cx) {
+            self.panel = None;
+            PanelCarry::Follow(seat, motion)
+        } else if self.panel.is_some() {
+            PanelCarry::Hide
+        } else {
+            PanelCarry::Stay
+        }
+    }
+
+    fn finish_carry(&mut self, carry: PanelCarry, cx: &mut Context<Self>) {
+        match carry {
+            PanelCarry::Stay => {}
+            PanelCarry::Follow(seat, motion) => self.carry_panel(seat, motion, cx),
+            PanelCarry::Hide => {
+                if let Some(monos) = self.monos.upgrade() {
+                    cx.defer(move |cx| monos.update(cx, |monos, cx| monos.hide_dock_panel(cx)));
+                }
+            }
+        }
+    }
+
+    /// The seat and motion of a panel that rests open (neither opening nor
+    /// closing any more), which can follow the dock to another display.
+    /// A panel another path already hid is never brought back.
+    fn resting_panel(&self, cx: &App) -> Option<(SeatId, PanelMotion)> {
+        let shown = self
+            .monos
+            .upgrade()
+            .is_some_and(|monos| monos.read(cx).dock_panel_shown(cx).is_some());
+        self.panel
+            .as_ref()
+            .filter(|open| shown && !self.driving && open.motion.direction() == Direction::Opening)
+            .map(|open| (open.seat.clone(), open.motion.clone()))
+    }
+
+    /// The dock reopened on another display (or fell back to the main one) while
+    /// the panel of `seat` rested open: places the panel next to the seat on the
+    /// new display, with no animation, and brings the resting neck back.
+    fn carry_panel(&mut self, seat: SeatId, mut motion: PanelMotion, cx: &mut Context<Self>) {
+        let Some(monos) = self.monos.upgrade() else {
+            return;
+        };
+        let Some((seat_rect, panel, edge, placement)) = self.target_of(&seat) else {
+            // The seat is gone: nothing to follow.
+            cx.defer(move |cx| monos.update(cx, |monos, cx| monos.hide_dock_panel(cx)));
+            return;
+        };
+        // Only the window moves: the chat keeps its focus and its state.
+        monos.update(cx, |monos, cx| {
+            monos.move_dock_panel(placement.display, placement.panel, cx)
+        });
+        motion.set_geometry(seat_rect, panel, edge);
+        if let Some(geometry) = &self.geometry {
+            let _ = motion.set_shape_span(shape_span(geometry));
+        }
+        let scene = motion.resting_scene();
+        self.panel = Some(OpenPanel {
+            seat,
+            motion,
+            place: panel,
+            display: placement.display,
+        });
+        self.push_scene(scene, cx);
     }
 
     /// Starts or stops the full-screen watch to match the setting, then
@@ -962,7 +1064,7 @@ impl AgentDock {
                 placement::PANEL_HEIGHT,
             );
             let placement = DockPlacement {
-                display: None,
+                display: cx.primary_display().map(|d| d.id()),
                 panel,
                 start_hidden: false,
             };
@@ -1017,6 +1119,7 @@ impl AgentDock {
             if let Some(open) = &mut self.panel {
                 open.seat = seat;
                 open.place = panel;
+                open.display = placement.display;
                 open.motion.switch_to(seat_rect, panel);
             }
             self.start_driver(cx);
@@ -1038,6 +1141,7 @@ impl AgentDock {
             seat,
             motion,
             place: panel,
+            display: placement.display,
         });
         self.start_driver(cx);
     }
@@ -1145,6 +1249,7 @@ impl AgentDock {
         let closed = frame.done && open.motion.direction() == Direction::Closing;
         let finished = frame.done;
         let place = open.place;
+        let display = open.display;
         let panel = monos.as_ref().and_then(|m| m.read(cx).dock_panel_handle());
         if closed {
             // The close ended: the panel is hidden for the next open.
@@ -1165,6 +1270,7 @@ impl AgentDock {
             ghost_visible,
             panel,
             place,
+            display,
             finished,
         })
     }
@@ -1191,6 +1297,56 @@ impl AgentDock {
             scale: 1.,
             display: None,
         });
+    }
+
+    /// Like `set_geometry_for_test`, on a display.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_geometry_on_for_test(
+        &mut self,
+        dock: Rect,
+        work: Rect,
+        edge: Edge,
+        display: gpui::DisplayId,
+    ) {
+        self.set_geometry_for_test(dock, work, edge);
+        if let Some(geometry) = &mut self.geometry {
+            geometry.display = Some(display);
+        }
+    }
+
+    /// The display the open panel is relative to (`None`: no panel open).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn panel_display_for_test(&self) -> Option<Option<gpui::DisplayId>> {
+        self.panel.as_ref().map(|open| open.display)
+    }
+
+    /// The final rect of the open panel.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn panel_place_for_test(&self) -> Option<Rect> {
+        self.panel.as_ref().map(|open| open.place)
+    }
+
+    /// Pretends the dock window was opened on `display`, so the next `sync`
+    /// sees a display change and runs the real reopen path.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_window_display_for_test(&mut self, display: gpui::DisplayId) {
+        self.window_display = Some(display);
+        self.last = None;
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn sync_for_test(&mut self, cx: &mut Context<Self>) {
+        self.sync(cx);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn has_window_for_test(&self) -> bool {
+        self.window.is_some()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_platform_for_test(&mut self, platform: Box<dyn DockWindowPlatform>) {
+        self.platform = platform;
     }
 
     /// Steps the panel animation by `dt` seconds, as the driver would.
@@ -1266,8 +1422,13 @@ fn shape_span(geometry: &Geometry) -> (f32, f32) {
 /// callback cannot update the window while it is already being updated (as it
 /// is here), so GPUI would keep the old size, layout and pointer position.
 /// `bounds_changed` makes it re-read them and redraw.
-pub(crate) fn set_window_frame(window: &mut gpui::Window, frame: Rect, cx: &mut gpui::App) {
-    if platform::platform().set_frame(window, bounds_of(frame)) {
+pub(crate) fn set_window_frame(
+    window: &mut gpui::Window,
+    display: Option<gpui::DisplayId>,
+    frame: Rect,
+    cx: &mut gpui::App,
+) {
+    if platform::platform().set_frame(window, display, bounds_of(frame)) {
         window.bounds_changed(cx);
     }
 }
@@ -1290,7 +1451,7 @@ fn apply_step(step: &Step, cx: &mut App) {
             // The window is sized to the ghost, the neck and the seat; it gets
             // a new frame only when that moved by 1 px or more.
             if let Some(rect) = view.set_scene(step.frame.scene, cx) {
-                set_window_frame(window, rect, cx);
+                set_window_frame(window, step.display, rect, cx);
             }
             if let Some(visible) = step.ghost_visible {
                 platform.set_visible(window, visible);
@@ -1311,7 +1472,7 @@ fn apply_step(step: &Step, cx: &mut App) {
             if step.frame.window_slide {
                 view.set_content(1., (0., 0.), cx);
                 if step.frame.move_panel {
-                    platform.set_origin(window, step.place.x + dx, step.place.y + dy);
+                    platform.set_origin(window, step.display, step.place.x + dx, step.place.y + dy);
                 }
             } else {
                 // `panel_offset` is zero in a plain fade out; a close that
