@@ -47,6 +47,13 @@ const ALIASES: &[(&str, Section, Option<&str>)] = &[
     ("import", Section::Import, None),
 ];
 
+/// Rows of an old page that moved to a different page than the page's own alias: the web app
+/// and desktop peers rows of Connections are on Devices.
+const ROW_ALIASES: &[(&str, &str, Section)] = &[
+    ("connections", "web-app", Section::Devices),
+    ("connections", "desktop-peers", Section::Devices),
+];
+
 /// A saved value may name a page that moved ("connections", "cloud"), so it reads through
 /// [`Section::resolve`]. The row an alias carries is dropped: a saved page has no row.
 impl<'de> Deserialize<'de> for Section {
@@ -118,6 +125,14 @@ impl Section {
                     .find(|section| section.id() == name)
                     .map(|section| (section, None))
             })?;
+        let section = row
+            .and_then(|row| {
+                ROW_ALIASES
+                    .iter()
+                    .find(|(alias, alias_row, _)| *alias == name && *alias_row == row)
+                    .map(|&(_, _, section)| section)
+            })
+            .unwrap_or(section);
         Some(Resolved {
             section,
             row: row.map(str::to_owned).or(alias_row.map(str::to_owned)),
@@ -249,7 +264,7 @@ impl Section {
     pub fn icon(self) -> &'static str {
         match self {
             Section::General => "sliders",
-            Section::Remote => "internet",
+            Section::Remote => "cloud-upload",
             Section::Devices => "internet",
             Section::Appearance => "palette",
             Section::Keybindings => "keyboard",
@@ -313,6 +328,17 @@ mod tests {
         let found = Section::resolve("cloud").unwrap();
         assert_eq!(found.section, Section::Remote);
         assert_eq!(found.row.as_deref(), Some("cloud-kit"));
+    }
+
+    #[test]
+    fn old_connections_rows_land_on_devices() {
+        for row in ["web-app", "desktop-peers"] {
+            let found = Section::resolve(&format!("connections#{row}")).unwrap();
+            assert_eq!(found.section, Section::Devices, "{row}");
+            assert_eq!(found.row.as_deref(), Some(row));
+        }
+        let found = Section::resolve("connections#remote-machines").unwrap();
+        assert_eq!(found.section, Section::Remote);
     }
 
     #[test]

@@ -11,7 +11,7 @@ const QR_SIDE: f32 = 384.;
 #[cfg(test)]
 const QR_PADDING: f32 = 14.;
 
-/// What the Connections page remembers between frames.
+/// What the Devices page remembers between frames.
 #[derive(Default)]
 pub(in crate::settings) struct MobileState {
     pub(in crate::settings) poll: Option<Task<()>>,

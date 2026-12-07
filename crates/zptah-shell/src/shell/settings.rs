@@ -1008,6 +1008,11 @@ mod tests {
         );
         assert!(opened(visual, "connections"));
         assert_eq!(state(visual).0, Section::Remote);
+        assert!(opened(visual, "connections#desktop-peers"));
+        assert_eq!(
+            state(visual),
+            (Section::Devices, Some("desktop-peers".to_owned()))
+        );
         assert!(opened(visual, "devices#web-app"));
         assert_eq!(
             state(visual),

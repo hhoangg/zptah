@@ -46,6 +46,18 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "another desktop computer read status commands pair sync peer",
     ),
     (
+        "docker-sandbox",
+        Section::Remote,
+        "Docker Sandbox",
+        "sbx sandbox docker accounts auto-stop cost idle backend",
+    ),
+    (
+        "codespaces",
+        Section::Remote,
+        "GitHub Codespaces",
+        "codespace github gh auto-stop cost idle backend",
+    ),
+    (
         "cloud-backends",
         Section::Remote,
         "Cloud sign-ins",
@@ -54,8 +66,8 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
     (
         "cloud-kit",
         Section::Remote,
-        "Claude setup",
-        "cloud kit copy skills mcp plugins instructions secrets new workspaces",
+        "Cloud defaults",
+        "claude setup cloud kit copy skills mcp plugins instructions secrets new workspaces",
     ),
     (
         "mcp-servers",
@@ -730,6 +742,9 @@ mod tests {
         hit("cloud", Section::Remote, None);
         hit("claude setup", Section::Remote, Some("cloud-kit"));
         hit("cloud sign-ins", Section::Remote, Some("cloud-backends"));
+        hit("docker sandbox", Section::Remote, Some("docker-sandbox"));
+        hit("codespace", Section::Remote, Some("codespaces"));
+        hit("cloud defaults", Section::Remote, Some("cloud-kit"));
         hit("web app", Section::Devices, Some("web-app"));
         hit("desktop peers", Section::Devices, Some("desktop-peers"));
         hit("connections", Section::Remote, None);

@@ -433,12 +433,12 @@ impl Conversation {
             .map(|cloud| cloud.noun())
     }
     /// What to tell a user whose Host lacks a feature they used (`action`, e.g. "use Plan mode").
-    /// A user's own SSH machine keeps the manual Upgrade button in Connections settings. A cloud
+    /// A user's own SSH machine keeps the manual Upgrade button in Settings > Remote. A cloud
     /// workspace upgrades itself at connect, so it says that instead: either the Host is
     /// updated on the next connect, or it waits for the running turn to end.
     pub(super) fn host_update_copy(&self, action: &str) -> String {
         if self.cloud_noun().is_none() {
-            return format!("Update zptah Host in Connections settings to {action}.");
+            return format!("Update zptah Host in Settings > Remote to {action}.");
         }
         let waiting = self.remote_state.client.as_ref().is_some_and(|client| {
             locked(&self.store)

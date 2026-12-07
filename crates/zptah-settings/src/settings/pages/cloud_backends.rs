@@ -210,27 +210,47 @@ impl SettingsView {
         )
     }
 
-    /// The GitHub Codespaces backend row, then the Fix hint and error that cover both
-    /// backends (they stay in this card, the later of the two).
-    pub(in crate::settings) fn codespace_backend_rows(
+    /// The GitHub Codespaces backend row.
+    pub(in crate::settings) fn codespace_backend_row(
         &mut self,
         cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    ) -> AnyElement {
         let checking = self.cloud.backends.checking;
-        let mut rows = vec![
-            self.backend_row(
-                Backend::Codespaces,
-                "Backend",
-                self.codespace_chips(),
-                self.cloud
-                    .backends
-                    .codespaces
-                    .as_ref()
-                    .is_some_and(|gh| gh.fix().is_some()),
-                checking,
-                cx,
-            ),
-        ];
+        self.backend_row(
+            Backend::Codespaces,
+            "Backend",
+            self.codespace_chips(),
+            self.cloud
+                .backends
+                .codespaces
+                .as_ref()
+                .is_some_and(|gh| gh.fix().is_some()),
+            checking,
+            cx,
+        )
+    }
+
+    /// Whether the Fix hint and error belong in the Docker Sandbox card: only when Docker
+    /// Sandbox is the one backend that needs a fix. Otherwise (both, or neither) they stay in
+    /// the Codespaces card, the later of the two.
+    pub(in crate::settings) fn fix_notes_in_sandbox_card(&self) -> bool {
+        let codespaces = self
+            .cloud
+            .backends
+            .codespaces
+            .as_ref()
+            .is_some_and(|gh| gh.fix().is_some());
+        let sandbox = self
+            .cloud
+            .backends
+            .sandbox
+            .is_some_and(|sbx| sbx.fix().is_some());
+        sandbox && !codespaces
+    }
+
+    /// The Fix hint and the Fix error, as note rows.
+    pub(in crate::settings) fn fix_notes(&self) -> Vec<AnyElement> {
+        let mut rows = Vec::new();
         if let Some(hint) = self.fix_hint() {
             rows.push(note(hint));
         }

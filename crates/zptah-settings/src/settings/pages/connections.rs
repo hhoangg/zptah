@@ -40,8 +40,8 @@ pub(in crate::settings) struct ConnectionsState {
     url: bool,
     advanced: bool,
     initialized: bool,
-    loaded: bool,
-    machines: Vec<Machine>,
+    pub(in crate::settings) loaded: bool,
+    pub(in crate::settings) machines: Vec<Machine>,
     status: HashMap<String, String>,
     /// Host flavor and version by machine id, from the last `environment.describe`.
     hosts: HashMap<String, String>,
@@ -756,6 +756,7 @@ impl SettingsView {
                             .child(secondary_button(SharedString::from(format!("reconnect-{id}")), "Reconnect", false, disabled)
                                 .child("Reconnect").on_click(cx.listener(move |this, _, _, cx| this.begin_connection(Some(reconnect_id.clone()), false, cx))))))
                         .when(!cloud, |d| d.child(secondary_button(SharedString::from(format!("remove-machine-{id}")), format!("Remove {}", machine.name), true, disabled)
+                            .debug_selector({ let selector = format!("remove-machine-{id}"); move || selector.clone() })
                             .child(icon("trash", 16.)).on_click(cx.listener(move |this, _, _, cx| {
                                 if this.connections.busy || this.connections.revoking { return; }
                                 this.connections.error.clear(); this.connections.removing = Some(remove_id.clone()); cx.notify();
@@ -997,6 +998,17 @@ mod tests {
         };
         assert!(!is_cloud_machine(&machine(None)));
         assert!(is_cloud_machine(&machine(Some("my-codespace"))));
+        let mut sandboxed = machine(None);
+        sandboxed.sandbox = Some(monocode_core::remote::SandboxTarget {
+            id: "sbx_1".into(),
+            name: "box".into(),
+            workspace: "/work".into(),
+            relay_port: 1,
+            config: None,
+            mode: Default::default(),
+            docker_account: None,
+        });
+        assert!(is_cloud_machine(&sandboxed));
     }
 
     #[test]

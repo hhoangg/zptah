@@ -411,7 +411,9 @@ fn only_a_rejected_docker_token_offers_replace_token() {
     ] {
         let item = fix_of(error);
         assert_eq!(item.fix, None, "{}", item.text);
-        assert!(!item.text.contains("Settings > Remote"), "{}", item.text);
+        for page in ["Settings > Remote", "Settings > Cloud"] {
+            assert!(!item.text.contains(page), "{}", item.text);
+        }
     }
     // The account is gone or accounts cannot be read: the dialog's own picker is the way out.
     for error in [E::UnknownAccount, E::NotAvailable] {

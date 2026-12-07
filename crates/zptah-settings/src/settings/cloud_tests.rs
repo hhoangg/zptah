@@ -1640,3 +1640,29 @@ fn the_remote_page_has_the_four_cards_in_order_and_every_old_row_reveals(cx: &mu
         .unwrap();
     assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "{tops:?}");
 }
+
+#[gpui::test]
+fn a_cloud_machine_has_no_remove_button_in_my_machines(cx: &mut TestAppContext) {
+    let world = World::new();
+    let window = open(&world, cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    let machine = |id: &str, codespace: Option<&str>| monocode_core::remote::Machine {
+        id: id.into(),
+        name: id.into(),
+        endpoint: String::new(),
+        environment_id: String::new(),
+        ssh: None,
+        codespace: codespace.map(str::to_owned),
+        sandbox: None,
+    };
+    window
+        .update(visual, |view, _, cx| {
+            view.connections.machines = vec![machine("home", None), machine("cs", Some("cs-1"))];
+            view.connections.loaded = true;
+            cx.notify();
+        })
+        .unwrap();
+    visual.refresh().unwrap();
+    assert!(has(visual, "remove-machine-home"));
+    assert!(!has(visual, "remove-machine-cs"));
+}
