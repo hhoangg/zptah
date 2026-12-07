@@ -633,10 +633,11 @@ impl SettingsView {
         let cwd = self.selected_project.clone();
         let account = self.mcp_profile(cx);
         self.watch_skills(&cwd, account.as_ref(), cx);
+        let codex_home = self.mcp_codex_home(cx);
         self.discovery_loading = true;
         let work = cx
             .background_executor()
-            .spawn(async move { data::discover(&cwd, account.as_ref()) });
+            .spawn(async move { data::discover(&cwd, account.as_ref(), codex_home.as_deref()) });
         self.discovery_task = Some(cx.spawn(async move |this, cx| {
             let data = work.await;
             let _ = this.update(cx, |this, cx| {
