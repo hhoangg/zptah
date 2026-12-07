@@ -12,6 +12,9 @@ pub enum Section {
     Appearance,
     Keybindings,
     Chat,
+    /// Files, code review, the terminal and the panels: rows that lived on General, Chat and
+    /// Appearance.
+    Editor,
     Providers,
     Mcp,
     Skills,
@@ -48,10 +51,25 @@ const ALIASES: &[(&str, Section, Option<&str>)] = &[
 ];
 
 /// Rows of an old page that moved to a different page than the page's own alias: the web app
-/// and desktop peers rows of Connections are on Devices.
+/// and desktop peers rows of Connections are on Devices, and the editor, terminal and panel rows
+/// of General, Chat and Appearance are on Editor (tab animations, the mascot and the empty
+/// session are on Appearance).
 const ROW_ALIASES: &[(&str, &str, Section)] = &[
     ("connections", "web-app", Section::Devices),
     ("connections", "desktop-peers", Section::Devices),
+    ("general", "file-tabs", Section::Editor),
+    ("general", "file-word-wrap", Section::Editor),
+    ("general", "notes", Section::Editor),
+    ("general", "working-agents", Section::Editor),
+    ("general", "action-opens-terminal", Section::Editor),
+    ("general", "terminal-placement", Section::Editor),
+    ("chat", "format-on-save", Section::Editor),
+    ("chat", "inline-blame", Section::Editor),
+    ("chat", "diff-view", Section::Editor),
+    ("appearance", "show-excluded-files", Section::Editor),
+    ("general", "tab-animations", Section::Appearance),
+    ("chat", "composer-mascot", Section::Appearance),
+    ("chat", "empty-session", Section::Appearance),
 ];
 
 /// A saved value may name a page that moved ("connections", "cloud"), so it reads through
@@ -69,13 +87,14 @@ impl<'de> Deserialize<'de> for Section {
 
 impl Section {
     /// The searchable pages.
-    pub const ALL: [Section; 15] = [
+    pub const ALL: [Section; 16] = [
         Section::General,
         Section::Remote,
         Section::Devices,
         Section::Appearance,
         Section::Keybindings,
         Section::Chat,
+        Section::Editor,
         Section::Providers,
         Section::Mcp,
         Section::Skills,
@@ -87,13 +106,14 @@ impl Section {
         Section::AgentDock,
     ];
     /// Every page, including those [`Section::ALL`] leaves out.
-    const EVERY: [Section; 16] = [
+    const EVERY: [Section; 17] = [
         Section::General,
         Section::Remote,
         Section::Devices,
         Section::Appearance,
         Section::Keybindings,
         Section::Chat,
+        Section::Editor,
         Section::Providers,
         Section::Mcp,
         Section::Skills,
@@ -146,6 +166,7 @@ impl Section {
             Section::Appearance => "appearance",
             Section::Keybindings => "keybindings",
             Section::Chat => "chat",
+            Section::Editor => "editor",
             Section::Providers => "providers",
             Section::Mcp => "mcp",
             Section::Skills => "skills",
@@ -168,8 +189,9 @@ impl Section {
             Section::Remote => "Remote",
             Section::Devices => "Devices",
             Section::Appearance => "Appearance",
-            Section::Keybindings => "Keybindings",
+            Section::Keybindings => "Keyboard shortcuts",
             Section::Chat => "Chat",
+            Section::Editor => "Editor & terminal",
             Section::Providers => "Providers",
             Section::Mcp => "MCP",
             Section::Skills => "Skills",
@@ -185,7 +207,7 @@ impl Section {
     pub fn description(self) -> &'static str {
         match self {
             Section::General => {
-                "The build you are running, how zptah reaches you, and the panels it shows."
+                "The build you are running, how zptah reaches you, and how its window behaves."
             }
             Section::Remote => {
                 "Where agents run besides this computer: your machines, Docker Sandbox and Codespaces."
@@ -196,12 +218,11 @@ impl Section {
             Section::Appearance => {
                 "Theme, tint, translucency, workspace layout, and conversation backgrounds."
             }
+            Section::Editor => "Files, code review, the terminal and the panels.",
             Section::Keybindings => {
                 "Every shortcut the workspace handles, from the app menu and the key handler."
             }
-            Section::Chat => {
-                "How transcripts read, what the composer does with a follow-up, how files save, and how diffs open."
-            }
+            Section::Chat => "How transcripts read and what the composer does with a follow-up.",
             Section::Providers => {
                 "Provider accounts, agent CLIs zptah can drive, and the model new sessions start with."
             }
@@ -228,7 +249,7 @@ impl Section {
     }
     pub fn keywords(self) -> &'static str {
         match self {
-            Section::General => "version update sounds notifications notes rail",
+            Section::General => "version update sounds notifications rail",
             Section::Remote => {
                 "connections cloud ssh remote host machine server environment always on codespace sandbox docker account token gh backend kit claude setup secrets sign in copy cost"
             }
@@ -236,11 +257,14 @@ impl Section {
                 "connections web app browser desktop peers pair paired phone another desktop"
             }
             Section::Appearance => {
-                "theme dark light color accent glass blur zoom scale wallpaper rail sidebar"
+                "theme dark light color accent glass blur zoom scale wallpaper rail sidebar tab animations mascot empty session games"
             }
-            Section::Keybindings => "shortcut hotkey keyboard binding",
+            Section::Keybindings => "shortcut hotkey keyboard binding keybindings",
             Section::Chat => {
-                "transcript composer prompt message diff review layout format save editor"
+                "transcript composer prompt message follow-up autocorrect model controls"
+            }
+            Section::Editor => {
+                "editor terminal files file tabs word wrap format save diff code review blame notes working agents panels excluded"
             }
             Section::Providers => {
                 "account sign in login model harness claude codex gemini cli default hooks"
@@ -269,6 +293,7 @@ impl Section {
             Section::Appearance => "palette",
             Section::Keybindings => "keyboard",
             Section::Chat => "message-square",
+            Section::Editor => "terminal",
             Section::Providers => "bot",
             Section::Mcp => "globe",
             Section::Skills => "sparkles",
@@ -339,6 +364,26 @@ mod tests {
         }
         let found = Section::resolve("connections#remote-machines").unwrap();
         assert_eq!(found.section, Section::Remote);
+    }
+
+    #[test]
+    fn moved_editor_rows_resolve_to_their_new_page() {
+        for (old, row, section) in [
+            ("general", "file-tabs", Section::Editor),
+            ("general", "terminal-placement", Section::Editor),
+            ("chat", "diff-view", Section::Editor),
+            ("chat", "format-on-save", Section::Editor),
+            ("appearance", "show-excluded-files", Section::Editor),
+            ("general", "tab-animations", Section::Appearance),
+            ("chat", "empty-session", Section::Appearance),
+        ] {
+            let found = Section::resolve(&format!("{old}#{row}")).unwrap();
+            assert_eq!(found.section, section, "{old}#{row}");
+            assert_eq!(found.row.as_deref(), Some(row));
+        }
+        let found = Section::resolve("general#sounds").unwrap();
+        assert_eq!(found.section, Section::General);
+        assert_eq!(Section::resolve("editor").unwrap().section, Section::Editor);
     }
 
     #[test]

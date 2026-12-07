@@ -1118,6 +1118,7 @@ mod tests {
             (Section::Appearance, "settings-nav-appearance"),
             (Section::Keybindings, "settings-nav-keybindings"),
             (Section::Chat, "settings-nav-chat"),
+            (Section::Editor, "settings-nav-editor"),
             (Section::Providers, "settings-nav-providers"),
             (Section::Mcp, "settings-nav-mcp"),
             (Section::Skills, "settings-nav-skills"),
