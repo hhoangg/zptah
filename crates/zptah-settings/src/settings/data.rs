@@ -30,6 +30,8 @@ pub(super) struct Discovery {
     pub binaries: Vec<(Kind, Option<PathBuf>)>,
     pub skills: Vec<Skill>,
     pub mcp: Vec<McpServer>,
+    /// Claude Code hooks that apply to the project and account (read-only, secrets masked).
+    pub hooks: Vec<monocode_core::claude_hooks::HookEntry>,
     pub mcp_error: Option<String>,
     pub worktrees: ResultTrees,
 }
@@ -73,6 +75,7 @@ pub(super) fn discover(cwd: &str, account: Option<&monocode_core::accounts::Prof
             }
         })
         .collect();
+    data.hooks = monocode_core::claude_hooks::list_hooks_for(cwd, account);
     match monocode_core::mcp::mcp_discover_for(cwd.into(), account) {
         Ok(servers) => {
             data.mcp = servers

@@ -268,7 +268,7 @@ fn add_namespaced_root(
     }
 }
 
-fn claude_plugin_skill_roots(
+pub(crate) fn claude_plugin_skill_roots(
     home: &Path,
     claude_home: &Path,
     project: &Path,
@@ -364,7 +364,7 @@ fn claude_plugin_enabled(claude_home: &Path, project: &Path, plugin_id: &str) ->
     true
 }
 
-fn claude_settings_project_root(project: &Path) -> PathBuf {
+pub(crate) fn claude_settings_project_root(project: &Path) -> PathBuf {
     for candidate in project.ancestors() {
         let claude = candidate.join(".claude");
         if claude.join("settings.local.json").is_file() || claude.join("settings.json").is_file() {
@@ -411,7 +411,7 @@ fn managed_plugin_setting_from_root(root: &Path, plugin_id: &str) -> Option<bool
     value
 }
 
-fn managed_settings_root() -> Option<PathBuf> {
+pub(crate) fn managed_settings_root() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     {
         return Some(PathBuf::from("/Library/Application Support/ClaudeCode"));
