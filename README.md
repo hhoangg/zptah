@@ -59,7 +59,7 @@ Install and sign in to at least one supported agent first. See [provider setup](
 
 ### App
 
-- Auto-update with signed updates, notifications and sounds, themes and keyboard shortcuts, a quick composer, and archived sessions under Settings > Projects.
+- Auto-update with signed updates, notifications and sounds, themes and keyboard shortcuts, a quick composer, and archived conversations and projects under Settings > Projects.
 
 ## Install
 
