@@ -235,6 +235,13 @@ pub struct Conversation {
     history_preview: Option<Entity<TranscriptView>>,
     /// Bumped by every history load, so a preview of an older one is dropped.
     history_generation: u64,
+    /// Bumped by every resync from the store; an older read is dropped.
+    resync_epoch: u64,
+    /// A run's update skipped rows: read the settled history once it ends.
+    resync_after_run: bool,
+    /// A resync read is running; one more is queued when patches were dropped meanwhile.
+    resync_inflight: bool,
+    resync_queued: bool,
     pub review: Entity<crate::session_review::SessionReview>,
     _review_events: Subscription,
     _review_observation: Subscription,
@@ -775,6 +782,10 @@ impl Conversation {
             transcript,
             history_preview: None,
             history_generation: 0,
+            resync_epoch: 0,
+            resync_after_run: false,
+            resync_inflight: false,
+            resync_queued: false,
             review,
             _review_events: review_events,
             _review_observation: review_observation,
@@ -1018,6 +1029,7 @@ impl Conversation {
             let _ = this.update(cx, |this, cx| {
                 this.finish_history_preview(result.as_ref().ok().map(|(history, _)| history), cx);
                 this.loading = false;
+                this.resync_epoch += 1;
                 this.context = context.ok().flatten();
                 match follow_ups {
                     Ok(state) => {
@@ -1687,12 +1699,7 @@ impl Conversation {
                                 || update.delivered.is_some()
                                 || !update.follow_up_delivered.is_empty()
                                 || !update.follow_up_errors.is_empty());
-                        this.transcript.update(cx, |v, cx| {
-                            v.patch(update.start, update.rows, cx);
-                            if stopping {
-                                v.stop_streaming(cx);
-                            }
-                        });
+                        this.apply_patch(update.start, update.rows, stopping, cx);
                         if let Some(id) = update.provider_turn_id {
                             this.transcript
                                 .update(cx, |view, _| view.record_provider_turn(id));
@@ -1814,6 +1821,9 @@ impl Conversation {
                             this.status = "Waiting for your answer".into();
                         }
                         if finished {
+                            if std::mem::take(&mut this.resync_after_run) {
+                                this.resync_from_store(cx);
+                            }
                             if this.is_remote() {
                                 this.settings.remote_action = None;
                                 this.remote_state.refreshing = false;
@@ -1911,6 +1921,7 @@ impl Conversation {
     }
     fn begin_turn(&mut self, cx: &mut Context<Self>) {
         self.submission_generation = self.submission_generation.wrapping_add(1);
+        self.resync_after_run = false;
         if !self.summary.has_messages {
             self.composer_motion.capture(self.composer_anchor.get());
         }

@@ -782,6 +782,9 @@ pub struct TranscriptView {
     returned_gate: Option<usize>,
     /// The store cursor for the turns above the loaded rows, if any.
     history_before: Option<i64>,
+    /// A patch started past the loaded rows and was dropped; the owner must
+    /// read the rows again from the store (`take_resync`).
+    resync_requested: bool,
     /// The store cursor for the turns just above the window, which older
     /// pages loaded here don't move: a paired phone pages from the window.
     window_before: Option<i64>,
@@ -2859,6 +2862,7 @@ impl TranscriptView {
             cloud_move: None,
             returned_gate: None,
             history_before: None,
+            resync_requested: false,
             window_before: None,
             history_pager: None,
             history_failed: false,
@@ -3347,6 +3351,11 @@ impl TranscriptView {
         self.patch_view(self.source.len(), submitted.rows, cx);
     }
 
+    /// Whether a patch was dropped because it skipped rows; clears the flag.
+    pub fn take_resync(&mut self) -> bool {
+        std::mem::take(&mut self.resync_requested)
+    }
+
     /// Patch the store's window from `start`, a row of `source_rows`.
     pub fn patch(&mut self, start: usize, rows: Vec<Row>, cx: &mut Context<Self>) {
         self.patch_view(self.base + start, rows, cx);
@@ -3391,10 +3400,16 @@ impl TranscriptView {
         if rows.is_empty() {
             return;
         }
-        assert!(
-            start <= self.source.len(),
-            "transcript patches must be contiguous"
-        );
+        if start > self.source.len() {
+            // The store holds rows this view never received. Applying the
+            // patch would leave a hole, so drop it and ask the owner to reload.
+            log::warn!(
+                "dropping a non-contiguous transcript patch at row {start} of {} loaded rows",
+                self.source.len()
+            );
+            self.resync_requested = true;
+            return;
+        }
         let measured = patch_perf::begin(start, &rows, self.streaming);
         let known = self.source.len();
         // The provider appends into the last storage row and adds continuation
