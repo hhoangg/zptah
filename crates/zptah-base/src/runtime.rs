@@ -85,6 +85,16 @@ fn publish(
         std::thread::sleep(Duration::from_millis(4));
     }
 }
+/// The row the final update starts from. A failed or stopped turn replays from
+/// its first row: the view ignores non-final updates once stopping, even when
+/// the provider ended cleanly, so rows after `turn_start` may be unseen.
+fn first_unseen_row(failed: bool, cancelled: bool, turn_start: usize, rows: usize) -> usize {
+    if failed || cancelled {
+        turn_start
+    } else {
+        rows
+    }
+}
 pub fn locked(store: &Database) -> Result<std::sync::MutexGuard<'_, Store>, String> {
     store
         .lock()
@@ -1106,11 +1116,14 @@ fn run_turn_using(
     // A storage error or cancelled publish can leave this turn's latest rows
     // unseen by the UI. Replay the turn on failure before sending an error or
     // settled tools; starting after those missing rows would abort in patch().
-    let mut final_start = if result.is_err() {
-        turn_start
-    } else {
-        transcript.rows.len()
-    };
+    // A stop also drops the updates the view had not applied yet (it ignores
+    // non-final ones once stopping), even when the provider finished cleanly.
+    let mut final_start = first_unseen_row(
+        result.is_err(),
+        cancelled,
+        turn_start,
+        transcript.rows.len(),
+    );
     for (ix, row) in transcript.rows.iter_mut().enumerate().skip(turn_start) {
         if row.role != "tool" {
             continue;

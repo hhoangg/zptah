@@ -476,6 +476,62 @@ fn explicit_stop_is_journaled_once_for_the_observed_run() {
     assert_eq!(stops.load(Ordering::Relaxed), 1);
 }
 
+#[test]
+fn the_final_update_after_stop_replays_the_rows_the_view_ignored() {
+    let dir = Directory::new();
+    let store = dir.store();
+    let mut binding = binding(&store);
+    binding.session_id = Some("host-session".into());
+    journal(&store, &binding).unwrap();
+    let mut polls = 0;
+    let host = Host::new(move |request| {
+        if request["method"] == "commands.dispatch" {
+            return Some(receipt(&request["params"]));
+        }
+        polls += 1;
+        let mut value = snapshot(if polls < 3 { "running" } else { "idle" }, polls);
+        let blocks: Vec<Value> = (0..polls.min(3))
+            .map(|ix| json!({"id":format!("b{ix}"),"role":"user","text":format!("Message {ix}")}))
+            .collect();
+        value["session"]["blocks"] = json!(blocks);
+        Some(json!({"kind":"snapshot","value":value}))
+    });
+    let (tx, rx) = async_channel::unbounded();
+    let (_controls_tx, controls) = std::sync::mpsc::channel();
+    let settings = Settings {
+        remote_action: Some(json!({"type":"attach"})),
+        ..Default::default()
+    };
+    let client = host.client.clone();
+    let summary = binding.summary.clone();
+    let worker = thread::spawn(move || {
+        run_with_client(
+            client,
+            summary,
+            String::new(),
+            settings,
+            controls,
+            store,
+            Arc::new(AtomicBool::new(true)),
+            tx,
+        )
+    });
+    // The view ignores every update before the final one, as it does after Stop.
+    let last = loop {
+        let next = receive(&rx);
+        if next.finished {
+            break next;
+        }
+    };
+    worker.join().unwrap();
+    assert_eq!(
+        last.start, 0,
+        "replays from the rows the view had at the start"
+    );
+    assert_eq!(last.rows[0].text, "Message 0");
+    assert!(last.rows.iter().any(|row| row.text == "Message 2"));
+}
+
 /// This crosses the production Rust client, Node HTTP server, SQLite engine,
 /// attachment parser and provider adapter. The fixture provider performs no
 /// model requests; only its local JSON-lines protocol is exercised.
