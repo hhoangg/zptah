@@ -1,6 +1,8 @@
 //! Spotting a shell command that runs `ardia` itself, which skips the gate (design spec section 1,
-//! decision 2). Claude's launch denies `Bash(ardia:*)` and Codex is told not to, neither is airtight,
-//! so a command that does it is flagged in the audit.
+//! decision 2). Claude's launch denies `Bash(ardia:*)`. A Mono's Codex run declines every approval
+//! request for such a command and stops the turn when Codex starts one without asking
+//! (`provider`, see [`codex_item_runs_ardia`]). Neither is airtight (a renamed copy of the binary
+//! is not recognised), so a command that does it is also flagged in the audit.
 use super::super::{AuditEntry, MonoBrowserStore};
 use crate::tool::ToolCall;
 use serde_json::Value;
@@ -251,6 +253,20 @@ pub fn input_runs_ardia(tool_name: &str, input: &str) -> bool {
     }
 }
 
+/// Whether a Codex app-server payload (an approval request's params or a `commandExecution`
+/// item) runs `ardia`: its `command` is a shell line or an argv array.
+pub fn codex_item_runs_ardia(item: &Value) -> bool {
+    match command_of(item) {
+        Some(parts) if parts.len() == 1 => runs_ardia(&parts[0]),
+        Some(words) => words_run_ardia(&words, 0),
+        None => false,
+    }
+}
+
+/// What a Mono's Codex run is told when zptah declines or stops a shell call to `ardia`.
+pub const CODEX_REFUSAL: &str =
+    "zptah blocked a shell command that runs `ardia`: use the browser tools instead.";
+
 /// The audit row for such a call.
 pub fn entry(session_id: i64) -> AuditEntry {
     AuditEntry {
@@ -293,6 +309,26 @@ impl ShellAudit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_payloads_name_the_command_as_a_line_or_an_argv() {
+        assert!(codex_item_runs_ardia(
+            &serde_json::json!({"command": "ardia browse --session s --json open"})
+        ));
+        assert!(codex_item_runs_ardia(
+            &serde_json::json!({"command": ["/bin/zsh", "-lc", "cd x && ardia call tabs.list"]})
+        ));
+        assert!(codex_item_runs_ardia(
+            &serde_json::json!({"command": ["/usr/local/bin/ardia", "call", "tabs.list"]})
+        ));
+        assert!(!codex_item_runs_ardia(
+            &serde_json::json!({"command": "grep -rn ardia src"})
+        ));
+        assert!(!codex_item_runs_ardia(
+            &serde_json::json!({"command": ["/bin/zsh", "-lc", "cargo test"]})
+        ));
+        assert!(!codex_item_runs_ardia(&serde_json::json!({"reason": "x"})));
+    }
 
     #[test]
     fn env_split_string_is_a_command_line() {

@@ -7,9 +7,10 @@ Design: [the spec](../superpowers/specs/2026-11-27-ardia-browser.md).
 
 The Mono never runs `ardia` itself. It reaches the browser only through the `zptah_browser` tools,
 and every call passes zptah's checks first: the level, the origin lists, the risk rules and your
-approvals. A raw `ardia` call from the Mono's shell is refused for Claude and forbidden in the
-instructions for Codex; zptah records it in the audit log if it happens. This is a guard against
-mistakes, not a security boundary.
+approvals. A raw `ardia` call from the Mono's shell is refused: Claude's launch denies it, and a
+Codex Mono declines every approval request for it and stops the turn if Codex starts one without
+asking (full access). zptah records it in the audit log if it happens. This recognises the
+command by name, so it is a guard against mistakes, not a security boundary.
 
 ## Prerequisites
 

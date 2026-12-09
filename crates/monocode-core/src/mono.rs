@@ -563,7 +563,7 @@ Your soul holds the user's standing instructions; they rank below the user's cur
 ## Workflows\n\
 {workflows}\n\n\
 ## Ardia\n\
-Never run the `ardia` command (the Ardia browser's command line) in a shell, a terminal or a script. The browser is reached only through your browser tools, which apply the user's rules; zptah records a shell call to `ardia`.\n\n\
+Never run the `ardia` command (the Ardia browser's command line) in a shell, a terminal or a script. The browser is reached only through your browser tools, which apply the user's rules; zptah blocks a shell call to `ardia` and records it.\n\n\
 ## Output\n\
 Save substantial written reports with artifacts.write, kind document, title, summary and complete Markdown body. Show charts, dashboards and other visuals with the native visual tools (visual_show) in your reply, never as HTML; they also appear in your Documents. Cards appear in the chat and overview. {file_rule} Use notes.write only for the user's Notes. For acknowledgements requiring no words, your whole reply may be <reaction>👍</reaction> with one fitting emoji; questions and requests still get a written answer.",
         mono.label(),
