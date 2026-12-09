@@ -70,11 +70,6 @@ pub enum AuditDecision {
     FullAuto,
     AskedAllowedOnce,
     AskedAllowedTask,
-    /// The user ticked "Always allow in this session" on the card (spec 5.1).
-    AskedAllowedSession,
-    /// A live session grant answered the call, no card shown (tier letter `K`). Never
-    /// `FullAuto`.
-    SessionGrant,
     AskedDenied,
     AskedTimeout,
     Blocked,
@@ -89,7 +84,6 @@ impl AuditDecision {
         match answer {
             super::Answer::AutoAllowed => Self::FullAuto,
             super::Answer::AllowedTask if granted => Self::AskedAllowedTask,
-            super::Answer::AllowedSession => Self::AskedAllowedSession,
             super::Answer::Denied => Self::AskedDenied,
             super::Answer::Timeout => Self::AskedTimeout,
             _ => Self::AskedAllowedOnce,
@@ -101,8 +95,6 @@ impl AuditDecision {
             Self::FullAuto => "full_auto",
             Self::AskedAllowedOnce => "asked_allowed_once",
             Self::AskedAllowedTask => "asked_allowed_task",
-            Self::AskedAllowedSession => "asked_allowed_session",
-            Self::SessionGrant => "session_grant",
             Self::AskedDenied => "asked_denied",
             Self::AskedTimeout => "asked_timeout",
             Self::Blocked => "blocked",
