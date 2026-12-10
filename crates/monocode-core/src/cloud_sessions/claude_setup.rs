@@ -713,9 +713,9 @@ fn run_inner(
     if packed.instructions_not_carried > 0 {
         let n = packed.instructions_not_carried;
         let line = if n == 1 {
-            "1 instruction file was not copied; see Settings > Cloud.".to_string()
+            "1 instruction file was not copied; see Settings > Remote.".to_string()
         } else {
-            format!("{n} of your instruction files were not copied; see Settings > Cloud.")
+            format!("{n} of your instruction files were not copied; see Settings > Remote.")
         };
         progress(&line);
         state.warnings.push(line);
@@ -1087,7 +1087,7 @@ impl CloudSessions {
             .ok_or("This session has no local project.")?;
         let prefs = (self.kit_seams.prefs)();
         if !prefs.applies(ApiKit::Default) {
-            return Err("The Claude setup is off. Turn it on in Settings > Cloud.".into());
+            return Err("The Claude setup is off. Turn it on in Settings > Remote.".into());
         }
         let machine = self
             .host

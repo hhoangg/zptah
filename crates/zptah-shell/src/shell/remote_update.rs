@@ -173,19 +173,6 @@ impl Shell {
         except: Option<i64>,
         cx: &App,
     ) -> Vec<RunningSession> {
-        let terminals = self.tui_sessions.iter().filter_map(|(id, tui)| {
-            let summary = self.session_summaries.get(id)?;
-            (tui.read(cx).busy() && Some(*id) != except && !self.is_cloud(*id)).then(|| {
-                RunningSession {
-                    id: id.to_string(),
-                    title: monocode_core::session_title::display_title(
-                        &summary.title,
-                        &summary.provider,
-                    )
-                    .to_owned(),
-                }
-            })
-        });
         let chats =
             self.notification_chats(cx)
                 .into_iter()
@@ -225,11 +212,7 @@ impl Shell {
                     title: name,
                 })
         });
-        chats
-            .into_iter()
-            .chain(terminals)
-            .chain(workflows)
-            .collect()
+        chats.into_iter().chain(workflows).collect()
     }
 
     /// Answers a `check` or an `install` request. For an install, the returned reply says what

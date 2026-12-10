@@ -1,7 +1,7 @@
 //! Output of session nodes: the built-in fields, the hint that tells the agent how to record
 //! the declared ones (`workflow.output`), the check of what it records, and the reading of a
 //! fenced `workflow-output` block, which the fallback extraction answers with.
-use super::model::{OutputField, OutputFieldType, SessionSurface};
+use super::model::{OutputField, OutputFieldType};
 use super::ordered::{Json, OrderedMap};
 use super::template::{js_space, js_trim};
 
@@ -64,14 +64,12 @@ pub const COMMAND_BUILTINS: [(&str, OutputFieldType); 3] = [
 /// The session built-ins a cloud node can have: the app has no worktree of its own to look at.
 const CLOUD_SESSION_BUILTINS: [&str; 2] = ["reply", "sessionId"];
 
-/// The built-in output fields of a session node that is a chat or a terminal one, local or in
-/// the cloud. A terminal session has no `reply` (no transcript the app can read), a cloud one
-/// has no git fields.
-pub fn session_builtins(surface: SessionSurface, cloud: bool) -> Vec<&'static str> {
+/// The built-in output fields of a session node, local or in the cloud. A cloud one has no git
+/// fields.
+pub fn session_builtins(cloud: bool) -> Vec<&'static str> {
     SESSION_BUILTINS
         .iter()
         .map(|(name, _)| *name)
-        .filter(|name| surface == SessionSurface::Chat || *name != "reply")
         .filter(|name| !cloud || CLOUD_SESSION_BUILTINS.contains(name))
         .collect()
 }

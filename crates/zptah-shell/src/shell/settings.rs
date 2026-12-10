@@ -141,7 +141,6 @@ impl Shell {
             catalogs,
             classic: self.workspace.classic_layout,
             new_layout_boxy: self.workspace.new_layout_boxy,
-            no_terminal_sessions: !self.surface_supported,
             cwd: self.workspace.project.clone(),
             project_label: self.project_label(&self.workspace.project),
             archived,
@@ -188,6 +187,41 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_settings_row(section, None, window, cx);
+    }
+    /// Opens a page by the id a link or command carries, or an old page name (`Section::resolve`),
+    /// landing on the row the alias names. False for an unknown id, with nothing opened.
+    pub(super) fn open_settings_id(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(found) = Section::resolve(id) else {
+            return false;
+        };
+        self.open_settings_row(found.section, found.row.as_deref(), window, cx);
+        true
+    }
+    /// Opens a page and, with a row, scrolls to it and flashes it like a search result does.
+    pub(super) fn open_settings_row(
+        &mut self,
+        section: Section,
+        row: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_settings_page(section, window, cx);
+        if let (Some(row), Some(view)) = (row, self.settings.clone()) {
+            view.update(cx, |view, cx| view.show_row(row, cx));
+        }
+    }
+    fn open_settings_page(
+        &mut self,
+        section: Section,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.leave_app_search(cx);
         self.close_preview(cx);
         self.menu = None;
@@ -210,6 +244,9 @@ impl Shell {
             |this, _, event: &SettingsEvent, window, cx| match event {
                 SettingsEvent::Section(section) => this.select_settings(*section, cx),
                 SettingsEvent::ResetDockPosition => this.reset_dock_position(cx),
+                SettingsEvent::OpenProjectSettings(path) => {
+                    this.open_project_settings(path.clone(), None, None, window, cx)
+                }
                 SettingsEvent::ManageInboxProvider(provider) => {
                     this.open_inbox(window, cx);
                     if let Some(inbox) = &this.inbox {
@@ -843,7 +880,7 @@ mod tests {
         let (window, _, _) = window(cx);
         window
             .update(cx, |shell, w, cx| {
-                shell.open_settings(Section::Worktrees, w, cx)
+                shell.open_settings(Section::Projects, w, cx)
             })
             .unwrap();
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
@@ -854,8 +891,8 @@ mod tests {
                 view.update(cx, |v, cx| v.start_delete_for_test("/wt/a", w, cx));
                 shell.close_settings(w, cx);
                 assert!(shell.settings.is_some(), "blocked while deleting");
-                shell.select_settings(Section::Archive, cx);
-                assert_eq!(view.read(cx).section, Section::Worktrees);
+                shell.select_settings(Section::Providers, cx);
+                assert_eq!(view.read(cx).section, Section::Projects);
                 shell.finish_worktree_action("/wt/a", Ok(()), cx);
                 shell.close_settings(w, cx);
                 assert!(shell.settings.is_none(), "closes once the delete is done");
@@ -913,7 +950,7 @@ mod tests {
             .unwrap();
     }
     #[gpui::test]
-    fn the_cloud_page_is_always_in_the_rail(cx: &mut TestAppContext) {
+    fn the_remote_page_is_always_in_the_rail(cx: &mut TestAppContext) {
         cx.update(|cx| {
             cx.set_reduce_motion(true);
             cx.set_global(crate::cloud_kit_ui::KitScanner(
@@ -930,17 +967,76 @@ mod tests {
         visual.run_until_parked();
         assert!(visual.debug_bounds("settings-nav-mcp").is_some());
         visual.refresh().unwrap();
-        let row = visual.debug_bounds("settings-nav-cloud").unwrap();
+        let row = visual.debug_bounds("settings-nav-remote").unwrap();
         visual.simulate_click(row.center(), Default::default());
         visual.run_until_parked();
         window
             .update(visual, |shell, _, cx| {
                 assert_eq!(
                     shell.settings.as_ref().unwrap().read(cx).section,
-                    Section::Cloud
+                    Section::Remote
                 )
             })
             .unwrap();
+    }
+    #[gpui::test]
+    fn settings_open_by_id_resolves_aliases_and_lands_on_the_row(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, _, _) = super::tests::window(cx);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let opened = |visual: &mut gpui::VisualTestContext, id: &'static str| {
+            window
+                .update(visual, |shell, w, cx| shell.open_settings_id(id, w, cx))
+                .unwrap()
+        };
+        assert!(!opened(visual, "no-such-page"));
+        window
+            .update(visual, |shell, _, _| assert!(shell.settings.is_none()))
+            .unwrap();
+        assert!(opened(visual, "inbox"));
+        visual.run_until_parked();
+        let state = |visual: &mut gpui::VisualTestContext| {
+            window
+                .update(visual, |shell, _, cx| {
+                    let view = shell.settings.as_ref().unwrap().read(cx);
+                    (view.section, view.revealed_row().map(str::to_owned))
+                })
+                .unwrap()
+        };
+        assert_eq!(state(visual), (Section::Integrations, None));
+        assert!(opened(visual, "cloud#cloud-kit"));
+        assert_eq!(
+            state(visual),
+            (Section::Remote, Some("cloud-kit".to_owned()))
+        );
+        assert!(opened(visual, "connections"));
+        assert_eq!(state(visual).0, Section::Remote);
+        assert!(opened(visual, "connections#desktop-peers"));
+        assert_eq!(
+            state(visual),
+            (Section::Devices, Some("desktop-peers".to_owned()))
+        );
+        assert!(opened(visual, "devices#web-app"));
+        assert_eq!(
+            state(visual),
+            (Section::Devices, Some("web-app".to_owned()))
+        );
+        // The pages that became cards of another page land on the card.
+        for (id, section, row) in [
+            ("archive", Section::Projects, "archive"),
+            ("worktrees", Section::Projects, "worktrees"),
+            ("agent-dock", Section::Monos, "agent-dock"),
+            ("import", Section::Advanced, "import"),
+            (
+                "inbox#project-notifications",
+                Section::General,
+                "project-notifications",
+            ),
+            ("providers#claude-hooks", Section::Advanced, "claude-hooks"),
+        ] {
+            assert!(opened(visual, id), "{id}");
+            assert_eq!(state(visual), (section, Some(row.to_owned())), "{id}");
+        }
     }
     #[gpui::test]
     fn settings_nav_search_steps_through_results_with_arrows(cx: &mut TestAppContext) {
@@ -1031,24 +1127,24 @@ mod tests {
         );
         assert!(visual.debug_bounds("settings-toggle-sounds").is_some());
         assert!(visual.debug_bounds("sidebar-content").is_none());
-        // Every searchable section is paired with its rail selector, except two this
-        // test does not click: Chief (it has its own tests) and the Agent Dock (the rail
-        // lists it only where the dock window exists, so never on Linux).
+        // Every section is paired with its rail selector, except Chief (it has its own tests).
         let rail_pairs = [
             (Section::General, "settings-nav-general"),
-            (Section::Connections, "settings-nav-connections"),
+            (Section::Remote, "settings-nav-remote"),
+            (Section::Devices, "settings-nav-devices"),
             (Section::Appearance, "settings-nav-appearance"),
             (Section::Keybindings, "settings-nav-keybindings"),
             (Section::Chat, "settings-nav-chat"),
+            (Section::Editor, "settings-nav-editor"),
             (Section::Providers, "settings-nav-providers"),
             (Section::Mcp, "settings-nav-mcp"),
             (Section::Skills, "settings-nav-skills"),
             (Section::Monos, "settings-nav-monos"),
-            (Section::Inbox, "settings-nav-inbox"),
-            (Section::Archive, "settings-nav-archive"),
-            (Section::Worktrees, "settings-nav-worktrees"),
+            (Section::Projects, "settings-nav-projects"),
+            (Section::Integrations, "settings-nav-integrations"),
+            (Section::Advanced, "settings-nav-advanced"),
         ];
-        let excluded = [Section::Chief, Section::AgentDock];
+        let excluded = [Section::Chief];
         for section in Section::ALL {
             assert!(
                 excluded.contains(&section) || rail_pairs.iter().any(|(s, _)| *s == section),
@@ -1250,6 +1346,32 @@ mod tests {
                     shell.settings.is_some(),
                     "reset restores the native default shortcut"
                 )
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_projects_row_opens_the_project_settings_dialog(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, _, _) = window(cx);
+        window
+            .update(cx, |shell, w, cx| {
+                shell.open_settings(Section::Projects, w, cx)
+            })
+            .unwrap();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, _| {
+                assert!(shell.project_settings.is_none())
+            })
+            .unwrap();
+        let button = visual.debug_bounds("open-project-settings-0").unwrap();
+        visual.simulate_click(button.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, _| {
+                assert!(shell.project_settings.is_some(), "the dialog opened")
             })
             .unwrap();
     }

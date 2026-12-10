@@ -93,7 +93,7 @@ impl Shell {
                 }
                 cloud_settings::Event::ReplaceDockerToken => {
                     this.close_project_settings(window, cx);
-                    this.open_settings(crate::settings::Section::Cloud, window, cx);
+                    this.open_settings_id("remote#cloud-docker-accounts", window, cx);
                 }
             },
         );

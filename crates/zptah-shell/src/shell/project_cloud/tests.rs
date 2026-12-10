@@ -2096,3 +2096,36 @@ fn the_dialog_is_as_tall_as_mono_settings(cx: &mut TestAppContext) {
     let dialog = bounds_of(visual, "project-settings-dialog");
     assert_eq!(dialog.size.height + gpui::px(2.), gpui::px(520. - 32.));
 }
+
+#[gpui::test]
+fn replacing_a_docker_token_opens_remote_on_the_docker_accounts(cx: &mut TestAppContext) {
+    let (window, _, _) = shell_with_fakes(cx);
+    open_from_menu(&window, cx, "/work/monocode");
+    window
+        .update(cx, |shell, w, cx| {
+            shell.set_project_settings_section(ProjectSettingsSection::Cloud, w, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |shell, _, cx| {
+            let view = shell
+                .project_settings
+                .as_ref()
+                .and_then(|open| open.views.cloud.as_ref())
+                .map(|cloud| cloud.view.clone())
+                .expect("the Cloud view is open");
+            view.update(cx, |_, cx| {
+                cx.emit(cloud_settings::Event::ReplaceDockerToken)
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |shell, _, cx| {
+            let view = shell.settings.as_ref().expect("Settings opened").read(cx);
+            assert_eq!(view.section, crate::settings::Section::Remote);
+            assert_eq!(view.revealed_row(), Some("cloud-docker-accounts"));
+        })
+        .unwrap();
+}

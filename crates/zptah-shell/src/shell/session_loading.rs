@@ -5,8 +5,6 @@ pub(super) struct Metadata<'a> {
     pub summary: &'a Session,
     pub busy: bool,
     live: Option<&'a Conversation>,
-    /// A terminal session's CLI is mid-turn.
-    terminal_busy: bool,
     draft: bool,
     remote_waiting: bool,
 }
@@ -19,7 +17,7 @@ impl Metadata<'_> {
         self.live.is_some_and(Conversation::needs_approval) || self.remote_waiting
     }
     pub(super) fn responding(&self) -> bool {
-        self.live.is_some_and(Conversation::responding) || self.terminal_busy
+        self.live.is_some_and(Conversation::responding)
     }
     /// Set while a loaded local session waits to resume by itself at its limit reset.
     pub(super) fn auto_resume(&self, now: i64) -> Option<monocode_core::usage::AutoResume> {
@@ -33,14 +31,11 @@ impl Metadata<'_> {
 impl Shell {
     pub(super) fn session_metadata<'a>(&'a self, id: i64, cx: &'a App) -> Metadata<'a> {
         let live = self.sessions.get(&id).map(|view| view.read(cx));
-        let terminal_busy = self.terminal_busy(id, cx);
         Metadata {
             summary: live.map_or_else(|| &self.session_summaries[&id], |v| &v.summary),
             busy: live.is_some_and(|v| v.busy)
-                || terminal_busy
                 || self.remote_marks.get(&id).is_some_and(|state| state.0),
             live,
-            terminal_busy,
             draft: self.draft_sessions.contains(&id),
             remote_waiting: self.remote_marks.get(&id).is_some_and(|state| state.1),
         }
@@ -56,10 +51,6 @@ impl Shell {
             return Some(view.clone());
         }
         let summary = self.session_summaries.get(&id)?.clone();
-        // A terminal session is not a conversation: its pane is made when shown.
-        if runs_in_terminal(&summary) {
-            return None;
-        }
         self.add_loaded(summary, cx);
         self.sessions.get(&id).cloned()
     }
@@ -136,17 +127,10 @@ pub(super) struct NewSessionDefaults {
     account: monocode_core::accounts::Profile,
     access: monocode_core::agent::AccessMode,
     effort: Option<String>,
-    /// Where the session would like to open; zptah only.
-    surface: monocode_core::surface::Surface,
 }
 
 impl NewSessionDefaults {
-    pub(super) fn read(
-        choice: super::new_chat_choice::NewChatChoice,
-        cwd: &str,
-        surface: monocode_core::surface::Surface,
-        cx: &App,
-    ) -> Self {
+    pub(super) fn read(choice: super::new_chat_choice::NewChatChoice, cwd: &str, cx: &App) -> Self {
         let super::new_chat_choice::NewChatChoice { kind, model } = choice;
         Self {
             kind,
@@ -156,7 +140,6 @@ impl NewSessionDefaults {
                 .unwrap_or_default(),
             access: crate::conversation::default_access(cx),
             effort: crate::conversation::preferred_effort(kind.id(), cx),
-            surface,
         }
     }
 
@@ -173,9 +156,8 @@ impl NewSessionDefaults {
             account,
             access,
             effort,
-            surface,
         } = self;
-        let summary = store.create_with_surface(kind.id(), cwd, surface)?;
+        let summary = store.create(kind.id(), cwd)?;
         let mut settings = new_session_settings(
             store
                 .desktop_preferences()

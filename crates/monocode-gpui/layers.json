@@ -166,7 +166,6 @@
     "right_panel": "zptah-widgets",
     "session_review": "zptah-widgets",
     "terminal": "zptah-widgets",
-    "tui_session": "zptah-conversation",
     "visuals": "zptah-widgets",
     "worktree_switcher": "zptah-widgets",
     "contributors": "zptah-contributors",

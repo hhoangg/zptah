@@ -5,15 +5,12 @@ use super::*;
 use crate::monos::tests::{Setup, setup};
 use crate::shell::app_commands::WORKFLOW_OUTPUT;
 use gpui::{TestAppContext, WindowHandle};
-use monocode_core::{
-    mono::workflows::{
-        engine::start_run,
-        model::{CallerKind, RunCaller, Workflow, WorkflowRun},
-        ordered::Json,
-        parse::parse_workflow,
-        store::load_runs,
-    },
-    surface::Surface,
+use monocode_core::mono::workflows::{
+    engine::start_run,
+    model::{CallerKind, RunCaller, Workflow, WorkflowRun},
+    ordered::Json,
+    parse::parse_workflow,
+    store::load_runs,
 };
 use serde_json::{Value, json};
 use std::sync::mpsc;
@@ -105,13 +102,13 @@ fn saved_pending(
         .map(|p| Json::Object(p.clone()).to_value())
 }
 
-/// A second session in the same project that no step runs, as a chat or as a terminal.
-fn stranger(s: &Setup, surface: Surface, cx: &mut TestAppContext) -> i64 {
+/// A second session in the same project that no step runs.
+fn stranger(s: &Setup, cx: &mut TestAppContext) -> i64 {
     s.window
         .update(cx, |shell, _, cx| {
             let summary = locked(&shell.store)
                 .unwrap()
-                .create_with_surface("claude", &s.project, surface)
+                .create("claude", &s.project)
                 .unwrap();
             let id = summary.id;
             shell.add(summary, cx);
@@ -165,14 +162,12 @@ fn bad_values_are_refused_and_change_nothing(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_chat_or_terminal_session_that_is_not_a_step_is_refused(cx: &mut TestAppContext) {
+fn a_chat_session_that_is_not_a_step_is_refused(cx: &mut TestAppContext) {
     let s = setup(cx);
     let (_, workflows) = running(&s, cx);
-    for (request, surface) in [("c", Surface::Chat), ("t", Surface::Tui)] {
-        let other = stranger(&s, surface, cx);
-        let error = call(s.window, other, request, json!({"approved": true}), cx).unwrap_err();
-        assert!(error.contains("not running a workflow step"), "{error}");
-    }
+    let other = stranger(&s, cx);
+    let error = call(s.window, other, "c", json!({"approved": true}), cx).unwrap_err();
+    assert!(error.contains("not running a workflow step"), "{error}");
     assert_eq!(saved_pending(&workflows, cx), None);
     // A session the app does not have at all.
     let error = call(s.window, 987_654, "x", json!({"approved": true}), cx).unwrap_err();

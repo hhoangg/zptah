@@ -1,4 +1,4 @@
-//! Settings > Connections > Desktop peers: this desktop as an executor of another desktop of the
+//! Settings > Devices > Desktop peers: this desktop as an executor of another desktop of the
 //! owner. The switch is off by default and needs the web identity; a desktop is confirmed only
 //! after comparing both fingerprints, with a required selection; Revoke and the switch drop
 //! what they cover at once.

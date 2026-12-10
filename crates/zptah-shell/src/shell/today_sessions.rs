@@ -50,9 +50,8 @@ impl Shell {
                     .values()
                     .filter(|s| s.cwd == *project)
             })
-            // A terminal session has no composer to leave a mention in, and a step's session
-            // is seen on its run page, not continued from a task.
-            .filter(|s| !s.archived && !runs_in_terminal(s) && !self.is_workflow_step(s.id))
+            // A step's session is seen on its run page, not continued from a task.
+            .filter(|s| !s.archived && !self.is_workflow_step(s.id))
             .collect();
         recent.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
         recent
@@ -145,7 +144,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::surface_tests::{all_terminal, known, since};
+    use crate::shell::surface_tests::{known, since};
     use gpui::TestAppContext;
     use monocode_core::today::{Actor, NewTask};
 
@@ -220,7 +219,6 @@ mod tests {
         let (before, task) = window
             .update(cx, |shell, _, cx| {
                 shell.workspace.preferences.default_provider = Some("claude".into());
-                all_terminal(shell);
                 let before = known(shell);
                 let mut task = add_task(shell, "Ship it");
                 task.project = Some(project.to_string_lossy().into_owned());

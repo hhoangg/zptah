@@ -1,4 +1,4 @@
-//! Settings > Cloud: the one global kit (design 3.2.2). Skills, MCP servers and plugins that
+//! Settings > Remote: the one global kit (design 3.2.2). Skills, MCP servers and plugins that
 //! zptah copies from this computer to new cloud workspaces. Everything compatible is
 //! checked by default, secrets included and OAuth-style servers carried config-only;
 //! local-only items cannot be checked.
@@ -55,6 +55,12 @@ impl Default for CloudState {
 fn tab_key(tab: KitTab) -> &'static str {
     tab.id()
 }
+
+/// What the backend rows are for (the old Backends group description).
+const BACKENDS_NOTE: &str = "Sign-ins this Mac uses to create cloud workspaces.";
+/// What the auto-stop rows of the Docker Sandbox and Codespaces cards do (the old Cost control
+/// description, shared by both cards).
+const COST_NOTE: &str = "zptah stops a workspace that is no longer needed, and only stops it: nothing is deleted and your work is kept. Send a message in its session to resume it. A turn that is running, a queued message, an unsaved copy or an open terminal keeps a workspace running. Workspaces without a zptah session are never stopped here; use Cloud workspaces for those.";
 
 impl SettingsView {
     /// Reads the inventory of the selected project on a worker thread.
@@ -123,13 +129,50 @@ impl SettingsView {
 
     pub(super) fn cloud_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let kit = self.prefs.cloud_kit.clone();
-        let mut page = vec![self.backends_group(cx), self.docker_group(cx)];
+        let (sandbox_stop, codespace_stop) = self.auto_stop_rows(cx);
+        // The card ids are the reveal targets: `cloud-backends` (the "Cloud sign-ins" search
+        // row) lands on the Docker Sandbox card, the first of the two backend cards.
+        let notes_in_sandbox = self.fix_notes_in_sandbox_card();
+        let mut sandbox_rows = vec![self.sandbox_backend_row(cx)];
+        let mut codespace_rows = vec![self.codespace_backend_row(cx)];
+        let notes = self.fix_notes();
+        if notes_in_sandbox {
+            sandbox_rows.extend(notes);
+        } else {
+            codespace_rows.extend(notes);
+        }
+        sandbox_rows.extend(self.docker_rows(cx));
+        sandbox_rows.extend(sandbox_stop);
+        codespace_rows.extend(codespace_stop);
+        let sandbox_card = self.group(
+            Some("docker-sandbox"),
+            false,
+            "Docker Sandbox",
+            Some(format!("{BACKENDS_NOTE} {COST_NOTE}").into()),
+            None,
+            sandbox_rows,
+        );
+        let mut page = vec![
+            div()
+                .relative()
+                .child(self.reveal_probe("cloud-backends"))
+                .child(sandbox_card)
+                .into_any_element(),
+            self.group(
+                Some("codespaces"),
+                false,
+                "GitHub Codespaces",
+                Some(format!("{BACKENDS_NOTE} {COST_NOTE}").into()),
+                None,
+                codespace_rows,
+            ),
+        ];
         page.push(self.group(
             Some("cloud-kit"),
             false,
-            "Claude setup",
+            "Cloud defaults",
             Some(
-                "Copy your skills, MCP servers, plugins and instructions to new cloud workspaces, so Claude works there the way it does here."
+                "Applies to every new sandbox and codespace. Per-project repo, machine and secrets live in the project's Cloud settings. Copy your skills, MCP servers, plugins and instructions to new cloud workspaces, so Claude works there the way it does here."
                     .into(),
             ),
             None,
@@ -153,7 +196,6 @@ impl SettingsView {
         }
         page.push(self.kit_instructions(&kit, cx));
         page.push(self.kit_items(&kit, cx));
-        page.push(self.auto_stop_group(cx));
         page
     }
 

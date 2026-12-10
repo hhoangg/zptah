@@ -477,27 +477,6 @@ fn a_row_kind_that_cannot_be_stored_is_refused_without_a_cursor_or_a_write() {
     assert_eq!(store.cloud_synced_revision("env", "host-1").unwrap(), None);
 }
 
-#[test]
-fn a_terminal_session_is_refused_by_both_functions_without_writing() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open_monocode(&dir.path().join("monocode.db")).unwrap();
-    let id = store
-        .create_with_surface("claude", "/p", crate::surface::Surface::Tui)
-        .unwrap()
-        .id;
-    set_cloud(&store, id, 0);
-    let stored = raw_blocks(&store, id);
-    assert_eq!(store.row_anchor(id).unwrap_err(), TERMINAL_UNSUPPORTED);
-    assert_eq!(
-        store
-            .append_remote_rows(id, &snapshot(1, &[("user", "q")]))
-            .unwrap_err(),
-        TERMINAL_UNSUPPORTED
-    );
-    assert_eq!(raw_blocks(&store, id), stored);
-    assert_eq!(store.cloud_synced_revision("env", "host-1").unwrap(), None);
-}
-
 fn task_snapshot(revision: u64, items: &[&str], explanation: Option<&str>) -> Value {
     let items: Vec<Value> = items
         .iter()

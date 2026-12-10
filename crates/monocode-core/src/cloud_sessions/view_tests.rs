@@ -353,6 +353,7 @@ fn an_older_host_still_opens_small_text_but_not_binary_files() {
         text.contains("opens after the Host update")
             && text.contains("updated on the next connect")
             && !text.contains("Connections settings")
+            && !text.contains("Settings > Remote")
             && !text.to_lowercase().contains("download")
             && !text.to_lowercase().contains("copy"),
         "{text}"

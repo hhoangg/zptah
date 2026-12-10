@@ -6,7 +6,7 @@ mod location;
 pub use location::UNREADABLE_LOCATION as UNREADABLE_LOCATION_TEXT;
 pub use location::{
     CloudLocation, MovePoint, SessionLocation, HOST_TURN_RUNNING, LOCAL_RUN_REFUSED,
-    LOCAL_TUI_REFUSED, UNREADABLE_NOTICE, WORKSPACE_LOST,
+    UNREADABLE_NOTICE, WORKSPACE_LOST,
 };
 mod cloud_rows;
 pub use cloud_rows::{AppendOutcome, RowAnchor};
@@ -42,7 +42,6 @@ mod today;
 pub use today::{NotePlan, NoteSaved};
 mod today_mention;
 mod today_sessions;
-use crate::surface::Surface;
 use crate::transcript::{Row, Transcript};
 pub use edit::EditSnapshot;
 pub use monocode_import::native_model;
@@ -84,8 +83,9 @@ fn upsert_rows(
     Ok(())
 }
 
-/// Upsert of a session's agent settings JSON. The surface is fixed at creation
-/// and `Settings` does not carry it, so a stored one is kept.
+/// Upsert of a session's agent settings JSON. `Settings` does not carry the
+/// `surface` key that the removed terminal mode stored, and a saved `tui` there is
+/// what keeps an old terminal session listed, so a stored one is kept.
 const SAVE_AGENT_SETTINGS: &str = "INSERT INTO native_settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=CASE WHEN json_valid(native_settings.value) AND json_type(native_settings.value,'$.surface')='text' THEN json_set(excluded.value,'$.surface',json_extract(native_settings.value,'$.surface')) ELSE excluded.value END";
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -101,9 +101,6 @@ pub struct Session {
     pub archived: bool,
     pub pinned: bool,
     pub work_item: Option<crate::session_groups::WorkItem>,
-    /// App chat, or the provider's own CLI in a terminal. Fixed at creation.
-    #[serde(default)]
-    pub surface: crate::surface::Surface,
 }
 
 /// Asks `Store::load_for_open_previewing` for a preview of a long chat.
@@ -517,8 +514,8 @@ impl Store {
             return self.shared_save_agent(id, settings);
         }
 
-        // The surface is fixed at creation, so a save of settings that do not
-        // carry it keeps the stored one.
+        // A save of settings that do not carry the legacy `surface` key keeps the
+        // stored one (see `SAVE_AGENT_SETTINGS`).
         self.conn
             .execute(
                 SAVE_AGENT_SETTINGS,
@@ -577,18 +574,18 @@ impl Store {
             return self.shared_sessions();
         }
 
-        // A terminal session has no rows: it is listed once it has a conversation id.
-        let surface = "(SELECT CASE WHEN json_valid(value) THEN json_extract(value,'$.surface') END FROM native_settings WHERE key='agent:'||native_sessions.id)";
+        // A session created by the removed terminal mode has no rows: it stays listed
+        // once it has a conversation id, and opens as a chat that resumes it.
         let mut stmt = self
             .conn
-            .prepare(&format!(
+            .prepare(
                 "SELECT id,title,provider,cwd,provider_id,
                  (EXISTS(SELECT 1 FROM native_rows WHERE session_id=native_sessions.id)
                   OR EXISTS(SELECT 1 FROM native_settings WHERE key='follow-up:'||native_sessions.id AND json_valid(value) AND (json_type(value,'$.draft')='object' OR json_array_length(value,'$.messages')>0))
-                  OR (trim(COALESCE(provider_id,''))<>'' AND COALESCE({surface},'')='tui')),updated_at,archived,
-                 pinned,work_item,{surface}
-                 FROM native_sessions WHERE NOT EXISTS(SELECT 1 FROM native_settings WHERE key='inbox-ask:'||native_sessions.id) ORDER BY updated_at DESC,id DESC"
-            ))
+                  OR (trim(COALESCE(provider_id,''))<>'' AND COALESCE((SELECT CASE WHEN json_valid(value) THEN json_extract(value,'$.surface') END FROM native_settings WHERE key='agent:'||native_sessions.id),'')='tui')),updated_at,archived,
+                 pinned,work_item
+                 FROM native_sessions WHERE NOT EXISTS(SELECT 1 FROM native_settings WHERE key='inbox-ask:'||native_sessions.id) ORDER BY updated_at DESC,id DESC",
+            )
             .map_err(|e| e.to_string())?;
         let result = stmt
             .query_map([], |r| {
@@ -605,7 +602,6 @@ impl Store {
                     work_item: r
                         .get::<_, Option<String>>(9)?
                         .and_then(|text| serde_json::from_str(&text).ok()),
-                    surface: Surface::from_stored(r.get::<_, Option<String>>(10)?.as_deref()),
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -728,16 +724,8 @@ impl Store {
         ids.collect::<Result<_, _>>().map_err(|e| e.to_string())
     }
     fn local_create(&self, provider: &str, cwd: &str) -> Result<Session, String> {
-        self.local_create_as(provider, cwd, Surface::Chat)
-    }
-    fn local_create_as(
-        &self,
-        provider: &str,
-        cwd: &str,
-        surface: Surface,
-    ) -> Result<Session, String> {
         if self.shared.is_some() {
-            return self.shared_create(provider, cwd, surface);
+            return self.shared_create(provider, cwd);
         }
 
         let updated_at = crate::response::now_ms();
@@ -747,14 +735,6 @@ impl Store {
                 .ok_or_else(|| format!("Unknown provider: {provider}"))?
                 .label()
         );
-        // A caller that already opened a transaction (an app launch reserving its
-        // session) owns the commit; otherwise the row and its surface land together.
-        let tx = self
-            .conn
-            .is_autocommit()
-            .then(|| self.conn.unchecked_transaction())
-            .transpose()
-            .map_err(|e| e.to_string())?;
         self.conn
             .execute(
                 "INSERT INTO native_sessions(title,provider,cwd,updated_at) VALUES(?1,?2,?3,?4)",
@@ -762,16 +742,6 @@ impl Store {
             )
             .map_err(|e| e.to_string())?;
         let id = self.conn.last_insert_rowid();
-        if surface.is_tui() {
-            self.conn.execute(
-                    "INSERT INTO native_settings(key,value) VALUES(?1,json_object('surface',?2)) ON CONFLICT(key) DO UPDATE SET value=json_set(CASE WHEN json_valid(value) THEN value ELSE '{}' END,'$.surface',?2)",
-                params![format!("agent:{id}"), surface.id()],
-            )
-            .map_err(|e| e.to_string())?;
-        }
-        if let Some(tx) = tx {
-            tx.commit().map_err(|e| e.to_string())?;
-        }
         Ok(Session {
             id,
             title,
@@ -783,30 +753,7 @@ impl Store {
             archived: false,
             pinned: false,
             work_item: None,
-            surface,
         })
-    }
-    /// Whether a terminal session can be stored: always natively, and on the
-    /// desktop database only when its `sessions` table has a `surface` column.
-    pub fn surface_supported(&self) -> bool {
-        self.shared.is_none() || self.shared_surface_supported()
-    }
-    /// Create a session in `surface`. Falls back to chat for a project on
-    /// another machine or when terminals cannot be stored; the returned
-    /// session's `surface` is the one actually used.
-    pub fn create_with_surface(
-        &self,
-        provider: &str,
-        cwd: &str,
-        surface: Surface,
-    ) -> Result<Session, String> {
-        let kind = crate::provider::Kind::parse(provider)
-            .ok_or_else(|| format!("Unknown provider: {provider}"))?;
-        let surface = crate::surface::new_session_surface(kind, cwd, surface);
-        if !surface.is_tui() || !self.surface_supported() {
-            return self.create(provider, cwd);
-        }
-        self.local_create_as(provider, cwd, surface)
     }
     /// When the session was created (Unix milliseconds), when the database records it: the
     /// shared database does, the native one does not (then `None`).
@@ -815,49 +762,6 @@ impl Store {
             return Ok(None);
         }
         self.shared_created_at(id)
-    }
-    /// A session's surface. Sessions without a stored one, and sessions on
-    /// another machine, are chats.
-    pub fn session_surface(&self, id: i64) -> Result<Surface, String> {
-        if id < 0 {
-            return Ok(Surface::Chat);
-        }
-        if self.shared.is_some() {
-            return self.shared_surface(id);
-        }
-
-        use rusqlite::OptionalExtension;
-        let stored: Option<Option<String>> = self
-            .conn
-            .query_row(
-                "SELECT CASE WHEN json_valid(value) THEN json_extract(value,'$.surface') END FROM native_settings WHERE key=?1",
-                [format!("agent:{id}")],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|e| e.to_string())?;
-        Ok(Surface::from_stored(stored.flatten().as_deref()))
-    }
-    /// Record the provider conversation a terminal session runs. That is what
-    /// lists a terminal session, which never has stored messages.
-    pub fn set_terminal_conversation(&self, id: i64, provider_id: &str) -> Result<(), String> {
-        let provider_id = provider_id.trim();
-        if provider_id.is_empty() {
-            return Err("A terminal conversation needs an id".into());
-        }
-        if !self.session_surface(id)?.is_tui() {
-            return Err("Not a terminal session".into());
-        }
-        if self.shared.is_some() {
-            return self.shared_patch(
-                id,
-                &[
-                    ("provider_session_id", serde_json::json!(provider_id)),
-                    ("has_user_message", serde_json::json!(true)),
-                ],
-            );
-        }
-        self.provider_id(id, provider_id)
     }
     /// A WAL reader for background search, independent of the writer's mutex.
     /// In-memory fixture stores must continue using their original connection.
@@ -2096,53 +2000,24 @@ mod tests {
             Some("thread-1")
         );
     }
-    #[test]
-    fn native_terminal_session_round_trips_and_survives_agent_settings_saves() {
-        use crate::surface::Surface;
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("native.db");
-        let store = Store::open(&path).unwrap();
-        assert!(store.surface_supported());
-        let chat = store.create("claude", "/p").unwrap();
-        assert_eq!(chat.surface, Surface::Chat);
-        let tui = store
-            .create_with_surface("claude", "/p", Surface::Tui)
+    /// A session created by the removed terminal mode: no rows, a conversation id and
+    /// a stored `"surface":"tui"`.
+    fn legacy_terminal_session(store: &Store) -> Session {
+        let session = store.create("claude", "/p").unwrap();
+        store
+            .save_setting(&format!("agent:{}", session.id), r#"{"surface":"tui"}"#)
             .unwrap();
-        assert_eq!(tui.surface, Surface::Tui);
-        assert_eq!(store.session_surface(tui.id).unwrap(), Surface::Tui);
-        assert_eq!(store.session_surface(chat.id).unwrap(), Surface::Chat);
-        // Later settings saves must not turn the terminal back into a chat.
-        let settings = crate::agent::Settings {
-            model: Some("opus".into()),
-            ..Default::default()
-        };
-        store.save_agent_settings(tui.id, &settings).unwrap();
-        store.save_agent_settings(chat.id, &settings).unwrap();
-        drop(store);
-        let store = Store::open(&path).unwrap();
-        let by_id: std::collections::HashMap<_, _> = store
-            .sessions()
-            .unwrap()
-            .into_iter()
-            .map(|s| (s.id, s))
-            .collect();
-        assert_eq!(by_id[&tui.id].surface, Surface::Tui);
-        assert_eq!(by_id[&chat.id].surface, Surface::Chat);
-        assert_eq!(
-            store.agent_settings(tui.id).unwrap().unwrap().model,
-            Some("opus".into())
-        );
+        store.provider_id(session.id, "conv-1").unwrap();
+        session
     }
 
     #[test]
-    fn native_terminal_session_is_listed_only_with_a_conversation_id() {
-        use crate::surface::Surface;
-        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
-        let tui = store
-            .create_with_surface("claude", "/p", Surface::Tui)
-            .unwrap();
-        let chat = store.create("claude", "/p").unwrap();
-        let has_messages = |id| {
+    fn legacy_terminal_session_stays_listed_and_survives_agent_settings_saves() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("native.db");
+        let store = Store::open(&path).unwrap();
+        let legacy = legacy_terminal_session(&store);
+        let has_messages = |store: &Store, id| {
             store
                 .sessions()
                 .unwrap()
@@ -2151,86 +2026,71 @@ mod tests {
                 .unwrap()
                 .has_messages
         };
-        assert!(!has_messages(tui.id));
-        store.provider_id(tui.id, "  ").unwrap();
-        assert!(!has_messages(tui.id));
-        store.set_terminal_conversation(tui.id, "conv-1").unwrap();
-        assert!(has_messages(tui.id));
+        assert!(has_messages(&store, legacy.id));
+        // Later settings saves must not drop the stored key that keeps it listed.
+        let settings = crate::agent::Settings {
+            model: Some("opus".into()),
+            ..Default::default()
+        };
+        store.save_agent_settings(legacy.id, &settings).unwrap();
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        assert!(has_messages(&store, legacy.id));
+        let listed = store
+            .sessions()
+            .unwrap()
+            .into_iter()
+            .find(|s| s.id == legacy.id)
+            .unwrap();
+        assert_eq!(listed.provider_id.as_deref(), Some("conv-1"));
         assert_eq!(
+            store.agent_settings(legacy.id).unwrap().unwrap().model,
+            Some("opus".into())
+        );
+    }
+
+    #[test]
+    fn a_legacy_terminal_session_stays_listed_after_its_draft_is_discarded() {
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let legacy = legacy_terminal_session(&store);
+        let key = format!("follow-up:{}", legacy.id);
+        let has_messages = |store: &Store| {
             store
                 .sessions()
                 .unwrap()
                 .into_iter()
-                .find(|s| s.id == tui.id)
+                .find(|s| s.id == legacy.id)
                 .unwrap()
-                .provider_id
-                .as_deref(),
-            Some("conv-1")
-        );
-        // A provider id alone never lists an empty chat.
+                .has_messages
+        };
+        store
+            .save_setting(&key, r#"{"draft":{"id":"d","text":"x"}}"#)
+            .unwrap();
+        assert!(has_messages(&store));
+        // Discarding the draft saves an empty follow-up state.
+        store.save_setting(&key, r#"{"messages":[]}"#).unwrap();
+        assert!(has_messages(&store));
+    }
+
+    #[test]
+    fn a_provider_id_alone_never_lists_an_empty_chat() {
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let chat = store.create("claude", "/p").unwrap();
         store.provider_id(chat.id, "conv-2").unwrap();
-        assert!(!has_messages(chat.id));
-        assert!(store.set_terminal_conversation(chat.id, "conv-2").is_err());
-        assert!(store.set_terminal_conversation(tui.id, "  ").is_err());
-    }
-
-    #[test]
-    fn native_rows_without_a_stored_surface_read_as_chat() {
-        use crate::surface::Surface;
-        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
-        let session = store.create("codex", "/p").unwrap();
+        let listed = store.sessions().unwrap().remove(0);
+        assert!(!listed.has_messages);
+        // A blank id does not list a legacy terminal session either.
+        let legacy = store.create("claude", "/p").unwrap();
         store
-            .save_setting(&format!("agent:{}", session.id), "invalid json")
+            .save_setting(&format!("agent:{}", legacy.id), r#"{"surface":"tui"}"#)
             .unwrap();
-        assert_eq!(store.session_surface(session.id).unwrap(), Surface::Chat);
-        assert_eq!(store.sessions().unwrap()[0].surface, Surface::Chat);
-        store
-            .save_setting(&format!("agent:{}", session.id), r#"{"surface":"bogus"}"#)
+        store.provider_id(legacy.id, "  ").unwrap();
+        let listed = store
+            .sessions()
+            .unwrap()
+            .into_iter()
+            .find(|s| s.id == legacy.id)
             .unwrap();
-        assert_eq!(store.sessions().unwrap()[0].surface, Surface::Chat);
-    }
-    #[test]
-    fn native_terminal_surface_survives_detaching_its_worktree() {
-        use crate::surface::Surface;
-        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
-        let tui = store
-            .create_with_surface("claude", "/project-worktrees/feature", Surface::Tui)
-            .unwrap();
-        let chat = store
-            .create("claude", "/project-worktrees/feature")
-            .unwrap();
-        let detached = store
-            .detach_worktree("/project-worktrees/feature", "/project")
-            .unwrap();
-        assert_eq!(detached.len(), 2);
-        assert_eq!(store.session_surface(tui.id).unwrap(), Surface::Tui);
-        assert_eq!(store.session_surface(chat.id).unwrap(), Surface::Chat);
-        let sessions = store.sessions().unwrap();
-        let find = |id| sessions.iter().find(|s| s.id == id).unwrap();
-        assert_eq!(find(tui.id).surface, Surface::Tui);
-        assert_eq!(find(tui.id).cwd, "/project");
-        assert!(
-            store
-                .agent_settings(tui.id)
-                .unwrap()
-                .unwrap()
-                .worktree_removed
-        );
-    }
-
-    #[test]
-    fn native_terminal_conversation_id_is_stored_trimmed() {
-        use crate::surface::Surface;
-        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
-        let tui = store
-            .create_with_surface("claude", "/p", Surface::Tui)
-            .unwrap();
-        store
-            .set_terminal_conversation(tui.id, "  conv-1\n")
-            .unwrap();
-        assert_eq!(
-            store.sessions().unwrap()[0].provider_id.as_deref(),
-            Some("conv-1")
-        );
+        assert!(!listed.has_messages);
     }
 }

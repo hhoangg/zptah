@@ -83,15 +83,17 @@ mod remote_update_tests;
 #[cfg(test)]
 pub(crate) use project_removal::FilesOutcome;
 mod cloud_workspaces;
+mod legacy_spool;
 mod mono_projects;
 mod mono_terminals;
+mod new_session_entry;
 mod perf_switch;
 mod project_cloud;
 mod project_settings;
-mod provider_prompt;
 mod quick_composer;
 mod quick_open;
 mod quit_gate;
+mod quit_prompt;
 mod rails;
 mod remote_projects;
 mod remote_sessions;
@@ -123,8 +125,6 @@ mod agent_dock_settings_tests;
 mod beta_visibility_tests;
 mod title_tabs;
 mod today_sessions;
-mod tui_busy;
-mod tui_sessions;
 mod web_link;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod window_chrome;
@@ -155,7 +155,6 @@ use crate::{
     tab_tile::{Face, NARROW_TAB, TAB_TILE, TAB_TILE_GAP, mark_tile},
     terminal::{Terminal, TerminalEvent},
     theme::*,
-    tui_session::{TuiSession, runs_in_terminal},
     usage_footer::UsageFooter,
     workspace::{DockSide, TitleTab, VisitHistory, Workspace, project_name},
 };
@@ -165,7 +164,7 @@ use gpui::{
     MouseUpEvent, PathPromptOptions, Pixels, Point, Role, ScrollHandle, SharedString,
     StyleRefinement, Subscription, Window, actions, canvas, div, prelude::*, px, rgb, rgba,
 };
-use monocode_core::{provider::Kind, store::Session, surface::Surface};
+use monocode_core::{provider::Kind, store::Session};
 use session_groups::local_reminder_label;
 use std::{
     collections::{HashMap, HashSet},
@@ -689,12 +688,8 @@ pub(crate) struct Shell {
     store: Database,
     remote: Arc<monocode_core::remote::Connections>,
     remote_project_picker: Option<remote_projects::Open>,
-    /// The "Choose a provider" dialog a new session opens first when the default provider is a terminal.
-    provider_prompt: Option<provider_prompt::Prompt>,
     /// The CLIs found installed; `None` until the first probe answers.
     installed_providers: Option<Vec<Kind>>,
-    /// The database can store a terminal session (see `Store::surface_supported`).
-    surface_supported: bool,
     remote_refreshing: bool,
     remote_marks: HashMap<i64, (bool, bool)>,
     _remote_clock: gpui::Task<()>,
@@ -793,10 +788,6 @@ pub(crate) struct Shell {
         bool,
     )>,
     sessions: HashMap<i64, Entity<Conversation>>,
-    /// Sessions that run as their provider's CLI. A session is in exactly one of
-    /// this map and `sessions`; a terminal session never gets a `Conversation`.
-    tui_sessions: HashMap<i64, Entity<TuiSession>>,
-    tui_events: HashMap<i64, Subscription>,
     /// Lightweight history index; only opened or previewed chats own GPUI entities.
     session_summaries: HashMap<i64, Session>,
     draft_sessions: HashSet<i64>,
@@ -861,9 +852,6 @@ pub(crate) struct Shell {
     /// The sessions workflow runs started for their steps, marked in the store. They are never
     /// listed in the sidebar, the catalog or the title tabs.
     workflow_steps: HashMap<i64, workflow_bridge::StepSession>,
-    /// The terminal sessions of steps a run still works with: their CLI stays alive without a
-    /// tab, until the run is done with them and nothing shows them.
-    step_tuis: HashSet<i64>,
     contributors: Option<Entity<crate::contributors::ContributorsPage>>,
     /// The app-wide Contributors job model, fed by the core's sinks.
     sync_jobs: Entity<crate::contributors::SyncJobs>,
@@ -911,9 +899,6 @@ pub(crate) struct Shell {
     /// The project whose colors were last painted; leaving it blends colors.
     theme_project: Option<String>,
     quit_prompted: bool,
-    /// Set only while a terminal's clean exit closes its last tab: the blank
-    /// session that replaces it is a chat, or the CLI would simply come back.
-    blank_is_chat: bool,
     quit_gate: quit_gate::QuitGate,
     quit_gate_timer: Option<gpui::Task<()>>,
     pub(crate) menu: Option<ShellMenu>,
@@ -1274,9 +1259,7 @@ impl Shell {
             store,
             remote,
             remote_project_picker: None,
-            provider_prompt: None,
             installed_providers: None,
-            surface_supported: true,
             remote_refreshing: false,
             remote_marks: HashMap::new(),
             _remote_clock: remote_clock,
@@ -1330,8 +1313,6 @@ impl Shell {
             auto_stop_failed: HashSet::new(),
             cloud_terminals: Vec::new(),
             sessions: HashMap::new(),
-            tui_sessions: HashMap::new(),
-            tui_events: HashMap::new(),
             session_summaries: HashMap::new(),
             draft_sessions: sidebar_metadata.drafts,
             history_recency: HashMap::new(),
@@ -1383,7 +1364,6 @@ impl Shell {
             today: None,
             workflows_page: None,
             workflow_steps: HashMap::new(),
-            step_tuis: HashSet::new(),
             contributors: None,
             sync_jobs: cx.new(crate::contributors::SyncJobs::new),
             contributors_core: None,
@@ -1421,7 +1401,6 @@ impl Shell {
             window_glass: None,
             theme_project: None,
             quit_prompted: false,
-            blank_is_chat: false,
             quit_gate: Default::default(),
             quit_gate_timer: None,
             menu: None,
@@ -1508,9 +1487,8 @@ impl Shell {
         this.observe_accounts(cx);
         this.load_note_count(cx);
         this.observe_picker_preferences(cx);
-        this.watch_tui_hooks(cx);
+        this.remove_legacy_tui_spool(cx);
         this.probe_installed_providers(cx);
-        this.probe_surface_support(cx);
         let mono_owner = monos_access::ShellLink::handle(cx.weak_entity());
         let mono_active =
             this.workspace
@@ -1626,7 +1604,7 @@ impl Shell {
             |_, _, _: &crate::monos::OpenInboxSettings, cx| {
                 cx.spawn(async move |this, cx| {
                     let _ = this.update_in(cx, |this, window, cx| {
-                        this.open_settings(crate::settings::Section::Inbox, window, cx)
+                        this.open_settings_id("integrations", window, cx);
                     });
                 })
                 .detach();
@@ -1660,7 +1638,7 @@ impl Shell {
                         // The dock never activates the app, so settings could
                         // open behind another app.
                         crate::monos::bring_app_forward(window, cx);
-                        this.open_settings(crate::settings::Section::AgentDock, window, cx)
+                        this.open_settings_id("agent-dock", window, cx);
                     });
                 })
                 .detach();
@@ -1840,7 +1818,6 @@ impl Shell {
             });
         }
         self.trim_session_histories(&shown, cx);
-        self.sync_tui(&shown, cx);
     }
     fn add(&mut self, summary: Session, cx: &mut Context<Self>) {
         self.workspace.add_project(&summary.cwd);
@@ -1849,15 +1826,10 @@ impl Shell {
     /// Loading history must not turn every session directory into a rail project.
     fn add_loaded(&mut self, summary: Session, cx: &mut Context<Self>) {
         let id = summary.id;
-        if self.sessions.contains_key(&id) || self.tui_sessions.contains_key(&id) {
+        if self.sessions.contains_key(&id) {
             return;
         }
         self.session_summaries.insert(id, summary.clone());
-        // A terminal session never gets a conversation; its pane is made when shown.
-        if runs_in_terminal(&summary) {
-            self.ensure_tui(id, cx);
-            return;
-        }
         self.session_marks
             .insert(id, cx.new(|_| SessionMark::new(summary.provider.clone())));
         self.tab_marks
@@ -1977,7 +1949,7 @@ impl Shell {
             |_, _, _: &crate::conversation::cloud_target::OpenCloudSettings, cx| {
                 cx.spawn(async move |this, cx| {
                     let _ = this.update_in(cx, |this, window, cx| {
-                        this.open_settings(crate::settings::Section::Cloud, window, cx)
+                        this.open_settings_id("cloud", window, cx);
                     });
                 })
                 .detach();
@@ -2128,8 +2100,6 @@ impl Shell {
     }
     fn refresh_session_mark(&mut self, id: i64, cx: &mut Context<Self>) {
         let id = self.workspace.session_for_pane(id);
-        // A terminal session is busy while its CLI runs a turn; it has no
-        // approvals and no cancellation of its own.
         let (busy, cancelling, attention, archived, provider) =
             if let Some(view) = self.sessions.get(&id) {
                 let session = view.read(cx);
@@ -2139,16 +2109,6 @@ impl Shell {
                     session.needs_approval(),
                     session.summary.archived,
                     session.summary.provider.clone(),
-                )
-            } else if let (Some(tui), Some(summary)) =
-                (self.tui_sessions.get(&id), self.session_summaries.get(&id))
-            {
-                (
-                    tui.read(cx).busy(),
-                    false,
-                    false,
-                    summary.archived,
-                    summary.provider.clone(),
                 )
             } else {
                 return;
@@ -3039,12 +2999,6 @@ impl Shell {
             .sessions
             .get(&id)
             .map(|s| s.read(cx).display_title())
-            .or_else(|| {
-                self.terminal_summary(id).map(|summary| {
-                    monocode_core::session_title::display_title(&summary.title, &summary.provider)
-                        .replace('\n', " ")
-                })
-            })
             .or_else(|| self.mono_pane_title(id, cx))
             .or_else(|| self.terminal_pane_title(id, cx))
             .unwrap_or_default();
@@ -4280,14 +4234,7 @@ impl Shell {
                 .insert(self.workspace.project.clone(), id);
             view.update(cx, |v, cx| v.load(cx));
             self.record_worktree_session(id, cx);
-        } else if let Some(summary) = self.terminal_summary(id) {
-            self.workspace.project = summary.cwd.clone();
-            self.workspace
-                .project_focus
-                .insert(self.workspace.project.clone(), id);
-            self.record_worktree_session(id, cx);
         }
-        self.drop_stale_provider_prompt(window, cx);
         if !self.review_focused {
             self.focus_active(window, cx);
         }
@@ -4346,16 +4293,10 @@ impl Shell {
             .active
             .and_then(|id| self.sessions.get(&id))
             .map(|s| Kind::from_id(&s.read(cx).summary.provider))
-            .or_else(|| {
-                let summary = self.terminal_summary(self.workspace.active?)?;
-                Some(Kind::from_id(&summary.provider))
-            })
             .unwrap_or(Kind::Codex);
-        let preferred = self.provider_surface(kind);
         let defaults = session_loading::NewSessionDefaults::read(
             self.explicit_choice(kind),
             &self.workspace.project,
-            preferred,
             cx,
         );
         let navigation_revision = self.navigation_revision;
@@ -4838,7 +4779,6 @@ impl Shell {
         }
     }
     fn persist(&mut self, cx: &mut Context<Self>) {
-        self.forget_stale_provider_prompt();
         // A terminal pane closed with its tab or pane stops its shell.
         for pane in self.workspace.prune_terminal_panes() {
             self.terminal_pane_views.remove(&pane);
@@ -4989,11 +4929,6 @@ impl Shell {
         if let Some(view) = self.workspace.active.and_then(|id| self.sessions.get(&id)) {
             let focus = view.read(cx).input.read(cx).focus_handle(cx);
             window.focus(&focus, cx);
-        } else if self
-            .workspace
-            .active
-            .is_some_and(|id| self.focus_tui(id, window, cx))
-        {
         } else {
             window.focus(&self.focus, cx);
         }
@@ -5037,10 +4972,8 @@ impl Shell {
         let cwd = &self.session_metadata(id, cx).summary.cwd;
         let working_copy = monocode_core::files::path_key(self.session_working_copy(id, cx));
         let blank = |pane: i64| {
-            // A terminal session is never blank: reusing its pane would kill its CLI.
             if self.workspace.review_owners.contains_key(&pane)
                 || !self.session_summaries.contains_key(&pane)
-                || self.is_terminal(pane)
             {
                 return false;
             }
@@ -5092,17 +5025,12 @@ impl Shell {
         self.close_preview(cx);
         self.dismiss_due_reminder(id, cx);
         let view = self.ensure_session(id, cx);
-        let Some(cwd) = view
-            .as_ref()
-            .map(|view| view.read(cx).summary.cwd.clone())
-            .or_else(|| self.terminal_summary(id).map(|summary| summary.cwd.clone()))
-        else {
+        let Some(cwd) = view.as_ref().map(|view| view.read(cx).summary.cwd.clone()) else {
             return;
         };
         self.history.record(id);
         self.workspace.open(id);
         self.workspace.project = self.project_of(id, &cwd).to_owned();
-        self.drop_stale_provider_prompt(window, cx);
         self.workspace
             .project_focus
             .insert(self.workspace.project.clone(), id);
@@ -5253,7 +5181,6 @@ impl Shell {
             monos.update(cx, |m, cx| m.close(cx));
         }
         self.workspace.project = path.clone();
-        self.drop_stale_provider_prompt(window, cx);
         self.workspace.active = None;
         if let Some(ix) = self.workspace.projects.iter().position(|p| p == &path) {
             if ix < self.spaces_start {
@@ -5335,7 +5262,6 @@ impl Shell {
                     == monocode_core::files::path_key(self.working_copy())
                 && !s.summary.archived
                 && !s.summary.has_messages
-                && !self.is_terminal(*id)
                 && !s.busy
                 && !s.has_saved_draft()
                 && self
@@ -5352,13 +5278,7 @@ impl Shell {
             self.activate_session(id, window, cx);
         } else {
             let choice = self.default_choice();
-            // A terminal that exited must not come back as another terminal.
-            let surface = if self.blank_is_chat {
-                Surface::Chat
-            } else {
-                self.provider_surface(choice.kind)
-            };
-            self.create_session_target(choice, true, None, surface, cx);
+            self.create_session_target(choice, true, None, cx);
         }
     }
     fn open_project(&mut self, cx: &mut Context<Self>) {
@@ -5391,7 +5311,7 @@ impl Shell {
     pub(super) fn new_chat(&mut self, cx: &mut Context<Self>) {
         self.create_session(self.default_choice(), false, cx);
     }
-    /// A new session the user asked for: it opens as the provider's preferred surface.
+    /// A new session the user asked for.
     fn create(&mut self, kind: Kind, cx: &mut Context<Self>) {
         self.create_session(self.explicit_choice(kind), false, cx);
     }
@@ -5401,22 +5321,17 @@ impl Shell {
         only_if_empty: bool,
         cx: &mut Context<Self>,
     ) {
-        let surface = self.provider_surface(choice.kind);
-        self.create_session_target(choice, only_if_empty, None, surface, cx);
+        self.create_session_target(choice, only_if_empty, None, cx);
     }
     fn create_in_folder(&mut self, folder: String, cx: &mut Context<Self>) {
         let choice = self.default_choice();
-        let surface = self.provider_surface(choice.kind);
-        self.create_session_target(choice, false, Some(folder), surface, cx);
+        self.create_session_target(choice, false, Some(folder), cx);
     }
-    /// `preferred` is where the session would like to open; a project on another
-    /// machine, or a database that cannot store a terminal, makes it a chat.
     fn create_session_target(
         &mut self,
         choice: new_chat_choice::NewChatChoice,
         only_if_empty: bool,
         folder: Option<String>,
-        preferred: Surface,
         cx: &mut Context<Self>,
     ) {
         let store = self.store.clone();
@@ -5434,7 +5349,7 @@ impl Shell {
             return;
         }
         let navigation_revision = self.navigation_revision;
-        let defaults = session_loading::NewSessionDefaults::read(choice, &cwd, preferred, cx);
+        let defaults = session_loading::NewSessionDefaults::read(choice, &cwd, cx);
         let work = cx.background_executor().spawn({
             let cwd = cwd.clone();
             let worktree_cwd = copy.as_ref().map(|f| f.path.clone());
@@ -6858,8 +6773,6 @@ impl Shell {
                 if this.session_hover != Some(id)
                     || this.menu.is_some()
                     || !this.session_summaries.contains_key(&id)
-                    // A terminal session has no transcript to preview.
-                    || this.is_terminal(id)
                     || !anchor
                         .get()
                         .is_some_and(|bounds| bounds.contains(&window.mouse_position()))
@@ -7701,7 +7614,6 @@ impl Shell {
             let select = cx.weak_entity();
             let back = select.clone();
             let web_waiting = self.web_badge(cx);
-            let import_visible = settings.read(cx).import_visible();
             return crate::settings::nav(
                 section,
                 search,
@@ -7712,7 +7624,6 @@ impl Shell {
                     let _ = back.update(cx, |this, cx| this.close_settings(window, cx));
                 },
                 web_waiting,
-                import_visible,
             );
         }
         if self.workspace.classic_layout {
@@ -8589,7 +8500,6 @@ impl Shell {
                 self.session_summaries.contains_key(id) && {
                     let s = self.session_metadata(*id, cx);
                     s.summary.has_messages
-                        || self.is_terminal(*id)
                         || s.busy
                         || s.has_saved_draft()
                         || self
@@ -10101,12 +10011,6 @@ impl Render for Shell {
                     }
                     return;
                 }
-                // A dialog left from another project must not swallow the key.
-                this.drop_stale_provider_prompt(window, cx);
-                if this.provider_prompt.is_some() {
-                    this.close_provider_prompt(window, cx);
-                    return;
-                }
                 if this.quick_open.is_some() {
                     this.close_quick_open(window, cx);
                     return;
@@ -10370,7 +10274,6 @@ impl Render for Shell {
             .children(self.quick_open_modal(window, cx))
             .children(self.search_modal(window, cx))
             .children(self.remote_project_modal(window, cx))
-            .children(self.provider_prompt_modal(window, cx))
             .children(self.notice_modals(window, cx))
             .children(self.folder_picker_popover(window, cx))
             .children(crate::accounts::get(cx))

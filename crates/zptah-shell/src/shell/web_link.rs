@@ -4,7 +4,7 @@
 //! devices that wait for confirmation while Settings is closed.
 use super::*;
 use crate::notifications::platform;
-use crate::settings::{Section, SettingsEvent, WebPolicyFlag};
+use crate::settings::{SettingsEvent, WebPolicyFlag};
 use gpui::{Global, Task};
 use monocode_core::mobile::{
     AccessChange, DeviceKind, WebStatus,
@@ -35,7 +35,7 @@ struct WebBridge {
     seen: HashSet<String>,
     /// Access changes already announced, by (time, device id, text).
     seen_changes: HashSet<(u64, String, String)>,
-    /// Devices and requests waiting for the user, for the Connections badge.
+    /// Devices and requests waiting for the user, for the Devices badge.
     badge: usize,
     /// Bumped whenever a pairing is cancelled or Settings closes, so a ticket
     /// that arrives late is dropped instead of reopening the dialog.
@@ -280,19 +280,19 @@ impl Shell {
         ))
     }
 
-    /// The footer menu's Manage item: Settings > Connections > Web app with
+    /// The footer menu's Manage item: Settings > Devices > Web app with
     /// the row of the first device that has an open terminal expanded.
     pub(super) fn manage_web_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((_, device_id)) = self.web_terminal_indicator(cx) else {
             return;
         };
-        self.open_settings(Section::Connections, window, cx);
+        self.open_settings_id("devices", window, cx);
         if let Some(view) = self.settings.clone() {
             view.update(cx, |view, cx| view.show_web_device(device_id, cx));
         }
     }
 
-    /// How many devices and requests wait for the user, for the Connections
+    /// How many devices and requests wait for the user, for the Devices
     /// section's badge.
     pub(super) fn web_badge(&self, cx: &App) -> usize {
         cx.try_global::<WebBridge>()

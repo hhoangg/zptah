@@ -38,7 +38,6 @@ pub(super) fn request(s: &Setup) -> SessionRequest {
         access: "auto-accept-edits".into(),
         work_item: None,
         target: None,
-        terminal: false,
     }
 }
 

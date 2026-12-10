@@ -1,4 +1,4 @@
-//! Settings > Cloud > Docker accounts: the accounts Docker Sandbox projects sign in with.
+//! Settings > Remote > Docker accounts: the accounts Docker Sandbox projects sign in with.
 //! One row per account (Docker ID, status, token expiry, projects using it) with Check again,
 //! Replace token and Remove, plus an inline form to add one.
 //!
@@ -641,8 +641,15 @@ impl SettingsView {
         self.refresh_docker(cx);
     }
 
-    pub(in crate::settings) fn docker_group(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let mut rows: Vec<AnyElement> = Vec::new();
+    /// The rows of the Docker accounts list, for the Docker Sandbox card.
+    pub(in crate::settings) fn docker_rows(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut rows: Vec<AnyElement> = vec![self.row(
+            Some("cloud-docker-accounts"),
+            false,
+            "Docker accounts",
+            Some("Used for Docker Sandbox. Each project picks one in its Cloud settings, so several accounts work side by side on this Mac.".into()),
+            Vec::new(),
+        )];
         match &self.cloud.docker.list {
             AccountList::Idle => rows.push(note(NO_STORE)),
             AccountList::Loading => rows.push(note("Reading Docker accounts...")),
@@ -699,14 +706,7 @@ impl SettingsView {
         if let Some(form) = self.docker_form(cx) {
             rows.push(form);
         }
-        self.group(
-            Some("cloud-docker-accounts"),
-            false,
-            "Docker accounts",
-            Some("Used for Docker Sandbox. Each project picks one in its Cloud settings, so several accounts work side by side on this Mac.".into()),
-            None,
-            rows,
-        )
+        rows
     }
 
     fn account_row(

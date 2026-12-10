@@ -624,6 +624,13 @@ pub fn run_with_client(
         client, summary, None, prompt, settings, controls, store, cancel, tx,
     )
 }
+/// Makes a final update carry every row from `floor`, so a view that ignored
+/// the updates between a Stop and now still ends up contiguous.
+fn replay_from(next: &mut Update, rows: &[Row], floor: usize) {
+    let start = floor.min(next.start).min(rows.len());
+    next.start = start;
+    next.rows = rows[start..].to_vec();
+}
 #[allow(
     clippy::too_many_arguments,
     reason = "Mirrors the turn worker inputs while injecting the remote transport for isolation"
@@ -663,6 +670,9 @@ pub(crate) fn run_with_client_mirrored(
         }
         None => Vec::new(),
     };
+    // The rows the view had when this run began. After Stop the view drops every
+    // non-final update, so the final one replays from here, not from the diff.
+    let replay_floor = latest_rows.len();
     // A failed row append is shown, never allowed to hide the running turn.
     let mut sync_error: Option<String> = None;
     let mut attaching_run = false;
@@ -930,6 +940,9 @@ pub(crate) fn run_with_client_mirrored(
                 next.rows = view[prefix..].to_vec();
                 latest_rows = view;
             }
+            if !running && cancel.load(Ordering::Relaxed) {
+                replay_from(&mut next, &latest_rows, replay_floor);
+            }
             if let Some(error) = &sync_error {
                 next.status = error.clone();
             }
@@ -1061,6 +1074,9 @@ pub(crate) fn run_with_client_mirrored(
         // Every valid snapshot was already published. An empty error patch
         // preserves any optimistic prompt awaiting a host receipt.
         next.start = latest_rows.len();
+        if cancel.load(Ordering::Relaxed) {
+            replay_from(&mut next, &latest_rows, replay_floor);
+        }
         let _ = tx.send_blocking(next);
     }
 }

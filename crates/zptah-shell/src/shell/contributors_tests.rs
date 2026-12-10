@@ -627,7 +627,7 @@ fn opening_the_page_again_reuses_the_core(cx: &mut TestAppContext) {
 
 mod ask {
     use super::*;
-    use crate::shell::surface_tests::{all_terminal, assert_chat, known, since};
+    use crate::shell::surface_tests::{assert_chat, known, since};
     use monocode_core::contributors::model::{ask::AskAgentRequest, snapshot::SnapshotScope};
     use monocode_core::provider::Kind;
     use monocode_core::test_support::NoClis;
@@ -725,7 +725,7 @@ mod ask {
             cx,
             &project,
             request(Some(Kind::Claude), "contributors-2026-10.json"),
-            all_terminal,
+            |_| {},
         );
         assert_eq!(*outcome.borrow(), Some(Ok(())));
         window

@@ -2184,7 +2184,6 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.set_enabled
             };
             let note = |e: String| crate::cloud_actions::failure_note(startup.as_ref(), e);
             let mut db = locked(&store).map_err(note)?;
-            // Always a chat: the app drives this session, whatever the surface preference.
             let mut summary = match &startup {
                 Some(start) => start.session().clone(),
                 None => db.create(&provider, &project).map_err(note)?,

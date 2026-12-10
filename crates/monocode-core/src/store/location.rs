@@ -80,9 +80,6 @@ impl SessionLocation {
 pub const LOCAL_RUN_REFUSED: &str =
     "This conversation is in the cloud. It cannot run on this computer until it is brought back.";
 
-/// Why the local terminal (TUI) refuses to open a session that lives in the cloud.
-pub const LOCAL_TUI_REFUSED: &str = "This conversation is in the cloud. Its local terminal is closed so two Claude processes never share one session. Bring it back to this computer first.";
-
 /// Why Reset to local is refused while the cloud is working on the conversation.
 pub const HOST_TURN_RUNNING: &str =
     "A turn is running in the cloud for this conversation. Wait for it to finish, then reset.";
@@ -223,7 +220,7 @@ impl Store {
                 .map_err(|_| UNREADABLE_LOCATION.to_string()),
         }
     }
-    /// Refuses a local turn or a local terminal for a session whose location is Cloud, with
+    /// Refuses a local turn for a session whose location is Cloud, with
     /// `message`. Fails closed on an unreadable location, like every other guard.
     fn require_local(&self, session: i64, message: &str) -> Result<(), String> {
         if self.cloud_location(session)?.is_cloud() {
@@ -234,10 +231,6 @@ impl Store {
     /// Call before the local runtime starts a turn: nothing is written before it refuses.
     pub fn require_local_run(&self, session: i64) -> Result<(), String> {
         self.require_local(session, LOCAL_RUN_REFUSED)
-    }
-    /// Call before the local TUI is launched for the session.
-    pub fn require_local_tui(&self, session: i64) -> Result<(), String> {
-        self.require_local(session, LOCAL_TUI_REFUSED)
     }
     /// Every local session with a stored location value, by session id: `Some` when it reads as
     /// Cloud, `None` when the value is unreadable (such a session fails closed everywhere).
@@ -674,23 +667,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_local_runtime_and_terminal_are_refused_while_cloud() {
+    fn the_local_runtime_is_refused_while_cloud() {
         let mut store = Store::open(Path::new(":memory:")).unwrap();
         let plain = store.create("claude", "/Users/me/repo").unwrap();
         store.require_local_run(plain.id).unwrap();
-        store.require_local_tui(plain.id).unwrap();
         let (local, _) = moved_session(&mut store);
         assert_eq!(
             store.require_local_run(local).unwrap_err(),
             LOCAL_RUN_REFUSED
-        );
-        assert_eq!(
-            store.require_local_tui(local).unwrap_err(),
-            LOCAL_TUI_REFUSED
-        );
-        assert_eq!(
-            crate::tui_launch::refuse_while_cloud(&store, local).unwrap_err(),
-            LOCAL_TUI_REFUSED
         );
         // An unreadable location fails closed too.
         store
@@ -700,11 +684,9 @@ pub(crate) mod tests {
             store.require_local_run(plain.id).unwrap_err(),
             UNREADABLE_LOCATION
         );
-        assert!(crate::tui_launch::refuse_while_cloud(&store, plain.id).is_err());
-        // Back to Local, both are allowed again.
+        // Back to Local, it is allowed again.
         store.reset_cloud_location_to_local(local).unwrap();
         store.require_local_run(local).unwrap();
-        crate::tui_launch::refuse_while_cloud(&store, local).unwrap();
     }
 
     #[test]
