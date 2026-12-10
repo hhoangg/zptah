@@ -428,6 +428,7 @@ impl Completion {
     pub(crate) fn has_user_command(&self, name: &str) -> bool {
         self.skills
             .iter()
+            .filter(|skill| monocode_core::skills::usable_by(skill, self.provider))
             .map(|skill| skill.name.as_str())
             .chain(self.native_commands.iter().map(|c| c.invocation.as_str()))
             .any(|command| command.trim_start_matches('/').eq_ignore_ascii_case(name))
@@ -1337,7 +1338,21 @@ impl Completion {
                 }
             }
             for skill in &self.skills {
-                if !monocode_core::slash_commands::skill_listed(&skill.name) {
+                if !monocode_core::slash_commands::skill_listed(&skill.name)
+                    || !monocode_core::skills::usable_by(skill, self.provider)
+                {
+                    continue;
+                }
+                // Claude reports its command files among its own commands after the first turn:
+                // list such a command once.
+                if skill.source == monocode_core::skills::COMMAND_SOURCE
+                    && self.native_commands.iter().any(|command| {
+                        command
+                            .invocation
+                            .trim_start_matches('/')
+                            .eq_ignore_ascii_case(skill.name.trim_start_matches('/'))
+                    })
+                {
                     continue;
                 }
                 if let Some(score) = composer::score(
@@ -1812,6 +1827,66 @@ mod tests {
                     .map(|c| c.detail.as_str())
                     .collect();
                 assert_eq!(commit, ["My own commit flow"]);
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn claude_command_files_are_offered_only_in_a_claude_session(cx: &mut TestAppContext) {
+        use monocode_core::provider::{Kind, NativeCommand};
+        let command = |name: &str| DiscoveredSkill {
+            name: name.into(),
+            description: format!("{name} command"),
+            path: format!("/proj/.claude/commands/{name}.md"),
+            scope: "project".into(),
+            source: monocode_core::skills::COMMAND_SOURCE.into(),
+        };
+        let insertions = |view: &Completion| -> Vec<String> {
+            view.choices.iter().map(|c| c.insertion.clone()).collect()
+        };
+        let window = window(cx);
+        // A Codex session (the default here) neither lists `/ship` nor loses `/commit`.
+        window
+            .update(cx, |view, _, cx| {
+                assert_eq!(view.provider, Kind::Codex);
+                view.skills = vec![command("ship"), command("commit")];
+                assert!(!view.has_user_command("commit"));
+                view.input
+                    .update(cx, |input, cx| input.set_text("/".into(), cx));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, cx| {
+                let shown = insertions(view);
+                assert!(!shown.contains(&"/ship".to_owned()), "{shown:?}");
+                assert!(shown.contains(&"/commit".to_owned()), "{shown:?}");
+                assert!(view.choices.iter().all(|c| c.detail != "commit command"));
+                // In a Claude session the command files are offered and win over `/commit`.
+                view.provider = Kind::Claude;
+                assert!(view.has_user_command("commit"));
+                view.rank();
+                let shown = insertions(view);
+                assert_eq!(shown.iter().filter(|i| *i == "/ship").count(), 1);
+                // Once Claude reports `ship` among its own commands, it is still listed once.
+                view.set_native_commands(
+                    vec![NativeCommand {
+                        name: "ship".into(),
+                        description: "ship command".into(),
+                        invocation: "ship".into(),
+                        source: Kind::Claude,
+                        origin: None,
+                        aliases: Vec::new(),
+                        input_hint: None,
+                        subcommands: Vec::new(),
+                    }],
+                    cx,
+                );
+                let shown = insertions(view);
+                assert_eq!(
+                    shown.iter().filter(|i| *i == "/ship").count(),
+                    1,
+                    "{shown:?}"
+                );
             })
             .unwrap();
     }

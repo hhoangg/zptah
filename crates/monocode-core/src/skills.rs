@@ -371,6 +371,14 @@ fn add_namespaced_root(
 
 /// `source` of a skill entry that is a Claude slash command file.
 pub const COMMAND_SOURCE: &str = "claude-command";
+
+/// Whether a session of `provider` can use `skill` from its `/` menu. zptah expands a skill for
+/// any harness, but a Claude command file ([`COMMAND_SOURCE`]) is sent as typed and only Claude
+/// Code runs it: anywhere else it would send `/name` to a CLI that does not know it.
+pub fn usable_by(skill: &DiscoveredSkill, provider: crate::provider::Kind) -> bool {
+    skill.source != COMMAND_SOURCE || provider == crate::provider::Kind::Claude
+}
+
 /// Folders nested deeper than this under a commands folder are not read.
 const MAX_MARKDOWN_DEPTH: usize = 3;
 
