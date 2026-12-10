@@ -1095,7 +1095,7 @@ fn at_full_auto_a_resend_matches_send_post_and_navigate_rules() {
 fn at_full_auto_a_resend_into_a_checkout_follows_a_payment_category_rule() {
     let a = full_auto_resend_with_rule(
         "https://shop.example/checkout/confirm",
-        "block: payment on shop.example",
+        "block: category payment on shop.example",
     );
     let (error, text) = a.call("browser_reload", json!({}));
     assert!(
