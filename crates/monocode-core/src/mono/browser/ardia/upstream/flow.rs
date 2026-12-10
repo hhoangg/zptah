@@ -36,7 +36,7 @@ use crate::mono::browser::risk::decide::{never_granted, Decision};
 use crate::mono::browser::risk::signals::{registrable_domain_of, site_category};
 use crate::mono::browser::risk::Category;
 use crate::mono::browser::trust::audit::AuditDecision;
-use crate::mono::browser::trust::{Answer, Evaluation, Tier};
+use crate::mono::browser::trust::{Answer, Evaluation, HandAction, HandSignals, Tier};
 use std::collections::BTreeMap;
 
 /// The longest a flow may run.
@@ -1314,16 +1314,16 @@ impl ArdiaUpstream {
         let listed_flows = self
             .flow_browse(id, &["flow", "list"], &[], BROWSE_TIMEOUT)
             .map_err(|f| self.fail(id, f))?;
-        // Only a flow of this name on this site is replaced.
-        let replaces = !site.is_empty()
-            && listed_flows["flows"]
-                .as_array()
-                .ok_or_else(|| unreadable("list of flows", "no `flows` list"))?
-                .iter()
-                .any(|f| {
-                    f["name"].as_str() == Some(name.as_str())
-                        && f["site"].as_str() == Some(site.as_str())
-                });
+        // Only a flow of this name on this site is replaced. A flow whose first step is not a web
+        // page is stored with an empty site, and one of the same name there is replaced too.
+        let replaces = listed_flows["flows"]
+            .as_array()
+            .ok_or_else(|| unreadable("list of flows", "no `flows` list"))?
+            .iter()
+            .any(|f| {
+                f["name"].as_str() == Some(name.as_str())
+                    && f["site"].as_str().unwrap_or("") == site
+            });
         // This card is built by hand, not by the classifier, so what the classifier would add is
         // added here: Full auto answers a save only when none of it is present. The page and the
         // address of every recorded step are looked at for a banking or payment site and against
@@ -1344,12 +1344,42 @@ impl ArdiaUpstream {
             .join(" ");
         let signals = self
             .with_trust(id, |state, cfg| {
-                let mut out = crate::mono::browser::trust::HandSignals::default();
+                let mut out = HandSignals::default();
                 for url in &urls {
-                    let more = state.hand_card_signals(&cfg.rules, url, &carried);
+                    let more =
+                        state.hand_card_signals(&cfg.rules, url, &carried, &HandAction::save());
                     out.categories.extend(more.categories);
                     out.rule = out.rule.or(more.rule);
                     out.blocked = out.blocked.or(more.blocked);
+                }
+                // Each recorded step as the act it is (`click "delete"`, `send`, `navigate to`): a
+                // saved flow can be replayed later, so a rule that names one of its steps keeps
+                // the save asking. The save itself does not do the step, so a `block` rule for a
+                // step asks rather than refuses.
+                for step in &pending {
+                    let Some((kind, names, sends)) = model::step_rule_facts(step) else {
+                        continue;
+                    };
+                    let url = step["url"]
+                        .as_str()
+                        .filter(|u| !u.is_empty())
+                        .unwrap_or(&page);
+                    let more = state.hand_card_signals(
+                        &cfg.rules,
+                        url,
+                        "",
+                        &HandAction {
+                            kind,
+                            element_text: &names,
+                            send: sends,
+                            post: sends,
+                            categories: Default::default(),
+                        },
+                    );
+                    if more.rule.is_some() || more.blocked.is_some() {
+                        out.categories.insert(Category::SoulRule);
+                        out.rule = out.rule.or(more.rule).or(more.blocked);
+                    }
                 }
                 out
             })

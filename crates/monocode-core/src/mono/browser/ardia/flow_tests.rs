@@ -1648,3 +1648,49 @@ fn at_full_auto_a_flow_save_that_reaches_a_banking_site_later_shows_a_card() {
     denied_save_card(&a, "new-flow");
     assert!(a.cards()[0].facts.site_kind.is_some());
 }
+
+#[test]
+fn at_full_auto_a_flow_save_with_a_step_a_rule_names_shows_a_card() {
+    let rules = |rule: &str| format!("## Browser rules\n```browser-rules\n{rule}\n```\n");
+    let steps = json!([
+        {"seq": 1, "command": ["open", "https://example.com/account"], "url": "https://example.com/account", "ok": true, "requests": [], "notKept": 0},
+        {"seq": 2, "command": ["find", "role", "button", "click", "--name", "Delete"], "url": "https://example.com/account", "ok": true, "requests": [], "notKept": 0}
+    ]);
+    // An `ask` rule for a click on "delete" and a `block` rule for sending both keep the save
+    // asking (the save does not do the step, so a block rule asks rather than refuses).
+    for rule in [
+        "ask: click \"delete\" on example.com",
+        "block: send on example.com",
+    ] {
+        let a = full_auto_save_on("https://example.com/account", &rules(rule));
+        a.r.runner.lock().flow_steps = Some(steps.clone());
+        assert!(
+            denied_save_card(&a, "new-flow").contains(&Category::SoulRule),
+            "{rule}"
+        );
+        assert!(a.cards()[0].facts.rule.is_some(), "{rule}");
+    }
+    // A rule for another element does not.
+    let b = full_auto_save_on(
+        "https://example.com/account",
+        &rules("ask: click \"archive\" on example.com"),
+    );
+    b.r.runner.lock().flow_steps = Some(steps);
+    let (error, text) = b.call("flow_save", json!({"name": "new-flow", "actions": true}));
+    assert!(!error, "{text}");
+    assert!(b.cards().is_empty());
+}
+
+#[test]
+fn at_full_auto_a_flow_save_off_the_web_that_replaces_a_flow_shows_a_card() {
+    let a = full_auto_save_on("about:blank", "");
+    let mut existing = quiet_flow();
+    existing["name"] = json!("local-flow");
+    existing["site"] = json!("");
+    set_flows(&a, vec![existing]);
+    denied_save_card(&a, "local-flow");
+    match &a.cards()[0].facts.action {
+        ActionDesc::FlowSave { replaces, .. } => assert!(*replaces),
+        other => panic!("{other:?}"),
+    }
+}

@@ -1047,3 +1047,61 @@ fn at_full_auto_a_reload_into_a_post_after_an_injection_shows_a_card() {
     assert!(error && text.contains("Denied"), "{text}");
     assert!(categories(&a.cards()[0]).contains(&Category::Injection));
 }
+
+/// Full auto after a POST from `form.example` to an ordinary answer page, with `rule`.
+fn full_auto_resend_with_rule(answer_url: &str, rule: &str) -> Act {
+    let mut a = full_auto_after_a_post("https://form.example/form", answer_url);
+    a.cfg.rules = crate::mono::browser::soul_rules::parse(&format!(
+        "## Browser rules\n```browser-rules\n{rule}\n```\n"
+    ));
+    a.configure(vec![a.path("home/proj")]);
+    a.answer(Some(UserAnswer::Deny));
+    a
+}
+
+#[test]
+fn at_full_auto_a_resend_matches_send_post_and_navigate_rules() {
+    // A reload onto an ordinary answer page sends (and posts) the form again, and is a
+    // navigation: each of these rules keeps it asking.
+    for rule in [
+        "ask: post on shop.example",
+        "ask: send on shop.example",
+        "ask: navigate to shop.example",
+    ] {
+        let a = full_auto_resend_with_rule("https://shop.example/comments", rule);
+        let (error, text) = a.call("browser_reload", json!({}));
+        assert!(error && text.contains("Denied"), "{rule}: {text}");
+        assert_eq!(a.cards().len(), 1, "{rule}");
+        assert!(
+            categories(&a.cards()[0]).contains(&Category::SoulRule),
+            "{rule}"
+        );
+        assert_eq!(a.r.runner.count("reload"), 0, "{rule}");
+    }
+    // A `block: send` (or `block: post`) rule refuses it without a card.
+    for rule in ["block: send on shop.example", "block: post on shop.example"] {
+        let b = full_auto_resend_with_rule("https://shop.example/reply", rule);
+        let (error, text) = b.call("browser_reload", json!({}));
+        assert!(
+            error && text.contains("blocked by your browser rules"),
+            "{rule}: {text}"
+        );
+        assert!(b.cards().is_empty(), "{rule}");
+        assert_eq!(b.r.runner.count("reload"), 0, "{rule}");
+    }
+}
+
+#[test]
+fn at_full_auto_a_resend_into_a_checkout_follows_a_payment_category_rule() {
+    let a = full_auto_resend_with_rule(
+        "https://shop.example/checkout/confirm",
+        "block: payment on shop.example",
+    );
+    let (error, text) = a.call("browser_reload", json!({}));
+    assert!(
+        error && text.contains("blocked by your browser rules"),
+        "{text}"
+    );
+    assert!(a.cards().is_empty());
+    assert_eq!(a.r.runner.count("reload"), 0);
+}

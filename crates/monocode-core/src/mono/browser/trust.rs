@@ -387,6 +387,46 @@ pub struct HandSignals {
     pub blocked: Option<String>,
 }
 
+/// What a hand-built card's act does, for the user's browser rules
+/// ([`TrustState::hand_card_signals`]).
+#[derive(Debug, Clone)]
+pub struct HandAction<'a> {
+    pub kind: FactKind,
+    /// The element's name or text (empty when there is none).
+    pub element_text: &'a str,
+    /// The act sends something to the site (a form sent again, a click that submits).
+    pub send: bool,
+    /// The act sends a POST.
+    pub post: bool,
+    /// The card's own categories (a resend into a checkout is `Payment`), for category rules.
+    pub categories: BTreeSet<Category>,
+}
+
+impl HandAction<'_> {
+    /// A flow save, matched per address: it acts on no element and sends nothing itself.
+    pub fn save() -> Self {
+        Self {
+            kind: FactKind::Other,
+            element_text: "",
+            send: false,
+            post: false,
+            categories: BTreeSet::new(),
+        }
+    }
+
+    /// A reload, back or forward onto a page that was the answer to a POST: a navigation that
+    /// sends the form again.
+    pub fn resend(categories: BTreeSet<Category>) -> Self {
+        Self {
+            kind: FactKind::Navigate,
+            element_text: "",
+            send: true,
+            post: true,
+            categories,
+        }
+    }
+}
+
 /// What the gate decided, and what it needs to write the audit row and to apply the answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Evaluation {
@@ -622,7 +662,16 @@ impl TrustState {
     /// site other than the one of `url` ([`Category::Tainted`]), and the user's browser rules for
     /// `url` ([`Category::SoulRule`], also when the rules have an error). A `block` rule is
     /// returned in [`HandSignals::blocked`].
-    pub fn hand_card_signals(&self, rules: &Parsed, url: &str, carried: &str) -> HandSignals {
+    ///
+    /// `action` is what the act does, so `send`, `post`, `navigate to`, `click "…"` and category
+    /// rules match it as they would match the same act through the classifier.
+    pub fn hand_card_signals(
+        &self,
+        rules: &Parsed,
+        url: &str,
+        carried: &str,
+        action: &HandAction<'_>,
+    ) -> HandSignals {
         let mut out = HandSignals::default();
         if self.injection {
             out.categories.insert(Category::Injection);
@@ -631,13 +680,15 @@ impl TrustState {
         if !carried.is_empty() && self.carries_read_data(carried, &site) {
             out.categories.insert(Category::Tainted);
         }
+        let mut seen = out.categories.clone();
+        seen.extend(action.categories.iter().copied());
         let matched = rules.matching(&ActionFacts {
-            kind: FactKind::Other,
-            element_text: "",
+            kind: action.kind,
+            element_text: action.element_text,
             url,
-            send: false,
-            post: false,
-            categories: &out.categories.clone(),
+            send: action.send,
+            post: action.post,
+            categories: &seen,
         });
         out.blocked = matched.blocked;
         if matched.ask {

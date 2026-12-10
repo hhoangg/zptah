@@ -46,7 +46,8 @@ use crate::mono::browser::trust::approval::{
 };
 use crate::mono::browser::trust::audit::{typed_summary, AuditDecision, DecisionAudit};
 use crate::mono::browser::trust::{
-    Action as TrustAction, Answer, BrowserLevel, Config as TrustConfig, Evaluation, Tier,
+    Action as TrustAction, Answer, BrowserLevel, Config as TrustConfig, Evaluation, HandAction,
+    Tier,
 };
 use std::collections::BTreeSet;
 use std::time::Instant;
@@ -1807,11 +1808,19 @@ impl ArdiaUpstream {
         // resubmission is answered at Full auto and still asks at Act.
         // The user's browser rules for the target (an `ask` rule keeps it asking at Full auto, a
         // `block` rule refuses it) and a suspected injection in this run are added too.
+        // The rules see the act as what it is: a navigation that sends (and posts) the form
+        // again, with the target's own risk, so `send`, `post`, `navigate to` and category rules
+        // (`block: payment on …`) apply to it.
         let mut categories: BTreeSet<Category> = [Category::Unclear].into_iter().collect();
         categories.extend(resubmit_risk(&target));
         let signals = self
             .with_trust(id, |state, cfg| {
-                state.hand_card_signals(&cfg.rules, &target, "")
+                state.hand_card_signals(
+                    &cfg.rules,
+                    &target,
+                    "",
+                    &HandAction::resend(categories.clone()),
+                )
             })
             .unwrap_or_default();
         let summary = format!("{command} {}", audit_url(&target));

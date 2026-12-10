@@ -516,6 +516,28 @@ fn family(kind: &StepKind) -> &'static str {
     }
 }
 
+/// What a recorded step does, for the user's browser rules: the kind of act, the names of the
+/// element it acts on, and whether it may send something to the site (a click, a key press, a
+/// script or an unknown command can submit a form). `None` for a step that does not parse.
+pub(in crate::mono::browser::ardia) fn step_rule_facts(
+    v: &Value,
+) -> Option<(crate::mono::browser::soul_rules::FactKind, String, bool)> {
+    use crate::mono::browser::soul_rules::FactKind;
+    let step = parse_step(v).ok()?;
+    let (kind, sends) = match &step.kind {
+        StepKind::Open(_) | StepKind::History => (FactKind::Navigate, false),
+        StepKind::Click | StepKind::Check => (FactKind::Click, true),
+        StepKind::Fill | StepKind::Type | StepKind::FillOtp => (FactKind::Type, false),
+        StepKind::Select => (FactKind::Select, false),
+        StepKind::Upload => (FactKind::Upload, true),
+        StepKind::Press(_) | StepKind::Script(_) | StepKind::Unknown(_) => (FactKind::Other, true),
+        StepKind::Hover | StepKind::Scroll | StepKind::Wait | StepKind::Read => {
+            (FactKind::Other, false)
+        }
+    };
+    Some((kind, step.names.join(" "), sends))
+}
+
 fn parse_step(v: &Value) -> Result<Step, String> {
     let obj = v.as_object().ok_or("a step is not an object")?;
     let command: Vec<String> = match obj.get("command") {
