@@ -1522,10 +1522,7 @@ mod tests {
         window
             .update(visual, |shell, _, cx| {
                 let view = shell.settings.clone().expect("Settings opened");
-                assert_eq!(
-                    view.read(cx).section(),
-                    crate::settings::Section::Connections
-                );
+                assert_eq!(view.read(cx).section(), crate::settings::Section::Devices);
                 assert_eq!(view.read(cx).expanded_web_device(), Some("dev1"));
             })
             .unwrap();

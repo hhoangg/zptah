@@ -108,16 +108,25 @@ fn a_sandbox_project_round_trips_and_is_never_a_codespace() {
     assert_eq!(serde_json::to_string(&back).unwrap(), json);
 }
 
-/// A `remote-sessions.v1` value as origin/main writes it, written by hand.
+/// A `remote-sessions.v1` value as origin/main writes it, written by hand. Its summary still
+/// carries the `surface` key of the removed terminal mode.
 const OLD_SESSIONS: &str = r#"{"3":{"summary":{"id":3,"title":"New claude session","provider":"claude","cwd":"remote://env-a/workspaces/w","provider_id":null,"has_messages":false,"updated_at":1700000000000,"archived":false,"pinned":false,"work_item":null,"surface":"chat"},"project":{"key":"remote://env-a/workspaces/w","environmentId":"env-a","projectId":"p1","cwd":"/workspaces/w","localProject":"/Users/me/w","codespace":"octo-abc"},"session_id":"host-1","outbox":[],"uploads":[],"rejected":null,"configuration":null,"running":false,"needs_input":false}}"#;
 
 #[test]
-fn old_remote_sessions_read_and_write_back_byte_identical() {
+fn old_remote_sessions_read_and_write_back_without_the_removed_surface_key() {
     let sessions: std::collections::BTreeMap<i64, crate::store::RemoteSession> =
         serde_json::from_str(OLD_SESSIONS).unwrap();
     assert_eq!(
         sessions[&3].project.cloud(),
         Some(CloudRef::codespace("octo-abc"))
     );
-    assert_eq!(serde_json::to_string(&sessions).unwrap(), OLD_SESSIONS);
+    // Only the `surface` key is gone; everything else is written back byte for byte.
+    let expected = OLD_SESSIONS.replace(r#","surface":"chat""#, "");
+    assert_ne!(expected, OLD_SESSIONS);
+    assert_eq!(serde_json::to_string(&sessions).unwrap(), expected);
+    // A terminal session of an old build reads the same way.
+    let terminal = OLD_SESSIONS.replace(r#""surface":"chat""#, r#""surface":"tui""#);
+    let sessions: std::collections::BTreeMap<i64, crate::store::RemoteSession> =
+        serde_json::from_str(&terminal).unwrap();
+    assert_eq!(serde_json::to_string(&sessions).unwrap(), expected);
 }

@@ -1,12 +1,20 @@
 use crate::agent_dock::placement::Edge;
 use crate::agent_dock::settings as dock;
-use crate::prefs::{Section, secondary_button};
+use crate::prefs::secondary_button;
 use crate::settings_pages::PageHost;
-use gpui::{AnyElement, SharedString, prelude::*, px};
+use gpui::{AnyElement, SharedString, div, prelude::*, px};
 use std::rc::Rc;
 
-/// Settings > Agent Dock: whether the dock shows, where, how large, and the seats link.
-pub(crate) fn agent_dock_page(host: &mut dyn PageHost) -> Vec<AnyElement> {
+/// Whether the card is drawn: only where the dock window layer exists. Tests draw it everywhere,
+/// so Linux can see it.
+pub(crate) fn shown() -> bool {
+    crate::prefs::dock::window_layer_supported() || cfg!(any(test, feature = "test-support"))
+}
+
+/// The Agent Dock card of Settings > Monos: whether the dock shows, where, how large, and the
+/// seats link. The rows keep their ids; the first one, `agent-dock`, is where the old page's
+/// link lands.
+pub(crate) fn agent_dock_card(host: &mut dyn PageHost) -> AnyElement {
     let prefs = host.prefs().dock.clone();
     let on = prefs.agent_dock;
     let (_, displays) = crate::agent_dock::display_infos(host.app());
@@ -27,11 +35,11 @@ pub(crate) fn agent_dock_page(host: &mut dyn PageHost) -> Vec<AnyElement> {
         .mt(px(-3.))
         .debug_selector(|| "settings-agent-dock-reset".into())
         .on_click(host.click(Rc::new(|ctl, _| ctl.reset_dock_position())));
-    let link = secondary_button("agent-dock-open-monos", "Open Monos", false, false)
-        .child("Open Monos")
+    let link = secondary_button("agent-dock-open-monos", "Go to Your monos", false, false)
+        .child("Go to Your monos")
         .mt(px(-3.))
         .debug_selector(|| "settings-agent-dock-monos".into())
-        .on_click(host.click(Rc::new(|ctl, _| ctl.open_section(Section::Monos))));
+        .on_click(host.click(Rc::new(|ctl, _| ctl.show_row("mono-list"))));
     let show = host.toggle(
         "agent-dock",
         "Show Agent Dock".into(),
@@ -77,7 +85,7 @@ pub(crate) fn agent_dock_page(host: &mut dyn PageHost) -> Vec<AnyElement> {
         false,
         Rc::new(|ctl, on| ctl.update(&|p| p.dock.agent_dock_autohide = on)),
     );
-    vec![
+    let rows = vec![
         host.row(
             Some("agent-dock"),
             true,
@@ -135,5 +143,22 @@ pub(crate) fn agent_dock_page(host: &mut dyn PageHost) -> Vec<AnyElement> {
             Some("Seats follow the Mono list in the sidebar.".into()),
             vec![link.into_any_element()],
         ),
-    ]
+    ];
+    let title = div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child("Agent Dock")
+        .child(crate::beta_badge::beta_badge("settings-agent-dock"));
+    host.group(
+        None,
+        false,
+        title.into_any_element(),
+        Some(
+            "An always-visible dock at the screen edge with one seat for each of your Monos."
+                .into(),
+        ),
+        None,
+        rows,
+    )
 }

@@ -1,4 +1,4 @@
-//! What Settings > Cloud reaches outside the window: the store that holds the Docker
+//! What Settings > Remote reaches outside the window: the store that holds the Docker
 //! accounts and project settings, Docker Hub, `gh`, and the home folder. The shell hands the
 //! store over in [`super::SettingsContext`]; everything else comes from [`CloudServices`],
 //! which tests replace with fakes through `cx.set_global`.

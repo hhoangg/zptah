@@ -142,7 +142,7 @@ impl Shell {
                 .get(&id)
                 .copied()
                 .unwrap_or((false, false));
-            facts.busy |= stored.0 || stored.1 || self.terminal_busy(id, cx);
+            facts.busy |= stored.0 || stored.1;
             facts.pending |= self.cloud_busy.contains(&id)
                 || self.cloud_moves.contains_key(&id)
                 || self.queued_cloud_opens.has(id)

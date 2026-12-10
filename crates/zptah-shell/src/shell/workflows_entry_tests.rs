@@ -102,11 +102,7 @@ fn a_marked_step_session_is_in_no_sidebar_or_title_tab_and_an_unmarked_old_one_s
             // A second session, that no run marked: one an older run (or the user) made.
             let mut summary = locked(&shell.store)
                 .unwrap()
-                .create_with_surface(
-                    "claude",
-                    &shell.workspace.project.clone(),
-                    monocode_core::surface::Surface::Chat,
-                )
+                .create("claude", &shell.workspace.project.clone())
                 .unwrap();
             summary.has_messages = true;
             let other = summary.id;

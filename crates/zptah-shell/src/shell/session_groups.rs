@@ -1387,7 +1387,7 @@ impl Shell {
                     }
                     Some(Err((_, error))) => {
                         this.error = Some(format!(
-                            "The session was deleted. Its worktree was kept: {error} You can manage it in Settings > Worktrees."
+                            "The session was deleted. Its worktree was kept: {error} You can manage it in Settings > Projects."
                         ))
                     }
                     None => {}
@@ -1421,7 +1421,6 @@ impl Shell {
         self.drop_cloud_start(id);
         self.drop_cloud_move(id);
         self.sessions.remove(&id);
-        self.stop_tui(id, cx);
         self.session_summaries.remove(&id);
         self.draft_sessions.remove(&id);
         self.history_recency.remove(&id);

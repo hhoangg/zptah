@@ -72,8 +72,6 @@ pub struct Live {
     watches: HashMap<i64, Subscription>,
     /// Persisted session ids (what run files hold) to local ones.
     pub(in crate::workflows) ids: HashMap<String, i64>,
-    /// The pane state of each terminal step's session, by local id.
-    pub(in crate::workflows) tui: HashMap<i64, crate::workflows::terminal::TuiTurn>,
     /// The banner of each session a "Wait for me" step waits on, by local id.
     pub(in crate::workflows) waits: HashMap<i64, crate::workflows::WaitBanner>,
     /// The "needs you" notices raised, for tests.
@@ -87,7 +85,6 @@ impl Live {
             wakers: HashMap::new(),
             watches: HashMap::new(),
             ids: HashMap::new(),
-            tui: HashMap::new(),
             waits: HashMap::new(),
             #[cfg(any(test, feature = "test-support"))]
             needs_you: Vec::new(),
@@ -97,7 +94,7 @@ impl Live {
     /// What is still kept for sessions.
     #[cfg(any(test, feature = "test-support"))]
     pub fn kept(&self) -> usize {
-        self.watches.len() + self.wakers.len() + self.ids.len() + self.tui.len() + self.waits.len()
+        self.watches.len() + self.wakers.len() + self.ids.len() + self.waits.len()
     }
 
     pub(in crate::workflows) fn wake(&mut self, session: i64) -> &(Sender<()>, Receiver<()>) {
@@ -268,7 +265,6 @@ impl Workflows {
         if let Some(local) = self.live.ids.remove(persisted) {
             self.live.watches.remove(&local);
             self.live.wakers.remove(&local);
-            self.live.tui.remove(&local);
             self.live.waits.remove(&local);
         }
     }
@@ -281,13 +277,10 @@ impl Workflows {
     ) -> Fut<Outcome> {
         let wake = self.live.wake(session).1.clone();
         // A conversation counts the turns it finished: only one after this point is this prompt's.
-        let turns_before = if self.live.tui.contains_key(&session) {
-            None
-        } else {
-            self.shell
-                .mono_session_entity(session, cx)
-                .and_then(|view| view.read(cx).workflow_turns_done())
-        };
+        let turns_before = self
+            .shell
+            .mono_session_entity(session, cx)
+            .and_then(|view| view.read(cx).workflow_turns_done());
         Box::pin(settle(
             cx.weak_entity(),
             cx.to_async(),
@@ -304,9 +297,6 @@ impl Workflows {
         session: i64,
         cx: &mut Context<Self>,
     ) -> Option<bool> {
-        if let Some(turn) = self.live.tui.get(&session) {
-            return Some(turn.busy());
-        }
         let view = self.shell.mono_ensure_session(session, cx).ok().flatten()?;
         Some(view.read(cx).workflow_working())
     }
@@ -320,7 +310,6 @@ impl Workflows {
         if self.workflow_busy(local, cx) != Some(true) {
             return Box::pin(async {});
         }
-        // A terminal session has no conversation to watch: its pane's events wake the wait.
         if let Some((_, view)) = self.workflow_view(persisted, cx) {
             self.workflow_watch(local, &view, cx);
         }
@@ -337,10 +326,6 @@ impl Workflows {
         turns_before: Option<u64>,
         cx: &mut Context<Self>,
     ) -> Option<Seen> {
-        // A terminal step has no conversation: its pane's events say how the turn goes.
-        if let Some(turn) = self.live.tui.get(&session) {
-            return Some(turn.seen());
-        }
         let view = self.shell.mono_ensure_session(session, cx).ok().flatten()?;
         let view = view.read(cx);
         if view.is_cloud_session()
@@ -399,21 +384,12 @@ impl Workflows {
         Ok(self.workflow_settled(local, armed, cx))
     }
 
-    /// Stops the turn of a step's session (a terminal step ends with its CLI), which fails the
-    /// step as the user stopping it does.
+    /// Stops the turn of a step's session, which fails the step as the user stopping it does.
     pub(crate) fn workflow_stop(
         &mut self,
         persisted: &str,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        // A terminal step ends with its CLI.
-        if let Some(local) = self
-            .workflow_local_id(persisted)
-            .filter(|local| self.live.tui.contains_key(local))
-        {
-            let _ = self.shell.workflow_stop_tui(local, cx);
-            return Ok(());
-        }
         if let Some((_, view)) = self.workflow_view(persisted, cx) {
             view.update(cx, |v, cx| {
                 v.mono_stop_turn(cx);
@@ -426,20 +402,6 @@ impl Workflows {
     }
 
     fn workflow_info(&mut self, persisted: &str, cx: &mut Context<Self>) -> Option<SessionInfo> {
-        if let Some(local) = self
-            .workflow_local_id(persisted)
-            .filter(|local| self.live.tui.contains_key(local))
-        {
-            let summary = self.shell.workflow_tui_summary(local, cx)?;
-            return Some(SessionInfo {
-                session_id: persisted.into(),
-                local_id: Some(local),
-                cwd: summary.cwd,
-                title: summary.title,
-                harness: summary.provider,
-                model: None,
-            });
-        }
         let (local, view) = self.workflow_view(persisted, cx)?;
         let view = view.read(cx);
         Some(SessionInfo {
@@ -556,18 +518,7 @@ impl WorkflowHost for AppHost {
     }
 
     fn release_session(&self, session_id: &str) {
-        let released = self.with(|w, _| {
-            let local = w.live.ids.get(session_id).copied();
-            w.workflow_release(session_id);
-            local.zip(w.shell.is_alive().then(|| w.shell.clone()))
-        });
-        // Outside the update: the shell may end a terminal step's CLI, which tells the runner.
-        if let Some(Some((local, shell))) = released {
-            let _ = self
-                .cx
-                .clone()
-                .update(|cx| shell.workflow_step_released(local, cx));
-        }
+        self.with(|w, _| w.workflow_release(session_id));
     }
 
     fn session_info(&self, session_id: &str) -> Option<SessionInfo> {
@@ -681,12 +632,6 @@ impl WorkflowHost for AppHost {
 
     fn worktree_of(&self, session_id: &str) -> Option<String> {
         self.with(|w, cx| {
-            if let Some(local) = w
-                .workflow_local_id(session_id)
-                .filter(|local| w.live.tui.contains_key(local))
-            {
-                return w.shell.workflow_tui_dir(local, cx);
-            }
             let (_, view) = w.workflow_view(session_id, cx)?;
             let view = view.read(cx);
             Some(

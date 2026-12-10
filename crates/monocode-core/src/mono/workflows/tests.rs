@@ -2904,10 +2904,9 @@ fn extraction_prompt_carries_the_fields_and_the_transcript_and_reads_back() {
 }
 
 #[test]
-fn built_in_outputs_depend_on_the_surface_and_the_target() {
-    use super::model::SessionSurface::{Chat, Terminal};
+fn built_in_outputs_depend_on_the_target() {
     assert_eq!(
-        session_builtins(Chat, false),
+        session_builtins(false),
         [
             "reply",
             "sessionId",
@@ -2918,9 +2917,7 @@ fn built_in_outputs_depend_on_the_surface_and_the_target() {
             "diffStat"
         ]
     );
-    assert!(!session_builtins(Terminal, false).contains(&"reply"));
-    assert!(session_builtins(Terminal, false).contains(&"diffStat"));
-    assert_eq!(session_builtins(Chat, true), ["reply", "sessionId"]);
+    assert_eq!(session_builtins(true), ["reply", "sessionId"]);
     assert!(is_builtin_name("exitCode") && is_builtin_name("reply"));
     assert!(!is_builtin_name("verdict"));
 }

@@ -1,21 +1,8 @@
 //! App-wide preferences the Settings pages edit. Defaults are the React
 //! app's (`settings.ts`, `appearance.ts`, `displayPrefs.ts`, `sounds.ts`).
-use monocode_core::{cloud_sessions::kit_prefs::CloudKitPrefs, provider::Kind, surface::Surface};
-use serde::{Deserialize, Deserializer, Serialize};
+use monocode_core::{cloud_sessions::kit_prefs::CloudKitPrefs, provider::Kind};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-
-/// A saved entry naming a provider or surface this build does not know is
-/// dropped; it must not cost the user every other preference.
-fn known_surfaces<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<HashMap<String, Surface>, D::Error> {
-    let saved = HashMap::<String, serde_json::Value>::deserialize(deserializer)?;
-    Ok(saved
-        .into_iter()
-        .filter(|(provider, _)| Kind::parse(provider).is_some())
-        .filter_map(|(provider, value)| Some((provider, Surface::parse(value.as_str()?)?)))
-        .collect())
-}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -103,9 +90,6 @@ pub struct Preferences {
     /// Where Node.js `npx` is, when the app cannot find it itself. Empty is automatic. The zptah
     /// Browser extension does not use it.
     pub node_path: String,
-    /// How a new session of each provider opens (`monocode.providerSurface.v1`).
-    #[serde(deserialize_with = "known_surfaces")]
-    pub provider_surfaces: HashMap<String, Surface>,
     pub disabled_skill_paths: Vec<String>,
     pub skill_source_paths: Vec<String>,
     pub default_provider: Option<String>,
@@ -208,7 +192,6 @@ impl Default for Preferences {
             claude_entrypoint: false,
             binary_paths: HashMap::new(),
             node_path: String::new(),
-            provider_surfaces: HashMap::new(),
             disabled_skill_paths: Vec::new(),
             skill_source_paths: Vec::new(),
             default_provider: None,
@@ -380,31 +363,15 @@ mod tests {
     }
 
     #[test]
-    fn surfaces_round_trip_and_default_to_none() {
-        assert!(Preferences::default().provider_surfaces.is_empty());
-        let mut prefs = Preferences::default();
-        prefs
-            .provider_surfaces
-            .insert("claude".into(), Surface::Tui);
-        let json = serde_json::to_value(&prefs).unwrap();
-        assert_eq!(
-            json["provider_surfaces"],
-            serde_json::json!({"claude":"tui"})
-        );
-        let back: Preferences = serde_json::from_value(json).unwrap();
-        assert_eq!(back.provider_surfaces["claude"], Surface::Tui);
-    }
-
-    #[test]
-    fn unknown_providers_and_surfaces_are_dropped_without_losing_other_preferences() {
+    fn a_saved_provider_surfaces_key_from_the_removed_terminal_mode_is_ignored() {
         let saved = serde_json::json!({
             "sounds": false,
             "provider_surfaces": {"claude":"tui","codex":"pty","nobody":"tui","cursor":3}
         });
         let prefs: Preferences = serde_json::from_value(saved).unwrap();
         assert!(!prefs.sounds);
-        assert_eq!(prefs.provider_surfaces.len(), 1);
-        assert_eq!(prefs.provider_surfaces["claude"], Surface::Tui);
+        let json = serde_json::to_value(&prefs).unwrap();
+        assert!(json.get("provider_surfaces").is_none());
     }
 }
 

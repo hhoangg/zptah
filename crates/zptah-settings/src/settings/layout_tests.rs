@@ -140,82 +140,24 @@ fn skills_document_has_its_own_full_height_pane_and_compact_actions(cx: &mut Tes
 }
 
 #[gpui::test]
-fn each_provider_chooses_the_surface_its_new_sessions_open_in(cx: &mut TestAppContext) {
-    use monocode_core::{provider::Kind, surface::Surface};
+fn providers_have_no_session_surface_control(cx: &mut TestAppContext) {
+    use monocode_core::provider::Kind;
     let window = window(Section::Providers, cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
-    // Search lands on the first provider row.
     assert!(
         visual
             .debug_bounds("settings-row-session-surface")
-            .is_some()
+            .is_none()
     );
     for kind in Kind::ALL {
         for option in ["chat", "tui"] {
             let selector: &'static str = Box::leak(
                 format!("settings-session-surface-{}-{option}", kind.id()).into_boxed_str(),
             );
-            assert!(visual.debug_bounds(selector).is_some(), "{selector}");
+            assert!(visual.debug_bounds(selector).is_none(), "{selector}");
         }
     }
-    let prefs = |visual: &mut VisualTestContext| {
-        window
-            .update(visual, |view, _, _| view.prefs.provider_surfaces.clone())
-            .unwrap()
-    };
-    assert!(
-        prefs(visual).is_empty(),
-        "nothing is saved until one is picked"
-    );
-    let tui = visual
-        .debug_bounds("settings-session-surface-claude-tui")
-        .unwrap();
-    visual.simulate_click(tui.center(), Default::default());
-    visual.run_until_parked();
-    assert_eq!(prefs(visual).get("claude"), Some(&Surface::Tui));
-    assert_eq!(
-        prefs(visual).get("codex"),
-        None,
-        "other providers keep theirs"
-    );
-    let chat = visual
-        .debug_bounds("settings-session-surface-claude-chat")
-        .unwrap();
-    visual.simulate_click(chat.center(), Default::default());
-    visual.run_until_parked();
-    assert_eq!(prefs(visual).get("claude"), Some(&Surface::Chat));
-}
-
-#[gpui::test]
-fn the_surface_control_gives_way_to_a_hint_when_terminals_cannot_be_stored(
-    cx: &mut TestAppContext,
-) {
-    let window = window(Section::Providers, cx);
-    window
-        .update(cx, |view, _, cx| {
-            view.ctx.no_terminal_sessions = true;
-            cx.notify();
-        })
-        .unwrap();
-    let visual = &mut VisualTestContext::from_window(window.into(), cx);
-    visual.run_until_parked();
-    assert!(
-        visual
-            .debug_bounds("settings-session-surface-claude-tui")
-            .is_none()
-    );
-    assert!(
-        visual
-            .debug_bounds("settings-session-surface-claude-chat")
-            .is_none()
-    );
-    // The row stays, so search still finds it and shows why.
-    assert!(
-        visual
-            .debug_bounds("settings-row-session-surface")
-            .is_some()
-    );
 }
 
 fn tree(path: &str, branch: Option<&str>, locked: bool) -> data::Tree {
@@ -232,7 +174,7 @@ fn tree(path: &str, branch: Option<&str>, locked: bool) -> data::Tree {
 }
 
 fn worktree_window(cx: &mut TestAppContext) -> WindowHandle<SettingsView> {
-    let window = window(Section::Worktrees, cx);
+    let window = window(Section::Projects, cx);
     window
         .update(cx, |view, _, cx| {
             view.selected_project = "/repo".into();
@@ -301,7 +243,7 @@ fn selection_follows_the_discovered_worktrees(cx: &mut TestAppContext) {
             view.prune_selected_trees();
             assert_eq!(view.selected_trees.len(), 1);
             assert!(view.selected_trees.contains("/wt/a"));
-            view.select_section(Section::Archive, cx);
+            view.select_section(Section::Keybindings, cx);
             assert!(view.selected_trees.is_empty());
         })
         .unwrap();
@@ -502,13 +444,13 @@ fn a_running_delete_blocks_leaving_the_section(cx: &mut TestAppContext) {
             assert!(!view.delete_in_flight(), "open but not started");
             view.submit_management(cx);
             assert!(view.delete_in_flight());
-            view.select_section(Section::Archive, cx);
-            assert_eq!(view.section, Section::Worktrees);
+            view.select_section(Section::Keybindings, cx);
+            assert_eq!(view.section, Section::Projects);
             assert!(view.management.is_some());
             view.management_finished(Ok(()), Some("/wt/a"), cx);
             assert!(!view.delete_in_flight());
-            view.select_section(Section::Archive, cx);
-            assert_eq!(view.section, Section::Archive);
+            view.select_section(Section::Keybindings, cx);
+            assert_eq!(view.section, Section::Keybindings);
         })
         .unwrap();
 }
@@ -575,7 +517,7 @@ fn cloud_window(cx: &mut TestAppContext) -> WindowHandle<SettingsView> {
     window
         .update(cx, |view, _, cx| {
             view.selected_project = "/work/app".into();
-            view.select_section(Section::Cloud, cx);
+            view.select_section(Section::Remote, cx);
         })
         .unwrap();
     cx.run_until_parked();
@@ -813,11 +755,11 @@ fn the_cloud_page_has_a_refresh_button_and_stays_when_preferences_change(cx: &mu
         .unwrap();
     window
         .update(visual, |view, _, cx| {
-            assert_eq!(view.section, Section::Cloud);
+            assert_eq!(view.section, Section::Remote);
             view.set_preferences(&Preferences::default(), cx);
             assert_eq!(
                 view.section,
-                Section::Cloud,
+                Section::Remote,
                 "the page has no flag any more"
             );
         })
@@ -876,4 +818,141 @@ fn the_default_badge_follows_the_account_chosen_with_the_pin_button(cx: &mut Tes
     // The CLI login can be made the default again.
     assert!(has(visual, pin(DEFAULT)));
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The top of a reveal target, so a test can check where a card sits.
+fn target_top(view: &SettingsView, id: &str) -> Option<gpui::Pixels> {
+    view.targets
+        .borrow()
+        .get(id)
+        .and_then(|slot| slot.get())
+        .map(|bounds| bounds.top())
+}
+
+#[gpui::test]
+fn projects_lists_settings_worktrees_and_archive_and_opens_project_settings(
+    cx: &mut TestAppContext,
+) {
+    let window = window(Section::Projects, cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    window
+        .update(visual, |view, _, cx| {
+            let log = opened.clone();
+            cx.subscribe(&cx.entity(), move |_, _, event: &SettingsEvent, _| {
+                if let SettingsEvent::OpenProjectSettings(path) = event {
+                    log.borrow_mut().push(path.clone());
+                }
+            })
+            .detach();
+            view.ctx.projects = vec![
+                ("/work/zptah".into(), "zptah".into()),
+                ("/work/web".into(), "web".into()),
+            ];
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    window
+        .update(visual, |view, _, _| {
+            // The cards, in order, and the ids the old pages' links land on.
+            let top = |id: &str| target_top(view, id).unwrap_or_else(|| panic!("no target {id}"));
+            assert!(top("project-settings") < top("worktrees"));
+            assert!(top("worktrees") < top("archive"));
+            assert!(top("archive") <= top("show-archived"));
+            top("project-worktrees");
+        })
+        .unwrap();
+    let second = visual.debug_bounds("open-project-settings-1").unwrap();
+    visual.simulate_click(second.center(), Default::default());
+    visual.run_until_parked();
+    assert_eq!(opened.borrow().as_slice(), ["/work/web"]);
+    // The old page ids resolve to the cards and the page does not offer them as pages.
+    for (old, row) in [("archive", "archive"), ("worktrees", "worktrees")] {
+        let found = Section::resolve(old).unwrap();
+        assert_eq!(found.section, Section::Projects);
+        assert_eq!(found.row.as_deref(), Some(row));
+    }
+}
+
+#[gpui::test]
+fn advanced_holds_the_experimental_rows_and_no_empty_cards(cx: &mut TestAppContext) {
+    let window = window(Section::Advanced, cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    window
+        .update(visual, |view, _, _| {
+            let top = |id: &str| target_top(view, id).unwrap_or_else(|| panic!("no target {id}"));
+            for id in [
+                "claude-entrypoint",
+                "claude-hooks",
+                "idle-agents",
+                "claude-hooks-list",
+            ] {
+                top(id);
+            }
+            // Experimental: Identify as zptah, hooks, idle agents; then the hooks list.
+            assert!(top("experimental") <= top("claude-entrypoint"));
+            assert!(top("claude-entrypoint") < top("claude-hooks"));
+            assert!(top("claude-hooks") < top("idle-agents"));
+            assert!(top("idle-agents") < top("claude-hooks-list"));
+            // The test platform is not Wayland and has no Monoptah data.
+            assert!(target_top(view, "platform").is_none());
+            assert!(target_top(view, "wayland-window-decorations").is_none());
+            assert!(target_top(view, "import").is_none());
+        })
+        .unwrap();
+    // The rows left their old pages (a row is drawn, and has bounds, only on the open page).
+    assert!(
+        visual
+            .debug_bounds("settings-row-claude-entrypoint")
+            .is_some()
+    );
+    for section in [Section::Providers, Section::Appearance] {
+        window
+            .update(visual, |view, _, cx| view.select_section(section, cx))
+            .unwrap();
+        visual.run_until_parked();
+        for id in [
+            "claude-entrypoint",
+            "claude-hooks",
+            "idle-agents",
+            "wayland-window-decorations",
+        ] {
+            let selector: &'static str = Box::leak(format!("settings-row-{id}").into_boxed_str());
+            assert!(
+                visual.debug_bounds(selector).is_none(),
+                "{id} on {section:?}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn project_notifications_are_on_general_and_integrations_lists_the_sources(
+    cx: &mut TestAppContext,
+) {
+    let window = window(Section::General, cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    window
+        .update(visual, |view, _, _| {
+            let notifications = target_top(view, "notifications").unwrap();
+            let project = target_top(view, "project-notifications").unwrap();
+            assert!(notifications < project);
+            assert!(project < target_top(view, "update").unwrap());
+        })
+        .unwrap();
+    window
+        .update(visual, |view, _, cx| {
+            view.select_section(Section::Integrations, cx)
+        })
+        .unwrap();
+    visual.run_until_parked();
+    window
+        .update(visual, |view, _, _| {
+            for id in ["github", "gitlab", "jira", "clickup", "linear"] {
+                assert!(target_top(view, id).is_some(), "{id}");
+            }
+        })
+        .unwrap();
+    assert!(visual.debug_bounds("connect-gitlab").is_some());
 }

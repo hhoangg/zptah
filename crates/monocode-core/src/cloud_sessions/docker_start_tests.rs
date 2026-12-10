@@ -200,7 +200,7 @@ impl SbxRunner for Sbx {
                     CreateMode::Refused => out(false, "", "error: quota exceeded"),
                     CreateMode::Flaky => out(false, "", "error: internal server error"),
                     CreateMode::AccountRevoked => Err(
-                        "Docker account alice: token revoked or expired. Replace it in Settings > Cloud."
+                        "Docker account alice: token revoked or expired. Replace it in Settings > Remote."
                             .into(),
                     ),
                     CreateMode::TemplateMissing => {
@@ -4441,7 +4441,7 @@ mod docker_accounts {
         let error = result.unwrap_err();
         assert!(
             error.starts_with(
-                "Docker Sandboxes did not accept this Docker account's token. Replace it in Settings > Cloud."
+                "Docker Sandboxes did not accept this Docker account's token. Replace it in Settings > Remote."
             ),
             "{error}"
         );
@@ -4697,7 +4697,7 @@ mod docker_accounts {
         let error = begin_as(&fx, Some(&a)).unwrap_err();
         assert_eq!(
             error,
-            "Docker account alice: token revoked or expired. Replace it in Settings > Cloud."
+            "Docker account alice: token revoked or expired. Replace it in Settings > Remote."
         );
         assert!(!error.contains("sbx login"));
         assert_eq!(fx.sbx.count("create"), 0);
@@ -4894,7 +4894,7 @@ mod docker_accounts {
         let error = begin_as(&fx, Some(&a)).unwrap_err();
         assert_eq!(
             error,
-            "Docker account alice: token revoked or expired. Replace it in Settings > Cloud."
+            "Docker account alice: token revoked or expired. Replace it in Settings > Remote."
         );
         // No follow-up lookup after the failed create (only diagnose asked `ls`).
         assert_eq!(fx.sbx.count("ls"), 1);
@@ -5127,7 +5127,7 @@ mod docker_accounts {
             .unwrap();
         installed.accounts.remove(&a).unwrap();
         let expected = format!(
-            "Sandbox {name} was created with Docker account alice, which was removed. Add a token for alice again in Settings > Cloud."
+            "Sandbox {name} was created with Docker account alice, which was removed. Add a token for alice again in Settings > Remote."
         );
         // The account cannot be used to ask whether the sandbox exists, so it is unknown: the
         // session is deleted locally and the Host delete queued, but the sandbox itself is

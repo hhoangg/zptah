@@ -278,7 +278,7 @@ impl Monos {
                     .get(&desktop)
                     .map_or_else(String::new, |l| machine_label(&l.name));
                 Some(format!(
-                    "Linked {name}. Confirm this desktop in {name}'s Settings > Connections > Desktop peers, comparing the fingerprints, before the link works."
+                    "Linked {name}. Confirm this desktop in {name}'s Settings > Devices > Desktop peers, comparing the fingerprints, before the link works."
                 ))
             }
             None => sync.notice.clone().or_else(|| {
@@ -1118,7 +1118,7 @@ impl Monos {
             self.peer_audit_read(&desktop, "noCapability", cx);
             return self.finish_call(
                 call,
-                Err("That desktop does not allow session reads. Its owner can switch on Allow session reads for this desktop in Settings > Connections > Desktop peers".into()),
+                Err("That desktop does not allow session reads. Its owner can switch on Allow session reads for this desktop in Settings > Devices > Desktop peers".into()),
                 cx,
             );
         }

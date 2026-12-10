@@ -97,7 +97,7 @@ pub struct OpenWorkflowSession(pub i64);
 pub struct OpenWorkflowTerminal(pub String);
 /// "Ask Mono to build a workflow" picked a Mono (its id): open it and start the sentence.
 pub struct AskMonoForWorkflow(pub String);
-/// The event inspector's Connect link: open Settings > Inbox.
+/// The event inspector's Connect link: open Settings > Integrations.
 pub struct OpenInboxSettings;
 /// The event inspector is shown and does not know yet which sources are connected: the shell
 /// starts the Inbox, whose connections and items it then pushes in.

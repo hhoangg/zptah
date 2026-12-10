@@ -217,7 +217,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::surface_tests::{all_terminal, assert_chat, known, since};
+    use crate::shell::surface_tests::{assert_chat, known, since};
     use gpui::TestAppContext;
 
     #[gpui::test]
@@ -225,7 +225,6 @@ mod tests {
         let (window, _, _) = crate::shell::tests::window(cx);
         let before = window
             .update(cx, |shell, window, cx| {
-                all_terminal(shell);
                 let before = known(shell);
                 // An empty prompt: the launch makes its session but sends nothing.
                 shell.launch_quick_composer(

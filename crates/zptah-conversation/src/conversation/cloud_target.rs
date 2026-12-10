@@ -237,7 +237,7 @@ pub struct OpenExistingInstance {
     pub backend: DefaultBackend,
 }
 impl EventEmitter<OpenExistingInstance> for Conversation {}
-/// Emitted by the "Claude setup" row to open Settings > Cloud.
+/// Emitted by the "Claude setup" row to open Settings > Remote.
 pub struct OpenCloudSettings;
 impl EventEmitter<OpenCloudSettings> for Conversation {}
 impl EventEmitter<CreateCloudSession> for Conversation {}

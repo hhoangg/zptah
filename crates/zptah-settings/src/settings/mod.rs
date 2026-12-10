@@ -42,7 +42,7 @@ use gpui::{
 };
 use std::{cell::RefCell, collections::HashMap, time::Duration};
 
-/// A session the Archive page lists.
+/// A session the Archive card of Projects lists.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ArchivedSession {
     pub id: i64,
@@ -61,16 +61,13 @@ pub struct SettingsContext {
     pub monos: Vec<MonoSetting>,
     pub classic: bool,
     pub new_layout_boxy: bool,
-    /// The database cannot store a terminal session (a desktop database without
-    /// a `surface` column), so every provider's sessions open as a chat.
-    pub no_terminal_sessions: bool,
     /// The selected project, or empty outside one.
     pub cwd: String,
     pub project_label: String,
     pub archived: Vec<ArchivedSession>,
     /// Projects archived from the rail, as (path, label).
     pub archived_projects: Vec<(String, String)>,
-    /// Projects the Worktrees, Providers and Inbox pages offer.
+    /// Projects the Projects, Providers and MCP pages offer.
     pub projects: Vec<(String, String)>,
     pub sessions: Vec<(i64, String, bool)>,
     pub quick_error: Option<String>,
@@ -110,7 +107,6 @@ impl PartialEq for SettingsContext {
             && self.monos == other.monos
             && self.classic == other.classic
             && self.new_layout_boxy == other.new_layout_boxy
-            && self.no_terminal_sessions == other.no_terminal_sessions
             && self.cwd == other.cwd
             && self.project_label == other.project_label
             && self.archived == other.archived
@@ -135,13 +131,15 @@ impl PartialEq for SettingsContext {
 }
 pub enum SettingsEvent {
     WhatsNew,
-    /// "Reset position" on the Agent Dock page: the shell resets the display the dock is on.
+    /// "Reset position" on the Agent Dock card: the shell resets the display the dock is on.
     ResetDockPosition,
-    /// Restart the app, so it opens the data the Import page copied in.
+    /// Restart the app, so it opens the data the Import card copied in.
     RestartApp,
     CheckAppUpdates,
     CheckHarnessUpdates,
     ManageInboxProvider(String),
+    /// A row of Projects: open the Project settings dialog of this project path.
+    OpenProjectSettings(String),
     /// General's Work day starts at, in minutes after midnight.
     TodayRollover(u32),
     Changed(Box<Preferences>),
@@ -384,7 +382,7 @@ pub struct SettingsView {
     recorder_focus: FocusHandle,
     recording_error: Option<String>,
     management: Option<management::Editor>,
-    /// Worktree paths ticked for bulk delete on the Worktrees page.
+    /// Worktree paths ticked for bulk delete in the Worktrees card.
     selected_trees: std::collections::HashSet<String>,
     management_generation: u64,
     binary_anchors: RefCell<HashMap<monocode_core::provider::Kind, AnchorSlot>>,
@@ -495,7 +493,11 @@ impl SettingsView {
                 cx.notify();
             }),
             cx.subscribe(&search, |this, _, _: &input::Submitted, cx| {
-                let results = model::search(&this.search_query, cx.compositor_name());
+                let results = model::search(
+                    &this.search_query,
+                    cx.compositor_name(),
+                    this.import.visible(),
+                );
                 if let Some(result) = results.get(this.search_active).cloned() {
                     this.go(result, cx);
                 }
@@ -626,7 +628,7 @@ impl SettingsView {
                 }
             });
         }
-        if self.section == Section::Cloud {
+        if self.section == Section::Remote {
             self.refresh_cloud(cx);
         }
         self.refresh_discovery(cx);
@@ -729,7 +731,7 @@ impl SettingsView {
             if let Some(center) = crate::accounts::get(cx) {
                 center.update(cx, |center, _| center.hide_emails());
             }
-            if self.section == Section::Cloud {
+            if self.section == Section::Remote {
                 self.leave_cloud(cx);
             }
             // An import dialog does not keep running on a page that is not shown.
@@ -751,7 +753,7 @@ impl SettingsView {
             if section == Section::Mcp {
                 self.refresh_mcp_health(cx);
             }
-            if section == Section::Cloud {
+            if section == Section::Remote {
                 self.refresh_cloud(cx);
             }
             self.select_open = None;
@@ -832,6 +834,14 @@ impl SettingsView {
         self.search
             .update(cx, |input, cx| input.set_text(String::new(), cx));
         self.reveal_setting(result.setting.map(str::to_owned), cx);
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn revealed_row(&self) -> Option<&str> {
+        self.revealed.as_deref()
+    }
+    /// Land on a row of the current page, from a link or a command rather than a search result.
+    pub fn show_row(&mut self, row: &str, cx: &mut Context<Self>) {
+        self.reveal_setting(Some(row.to_owned()), cx);
     }
     /// Scroll to a row or group and flash it for 1.8s.
     fn reveal_setting(&mut self, setting: Option<String>, cx: &mut Context<Self>) {
@@ -985,7 +995,12 @@ impl SettingsView {
         if self.search_query.trim().is_empty() {
             return false;
         }
-        let count = model::search(&self.search_query, cx.compositor_name()).len();
+        let count = model::search(
+            &self.search_query,
+            cx.compositor_name(),
+            self.import.visible(),
+        )
+        .len();
         let last = count.saturating_sub(1);
         self.search_active = self.search_active.saturating_add_signed(delta).min(last);
         cx.notify();
@@ -1001,7 +1016,7 @@ impl SettingsView {
         )
     }
 
-    /// Whether the rail lists Import from Monoptah.
+    /// Whether Advanced shows the Import from Monoptah card.
     pub fn import_visible(&self) -> bool {
         self.import.visible()
     }
@@ -1009,7 +1024,11 @@ impl SettingsView {
     /// The settings search: atop the settings nav, or in the header while
     /// the nav is collapsed.
     pub fn search_field(&mut self, in_nav: bool, cx: &mut Context<Self>) -> AnyElement {
-        let results = model::search(&self.search_query, cx.compositor_name());
+        let results = model::search(
+            &self.search_query,
+            cx.compositor_name(),
+            self.import.visible(),
+        );
         let open = !self.search_query.trim().is_empty();
         let weak = cx.weak_entity();
         if self.search_in_nav != Some(in_nav) {
@@ -1209,7 +1228,6 @@ pub fn nav(
     select: impl Fn(Section, &mut Window, &mut App) + Clone + 'static,
     back: impl Fn(&mut Window, &mut App) + 'static,
     web_waiting: usize,
-    import_visible: bool,
 ) -> AnyElement {
     let row = |id: SharedString, label: &'static str, path: &'static str, active: bool| {
         div()
@@ -1298,48 +1316,32 @@ pub fn nav(
                                 .text_color(content(0.35))
                                 .child(*group),
                         )
-                        .children(
-                            sections
-                                .iter()
-                                .copied()
-                                .chain((*group == "Agents").then_some(Section::Cloud))
-                                .chain(
-                                    (*group == "Agents"
-                                        && crate::prefs::dock::window_layer_supported())
-                                    .then_some(Section::AgentDock),
+                        .children(sections.iter().copied().map(|item| {
+                            let select = select.clone();
+                            row(
+                                format!("settings-nav-{}", item.id()).into(),
+                                item.label(),
+                                item.icon(),
+                                item == section,
+                            )
+                            .when(item == Section::Devices && web_waiting > 0, |d| {
+                                d.child(
+                                    div()
+                                        .id("settings-nav-devices-badge")
+                                        .debug_selector(|| "settings-nav-devices-badge".into())
+                                        .aria_label(format!("{web_waiting} waiting"))
+                                        .flex_shrink_0()
+                                        .rounded_full()
+                                        .bg(accent_color())
+                                        .px(px(6.))
+                                        .text_size(px(11.))
+                                        .line_height(px(16.))
+                                        .text_color(gpui::white())
+                                        .child(web_waiting.to_string()),
                                 )
-                                .chain(
-                                    (*group == "App" && import_visible).then_some(Section::Import),
-                                )
-                                .map(|item| {
-                                    let select = select.clone();
-                                    row(
-                                        format!("settings-nav-{}", item.id()).into(),
-                                        item.label(),
-                                        item.icon(),
-                                        item == section,
-                                    )
-                                    .when(item == Section::Connections && web_waiting > 0, |d| {
-                                        d.child(
-                                            div()
-                                                .id("settings-nav-connections-badge")
-                                                .debug_selector(|| {
-                                                    "settings-nav-connections-badge".into()
-                                                })
-                                                .aria_label(format!("{web_waiting} waiting"))
-                                                .flex_shrink_0()
-                                                .rounded_full()
-                                                .bg(accent_color())
-                                                .px(px(6.))
-                                                .text_size(px(11.))
-                                                .line_height(px(16.))
-                                                .text_color(gpui::white())
-                                                .child(web_waiting.to_string()),
-                                        )
-                                    })
-                                    .on_click(move |_, window, cx| select(item, window, cx))
-                                }),
-                        )
+                            })
+                            .on_click(move |_, window, cx| select(item, window, cx))
+                        }))
                 }))
                 .into_any_element(),
         )
