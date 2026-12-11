@@ -8,14 +8,8 @@ use monocode_core::mono::browser::{BrowserLevel, MonoBrowser, MonoBrowserStore};
 use serde_json::json;
 use std::sync::Arc;
 
-const NONE: Grant = Grant {
-    setup_allowed: false,
-    ticket: false,
-};
-const BOTH: Grant = Grant {
-    setup_allowed: true,
-    ticket: true,
-};
+const NONE: Grant = Grant { ticket: false };
+const BOTH: Grant = Grant { ticket: true };
 
 #[gpui::test]
 fn a_remote_browser_change_is_checked_saved_and_logged(cx: &mut TestAppContext) {
@@ -65,16 +59,16 @@ fn a_remote_browser_change_is_checked_saved_and_logged(cx: &mut TestAppContext) 
             m.mobile_browser_update(&id, &params, grant, "iPhone", cx)
         })
     };
-    // Raising without the toggle and ticket is refused and nothing changes.
+    // Raising without a ticket is refused and nothing changes.
     assert_eq!(
         update(
             json!({"monoId": id, "enabled": true, "profileId": "default"}),
             NONE,
             cx
         ),
-        Err(Refusal::SetupOff)
+        Err(Refusal::TicketRequired)
     );
-    // An unknown profile is refused even with both.
+    // An unknown profile is refused even with a ticket.
     assert_eq!(
         update(
             json!({"monoId": id, "enabled": true, "profileId": "nope"}),

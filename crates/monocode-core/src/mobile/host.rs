@@ -596,10 +596,24 @@ enum Locked {
     /// `mono.reset` of a web device: forwarded to the app once the server has
     /// accepted its passkey ticket (checked with no lock held).
     MonoReset(Box<Device>),
-    /// `mono.browserUpdate` of a web device that carries a passkey ticket:
+    /// `mono.browserUpdate` (a raise) or `session.configure` (Full access on a
+    /// Mono's chat) of a web device that carries a passkey ticket:
     /// forwarded once the server accepted it (checked with no lock held), with
     /// [`crate::mono::browser::web_setup::TICKET_VERIFIED`] set.
     MonoBrowser(Box<Device>),
+}
+
+/// The Mono a raise ticket is spent on: `monoId` of a browser update, or the
+/// id in `conversationId: mono:<id>` of a Full access `session.configure`.
+fn ticket_mono(params: &Value) -> &str {
+    params["monoId"]
+        .as_str()
+        .or_else(|| {
+            params["conversationId"]
+                .as_str()
+                .and_then(|id| id.strip_prefix("mono:"))
+        })
+        .unwrap_or_default()
 }
 
 /// Says whether the server accepted a selection ticket: `(server device id,
@@ -1280,9 +1294,10 @@ impl MobileHost {
         if !params.is_object() {
             return Err("Invalid mobile parameters".into());
         }
-        // Only the host says a browser setup ticket was verified: a device's
-        // own copy of the flag is dropped before anything reads the call.
-        if method == "mono.browserUpdate" {
+        // Only the host says a passkey ticket was verified (a browser raise,
+        // Full access on a Mono's chat): a device's own copy of the flag is
+        // dropped before anything reads the call.
+        if matches!(method, "mono.browserUpdate" | "session.configure") {
             if let Some(map) = params.as_object_mut() {
                 map.remove(crate::mono::browser::web_setup::TICKET_VERIFIED);
             }
@@ -1415,10 +1430,15 @@ impl MobileHost {
                     // with no lock held.
                     break 'locked Locked::MonoReset(Box::new(device));
                 }
-                "mono.browserUpdate" if params.get("ticket").is_some() => {
-                    // A ticket is only ever spent while the desktop allows
-                    // browser setup from the web, and only by a web device.
-                    if via != DeviceKind::Web || !policy::flags().remote_browser_setup {
+                "mono.browserUpdate" | "session.configure" if params.get("ticket").is_some() => {
+                    // A ticket is only ever spent by a web device: a raise of a
+                    // Mono's browser, or Full access on a Mono's own chat.
+                    let mono_full_access = method == "session.configure"
+                        && policy::classify(method, &params)
+                            == Some(policy::Access::MonoFullAccess);
+                    if via != DeviceKind::Web
+                        || (method == "session.configure" && !mono_full_access)
+                    {
                         let denial = policy::Denial::new(policy::Code::Disabled);
                         mark_denied(audited, &denial);
                         return Err(denial.into());
@@ -2040,9 +2060,10 @@ impl MobileHost {
     }
 
     /// The passkey gate of a web `mono.browserUpdate` that raises a Mono's
-    /// browser settings: the same rules as [`Self::verify_mono_reset`], with a
-    /// ticket of its own kind (a reset ticket is never accepted here). The
-    /// desktop's toggle is read again after the server answered.
+    /// browser settings, or of a `session.configure` that sets a Mono's chat to
+    /// Full access: the same rules as [`Self::verify_mono_reset`], with a
+    /// ticket of its own kind bound to the Mono (a reset ticket is never
+    /// accepted here). No desktop opt-in is read: the passkey is the gate.
     async fn verify_mono_browser(
         &self,
         device: &Device,
@@ -2050,9 +2071,7 @@ impl MobileHost {
         method: &str,
         params: &Value,
     ) -> Result<DeviceContext, Failure> {
-        let named: String = params["monoId"]
-            .as_str()
-            .unwrap_or_default()
+        let named: String = ticket_mono(params)
             .chars()
             .take(64)
             .collect();
@@ -2069,7 +2088,7 @@ impl MobileHost {
             .filter(|ticket| !ticket.is_empty() && ticket.len() <= 4096)
             .ok_or_else(|| refuse("no ticket"))?
             .to_owned();
-        let mono_id = params["monoId"].as_str().unwrap_or_default().to_owned();
+        let mono_id = ticket_mono(params).to_owned();
         let server_id = device
             .server_device_id
             .clone()
@@ -2082,9 +2101,6 @@ impl MobileHost {
         .unwrap_or(TicketCheck::Unreachable);
         if !check.accepted() {
             return Err(refuse(check.reason()));
-        }
-        if !policy::flags().remote_browser_setup {
-            return Err(policy::Code::Disabled.failure());
         }
         let inner = self.inner.lock().map_err(unavailable)?;
         check_enabled(&inner, DeviceKind::Web)?;
@@ -4916,28 +4932,9 @@ mod tests {
         json!({"version":VERSION,"id":"b","method":"mono.browserUpdate","params":params})
     }
 
-    /// Sets "Allow browser setup from the web" for one test and puts the
-    /// earlier toggles back when dropped.
-    struct BrowserSetup(policy::PolicyFlags);
-    impl BrowserSetup {
-        fn set(on: bool) -> Self {
-            let before = policy::flags();
-            policy::set_flags(policy::PolicyFlags {
-                remote_browser_setup: on,
-                ..before
-            });
-            Self(before)
-        }
-    }
-    impl Drop for BrowserSetup {
-        fn drop(&mut self) {
-            policy::set_flags(self.0);
-        }
-    }
-
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
-    async fn a_web_browser_raise_needs_the_toggle_and_an_accepted_browser_ticket() {
+    async fn a_web_browser_raise_needs_an_accepted_browser_ticket_and_no_desktop_opt_in() {
         let _serial = policy::TEST_SETTINGS_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -4963,17 +4960,6 @@ mod tests {
         host.set_mono_reset_ticket_verifier(|_, _, _| panic!("not a reset"));
         let raise = json!({"monoId": "m1", "enabled": true, "ticket": "fake-ticket"});
 
-        // The toggle is off: the ticket is not even spent.
-        let toggle = BrowserSetup::set(false);
-        let failure = host
-            .handle_web("web-control", browser_call(raise.clone()))
-            .await
-            .unwrap_err();
-        assert_eq!(failure.code.as_deref(), Some("disabled"));
-        assert!(seen.lock().unwrap().is_empty());
-        drop(toggle);
-
-        let _toggle = BrowserSetup::set(true);
         // A read-only device never gets as far as the ticket.
         let failure = host
             .handle_web("web-read", browser_call(raise.clone()))
@@ -5064,7 +5050,7 @@ mod tests {
 
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
-    async fn a_browser_ticket_accepted_while_the_toggle_goes_off_changes_nothing() {
+    async fn full_access_on_a_mono_chat_needs_a_web_passkey_ticket_for_that_mono() {
         let _serial = policy::TEST_SETTINGS_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -5073,25 +5059,59 @@ mod tests {
         let mut control = web_row("wc", "web-control");
         control.permission = Permission::Control;
         host.add_device_for_test(control);
-        let _toggle = BrowserSetup::set(true);
-        // The server accepts (and spends) the ticket, and the user turns the switch off at the
-        // computer while that call is on its way.
-        host.set_mono_browser_ticket_verifier(|_, _, _| {
-            policy::set_flags(policy::PolicyFlags {
-                remote_browser_setup: false,
-                ..policy::flags()
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        {
+            let seen = seen.clone();
+            host.set_mono_browser_ticket_verifier(move |_, _, mono| {
+                seen.lock().unwrap().push(mono);
+                TicketCheck::Accepted
             });
-            TicketCheck::Accepted
-        });
+        }
+        let configure = |params: Value| {
+            json!({"version":VERSION,"id":"c","method":"session.configure","params":params})
+        };
+        // Full access on a session (not a Mono's chat): refused, the ticket is not spent.
         let failure = host
             .handle_web(
                 "web-control",
-                browser_call(json!({"monoId": "m1", "enabled": true, "ticket": "t"})),
+                configure(json!({"conversationId": "s1", "runtimeMode": "full-access",
+                    "confirmFullAccess": true, "ticket": "t"})),
             )
             .await
             .unwrap_err();
         assert_eq!(failure.code.as_deref(), Some("disabled"));
+        // A device's own `ticketVerified` is dropped: no ticket, no Full access.
+        let failure = host
+            .handle_web(
+                "web-control",
+                configure(json!({"conversationId": "mono:m1", "runtimeMode": "full-access",
+                    "confirmFullAccess": true, "ticketVerified": true})),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(failure.code.as_deref(), Some("fresh_required"));
+        assert!(seen.lock().unwrap().is_empty());
         assert!(events.try_recv().is_err(), "nothing reached the app");
+        // The ticket is checked for the Mono the chat belongs to, and the app gets the call
+        // verified, without the ticket.
+        let answering = tokio::spawn(async move {
+            let Ok(Event::Request(request)) = events.recv().await else {
+                panic!("expected a request");
+            };
+            assert_eq!(request.method, "session.configure");
+            assert_eq!(request.params["ticketVerified"], true);
+            assert!(request.params.get("ticket").is_none());
+            request.reply(Ok(Value::Null));
+        });
+        host.handle_web(
+            "web-control",
+            configure(json!({"conversationId": "mono:m1", "runtimeMode": "full-access",
+                "confirmFullAccess": true, "ticket": "t"})),
+        )
+        .await
+        .unwrap();
+        answering.await.unwrap();
+        assert_eq!(*seen.lock().unwrap(), ["m1"]);
         std::fs::remove_dir_all(host.path.parent().unwrap()).unwrap();
     }
 

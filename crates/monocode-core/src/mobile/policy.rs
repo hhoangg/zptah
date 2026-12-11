@@ -89,12 +89,10 @@ pub struct PolicyFlags {
     /// "Show message content in notifications": web pushes carry the session
     /// or Mono name and a short preview. Off sends the generic text. Default on.
     pub show_push_content: bool,
-    /// "Allow browser setup from the web": a web device with Control may turn a Mono's browser
-    /// on or raise it (profile, trust level, origins), each time with a fresh passkey ticket
-    /// (`mono::browser::web_setup`). Off by default. Lowering never needs it. Left out of the file
-    /// while off, so an earlier file is unchanged.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub remote_browser_setup: bool,
+    // "Allow browser setup from the web" (`remoteBrowserSetup`) was retired: a web device with
+    // Control raises a Mono's browser and its Full access with a passkey ticket alone (security.md
+    // "Mono browser setup"). An earlier file that still has the key reads fine (unknown keys are
+    // ignored) and the next save leaves it out.
 }
 
 impl Default for PolicyFlags {
@@ -104,7 +102,6 @@ impl Default for PolicyFlags {
             remote_cloud_start: false,
             remote_approvals: false,
             show_push_content: true,
-            remote_browser_setup: false,
         }
     }
 }
@@ -151,7 +148,6 @@ static SETTINGS: RwLock<PolicySettings> = RwLock::new(PolicySettings {
         remote_cloud_start: false,
         remote_approvals: false,
         show_push_content: true,
-        remote_browser_setup: false,
     },
     deny_patterns: BTreeMap::new(),
     terminal_devices: BTreeSet::new(),
@@ -447,6 +443,8 @@ pub const METHODS: &[Entry] = &[
     // CPU, memory, load and the heavy processes of this desktop's sessions (executable names only, never arguments), cut to
     // the sessions of the device's selection. Read only: nothing can be stopped from a device.
     app("host.health", Class::Read),
+    // Control. `runtimeMode: full-access` is refused for every remote device, except on a Mono's
+    // own chat (`conversationId: mono:<id>`) from a web device: see `Access::MonoFullAccess`.
     app("session.configure", Class::Control),
     app("project.changes", Class::Read),
     app("project.worktrees", Class::Read),
@@ -496,8 +494,8 @@ pub const METHODS: &[Entry] = &[
     app("mono.answerBrowserApproval", Class::Control),
     // A Mono's browser settings from a web device (`mono::browser::web_setup`). Both are Control:
     // reading lists the desktop's Ardia profiles (ids and names only). An update that lowers is
-    // allowed with Control alone; one that raises also needs the desktop's "Allow browser setup
-    // from the web" and a fresh passkey ticket the host checks before the app sees the call.
+    // allowed with Control alone; one that raises (a web device only) also needs a fresh passkey
+    // ticket the host checks before the app sees the call. No desktop opt-in is needed.
     app("mono.browserSettings", Class::Control),
     app("mono.browserUpdate", Class::Control),
     // The Chief (a Mono that commands sessions). Reading its profile and proposals is a read. Edit and cancel are
@@ -565,6 +563,11 @@ pub enum Access {
     DeniedForWebUnless(Toggle),
     /// Denied for every remote device, phones included.
     DeniedForRemote,
+    /// Full access on a Mono's own chat (`session.configure` with `runtimeMode: full-access` and
+    /// `conversationId: mono:<id>`): a web device with Control, the warning confirmed
+    /// (`confirmFullAccess`) and a passkey ticket the host verifies before the app sees the call.
+    /// Phones never get it: they have no passkey.
+    MonoFullAccess,
     /// Answered `unsupported` on the web transport.
     UnsupportedWeb,
 }
@@ -576,6 +579,39 @@ pub fn entry(method: &str) -> Option<&'static Entry> {
 
 fn full_access(params: &Value) -> bool {
     params["runtimeMode"] == "full-access"
+}
+
+/// Whether the call names a Mono's own chat (`mono:<id>`, a non-empty id).
+fn names_a_mono(params: &Value) -> bool {
+    params["conversationId"]
+        .as_str()
+        .and_then(|id| id.strip_prefix("mono:"))
+        .is_some_and(|id| !id.is_empty())
+}
+
+/// The host sets this on a call once the web server accepted (and consumed) its passkey ticket;
+/// a device's own copy is dropped before anything reads the call. The same key as a browser
+/// raise's ([`crate::mono::browser::web_setup::TICKET_VERIFIED`]).
+pub const TICKET_VERIFIED: &str = crate::mono::browser::web_setup::TICKET_VERIFIED;
+
+/// The gates of Full access on a Mono's chat from a remote device. A call that still carries its
+/// `ticket` passes here only so the host can check the ticket with no lock held: the host routes
+/// every such call to that check and only then sets [`TICKET_VERIFIED`] (and the app refuses Full
+/// access without it).
+fn mono_full_access_allowed(device: &DeviceContext, params: &Value) -> Result<(), Denial> {
+    if device.kind != DeviceKind::Web {
+        return Err(Denial::new(Code::Forbidden));
+    }
+    require_control(device)?;
+    if params["confirmFullAccess"] != true {
+        return Err(Denial::new(Code::Forbidden));
+    }
+    let verified = params[TICKET_VERIFIED] == true;
+    let ticket = params["ticket"].as_str().is_some_and(|t| !t.is_empty());
+    if !verified && !ticket {
+        return Err(Denial::new(Code::FreshRequired));
+    }
+    Ok(())
 }
 
 /// What `method` called with `params` needs, or `None` for an unknown method.
@@ -593,6 +629,9 @@ pub fn classify(method: &str, params: &Value) -> Option<Access> {
         Class::Terminal => Access::Terminal,
         Class::UnsupportedWeb => Access::UnsupportedWeb,
         Class::Control => match method {
+            "session.configure" if full_access(params) && names_a_mono(params) => {
+                Access::MonoFullAccess
+            }
             "session.configure" if full_access(params) => Access::DeniedForRemote,
             "cloud.moveToCloud" | "cloud.moveToLocal" | "cloud.cancelMove" => {
                 Access::ControlWith(vec![Toggle::RemoteCloudStart, Toggle::RemoteGitPush])
@@ -970,6 +1009,7 @@ pub fn authorize_full(
             require_control(device)?;
         }
         Access::DeniedForRemote => return Err(Denial::new(Code::Forbidden)),
+        Access::MonoFullAccess => mono_full_access_allowed(device, params)?,
         Access::UnsupportedWeb => {
             if web {
                 return Err(Denial::new(Code::Unsupported));
@@ -1179,13 +1219,16 @@ pub fn device_capabilities(flags: &PolicyFlags, device: &Device) -> Vec<String> 
             list.push("monoReset".to_owned());
         }
         // A Mono's browser settings: a Control device may read them and lower them (the remote
-        // kill-switch). Raising them is advertised only while the desktop's "Allow browser setup
-        // from the web" is on, and each raise still needs a fresh passkey ticket.
+        // kill-switch) and raise them (each raise needs a fresh passkey ticket). Full access on a
+        // Mono's chat is the same: a passkey ticket and the warning confirmed, no desktop opt-in.
         if device.permission == Permission::Control && !hidden("monoBrowser") {
             list.push("monoBrowser".to_owned());
-            if flags.remote_browser_setup && !hidden("monoBrowserSetup") {
+            if !hidden("monoBrowserSetup") {
                 list.push("monoBrowserSetup".to_owned());
             }
+        }
+        if device.permission == Permission::Control && !hidden("monoFullAccess") {
+            list.push("monoFullAccess".to_owned());
         }
     }
     if device.kind == DeviceKind::Web
@@ -1518,7 +1561,6 @@ mod tests {
         remote_cloud_start: true,
         remote_approvals: true,
         show_push_content: true,
-        remote_browser_setup: true,
     };
 
     fn code(result: Result<(), Denial>) -> Option<Code> {
@@ -2181,7 +2223,6 @@ mod tests {
             remote_cloud_start: cloud,
             remote_approvals: false,
             show_push_content: true,
-            remote_browser_setup: false,
         };
         assert_eq!(
             capabilities_with(&flags(false, true), false),
@@ -2689,17 +2730,82 @@ mod tests {
         assert!(!has(&phone, "monoReset") && !has(&phone, "monoEmoji"));
         assert!(has(&web_control, "visualControls") && has(&web_read, "visualControls"));
         assert!(!has(&phone, "visualControls"));
-        // Browser settings: read and lower with Control; raise only with the desktop's toggle on.
-        assert!(has(&web_control, "monoBrowser") && !has(&web_control, "monoBrowserSetup"));
-        assert!(!has(&web_read, "monoBrowser") && !has(&phone, "monoBrowser"));
-        let on = PolicyFlags {
-            remote_browser_setup: true,
-            ..PolicyFlags::default()
+        // Browser settings and a Mono's Full access: a web device with Control reads, lowers and
+        // raises them with the default flags (no desktop opt-in); a read-only device or a phone
+        // is never told it can.
+        for name in ["monoBrowser", "monoBrowserSetup", "monoFullAccess"] {
+            assert!(has(&web_control, name), "{name}");
+            assert!(!has(&web_read, name) && !has(&phone, name), "{name}");
+        }
+    }
+
+    /// A settings file written while "Allow browser setup from the web" existed still reads, with
+    /// every other toggle kept, and is saved without the retired key.
+    #[test]
+    fn a_file_with_the_retired_browser_setup_toggle_still_reads() {
+        let old = r#"{"remoteGitPush":true,"remoteBrowserSetup":true,"showPushContent":false}"#;
+        let read: PolicySettings = serde_json::from_str(old).unwrap();
+        assert!(read.flags.remote_git_push && !read.flags.show_push_content);
+        let saved = serde_json::to_string(&read).unwrap();
+        assert!(!saved.contains("remoteBrowserSetup"), "{saved}");
+    }
+
+    /// Full access on a Mono's own chat: only a web device with Control, the warning confirmed and
+    /// a passkey ticket (or the host's verified flag), and only for a Mono the device selected.
+    /// Any other conversation stays refused for every device.
+    #[test]
+    fn full_access_on_a_mono_chat_needs_web_control_the_warning_and_a_ticket() {
+        let flags = PolicyFlags::default();
+        let web = ctx(DeviceKind::Web, Permission::Control);
+        let call = |device: &DeviceContext, params: Value| {
+            code(authorize_full(device, "session.configure", &params, &flags, true, false))
         };
-        let caps = |device: &Device| device_capabilities(&on, device);
-        assert!(caps(&web_control).iter().any(|c| c == "monoBrowserSetup"));
-        assert!(!caps(&web_read).iter().any(|c| c == "monoBrowserSetup"));
-        assert!(!caps(&phone).iter().any(|c| c == "monoBrowserSetup"));
+        let full = |extra: Value| {
+            let mut params = json!({"conversationId": "mono:m1", "runtimeMode": "full-access"});
+            for (key, value) in extra.as_object().unwrap() {
+                params[key] = value.clone();
+            }
+            params
+        };
+        assert_eq!(call(&web, full(json!({"confirmFullAccess": true, "ticket": "t"}))), None);
+        assert_eq!(call(&web, full(json!({"confirmFullAccess": true, "ticketVerified": true}))), None);
+        assert_eq!(
+            call(&web, full(json!({"confirmFullAccess": true}))),
+            Some(Code::FreshRequired)
+        );
+        assert_eq!(call(&web, full(json!({"ticket": "t"}))), Some(Code::Forbidden));
+        let read = ctx(DeviceKind::Web, Permission::Read);
+        assert_eq!(
+            call(&read, full(json!({"confirmFullAccess": true, "ticket": "t"}))),
+            Some(Code::ReadOnly)
+        );
+        for kind in [DeviceKind::Phone, DeviceKind::Peer] {
+            let device = ctx(kind, Permission::Control);
+            assert_eq!(
+                call(&device, full(json!({"confirmFullAccess": true, "ticket": "t"}))),
+                Some(Code::Forbidden)
+            );
+        }
+        let mut narrowed = web.clone();
+        narrowed.monos = Some(vec!["m2".into()]);
+        assert_eq!(
+            call(&narrowed, full(json!({"confirmFullAccess": true, "ticket": "t"}))),
+            Some(Code::NotSelected)
+        );
+        for conversation in ["s1", "chief", "mono:"] {
+            let params = json!({
+                "conversationId": conversation,
+                "runtimeMode": "full-access",
+                "confirmFullAccess": true,
+                "ticket": "t",
+            });
+            assert_eq!(call(&web, params), Some(Code::Forbidden), "{conversation}");
+        }
+        let start = json!({"monoId": "m1", "runtimeMode": "full-access", "confirmFullAccess": true, "ticket": "t"});
+        assert_eq!(
+            code(authorize_full(&web, "session.start", &start, &flags, true, false)),
+            Some(Code::Forbidden)
+        );
     }
 
     #[test]

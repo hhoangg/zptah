@@ -18,29 +18,15 @@ fn on() -> MonoBrowser {
     }
 }
 
-const NOTHING: Grant = Grant {
-    setup_allowed: false,
-    ticket: false,
-};
-const TOGGLE_ONLY: Grant = Grant {
-    setup_allowed: true,
-    ticket: false,
-};
-const TICKET_ONLY: Grant = Grant {
-    setup_allowed: false,
-    ticket: true,
-};
-const BOTH: Grant = Grant {
-    setup_allowed: true,
-    ticket: true,
-};
+const NOTHING: Grant = Grant { ticket: false };
+const TICKET: Grant = Grant { ticket: true };
 
 fn change(params: Value) -> Change {
     parse(&params).unwrap()
 }
 
 #[test]
-fn raising_needs_the_toggle_and_a_ticket() {
+fn raising_needs_a_ticket_and_no_desktop_opt_in() {
     let off = MonoBrowser::default();
     let raises = [
         json!({"monoId": "m", "enabled": true}),
@@ -53,22 +39,13 @@ fn raising_needs_the_toggle_and_a_ticket() {
     };
     for params in raises {
         let c = change(params.clone());
+        // No desktop opt-in: a verified passkey ticket alone is enough.
         assert_eq!(
             apply(&before, &c, &known(), NOTHING),
-            Err(Refusal::SetupOff),
-            "{params}"
-        );
-        assert_eq!(
-            apply(&before, &c, &known(), TICKET_ONLY),
-            Err(Refusal::SetupOff),
-            "{params}"
-        );
-        assert_eq!(
-            apply(&before, &c, &known(), TOGGLE_ONLY),
             Err(Refusal::TicketRequired),
             "{params}"
         );
-        assert!(apply(&before, &c, &known(), BOTH).is_ok(), "{params}");
+        assert!(apply(&before, &c, &known(), TICKET).is_ok(), "{params}");
     }
     // Removing a blocked origin, adding an allowed one or emptying the allowed list raise too.
     let current = MonoBrowser {
@@ -82,11 +59,11 @@ fn raising_needs_the_toggle_and_a_ticket() {
     ] {
         let c = change(params.clone());
         assert_eq!(
-            apply(&current, &c, &known(), TOGGLE_ONLY),
+            apply(&current, &c, &known(), NOTHING),
             Err(Refusal::TicketRequired),
             "{params}"
         );
-        assert!(apply(&current, &c, &known(), BOTH).is_ok(), "{params}");
+        assert!(apply(&current, &c, &known(), TICKET).is_ok(), "{params}");
     }
 }
 
@@ -127,16 +104,16 @@ fn full_auto_needs_a_ticket_and_the_confirmed_warning() {
     };
     let unconfirmed = change(json!({"trust": "full-auto"}));
     assert_eq!(
-        apply(&before, &unconfirmed, &known(), TOGGLE_ONLY),
+        apply(&before, &unconfirmed, &known(), NOTHING),
         Err(Refusal::TicketRequired)
     );
     assert_eq!(
-        apply(&before, &unconfirmed, &known(), BOTH),
+        apply(&before, &unconfirmed, &known(), TICKET),
         Err(Refusal::FullAutoUnconfirmed)
     );
     let confirmed = change(json!({"trust": "full-auto", "confirmFullAuto": true}));
     assert_eq!(
-        apply(&before, &confirmed, &known(), BOTH).unwrap().trust,
+        apply(&before, &confirmed, &known(), TICKET).unwrap().trust,
         BrowserLevel::FullAuto
     );
 }
@@ -153,11 +130,11 @@ fn the_profile_must_be_one_the_desktop_knows_and_never_a_path() {
     }
     let c = change(json!({"enabled": true, "profileId": "p-other"}));
     assert_eq!(
-        apply(&before, &c, &known(), BOTH),
+        apply(&before, &c, &known(), TICKET),
         Err(Refusal::UnknownProfile)
     );
     let c = change(json!({"enabled": true, "profileId": "p-mono"}));
-    let after = apply(&before, &c, &known(), BOTH).unwrap();
+    let after = apply(&before, &c, &known(), TICKET).unwrap();
     assert_eq!(
         after.ardia_profile_name, "Mono profile",
         "the name comes from the desktop"
@@ -207,7 +184,6 @@ fn the_view_and_the_description_carry_no_path_or_secret() {
 #[test]
 fn refusals_map_to_stable_codes() {
     use crate::mobile::policy::Code;
-    assert_eq!(Refusal::SetupOff.code(), Some(Code::Disabled));
     assert_eq!(Refusal::TicketRequired.code(), Some(Code::FreshRequired));
     assert_eq!(Refusal::FullAutoUnconfirmed.code(), Some(Code::Forbidden));
     assert_eq!(Refusal::UnknownProfile.code(), Some(Code::NotFound));
@@ -235,7 +211,7 @@ fn a_first_allowed_site_narrows_an_open_list_and_needs_no_ticket() {
             &after,
             &change(json!({"addAllowed": ["b.example"]})),
             &[],
-            TOGGLE_ONLY
+            NOTHING
         ),
         Err(Refusal::TicketRequired)
     );
@@ -256,7 +232,7 @@ fn combining_fields_cannot_hide_a_raise() {
         json!({"trust": "read-only", "profileId": "p-mono", "removeBlocked": ["bank.example"]}),
     ] {
         assert_eq!(
-            apply(&before, &change(params.clone()), &known(), TOGGLE_ONLY),
+            apply(&before, &change(params.clone()), &known(), NOTHING),
             Err(Refusal::TicketRequired),
             "{params}"
         );
