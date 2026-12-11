@@ -168,6 +168,10 @@ pub(crate) struct Completion {
     catalog_watch: Option<(CatalogKey, gpui::Task<()>)>,
     /// A watched folder changed while a load was in flight: read again when it finishes.
     reload_after_load: bool,
+    /// Tests that drive `catalog_changed` themselves start no OS watcher (its thread is not
+    /// one the test scheduler runs).
+    #[cfg(test)]
+    no_catalog_watch: bool,
     error: Option<String>,
     generation: usize,
     cancel: Arc<AtomicBool>,
@@ -268,6 +272,8 @@ impl Completion {
             loaded: None,
             catalog_watch: None,
             reload_after_load: false,
+            #[cfg(test)]
+            no_catalog_watch: false,
             error: None,
             generation: 0,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -718,6 +724,10 @@ impl Completion {
     /// Watches the folders the skill and command list comes from, so a new or edited one shows
     /// in the next menu without the 30 second wait.
     fn watch_catalog(&mut self, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        if self.no_catalog_watch {
+            return;
+        }
         let account =
             (self.provider == monocode_core::provider::Kind::Claude).then(|| self.account.clone());
         let targets = monocode_core::skills::watch_targets(&self.cwd, account.as_ref());
@@ -1761,7 +1771,9 @@ mod tests {
             cx.open_window(Default::default(), |_, cx| {
                 cx.new(|cx| {
                     let input = cx.new(input::Input::new);
-                    Completion::new(input, cwd.clone(), cx)
+                    let mut completion = Completion::new(input, cwd.clone(), cx);
+                    completion.no_catalog_watch = true;
+                    completion
                 })
             })
             .unwrap()
