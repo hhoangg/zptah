@@ -97,15 +97,81 @@ fn a_job_may_call_a_queued_entry_point_of_its_own_mono() {
     assert_eq!(value, 4);
 }
 
+/// Submits a job that blocks until released; returns once it runs, so later work queues behind it.
+fn block_queue(mono: &str) -> (mpsc::Sender<()>, mpsc::Receiver<Result<(), String>>) {
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let gate = submit(mono, move || {
+        started_tx.send(()).unwrap();
+        release_rx.recv().unwrap();
+    });
+    started_rx.recv().unwrap();
+    (release_tx, gate)
+}
+
+/// Number of jobs waiting in the queue of `mono` (not counting the running one).
+fn waiting(mono: &str) -> usize {
+    let queue = queue_for(mono);
+    let state = queue.state.lock().unwrap();
+    state.jobs.len()
+}
+
+/// Waits until `count` jobs wait in the queue, by yielding (no timing assumption beyond progress).
+fn wait_for_waiting(mono: &str, count: usize) {
+    while waiting(mono) < count {
+        std::thread::yield_now();
+    }
+}
+
 #[test]
-fn a_stale_soul_hash_is_a_conflict_and_leaves_the_file_unchanged() {
+fn a_stale_soul_hash_queued_behind_another_save_is_a_conflict() {
     let root = temp_root();
     let mono = unique("soul");
     let first = files::save(&root, &mono, None, "SOUL.md", "one", None).unwrap();
-    // Another thread saves; the first thread still holds the old hash.
-    let second = files::save(&root, &mono, None, "SOUL.md", "two", Some(&first)).unwrap();
-    let stale = files::save(&root, &mono, None, "SOUL.md", "three", Some(&first));
-    assert_eq!(stale, Err(files::CONFLICT.to_string()));
+    let (release, gate) = block_queue(&mono);
+    let (tx_a, rx_a) = mpsc::channel();
+    let (tx_b, rx_b) = mpsc::channel();
+    // Thread A saves with the current hash, thread B with the same (soon stale) hash. Both
+    // wait behind the blocked job; A is queued first.
+    let a = {
+        let (root, mono, first) = (root.clone(), mono.clone(), first.clone());
+        std::thread::spawn(move || {
+            tx_a.send(files::save(
+                &root,
+                &mono,
+                None,
+                "SOUL.md",
+                "two",
+                Some(&first),
+            ))
+            .unwrap()
+        })
+    };
+    wait_for_waiting(&mono, 1);
+    let b = {
+        let (root, mono, first) = (root.clone(), mono.clone(), first.clone());
+        std::thread::spawn(move || {
+            tx_b.send(files::save(
+                &root,
+                &mono,
+                None,
+                "SOUL.md",
+                "three",
+                Some(&first),
+            ))
+            .unwrap()
+        })
+    };
+    wait_for_waiting(&mono, 2);
+    // Nothing was written while the queue is blocked.
+    let file = files::read(&root, &mono, None, "SOUL.md").unwrap();
+    assert_eq!(file.text.as_deref(), Some("one"));
+    release.send(()).unwrap();
+    gate.recv().unwrap().unwrap();
+    a.join().unwrap();
+    b.join().unwrap();
+    let second = rx_a.recv().unwrap().unwrap();
+    assert_eq!(rx_b.recv().unwrap(), Err(files::CONFLICT.to_string()));
     let file = files::read(&root, &mono, None, "SOUL.md").unwrap();
     assert_eq!(file.text.as_deref(), Some("two"));
     assert_eq!(file.hash, second);
@@ -113,26 +179,33 @@ fn a_stale_soul_hash_is_a_conflict_and_leaves_the_file_unchanged() {
 }
 
 #[test]
-fn memory_added_from_two_threads_keeps_both_entries() {
+fn memory_added_from_two_threads_waits_in_the_queue_and_keeps_both_entries_in_order() {
     let root = temp_root();
     let mono = unique("memory");
-    let barrier = Arc::new(std::sync::Barrier::new(2));
-    let handles: Vec<_> = ["alpha fact", "beta fact"]
-        .into_iter()
-        .map(|fact| {
-            let (root, mono, barrier) = (root.clone(), mono.clone(), barrier.clone());
-            std::thread::spawn(move || {
-                barrier.wait();
-                let entry = memory::entry(fact, "2026-01-01", None).unwrap();
-                memory::edit(&root, &mono, None, |old| Ok(memory::add(old, &entry))).unwrap();
-            })
+    memory::edit(&root, &mono, None, |old| Ok(old.to_string())).unwrap();
+    let before = memory::read(&root, &mono, None).unwrap();
+    let (release, gate) = block_queue(&mono);
+    let add = |fact: &'static str| {
+        let (root, mono) = (root.clone(), mono.clone());
+        std::thread::spawn(move || {
+            let entry = memory::entry(fact, "2026-01-01", None).unwrap();
+            memory::edit(&root, &mono, None, |old| Ok(memory::add(old, &entry))).unwrap();
         })
-        .collect();
-    for handle in handles {
-        handle.join().unwrap();
-    }
+    };
+    let first = add("alpha fact");
+    wait_for_waiting(&mono, 1);
+    let second = add("beta fact");
+    wait_for_waiting(&mono, 2);
+    // Both adds are submitted and neither ran: the file is unchanged until the release.
+    let during = memory::read(&root, &mono, None).unwrap();
+    assert_eq!(during.text, before.text);
+    release.send(()).unwrap();
+    gate.recv().unwrap().unwrap();
+    first.join().unwrap();
+    second.join().unwrap();
     let text = memory::read(&root, &mono, None).unwrap().text.unwrap();
-    assert!(text.contains("alpha fact"), "{text}");
-    assert!(text.contains("beta fact"), "{text}");
+    let alpha = text.find("alpha fact").expect(&text);
+    let beta = text.find("beta fact").expect(&text);
+    assert!(alpha < beta, "first in, first written: {text}");
     std::fs::remove_dir_all(root).unwrap();
 }

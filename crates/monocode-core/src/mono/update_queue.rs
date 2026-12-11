@@ -42,6 +42,19 @@ fn on_worker_of(mono: &str) -> bool {
     ON_WORKER.with(|slot| slot.borrow().as_deref() == Some(mono))
 }
 
+/// Debug check: a job running on Mono A's worker must not submit to Mono B's queue. Two such
+/// jobs nesting each other's queues in opposite directions would wait on each other forever.
+fn debug_assert_not_nested_in_other_mono(mono: &str) {
+    ON_WORKER.with(|slot| {
+        if let Some(current) = slot.borrow().as_deref() {
+            debug_assert!(
+                current == mono,
+                "a job of Mono {current} must not use the update queue of Mono {mono}"
+            );
+        }
+    });
+}
+
 fn panic_text(payload: Box<dyn Any + Send>) -> String {
     let detail = payload
         .downcast_ref::<&str>()
@@ -101,10 +114,16 @@ fn worker(mono: &str, queue: &Queue) {
 /// Queues `job` behind the earlier jobs of `mono` and returns the receiver of its result.
 /// A panic in the job arrives as `Err`. Called from the Mono's own worker, the job runs
 /// inline and its result is already waiting in the receiver.
+///
+/// A job must not nest another Mono's queue (`submit` or `run` for a different Mono from
+/// inside a job): two Monos doing that in opposite directions deadlock. Debug builds assert
+/// it. A job must also not be submitted by a caller that holds `files::FILES_LOCK`, because
+/// the job takes that lock itself (not checkable here: a `Mutex` does not know its owner).
 pub fn submit<T: Send + 'static>(
     mono: &str,
     job: impl FnOnce() -> T + Send + 'static,
 ) -> Receiver<Result<T, String>> {
+    debug_assert_not_nested_in_other_mono(mono);
     let (tx, rx) = channel();
     let wrapped = move || {
         let result = catch_unwind(AssertUnwindSafe(job)).map_err(panic_text);
@@ -120,7 +139,11 @@ pub fn submit<T: Send + 'static>(
 
 /// Runs `job` in the queue of `mono` and blocks until it finished. The closure may borrow
 /// from the caller. Called from the Mono's own worker, it runs inline.
+///
+/// The same rules as [`submit`] apply: no nesting of another Mono's queue inside the job, and
+/// no caller holding `files::FILES_LOCK`.
 pub fn run<T: Send>(mono: &str, job: impl FnOnce() -> T + Send) -> Result<T, String> {
+    debug_assert_not_nested_in_other_mono(mono);
     if on_worker_of(mono) {
         return catch_unwind(AssertUnwindSafe(job)).map_err(panic_text);
     }

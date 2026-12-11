@@ -624,3 +624,32 @@ fn old_json_without_the_thread_fields_reads_as_none() {
     let back: Message = serde_json::from_str(&serde_json::to_string(&set).unwrap()).unwrap();
     assert_eq!(back.thread.as_deref(), Some("t1"));
 }
+
+#[test]
+fn a_session_claimed_by_another_row_gives_the_single_row_no_session() {
+    let conn = conn();
+    let mut other = thread("other", "o", 1);
+    other.session_id = Some(7);
+    insert(&conn, &other).unwrap();
+    let mono = mono_of("m1", ChatType::Single, Some(7), 3);
+    assert!(ensure_single(&conn, &mono, 100).unwrap());
+    let t = single_of(&conn, "m1").unwrap().unwrap();
+    assert_eq!((t.session_id, t.seen_rows), (None, 3));
+    assert_eq!(by_session(&conn, 7).unwrap().unwrap().id, "o");
+}
+
+#[test]
+fn an_existing_single_row_follows_the_mono_session() {
+    let conn = conn();
+    assert!(ensure_single(&conn, &mono_of("m1", ChatType::Single, Some(7), 3), 100).unwrap());
+    let moved = mono_of("m1", ChatType::Single, Some(8), 2);
+    assert!(!ensure_single(&conn, &moved, 200).unwrap());
+    let t = single_of(&conn, "m1").unwrap().unwrap();
+    assert_eq!((t.session_id, t.seen_rows), (Some(8), 2));
+    // A session owned by another row is an error-free no-op, never a failed start.
+    let mut other = thread("other", "o", 1);
+    other.session_id = Some(9);
+    insert(&conn, &other).unwrap();
+    assert!(!ensure_single(&conn, &mono_of("m1", ChatType::Single, Some(9), 2), 300).unwrap());
+    assert_eq!(single_of(&conn, "m1").unwrap().unwrap().session_id, Some(8));
+}

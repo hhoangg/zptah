@@ -15,7 +15,8 @@ pub const EXCERPT_CHARS: usize = 500;
 /// The FTS table is an external-content table, so its triggers use the special `'delete'`
 /// command to remove an entry.
 pub(crate) const MONO_THREADS_TABLE: &str = "CREATE TABLE IF NOT EXISTS mono_threads(
-  id TEXT PRIMARY KEY,
+  seq INTEGER PRIMARY KEY,
+  id TEXT NOT NULL UNIQUE,
   mono_id TEXT NOT NULL,
   source TEXT NOT NULL,
   source_ref TEXT,
@@ -36,17 +37,17 @@ CREATE INDEX IF NOT EXISTS mono_threads_unread ON mono_threads(mono_id) WHERE un
 CREATE UNIQUE INDEX IF NOT EXISTS mono_threads_session ON mono_threads(session_id) WHERE session_id IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS mono_threads_single ON mono_threads(mono_id) WHERE source = 'single';
 CREATE VIRTUAL TABLE IF NOT EXISTS mono_threads_fts USING fts5(
-  root_excerpt, content='mono_threads', content_rowid='rowid', tokenize='trigram case_sensitive 0'
+  root_excerpt, content='mono_threads', content_rowid='seq', tokenize='trigram case_sensitive 0'
 );
 CREATE TRIGGER IF NOT EXISTS mono_threads_fts_insert AFTER INSERT ON mono_threads BEGIN
-  INSERT INTO mono_threads_fts(rowid, root_excerpt) VALUES (new.rowid, new.root_excerpt);
+  INSERT INTO mono_threads_fts(rowid, root_excerpt) VALUES (new.seq, new.root_excerpt);
 END;
 CREATE TRIGGER IF NOT EXISTS mono_threads_fts_delete AFTER DELETE ON mono_threads BEGIN
-  INSERT INTO mono_threads_fts(mono_threads_fts, rowid, root_excerpt) VALUES ('delete', old.rowid, old.root_excerpt);
+  INSERT INTO mono_threads_fts(mono_threads_fts, rowid, root_excerpt) VALUES ('delete', old.seq, old.root_excerpt);
 END;
 CREATE TRIGGER IF NOT EXISTS mono_threads_fts_update AFTER UPDATE OF root_excerpt ON mono_threads BEGIN
-  INSERT INTO mono_threads_fts(mono_threads_fts, rowid, root_excerpt) VALUES ('delete', old.rowid, old.root_excerpt);
-  INSERT INTO mono_threads_fts(rowid, root_excerpt) VALUES (new.rowid, new.root_excerpt);
+  INSERT INTO mono_threads_fts(mono_threads_fts, rowid, root_excerpt) VALUES ('delete', old.seq, old.root_excerpt);
+  INSERT INTO mono_threads_fts(rowid, root_excerpt) VALUES (new.seq, new.root_excerpt);
 END;";
 
 pub fn new_thread_id() -> String {
@@ -257,9 +258,10 @@ pub fn ensure_schema(conn: &Connection) -> Result<(), String> {
     sql(conn.execute_batch(MONO_THREADS_TABLE))
 }
 
-pub fn insert(conn: &Connection, t: &MonoThread) -> Result<(), String> {
+/// The one INSERT of a thread row. `verb` is `INSERT` or `INSERT OR IGNORE`.
+fn insert_row(conn: &Connection, verb: &str, t: &MonoThread) -> Result<usize, String> {
     sql(conn.execute(
-        &format!("INSERT INTO mono_threads({COLUMNS}) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)"),
+        &format!("{verb} INTO mono_threads({COLUMNS}) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)"),
         params![
             t.id,
             t.mono_id,
@@ -277,7 +279,10 @@ pub fn insert(conn: &Connection, t: &MonoThread) -> Result<(), String> {
             int(t.created_at),
         ],
     ))
-    .map(|_| ())
+}
+
+pub fn insert(conn: &Connection, t: &MonoThread) -> Result<(), String> {
+    insert_row(conn, "INSERT", t).map(|_| ())
 }
 
 pub fn get(conn: &Connection, id: &str) -> Result<Option<MonoThread>, String> {
@@ -466,7 +471,7 @@ pub fn counts(conn: &Connection, mono_id: &str) -> Result<ThreadCounts, String> 
 }
 
 pub(crate) const SEARCH: &str =
-    "SELECT t.id FROM mono_threads_fts f JOIN mono_threads t ON t.rowid=f.rowid
+    "SELECT t.id FROM mono_threads_fts f JOIN mono_threads t ON t.seq=f.rowid
      WHERE mono_threads_fts MATCH ?1 AND t.mono_id=?2
      ORDER BY bm25(mono_threads_fts), t.last_activity_at DESC, t.id LIMIT ?3";
 
@@ -537,9 +542,30 @@ pub fn single_of(conn: &Connection, mono_id: &str) -> Result<Option<MonoThread>,
 
 /// Gives a Single Mono its permanent thread when it has none (5.3 step 3): `session_id` and
 /// `seen_rows` come from the Mono, status `done`. Idempotent, and a Threads Mono gets nothing.
-/// Returns true when a row was created.
+/// When the Mono's session is already claimed by another row, the new row gets no session and
+/// the case is logged. When the row exists with a different session, it is pointed at the Mono's
+/// session (`seen_rows` follows the Mono, `unread` is cleared and `status` becomes `done`: a new
+/// conversation, as after a reset). Returns true when a row was created.
 pub fn ensure_single(conn: &Connection, mono: &Mono, now_ms: u64) -> Result<bool, String> {
-    if mono.chat_type != ChatType::Single || single_of(conn, &mono.id)?.is_some() {
+    if mono.chat_type != ChatType::Single {
+        return Ok(false);
+    }
+    if let Some(existing) = single_of(conn, &mono.id)? {
+        if existing.session_id != mono.session_id {
+            if let Some(session) = mono.session_id {
+                if by_session(conn, session)?.is_some_and(|owner| owner.id != existing.id) {
+                    eprintln!(
+                        "mono threads: session {session} of Mono {} belongs to another row",
+                        mono.id
+                    );
+                    return Ok(false);
+                }
+            }
+            sql(conn.execute(
+                "UPDATE mono_threads SET session_id=?2, seen_rows=?3, unread=0, status='done' WHERE id=?1",
+                params![existing.id, mono.session_id, int(mono.seen_rows as u64)],
+            ))?;
+        }
         return Ok(false);
     }
     let mut row = MonoThread::new(
@@ -550,34 +576,24 @@ pub fn ensure_single(conn: &Connection, mono: &Mono, now_ms: u64) -> Result<bool
         ThreadStatus::Done,
         now_ms,
     );
-    row.session_id = mono.session_id;
     row.seen_rows = mono.seen_rows as u64;
-    // OR IGNORE: the unique index (or a session already claimed) never makes a start fail.
-    sql(conn.execute(
-        &format!("INSERT OR IGNORE INTO mono_threads({COLUMNS}) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)"),
-        params![
-            row.id,
-            row.mono_id,
-            row.source.as_str(),
-            row.source_ref,
-            row.author,
-            row.root_excerpt,
-            row.root_body,
-            row.status.as_str(),
-            int(row.reply_count),
-            int(row.last_activity_at),
-            row.unread as i64,
-            int(row.seen_rows),
-            row.session_id,
-            int(row.created_at),
-        ],
-    ))
-    .map(|n| n > 0)
+    row.session_id = match mono.session_id {
+        Some(session) if by_session(conn, session)?.is_some() => {
+            eprintln!(
+                "mono threads: session {session} of Mono {} belongs to another row; \
+                 creating its single row without a session",
+                mono.id
+            );
+            None
+        }
+        other => other,
+    };
+    insert_row(conn, "INSERT", &row).map(|_| true)
 }
 
 /// Opens the database the store keeps its app tables in, creating nothing when it has none
 /// (an in-memory store).
-pub(crate) fn open(store: &crate::store::Store) -> Option<Connection> {
+pub fn open(store: &crate::store::Store) -> Option<Connection> {
     let dir = store.data_dir()?;
     let database = crate::accounts::database_for(dir)?;
     let conn =
@@ -586,18 +602,43 @@ pub(crate) fn open(store: &crate::store::Store) -> Option<Connection> {
     Some(conn)
 }
 
+/// Keeps every Single Mono's permanent row in step with `Mono.session_id` (5.1): called in the
+/// same write step as the roster save, so a session `ensure_chat` or a reset creates is on both.
+pub fn sync_singles(
+    store: &crate::store::Store,
+    monos: &[Mono],
+    now_ms: u64,
+) -> Result<(), String> {
+    let Some(conn) = open(store) else {
+        return Ok(());
+    };
+    ensure_schema(&conn)?;
+    for mono in monos {
+        ensure_single(&conn, mono, now_ms)?;
+    }
+    Ok(())
+}
+
 /// The startup path (called by `Roster::load`): `running` rows become `done` and each Single Mono
-/// gets its permanent thread. Failures never block a start.
+/// gets its permanent thread. Failures are logged and never block a start.
 pub(crate) fn startup(store: &crate::store::Store, monos: &[Mono], now_ms: u64) {
     let Some(conn) = open(store) else {
         return;
     };
-    if ensure_schema(&conn).is_err() {
+    if let Err(e) = ensure_schema(&conn) {
+        eprintln!("mono threads: cannot create the schema: {e}");
         return;
     }
-    let _ = reset_running(&conn);
+    if let Err(e) = reset_running(&conn) {
+        eprintln!("mono threads: cannot settle running rows: {e}");
+    }
     for mono in monos {
-        let _ = ensure_single(&conn, mono, now_ms);
+        if let Err(e) = ensure_single(&conn, mono, now_ms) {
+            eprintln!(
+                "mono threads: cannot ensure the single row of {}: {e}",
+                mono.id
+            );
+        }
     }
 }
 

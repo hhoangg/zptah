@@ -1188,7 +1188,16 @@ impl Monos {
             }
             let work = cx.background_executor().spawn(async move {
                 let db = locked(&store)?;
-                roster.save(&db)
+                roster.save(&db)?;
+                // The permanent row of each Single Mono follows `Mono.session_id` (5.1).
+                if let Err(e) = monocode_core::mono::threads::sync_singles(
+                    &db,
+                    &roster.monos,
+                    monocode_core::time::now_ms(),
+                ) {
+                    eprintln!("mono threads: cannot sync the single rows: {e}");
+                }
+                Ok(())
             });
             let result = work.await;
             let _ = written.send(result.clone()).await;

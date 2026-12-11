@@ -4415,6 +4415,62 @@ mod reset_flow {
         assert!(calls.lock().unwrap().is_empty());
     }
 
+    fn single_row(s: &Setup) -> Option<monocode_core::mono::threads::MonoThread> {
+        let db = locked(&s.store).unwrap();
+        let conn = monocode_core::mono::threads::open(&db).expect("the data folder has a database");
+        monocode_core::mono::threads::single_of(&conn, &s.id).unwrap()
+    }
+
+    #[gpui::test]
+    fn a_mono_without_a_session_gets_a_row_with_no_session_filled_in_when_ensure_chat_creates_the_session(
+        cx: &mut TestAppContext,
+    ) {
+        let s = setup(cx);
+        assert_eq!(
+            single_row(&s).expect("a single row").session_id,
+            Some(s.session)
+        );
+        cx.update(|cx| {
+            s.manager.update(cx, |m, cx| {
+                m.roster.get_mut(&s.id).unwrap().session_id = None;
+                m.chats.remove(&s.id);
+                m.save(cx);
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(single_row(&s).expect("a single row").session_id, None);
+        cx.update(|cx| s.manager.update(cx, |m, cx| m.ensure_chat(&s.id, cx)));
+        cx.run_until_parked();
+        let fresh = session_of(&s, cx).expect("ensure_chat created a session");
+        assert_eq!(single_row(&s).unwrap().session_id, Some(fresh));
+    }
+
+    #[gpui::test]
+    fn a_reset_points_the_single_row_at_the_new_session_and_clears_its_state(
+        cx: &mut TestAppContext,
+    ) {
+        use monocode_core::mono::threads::ThreadStatus;
+        let s = setup(cx);
+        conversation(&s, "claude", Some(A), &[]);
+        let row = single_row(&s).unwrap();
+        {
+            let db = locked(&s.store).unwrap();
+            let conn = monocode_core::mono::threads::open(&db).unwrap();
+            monocode_core::mono::threads::mark_seen(&conn, &row.id, 5).unwrap();
+            monocode_core::mono::threads::set_unread(&conn, &row.id, true).unwrap();
+            monocode_core::mono::threads::set_status(&conn, &row.id, ThreadStatus::Failed, 1)
+                .unwrap();
+        }
+        recorder(&s, Vec::new(), cx);
+        ask(&s, cx);
+        confirm(&s, cx);
+        cx.run_until_parked();
+        let fresh = session_of(&s, cx).expect("a fresh conversation");
+        let row = single_row(&s).unwrap();
+        assert_eq!(row.session_id, Some(fresh));
+        assert_eq!((row.seen_rows, row.unread), (0, false));
+        assert_eq!(row.status, ThreadStatus::Done);
+    }
     #[gpui::test]
     fn cleanup_problems_become_a_notice_after_the_reset(cx: &mut TestAppContext) {
         let s = setup(cx);
