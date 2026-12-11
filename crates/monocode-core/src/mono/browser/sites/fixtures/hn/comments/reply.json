@@ -1,0 +1,43 @@
+{
+  "id": 41000001,
+  "type": "story",
+  "title": "Show HN: A tiny Rust parser",
+  "url": "https://example.org/parser",
+  "author": "ada",
+  "points": 312,
+  "text": null,
+  "parent_id": null,
+  "created_at": "2026-12-11T08:00:00Z",
+  "children": [
+    {
+      "id": 41000010,
+      "type": "comment",
+      "author": "bob",
+      "text": "<p>Nice work &amp; thanks for the benchmarks</p>",
+      "points": null,
+      "parent_id": 41000001,
+      "created_at": "2026-12-11T08:20:00Z",
+      "children": [
+        {
+          "id": 41000020,
+          "type": "comment",
+          "author": "ada",
+          "text": "Thanks!",
+          "parent_id": 41000010,
+          "created_at": "2026-12-11T08:30:00Z",
+          "children": []
+        }
+      ]
+    },
+    {
+      "id": 41000011,
+      "type": "comment",
+      "author": "cy",
+      "text": "How fast is it on large files?",
+      "points": null,
+      "parent_id": 41000001,
+      "created_at": "2026-12-11T09:05:00Z",
+      "children": []
+    }
+  ]
+}

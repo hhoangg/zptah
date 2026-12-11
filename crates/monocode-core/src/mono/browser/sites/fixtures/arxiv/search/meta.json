@@ -1,0 +1,4 @@
+{
+  "channel": "public",
+  "url": "https://export.arxiv.org/api/query?search_query=all:parser&start=0&max_results=10"
+}

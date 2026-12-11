@@ -1,0 +1,35 @@
+schema = 1
+command = "hn.comments"
+version = "1.0.0"
+summary = "The top-level comments of a Hacker News item, in the site's order"
+origins = ["hn.algolia.com"]
+login = "none"
+channel = ["public"]
+required = ["id"]
+
+[limit]
+default = 20
+max = 100
+
+[args.id]
+type = "int"
+min = 1
+max = 1000000000
+description = "The item id of the story"
+
+[public]
+kind = "http"
+url = "https://hn.algolia.com/api/v1/items/{id}"
+select = "$.children[*]"
+map = { created = "$.created_at" }
+
+[fields]
+id = "int"
+author = "string"
+text = "text"
+created = "datetime"
+
+[check]
+args = { id = "1" }
+min_count = 1
+required = ["id"]

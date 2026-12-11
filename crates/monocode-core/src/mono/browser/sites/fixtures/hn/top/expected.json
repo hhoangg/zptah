@@ -1,0 +1,28 @@
+[
+  {
+    "id": "41000001",
+    "title": "Show HN: A tiny Rust parser",
+    "author": "ada",
+    "score": 312,
+    "comments": 87,
+    "created": "2026-12-11T08:00:00Z",
+    "link": "https://example.org/parser"
+  },
+  {
+    "id": "41000002",
+    "title": "Ask HN: What are you reading this winter?",
+    "author": "bob",
+    "score": 95,
+    "comments": 240,
+    "created": "2026-12-11T07:00:00Z"
+  },
+  {
+    "id": "41000003",
+    "title": "Notes on incremental compilation",
+    "author": "cy",
+    "score": 48,
+    "comments": 12,
+    "created": "2026-12-10T22:15:00Z",
+    "link": "https://blog.example.net/posts/incremental"
+  }
+]

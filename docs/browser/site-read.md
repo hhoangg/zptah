@@ -122,6 +122,39 @@ characters, no control characters, never starting with `-`. They are percent-enc
 addresses, except a `url` argument (already checked) and an argument marked `raw_slash`
 (`owner/repo`), which keeps `/` and refuses `.` and `..` segments.
 
+## Public channels
+
+Some sites can be read without a browser and without any login. These commands use the public
+channel:
+
+| Command | Backend | Arguments |
+|---|---|---|
+| `github.issue`, `github.pr` | `gh api` when `gh` is installed, else the anonymous REST API | `repo` (`owner/name`), `number` |
+| `github.repo` | the same | `repo` |
+| `hn.top`, `hn.search` | Algolia's public Hacker News API (`hn.algolia.com`) | `query` for search |
+| `hn.item`, `hn.comments` | the same | `id` |
+| `arxiv.search` | arXiv's export API (Atom, `export.arxiv.org`) | `query` |
+| `youtube.video`, `youtube.transcript` | `yt-dlp`, metadata or subtitles, never a download | `id`, `lang` for the transcript (default `en`) |
+
+Rules of the public channel:
+
+- HTTP: GET over https only, to the adapter's hosts only. The client does not follow redirects.
+  zptah checks each redirect against the adapter's hosts (https, no user info, no other port) and
+  follows at most 3. A read takes at most 15 seconds and 10 MB. No cookie, token or header of the
+  user's is sent, so a request to a link-local or internal address is never made: those are not
+  the hosts of any adapter.
+- `gh`: run as `gh api --method GET <path>` with an empty environment except `PATH`, a locale, a
+  temporary home and gh's own config folder, so it uses its own login and the token never
+  reaches the Mono. If `gh` is missing or not logged in, the anonymous API is used (GitHub
+  limits it to 60 requests an hour). A "not found" from `gh` is the answer.
+- `yt-dlp`: zptah runs only the pinned version (2026.08.19, `YTDLP_VERSION` in
+  `sites/channels.rs`) and never installs it. When it is missing, or another version, the read is
+  `unavailable` and says how the user can install the pinned one (for example
+  `pipx install yt-dlp==2026.08.19`). It runs with `--ignore-config --no-exec --skip-download
+  --no-playlist`, an empty environment and a fresh temporary folder as home and working
+  directory, which is deleted afterwards. A transcript comes back as passages of about 400
+  characters with their start and end times.
+
 ## How a read is checked
 
 1. The command must be in the registry and its hash in the manifest.

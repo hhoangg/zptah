@@ -1,0 +1,45 @@
+schema = 1
+command = "github.issue"
+version = "1.0.0"
+summary = "One GitHub issue: title, state, author, labels and body"
+origins = ["api.github.com"]
+login = "none"
+channel = ["public"]
+required = ["number", "title"]
+
+[args.repo]
+type = "string"
+pattern = '[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}'
+raw_slash = true
+description = "owner/name, such as rust-lang/rust"
+
+[args.number]
+type = "int"
+min = 1
+max = 100000000
+description = "The issue number"
+
+[public]
+kind = "github"
+path = "repos/{repo}/issues/{number}"
+map = { author = "$.user.login", labels = "$.labels[*].name", created = "$.created_at", updated = "$.updated_at", url = "$.html_url" }
+
+[fields]
+number = "int"
+title = "string"
+state = "string"
+author = "string"
+labels = "list"
+comments = "int"
+created = "datetime"
+updated = "datetime"
+url = "url"
+body = "text"
+
+[detect]
+rate_limited = { text = ["API rate limit exceeded"] }
+
+[check]
+args = { repo = "cli/cli", number = "1" }
+min_count = 1
+required = ["number", "title", "state"]

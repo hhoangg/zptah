@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
 mod bundled;
+pub mod channels;
 mod extract;
 mod render;
 
@@ -1346,7 +1347,7 @@ impl PublicCall {
     }
 }
 
-/// Runs public reads. The real one is `channels::Channels`; tests answer from fixtures.
+/// Runs public reads. The real one is [`channels::Channels`]; tests answer from fixtures.
 pub trait Fetcher: Send + Sync {
     fn fetch(&self, adapter: &Adapter, call: &PublicCall) -> Result<Raw, SiteError>;
 }
@@ -1396,20 +1397,9 @@ pub fn public_call(
     Ok(call)
 }
 
-/// The fetcher of a build with no public channels: every public read is unavailable.
-pub struct NoChannels;
-impl Fetcher for NoChannels {
-    fn fetch(&self, _adapter: &Adapter, _call: &PublicCall) -> Result<Raw, SiteError> {
-        Err(SiteError::new(
-            ErrorCode::Unavailable,
-            "Public channels are not available in this build.",
-        ))
-    }
-}
-
 /// The fetcher production uses.
 pub fn default_fetcher() -> Arc<dyn Fetcher> {
-    Arc::new(NoChannels)
+    Arc::new(channels::Channels::default())
 }
 
 #[cfg(test)]
