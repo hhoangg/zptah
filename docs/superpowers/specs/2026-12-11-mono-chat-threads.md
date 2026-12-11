@@ -3,7 +3,8 @@
 Status: design spec for review, not scheduled. Date: 2026-12-11. Native GPUI app only (the Tauri
 app is archived). Source: the owner's brief, the approved HTML mockup (`/tmp/zptah-mono-threads-mockup.html`,
 not in the repo), a read-only feasibility session on Ardia, and the owner's answers to the
-interview of 2026-12-11 (decisions T1 to T22 below, final except T21, see section 14). No code.
+interview of 2026-12-11 (decisions T1 to T22 below) and the owner's follow-up decisions U1 to U7
+(2026-12-12, after review of PR #253). All final. No code.
 `file:line` citations are of `main` at `f4b43b5c`. Abbreviations: `CORE` = `crates/monocode-core/src`,
 `MONOS` = `crates/zptah-monos/src/monos`, `CONV` = `crates/zptah-conversation/src/conversation`,
 `BASE` = `crates/zptah-base/src`, `SHELL` = `crates/zptah-shell/src/shell`.
@@ -32,8 +33,20 @@ interview of 2026-12-11 (decisions T1 to T22 below, final except T21, see sectio
 | T18 | UI per the approved mockup: tab bar, sidebar with Monos, center column and composer unchanged. Slack-like posts (avatar, name, time, text, no bubbles); under a post with replies a compact row (Mono avatar, "N replies" link, status pill, unread dot) that on hover expands into a bordered box with "Last reply X ago" and a chevron; no hover toolbar. |
 | T19 | Thread page: header "Thread" + status pill + Compact icon + close X; root post, "N replies" divider, replies, session and question cards, then the composer right under the last reply. The thread composer is the Mono composer (attach, model picker, permission mode, send). |
 | T20 | Filter bar above the channel: chips All threads / Running / Needs input / Unread, a "From" dropdown (All / You / Habit / Heartbeat / Workflow / Other Monos) combinable with the chips, and a search box (T14). |
-| T21 | (Default, to confirm, section 14.) A message from another Mono (not a reply) creates a root post in the target's channel named after the sending Mono, filtered under "From: Other Monos". |
+| T21 | Confirmed (U1). A message from another Mono (not a reply) creates a root post in the target's channel named after the sending Mono, filtered under "From: Other Monos". |
 | T22 | Native desktop app only. Tests pass on Linux CI and the macOS workflow, with no timing-dependent tests. |
+
+## Follow-up decisions from the owner (2026-12-12)
+
+| # | Decision | Where |
+|---|---|---|
+| U1 | T21 confirmed: a message from another Mono creates a new root post in the receiving Mono's channel. | 7 |
+| U2 | Keep the "Failed" pill: shown when a thread's last turn failed (usage limit, provider crash, network), so the user sees which thread failed. The Agent Dock's failed dot stays. | 10.1, 10.6 |
+| U3 | Hidden flag `monos.threads`, off until PR 3. Threads live in their own SQLite table `mono_threads` (not a JSON setting key), with indexes on `(mono_id, last_activity_at)` and `(mono_id, status)`. Transcripts stay in the existing session storage and load only when a thread opens. A schema migration adds the table. | 5.1, 12 |
+| U4 | "Reset Mono" is removed entirely: each thread has its own context, so no reset is needed. The existing reset feature and UI (`MONOS/reset.rs`) are removed in the PR plan. | 5.4, 12 |
+| U5 | Scale: design for a Mono with up to a million threads (virtualized channel list, keyset pagination by `last_activity_at`, indexed counts, FTS5 search, only running threads hold a harness process). | 13 |
+| U6 | A thread whose provider session file is gone (Claude Code deletes sessions after `cleanupPeriodDays`, about 30 days) continues transparently: on reply the app starts a fresh provider session seeded with a summary built from the app's own transcript (the Compact mechanism), so every thread can always continue. | 6.2 |
+| U7 | Retention and cleanup are deferred (future work, section 16). Size estimate from the owner's real database: a Mono exchange is about 15 to 25 KB, an average session transcript about 104 KB (max 6.4 MB); at 500 threads a month that is about 50 to 125 MB a month of transcripts plus 30 to 50 percent for FTS, about 1 to 2 GB a year in total, fine for SQLite with indexes and paging. | 16 |
 
 ## 1. Goals
 
@@ -52,7 +65,8 @@ interview of 2026-12-11 (decisions T1 to T22 below, final except T21, see sectio
 - Phone and web companion UI, the Host protocol (T12). Only the interim rule of T12.
 - The Chief (T11).
 - A limit or queue on running threads (T3).
-- Per-thread reset, rename, open in tab, copy link, archive, delete (T8).
+- Per-thread reset, rename, open in tab, copy link, archive, delete (T8), and any Mono reset (U4).
+- Retention, cleanup or trimming of old threads (U7, section 16).
 - Thread search across Monos or inside delegated sessions (T14).
 - Shared context between threads beyond soul and memory (T2).
 - Preventing the harness from editing the Mono's files directly with its own file tools: the
@@ -204,92 +218,122 @@ unread mark. Every per-Mono structure of section 3 that means "the chat" becomes
 
 ## 5. Data model and migration
 
-### 5.1 Thread index
+### 5.1 Thread table (`mono_threads`)
 
-New module `CORE/mono/threads.rs`:
+Threads live in their own SQLite table, not in a setting key (owner decision U3). App-owned
+tables go where the app keeps its other own tables: in the native store's database
+(`CORE/store.rs:194-216`, next to `BROWSER_TABLES`) and, in the shared store mode, in the native
+settings database (`CORE/store/shared/settings.rs:64-73`), never in the desktop schema, which
+this app does not change. A `MONO_THREADS_TABLE` constant in the new module `CORE/mono/threads.rs`
+is executed in both places, like `BROWSER_TABLES`.
 
-```rust
-pub struct MonoThread {
-    pub id: String,                 // uuid v4, stable
-    pub session_id: Option<i64>,    // None for a report nobody replied to yet
-    pub origin: ThreadOrigin,
-    pub root: RootPost,
-    pub created_ms: i64,
-    pub last_reply_ms: Option<i64>,
-    pub replies: u32,               // assistant and user rows after the root
-    pub seen_rows: usize,           // per-thread unread mark (replaces Mono.seen_rows)
-    pub failed: bool,               // latest turn ended in error (T15)
-}
-pub enum ThreadOrigin {
-    Earlier,
-    User,
-    Habit { habit_id: String, name: String, run_session: i64 },
-    Heartbeat { run_session: i64 },
-    Workflow { workflow_id: String, name: String, run_id: String },
-    Mono { from_mono: String, peer_message_id: String },
-}
-pub struct RootPost {
-    pub author: String,            // "You", "Habit · Review open PRs", "Heartbeat", "Workflow · ..", sender Mono name
-    pub text: String,              // first user message, or the report body
-    pub run: Option<RunInfo>,      // reports only
-    pub cards: Vec<String>,        // `mono-card:` payloads held with a report
-}
-pub struct RunInfo { pub started_ms: i64, pub finished_ms: i64, pub schedule: Option<String>, pub run_number: Option<u32> }
+```sql
+CREATE TABLE IF NOT EXISTS mono_threads(
+  id TEXT PRIMARY KEY,                 -- uuid v4, stable
+  mono_id TEXT NOT NULL,
+  source TEXT NOT NULL,                -- 'you' | 'habit' | 'heartbeat' | 'workflow' | 'mono' | 'earlier'
+  source_ref TEXT,                     -- JSON: habit id and name, workflow id, name and run id, sender Mono and peer message id
+  author TEXT NOT NULL,                -- "You", "Habit · Review open PRs", "Heartbeat", "Workflow · ...", sender Mono name
+  root_excerpt TEXT NOT NULL,          -- first 500 chars of the first user message or the report body
+  root_body TEXT,                      -- full report body and run info JSON for report threads; NULL for 'you'
+  status TEXT NOT NULL,                -- 'running' | 'needs_input' | 'failed' | 'done' | 'quiet'
+  reply_count INTEGER NOT NULL DEFAULT 0,
+  last_activity_at INTEGER NOT NULL,   -- ms; root creation, then every new reply or status change
+  unread INTEGER NOT NULL DEFAULT 0,   -- 0 or 1
+  seen_rows INTEGER NOT NULL DEFAULT 0,-- transcript rows seen (replaces Mono.seen_rows)
+  session_id INTEGER,                  -- NULL for a report nobody replied to yet
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS mono_threads_activity ON mono_threads(mono_id, last_activity_at DESC, id);
+CREATE INDEX IF NOT EXISTS mono_threads_status ON mono_threads(mono_id, status);
+CREATE INDEX IF NOT EXISTS mono_threads_unread ON mono_threads(mono_id) WHERE unread = 1;
+CREATE UNIQUE INDEX IF NOT EXISTS mono_threads_session ON mono_threads(session_id) WHERE session_id IS NOT NULL;
+CREATE VIRTUAL TABLE IF NOT EXISTS mono_threads_fts USING fts5(
+  root_excerpt, content='mono_threads', content_rowid='rowid', tokenize='trigram case_sensitive 0'
+);
+-- plus insert, update and delete triggers that keep mono_threads_fts in sync
 ```
 
-- Stored per Mono under the setting key `mono-threads:<monoId>` (JSON array), through
-  `Store::setting` / `save_setting`, so it works in both the native and the shared store mode. It
-  is not put in the roster blob, which is saved whole on every change and mirrored to the desktop
-  preference; the thread list grows without bound.
-- Writes go through the existing `Monos::save` task chain (`MONOS/mod.rs:1161-1210`), extended to
-  write the changed `mono-threads:` keys in the same chain, so the roster and the index never land
-  out of order.
-- In memory: `Monos.threads: HashMap<String /*mono*/, ThreadIndex>` with a reverse map
-  `session_id → (mono, thread)`.
-- The root post's text for a `User` thread is the first user message; the transcript keeps it as
-  its first row, and the thread page hides that row because it draws the root post itself.
-- Thread sessions are hidden sessions: their ids go into `Roster.hidden_sessions`.
+- **Schema migration:** the table, indexes and FTS table are created with `IF NOT EXISTS` at
+  store open, as `BROWSER_TABLES` is. Later column changes follow the `PRAGMA table_info` pattern
+  already used for `native_sessions` (`CORE/store.rs:217-230`).
+- **Status** is persisted, so the counts survive a restart. At app start every `running` row is
+  set to `done` (no harness process survives a restart), and `needs_input` is recomputed when a
+  thread's view loads.
+- **Unread:** `unread = 1` when a new assistant row arrives while the thread page is not visible,
+  or when a report thread is created; `0` when the thread is opened (and `seen_rows` is set to the
+  row count).
+- **Transcripts** stay in the existing session storage (`native_rows`, or `mono_blocks` in the
+  shared mode) and load only when a thread is opened or routed to (section 13).
+- In memory, `Monos` keeps only the **loaded page** of each Mono's channel, the **live** threads
+  (running, needs input, open in a view) and a reverse map `session_id → (mono, thread)` for those.
+  Lookups of other sessions go through the unique `session_id` index.
+- The root post of a `you` thread is the first user message; the transcript keeps it as its first
+  row and the thread page hides that row because it draws the root post itself.
+- Thread sessions are hidden from the sidebar and session lists, but **not** through
+  `Roster.hidden_sessions` (a JSON list in the roster blob, saved whole): the lists consult the
+  `mono_threads.session_id` index instead (13.5). The Earlier thread's session stays in
+  `hidden_sessions` as today.
+- Writes go through one ordered writer per store (a task chain like `Monos::save`,
+  `MONOS/mod.rs:1161-1210`), so a status change never lands before the row's insert.
+
+New Rust types in `CORE/mono/threads.rs`: `MonoThread` (one row), `ThreadSource`, `ThreadStatus`,
+`RunInfo {started_ms, finished_ms, schedule, run_number}` (inside `root_body`), a `ThreadPage`
+cursor `(last_activity_at, id)` and a `ThreadCounts {running, needs_input, unread, failed}`.
 
 ### 5.2 Changes to existing structs
 
 | Field | Change |
 |---|---|
-| `Mono.session_id` | Kept. Points at the "Earlier conversation" thread's session (T12). Not used for routing anymore, only by the phone code and the reset. |
+| `Mono.session_id` | Kept. Points at the "Earlier conversation" thread's session (T12). Not used for routing anymore, only by the phone code. |
 | `Mono.outbox: Vec<Message>` | `Message` gets `thread: Option<String>` (serde default None = the Earlier thread). |
 | `Mono.pending_reports`, `quiet_reports` | Replaced by report threads (section 7). Existing entries are converted at migration and the fields stay readable for one release, then removed. |
-| `Mono.seen_rows` | Moved into `MonoThread.seen_rows`. Kept on the Mono for the phone (T12), equal to the Earlier thread's. |
+| `Mono.seen_rows` | Moved into `mono_threads.seen_rows`. Kept on the Mono for the phone (T12), equal to the Earlier thread's. |
 | `Launch` | New `thread: Option<String>` (serde default None = Earlier). `origin_turn` keeps its encoding; the caller session in its high bits is now a thread session. |
 | `PeerMessage` | New `reply_thread: Option<String>` (the sender's thread) and `target_thread: Option<String>` (the root thread created for it in the target). |
-| `Monos.chats`, `loading_chats` | Keyed by thread session id: `HashMap<i64, Entity<Conversation>>`. `chat_for(mono)` returns the Earlier thread's view (phone and panes, T12). |
+| `Monos.chats`, `loading_chats` | Keyed by thread session id: `HashMap<i64, Entity<Conversation>>`, holding only loaded threads. `chat_for(mono)` returns the Earlier thread's view (phone and panes, T12). |
 | `Monos.inflight`, `routes`, `completion_work`, `failed_reports` | Keyed by thread session id (or `(mono, thread)`). |
-| `Roster::of_session`, `is_mono_session`, `app_caller` | Also match thread sessions through the reverse map. |
+| `Roster::of_session`, `is_mono_session`, `app_caller` | Also match thread sessions, through the in-memory map for live threads and the `session_id` index otherwise. |
 
-### 5.3 Migration
+### 5.3 Data migration
 
-Runs in `Monos` load, per Mono, when `mono-threads:<monoId>` does not exist. Idempotent: it writes
-the key once and does nothing when the key exists.
+Runs once per Mono at load, when the Mono has no row in `mono_threads` and has not been marked
+migrated (setting `mono-threads-migrated:<monoId>`, written in the same transaction as the rows).
+Idempotent.
 
-1. If `session_id` is `Some(s)`: create thread `Earlier` (`session_id = Some(s)`, root author "You",
-   text "Earlier conversation", `created_ms` = time of the first row or now, `seen_rows =
-   mono.seen_rows`, `replies` = row count). An unresolved `unavailable_session` creates no thread
-   and keeps today's notice.
+1. If `session_id` is `Some(s)`: insert thread `earlier` (`session_id = s`, author "You",
+   excerpt "Earlier conversation", `created_at` = time of the first row or now,
+   `last_activity_at` = time of the last row or now, `seen_rows = mono.seen_rows`, `unread` from
+   it, `reply_count` = row count, status `done`). An unresolved `unavailable_session` creates no
+   thread and keeps today's notice.
 2. Outbox messages without `thread` and launches without `thread` belong to Earlier (by the serde
    default, nothing is rewritten).
-3. Each entry of `pending_reports` and `quiet_reports` becomes a report thread (origin from its
-   `**Habit report**` prefix where present, else `Workflow` with the name parsed from the text, else
-   `Habit` with name "Report"), with no session; the fields are then emptied.
-4. A Mono with no `session_id` gets an empty index.
+3. Each entry of `pending_reports` and `quiet_reports` becomes a report thread (source from its
+   `**Habit report**` prefix where present, else `workflow` with the name parsed from the text,
+   else `habit` with name "Report"), with no session and `unread = 1`; the fields are then emptied.
+4. A Mono with no `session_id` gets no rows, only the migrated mark.
 
-Downgrade: an older build still finds `Mono.session_id` and opens the Earlier session; threads
-created after the upgrade are invisible to it but remain hidden sessions. Acceptable, not
-supported.
+Downgrade: an older build still finds `Mono.session_id` and opens the Earlier session; it ignores
+the new table. Threads created after the upgrade are invisible to it but remain hidden sessions.
+Acceptable, not supported.
 
-### 5.4 Mono reset
+### 5.4 No Mono reset
 
-There is no per-thread reset (T8). The existing whole-Mono reset (`MONOS/reset.rs`) deletes every
-thread session of the Mono (same steps as today, per session: stop, wait settled, delete row, end
-browser conversation, delete provider files) and the `mono-threads:` key; the Mono then starts with
-an empty channel and a fresh Earlier-less index. `session_id` becomes None as today.
+"Reset Mono" is removed entirely (owner decision U4): every thread has its own context and can be
+compacted (6.1), so nothing needs a reset. Removed in PR 5:
+
+- The reset dialog and its entry points in the app (`MONOS/reset.rs`: `run_reset`,
+  `finish_reset`, `reset_failed`, the `resetting` gate in `ensure_chat` and `dispatch`, the
+  "Reset" menu items that open it).
+- The app's handler for the phone and web `mono.reset` call (`phone_resets`): it answers with a
+  clear error ("Reset was removed: each thread has its own context") instead of resetting. The
+  protocol method itself, its passkey ticket check (`CORE/mobile/host.rs:1413`, `:1993`) and the
+  phone UI are left to the phone spec (T12).
+- `provider_files::rotate` and the provider file cleanup stay: Compact and the 80 percent rotation
+  use them.
+
+Deleting a Mono (not a reset) deletes its `mono_threads` rows and every thread session, with the
+same steps the deletion uses today for the Mono's session.
 
 ## 6. Per-thread dispatch
 
@@ -328,6 +372,28 @@ an empty channel and a fresh Earlier-less index. `session_id` becomes None as to
 4. On failure or cancel: nothing changes; a notice "Could not compact the thread" shows in the
    thread.
 5. The automatic 80 percent rotation stays unchanged, per thread.
+6. The summary turn needs a live provider session. When it is gone (6.2), Compact builds the
+   summary from the app's own transcript instead, as in 6.2.
+
+### 6.2 Threads whose provider session is gone (U6)
+
+Claude Code deletes its session files after `cleanupPeriodDays` (about 30 days by default), so
+`--resume <provider_id>` (`CORE/provider.rs:1959`) fails for an old thread. Every thread must
+still continue:
+
+1. Before a turn, when the thread's `provider_id` is set, the app checks that the provider session
+   still exists (the Claude session file under the provider's projects directory, located the same
+   way `provider_files` finds it for cleanup; for Codex, the `thread/resume` error). A resume that
+   fails with "session not found" counts as missing too, and the turn is retried once as below.
+2. When it is missing: the app retires the `provider_id` (`provider_files::rotate`), builds a
+   summary **from the app's own transcript** (the thread's saved rows), and starts a fresh provider
+   session whose intro carries soul, memory, rules and that summary, then sends the user's message.
+3. The summary is produced by a one-shot, text-only call (the `provider::run` path that btw threads
+   use, `CONV/btw.rs:675-735`, read-only, no tools) over the transcript clipped to a fixed budget
+   (oldest rows dropped first, the root post always kept), with the Compact prompt of 6.1. If that
+   call fails, the app falls back to the deterministic `rotation_brief` (`CORE/mono.rs:642-690`), so
+   the reply never fails for this reason.
+4. A `mono-system` row "Continued in a new context" marks the point in the transcript. No dialog.
 
 ## 7. Event routing
 
@@ -353,8 +419,8 @@ an empty channel and a fresh Earlier-less index. `session_id` becomes None as to
 
 Rules:
 
-- A target thread that no longer has a session (impossible today: threads are never deleted, a
-  Mono reset drops everything) falls back to the Earlier thread, else to a new root thread.
+- A target thread that no longer has a session (impossible by design: threads are never deleted
+  and there is no reset, U4) falls back to the Earlier thread, else to a new root thread.
 - A routed internal message to a report thread without a session creates the session first (as a
   first reply).
 - Peer depth (`host.rs:1955-1957`) counts for any thread session of the sender, not only
@@ -428,7 +494,7 @@ the PR description. On failure the browser work stops and the owner is asked (T1
   Ardia" is per thread.
 - "Stop browser" (`:346-353`) stops the thread's conversation.
 - `browser_approval_attach` (`:328`) runs per thread view.
-- A Mono reset ends the browser conversation of every thread session.
+- Deleting a Mono ends the browser conversation of every thread session.
 
 ## 10. UI
 
@@ -438,8 +504,10 @@ All copy below is the English UI copy. Layout follows the approved mockup.
 
 - Replaces the Mono chat in `Monos::render` (`MONOS/mod.rs:2426`). The attention views above
   stay.
-- Day separators ("Earlier", "Today", "Yesterday", date). Posts in root creation order, newest at
-  the bottom, scrolled to the bottom on open; a post does not move when its thread gets a reply.
+- Day separators ("Earlier", "Today", "Yesterday", date) by `last_activity_at`. Threads are ordered
+  by `last_activity_at`, newest at the bottom, scrolled to the bottom on open; a thread that gets a
+  reply or changes status moves to the bottom. This follows the keyset pagination of U5 (13.2).
+- The list is virtualized: only visible rows are rendered (13.1).
 - Post: 36 px avatar (owner initials; Mono mascot for `Mono` origin; a clock glyph for
   habit/heartbeat/workflow), bold author, time, body. No bubbles. Selected post (thread open) gets
   the selection background.
@@ -451,6 +519,8 @@ All copy below is the English UI copy. Layout follows the approved mockup.
 - Status pills: Running (a turn or a launch of the thread runs), Needs input (a question,
   approval card or needs-input launch of the thread waits), Failed (latest turn failed), Done (idle
   with replies), Quiet (report with no reply). The Earlier thread uses the same rules (T12).
+- Failed (U2) is set when a thread's last turn ended in an error: usage limit, provider crash,
+  network error. It clears when the next turn of that thread starts.
 - Main composer: the Mono composer (attach, model, access, send) with the placeholder "Message <Mono>
   (each message starts a new thread)". It is extracted from `mono_composer_box` (`CONV/mono.rs:1390-1535`)
   into a reusable widget bound to a draft (no session), so the channel and every thread use the
@@ -464,9 +534,10 @@ All copy below is the English UI copy. Layout follows the approved mockup.
   Monos), and the search box "Search threads" (T14).
 - Chip and From combine with AND; search combines with both. No result: "No threads".
 - The filter state is per Mono, kept in memory, reset on restart.
-- Search matches are computed off the main thread over the saved rows of every thread session of
-  the Mono; a reply match adds one excerpt line with the match highlighted under the post; opening
-  scrolls the thread page to that row.
+- Chip counts come from indexed counts (13.3), never from the loaded page.
+- Search runs off the main thread with FTS5 (13.4); results are paged like the channel. A reply match
+  adds one excerpt line with the match highlighted under the post; opening scrolls the thread page
+  to that row.
 
 ### 10.3 Thread page (`Route::Thread(thread_id)`, right panel)
 
@@ -480,8 +551,8 @@ All copy below is the English UI copy. Layout follows the approved mockup.
 - A report thread without a session shows the root post and the composer only.
 - Session card → `Route::Session`; that page header gets "Back to thread" returning to
   `Route::Thread` of the same thread (T17).
-- Opening the thread sets its `seen_rows` to the row count; new rows while the page is visible keep
-  it read.
+- Opening the thread loads its transcript (only then), sets `seen_rows` to the row count and
+  `unread = 0`; new rows while the page is visible keep it read.
 - `Esc` closes the page (back to the Overview base). `secondary-shift-]` / `secondary-shift-[` open
   the next / previous thread of the current filtered list (T13).
 
@@ -506,9 +577,9 @@ All copy below is the English UI copy. Layout follows the approved mockup.
 
 ### 10.6 Agent Dock
 
-- `SeatFlags.count` (`MONOS/dock_feed.rs:198`) = number of unread threads: a thread whose row count
-  exceeds its `seen_rows` with a new assistant row, or a report thread never opened. Not reduced
-  because the Mono is active; reduced only by opening the thread.
+- `SeatFlags.count` (`MONOS/dock_feed.rs:198`) = number of unread threads (`unread = 1`, counted
+  as in 13.3): a thread with a new assistant row since it was last seen, or a report thread never
+  opened. Not reduced because the Mono is active; reduced only by opening the thread.
 - `waiting` = any thread needs input; `working` = any thread runs; `failed` = any thread's latest
   turn failed and was not opened since. Priority unchanged (waiting > failed > limit > unread).
 - A seat click opens the floating panel on the first thread that needs input, if any, else on the
@@ -516,9 +587,10 @@ All copy below is the English UI copy. Layout follows the approved mockup.
 
 ### 10.7 Global search and hotkeys
 
-- `search_conversations()` (`MONOS/search.rs`) returns every open thread view;
-  `open_search_session(session)` resolves the thread through the reverse map and opens the Mono
-  with `Route::Thread`.
+- `search_conversations()` (`MONOS/search.rs`) returns the loaded thread views, and the global
+  search also queries the thread FTS (13.4) so unloaded threads are found;
+  `open_search_session(session)` resolves the thread through the `session_id` index and opens the
+  Mono with `Route::Thread`.
 - Per-Mono hotkeys unchanged (toggle the floating panel). The new keys of T13 are app keybindings
   ("Mono: Next thread", "Mono: Previous thread") active in the Mono view and the floating panel.
 
@@ -530,10 +602,16 @@ assertions: time is injected (`now_ms` parameters), async order is driven by cha
 
 ### 11.1 Core unit tests (`monocode-core`)
 
-- Thread index: serde round trip; reverse map; missing key → empty index.
-- Migration: Mono with `session_id` → one Earlier thread with `seen_rows` copied; run twice →
-  unchanged; `pending_reports` and `quiet_reports` → report threads and emptied fields;
-  `unavailable_session` → no thread; Mono without session → empty index.
+- `mono_threads` schema: created on a fresh native store and on the shared mode's settings
+  database; opening twice is a no-op; FTS triggers keep `mono_threads_fts` in sync on insert,
+  update and delete.
+- Queries: keyset page by `(last_activity_at, id)` returns 100 rows, no duplicates or gaps across
+  pages with equal timestamps; counts by status and unread match a brute-force count; `EXPLAIN
+  QUERY PLAN` of the page, count and session lookups uses the indexes (no full scan).
+- Startup: `running` rows become `done`.
+- Migration: Mono with `session_id` → one Earlier row with `seen_rows` copied; run twice →
+  unchanged; `pending_reports` and `quiet_reports` → report rows and emptied fields;
+  `unavailable_session` → no row; Mono without session → no row, migrated mark set.
 - Old JSON: `Message`, `Launch`, `PeerMessage` without the new fields deserialize to `None`.
 - Update queue: jobs from several threads run in submission order (a job blocks on a channel the
   test releases); a stale `soul.update` hash returns conflict and leaves the file unchanged; memory
@@ -542,6 +620,11 @@ assertions: time is injected (`now_ms` parameters), async order is driven by cha
   session with the card; `page` per route; `TAB_OPEN` serializes two opens (driven by channels).
 - Compact: summary row and provider id retired on success; nothing changed on failure (fake
   provider).
+- Gone provider session (6.2): with a fake provider whose resume fails "not found", the reply
+  starts a fresh provider session seeded with the transcript summary; when the summary call fails
+  too, `rotation_brief` is used and the reply still goes out.
+- Scale (no timing): a store seeded with 100 000 rows for one Mono; page, counts and FTS queries
+  return correct results and use the indexes (query plans asserted, never wall time).
 
 ### 11.2 Monos tests (`zptah-monos`, GPUI, fake provider)
 
@@ -553,12 +636,18 @@ assertions: time is injected (`now_ms` parameters), async order is driven by cha
   peer message and peer reply, legacy launch → Earlier.
 - Report thread: no session until the first reply; the seed row precedes the user message.
 - Unread: per-thread `seen_rows`; dock count = unread threads; report never opened counts.
-- Mono reset deletes every thread session and the index.
+- Mono deletion deletes every thread session and its `mono_threads` rows.
+- No reset: the app's `mono.reset` handler answers the "Reset was removed" error and changes
+  nothing.
+- Only threads with a running turn hold a harness process; an idle thread's view can be unloaded
+  and is reloaded on reply.
 - `app_caller` and `is_mono_session` recognize thread sessions.
 
 ### 11.3 View tests (GPUI, Linux)
 
 - Filter chips, From and search combine; counts on the chips.
+- Virtualized channel: with 10 000 threads only the visible rows are built; scrolling up loads the
+  next page (driven by the test, not by time).
 - Clicking a post opens `Route::Thread`; "Back to thread" from `Route::Session`; `Esc` closes.
 - `secondary-shift-]` / `[` walk the filtered list.
 - Floating panel: channel → thread → `Esc` → channel → `Esc` closes; remembers the thread across
@@ -569,6 +658,7 @@ assertions: time is injected (`now_ms` parameters), async order is driven by cha
 
 - Ardia spike (9.1) and two threads using the browser at once.
 - Migration on a copy of a real data dir; phone still reads and sends to the Earlier thread.
+- Reply to a thread older than the provider's cleanup period (6.2).
 
 ## 12. PR breakdown
 
@@ -578,13 +668,71 @@ stays releasable. Each PR follows "Developing the native app" (one test pass per
 
 | PR | Scope | Depends on |
 |---|---|---|
-| 1 | Ardia spike (9.1, result in the PR). Core: thread index and storage, struct changes of 5.2, migration (runs always, harmless), update queue (section 8), browser gate per route, per-session cards, `page` per route, `TAB_OPEN` (9.2). Tests 11.1. | - |
-| 2 | Per-thread dispatch (section 6 without Compact), `chats` keyed by session, channel view, filter bar with chips and From, thread page `Route::Thread`, extracted composer, per-thread unread, browser UI per thread (9.3). Behind the flag. Tests 11.2 dispatch and unread parts, 11.3 channel parts. | 1 |
+| 1 | Ardia spike (9.1, result in the PR). Core: `mono_threads` table, indexes and FTS with its schema migration, paging and count queries (13.2, 13.3), struct changes of 5.2, data migration (runs always, harmless), update queue (section 8), browser gate per route, per-session cards, `page` per route, `TAB_OPEN` (9.2). Tests 11.1. | - |
+| 2 | Per-thread dispatch (section 6 without Compact and 6.2), `chats` keyed by session and loaded on demand, virtualized and paged channel view, filter bar with chips and From, thread page `Route::Thread`, extracted composer, per-thread unread, browser UI per thread (9.3). Behind the flag. Tests 11.2 dispatch and unread parts, 11.3 channel parts. | 1 |
 | 3 | Async routing (section 7): launches, needs input, cards, peers, reports and workflow summaries as root threads, phone interim rule. Flag on by default. Tests 11.2 routing. | 2 |
 | 4 | Floating panel, sidebar row, Agent Dock aggregate, thread search and global search, `secondary-shift-]/[`. Tests 11.3 remaining. | 3 |
-| 5 | Compact thread (6.1), Mono rule line (8.4), removal of the flag and of `pending_reports`/`quiet_reports`, polish. | 4 |
+| 5 | Compact thread (6.1), gone provider sessions (6.2), Mono rule line (8.4), removal of "Reset Mono" (5.4: `MONOS/reset.rs`, its menu items and dialog, the `resetting` gates, the app's `mono.reset` handler answering an error), removal of the flag and of `pending_reports`/`quiet_reports`, polish. | 4 |
 
-## 13. Risks
+## 13. Scale (U5)
+
+Target: one Mono with up to a million threads stays fast to open, scroll, filter and search, and
+costs nothing for threads that are idle.
+
+### 13.1 Virtualized channel
+
+The channel (and the floating panel's channel) renders only the rows in the viewport plus a small
+overscan, with GPUI's `uniform_list` or `list` state and measured heights cached per thread id.
+Off-screen rows are not built. The loaded pages are the only data in memory.
+
+### 13.2 Keyset pagination
+
+- Pages of 100 threads, ordered by `(last_activity_at DESC, id DESC)`, using the
+  `mono_threads_activity` index:
+  `SELECT ... FROM mono_threads WHERE mono_id = ?1 AND (last_activity_at, id) < (?2, ?3)
+   ORDER BY last_activity_at DESC, id DESC LIMIT 100`.
+- The first page loads when the Mono opens; scrolling up to the top of the loaded range loads the
+  next older page. No `OFFSET`.
+- A filter (chip, From) adds its predicate (`status = ?`, `unread = 1`, `source = ?`) to the same
+  keyset query; `(mono_id, status)` and the partial `unread` index serve it.
+- Live changes (a new thread, a reply, a status change) update the row and move it to the newest
+  end of the loaded list without reloading pages.
+
+### 13.3 Counts
+
+Running, Needs input, Unread and Failed counts are never computed by scanning threads in memory.
+They come from `SELECT status, COUNT(*) FROM mono_threads WHERE mono_id = ? GROUP BY status` and
+`SELECT COUNT(*) ... WHERE mono_id = ? AND unread = 1`, both index-only. The results are cached
+per Mono as `ThreadCounts` and adjusted in memory on every status or unread change, so the
+queries run only on open and after a migration. The sidebar, chips and Agent Dock read the cache.
+
+### 13.4 Search (FTS5)
+
+- Root posts: `mono_threads_fts` (5.1), trigram tokenizer, case-insensitive.
+- Replies: the existing disposable search cache (`CORE/search/index.rs`, a separate
+  `<db>.search.sqlite3` with `rows_fts`, FTS5 trigram, `:146-175`) gains the thread's `mono_id`
+  and `thread_id` on its `docs` rows, so a thread search is one FTS query filtered by Mono. The
+  indexer must include thread sessions (they are hidden sessions; verify in PR 4 that the indexer
+  does not skip them). Its version stamp is bumped, so the cache rebuilds once.
+- The two result sets are merged by thread id, ranked by `bm25` then `last_activity_at`, and paged
+  like the channel.
+
+### 13.5 Session lookups
+
+- `session_id → thread` uses the unique partial index `mono_threads_session`.
+- The sidebar and session lists hide thread sessions with one `NOT EXISTS (SELECT 1 FROM
+  mono_threads WHERE session_id = ...)` filter (or an equivalent set lookup per page), not a list
+  held in memory.
+
+### 13.6 Processes and memory
+
+- Only a thread with a running turn holds a harness process. An idle thread holds no process, no
+  CPU and no transcript in memory beyond what an open view shows; its next reply resumes the
+  provider session (`--resume`), or starts a fresh one as in 6.2.
+- A thread's `Conversation` entity exists only while the thread is open in a view, running, or
+  waiting for input. Others are dropped and rebuilt from the store on demand.
+
+## 14. Risks
 
 - **Ardia parallelism** is read from code only; the spike decides (T10).
 - **Cost:** with no thread limit (T3), many parallel threads mean parallel provider usage; usage
@@ -592,19 +740,29 @@ stays releasable. Each PR follows "Developing the native app" (one test pass per
 - **Direct file edits** by the harness bypass the queue (8.4).
 - **One-viewport rule:** more `Conversation` entities, more placeholder cases; covered by 11.3.
 - **Phone interim (T12):** the phone sees only the Earlier thread until the phone spec lands.
-- **Many hidden sessions:** each thread is a hidden session row; sidebar and session lists must
-  keep filtering them through `hidden_sessions` and the reverse map.
+- **Many hidden sessions:** each thread is a session row. Thread sessions are **not** added to
+  `Roster.hidden_sessions` (a JSON list saved whole; it cannot hold a million ids); sidebar and
+  session lists hide them through the `mono_threads.session_id` index (13.5).
+- **Gone provider sessions:** a summary from the app's transcript loses detail compared with the
+  provider's own session (6.2).
 
-## 14. Open items
+## 15. Open items
 
-Defaults chosen while writing, not asked in the interview; the owner confirms or changes them on
-review:
+All resolved on 2026-12-12:
 
-- T21: a message from another Mono becomes a root post in the target's channel.
-- The "Failed" status pill (10.1), added so the Agent Dock "failed" state of T15 is visible in the
-  channel.
-- Storage of the index under `mono-threads:<monoId>` (5.1) and the `monos.threads` flag until PR 3
-  (section 12).
-- A whole-Mono reset deletes every thread (5.4).
+- T21 confirmed (U1).
+- The "Failed" pill stays (U2).
+- `monos.threads` flag until PR 3 confirmed; storage is the `mono_threads` table, not a setting
+  key (U3).
+- There is no Mono reset at all; it is removed (U4).
 
 Phone and web (T12) and the Chief (T11) are separate specs.
+
+## 16. Future work
+
+- **Retention and cleanup (U7).** Not in this spec. Measured on the owner's real database: a Mono
+  exchange is about 15 to 25 KB, an average session transcript about 104 KB (max 6.4 MB). At 500
+  threads a month that is about 50 to 125 MB a month of transcripts plus 30 to 50 percent for FTS,
+  about 1 to 2 GB a year in total, which SQLite handles with the indexes and paging of section 13.
+- A possible later step: trim tool output from the transcripts of old threads and keep the chat
+  text, so old threads stay readable and continuable (6.2) at a fraction of the size.
