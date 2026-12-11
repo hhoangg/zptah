@@ -1,0 +1,171 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Mono threads mockup</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#3b4a5c;font:13px -apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;color:#e4e4e4;height:100vh;padding:14px}
+.win{height:100%;border-radius:11px;overflow:hidden;background:#1d1e1f;display:flex;flex-direction:column;box-shadow:0 20px 60px rgba(0,0,0,.5);border:1px solid #333}
+.tabs{height:40px;display:flex;align-items:center;background:#202122;border-bottom:1px solid #2b2c2e;padding-left:12px;gap:4px}
+.lights{display:flex;gap:8px;margin-right:18px}.lights i{width:12px;height:12px;border-radius:50%;display:block}
+.tab{height:30px;width:200px;border-radius:7px;display:flex;align-items:center;gap:8px;padding:0 10px;color:#9a9a9a;white-space:nowrap;overflow:hidden}
+.tab.on{background:#2c2d2f;color:#e8e8e8}.ti{width:16px;height:16px;border-radius:4px;flex:none;font-size:10px;display:flex;align-items:center;justify-content:center}
+.body{flex:1;display:flex;min-height:0}
+.side{width:280px;background:#232425;border-right:1px solid #2b2c2e;padding:10px 8px;display:flex;flex-direction:column;gap:2px}
+.proj{display:flex;align-items:center;gap:6px;padding:6px 8px 12px;font-weight:600}
+.si{display:flex;align-items:center;gap:10px;padding:7px 10px;border-radius:7px;color:#cfcfcf;font-size:14px}
+.si .r{margin-left:auto;font-size:11px;color:#777}.si.on{background:#333436;color:#fff}
+.sec{display:flex;justify-content:space-between;padding:16px 10px 6px;color:#8a8a8a;font-size:12px}
+.tag{font-size:10px;border:1px solid #444;border-radius:4px;padding:0 4px;color:#999;margin-left:4px}
+.ic{width:16px;text-align:center;color:#888}
+.main{flex:1;display:flex;flex-direction:column;min-width:0;background:radial-gradient(ellipse at 30% 20%,#262a26 0,#1d1e1f 60%)}
+.top{display:flex;justify-content:center;padding:10px 16px 4px}
+.filters{display:flex;gap:6px;width:100%;max-width:880px;align-items:center}
+.chip{font-size:12px;padding:4px 10px;border-radius:12px;background:#2a2b2d;color:#aaa;cursor:pointer}
+.srcsel{border:none;outline:none;color:#ddd;appearance:none;-webkit-appearance:none;padding-right:22px;background:#2a2b2d url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='6'><path d='M0 0l5 6 5-6z' fill='%23999'/></svg>") no-repeat right 8px center;font:inherit;font-size:12px}
+.chip.on{background:#353a44;color:#fff}.chip .n{margin-left:4px;color:#f2c94c}
+.find{margin-left:auto;background:#262729;border:1px solid #333;border-radius:7px;padding:5px 10px;color:#888;width:200px;font-size:12px}
+.scroll{flex:1;overflow:auto;display:flex;justify-content:center;padding:0 16px}
+.col{width:100%;max-width:880px;padding:6px 0 20px}
+.day{display:flex;align-items:center;gap:10px;color:#777;font-size:11px;margin:16px 0 6px}.day:before,.day:after{content:"";flex:1;height:1px;background:#2b2c2e}
+/* posts */
+.post{position:relative;display:flex;gap:10px;padding:8px 14px;margin:0 -14px;border-radius:8px}
+.post:hover{background:#232528}.post.sel{background:#262b35}
+.pav{width:36px;height:36px;border-radius:8px;flex:none;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:600;background:#4a5568}
+.pav.mono{background:#2f3a33;font-size:18px}.pav.act{background:#2b3346;font-size:16px}
+.pname{font-weight:700;color:#eee;font-size:14.5px}.ptime{color:#777;font-size:12px;margin-left:8px}
+.pbody{font-size:14.5px;line-height:1.5;margin-top:1px}
+/* thread row: compact, expands on hover */
+.thr{display:flex;align-items:center;gap:8px;margin-top:6px;padding:4px 6px;border-radius:7px;border:1px solid transparent;cursor:pointer;width:fit-content;min-width:0}
+.thr .fa{display:flex}.thr .fa b{width:22px;height:22px;border-radius:5px;background:#2f3a33;margin-right:3px;font-size:12px;display:flex;align-items:center;justify-content:center}
+.thr .cnt{color:#6ea8ff;font-weight:600;font-size:13px}
+.thr .ago,.thr .chev{display:none;color:#888;font-size:12.5px}.thr .chev{margin-left:auto;font-size:15px}
+.post:hover .thr{width:min(100%,620px);background:#1c1d1f;border-color:#3a3c40}
+.post:hover .thr .ago,.post:hover .thr .chev{display:inline}
+.st{font-size:11px;border-radius:5px;padding:1px 7px;white-space:nowrap}
+.run{background:#3a3116;color:#f2c94c}.wait{background:#3b1f2b;color:#ff8fb1}.done{background:#1f3329;color:#7bd39c}.q{background:#2c2d2f;color:#999}
+.dot{width:7px;height:7px;border-radius:50%;background:#5b8cff}
+/* hover toolbar */
+.tb{display:none;position:absolute;top:-14px;right:14px;background:#252628;border:1px solid #3a3c40;border-radius:9px;padding:3px;gap:2px;box-shadow:0 4px 14px rgba(0,0,0,.4)}
+.post:hover .tb{display:flex}.tb span{width:30px;height:28px;border-radius:6px;display:flex;align-items:center;justify-content:center;color:#bbb;font-size:14px;cursor:pointer}.tb span:hover{background:#34363a}
+/* composer (shared Mono composer) */
+.composer{background:#262729;border:1px solid #333;border-radius:12px;padding:12px 14px}
+.composer .ph{color:#888;font-size:14px;min-height:20px}
+.composer .bar{display:flex;gap:6px;margin-top:14px;align-items:center}
+.pill{font-size:12px;background:#303133;border-radius:7px;padding:4px 9px;color:#ccc;white-space:nowrap}
+.send{margin-left:auto;width:28px;height:28px;border-radius:8px;background:#3a3b3e;display:flex;align-items:center;justify-content:center;color:#999}
+.mainc{max-width:900px;width:calc(100% - 32px);margin:0 auto 10px}
+.status{height:26px;border-top:1px solid #2b2c2e;display:flex;justify-content:flex-end;gap:20px;align-items:center;padding:0 16px;color:#888;font-size:12px}
+/* thread panel */
+.panel{width:480px;border-left:1px solid #2b2c2e;background:#1f2021;display:flex;flex-direction:column}
+.panel.hidden{display:none}
+.phd{display:flex;align-items:center;gap:10px;padding:14px 16px 10px}
+.phd .t{font-weight:700;font-size:16px}
+.phd .ib{margin-left:auto;display:flex;gap:4px;position:relative}.phd .ib span{width:28px;height:28px;border-radius:6px;display:flex;align-items:center;justify-content:center;color:#aaa;cursor:pointer;font-size:16px}.phd .ib span:hover{background:#2c2d30}
+.menu{display:none;position:absolute;right:30px;top:30px;background:#26272a;border:1px solid #3a3c40;border-radius:9px;padding:4px;width:190px;z-index:5;box-shadow:0 8px 24px rgba(0,0,0,.5)}
+.menu.open{display:block}.menu div{padding:7px 10px;border-radius:6px;font-size:13px;color:#ddd}.menu div:hover{background:#34363a}.menu .red{color:#ff8a8a}
+.pmsgs{flex:1;overflow:auto;padding:0 16px 16px}
+.pmsgs .post{margin:0 -8px;padding:6px 8px}
+.rdiv{display:flex;align-items:center;gap:10px;color:#999;font-size:12.5px;margin:8px 0}.rdiv:after{content:"";flex:1;height:1px;background:#2f3033}
+.card{background:#252628;border:1px solid #34363a;border-radius:9px;padding:9px 11px;margin:4px 0 4px 46px;font-size:12.5px}
+.card .bt{display:flex;gap:6px;margin-top:8px}.card .bt span{background:#34373c;border-radius:6px;padding:3px 10px}
+.pmsgs .composer{margin-top:14px}
+.note{position:fixed;bottom:2px;left:16px;color:#cdd;font-size:11px}
+</style></head><body>
+<div class="win">
+ <div class="tabs">
+  <div class="lights"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i></div>
+  <div class="tab"><span class="ti" style="background:#d9704f">✳</span>New session</div>
+  <div class="tab on"><span class="ti" style="background:#2f3a33">🤖</span>7 bò</div>
+  <div class="tab"><span class="ti" style="background:#333">✉</span>Inbox</div>
+ </div>
+ <div class="body">
+  <div class="side">
+   <div class="proj">🦀 zptah <span style="color:#888;font-weight:400">⌄</span></div>
+   <div class="si"><span class="ic">⊕</span>New<span class="r">⌘T</span></div>
+   <div class="si"><span class="ic">✉</span>Inbox<span class="r" style="color:#5b8cff">●</span></div>
+   <div class="si"><span class="ic">▤</span>Notes<span class="r">0</span></div>
+   <div class="si"><span class="ic">ϟ</span>Workflows<span class="tag">Beta</span></div>
+   <div class="si"><span class="ic">▣</span>Contributors</div>
+   <div class="sec"><span>Monos</span><span>+</span></div>
+   <div class="si"><span class="ic">🧙</span>Chief<span class="r"><span class="tag">Chief</span><span class="tag">Beta</span></span></div>
+   <div class="si on"><span class="ic">🤖</span>7 bò<span class="r" style="color:#f2c94c">2 running</span></div>
+   <div class="sec"><span>Today</span><span>⏷</span></div>
+   <div class="si"><span class="ic" style="color:#7fa8ff">A</span>tôi muốn thêm bộ avatar c...<span class="r">2h 31m</span></div>
+  </div>
+
+  <div class="main">
+   <div class="top"><div class="filters">
+    <span class="chip on" data-f="all">All threads</span>
+    <span class="chip" data-f="run">Running<span class="n">2</span></span>
+    <span class="chip" data-f="wait">Needs input<span class="n" style="color:#ff8fb1">1</span></span>
+    <span class="chip" data-f="unread">Unread<span class="n" style="color:#7fa8ff">2</span></span>
+    <select id="src" class="chip srcsel" onchange="render()"><option value="all">From: All</option><option value="user">From: You</option><option value="habit">From: Habit</option><option value="heartbeat">From: Heartbeat</option><option value="workflow">From: Workflow</option><option value="mono">From: Other Monos</option></select>
+    <span class="find">⌕ Search threads</span>
+   </div></div>
+   <div class="scroll"><div class="col" id="feed"></div></div>
+   <div class="composer mainc"><div class="ph">Message 7 bò (each message starts a new thread)</div>
+    <div class="bar"><span class="pill">+</span><span class="pill">✳ Opus 5.5 High ⌄</span><span class="pill">⚡ Auto ⌄</span><span class="send">↑</span></div></div>
+  </div>
+
+  <div class="panel" id="panel">
+   <div class="phd"><span class="t">Thread</span><span id="pst"></span>
+    <div class="ib"><span title="Compact thread" onclick="alert(\'Compact thread: summarize and continue in a fresh context\')">⇲</span><span onclick="closeP()">✕</span></div>
+   </div>
+   <div class="pmsgs" id="pmsgs"></div>
+  </div>
+ </div>
+ <div class="status"><span>▷ turnoff proxy ⌄</span><span>▢ Terminal</span></div>
+</div>
+<div class="note">Mockup · hover a message to see the expanded thread row and toolbar · click it to open the thread</div>
+
+<script>
+const T=[
+ {id:0,kind:'u',day:'Earlier',text:'Earlier conversation (history before threads)',st:'q',stl:'Archived',n:412,last:'Dec 10',ago:'1 day ago',
+  msgs:[['sep','412 earlier messages']]},
+ {id:5,kind:'sys',who:'Heartbeat',day:'Today',time:'09:00',text:'Ran 09:00 · 3 sessions checked · nothing to report',st:'q',stl:'Quiet',n:0,ago:'',act:1,msgs:[]},
+ {id:4,kind:'sys',who:'Workflow · Ticket pipeline',day:'Today',time:'15:12',text:'Run #14 finished 15:12 (started 14:20) · 3 tickets implemented, 1 failed review',st:'done',stl:'Done',n:2,ago:'8 hours ago',act:1,
+  msgs:[['u','15:18','Fix TCK-34 findings'],['m','15:20','On it, started a session on the same branch.']]},
+ {id:3,kind:'u',day:'Today',time:'18:40',text:'Spec for Mono threads, Slack style',st:'done',stl:'Done',n:9,ago:'40 minutes ago',
+  msgs:[['m','18:41','Started a feasibility session.'],['card','Session · Feasibility: Mono chat threads','Done'],['m','19:05','Feasibility report ready: one harness session per thread, 5 PRs.']]},
+ {id:2,kind:'sys',who:'Habit · Review open PRs',day:'Today',time:'20:00',text:'Ran 20:00 (every 8h), took 12 min · #176 merged · #177 has 3 findings',st:'done',stl:'Done',n:0,ago:'',act:1,msgs:[]},
+ {id:1,kind:'u',day:'Today',time:'21:52',text:'Release 0.3.5 tonight?',st:'wait',stl:'Needs input',n:2,ago:'1 hour ago',unread:1,
+  msgs:[['m','21:53','web/ changed since the last deploy (b13c3be3).'],['card','Question','Deploy web now, then release desktop 0.3.5?',['Yes','Later']]]},
+ {id:6,kind:'u',day:'Today',time:'22:10',text:'Agent Dock: idle CPU still ~2% after hiding, check it',st:'run',stl:'Running',n:5,ago:'2 minutes ago',unread:1,
+  msgs:[['m','22:10','Starting a session to profile CVDisplayLink.'],['card','Session · Profile Agent Dock idle CPU','Running'],['m','22:31','Found it: the neck animation timer is not stopped on tuck. Fix session opened PR #178.'],['u','22:33','ok, merge when CI green'],['m','22:34','Will do, waiting for CI.']]},
+];
+let F='all',SEL=null;
+const srcOf=t=>t.kind=='u'?'user':(t.who||'').startsWith('Habit')?'habit':(t.who||'').startsWith('Heartbeat')?'heartbeat':(t.who||'').startsWith('Workflow')?'workflow':'mono';
+const ok=t=>(src.value=='all'||srcOf(t)==src.value)&&okS(t);
+const okS=t=>F=='all'||(F=='run'&&t.st=='run')||(F=='wait'&&t.st=='wait')||(F=='unread'&&t.unread);
+const av=k=>k=='u'?'<div class="pav">HH</div>':k=='sys'?'<div class="pav act">⏱</div>':'<div class="pav mono">🤖</div>';
+const nm=t=>t.kind=='u'?'hhoangg':t.who;
+function thr(t){
+ if(!t.n)return t.st=='q'&&!t.act?'':'';
+ return `<div class="thr" onclick="openT(${t.id})">${t.unread?'<span class="dot"></span>':''}<span class="fa"><b>🤖</b></span>
+  <span class="cnt">${t.n} ${t.n>1?'replies':'reply'}</span><span class="st ${t.st}">${t.stl}</span><span class="ago">Last reply ${t.ago}</span><span class="chev">›</span></div>`}
+function render(){
+ let h='',d='';
+ T.filter(ok).forEach(t=>{
+  if(t.day!=d){d=t.day;h+=`<div class="day">${d}</div>`}
+  h+=`<div class="post ${t.id==SEL?'sel':''}" style="cursor:pointer" onclick="openT(${t.id})">${av(t.kind)}<div style="flex:1;min-width:0">
+   <div><span class="pname">${nm(t)}</span><span class="ptime">${t.time||''}</span></div><div class="pbody">${t.text}</div>${thr(t)}</div></div>`;
+ });
+ feed.innerHTML=h||'<div class="day">No threads</div>';
+ document.querySelectorAll('.chip[data-f]').forEach(c=>c.classList.toggle('on',c.dataset.f==F));
+ const t=T.find(x=>x.id==SEL);
+ if(!t){panel.classList.add('hidden');return}
+ panel.classList.remove('hidden');
+ pst.innerHTML=`<span class="st ${t.st}">${t.stl}</span>`;
+ const p=(k,name,time,body)=>`<div class="post">${av(k)}<div style="flex:1;min-width:0"><div><span class="pname">${name}</span><span class="ptime">${time}</span></div><div class="pbody">${body}</div></div></div>`;
+ const one=m=>m[0]=='u'?p('u','hhoangg',m[1],m[2]):m[0]=='m'?p('m','7 bò',m[1],m[2]):
+  m[0]=='card'?`<div class="card"><b>${m[1]}</b><br><span style="color:#aaa">${m[2]}</span>${m[3]?'<div class="bt">'+m[3].map(b=>`<span>${b}</span>`).join('')+'</div>':''}</div>`:`<div class="rdiv">${m[1]}</div>`;
+ const n=t.msgs.filter(m=>m[0]=='u'||m[0]=='m').length;
+ pmsgs.innerHTML=p(t.kind,nm(t),'Today at '+(t.time||'earlier'),t.text)+
+  (n?`<div class="rdiv">${n} ${n>1?'replies':'reply'}</div>`:'')+t.msgs.map(one).join('')+
+  `<div class="composer"><div class="ph">Reply to thread...</div><div class="bar"><span class="pill">+</span><span class="pill">✳ Opus 5.5 High ⌄</span><span class="pill">⚡ Auto ⌄</span><span class="send">↑</span></div></div>`;
+}
+function openT(id){SEL=id;T.find(x=>x.id==id).unread=0;render()}
+function closeP(){SEL=null;render()}
+document.querySelectorAll('.chip[data-f]').forEach(c=>c.onclick=()=>{F=c.dataset.f;render()});
+render();
+const sc=document.querySelector('.scroll');sc.scrollTop=sc.scrollHeight;
+</script></body></html>

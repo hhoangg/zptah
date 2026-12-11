@@ -1,7 +1,7 @@
 # Mono chat threads: Slack-style threads for every Mono - design
 
 Status: design spec for review, not scheduled. Date: 2026-12-11. Native GPUI app only (the Tauri
-app is archived). Source: the owner's brief, the approved HTML mockup (`/tmp/zptah-mono-threads-mockup.html`,
+app is archived). Source: the owner's brief, the approved HTML mockup (`docs/superpowers/specs/assets/2026-12-11-mono-chat-threads-mockup.html`,
 not in the repo), a read-only feasibility session on Ardia, and the owner's answers to the
 interview of 2026-12-11 (decisions T1 to T22 below) and the owner's follow-up decisions U1 to U7
 (2026-12-12, after review of PR #253). All final. No code.
@@ -498,7 +498,7 @@ the PR description. On failure the browser work stops and the owner is asked (T1
 
 ## 10. UI
 
-All copy below is the English UI copy. Layout follows the approved mockup.
+All copy below is the English UI copy. Layout follows the approved mockup (`docs/superpowers/specs/assets/2026-12-11-mono-chat-threads-mockup.html`; open it in a browser, it is self-contained).
 
 ### 10.1 Channel (center column, main window)
 
