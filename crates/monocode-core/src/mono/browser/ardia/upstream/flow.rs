@@ -35,6 +35,7 @@ use crate::mono::browser::gate::origins::ReadRefusal;
 use crate::mono::browser::risk::decide::{never_granted, Decision};
 use crate::mono::browser::risk::signals::{registrable_domain_of, site_category};
 use crate::mono::browser::risk::Category;
+use crate::mono::browser::soul_rules::FactKind;
 use crate::mono::browser::trust::audit::AuditDecision;
 use crate::mono::browser::trust::{Answer, Evaluation, HandAction, HandSignals, Tier};
 use std::collections::BTreeMap;
@@ -1330,8 +1331,23 @@ impl ArdiaUpstream {
         // the user's rules (a flow can start anywhere and reach a bank later); the steps
         // (unmasked, looked at and dropped) for data read on another site; the conversation for a
         // suspected injection.
+        //
+        // A recorded step's `url` is where the step ended, so a step acts on the address of the
+        // step before (as `flow_risk` reads a flow); an `open` acts on the address it opens.
+        // `flow steps` reports no start address: the page before the first unsaved step is the
+        // address of the last saved one, and when nothing was saved yet it is unknown.
+        let start: Option<String> = all
+            .iter()
+            .filter(|s| s["seq"].as_i64().is_some_and(|n| n <= saved_through))
+            .filter_map(|s| s["url"].as_str())
+            .rfind(|u| !u.is_empty())
+            .map(str::to_owned);
         let mut urls: Vec<String> = vec![page.clone()];
-        for url in pending.iter().filter_map(|s| s["url"].as_str()) {
+        for url in start
+            .iter()
+            .map(String::as_str)
+            .chain(pending.iter().filter_map(|s| s["url"].as_str()))
+        {
             if !url.is_empty() && !urls.iter().any(|u| u == url) {
                 urls.push(url.to_owned());
             }
@@ -1356,29 +1372,55 @@ impl ArdiaUpstream {
                 // saved flow can be replayed later, so a rule that names one of its steps keeps
                 // the save asking. The save itself does not do the step, so a `block` rule for a
                 // step asks rather than refuses.
+                // A step whose page is unknown (the first one, when nothing was saved before it
+                // and it does not open an address) cannot be matched, so with any rule in force
+                // the save asks rather than guessing.
+                let mut prev = start.clone();
                 for step in &pending {
-                    let Some((kind, names, sends)) = model::step_rule_facts(step) else {
-                        continue;
-                    };
-                    let url = step["url"]
+                    let facts = model::step_rule_facts(step);
+                    let after = step["url"]
                         .as_str()
                         .filter(|u| !u.is_empty())
-                        .unwrap_or(&page);
-                    let more = state.hand_card_signals(
-                        &cfg.rules,
-                        url,
-                        "",
-                        &HandAction {
-                            kind,
-                            element_text: &names,
-                            send: sends,
-                            post: sends,
-                            categories: Default::default(),
-                        },
-                    );
-                    if more.rule.is_some() || more.blocked.is_some() {
-                        out.categories.insert(Category::SoulRule);
-                        out.rule = out.rule.or(more.rule).or(more.blocked);
+                        .map(str::to_owned);
+                    // Where the step acted: an `open` on the address it opens, any other step on
+                    // the page the step before left. A navigation (`open`, back, reload) is also
+                    // matched against where it landed, so `navigate to <site>` holds.
+                    let mut at: Vec<Option<String>> = match &facts {
+                        Some((_, _, _, Some(opens))) => vec![Some(opens.clone())],
+                        _ => vec![prev.clone()],
+                    };
+                    if matches!(&facts, Some((FactKind::Navigate, ..))) && after.is_some() {
+                        at.push(after.clone());
+                    }
+                    if after.is_some() {
+                        prev = after;
+                    }
+                    let Some((kind, names, sends, _)) = facts else {
+                        continue;
+                    };
+                    for at in at {
+                        let Some(at) = at else {
+                            if !cfg.rules.rules.is_empty() || cfg.rules.fail_closed() {
+                                out.categories.insert(Category::SoulRule);
+                            }
+                            continue;
+                        };
+                        let more = state.hand_card_signals(
+                            &cfg.rules,
+                            &at,
+                            "",
+                            &HandAction {
+                                kind,
+                                element_text: &names,
+                                send: sends,
+                                post: sends,
+                                categories: Default::default(),
+                            },
+                        );
+                        if more.rule.is_some() || more.blocked.is_some() {
+                            out.categories.insert(Category::SoulRule);
+                            out.rule = out.rule.or(more.rule).or(more.blocked);
+                        }
                     }
                 }
                 out

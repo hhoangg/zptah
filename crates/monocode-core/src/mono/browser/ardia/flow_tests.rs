@@ -1682,6 +1682,82 @@ fn at_full_auto_a_flow_save_with_a_step_a_rule_names_shows_a_card() {
 }
 
 #[test]
+fn at_full_auto_a_flow_save_matches_each_step_against_the_page_it_acted_on() {
+    // A step's `url` is where it ended: the click on "Delete" happens on example.com and lands
+    // on another site, so a rule for example.com must still keep the save asking.
+    let rules = |rule: &str| format!("## Browser rules\n```browser-rules\n{rule}\n```\n");
+    let steps = json!([
+        {"seq": 1, "command": ["open", "https://example.com/account"], "url": "https://example.com/account", "ok": true, "requests": [], "notKept": 0},
+        {"seq": 2, "command": ["find", "role", "button", "click", "--name", "Delete"], "url": "https://accounts.other.com/bye", "ok": true, "requests": [], "notKept": 0}
+    ]);
+    let a = full_auto_save_on(
+        "https://accounts.other.com/bye",
+        &rules("ask: click \"delete\" on example.com"),
+    );
+    a.r.runner.lock().flow_steps = Some(steps.clone());
+    assert!(denied_save_card(&a, "new-flow").contains(&Category::SoulRule));
+    assert!(a.cards()[0].facts.rule.is_some());
+    // The same rule for the site the click landed on does not match the click.
+    let b = full_auto_save_on(
+        "https://accounts.other.com/bye",
+        &rules("ask: click \"delete\" on other.com"),
+    );
+    b.r.runner.lock().flow_steps = Some(steps);
+    let (error, text) = b.call("flow_save", json!({"name": "new-flow", "actions": true}));
+    assert!(!error, "{text}");
+    assert!(b.cards().is_empty());
+}
+
+#[test]
+fn at_full_auto_a_flow_save_matches_a_navigation_step_against_where_it_landed_too() {
+    // `back` acts on example.com and lands on facebook.com: a rule for navigating there holds.
+    let soul = "## Browser rules\n```browser-rules\nblock: navigate to facebook.com\n```\n";
+    let a = full_auto_save_on("https://www.facebook.com/", soul);
+    a.r.runner.lock().flow_steps = Some(json!([
+        {"seq": 1, "command": ["open", "https://example.com/"], "url": "https://example.com/", "ok": true, "requests": [], "notKept": 0},
+        {"seq": 2, "command": ["back"], "url": "https://www.facebook.com/", "ok": true, "requests": [], "notKept": 0}
+    ]));
+    assert!(denied_save_card(&a, "new-flow").contains(&Category::SoulRule));
+    assert!(a.cards()[0].facts.rule.is_some());
+}
+
+#[test]
+fn at_full_auto_a_flow_save_matches_the_first_unsaved_step_against_the_last_saved_address() {
+    // Steps 1 and 2 were saved; step 3 clicks on example.com (where step 2 ended) and leaves it.
+    let soul = "## Browser rules\n```browser-rules\nask: any action on example.com\n```\n";
+    let a = full_auto_save_on("https://other.com/done", soul);
+    {
+        let mut r = a.r.runner.lock();
+        r.flow_steps = Some(json!([
+            {"seq": 1, "command": ["open", "https://example.com/"], "url": "https://example.com/", "ok": true, "requests": [], "notKept": 0},
+            {"seq": 2, "command": ["scroll", "down", "500"], "url": "https://example.com/account", "ok": true, "requests": [], "notKept": 0},
+            {"seq": 3, "command": ["find", "role", "button", "click", "--name", "Go"], "url": "https://other.com/done", "ok": true, "requests": [], "notKept": 0}
+        ]));
+        r.flow_saved_through = Some(2);
+    }
+    assert!(denied_save_card(&a, "new-flow").contains(&Category::SoulRule));
+}
+
+#[test]
+fn at_full_auto_a_flow_save_whose_first_step_acts_on_an_unknown_page_asks_when_rules_exist() {
+    // Nothing was saved before and the first step is a click, so the page it acted on is
+    // unknown: with any rule in force the save asks rather than guess.
+    let steps = json!([
+        {"seq": 1, "command": ["find", "role", "button", "click", "--name", "Go"], "url": "https://other.com/done", "ok": true, "requests": [], "notKept": 0}
+    ]);
+    let soul = "## Browser rules\n```browser-rules\nask: click \"pay\" on shop.example\n```\n";
+    let a = full_auto_save_on("https://other.com/done", soul);
+    a.r.runner.lock().flow_steps = Some(steps.clone());
+    assert!(denied_save_card(&a, "new-flow").contains(&Category::SoulRule));
+    // Without rules there is nothing to match, and the save goes through.
+    let b = full_auto_save_on("https://other.com/done", "");
+    b.r.runner.lock().flow_steps = Some(steps);
+    let (error, text) = b.call("flow_save", json!({"name": "new-flow", "actions": true}));
+    assert!(!error, "{text}");
+    assert!(b.cards().is_empty());
+}
+
+#[test]
 fn at_full_auto_a_flow_save_off_the_web_that_replaces_a_flow_shows_a_card() {
     let a = full_auto_save_on("about:blank", "");
     let mut existing = quiet_flow();

@@ -518,10 +518,17 @@ fn family(kind: &StepKind) -> &'static str {
 
 /// What a recorded step does, for the user's browser rules: the kind of act, the names of the
 /// element it acts on, and whether it may send something to the site (a click, a key press, a
-/// script or an unknown command can submit a form). `None` for a step that does not parse.
+/// script or an unknown command can submit a form), and for an `open` step the address it opens
+/// (every other step acts on the page the step before left, not on its own `url`, which is where
+/// it ended). `None` for a step that does not parse.
 pub(in crate::mono::browser::ardia) fn step_rule_facts(
     v: &Value,
-) -> Option<(crate::mono::browser::soul_rules::FactKind, String, bool)> {
+) -> Option<(
+    crate::mono::browser::soul_rules::FactKind,
+    String,
+    bool,
+    Option<String>,
+)> {
     use crate::mono::browser::soul_rules::FactKind;
     let step = parse_step(v).ok()?;
     let (kind, sends) = match &step.kind {
@@ -535,7 +542,11 @@ pub(in crate::mono::browser::ardia) fn step_rule_facts(
             (FactKind::Other, false)
         }
     };
-    Some((kind, step.names.join(" "), sends))
+    let opens = match &step.kind {
+        StepKind::Open(url) => Some(url.clone()).filter(|u| !u.is_empty()),
+        _ => None,
+    };
+    Some((kind, step.names.join(" "), sends, opens))
 }
 
 fn parse_step(v: &Value) -> Result<Step, String> {
