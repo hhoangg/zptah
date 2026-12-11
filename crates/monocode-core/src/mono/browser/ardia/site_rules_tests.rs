@@ -91,7 +91,11 @@ impl Fetcher for Fetch {
     fn fetch(&self, _adapter: &Adapter, call: &PublicCall) -> Result<Raw, SiteError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.seen.lock().unwrap().push(call.clone());
-        self.reply.lock().unwrap().clone()
+        // The reply comes from the address asked for.
+        self.reply.lock().unwrap().clone().map(|mut raw| {
+            raw.url = call.url().to_owned();
+            raw
+        })
     }
 }
 

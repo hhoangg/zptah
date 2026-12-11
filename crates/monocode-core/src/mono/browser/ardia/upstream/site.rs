@@ -146,7 +146,7 @@ impl ArdiaUpstream {
     /// tool's error).
     pub(super) fn site_read(&self, id: i64, args: &Value) -> Result<String, String> {
         let started = Instant::now();
-        let request = match Request::parse(args) {
+        let mut request = match Request::parse(args) {
             Ok(r) => r,
             Err(message) => {
                 let command = args["command"].as_str().unwrap_or("").to_owned();
@@ -154,6 +154,12 @@ impl ArdiaUpstream {
                 return Err(sites::error_envelope(&command, None, &error).to_string());
             }
         };
+        if request.limit.is_none() {
+            let (mine, global) = self.site_rules_now();
+            request.limit = mine
+                .option(&global, &request.command, "limit")
+                .and_then(|v| v.parse().ok());
+        }
         let limit_hint = request.limit;
         match self.site_run(id, &request.command, &request.args, limit_hint) {
             Ok(read) => {
