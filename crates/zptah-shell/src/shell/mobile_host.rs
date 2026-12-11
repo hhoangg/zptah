@@ -6295,6 +6295,7 @@ mod tests {
                         blocked_origins: vec!["https://bank.example".into()],
                         allowed_origins: vec![],
                         trust: BrowserLevel::ReadOnly,
+                        site: Default::default(),
                     });
                 });
             })

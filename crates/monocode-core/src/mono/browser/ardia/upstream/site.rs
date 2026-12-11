@@ -10,8 +10,9 @@
 use super::flow_model;
 use super::*;
 use crate::mono::browser::risk::Category;
+use crate::mono::browser::sites::rules::{self, HealthState};
 use crate::mono::browser::sites::{
-    self, Adapter, ChannelKind, ErrorCode, Fetcher, Raw, Registry, Request, SiteError,
+    self, Adapter, ChannelKind, ErrorCode, Fetcher, Raw, Registry, Request, SiteError, SiteRules,
 };
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -29,6 +30,39 @@ impl Default for SiteSetup {
             registry: Registry::bundled(),
             fetcher: sites::default_fetcher(),
         }
+    }
+}
+
+/// Why a read that the user turned off does not run.
+const DISABLED_NOTE: &str = "Structured site reads are turned off for this Mono in Settings > Browser > Site adapters. Use browser_open and browser_read instead, and do not ask the user to turn them on.";
+
+/// `args` with the defaults the user saved for `command` for every argument the call left out.
+fn with_saved_defaults(
+    adapter: &Adapter,
+    mine: &SiteRules,
+    global: &SiteRules,
+    args: &Value,
+) -> Value {
+    let mut map = match args {
+        Value::Object(m) => m.clone(),
+        Value::Null => serde_json::Map::new(),
+        other => return other.clone(),
+    };
+    for option in adapter.options() {
+        if option.name == "limit" || map.get(&option.name).is_some_and(|v| !v.is_null()) {
+            continue;
+        }
+        if let Some(saved) = mine.option(global, &adapter.command, &option.name) {
+            map.insert(option.name, Value::String(saved.to_owned()));
+        }
+    }
+    Value::Object(map)
+}
+
+/// Records what a failed read says about the adapter.
+fn note_failure(command: &str, error: &SiteError) {
+    if let Some(state) = HealthState::of_error(error.code) {
+        rules::record_health(command, state, &error.message);
     }
 }
 
@@ -54,6 +88,16 @@ impl ArdiaUpstream {
         *self.sites.lock().unwrap_or_else(|e| e.into_inner()) = SiteSetup { registry, fetcher };
     }
 
+    /// The Mono's own site choices and the ones for all Monos.
+    fn site_rules_now(&self) -> (SiteRules, SiteRules) {
+        let mine = self
+            .site_rules
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        (mine, rules::global_rules())
+    }
+
     fn site_setup(&self) -> SiteSetup {
         self.sites.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
@@ -67,11 +111,17 @@ impl ArdiaUpstream {
             site.as_deref()
                 .is_none_or(|s| s.is_empty() || command.split('.').next() == Some(s))
         };
+        let (mine, global) = self.site_rules_now();
+        let reads_off = mine.reads_off;
         let commands: Vec<Value> = setup
             .registry
             .all()
             .filter(|a| wanted(&a.command))
-            .map(Adapter::describe)
+            .map(|a| {
+                let mut described = a.describe();
+                described["enabled"] = json!(!reads_off && mine.adapter_on(&global, &a.command));
+                described
+            })
             .collect();
         let refused: Vec<Value> = setup
             .registry
@@ -84,7 +134,9 @@ impl ArdiaUpstream {
         if !refused.is_empty() {
             out["refused"] = Value::Array(refused);
         }
-        if commands.is_empty() {
+        if reads_off {
+            out["note"] = json!(DISABLED_NOTE);
+        } else if commands.is_empty() {
             out["note"] = json!("No site command matches. Use browser_open and browser_read.");
         }
         Ok(out.to_string())
@@ -108,6 +160,7 @@ impl ArdiaUpstream {
                 let shaped = match sites::shape(&read.adapter, &request, read.items) {
                     Ok(s) => s,
                     Err(error) => {
+                        note_failure(&request.command, &error);
                         self.site_audit(id, &request.command, Some(&read.adapter), "", 0, &error);
                         return Err(sites::error_envelope(
                             &request.command,
@@ -123,6 +176,7 @@ impl ArdiaUpstream {
                     elapsed_ms: started.elapsed().as_millis(),
                 };
                 let envelope = sites::ok_envelope(&read.adapter, &shaped, &meta);
+                rules::record_health(&request.command, HealthState::Ok, "");
                 // What the Mono reads is remembered (in memory) to spot it being sent elsewhere.
                 self.note_read(id, &read.raw.url, &shaped.text);
                 let entry = format!(
@@ -140,6 +194,7 @@ impl ArdiaUpstream {
             }
             Err(failed) => {
                 let (adapter, error) = *failed;
+                note_failure(&request.command, &error);
                 self.site_audit(id, &request.command, adapter.as_ref(), "", 0, &error);
                 Err(sites::error_envelope(&request.command, adapter.as_ref(), &error).to_string())
             }
@@ -173,6 +228,15 @@ impl ArdiaUpstream {
         let report = match self.site_run(id, &command, &check_args, None) {
             Ok(read) => {
                 let report = sites::check_items(&read.adapter, &read.items);
+                if report.ok {
+                    rules::record_health(&command, HealthState::Ok, "");
+                } else {
+                    rules::record_health(
+                        &command,
+                        HealthState::Changed,
+                        "the reply lost its shape",
+                    );
+                }
                 json!({
                     "command": command,
                     "ok": report.ok,
@@ -184,13 +248,16 @@ impl ArdiaUpstream {
                     "error": null,
                 })
             }
-            Err(failed) => json!({
-                "command": command,
-                "ok": false,
-                "count": 0,
-                "elapsed_ms": started.elapsed().as_millis() as u64,
-                "error": failed.1.json(),
-            }),
+            Err(failed) => {
+                note_failure(&command, &failed.1);
+                json!({
+                    "command": command,
+                    "ok": false,
+                    "count": 0,
+                    "elapsed_ms": started.elapsed().as_millis() as u64,
+                    "error": failed.1.json(),
+                })
+            }
         };
         let entry = format!(
             "check {command} {} {}",
@@ -224,15 +291,42 @@ impl ArdiaUpstream {
             return Err(Box::new((None, error)));
         };
         let fail = |error: SiteError| Box::new((Some(adapter.clone()), error));
+        let (mine, global) = self.site_rules_now();
+        if mine.reads_off {
+            return Err(fail(SiteError::new(ErrorCode::Disabled, DISABLED_NOTE)));
+        }
+        if !mine.adapter_on(&global, command) {
+            return Err(fail(SiteError::new(
+                ErrorCode::Disabled,
+                format!("`{command}` is turned off in Settings > Browser > Site adapters. Use browser_open and browser_read instead, and do not ask the user to turn it on."),
+            )));
+        }
+        let channels: Vec<ChannelKind> = adapter
+            .channels
+            .iter()
+            .copied()
+            .filter(|c| *c == ChannelKind::Browser || mine.channel_on(&global, &adapter.site))
+            .collect();
+        if channels.is_empty() {
+            return Err(fail(SiteError::new(
+                ErrorCode::Disabled,
+                format!("The public channel for {} is turned off in Settings > Browser > Site adapters. Use browser_open and browser_read instead, and do not ask the user to turn it on.", adapter.site),
+            )));
+        }
+        let args = with_saved_defaults(&adapter, &mine, &global, args);
         let values = adapter
-            .check_args(args)
+            .check_args(&args)
             .map_err(|m| fail(SiteError::new(ErrorCode::InvalidArgs, m)))?;
         let limit = limit
+            .or_else(|| {
+                mine.option(&global, command, "limit")
+                    .and_then(|v| v.parse().ok())
+            })
             .unwrap_or(adapter.default_limit)
             .min(adapter.max_limit);
         let mut last: Option<SiteError> = None;
-        for (index, channel) in adapter.channels.iter().copied().enumerate() {
-            let more = index + 1 < adapter.channels.len();
+        for (index, channel) in channels.iter().copied().enumerate() {
+            let more = index + 1 < channels.len();
             let outcome = self.site_channel(id, &adapter, channel, &values, limit, &setup);
             match outcome {
                 Ok(read) => return Ok(read),

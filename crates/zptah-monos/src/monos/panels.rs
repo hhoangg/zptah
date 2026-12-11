@@ -24,6 +24,7 @@ pub enum SettingsSection {
     Memory,
     Emoji,
     Browser,
+    SiteAdapters,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Route {
@@ -1543,6 +1544,7 @@ impl Monos {
             SettingsSection::Memory => self.memory_page(mono, window, cx),
             SettingsSection::Emoji => self.emoji_page(mono, window, cx),
             SettingsSection::Browser => self.browser_page(mono, window, cx),
+            SettingsSection::SiteAdapters => self.browser_sites_page(mono, cx),
         };
         self.bind_settings_blurs(window, cx);
         let weak = cx.weak_entity();
@@ -1552,6 +1554,7 @@ impl Monos {
             (SettingsSection::Memory, "Memory", "sticky-note"),
             (SettingsSection::Emoji, "Emoji", "smile"),
             (SettingsSection::Browser, "Browser", "globe"),
+            (SettingsSection::SiteAdapters, "Site adapters", "globe"),
         ]
         .map(|(tab, label, glyph)| {
             NavItem::new(
@@ -1562,14 +1565,27 @@ impl Monos {
                     this.save_open_file(cx);
                     this.settings = Some(tab);
                     this.note_settings_model(cx);
-                    if tab == SettingsSection::Browser {
+                    if matches!(
+                        tab,
+                        SettingsSection::Browser | SettingsSection::SiteAdapters
+                    ) {
                         this.browser_refresh(cx);
                     }
                     window.focus(&this.settings_focus, cx);
                     cx.notify();
                 }),
             )
-            .beta((tab == SettingsSection::Browser).then_some("browser-tab"))
+            .beta(
+                matches!(
+                    tab,
+                    SettingsSection::Browser | SettingsSection::SiteAdapters
+                )
+                .then_some(if tab == SettingsSection::Browser {
+                    "browser-tab"
+                } else {
+                    "site-adapters-tab"
+                }),
+            )
         });
         Some(
             SectionedDialog::new(

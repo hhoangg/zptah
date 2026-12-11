@@ -250,6 +250,8 @@ pub struct ArdiaUpstream {
     swept: Mutex<Option<PathBuf>>,
     /// The site adapters and public channels of `site_read`.
     sites: Mutex<site::SiteSetup>,
+    /// What the user chose for this Mono's site reads. Set by [`Upstream::policy_changed`].
+    site_rules: Mutex<crate::mono::browser::sites::SiteRules>,
 }
 
 /// The newest modification time of a path and, for a folder, of everything inside it (links are
@@ -368,6 +370,7 @@ impl ArdiaUpstream {
             bind_delay,
             swept: Mutex::new(None),
             sites: Mutex::new(site::SiteSetup::default()),
+            site_rules: Mutex::new(Default::default()),
         });
         let mut all = registry().lock().unwrap_or_else(|e| e.into_inner());
         all.retain(|w| w.strong_count() > 0);
@@ -1634,6 +1637,7 @@ impl Upstream for ArdiaUpstream {
     }
     fn policy_changed(&self, policy: &Policy) {
         *self.level.lock().unwrap_or_else(|e| e.into_inner()) = Some(policy.trust);
+        *self.site_rules.lock().unwrap_or_else(|e| e.into_inner()) = policy.site.clone();
         // The Mono's blocked and allowed origins follow the setting mid-run: the next call is
         // checked against them.
         self.config

@@ -24,9 +24,11 @@ mod bundled;
 pub mod channels;
 mod extract;
 mod render;
+pub mod rules;
 
 pub use extract::{select_json, JsonPath};
 pub use render::Format;
+pub use rules::{Health, HealthState, SiteRules};
 
 /// The adapter file format this build reads.
 pub const SCHEMA: u32 = 1;
@@ -278,6 +280,16 @@ struct AdapterFile {
     detect: Detect,
     #[serde(default)]
     check: Option<CheckSpec>,
+}
+
+/// One default a user may change for an adapter ([`Adapter::options`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OptionSpec {
+    pub name: String,
+    /// The adapter's own default.
+    pub default: String,
+    /// The most a number may be (the item limit only).
+    pub max: Option<usize>,
 }
 
 /// A loaded, checked adapter.
@@ -627,55 +639,99 @@ impl Adapter {
                 Some(Value::Number(n)) => n.to_string(),
                 Some(_) => return Err(format!("argument `{name}` must be text or a number")),
             };
-            let bad = |why: &str| Err(format!("argument `{name}` {why}"));
-            if raw.is_empty() {
-                return bad("is empty");
-            }
-            if raw.starts_with('-') && spec.kind != ArgType::Int {
-                return bad("must not start with `-`");
-            }
-            if raw.chars().any(char::is_control) {
-                return bad("must not contain control characters");
-            }
-            if raw.chars().count() > MAX_ARG {
-                return bad("is too long");
-            }
-            match spec.kind {
-                ArgType::Int => {
-                    let n: i64 = raw
-                        .parse()
-                        .map_err(|_| format!("argument `{name}` must be a whole number"))?;
-                    if spec.min.is_some_and(|m| n < m) || spec.max.is_some_and(|m| n > m) {
-                        return bad("is out of range");
-                    }
-                }
-                ArgType::Url => {
-                    let host = https_host(&raw)
-                        .ok_or_else(|| format!("argument `{name}` must be an https address"))?;
-                    if !self.origins.contains(&host) {
-                        return bad(&format!(
-                            "must be an address on {}",
-                            self.origins.join(", ")
-                        ));
-                    }
-                }
-                ArgType::String => {}
-            }
-            if let Some(re) = self.arg_patterns.get(name) {
-                if !re.is_match(&raw) {
-                    return bad("does not have the expected form; see site_list");
-                }
-            }
-            if spec.raw_slash
-                && raw
-                    .split('/')
-                    .any(|s| s == ".." || s == "." || s.is_empty())
-            {
-                return bad("is not a plain path");
-            }
+            let raw = self.check_value(name, spec, raw)?;
             out.insert(name.clone(), raw);
         }
         Ok(out)
+    }
+
+    /// One argument value, checked against its spec: typed, pattern-checked and never starting
+    /// with `-`. Also used to check the defaults a user sets in Settings.
+    pub fn check_value(&self, name: &str, spec: &ArgSpec, raw: String) -> Result<String, String> {
+        let bad = |why: &str| Err(format!("argument `{name}` {why}"));
+        if raw.is_empty() {
+            return bad("is empty");
+        }
+        if raw.starts_with('-') && spec.kind != ArgType::Int {
+            return bad("must not start with `-`");
+        }
+        if raw.chars().any(char::is_control) {
+            return bad("must not contain control characters");
+        }
+        if raw.chars().count() > MAX_ARG {
+            return bad("is too long");
+        }
+        match spec.kind {
+            ArgType::Int => {
+                let n: i64 = raw
+                    .parse()
+                    .map_err(|_| format!("argument `{name}` must be a whole number"))?;
+                if spec.min.is_some_and(|m| n < m) || spec.max.is_some_and(|m| n > m) {
+                    return bad("is out of range");
+                }
+            }
+            ArgType::Url => {
+                let host = https_host(&raw)
+                    .ok_or_else(|| format!("argument `{name}` must be an https address"))?;
+                if !self.origins.contains(&host) {
+                    return bad(&format!(
+                        "must be an address on {}",
+                        self.origins.join(", ")
+                    ));
+                }
+            }
+            ArgType::String => {}
+        }
+        if let Some(re) = self.arg_patterns.get(name) {
+            if !re.is_match(&raw) {
+                return bad("does not have the expected form; see site_list");
+            }
+        }
+        if spec.raw_slash
+            && raw
+                .split('/')
+                .any(|s| s == ".." || s == "." || s.is_empty())
+        {
+            return bad("is not a plain path");
+        }
+        Ok(raw)
+    }
+
+    /// What a user may set as this adapter's default: the number of items and every argument
+    /// that has a default (a subtitle language, a trending period).
+    pub fn options(&self) -> Vec<OptionSpec> {
+        let mut out = vec![OptionSpec {
+            name: "limit".into(),
+            default: self.default_limit.to_string(),
+            max: Some(self.max_limit),
+        }];
+        out.extend(self.args.iter().filter_map(|(name, spec)| {
+            spec.default.as_ref().map(|d| OptionSpec {
+                name: name.clone(),
+                default: d.clone(),
+                max: None,
+            })
+        }));
+        out
+    }
+
+    /// Checks a default set in Settings: `limit` is 1 to the adapter's maximum; any other name
+    /// is an argument with a default and its value must pass the argument's own check.
+    pub fn check_option(&self, name: &str, value: &str) -> Result<String, String> {
+        let value = value.trim();
+        if name == "limit" {
+            let n: usize = value
+                .parse()
+                .map_err(|_| "the limit must be a whole number".to_owned())?;
+            if n == 0 || n > self.max_limit {
+                return Err(format!("the limit is 1 to {}", self.max_limit));
+            }
+            return Ok(n.to_string());
+        }
+        match self.args.get(name) {
+            Some(spec) if spec.default.is_some() => self.check_value(name, spec, value.to_owned()),
+            _ => Err(format!("`{}` has no setting `{name}`", self.command)),
+        }
     }
 
     /// `template` with every placeholder replaced: `url` arguments as they are (already checked),
@@ -951,6 +1007,9 @@ pub enum ErrorCode {
     /// zptah will not run it (a hash mismatch, a risky step, a sensitive site).
     Refused,
     InvalidArgs,
+    /// The user turned this read off in Settings (the Mono's site reads, the adapter or its
+    /// public channel).
+    Disabled,
 }
 impl ErrorCode {
     pub fn name(self) -> &'static str {
@@ -965,6 +1024,7 @@ impl ErrorCode {
             Self::Unavailable => "unavailable",
             Self::Refused => "refused",
             Self::InvalidArgs => "invalid_args",
+            Self::Disabled => "disabled",
         }
     }
     /// Whether the next channel of the adapter is tried after this error.

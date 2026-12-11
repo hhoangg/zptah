@@ -50,6 +50,8 @@ mod review3_tests;
 #[cfg(test)]
 mod review_tests;
 #[cfg(test)]
+mod site_rules_tests;
+#[cfg(test)]
 mod site_tests;
 #[cfg(test)]
 mod tests;

@@ -45,6 +45,7 @@ A failed read has `ok: false`, `data: null` and `error: {code, message, retry_af
 | `not_found` | The page or item does not exist. |
 | `changed` | The reply no longer has the shape the adapter expects (or the page has no results). |
 | `timeout`, `unavailable` | The channel did not answer in time, or cannot run here (a tool is not installed, Ardia is not reachable). |
+| `disabled` | The user turned this read off in Settings > Site adapters (the Mono's site reads, the adapter, or its public channel). Nothing was fetched. Use `browser_open` and `browser_read` instead; do not ask the user to turn it on. |
 
 On `changed`, `login_required`, `waf`, `rate_limited` or `unavailable` the Mono falls back to
 `browser_open` and `browser_read`.
@@ -171,6 +172,34 @@ from Ardia's snapshot format, but they are not yet measured against a real Ardia
 `site_check` confirms them, and a page that no longer matches answers `changed`, so the Mono falls
 back to `browser_snapshot`. A consent or bot page (YouTube's "Before you continue", GitHub's abuse
 detection) answers `waf`. Logged-in sites (X, LinkedIn, Facebook) come after the login vault.
+
+## Settings
+
+Settings > Site adapters (next to Browser, in a Mono's settings) controls the reads. Everything is
+on until the user turns it off, as `site_read` was before the page existed. The design note's
+"default off" rollout is not used: the reads already ship on.
+
+| Setting | Effect |
+|---|---|
+| Structured site reads (per Mono) | Off: every `site_read` and `site_check` of that Mono answers `disabled`, `site_list` marks every command `enabled: false`, and the Mono's prompt says to use the browser tools. |
+| An adapter's switch | Off: that command answers `disabled`. |
+| A public channel's switch (GitHub with `gh`, YouTube with `yt-dlp`, Hacker News, arXiv) | Off: the public channel of every adapter of that site answers `disabled`. An adapter that also has a browser channel still reads through it. |
+| An adapter's defaults | The items per read and any argument with a default (for example the subtitle language). A value the Mono names in the call wins. They are checked against the adapter when saved. |
+
+A switch is saved for this Mono (in its browser setting, which is part of the roster and syncs with
+it) or for all Monos (the `browser-site-rules` setting of this computer). A choice made for a Mono
+wins over the one for all Monos. The gate reads both on every call, so a change applies to a turn
+that is already running. The page is desktop only.
+
+The page also shows the health of every adapter: the last result (`ok`, `changed` or `unavailable`)
+and when it happened, from the last `site_read` or `site_check` of any Mono and from the Check
+button. Check runs the adapter's `[check]` on its public channel without a Mono; an adapter that
+reads a page in a browser tab has no standalone check and is checked when a Mono runs `site_check`.
+Health is kept in memory and starts empty with the app. The public channels show whether `gh` is
+installed and which `yt-dlp` is there against the pinned version.
+
+Adapters the user adds and adapters a Mono proposes for approval do not exist in this build, so the
+page has no section for them yet.
 
 ## How a read is checked
 
