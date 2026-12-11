@@ -295,7 +295,7 @@ impl Monos {
 
     fn site_scope_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let all = self.browser_ui.sites.all_monos;
-        let mut pick = |id: &'static str, label: &'static str, selected: bool, value: bool| {
+        let pick = |id: &'static str, label: &'static str, selected: bool, value: bool| {
             action(id, label)
                 .when(selected, |d| d.bg(content(0.1)).text_color(content(1.)))
                 .aria_selected(selected)
@@ -356,13 +356,14 @@ impl Monos {
     fn site_options_rows(&mut self, adapter: &Adapter, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let edited = self.site_edited();
         let global = self.site_global_file();
+        let none = SiteRules::default();
         adapter
             .options()
             .into_iter()
             .map(|option| {
                 let key = self.site_option_field(&adapter.command, &option.name);
                 let saved = if self.browser_ui.sites.all_monos {
-                    edited.option(&SiteRules::default(), &adapter.command, &option.name)
+                    edited.option(&none, &adapter.command, &option.name)
                 } else {
                     edited.option(&global, &adapter.command, &option.name)
                 }
