@@ -246,7 +246,7 @@ mod tests {
         // The project has no `.claude/` at all.
         let commands = root.join(".claude/commands");
         let targets = [commands.clone()];
-        assert_eq!(super::watch_key(&targets)[0].1, false);
+        assert!(!super::watch_key(&targets)[0].1);
         let (_watch, changes) = super::watch_targets(&targets).unwrap();
         let mut edits = 0;
         while changes.is_empty() {
@@ -257,7 +257,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         // The key changed, so the caller starts a new watch, which watches the folder itself.
-        assert_eq!(super::watch_key(&targets)[0].1, true);
+        assert!(super::watch_key(&targets)[0].1);
         let (_again, changes) = super::watch_targets(&targets).unwrap();
         let nested = commands.join("team");
         std::fs::create_dir_all(&nested).unwrap();
