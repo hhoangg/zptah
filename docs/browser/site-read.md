@@ -155,6 +155,23 @@ Rules of the public channel:
   directory, which is deleted afterwards. A transcript comes back as passages of about 400
   characters with their start and end times.
 
+## Browser adapters
+
+Some reads have no public API. These commands open the page in the conversation's own Ardia tab
+and read its accessibility snapshot, using only the existing `open` and `snapshot` commands:
+
+| Command | Page | Arguments |
+|---|---|---|
+| `github.trending` | `github.com/trending` (name, description, stars today) | `since`: daily, weekly or monthly |
+| `hn.front` | `news.ycombinator.com/news`, ranked as on the site (rank, title, points) | none |
+| `youtube.search` | `www.youtube.com/results` (title, channel, views) | `query` |
+
+Each adapter's regex runs over the snapshot text. The snapshot shapes in the fixtures are written
+from Ardia's snapshot format, but they are not yet measured against a real Ardia on these sites.
+`site_check` confirms them, and a page that no longer matches answers `changed`, so the Mono falls
+back to `browser_snapshot`. A consent or bot page (YouTube's "Before you continue", GitHub's abuse
+detection) answers `waf`. Logged-in sites (X, LinkedIn, Facebook) come after the login vault.
+
 ## How a read is checked
 
 1. The command must be in the registry and its hash in the manifest.

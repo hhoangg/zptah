@@ -1,0 +1,17 @@
+[
+  {
+    "title": "Building a parser in an afternoon",
+    "channel": "Demo Channel",
+    "views": 120000
+  },
+  {
+    "title": "Parsers explained",
+    "channel": "Sample Tutorials",
+    "views": 1200000
+  },
+  {
+    "title": "Live coding: a lexer",
+    "channel": "Placeholder Streams",
+    "views": 3400
+  }
+]

@@ -1,0 +1,16 @@
+[
+  {
+    "name": "demo-org / parser",
+    "description": "A small, fast parser",
+    "stars_today": 312
+  },
+  {
+    "name": "sample / notes",
+    "stars_today": 1204
+  },
+  {
+    "name": "acme.dev / tiny-db",
+    "description": "An embedded database in one file",
+    "stars_today": 45
+  }
+]

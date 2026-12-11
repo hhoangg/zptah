@@ -1,0 +1,26 @@
+- banner
+  - link "Homepage" [ref=e1]
+- main
+  - heading "Trending" [level=1]
+  - article
+    - heading "demo-org / parser" [level=2]
+      - link "demo-org / parser" [ref=e20]
+    - paragraph
+      - StaticText "A small, fast parser"
+    - StaticText "Rust"
+    - link "1,520" [ref=e21]
+    - link "88" [ref=e22]
+    - StaticText "312 stars today"
+  - article
+    - heading "sample / notes" [level=2]
+      - link "sample / notes" [ref=e30]
+    - StaticText "TypeScript"
+    - link "9,001" [ref=e31]
+    - StaticText "1,204 stars today"
+  - article
+    - heading "acme.dev / tiny-db" [level=2]
+      - link "acme.dev / tiny-db" [ref=e40]
+    - paragraph
+      - StaticText "An embedded database in one file"
+    - link "77" [ref=e41]
+    - StaticText "45 stars today"
