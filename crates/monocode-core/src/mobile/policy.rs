@@ -1761,6 +1761,8 @@ mod tests {
                         }
                     }
                     Access::DeniedForRemote => Some(Code::Forbidden),
+                    // Never with these empty params; covered by its own test.
+                    Access::MonoFullAccess => unreachable!("{} with empty params", entry.name),
                     Access::UnsupportedWeb => web.then_some(Code::Unsupported),
                     // Read-only first, then the toggle, which is off here.
                     Access::Terminal => Some(if !web {
@@ -2758,7 +2760,14 @@ mod tests {
         let flags = PolicyFlags::default();
         let web = ctx(DeviceKind::Web, Permission::Control);
         let call = |device: &DeviceContext, params: Value| {
-            code(authorize_full(device, "session.configure", &params, &flags, true, false))
+            code(authorize_full(
+                device,
+                "session.configure",
+                &params,
+                &flags,
+                true,
+                false,
+            ))
         };
         let full = |extra: Value| {
             let mut params = json!({"conversationId": "mono:m1", "runtimeMode": "full-access"});
@@ -2767,29 +2776,53 @@ mod tests {
             }
             params
         };
-        assert_eq!(call(&web, full(json!({"confirmFullAccess": true, "ticket": "t"}))), None);
-        assert_eq!(call(&web, full(json!({"confirmFullAccess": true, "ticketVerified": true}))), None);
+        assert_eq!(
+            call(
+                &web,
+                full(json!({"confirmFullAccess": true, "ticket": "t"}))
+            ),
+            None
+        );
+        assert_eq!(
+            call(
+                &web,
+                full(json!({"confirmFullAccess": true, "ticketVerified": true}))
+            ),
+            None
+        );
         assert_eq!(
             call(&web, full(json!({"confirmFullAccess": true}))),
             Some(Code::FreshRequired)
         );
-        assert_eq!(call(&web, full(json!({"ticket": "t"}))), Some(Code::Forbidden));
+        assert_eq!(
+            call(&web, full(json!({"ticket": "t"}))),
+            Some(Code::Forbidden)
+        );
         let read = ctx(DeviceKind::Web, Permission::Read);
         assert_eq!(
-            call(&read, full(json!({"confirmFullAccess": true, "ticket": "t"}))),
+            call(
+                &read,
+                full(json!({"confirmFullAccess": true, "ticket": "t"}))
+            ),
             Some(Code::ReadOnly)
         );
         for kind in [DeviceKind::Phone, DeviceKind::Peer] {
             let device = ctx(kind, Permission::Control);
             assert_eq!(
-                call(&device, full(json!({"confirmFullAccess": true, "ticket": "t"}))),
+                call(
+                    &device,
+                    full(json!({"confirmFullAccess": true, "ticket": "t"}))
+                ),
                 Some(Code::Forbidden)
             );
         }
         let mut narrowed = web.clone();
         narrowed.monos = Some(vec!["m2".into()]);
         assert_eq!(
-            call(&narrowed, full(json!({"confirmFullAccess": true, "ticket": "t"}))),
+            call(
+                &narrowed,
+                full(json!({"confirmFullAccess": true, "ticket": "t"}))
+            ),
             Some(Code::NotSelected)
         );
         for conversation in ["s1", "chief", "mono:"] {
@@ -2803,7 +2836,14 @@ mod tests {
         }
         let start = json!({"monoId": "m1", "runtimeMode": "full-access", "confirmFullAccess": true, "ticket": "t"});
         assert_eq!(
-            code(authorize_full(&web, "session.start", &start, &flags, true, false)),
+            code(authorize_full(
+                &web,
+                "session.start",
+                &start,
+                &flags,
+                true,
+                false
+            )),
             Some(Code::Forbidden)
         );
     }

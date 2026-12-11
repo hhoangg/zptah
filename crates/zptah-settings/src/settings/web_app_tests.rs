@@ -1248,8 +1248,16 @@ fn the_page_has_no_browser_setup_toggle(cx: &mut TestAppContext) {
     let window = preview(cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     set_web(&window, visual, |ctx| ctx.web = Some(paired()));
-    assert!(visual.debug_bounds("settings-toggle-web-policy-browser-setup").is_none());
-    assert!(visual.debug_bounds("settings-toggle-web-policy-push-content").is_some());
+    assert!(
+        visual
+            .debug_bounds("settings-toggle-web-policy-browser-setup")
+            .is_none()
+    );
+    assert!(
+        visual
+            .debug_bounds("settings-toggle-web-policy-push-content")
+            .is_some()
+    );
 }
 
 #[gpui::test]

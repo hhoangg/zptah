@@ -2071,10 +2071,7 @@ impl MobileHost {
         method: &str,
         params: &Value,
     ) -> Result<DeviceContext, Failure> {
-        let named: String = ticket_mono(params)
-            .chars()
-            .take(64)
-            .collect();
+        let named: String = ticket_mono(params).chars().take(64).collect();
         let refuse = |detail: &str| {
             audit_device(
                 audit::Lifecycle::MonoBrowserTicketRefused,
@@ -5067,9 +5064,7 @@ mod tests {
                 TicketCheck::Accepted
             });
         }
-        let configure = |params: Value| {
-            json!({"version":VERSION,"id":"c","method":"session.configure","params":params})
-        };
+        let configure = |params: Value| json!({"version":VERSION,"id":"c","method":"session.configure","params":params});
         // Full access on a session (not a Mono's chat): refused, the ticket is not spent.
         let failure = host
             .handle_web(
@@ -5079,13 +5074,15 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert_eq!(failure.code.as_deref(), Some("disabled"));
+        assert_eq!(failure.code.as_deref(), Some("forbidden"));
         // A device's own `ticketVerified` is dropped: no ticket, no Full access.
         let failure = host
             .handle_web(
                 "web-control",
-                configure(json!({"conversationId": "mono:m1", "runtimeMode": "full-access",
-                    "confirmFullAccess": true, "ticketVerified": true})),
+                configure(
+                    json!({"conversationId": "mono:m1", "runtimeMode": "full-access",
+                    "confirmFullAccess": true, "ticketVerified": true}),
+                ),
             )
             .await
             .unwrap_err();
@@ -5105,8 +5102,10 @@ mod tests {
         });
         host.handle_web(
             "web-control",
-            configure(json!({"conversationId": "mono:m1", "runtimeMode": "full-access",
-                "confirmFullAccess": true, "ticket": "t"})),
+            configure(
+                json!({"conversationId": "mono:m1", "runtimeMode": "full-access",
+                "confirmFullAccess": true, "ticket": "t"}),
+            ),
         )
         .await
         .unwrap();

@@ -6566,7 +6566,8 @@ mod tests {
                 .and_then(|failure| failure.code)
         };
         let full = |extra: Value| {
-            let mut params = json!({"conversationId": format!("mono:{id}"), "runtimeMode": "full-access"});
+            let mut params =
+                json!({"conversationId": format!("mono:{id}"), "runtimeMode": "full-access"});
             for (key, value) in extra.as_object().unwrap() {
                 params[key] = value.clone();
             }
@@ -6602,7 +6603,11 @@ mod tests {
             verified.clone(),
         );
         assert_eq!(code(answer).as_deref(), Some("not_selected"));
-        assert_eq!(notices(cx).len(), start, "nothing changed, nothing announced");
+        assert_eq!(
+            notices(cx).len(),
+            start,
+            "nothing changed, nothing announced"
+        );
         // A web device with Control, the host's verified ticket and the warning confirmed.
         let answer = browser_call(&window, cx, &web(None, None), "session.configure", verified);
         answer.expect("answered").expect("applied");
