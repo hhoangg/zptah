@@ -560,6 +560,7 @@ fn a_revoke_a_switch_or_a_new_owner_after_the_request_was_read_wins_before_deliv
             .unwrap()
             .launches
             .push(mono::Launch {
+                thread: None,
                 session_id: w.free,
                 cwd: w.project.clone(),
                 title: "t".into(),

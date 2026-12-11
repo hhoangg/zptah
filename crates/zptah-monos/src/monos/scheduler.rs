@@ -1773,6 +1773,7 @@ impl Monos {
                             internal: true,
                             error: None,
                             attachments: Vec::new(),
+                            thread: None,
                         };
                         view.update(cx, |v, cx| v.mono_dispatch(&message, cx));
                     }

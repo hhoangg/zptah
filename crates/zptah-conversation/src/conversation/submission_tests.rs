@@ -76,6 +76,7 @@ fn mono_messages_steer_the_ready_provider_once_and_keep_their_send_time(cx: &mut
             view.busy = true;
             view.controls = Some(send);
             let message = monocode_core::mono::Message {
+                thread: None,
                 id: "follow-up".into(),
                 text: "is".into(),
                 sent_at: Some(1234),

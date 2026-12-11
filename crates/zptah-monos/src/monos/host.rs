@@ -959,6 +959,7 @@ impl Monos {
                 dismissed: false,
                 visible,
                 origin: launch_origin,
+                thread: None,
             });
         }
         self.note_run_session(caller, id, true);
@@ -1434,6 +1435,7 @@ impl Monos {
                                             dismissed: false,
                                             visible: false,
                                             origin: launch_origin.clone(),
+                                            thread: None,
                                         });
                                     }
                                 }
@@ -1774,7 +1776,7 @@ impl Monos {
                 self.call_work(call,target.clone(),move|store|{
                     let value=match action.as_str(){
                         "soul.read"=>json!(files::read(&root,&target,None,"SOUL.md")?),
-                        "soul.update"=>{let body=input.get("text").and_then(Value::as_str).filter(|t|t.len()<=128*1024).ok_or("Provide text")?;let expected=text(&input,"expectedHash",128)?;json!({"hash":files::save(&root,&target,None,"SOUL.md",body,Some(&expected))?})},
+                        "soul.update"=>{let body=input.get("text").and_then(Value::as_str).filter(|t|t.len()<=128*1024).ok_or("Provide text")?;let expected=text(&input,"expectedHash",128)?;json!({"hash":files::save(&root,&target,None,"SOUL.md",body,Some(&expected)).map_err(|e|if e==files::CONFLICT{"conflict: soul changed by another thread, read it again".to_string()}else{e})?})},
                         "memory.read"=>json!(memory::read(&root,&target,input.get("topic").and_then(Value::as_str))?),
                         "memory.search"=>json!(memory::search(&root,&target,&text(&input,"query",4000)?,input.get("since").and_then(Value::as_str))?),
                         "memory.add"|"memory.replace"|"memory.remove"=>{let entry=if action=="memory.remove"{None}else{Some(memory::entry(&text(&input,"fact",4000)?,&memory::date(),input.get("until").and_then(Value::as_str))?)};let find=input.get("find").and_then(Value::as_str).unwrap_or_default();let hash=memory::edit(&root,&target,input.get("topic").and_then(Value::as_str),|old|if action=="memory.add"{Ok(memory::add(old,entry.as_deref().unwrap()))}else{memory::replace(old,find,entry.as_deref(),&memory::date())})?;json!({"hash":hash})},

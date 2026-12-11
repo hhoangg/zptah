@@ -22,6 +22,8 @@ pub mod peer_commands;
 pub mod peer_queue;
 pub mod peers;
 pub mod provider_files;
+pub mod threads;
+pub mod update_queue;
 pub mod work;
 pub mod workflows;
 pub(crate) use desktop::codex_home;
@@ -47,6 +49,14 @@ pub const DEFAULT_SOUL: &str =
     "# Soul\n\n## Standing instructions\n- (Add anything it should always keep in mind.)\n";
 pub fn new_id() -> String {
     format!("{:032x}", rand::random::<u128>())
+}
+/// How a Mono's chat is shaped (V1): one permanent thread, or a channel of threads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatType {
+    #[default]
+    Single,
+    Threads,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -87,6 +97,8 @@ pub struct Mono {
     pub legacy_workflow_noticed: bool,
     pub habit_sessions: Vec<i64>,
     pub seen_rows: usize,
+    /// Fixed at creation (V1): never changed afterwards. Saved Monos without it read as Single.
+    pub chat_type: ChatType,
     /// Hidden from the sidebar rail and the Agent Dock. A hidden Mono that waits for the owner or
     /// has an unseen failure still gets a temporary dock seat until it is handled.
     pub hidden: bool,
@@ -247,6 +259,7 @@ impl Default for Mono {
             legacy_workflow_noticed: false,
             habit_sessions: Vec::new(),
             seen_rows: 0,
+            chat_type: ChatType::Single,
             hidden: false,
             heartbeat_minutes: heartbeat::DEFAULT_MINUTES,
             subsessions: None,
@@ -339,6 +352,10 @@ pub struct Launch {
     /// Set when the Chief relayed an owner command that started or fed this launch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<LaunchOrigin>,
+    /// The thread that started it. `None` resolves through `resolve_target` (the permanent thread
+    /// for a Single Mono). Async results go back there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
 }
 /// The owner command behind a launch: the Chief proposal and, when the command waited in the
 /// session's follow-up queue, the id of that queued message.
@@ -374,6 +391,10 @@ pub struct Message {
     pub error: Option<String>,
     #[serde(default)]
     pub attachments: Vec<String>,
+    /// The thread it belongs to. `None` resolves through `resolve_target` (the permanent thread
+    /// for a Single Mono).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -426,6 +447,8 @@ impl Roster {
         }
         // No turn is running at a start: peer entries a quit or crash cut off are settled.
         peers::settle_after_restart(&mut roster);
+        // Threads (5.1, 5.3): running rows become done and each Single Mono gets its one row.
+        threads::startup(store, &roster.monos, crate::time::now_ms());
         if let Some(chief) = &mut roster.chief {
             chief.normalize();
         }
@@ -450,6 +473,8 @@ impl Roster {
                 .find(|color| !self.monos.iter().any(|m| m.color == **color))
                 .unwrap_or(&COLORS_MONO[self.monos.len() % COLORS_MONO.len()]),
             projects,
+            // The one hook for the "Chat type for new Monos" setting (PR 5): Single until then.
+            chat_type: ChatType::Single,
             ..Default::default()
         };
         mono.normalize();

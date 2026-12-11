@@ -1546,6 +1546,8 @@ impl Monos {
             from: from.to_owned(),
             depth,
             notify_on_reply,
+            reply_thread: None,
+            target_thread: None,
         });
         mono.outbox.push(Message {
             id: message_id.clone(),
@@ -1554,6 +1556,7 @@ impl Monos {
             internal: true,
             error: None,
             attachments: Vec::new(),
+            thread: None,
         });
         self.save(cx);
         self.configure_chat(to, cx);
@@ -1590,6 +1593,7 @@ impl Monos {
                 internal,
                 error: None,
                 attachments,
+                thread: None,
             });
             self.save(cx);
             self.configure_chat(id, cx);

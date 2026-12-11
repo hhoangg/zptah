@@ -18,6 +18,7 @@ const IDENTITY_FIELDS: &[&str] = &[
     "showStartedSessionsInSidebar",
     "useSidebarFolders",
     "background",
+    "chatType",
 ];
 
 impl Roster {
@@ -292,6 +293,21 @@ mod tests {
         assert_eq!(mono.unavailable_session.as_deref(), Some("missing-uuid"));
         assert!(mono.session_id.is_none());
         assert!(store.sessions().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_desktop_merge_keeps_the_chat_type() {
+        let mut roster = Roster::default();
+        let desktop = Mono {
+            id: "m".into(),
+            ..Default::default()
+        };
+        roster.merge_desktop(vec![desktop.clone()]).unwrap();
+        assert_eq!(roster.get("m").unwrap().chat_type, ChatType::Single);
+        roster.get_mut("m").unwrap().chat_type = ChatType::Threads;
+        // The desktop preference never carries the type: it must not reset the native value.
+        roster.merge_desktop(vec![desktop]).unwrap();
+        assert_eq!(roster.get("m").unwrap().chat_type, ChatType::Threads);
     }
 
     #[test]

@@ -516,6 +516,7 @@ fn a_command_id_is_not_answered_as_a_start() {
             each: false,
             visible: false,
             origin: None,
+            thread: None,
         }],
         ..Default::default()
     });

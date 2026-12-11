@@ -295,7 +295,22 @@ pub fn read(
 
 /// Saves only over the text the editor opened, so the user never overwrites
 /// what the agent wrote while they were typing. No hash means overwrite.
+/// The write goes through the Mono's update queue, so the hash is checked against the
+/// file as it is when the job runs.
 pub fn save(
+    root: &Path,
+    mono: &str,
+    legacy_project: Option<&str>,
+    relative: &str,
+    text: &str,
+    expected_hash: Option<&str>,
+) -> Result<String, String> {
+    super::update_queue::run(mono, || {
+        save_now(root, mono, legacy_project, relative, text, expected_hash)
+    })?
+}
+
+fn save_now(
     root: &Path,
     mono: &str,
     legacy_project: Option<&str>,

@@ -958,6 +958,7 @@ fn internal_completion_queue_stays_hidden_until_delivery_fails(cx: &mut TestAppC
             s.manager.update(cx, |m, cx| {
                 m.dismiss_settings(window, cx);
                 m.roster.get_mut(&s.id).unwrap().outbox.push(Message {
+                    thread: None,
                     id: "completion".into(),
                     text: "[Delegated work completed]".into(),
                     internal: true,
@@ -1016,6 +1017,7 @@ fn huge_queued_report_error_keeps_composer_and_retry_on_screen(cx: &mut TestAppC
                 m.dismiss_settings(window, cx);
                 for n in 0..3 {
                     m.roster.get_mut(&s.id).unwrap().outbox.push(Message {
+                        thread: None,
                         id: format!("completion-{n}"),
                         text: "[Delegated work completed]".into(),
                         internal: true,
@@ -1078,6 +1080,7 @@ fn errored_completion_report_does_not_block_later_user_messages(cx: &mut TestApp
     s.manager.update(cx, |m, _| {
         let outbox = &mut m.roster.get_mut(&s.id).unwrap().outbox;
         outbox.push(Message {
+            thread: None,
             id: "report".into(),
             text: "[Delegated work completed]".into(),
             internal: true,
@@ -1086,6 +1089,7 @@ fn errored_completion_report_does_not_block_later_user_messages(cx: &mut TestApp
             attachments: Vec::new(),
         });
         outbox.push(Message {
+            thread: None,
             id: "typed".into(),
             text: "Hello".into(),
             internal: false,
@@ -1109,6 +1113,7 @@ fn errored_user_message_still_blocks_later_messages(cx: &mut TestAppContext) {
         let outbox = &mut m.roster.get_mut(&s.id).unwrap().outbox;
         for (id, error) in [("first", Some("Failed")), ("second", None)] {
             outbox.push(Message {
+                thread: None,
                 id: id.into(),
                 text: id.into(),
                 internal: false,
@@ -1135,6 +1140,7 @@ fn held_queue(m: &mut Monos, id: &str, cx: &mut Context<Monos>) {
         ("continue", false, None),
     ] {
         outbox.push(Message {
+            thread: None,
             id: key.into(),
             text: key.into(),
             internal,
@@ -1297,6 +1303,7 @@ fn a_message_that_fails_as_the_route_changes_is_retried_on_the_new_route(cx: &mu
     s.manager.update(cx, |m, cx| {
         m.dispatch_limit = Some(50);
         m.roster.get_mut(&s.id).unwrap().outbox.push(Message {
+            thread: None,
             id: "inflight".into(),
             text: "inflight".into(),
             internal: false,
@@ -1357,6 +1364,7 @@ fn dispatch_to_a_missing_account_settles_instead_of_looping(cx: &mut TestAppCont
             chat.settings.account.id = "gone-account".into();
         });
         m.roster.get_mut(&s.id).unwrap().outbox.push(Message {
+            thread: None,
             id: "typed".into(),
             text: "Hello".into(),
             internal: false,
@@ -1472,6 +1480,7 @@ fn queued_messages_are_saved_before_dispatch_and_do_not_run_while_blocked(cx: &m
     cx.update(|cx| {
         s.manager.update(cx, |m, cx| {
             m.roster.get_mut(&s.id).unwrap().outbox.push(Message {
+                thread: None,
                 sent_at: None,
                 id: message.clone(),
                 text: "Keep this queued".into(),
@@ -3038,6 +3047,7 @@ fn start_rejects_a_parent_this_mono_did_not_start(cx: &mut TestAppContext) {
         s.manager.update(cx, |m, _| {
             let other = m.roster.monos.iter_mut().find(|x| x.id != s.id).unwrap();
             other.launches.push(mono::Launch {
+                thread: None,
                 session_id: other_launch,
                 cwd: s.project.clone(),
                 title: "x".into(),
@@ -3139,6 +3149,7 @@ fn start_rejects_a_malformed_parent_id(cx: &mut TestAppContext) {
 
 pub(crate) fn launch_of(session: i64, cwd: &str) -> mono::Launch {
     mono::Launch {
+        thread: None,
         session_id: session,
         cwd: cwd.into(),
         title: "x".into(),
@@ -4534,6 +4545,7 @@ mod reset_flow {
         recorder(&s, Vec::new(), cx);
         ask(&s, cx);
         let queued = mono::Message {
+            thread: None,
             id: "queued".into(),
             text: "do it later".into(),
             sent_at: None,
@@ -4720,6 +4732,7 @@ mod reset_flow {
     }
     fn queued(id: &str) -> mono::Message {
         mono::Message {
+            thread: None,
             id: id.into(),
             text: id.into(),
             sent_at: None,

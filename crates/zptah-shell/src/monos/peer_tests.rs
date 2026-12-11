@@ -134,6 +134,8 @@ fn a_turn_started_by_a_peer_message_cannot_go_past_the_hop_limit(cx: &mut TestAp
             .unwrap()
             .peer_inbox
             .push(mono::peers::PeerMessage {
+                reply_thread: None,
+                target_thread: None,
                 message_id: "deep".into(),
                 from: "other".into(),
                 depth: mono::peers::MAX_DEPTH,
@@ -142,6 +144,7 @@ fn a_turn_started_by_a_peer_message_cannot_go_past_the_hop_limit(cx: &mut TestAp
         m.inflight.insert(
             sender.clone(),
             Message {
+                thread: None,
                 id: "deep".into(),
                 text: String::new(),
                 sent_at: None,
@@ -343,6 +346,7 @@ fn a_turn_without_a_peer_entry_routes_nothing(cx: &mut TestAppContext) {
         m.inflight.insert(
             peer.clone(),
             Message {
+                thread: None,
                 id: "typed".into(),
                 text: String::new(),
                 sent_at: None,

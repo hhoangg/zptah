@@ -737,6 +737,7 @@ pub(super) fn end_relay(w: &World, outbox_id: &str, reply: &str, cx: &mut TestAp
         m.inflight.insert(
             "mono-one".into(),
             Message {
+                thread: None,
                 id: outbox_id.into(),
                 text: "relay".into(),
                 sent_at: None,
@@ -868,6 +869,7 @@ fn a_command_queued_at_a_mono_whose_message_is_gone_is_interrupted_on_load(
         gone.id = "p_gone".into();
         gone.outbox_id = Some("gone".into());
         roster.monos[0].outbox.push(Message {
+            thread: None,
             id: "kept".into(),
             text: "x".into(),
             sent_at: None,

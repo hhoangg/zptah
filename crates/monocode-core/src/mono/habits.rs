@@ -526,20 +526,27 @@ fn merge(entries: Vec<Entry>, habits: &[Habit]) -> Result<Vec<Value>, String> {
     }
     Ok(out)
 }
-pub fn update<T>(
+pub fn update<T: Send>(
     root: &Path,
     id: &str,
-    change: impl Fn(&mut Vec<Habit>) -> Result<T, String>,
+    change: impl Fn(&mut Vec<Habit>) -> Result<T, String> + Sync,
 ) -> Result<T, String> {
     update_checked(root, id, change).map(|(result, _)| result)
 }
 /// Like [`update`], also saying whether the file changed. The scheduler polls
 /// every Mono every few seconds, and a poll that finds nothing to do must
 /// neither rewrite `habits.json` nor wake the UI.
-pub fn update_checked<T>(
+pub fn update_checked<T: Send>(
     root: &Path,
     id: &str,
-    change: impl Fn(&mut Vec<Habit>) -> Result<T, String>,
+    change: impl Fn(&mut Vec<Habit>) -> Result<T, String> + Sync,
+) -> Result<(T, bool), String> {
+    super::update_queue::run(id, || update_now(root, id, &change))?
+}
+fn update_now<T>(
+    root: &Path,
+    id: &str,
+    change: &impl Fn(&mut Vec<Habit>) -> Result<T, String>,
 ) -> Result<(T, bool), String> {
     for _ in 0..5 {
         let file = files::read(root, id, None, "habits.json")?;

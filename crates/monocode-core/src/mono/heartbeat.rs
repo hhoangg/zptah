@@ -47,7 +47,14 @@ pub fn load(root: &Path, id: &str) -> Result<State, String> {
         .and_then(|t| serde_json::from_str(t).ok())
         .unwrap_or_default())
 }
-pub fn update<T>(root: &Path, id: &str, change: impl Fn(&mut State) -> T) -> Result<T, String> {
+pub fn update<T: Send>(
+    root: &Path,
+    id: &str,
+    change: impl Fn(&mut State) -> T + Sync,
+) -> Result<T, String> {
+    super::update_queue::run(id, || update_now(root, id, &change))?
+}
+fn update_now<T>(root: &Path, id: &str, change: &impl Fn(&mut State) -> T) -> Result<T, String> {
     for _ in 0..5 {
         let file = files::read(root, id, None, "heartbeat.json")?;
         let mut state: State = file

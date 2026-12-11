@@ -771,9 +771,10 @@ impl ArdiaUpstream {
         }
         let profile = self.config().profile;
         // A profile no window shows gets a new one: it must not come to the front.
-        let opened = self
-            .controller
-            .keep_focus(|| self.controller.cli().tabs_open(url, &profile));
+        let opened = super::controller::tab_open_serialized(|| {
+            self.controller
+                .keep_focus(|| self.controller.cli().tabs_open(url, &profile))
+        });
         let tab = match opened {
             Ok(tab) => tab,
             Err(failure) => {
