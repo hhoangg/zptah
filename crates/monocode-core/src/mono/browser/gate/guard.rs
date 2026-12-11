@@ -58,9 +58,12 @@ impl Inner {
         if !defense::returns_content(tool, text) {
             return Ok(Vec::new());
         }
+        // A public site read names where its data came from: that site taints the turn, not the
+        // tab's page.
+        let source = (tool == "site_read").then(|| source_url_of(text)).flatten();
         let (hits, was_flagged) = self.with_turn(route, |turn| {
             let was = turn.flagged();
-            (turn.read(text, taint), was)
+            (turn.read_from(source.as_deref(), text, taint), was)
         });
         if hits.is_empty() {
             return Ok(hits);
@@ -185,4 +188,14 @@ impl Inner {
         });
         tool_text(format!("Noted {count} action(s)."), false)
     }
+}
+
+/// The `- Source URL:` line of a public `site_read` reply (the first lines only, before the
+/// envelope, so data cannot fake one).
+fn source_url_of(text: &str) -> Option<String> {
+    text.lines()
+        .take(4)
+        .find_map(|line| line.trim().strip_prefix("- Source URL:"))
+        .map(|url| url.trim().to_owned())
+        .filter(|url| url.starts_with("https://"))
 }
