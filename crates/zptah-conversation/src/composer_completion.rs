@@ -113,7 +113,7 @@ struct AccountSnapshot {
     credentials: HashMap<String, monocode_core::accounts::ClaudeCredential>,
 }
 /// The project, the account and which watched paths exist.
-type CatalogKey = (String, String, Vec<bool>);
+type CatalogKey = (String, String, crate::fs_watch::WatchKey);
 
 pub(crate) struct Completion {
     input: Entity<input::Input>,
@@ -166,6 +166,8 @@ pub(crate) struct Completion {
     /// watches and which of its paths exist, so a new project or account, or a folder made
     /// after the watch started, starts a new one.
     catalog_watch: Option<(CatalogKey, gpui::Task<()>)>,
+    /// A watched folder changed while a load was in flight: read again when it finishes.
+    reload_after_load: bool,
     error: Option<String>,
     generation: usize,
     cancel: Arc<AtomicBool>,
@@ -265,6 +267,7 @@ impl Completion {
             loading: false,
             loaded: None,
             catalog_watch: None,
+            reload_after_load: false,
             error: None,
             generation: 0,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -724,7 +727,7 @@ impl Completion {
                 .as_ref()
                 .map(|account| format!("{}:{:?}", account.id, account.root))
                 .unwrap_or_default(),
-            crate::fs_watch::target_presence(&targets),
+            crate::fs_watch::watch_key(&targets),
         );
         if self
             .catalog_watch
@@ -747,12 +750,7 @@ impl Completion {
                     .timer(Duration::from_millis(300))
                     .await;
                 while changes.try_recv().is_ok() {}
-                let alive = this.update(cx, |this, cx| {
-                    this.loaded = None;
-                    if this.token.is_some() && !this.loading {
-                        this.load(cx);
-                    }
-                });
+                let alive = this.update(cx, |this, cx| this.catalog_changed(cx));
                 if alive.is_err() {
                     return;
                 }
@@ -760,7 +758,19 @@ impl Completion {
         });
         self.catalog_watch = Some((key, task));
     }
+    /// Something under the watched folders changed. A load in flight may have read before the
+    /// change, so it is marked to read again once it finishes rather than being trusted for 30
+    /// seconds.
+    fn catalog_changed(&mut self, cx: &mut Context<Self>) {
+        self.loaded = None;
+        if self.loading {
+            self.reload_after_load = true;
+        } else if self.token.is_some() {
+            self.load(cx);
+        }
+    }
     fn load(&mut self, cx: &mut Context<Self>) {
+        self.reload_after_load = false;
         self.loading = true;
         self.error = None;
         self.cancel = Arc::new(AtomicBool::new(false));
@@ -814,7 +824,7 @@ impl Completion {
                     return;
                 }
                 this.loading = false;
-                this.loaded = Some(Instant::now());
+                this.loaded = (!this.reload_after_load).then(Instant::now);
                 this.skills = skills;
                 this.mcp = mcp;
                 this.notes = notes;
@@ -874,6 +884,9 @@ impl Completion {
                 this.highlight(cx);
                 this.check_requirements(cx);
                 this.rank();
+                if this.reload_after_load && this.token.is_some() {
+                    this.load(cx);
+                }
                 cx.notify();
             });
         })
@@ -1731,6 +1744,68 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         window
+    }
+    /// A change seen while a load is in flight is not hidden behind that load's 30 second
+    /// freshness: the load is marked stale and a second one reads the new command.
+    #[gpui::test]
+    fn a_change_during_a_load_reads_again_when_the_load_finishes(cx: &mut TestAppContext) {
+        let project =
+            std::env::temp_dir().join(format!("monocode-completion-reload-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&project);
+        std::fs::create_dir_all(&project).unwrap();
+        let cwd = project.to_string_lossy().into_owned();
+        let window = cx.update(|cx| {
+            input::bind(cx);
+            bind(cx);
+            crate::popover::bind(cx);
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| {
+                    let input = cx.new(input::Input::new);
+                    Completion::new(input, cwd.clone(), cx)
+                })
+            })
+            .unwrap()
+        });
+        window
+            .update(cx, |v, w, cx| w.focus(&v.input.focus_handle(cx), cx))
+            .unwrap();
+        window
+            .update(cx, |view, _, cx| {
+                view.input
+                    .update(cx, |input, cx| input.set_text("/".into(), cx));
+            })
+            .unwrap();
+        // The input notifies the completion before the load starts on the executor.
+        cx.executor().run_until_parked();
+        window
+            .update(cx, |view, _, cx| {
+                if !view.loading {
+                    view.loaded = None;
+                    view.load(cx);
+                }
+                assert!(view.loading);
+                let commands = project.join(".claude/commands");
+                std::fs::create_dir_all(&commands).unwrap();
+                std::fs::write(commands.join("ship.md"), "Ship it\n").unwrap();
+                view.catalog_changed(cx);
+                assert!(view.reload_after_load, "the load in flight is marked stale");
+                assert!(view.loaded.is_none());
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, _| {
+                assert!(!view.loading);
+                assert!(!view.reload_after_load, "the second load ran");
+                assert!(view.loaded.is_some());
+                assert!(
+                    view.skills.iter().any(|s| s.name == "ship"),
+                    "{:?}",
+                    view.skills.iter().map(|s| &s.name).collect::<Vec<_>>()
+                );
+            })
+            .unwrap();
+        std::fs::remove_dir_all(&project).unwrap();
     }
     #[gpui::test]
     fn bare_slash_prioritizes_local_modes_and_typing_filters_skills(cx: &mut TestAppContext) {

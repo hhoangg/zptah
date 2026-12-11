@@ -342,7 +342,7 @@ impl SliderKind {
 }
 
 /// The watched skill paths and which of them exist.
-type SkillsWatchKey = (Vec<std::path::PathBuf>, Vec<bool>);
+type SkillsWatchKey = (Vec<std::path::PathBuf>, crate::fs_watch::WatchKey);
 
 pub struct SettingsView {
     pub section: Section,
@@ -666,7 +666,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         let targets = monocode_core::skills::watch_targets(cwd, account);
-        let key = (targets.clone(), crate::fs_watch::target_presence(&targets));
+        let key = (targets.clone(), crate::fs_watch::watch_key(&targets));
         if self
             .skills_watch
             .as_ref()
