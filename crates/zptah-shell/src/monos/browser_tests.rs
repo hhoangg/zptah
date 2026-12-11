@@ -1010,11 +1010,9 @@ fn an_adapter_and_a_channel_switch_for_this_mono_or_for_all_monos(cx: &mut TestA
     );
     // This Mono sees the global choice until it makes its own.
     page.tap_site("mono-sites-scope-mono");
-    page.manager(|m, _| {
-        let mine = m.browser_setting().site;
-        assert!(!mine.adapter_on(&rules::global_rules(), "arxiv.search"));
-        assert!(mine.adapter_on(&rules::global_rules(), "hn.item"));
-    });
+    let mine = page.site();
+    assert!(!mine.adapter_on(&rules::global_rules(), "arxiv.search"));
+    assert!(mine.adapter_on(&rules::global_rules(), "hn.item"));
 }
 
 #[gpui::test]
