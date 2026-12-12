@@ -1,0 +1,42 @@
+schema = 1
+command = "stackoverflow.question"
+version = "1.0.0"
+summary = "One Stack Overflow question by id: title, body, score, tags and the accepted answer id"
+origins = ["api.stackexchange.com"]
+login = "none"
+channel = ["public"]
+required = ["id", "title"]
+
+[args.id]
+type = "int"
+min = 1
+max = 2147483647
+description = "The question id, the number in stackoverflow.com/questions/<id>/..."
+
+[public]
+kind = "http"
+url = "https://api.stackexchange.com/2.3/questions/{id}?site=stackoverflow&filter=!)cK6gl3itbdoj.I.dt763YgUqz."
+select = "$.items[*]"
+map = { id = "$.question_id", body = "$.body_markdown", answers = "$.answer_count", views = "$.view_count", answered = "$.is_answered", accepted_answer = "$.accepted_answer_id", author = "$.owner.display_name", created_utc = "$.creation_date" }
+
+[fields]
+id = "int"
+title = "string"
+body = "text"
+score = "int"
+answers = "int"
+views = "int"
+answered = "bool"
+accepted_answer = "int"
+tags = "list"
+author = "string"
+created_utc = "int"
+link = "url"
+
+[detect]
+rate_limited = { text = ['"error_name":"throttle_violation"'] }
+
+[check]
+args = { id = "11227809" }
+min_count = 1
+required = ["id", "title", "body"]

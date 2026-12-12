@@ -1,0 +1,36 @@
+schema = 1
+command = "bluesky.profile"
+version = "1.0.0"
+summary = "A Bluesky profile: name, bio, followers, following and post counts"
+origins = ["public.api.bsky.app"]
+login = "none"
+channel = ["public"]
+required = ["did", "handle"]
+
+[args.handle]
+type = "string"
+pattern = 'did:[a-z]{3,10}:[A-Za-z0-9._-]{1,200}|[A-Za-z0-9][A-Za-z0-9.-]{1,252}'
+description = "The handle (bsky.app) or the did (did:plc:...) of the account"
+
+[public]
+kind = "http"
+url = "https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile?actor={handle}"
+map = { name = "$.displayName", description = "$.description", followers = "$.followersCount", following = "$.followsCount", posts = "$.postsCount", created = "$.createdAt" }
+
+[fields]
+did = "string"
+handle = "string"
+name = "string"
+description = "text"
+followers = "int"
+following = "int"
+posts = "int"
+created = "datetime"
+
+[detect]
+not_found = { text = ['"message":"profile not found"'] }
+
+[check]
+args = { handle = "bsky.app" }
+min_count = 1
+required = ["did", "handle"]

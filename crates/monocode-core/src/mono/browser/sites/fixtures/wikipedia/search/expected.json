@@ -1,0 +1,28 @@
+[
+  {
+    "id": 24004,
+    "title": "Parsing",
+    "rank": 1,
+    "description": "Analysis of a string of symbols against a grammar",
+    "extract": "Parsing is the process of analysing a string of symbols according to the rules of a formal grammar. The term comes from the Latin pars, meaning part.",
+    "url": "https://en.wikipedia.org/wiki/Parsing",
+    "size": 48210
+  },
+  {
+    "id": 551203,
+    "title": "Parser combinator",
+    "rank": 3,
+    "description": "Higher-order function used in parsing",
+    "extract": "In computer programming, a parser combinator is a higher-order function that accepts several parsers as input and returns a new parser as its output.",
+    "url": "https://en.wikipedia.org/wiki/Parser_combinator",
+    "size": 15883
+  },
+  {
+    "id": 1822007,
+    "title": "Recursive descent parser",
+    "rank": 2,
+    "extract": "In computer science, a recursive descent parser is a kind of top-down parser built from a set of mutually recursive procedures.",
+    "url": "https://en.wikipedia.org/wiki/Recursive_descent_parser",
+    "size": 30441
+  }
+]

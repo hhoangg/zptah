@@ -1,0 +1,36 @@
+schema = 1
+command = "npm.package"
+version = "1.0.0"
+summary = "The latest version of an npm package: description, license, links, keywords and maintainers"
+origins = ["registry.npmjs.org"]
+login = "none"
+channel = ["public"]
+required = ["name", "version"]
+
+[args.name]
+type = "string"
+pattern = '(@[A-Za-z0-9][A-Za-z0-9._~-]{0,100}/)?[A-Za-z0-9][A-Za-z0-9._~-]{0,213}'
+description = "The package name, such as react or @types/node"
+
+[public]
+kind = "http"
+url = "https://registry.npmjs.org/{name}/latest"
+map = { repository = "$.repository.url", bugs = "$.bugs.url", size = "$.dist.unpackedSize" }
+
+[fields]
+name = "string"
+version = "string"
+description = "string"
+license = "string"
+homepage = "url"
+repository = "string"
+bugs = "url"
+keywords = "list"
+maintainers = "list"
+deprecated = "text"
+size = "int"
+
+[check]
+args = { name = "react" }
+min_count = 1
+required = ["name", "version"]

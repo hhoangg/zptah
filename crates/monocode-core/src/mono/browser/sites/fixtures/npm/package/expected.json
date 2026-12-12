@@ -1,0 +1,15 @@
+[
+  {
+    "name": "tiny-parser",
+    "version": "2.1.0",
+    "description": "A tiny incremental parser",
+    "license": "MIT",
+    "homepage": "https://example.org/tiny-parser",
+    "repository": "git+https://github.com/demo-org/tiny-parser.git",
+    "bugs": "https://github.com/demo-org/tiny-parser/issues",
+    "keywords": ["parser", "incremental", "grammar"],
+    "maintainers": ["ada", "bob"],
+    "deprecated": "Use tinyparse instead",
+    "size": 48213
+  }
+]

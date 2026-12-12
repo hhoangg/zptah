@@ -1,0 +1,4 @@
+{
+  "channel": "public",
+  "url": "https://crates.io/api/v1/crates/tinyparse?include=keywords,categories,default_version"
+}

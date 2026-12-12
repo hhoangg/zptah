@@ -1,0 +1,20 @@
+{
+  "items": [
+    {
+      "tags": ["rust", "borrow-checker"],
+      "owner": { "display_name": "Ada Example" },
+      "is_answered": true,
+      "view_count": 666,
+      "accepted_answer_id": 3000001,
+      "answer_count": 2,
+      "score": 12,
+      "creation_date": 1796800000,
+      "question_id": 4000001,
+      "link": "https://stackoverflow.com/questions/4000001/fighting-with-the-borrow-checker",
+      "title": "Fighting with the borrow checker",
+      "body_markdown": "This code looks like it would work, but the borrow checker doesn&#39;t like it:\n\n    fn first(v: &amp;mut Vec&lt;String&gt;) -&gt; &amp;String {\n        v.push(String::new());\n        &amp;v[0]\n    }\n\nWhat am I missing?"
+    }
+  ],
+  "has_more": false,
+  "quota_remaining": 294
+}
