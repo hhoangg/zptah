@@ -12,6 +12,14 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+mod find;
+#[cfg(test)]
+pub(crate) use find::rows_loaded as find_rows_loaded;
+#[cfg(test)]
+pub(crate) use find::statement_work as find_statement_work;
+pub use find::{
+    reply_excerpt, search_page, search_roots_page, thread_sessions, HitCursor, HitPage, ThreadHit,
+};
 mod target;
 pub use target::{resolve_target, RouteEvent, Target};
 
@@ -277,6 +285,10 @@ pub struct HeldPost {
     pub text: String,
     pub source: ThreadSource,
     pub author: String,
+    /// The run a held report came from, so a thread that was deleted meanwhile is recreated
+    /// with its run info.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<RunInfo>,
 }
 
 pub fn excerpt(text: &str) -> String {
@@ -341,7 +353,7 @@ pub fn is_transient_message(message: &str) -> bool {
     message.ends_with(TRANSIENT_MARK)
 }
 
-fn sql<T>(result: rusqlite::Result<T>) -> Result<T, String> {
+pub(crate) fn sql<T>(result: rusqlite::Result<T>) -> Result<T, String> {
     result.map_err(|e| {
         if is_transient(&e) {
             transient_message(&e.to_string())
@@ -350,7 +362,7 @@ fn sql<T>(result: rusqlite::Result<T>) -> Result<T, String> {
         }
     })
 }
-fn int(value: u64) -> i64 {
+pub(crate) fn int(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
 fn from_row(row: &Row) -> rusqlite::Result<MonoThread> {
@@ -558,6 +570,16 @@ pub fn sessions_of(conn: &Connection, mono_id: &str) -> Result<Vec<i64>, String>
         "SELECT session_id FROM mono_threads WHERE mono_id=?1 AND session_id IS NOT NULL",
     ))?;
     let rows = sql(stmt.query_map([mono_id], |row| row.get::<_, i64>(0)))?
+        .collect::<rusqlite::Result<Vec<_>>>();
+    sql(rows)
+}
+
+/// `(session, mono id, thread id)` of every thread that has a session: the index a UI keeps in
+/// memory so it never asks the store which thread a session belongs to.
+pub fn session_index(conn: &Connection) -> Result<Vec<(i64, String, String)>, String> {
+    let mut stmt = sql(conn
+        .prepare("SELECT session_id, mono_id, id FROM mono_threads WHERE session_id IS NOT NULL"))?;
+    let rows = sql(stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))))?
         .collect::<rusqlite::Result<Vec<_>>>();
     sql(rows)
 }

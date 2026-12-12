@@ -27,6 +27,7 @@ mod mobile;
 mod mobile_commands;
 mod mobile_pending_send;
 mod mono;
+pub mod mono_composer;
 mod notifications;
 mod question_api;
 pub use cloud_location::CloudLocationReset;
@@ -75,10 +76,11 @@ pub use mobile::MobileApproval;
 pub use mobile::{
     MobilePending, Waiting as MobileWaiting, mobile_access_modes, usage_state as mobile_usage_state,
 };
-pub use mono::MonoRoute;
 pub use mono::QueueChanged as MonoQueueChanged;
 pub use mono::Submitted as MonoSubmitted;
 pub use mono::{FollowUpStatus, TurnEnd, WorkflowTurn};
+pub use mono::{MonoRoute, mono_greeting};
+pub use mono_composer::{MonoComposer, MonoComposerMode, MonoDraftSubmitted};
 use monocode_core::{
     agent::{AccessMode, Approval, Control, Decision, Settings},
     catalog::{self, Model},

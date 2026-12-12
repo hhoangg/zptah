@@ -278,6 +278,7 @@ pub(crate) struct ActivateTab(pub isize);
 pub(crate) fn bind_keys(cx: &mut App) {
     session_groups::bind(cx);
     session_folders::bind(cx);
+    zptah_monos::monos::channel_ui::bind_keys(cx);
     let modifier = if cfg!(target_os = "macos") {
         "cmd"
     } else {
@@ -10047,6 +10048,13 @@ impl Render for Shell {
                 }
                 if let Some(monos) = this.monos.clone()
                     && monos.update(cx, |m, cx| m.dismiss_settings(window, cx))
+                {
+                    return;
+                }
+                // Escape on a Threads Mono's thread page closes it (10.3).
+                if this.mono_active(cx)
+                    && let Some(monos) = this.monos.clone()
+                    && monos.update(cx, |m, cx| m.dismiss_thread(cx))
                 {
                     return;
                 }

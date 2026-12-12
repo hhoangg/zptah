@@ -855,6 +855,7 @@ pub struct TranscriptView {
     perf_scroll: perf_scroll::PerfScroll,
     chat_layout: bool,
     anchor_prompts: bool,
+    hide_first_prompt: bool,
     smooth_reveal: bool,
     /// Tool groups open only when clicked, even while running.
     collapse_groups: bool,
@@ -1033,6 +1034,30 @@ impl TranscriptView {
             item_ix,
             offset_in_item: px(0.),
         });
+    }
+    /// Scrolls to the first row drawn for the transcript row `source` (a search hit's reply).
+    /// False while the rows are not loaded yet.
+    pub fn scroll_to_source_row(&mut self, source: usize, cx: &mut Context<Self>) -> bool {
+        let Some(ix) = self.rows.iter().position(|row| row.key.0 >= source) else {
+            return false;
+        };
+        self.list.scroll_to_reveal_item(ix);
+        cx.notify();
+        true
+    }
+    /// A thread page draws the root post itself: the session's first user row takes no room.
+    pub fn set_hide_first_prompt(&mut self, hide: bool, cx: &mut Context<Self>) {
+        if self.hide_first_prompt != hide {
+            self.hide_first_prompt = hide;
+            self.list.remeasure();
+            cx.notify();
+        }
+    }
+    /// Whether row `ix` is the first user row of a thread page.
+    fn hides_row(&self, ix: usize) -> bool {
+        self.hide_first_prompt
+            && self.rows.get(ix).is_some_and(|row| row.key.0 == 0)
+            && self.source.first().is_some_and(|row| row.role == "user")
     }
     pub fn mono_mode(&mut self, mascot: &str, color: u32, name: &str) {
         self.mono_look = Some((mascot.into(), color, name.to_owned().into()));
@@ -2905,6 +2930,7 @@ impl TranscriptView {
             perf_scroll: Default::default(),
             chat_layout: true,
             anchor_prompts: true,
+            hide_first_prompt: false,
             smooth_reveal: true,
             collapse_groups: false,
             fold_work: true,
@@ -6764,6 +6790,8 @@ impl Render for TranscriptView {
                     cx.processor(|this, ix: usize, window, cx| {
                         if ix == this.footer_ix() {
                             this.footer(window, cx)
+                        } else if this.hides_row(ix) {
+                            div().h(px(0.)).into_any_element()
                         } else {
                             let row = this
                                 .hosted_row(ix, window, cx)

@@ -2,6 +2,7 @@
 //! is decoded only when its cheap fingerprint changed since it was indexed.
 use super::{blocks, has_table, sql, Store};
 use crate::search::index::{self, Doc, Index, Message};
+use rusqlite::OptionalExtension;
 use std::{
     collections::{HashMap, HashSet},
     sync::{
@@ -60,9 +61,42 @@ impl Store {
         Ok(out)
     }
 
+    /// The fingerprint of one session, as `shared_fingerprints` computes it, without listing
+    /// the others.
+    pub(in crate::store) fn shared_fingerprint_of(&self, id: &str) -> Result<String, String> {
+        let (count, last) = if has_table(&self.conn, "mono_blocks")? {
+            sql(self.conn.query_row(
+                "SELECT count(*),max(seq) FROM mono_blocks WHERE session_id=?1",
+                [id],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, Option<i64>>(1)?.unwrap_or(0),
+                    ))
+                },
+            ))?
+        } else {
+            (0, 0)
+        };
+        let found: Option<(i64, Option<i64>)> = sql(self
+            .conn
+            .query_row(
+                "SELECT ifnull(updated_at,0),octet_length(blocks_json) FROM sessions WHERE id=?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional())?;
+        Ok(found
+            .map(|(updated, size)| format!("{updated}:{}:{count}:{last}", size.unwrap_or(0)))
+            .unwrap_or_default())
+    }
+
     /// One session's searchable messages, built exactly as the direct scan
     /// rejoins fragment rows and caps each message.
-    fn shared_index_messages(&self, id: i64) -> Result<(Vec<Message>, bool), String> {
+    pub(in crate::store) fn shared_index_messages(
+        &self,
+        id: i64,
+    ) -> Result<(Vec<Message>, bool), String> {
         #[cfg(test)]
         {
             LOADS.with(|loads| loads.set(loads.get() + 1));
@@ -127,6 +161,7 @@ impl Store {
                 let doc = Doc {
                     fingerprint,
                     capped,
+                    ..Doc::default()
                 };
                 index.replace(&original, &doc, &messages)?;
                 docs.insert(original.clone(), doc);

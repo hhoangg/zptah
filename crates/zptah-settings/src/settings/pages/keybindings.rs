@@ -157,6 +157,18 @@ pub(crate) const BINDINGS: &[Binding] = &[
         fixed: false,
     },
     Binding {
+        command: "Mono: Next thread",
+        keys: "⌘⇧]",
+        when: "Mono",
+        fixed: false,
+    },
+    Binding {
+        command: "Mono: Previous thread",
+        keys: "⌘⇧[",
+        when: "Mono",
+        fixed: false,
+    },
+    Binding {
         command: "Tab: Cycle Next",
         keys: "⌃Tab",
         when: "Always",

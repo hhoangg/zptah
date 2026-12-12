@@ -836,10 +836,24 @@ fn held_posts_round_trip_through_the_saved_mono() {
         text: "{}".into(),
         source: ThreadSource::Habit,
         author: "Habit \u{b7} Book".into(),
+        run: None,
     });
     let back: crate::mono::Mono =
         serde_json::from_str(&serde_json::to_string(&mono).unwrap()).unwrap();
     assert_eq!(back.held_posts, mono.held_posts);
     let none = serde_json::to_string(&crate::mono::Mono::default()).unwrap();
     assert!(!none.contains("heldPosts"), "an empty list is not written");
+}
+
+#[test]
+fn a_reply_excerpt_is_one_line_around_the_match() {
+    let long = format!("{}needle\n{}", "x".repeat(200), "y".repeat(300));
+    let line = reply_excerpt(&long, "NEEDLE");
+    assert!(line.contains("needle") && !line.contains('\n'));
+    assert!(
+        line.starts_with('\u{2026}') && line.ends_with('\u{2026}'),
+        "{line}"
+    );
+    assert!(line.chars().count() < 200);
+    assert_eq!(reply_excerpt("short needle", "needle"), "short needle");
 }

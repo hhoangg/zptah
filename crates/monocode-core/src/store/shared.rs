@@ -1868,7 +1868,14 @@ impl Store {
                         if cancel.load(Ordering::Acquire) {
                             return Ok((Vec::new(), false));
                         }
-                        hits.extend(crate::search::titles(&summaries, query));
+                        // Only a composer's hidden draft (hidden, no message) has no title to find.
+                        let hidden = self.shared_sidebar_hidden()?;
+                        let titled = summaries
+                            .iter()
+                            .filter(|s| s.has_messages || !hidden.contains(&s.id))
+                            .cloned()
+                            .collect::<Vec<_>>();
+                        hits.extend(crate::search::titles(&titled, query));
                         return Ok((hits, truncated));
                     }
                     // A cancelled search interrupts the index connection too; any other

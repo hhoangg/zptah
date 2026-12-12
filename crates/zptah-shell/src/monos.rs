@@ -97,7 +97,13 @@ mod peer_tests;
 #[cfg(test)]
 pub(crate) mod tests;
 #[cfg(test)]
+mod thread_fix_tests;
+#[cfg(test)]
+mod thread_review_tests;
+#[cfg(test)]
 mod thread_tests;
+#[cfg(test)]
+mod thread_ui_tests;
 #[cfg(test)]
 pub(crate) use floating::tests as floating_tests;
 #[cfg(test)]
