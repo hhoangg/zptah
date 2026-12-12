@@ -78,7 +78,9 @@ verified with real Ardia in a local session before any release (section 17).
   tool names are refused by name: "is not an available browser tool" (`gate.rs:223-225`).
 - **The shell is closed by a guard, not a boundary.** `SHELL_DENY = "Bash(ardia:*)"` (`B:34`) is
   added to Claude's disallowed list (`B:521`). A Codex Mono declines approval requests for it and,
-  in full access, interrupts a turn that starts one, best effort: the command may complete first
+  in every access mode, interrupts a turn that starts one (Codex announces a command before it asks):
+  the decline is the real block, and in full access the interrupt is best effort, the command may
+  complete first
   (`provider.rs`, `codex_stops_ardia`). `BD/ardia/shell.rs:1-4,37`
   flags a shell command that runs `ardia` in the audit.
 - **What the gate checks per act:** a fresh scoped read (`AU/act.rs:491-560`, `act_tool`;

@@ -1,7 +1,8 @@
 //! Spotting a shell command that runs `ardia` itself, which skips the gate (design spec section 1,
 //! decision 2). Claude's launch denies `Bash(ardia:*)`. A Mono's Codex run declines every approval
-//! request for such a command and stops the turn when Codex starts one without asking
-//! (`provider`, see [`codex_item_runs_ardia`]); that stop is best effort, a short command may
+//! request for such a command and stops the turn when Codex starts one, in every access mode
+//! (`provider`, see [`codex_item_runs_ardia`]). The decline is the real block; the stop is best
+//! effort where Codex runs the command without asking (full access), as a short command may
 //! complete before the interrupt lands. Neither is airtight (a renamed copy of the binary
 //! is not recognised), so a command that does it is also flagged in the audit.
 use super::super::{AuditEntry, MonoBrowserStore};
@@ -247,11 +248,7 @@ pub fn input_runs_ardia(tool_name: &str, input: &str) -> bool {
     let Ok(input) = serde_json::from_str::<Value>(input) else {
         return false;
     };
-    match command_of(&input) {
-        Some(parts) if parts.len() == 1 => runs_ardia(&parts[0]),
-        Some(words) => words_run_ardia(&words, 0),
-        None => false,
-    }
+    codex_item_runs_ardia(&input)
 }
 
 /// Whether a Codex app-server payload (an approval request's params or a `commandExecution`

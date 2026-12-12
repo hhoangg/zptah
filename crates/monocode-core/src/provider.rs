@@ -380,6 +380,9 @@ struct Protocol {
     command_probe: bool,
     compact_confirmed: bool,
     active_turn: Option<String>,
+    /// Items of a Mono's Codex run whose `ardia` call already stopped the turn, so the approval
+    /// request that follows `item/started` for the same item declines without a second status.
+    ardia_stopped: std::collections::HashSet<String>,
     previous_turn: Option<String>,
     interrupt_id: Option<String>,
     claude_prompt_sent: bool,
@@ -455,6 +458,7 @@ impl Protocol {
             command_probe: false,
             compact_confirmed: false,
             active_turn: None,
+            ardia_stopped: std::collections::HashSet::new(),
             previous_turn: None,
             interrupt_id: None,
             claude_prompt_sent: false,
@@ -859,9 +863,11 @@ impl Protocol {
                     }
                     "item/started" | "item/completed" => {
                         if v["method"] == "item/started" && self.codex_stops_ardia(&p["item"]) {
-                            // Codex ran it without asking (full access): stop the turn. Best
-                            // effort: the process is already starting and a short call may
-                            // complete before the interrupt lands.
+                            // Codex announces a command before it asks about it, so the turn
+                            // stops in every access mode. Where Codex runs it without asking
+                            // (full access) this is best effort: the process is already
+                            // starting and a short call may complete before the interrupt
+                            // lands. Where it asks, the approval request is declined too.
                             let status = if let (Some(thread), Some(turn)) =
                                 (&self.request.provider_id, &self.active_turn)
                             {
@@ -869,6 +875,9 @@ impl Protocol {
                                     stdin,
                                     json!({"id":"native-interrupt-ardia","method":"turn/interrupt","params":{"threadId":thread,"turnId":turn}}),
                                 )?;
+                                if let Some(id) = p["item"]["id"].as_str() {
+                                    self.ardia_stopped.insert(id.into());
+                                }
                                 crate::mono::browser::ardia::shell::CODEX_REFUSAL
                             } else {
                                 // Not expected after `turn/started`; say so rather than claim a stop.
@@ -1262,13 +1271,21 @@ impl Protocol {
                 .unwrap_or_else(|| "The agent is requesting permission to continue.".into());
         }
         let ardia = self.codex_stops_ardia(&request);
+        // The turn was already stopped for this item with its status; the decline stays silent.
+        let announced = ardia
+            && ["itemId", "callId"]
+                .iter()
+                .filter_map(|key| request[*key].as_str())
+                .any(|id| self.ardia_stopped.contains(id));
         self.approvals
             .insert(id.clone(), (wire, kind.into(), request));
         if ardia {
             // Never allowed, whatever the access mode or the user would answer.
-            events.push(Event::Status(
-                crate::mono::browser::ardia::shell::CODEX_REFUSAL.into(),
-            ));
+            if !announced {
+                events.push(Event::Status(
+                    crate::mono::browser::ardia::shell::CODEX_REFUSAL.into(),
+                ));
+            }
             return self.respond(
                 Control {
                     id,
@@ -2669,6 +2686,45 @@ mod tests {
             .frame(json!({"id":"native-interrupt-ardia","result":{}}), &mut out)
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn a_codex_mono_stops_the_turn_once_when_ardia_is_announced_then_asked() {
+        let mut p = protocol(Kind::Codex);
+        p.request.settings.access = AccessMode::Supervised;
+        p.request.settings.mono = Some(browser_mono_context());
+        p.request.provider_id = Some("thread-1".into());
+        p.active_turn = Some("turn-1".into());
+        let refusal = |events: &[Event]| {
+            events
+                .iter()
+                .filter(|e| matches!(e, Event::Status(s) if s == crate::mono::browser::ardia::shell::CODEX_REFUSAL))
+                .count()
+        };
+        // Codex announces the command, then asks about it, for the same item.
+        let mut out = Vec::new();
+        let started = p.frame(json!({"method":"item/started","params":{"item":{"id":"c1","type":"commandExecution","command":"ardia call tabs.list","status":"inProgress"}}}), &mut out).unwrap();
+        let interrupt: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(interrupt["method"], "turn/interrupt");
+        assert_eq!(interrupt["params"]["turnId"], "turn-1");
+        out.clear();
+        let asked = p.frame(json!({"id":"a1","method":"item/commandExecution/requestApproval","params":{"command":"ardia call tabs.list","itemId":"c1"}}), &mut out).unwrap();
+        assert!(
+            !asked.iter().any(|e| matches!(e, Event::Approval(_))),
+            "no card for an ardia command"
+        );
+        let reply: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(reply["id"], "a1");
+        assert_eq!(reply["result"]["decision"], "decline");
+        assert_eq!(
+            refusal(&started) + refusal(&asked),
+            1,
+            "the refusal is shown once"
+        );
+        // An approval request for an item that was not announced still shows its status.
+        out.clear();
+        let alone = p.frame(json!({"id":"a2","method":"item/commandExecution/requestApproval","params":{"command":"ardia call tabs.list","itemId":"c2"}}), &mut out).unwrap();
+        assert_eq!(refusal(&alone), 1);
     }
 
     #[test]
