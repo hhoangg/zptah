@@ -1,0 +1,34 @@
+[
+  {
+    "uri": "at://did:plc:abcdefghijklmnopqrstuvwx/app.bsky.feed.post/3aaaaaaaaaaa2",
+    "author": "ada.example.com",
+    "name": "Ada Example",
+    "text": "tinyparse 2.0 is out. Incremental parsing, 20x faster on big files.",
+    "created": "2026-12-11T08:00:00.000Z",
+    "likes": 140,
+    "reposts": 12,
+    "replies": 4,
+    "quotes": 2
+  },
+  {
+    "uri": "at://did:plc:bcdefghijklmnopqrstuvwxy/app.bsky.feed.post/3bbbbbbbbbbbb2",
+    "author": "bob.example.com",
+    "text": "Anyone using Rust for a language server?",
+    "created": "2026-12-10T21:30:00.000Z",
+    "likes": 33,
+    "reposts": 1,
+    "replies": 9,
+    "quotes": 0
+  },
+  {
+    "uri": "at://did:plc:cdefghijklmnopqrstuvwxyz/app.bsky.feed.post/3cccccccccccc2",
+    "author": "cy.example.com",
+    "name": "Cy",
+    "text": "Borrow checker finally clicked today.",
+    "created": "2026-12-09T18:45:00.000Z",
+    "likes": 8,
+    "reposts": 0,
+    "replies": 0,
+    "quotes": 0
+  }
+]

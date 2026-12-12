@@ -1,0 +1,47 @@
+schema = 1
+command = "reddit.thread"
+version = "1.0.0"
+summary = "A Reddit thread: the post first, then its top-level comments"
+origins = ["www.reddit.com"]
+login = "none"
+channel = ["public"]
+required = ["id"]
+
+[limit]
+default = 15
+max = 50
+
+[args.id]
+type = "string"
+pattern = '[A-Za-z0-9]{4,10}'
+description = "The post id, the part after /comments/ in a thread address (1k2a3b)"
+
+[args.sort]
+type = "string"
+pattern = 'confidence|top|new|controversial|old|qa'
+default = "confidence"
+description = "Comment order: confidence (best), top, new, controversial, old or qa"
+
+[public]
+kind = "http"
+url = "https://www.reddit.com/comments/{id}.json?limit={limit}&raw_json=1&sort={sort}"
+select = "$[*].data.children[*]"
+map = { kind = "$.kind", id = "$.data.id", title = "$.data.title", author = "$.data.author", selftext = "$.data.selftext", body = "$.data.body", score = "$.data.score", comments = "$.data.num_comments", created_utc = "$.data.created_utc", depth = "$.data.depth", url = "$.data.permalink" }
+
+[fields]
+kind = "string"
+id = "string"
+title = "string"
+author = "string"
+selftext = "text"
+body = "text"
+score = "int"
+comments = "int"
+created_utc = "int"
+depth = "int"
+url = "url"
+
+[check]
+args = { id = "z1c9z" }
+min_count = 3
+required = ["kind", "id"]

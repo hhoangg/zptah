@@ -1,9 +1,11 @@
 //! The Browser page of a Mono's settings: its states, the Ardia readiness, profile and idle quit,
 //! and the safety rules. Nothing here runs or looks up Ardia; `Fake` stands in for it.
+use super::browser_sites::{SiteAdaptersSettings, SiteScope};
 use super::browser_ui::BrowserOps;
 use super::workflows_ui::tests::click;
 use super::*;
 use crate::monos::tests::{Setup, setup};
+use crate::settings::{Section, SettingsView};
 use gpui::{TestAppContext, VisualTestContext};
 use monocode_core::mono::browser::ardia::controller::{IDLE_SETTING_KEY, LiveInfo};
 use monocode_core::mono::browser::ardia::{ArdiaProfile, Owner, Readiness, Report};
@@ -911,7 +913,12 @@ fn the_reason_a_launch_could_not_attach_the_browser_is_shown_on_the_tab(cx: &mut
     assert!(!page.on("mono-browser-attach-error"));
 }
 
-// ---- Settings > Site adapters ----
+// ---- A Mono's Site adapters page (its exceptions) ----
+
+/// An element id built at run time, as the tap helpers want it.
+fn leak(id: String) -> &'static str {
+    Box::leak(id.into_boxed_str())
+}
 
 impl Page {
     fn open_sites(&mut self) {
@@ -944,8 +951,8 @@ fn the_site_adapters_page_lists_the_switch_the_channels_and_the_bundled_adapters
     page.open_sites();
     assert!(page.on("mono-sites-page"));
     assert!(page.on("mono-sites-reads"));
-    for channel in ["github", "youtube", "hn", "arxiv"] {
-        let id: &'static str = Box::leak(format!("mono-sites-channel-{channel}").into_boxed_str());
+    for (channel, _) in rules::CHANNELS {
+        let id = leak(format!("mono-sites-channel-{channel}"));
         assert!(page.on(id), "{id}");
     }
     assert!(page.on("mono-sites-adapter-hn.top"));
@@ -958,6 +965,15 @@ fn the_site_adapters_page_lists_the_switch_the_channels_and_the_bundled_adapters
         !page.on("mono-sites-check-hn.front"),
         "a browser adapter has no standalone check"
     );
+    // A Mono follows the global setting until it makes an exception.
+    assert!(page.on("mono-sites-exceptions"));
+    for none in [
+        "mono-sites-reset-all",
+        "mono-sites-differs-hn.top",
+        "mono-sites-reset-adapter-hn.top",
+    ] {
+        assert!(!page.on(none), "{none}");
+    }
     // Nothing user-added or proposed exists yet, so there is nothing to show for it.
     for none in ["mono-sites-user", "mono-sites-proposed"] {
         assert!(!page.on(none), "{none}");
@@ -981,7 +997,9 @@ fn the_structured_site_reads_switch_is_per_mono_and_on_by_default(cx: &mut TestA
 }
 
 #[gpui::test]
-fn an_adapter_and_a_channel_switch_for_this_mono_or_for_all_monos(cx: &mut TestAppContext) {
+fn a_monos_switch_is_an_exception_that_shows_and_resets_to_the_global_choice(
+    cx: &mut TestAppContext,
+) {
     let _reset = ResetGlobal;
     let mut page = open(cx);
     page.open_sites();
@@ -990,28 +1008,102 @@ fn an_adapter_and_a_channel_switch_for_this_mono_or_for_all_monos(cx: &mut TestA
     assert!(rules::global_rules().adapters.is_empty(), "this Mono only");
     page.tap_site("mono-sites-channel-youtube");
     assert_eq!(page.site().channels.get("youtube"), Some(&false));
-    // All Monos: saved in the settings store and live at once.
-    page.tap_site("mono-sites-scope-all");
-    page.tap_site("mono-sites-adapter-arxiv.search");
+    // Both differ from the global setting, so the page says so and offers to reset them.
+    for shown in [
+        "mono-sites-differs-hn.top",
+        "mono-sites-reset-adapter-hn.top",
+        "mono-sites-reset-channel-youtube",
+        "mono-sites-reset-all",
+    ] {
+        assert!(page.on(shown), "{shown}");
+    }
+    page.tap_site("mono-sites-reset-adapter-hn.top");
+    assert!(!page.site().adapters.contains_key("hn.top"));
+    assert!(!page.on("mono-sites-differs-hn.top"));
+    page.tap_site("mono-sites-reset-channel-youtube");
+    assert!(page.site().channels.is_empty());
+    assert!(!page.on("mono-sites-reset-all"), "no exception is left");
+}
+
+#[gpui::test]
+fn a_mono_follows_the_global_choice_and_keeps_only_what_differs_from_it(cx: &mut TestAppContext) {
+    let _reset = ResetGlobal;
+    let mut page = open(cx);
+    page.open_sites();
+    page.manager(|m, cx| m.browser_sites_set_adapter(SiteScope::Global, "arxiv.search", false, cx));
     assert_eq!(
         rules::global_rules().adapters.get("arxiv.search"),
         Some(&false)
     );
-    let saved = locked(&page.s.store)
-        .unwrap()
-        .setting(rules::GLOBAL_KEY)
-        .unwrap()
-        .expect("saved");
-    assert_eq!(SiteRules::parse(&saved), rules::global_rules());
+    // The Mono sees the global choice without keeping a copy of it.
+    assert!(
+        !page
+            .site()
+            .adapter_on(&rules::global_rules(), "arxiv.search")
+    );
+    assert!(!page.site().adapters.contains_key("arxiv.search"));
+    // Turning it on for this Mono is an exception; turning it off again says what the global
+    // setting says, so nothing is kept.
+    page.tap_site("mono-sites-adapter-arxiv.search");
+    assert_eq!(page.site().adapters.get("arxiv.search"), Some(&true));
+    assert!(page.on("mono-sites-differs-arxiv.search"));
+    page.tap_site("mono-sites-adapter-arxiv.search");
     assert!(
         !page.site().adapters.contains_key("arxiv.search"),
-        "the Mono keeps no copy of a choice made for all"
+        "a choice equal to the global one is dropped"
     );
-    // This Mono sees the global choice until it makes its own.
-    page.tap_site("mono-sites-scope-mono");
+    // "Reset all to global" clears every exception and leaves the Mono's own switch.
+    page.tap_site("mono-sites-reads");
+    page.tap_site("mono-sites-adapter-hn.top");
+    page.tap_site("mono-sites-channel-hn");
+    page.manager(|m, cx| m.browser_sites_set_option(SiteScope::Mono, "hn.top", "limit", "7", cx));
     let mine = page.site();
-    assert!(!mine.adapter_on(&rules::global_rules(), "arxiv.search"));
-    assert!(mine.adapter_on(&rules::global_rules(), "hn.item"));
+    assert!(mine.reads_off && !mine.adapters.is_empty() && !mine.channels.is_empty());
+    assert!(!mine.options.is_empty());
+    page.tap_site("mono-sites-reset-all");
+    let after = page.site();
+    assert!(after.reads_off, "the Mono's own switch stays");
+    assert!(after.adapters.is_empty() && after.channels.is_empty() && after.options.is_empty());
+    // The choices for all Monos are left as they were.
+    assert_eq!(
+        rules::global_rules().adapters.get("arxiv.search"),
+        Some(&false)
+    );
+}
+
+#[gpui::test]
+fn a_default_equal_to_the_global_one_is_dropped_and_a_reset_refills_the_field(
+    cx: &mut TestAppContext,
+) {
+    let _reset = ResetGlobal;
+    let mut page = open(cx);
+    page.open_sites();
+    page.manager(|m, cx| m.browser_sites_set_option(SiteScope::Global, "hn.top", "limit", "7", cx));
+    page.tap_site("mono-sites-options-hn.top");
+    let key = format!("site-option:{}:hn.top:limit", page.s.id);
+    let shown = |page: &Page| {
+        page.s
+            .manager
+            .read_with(&page.visual, |m, cx| m.value(&key, cx))
+    };
+    assert_eq!(shown(&page), "7", "the field starts at the global default");
+    page.manager(|m, cx| m.browser_sites_set_option(SiteScope::Mono, "hn.top", "limit", "7", cx));
+    assert!(
+        !page.site().options.contains_key("hn.top"),
+        "the same value as the global one is no exception"
+    );
+    page.manager(|m, cx| m.browser_sites_set_option(SiteScope::Mono, "hn.top", "limit", "9", cx));
+    assert_eq!(page.site().options["hn.top"]["limit"], "9");
+    let reset = leak(format!("mono-sites-option-reset-{key}"));
+    assert!(page.on(reset), "the option row offers a reset");
+    page.tap_site(reset);
+    assert!(!page.site().options.contains_key("hn.top"));
+    assert_eq!(
+        shown(&page),
+        "7",
+        "the field shows the global default again"
+    );
+    assert_eq!(rules::global_rules().options["hn.top"]["limit"], "7");
 }
 
 #[gpui::test]
@@ -1060,15 +1152,19 @@ fn adapter_defaults_are_saved_checked_and_refused_when_wrong(cx: &mut TestAppCon
     page.tap_site("mono-sites-options-youtube.transcript");
     let key = format!("site-option:{}:youtube.transcript:lang", page.s.id);
     page.type_into(&key, "vi");
-    page.manager(|m, cx| m.browser_sites_set_option("youtube.transcript", "lang", "vi", cx));
+    page.manager(|m, cx| {
+        m.browser_sites_set_option(SiteScope::Mono, "youtube.transcript", "lang", "vi", cx)
+    });
     assert_eq!(page.site().options["youtube.transcript"]["lang"], "vi");
-    page.manager(|m, cx| m.browser_sites_set_option("hn.top", "limit", "9999", cx));
+    page.manager(|m, cx| {
+        m.browser_sites_set_option(SiteScope::Mono, "hn.top", "limit", "9999", cx)
+    });
     assert!(
         page.ui(|ui| ui.sites.error().is_some()),
         "a limit over the adapter's maximum is refused"
     );
     assert!(!page.site().options.contains_key("hn.top"));
-    page.manager(|m, cx| m.browser_sites_set_option("hn.top", "limit", "7", cx));
+    page.manager(|m, cx| m.browser_sites_set_option(SiteScope::Mono, "hn.top", "limit", "7", cx));
     assert_eq!(page.site().options["hn.top"]["limit"], "7");
     assert!(page.ui(|ui| ui.sites.error().is_none()));
 }
@@ -1090,4 +1186,215 @@ fn the_page_says_when_the_browser_is_off_and_a_remote_change_keeps_the_site_choi
     page.manager(|m, cx| m.browser_edit(cx, |b| b.enabled = true));
     page.settle();
     assert!(!page.on("mono-sites-browser-off"));
+}
+
+// ---- Settings > Browser > Site adapters (all Monos) ----
+
+/// The app's Settings window on a window tall enough to show the whole page without scrolling,
+/// with the Site adapters page drawing through the test's Monos manager.
+struct Global {
+    s: Setup,
+    visual: VisualTestContext,
+    window: gpui::WindowHandle<SettingsView>,
+    ops: Arc<Fake>,
+}
+
+fn open_global(cx: &mut TestAppContext, start: Section) -> Global {
+    let s = setup(cx);
+    cx.update(|cx| {
+        cx.set_reduce_motion(true);
+        crate::input::bind(cx);
+        crate::popover::bind(cx);
+    });
+    cx.update(crate::monos::settings_pages::register);
+    let ops = Arc::new(Fake::default());
+    s.manager
+        .update(cx, |m, _| m.browser_ui.use_fakes(ops.clone()));
+    let manager = s.manager.clone();
+    let window = cx.update(|cx| {
+        cx.open_window(
+            gpui::WindowOptions {
+                window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(
+                    gpui::point(gpui::px(0.), gpui::px(0.)),
+                    gpui::size(gpui::px(1200.), gpui::px(7000.)),
+                ))),
+                ..Default::default()
+            },
+            |_, cx| {
+                cx.new(|cx| {
+                    let mut view = SettingsView::new(
+                        start,
+                        crate::settings::Preferences::default(),
+                        crate::settings::SettingsContext::default(),
+                        cx,
+                    );
+                    view.stop_discovery_for_test();
+                    let sites = cx.new(|cx| SiteAdaptersSettings::new(manager.clone(), cx));
+                    view.set_site_adapters(sites.into(), cx);
+                    view
+                })
+            },
+        )
+        .unwrap()
+    });
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    Global {
+        s,
+        visual,
+        window,
+        ops,
+    }
+}
+
+impl Global {
+    fn on(&mut self, selector: &'static str) -> bool {
+        self.visual.debug_bounds(selector).is_some()
+    }
+    fn tap(&mut self, selector: &'static str) {
+        click(&mut self.visual, selector);
+        self.visual.run_until_parked();
+        self.visual.refresh().unwrap();
+    }
+    fn manager<R>(&mut self, f: impl FnOnce(&mut Monos, &mut Context<Monos>) -> R) -> R {
+        let r = self.s.manager.update(&mut self.visual, f);
+        self.visual.run_until_parked();
+        self.visual.refresh().unwrap();
+        r
+    }
+    fn saved(&self) -> Option<SiteRules> {
+        locked(&self.s.store)
+            .unwrap()
+            .setting(rules::GLOBAL_KEY)
+            .unwrap()
+            .map(|text| SiteRules::parse(&text))
+    }
+}
+
+#[gpui::test]
+fn the_site_adapters_page_of_settings_lists_every_channel_and_adapter_for_all_monos(
+    cx: &mut TestAppContext,
+) {
+    let _reset = ResetGlobal;
+    let mut page = open_global(cx, Section::General);
+    assert!(!page.on("global-sites-page"));
+    // The rail lists it under Browser (`settings::model` and the shell's rail test); selecting it
+    // shows the page.
+    page.window
+        .update(&mut page.visual, |view, _, cx| {
+            view.select_section(Section::SiteAdapters, cx)
+        })
+        .unwrap();
+    page.visual.run_until_parked();
+    page.visual.refresh().unwrap();
+    assert!(page.on("settings-page-header"));
+    assert!(page.on("global-sites-page"));
+    for (channel, _) in rules::CHANNELS {
+        let id = leak(format!("global-sites-channel-{channel}"));
+        assert!(page.on(id), "{id}");
+    }
+    for command in ["hn.top", "github.repo", "youtube.transcript", "hn.front"] {
+        for what in ["adapter", "health", "options"] {
+            let id = leak(format!("global-sites-{what}-{command}"));
+            assert!(page.on(id), "{id}");
+        }
+    }
+    assert!(page.on("global-sites-check-hn.top"));
+    assert!(page.on("global-sites-check-all"));
+    assert!(
+        !page.on("global-sites-check-hn.front"),
+        "a browser adapter has no standalone check"
+    );
+    // It is the page of all Monos: no Mono switch and nothing to reset to.
+    for none in [
+        "global-sites-reads",
+        "global-sites-exceptions",
+        "global-sites-reset-all",
+    ] {
+        assert!(!page.on(none), "{none}");
+    }
+    assert!(page.saved().is_none(), "looking at it saves nothing");
+}
+
+#[gpui::test]
+fn the_global_switches_are_saved_for_this_computer_and_live_for_every_mono(
+    cx: &mut TestAppContext,
+) {
+    let _reset = ResetGlobal;
+    let mut page = open_global(cx, Section::SiteAdapters);
+    page.tap("global-sites-adapter-hn.top");
+    assert_eq!(rules::global_rules().adapters.get("hn.top"), Some(&false));
+    page.tap("global-sites-channel-youtube");
+    assert_eq!(rules::global_rules().channels.get("youtube"), Some(&false));
+    assert_eq!(page.saved(), Some(rules::global_rules()), "saved at once");
+    // Every Mono sees it without a copy of its own.
+    let mono = SiteRules::default();
+    assert!(!mono.adapter_on(&rules::global_rules(), "hn.top"));
+    assert!(!mono.channel_on(&rules::global_rules(), "youtube"));
+    // Turning it back on is saved too.
+    page.tap("global-sites-adapter-hn.top");
+    assert_eq!(rules::global_rules().adapters.get("hn.top"), Some(&true));
+    assert!(
+        page.saved()
+            .unwrap()
+            .adapter_on(&SiteRules::default(), "hn.top")
+    );
+    // A change for all Monos puts nothing in a Mono's own setting.
+    page.manager(|m, cx| m.browser_sites_set_adapter(SiteScope::Global, "hn.top", false, cx));
+    let id = page.s.id.clone();
+    let copied = page.s.manager.read_with(&page.visual, |m, _| {
+        m.roster
+            .get(&id)
+            .and_then(|m| m.browser.clone())
+            .map(|b| b.site.adapters.contains_key("hn.top"))
+            .unwrap_or(false)
+    });
+    assert!(!copied, "the Mono keeps no copy of a choice made for all");
+}
+
+#[gpui::test]
+fn the_global_page_checks_adapters_shows_health_and_saves_defaults(cx: &mut TestAppContext) {
+    let _reset = ResetGlobal;
+    let mut page = open_global(cx, Section::SiteAdapters);
+    assert!(rules::health_of("hn.top").is_none());
+    page.tap("global-sites-check-hn.top");
+    assert_eq!(*page.ops.checked.lock().unwrap(), ["hn.top"]);
+    assert_eq!(rules::health_of("hn.top").unwrap().state, HealthState::Ok);
+    page.tap("global-sites-check-hn.search");
+    assert_eq!(
+        rules::health_of("hn.search").unwrap().state,
+        HealthState::Changed
+    );
+    page.tap("global-sites-check-all");
+    let checked = page.ops.checked.lock().unwrap().clone();
+    assert!(checked.contains(&"hn.item".to_owned()), "{checked:?}");
+    assert!(!checked.contains(&"hn.front".to_owned()), "{checked:?}");
+    // Defaults are checked against the adapter and saved for all Monos.
+    page.tap("global-sites-options-youtube.transcript");
+    assert!(page.on("global-sites-option-save-site-option:all:youtube.transcript:lang"));
+    page.manager(|m, cx| {
+        m.browser_sites_set_option(SiteScope::Global, "youtube.transcript", "lang", "vi", cx)
+    });
+    assert_eq!(
+        rules::global_rules().options["youtube.transcript"]["lang"],
+        "vi"
+    );
+    assert_eq!(page.saved(), Some(rules::global_rules()));
+    page.manager(|m, cx| {
+        m.browser_sites_set_option(SiteScope::Global, "hn.top", "limit", "9999", cx)
+    });
+    let (global_error, mono_error) = page.s.manager.read_with(&page.visual, |m, _| {
+        (
+            m.browser_ui.sites.global_error().map(str::to_owned),
+            m.browser_ui.sites.error().map(str::to_owned),
+        )
+    });
+    assert!(
+        global_error.is_some(),
+        "a limit over the maximum is refused"
+    );
+    assert!(mono_error.is_none(), "the Mono's page is not told");
+    assert!(page.on("global-sites-error"));
+    assert!(!rules::global_rules().options.contains_key("hn.top"));
 }

@@ -1,0 +1,19 @@
+{
+  "type_of": "article",
+  "id": 5000101,
+  "title": "Writing an incremental parser in Rust",
+  "description": "How tinyparse reuses the unchanged parts of a syntax tree.",
+  "readable_publish_date": "Dec 11",
+  "slug": "writing-an-incremental-parser-in-rust-1a2b",
+  "path": "/ada_dev/writing-an-incremental-parser-in-rust-1a2b",
+  "url": "https://dev.to/ada_dev/writing-an-incremental-parser-in-rust-1a2b",
+  "comments_count": 7,
+  "public_reactions_count": 54,
+  "published_at": "2026-12-11T07:28:06Z",
+  "reading_time_minutes": 6,
+  "tag_list": "rust, parsing, performance",
+  "tags": ["rust", "parsing", "performance"],
+  "body_html": "<p>An incremental parser keeps the tree between edits.</p>",
+  "body_markdown": "An incremental parser keeps the tree between edits.\n\n## Why\n\nA full reparse costs time on every keystroke.",
+  "user": { "name": "Ada Example", "username": "ada_dev", "user_id": 6000001 }
+}

@@ -1,0 +1,38 @@
+[
+  {
+    "kind": "t3",
+    "id": "1k2a3b",
+    "title": "Announcing tinyparse 2.0, an incremental parser crate",
+    "author": "ada_dev",
+    "selftext": "I wrote a small incremental parser. It reuses the parts of the tree that did not change.",
+    "score": 412,
+    "comments": 87,
+    "created_utc": 1797000000,
+    "url": "https://www.reddit.com/r/rust/comments/1k2a3b/announcing_tinyparse_20_an_incremental_parser/"
+  },
+  {
+    "kind": "t1",
+    "id": "m1a1x",
+    "author": "bob_codes",
+    "body": "Nice work. How does it compare with a full reparse on large files?",
+    "score": 57,
+    "created_utc": 1797003600,
+    "depth": 0,
+    "url": "https://www.reddit.com/r/rust/comments/1k2a3b/announcing_tinyparse_20_an_incremental_parser/m1a1x/"
+  },
+  {
+    "kind": "t1",
+    "id": "m1b3z",
+    "author": "cy_writes",
+    "body": "Is there a `no_std` build?",
+    "score": 12,
+    "created_utc": 1797010800,
+    "depth": 0,
+    "url": "https://www.reddit.com/r/rust/comments/1k2a3b/announcing_tinyparse_20_an_incremental_parser/m1b3z/"
+  },
+  {
+    "kind": "more",
+    "id": "m9z9z",
+    "depth": 0
+  }
+]

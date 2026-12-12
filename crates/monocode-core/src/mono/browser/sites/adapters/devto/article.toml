@@ -1,0 +1,37 @@
+schema = 1
+command = "devto.article"
+version = "1.0.0"
+summary = "One DEV article by id: title, author, tags and the Markdown body"
+origins = ["dev.to"]
+login = "none"
+channel = ["public"]
+required = ["id", "title"]
+
+[args.id]
+type = "int"
+min = 1
+max = 2147483647
+description = "The article id, the number the DEV API shows for it"
+
+[public]
+kind = "http"
+url = "https://dev.to/api/articles/{id}"
+map = { body = "$.body_markdown", author = "$.user.username", reactions = "$.public_reactions_count", comments = "$.comments_count", reading_time = "$.reading_time_minutes", published = "$.published_at" }
+
+[fields]
+id = "int"
+title = "string"
+description = "string"
+body = "text"
+author = "string"
+reactions = "int"
+comments = "int"
+reading_time = "int"
+published = "datetime"
+tags = "list"
+url = "url"
+
+[check]
+args = { id = "3265532" }
+min_count = 1
+required = ["id", "title", "body"]

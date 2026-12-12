@@ -1,0 +1,40 @@
+schema = 1
+command = "crates.package"
+version = "1.0.0"
+summary = "A crates.io crate: default version, description, downloads, license, links, keywords and categories"
+origins = ["crates.io"]
+login = "none"
+channel = ["public"]
+required = ["name", "version"]
+
+[args.name]
+type = "string"
+pattern = '[A-Za-z0-9][A-Za-z0-9_-]{0,63}'
+description = "The crate name, such as serde"
+
+[public]
+kind = "http"
+url = "https://crates.io/api/v1/crates/{name}?include=keywords,categories,default_version"
+map = { name = "$.crate.name", version = "$.crate.default_version", description = "$.crate.description", downloads = "$.crate.downloads", versions = "$.crate.num_versions", license = "$.versions[0].license", rust_version = "$.versions[0].rust_version", edition = "$.versions[0].edition", homepage = "$.crate.homepage", documentation = "$.crate.documentation", repository = "$.crate.repository", keywords = "$.crate.keywords", categories = "$.crate.categories", created = "$.crate.created_at", updated = "$.crate.updated_at" }
+
+[fields]
+name = "string"
+version = "string"
+description = "string"
+downloads = "int"
+versions = "int"
+license = "string"
+rust_version = "string"
+edition = "string"
+homepage = "url"
+documentation = "url"
+repository = "url"
+keywords = "list"
+categories = "list"
+created = "datetime"
+updated = "datetime"
+
+[check]
+args = { name = "serde" }
+min_count = 1
+required = ["name", "version", "downloads"]
