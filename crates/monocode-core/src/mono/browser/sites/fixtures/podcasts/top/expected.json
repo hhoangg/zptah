@@ -1,0 +1,29 @@
+[
+  {
+    "id": "9200000001",
+    "title": "Example Daily",
+    "author": "Sample Media",
+    "genres": [
+      "News"
+    ],
+    "url": "https://podcasts.apple.com/us/podcast/example-daily/id9200000001"
+  },
+  {
+    "id": "9200000002",
+    "title": "The Invented Show",
+    "author": "Ada Example",
+    "genres": [
+      "Comedy"
+    ],
+    "url": "https://podcasts.apple.com/us/podcast/the-invented-show/id9200000002"
+  },
+  {
+    "id": "9200000003",
+    "title": "Placeholder Stories",
+    "author": "Cy Test",
+    "genres": [
+      "Society & Culture"
+    ],
+    "url": "https://podcasts.apple.com/us/podcast/placeholder-stories/id9200000003"
+  }
+]

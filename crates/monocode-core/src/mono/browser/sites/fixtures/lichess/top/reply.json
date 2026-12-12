@@ -1,0 +1,40 @@
+{
+  "users": [
+    {
+      "id": "examplea",
+      "username": "ExampleA",
+      "perfs": {
+        "blitz": {
+          "rating": 3105,
+          "progress": 12
+        }
+      },
+      "online": true,
+      "title": "GM",
+      "patron": true
+    },
+    {
+      "id": "exampleb",
+      "username": "ExampleB",
+      "perfs": {
+        "blitz": {
+          "rating": 3080,
+          "progress": -4
+        }
+      },
+      "online": false,
+      "title": "IM"
+    },
+    {
+      "id": "samplec",
+      "username": "SampleC",
+      "perfs": {
+        "blitz": {
+          "rating": 3042,
+          "progress": 0
+        }
+      },
+      "online": true
+    }
+  ]
+}

@@ -1,0 +1,62 @@
+{
+  "id": "examplename",
+  "username": "ExampleName",
+  "perfs": {
+    "bullet": {
+      "games": 900,
+      "rating": 1710,
+      "rd": 60,
+      "prog": -5,
+      "prov": false
+    },
+    "blitz": {
+      "games": 2400,
+      "rating": 1890,
+      "rd": 60,
+      "prog": -5,
+      "prov": false
+    },
+    "rapid": {
+      "games": 310,
+      "rating": 1822,
+      "rd": 60,
+      "prog": -5,
+      "prov": false
+    },
+    "puzzle": {
+      "games": 1500,
+      "rating": 2105,
+      "rd": 60,
+      "prog": -5,
+      "prov": false
+    }
+  },
+  "createdAt": 1510000000000,
+  "disabled": false,
+  "tosViolation": false,
+  "profile": {
+    "country": "EX"
+  },
+  "seenAt": 1796900000000,
+  "patron": true,
+  "playTime": {
+    "total": 900000,
+    "tv": 0
+  },
+  "url": "https://lichess.org/@/ExampleName",
+  "count": {
+    "all": 3100,
+    "rated": 2900,
+    "ai": 3,
+    "draw": 210,
+    "loss": 1400,
+    "win": 1490,
+    "bookmark": 0,
+    "playing": 0,
+    "import": 0,
+    "me": 0
+  },
+  "followable": true,
+  "following": false,
+  "blocking": false
+}

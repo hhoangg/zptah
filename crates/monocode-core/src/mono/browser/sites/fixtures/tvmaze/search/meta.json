@@ -1,0 +1,4 @@
+{
+  "channel": "public",
+  "url": "https://api.tvmaze.com/search/shows?q=example"
+}

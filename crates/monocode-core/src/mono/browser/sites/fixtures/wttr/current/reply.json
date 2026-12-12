@@ -1,0 +1,182 @@
+{
+  "current_condition": [
+    {
+      "FeelsLikeC": "3",
+      "FeelsLikeF": "37",
+      "cloudcover": "75",
+      "humidity": "81",
+      "observation_time": "08:15 AM",
+      "precipInches": "0.0",
+      "precipMM": "0.2",
+      "pressure": "1012",
+      "pressureInches": "30",
+      "temp_C": "5",
+      "temp_F": "41",
+      "uvIndex": "1",
+      "visibility": "10",
+      "visibilityMiles": "6",
+      "weatherCode": "122",
+      "weatherDesc": [
+        {
+          "value": "Overcast"
+        }
+      ],
+      "weatherIconUrl": [
+        {
+          "value": ""
+        }
+      ],
+      "winddir16Point": "WSW",
+      "winddirDegree": "250",
+      "windspeedKmph": "19",
+      "windspeedMiles": "12"
+    }
+  ],
+  "nearest_area": [
+    {
+      "areaName": [
+        {
+          "value": "Exampleton"
+        }
+      ],
+      "country": [
+        {
+          "value": "Examplia"
+        }
+      ],
+      "latitude": "51.500",
+      "longitude": "-0.100",
+      "population": "0",
+      "region": [
+        {
+          "value": "Exampleshire"
+        }
+      ],
+      "weatherUrl": [
+        {
+          "value": ""
+        }
+      ]
+    }
+  ],
+  "request": [
+    {
+      "query": "Lat 51.50 and Lon -0.10",
+      "type": "LatLon"
+    }
+  ],
+  "weather": [
+    {
+      "date": "2026-12-12",
+      "astronomy": [
+        {
+          "moon_illumination": "10",
+          "moon_phase": "Waxing Crescent",
+          "moonrise": "10:00 AM",
+          "moonset": "08:00 PM",
+          "sunrise": "07:45 AM",
+          "sunset": "03:55 PM"
+        }
+      ],
+      "maxtempC": "7",
+      "maxtempF": "44",
+      "mintempC": "2",
+      "mintempF": "34",
+      "avgtempC": "5",
+      "avgtempF": "40",
+      "totalSnow_cm": "0.0",
+      "sunHour": "6.6",
+      "uvIndex": "1",
+      "hourly": [
+        {
+          "time": "0",
+          "tempC": "4",
+          "weatherCode": "116",
+          "weatherDesc": [
+            {
+              "value": "Cloudy"
+            }
+          ],
+          "chanceofrain": "10"
+        },
+        {
+          "time": "300",
+          "tempC": "4",
+          "weatherCode": "116",
+          "weatherDesc": [
+            {
+              "value": "Cloudy"
+            }
+          ],
+          "chanceofrain": "10"
+        },
+        {
+          "time": "600",
+          "tempC": "4",
+          "weatherCode": "116",
+          "weatherDesc": [
+            {
+              "value": "Cloudy"
+            }
+          ],
+          "chanceofrain": "10"
+        },
+        {
+          "time": "900",
+          "tempC": "4",
+          "weatherCode": "116",
+          "weatherDesc": [
+            {
+              "value": "Cloudy"
+            }
+          ],
+          "chanceofrain": "10"
+        },
+        {
+          "time": "1200",
+          "tempC": "4",
+          "weatherCode": "116",
+          "weatherDesc": [
+            {
+              "value": "Overcast"
+            }
+          ],
+          "chanceofrain": "10"
+        },
+        {
+          "time": "1500",
+          "tempC": "4",
+          "weatherCode": "116",
+          "weatherDesc": [
+            {
+              "value": "Cloudy"
+            }
+          ],
+          "chanceofrain": "10"
+        },
+        {
+          "time": "1800",
+          "tempC": "4",
+          "weatherCode": "116",
+          "weatherDesc": [
+            {
+              "value": "Cloudy"
+            }
+          ],
+          "chanceofrain": "10"
+        },
+        {
+          "time": "2100",
+          "tempC": "4",
+          "weatherCode": "116",
+          "weatherDesc": [
+            {
+              "value": "Cloudy"
+            }
+          ],
+          "chanceofrain": "10"
+        }
+      ]
+    }
+  ]
+}

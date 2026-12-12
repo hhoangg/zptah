@@ -1,0 +1,31 @@
+[
+  {
+    "id": "0123456789abcdef0123456789abcdef01234567",
+    "title": "A Survey of Incremental Parsing",
+    "year": 2021,
+    "authors": [
+      "Ada Example",
+      "Bob Sample"
+    ],
+    "citations": 412,
+    "doi": "10.9999/example.incremental",
+    "url": "https://www.semanticscholar.org/paper/0123456789abcdef0123456789abcdef01234567"
+  },
+  {
+    "id": "89abcdef0123456789abcdef0123456789abcdef",
+    "title": "Parsing Expression Grammars Revisited",
+    "year": 2018,
+    "authors": [
+      "Cy Test"
+    ],
+    "citations": 88,
+    "url": "https://www.semanticscholar.org/paper/89abcdef0123456789abcdef0123456789abcdef"
+  },
+  {
+    "id": "fedcba9876543210fedcba9876543210fedcba98",
+    "title": "Notes on Recursive Descent",
+    "authors": [],
+    "citations": 0,
+    "url": "https://www.semanticscholar.org/paper/fedcba9876543210fedcba9876543210fedcba98"
+  }
+]

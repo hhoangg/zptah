@@ -155,6 +155,17 @@ channel:
 | `bluesky.profile` | the public AppView (`public.api.bsky.app`) | `handle` (handle or `did:...`) |
 | `bluesky.search` | the AppView's `searchPosts` (`api.bsky.app`) | `query`, `sort` (`top` or `latest`, default `top`) |
 | `v2ex.hot`, `v2ex.topic` | V2EX's JSON API (`www.v2ex.com/api/topics`) | `id` for the topic |
+| `wikidata.search`, `wikidata.entity` | Wikidata (`wbsearchentities`, `Special:EntityData/<id>.json`) | `query` and `language` (default `en`), `id` (`Q42`) |
+| `dictionary.search` | the Free Dictionary API (`api.dictionaryapi.dev`, English) | `word` |
+| `mdn.search` | MDN's search API (`developer.mozilla.org/api/v1/search`) | `query` |
+| `openalex.search`, `openalex.work` | OpenAlex (`api.openalex.org/works`) | `query`, `id` (`W...`) |
+| `semanticscholar.search`, `semanticscholar.paper` | the Semantic Scholar Graph API (`api.semanticscholar.org/graph/v1/paper`) | `query`, `id` (a paper id, `DOI:...` or `ARXIV:...`) |
+| `archive.search`, `archive.wayback` | the Internet Archive (`archive.org/advancedsearch.php`, `archive.org/wayback/available`) | `query`, `target` (an address) |
+| `tvmaze.search`, `tvmaze.show` | TVmaze (`api.tvmaze.com`) | `query`, `id` |
+| `wttr.current`, `wttr.forecast` | wttr.in (`?format=j1`) | `location` |
+| `lichess.user`, `lichess.top` | Lichess (`lichess.org/api/user/<name>`, `/api/player/top/<n>/<perf>`) | `username`, `perf` (default `blitz`) |
+| `steam.search`, `steam.top_sellers` | the Steam store (`store.steampowered.com/api/storesearch`, `featuredcategories`) | `query`, `country` (default `us`) |
+| `podcasts.search`, `podcasts.top` | Apple Podcasts (`itunes.apple.com/search`, the marketing-tools top list) | `query`, `country` (default `us`) |
 | `rubygems.gem`, `rubygems.search` | RubyGems (`rubygems.org/api/v1`) | `name`, `query` |
 | `packagist.package`, `packagist.search` | Packagist (`repo.packagist.org/p2` for the newest release, `packagist.org/search.json`) | `name` (`vendor/package`), `query` |
 | `nuget.package`, `nuget.search` | the NuGet search service (`azuresearch-usnc.nuget.org/query`); `package` is the latest stable release of an id | `id`, `query` |
@@ -316,7 +327,7 @@ user's tab and the audit row.
 ## Credits
 
 The endpoints, query parameters, field choices and edge cases of the public adapters for Reddit,
-Wikipedia, Stack Overflow, npm, PyPI, crates.io, Lobsters, DEV, Bluesky and V2EX, and for RubyGems, Packagist, NuGet, Homebrew, Docker Hub, the Go module proxy, Maven Central, OSV, endoflife.date, Flathub and Hugging Face,
+Wikipedia, Stack Overflow, npm, PyPI, crates.io, Lobsters, DEV, Bluesky and V2EX, and for RubyGems, Packagist, NuGet, Homebrew, Docker Hub, the Go module proxy, Maven Central, OSV, endoflife.date, Flathub and Hugging Face and, in a second round, Wikidata, the Free Dictionary API, MDN, OpenAlex, Semantic Scholar, the Internet Archive, TVmaze, wttr.in, Lichess, Steam and Apple Podcasts,
 were learned from two open source projects. No code was copied: the adapters are zptah's own TOML files, read by
 zptah's own extractor, and every fixture is hand written. Write commands, cookie extraction,
 `eval`, stealth modes and third-party relays of those projects are not ported.

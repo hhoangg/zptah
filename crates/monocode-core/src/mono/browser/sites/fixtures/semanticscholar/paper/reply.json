@@ -1,0 +1,28 @@
+{
+  "paperId": "0123456789abcdef0123456789abcdef01234567",
+  "externalIds": {
+    "DOI": "10.9999/example.incremental",
+    "CorpusId": 900000001
+  },
+  "url": "https://www.semanticscholar.org/paper/0123456789abcdef0123456789abcdef01234567",
+  "title": "A Survey of Incremental Parsing",
+  "abstract": "We survey techniques that reuse earlier parse work when a document changes, and compare their cost on editor workloads.",
+  "year": 2021,
+  "referenceCount": 57,
+  "citationCount": 412,
+  "influentialCitationCount": 31,
+  "authors": [
+    {
+      "authorId": "90000001",
+      "name": "Ada Example"
+    },
+    {
+      "authorId": "90000002",
+      "name": "Bob Sample"
+    }
+  ],
+  "tldr": {
+    "model": "tldr@v2.0.0",
+    "text": "A survey of parsers that update their result when the input changes."
+  }
+}
