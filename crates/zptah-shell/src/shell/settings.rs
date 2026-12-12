@@ -235,8 +235,13 @@ impl Shell {
         let prefs = self.workspace.preferences.clone();
         let view = cx.new(|cx| SettingsView::new(section, prefs, context, cx));
         if let Some(monos) = self.monos.clone() {
-            let chief = cx.new(|cx| crate::monos::chief_settings::ChiefSettings::new(monos, cx));
+            let chief =
+                cx.new(|cx| crate::monos::chief_settings::ChiefSettings::new(monos.clone(), cx));
             view.update(cx, |view, cx| view.set_chief_settings(chief.into(), cx));
+            let sites = cx.new(|cx| {
+                crate::monos::browser_sites::SiteAdaptersSettings::new(monos.clone(), cx)
+            });
+            view.update(cx, |view, cx| view.set_site_adapters(sites.into(), cx));
         }
         self.settings_events = Some(cx.subscribe_in(
             &view,
@@ -1140,6 +1145,7 @@ mod tests {
             (Section::Mcp, "settings-nav-mcp"),
             (Section::Skills, "settings-nav-skills"),
             (Section::Monos, "settings-nav-monos"),
+            (Section::SiteAdapters, "settings-nav-site-adapters"),
             (Section::Projects, "settings-nav-projects"),
             (Section::Integrations, "settings-nav-integrations"),
             (Section::Advanced, "settings-nav-advanced"),
