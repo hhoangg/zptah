@@ -148,6 +148,12 @@ impl Floating {
             .get(&self.selected)
             .is_some_and(|m| m.chat_type == ChatType::Threads)
     }
+    /// The panel was shown again: the thread it holds open is pinned again (a hidden panel
+    /// holds nothing), so an idle thread does not unload under it and load again at every draw.
+    fn pin_shown_thread(&self, cx: &mut Context<Self>) {
+        self.owner
+            .update(cx, |owner, cx| owner.sync_shown_threads(cx));
+    }
     /// Swaps the panel to a thread (T16) and takes the thread's viewport.
     pub fn open_thread(&mut self, thread: String, cx: &mut Context<Self>) {
         self.thread = Some(thread.clone());
@@ -189,6 +195,31 @@ impl Floating {
         self.page
             .as_ref()
             .map(|(_, page)| page.read(cx).mono().to_owned())
+    }
+    /// The conversation the panel's reply composer is bound to (tests).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn page_composer_conversation(&self, cx: &App) -> Option<Entity<Conversation>> {
+        self.page
+            .as_ref()
+            .and_then(|(_, page)| page.read(cx).composer_conversation(cx))
+    }
+    /// The mode of the panel's reply composer (tests).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn page_composer_mode(&self, cx: &App) -> Option<crate::conversation::MonoComposerMode> {
+        self.page
+            .as_ref()
+            .and_then(|(_, page)| page.read(cx).composer_mode(cx))
+    }
+    /// Hidden as a tray toggle leaves it: the window stays and only `shown` is off (tests).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn hide_in_place_for_test(&mut self) {
+        self.shown = false;
+        self.focused = None;
+    }
+    /// Whether the panel is shown (tests).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn is_shown_for_test(&self) -> bool {
+        self.shown
     }
     /// The thread the panel shows, if any.
     pub fn shown_thread(&self) -> Option<&str> {
@@ -293,7 +324,7 @@ impl Floating {
         };
         let mono = self.selected.clone();
         let next = self.owner.update(cx, |owner, cx| {
-            owner.walk_thread(&mono, &current, delta, cx)
+            owner.walk_thread(&mono, &current, delta, Surface::Floating, cx)
         });
         if let Some(next) = next {
             self.open_thread(next, cx);
@@ -854,6 +885,85 @@ impl Monos {
             .filter_map(|view| view.thread.clone())
             .collect()
     }
+    /// A walk of a floating panel that waited for a page ends: the panels of `mono` that show
+    /// `from` move to `to`.
+    pub(super) fn walk_floating_to(
+        &mut self,
+        mono: &str,
+        from: &str,
+        to: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let panels: Vec<_> = self
+            .floating
+            .iter()
+            .filter_map(|window| window.downcast::<Floating>())
+            .filter(|window| {
+                window
+                    .read(cx)
+                    .is_ok_and(|view| view.selected == mono && view.thread.as_deref() == Some(from))
+            })
+            .collect();
+        let to = to.to_owned();
+        let app: &mut App = cx;
+        app.defer(move |cx| {
+            for panel in panels {
+                let to = to.clone();
+                let _ = panel.update(cx, |view, _, cx| view.open_thread(to, cx));
+            }
+        });
+    }
+    /// The newest thread of `mono` that needs input is read on the background executor, then
+    /// every shown panel of the Mono opens it (a dock click never waits for the database).
+    fn open_needs_input_from_store(&mut self, mono: &str, cx: &mut Context<Self>) {
+        let (store, mono) = (self.store.clone(), mono.to_owned());
+        let owner = mono.clone();
+        use monocode_core::mono::threads as core;
+        let work = cx.background_executor().spawn(async move {
+            let db = locked(&store).ok()?;
+            let conn = core::open(&db)?;
+            let filter = core::ThreadFilter {
+                status: Some(core::ThreadStatus::NeedsInput),
+                ..Default::default()
+            };
+            core::page(&conn, &owner, &filter, None)
+                .ok()?
+                .threads
+                .into_iter()
+                .next()
+        });
+        cx.spawn(async move |this, cx| {
+            let Some(row) = work.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                let thread = row.id.clone();
+                this.thread_ui.rows.entry(thread.clone()).or_insert(row);
+                let panels: Vec<_> = this
+                    .floating
+                    .iter()
+                    .filter_map(|window| window.downcast::<Floating>())
+                    .filter(|window| {
+                        window
+                            .read(cx)
+                            .is_ok_and(|view| view.shown && view.selected == mono)
+                    })
+                    .collect();
+                // No panel yet (it is still being made): the next open finds the thread here.
+                if panels.is_empty() {
+                    this.thread_ui.remembered.insert(mono, thread.clone());
+                }
+                let app: &mut App = cx;
+                app.defer(move |cx| {
+                    for panel in panels {
+                        let thread = thread.clone();
+                        let _ = panel.update(cx, |view, _, cx| view.open_thread(thread, cx));
+                    }
+                });
+            });
+        })
+        .detach();
+    }
     /// A shown floating panel has this thread open.
     pub fn floating_shows_thread(&self, thread: &str, cx: &App) -> bool {
         self.floating_threads(cx).iter().any(|open| open == thread)
@@ -1007,9 +1117,13 @@ impl Monos {
         // Looking at the Mono clears its failed dot (6.2.1), whoever opened it.
         self.acknowledge_dock_failures(&id, cx);
         // A Threads Mono with a thread that needs input opens on that thread (T16).
-        let open_thread = self
-            .first_needs_input_thread(&id)
-            .or_else(|| self.thread_ui.remembered.get(&id).cloned());
+        let waiting = self.first_needs_input_thread(&id);
+        if waiting.is_none() && self.is_threads(&id) {
+            // The waiting thread is not in memory (a restart): read it in the background and
+            // open it when it arrives.
+            self.open_needs_input_from_store(&id, cx);
+        }
+        let open_thread = waiting.or_else(|| self.thread_ui.remembered.get(&id).cloned());
         // A Mono already shown in another panel: focus that one, do not move it.
         let mut other = None;
         for window in &self.floating {
@@ -1070,6 +1184,7 @@ impl Monos {
                     if let Some(thread) = open_thread {
                         view.open_thread(thread, cx);
                     }
+                    view.pin_shown_thread(cx);
                     view.focused = None;
                     view.focus_chat(window, cx);
                     // Key without activating: a panel never raises the app.
@@ -1186,6 +1301,7 @@ impl Monos {
                     if view.selected != id {
                         view.select(id, window, cx);
                     }
+                    view.pin_shown_thread(cx);
                     view.focused = None;
                     view.focus_chat(window, cx);
                     // Key without activating: a panel never raises the app.

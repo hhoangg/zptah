@@ -934,6 +934,7 @@ impl Monos {
             today: Default::default(),
         };
         this.load_thread_counts();
+        this.prefill_thread_sessions(cx);
         this.watch_emoji_library(cx);
         this.sweep_asks(cx);
         this.browser_approval_start(cx);
@@ -1427,6 +1428,12 @@ impl Monos {
                 .values()
                 .any(|l| l.thread.as_deref() == Some(thread.as_str())),
         };
+        // The composer's choice is used by this call or by no call: it never waits in the map
+        // after an early return (the thread is loaded, loading, or its Mono is gone).
+        let choice = match &open {
+            threads::OpenThread::Thread(thread) => self.threads.choices.remove(thread),
+            threads::OpenThread::Single => None,
+        };
         // A reset is deleting the conversation this would open; it makes the
         // fresh chat itself, and a failed one opens the kept chat again.
         if self.resetting(id) || loaded || !self.loading_chats.insert(key.clone()) {
@@ -1446,10 +1453,6 @@ impl Monos {
             threads::OpenThread::Single => None,
         };
         let ops = self.threads.ops.clone();
-        let choice = match &open {
-            threads::OpenThread::Thread(thread) => self.threads.choices.remove(thread),
-            threads::OpenThread::Single => None,
-        };
         // A Threads Mono's new sessions start from its clone defaults when no composer chose.
         let defaults = (!single).then(|| mono.chat_defaults.clone()).flatten();
         let work = cx.background_executor().spawn(async move {

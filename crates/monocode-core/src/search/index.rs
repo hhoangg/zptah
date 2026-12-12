@@ -2,7 +2,7 @@
 //! must not decode every saved transcript per keystroke, and the desktop schema
 //! must never be altered, so searchable message text lives in a separate file
 //! that is rebuilt whenever its version is unknown.
-use rusqlite::{params, Connection, OpenFlags};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -50,18 +50,8 @@ pub struct Doc {
     pub thread_id: Option<String>,
 }
 
-/// One reply of a thread that matches a thread search.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ReplyRow {
-    pub thread_id: String,
-    pub row_ix: usize,
-    /// `bm25`: lower is a better match (0 for a text too short for the trigram index).
-    pub rank: f64,
-    pub text: String,
-}
-
 pub struct Index {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 fn sql<T>(result: rusqlite::Result<T>) -> Result<T, String> {
@@ -78,13 +68,13 @@ pub fn path_for(database: &Path) -> Option<PathBuf> {
 }
 
 /// A quoted FTS5 phrase; embedded quotes are doubled.
-fn phrase(folded: &str) -> String {
+pub(crate) fn phrase(folded: &str) -> String {
     format!("\"{}\"", folded.replace('"', "\"\""))
 }
 
 /// The text the FTS column holds and queries are matched against: Rust's own
 /// lowercasing, the same fold the literal check applies.
-fn fold(text: &str) -> String {
+pub(crate) fn fold(text: &str) -> String {
     text.to_lowercase()
 }
 
@@ -205,6 +195,25 @@ impl Index {
         }
     }
 
+    /// The stored doc of one session.
+    pub fn doc(&self, session_id: &str) -> Result<Option<Doc>, String> {
+        sql(self
+            .conn
+            .query_row(
+                "SELECT fingerprint, capped, mono_id, thread_id FROM docs WHERE session_id=?1",
+                [session_id],
+                |row| {
+                    Ok(Doc {
+                        fingerprint: row.get(0)?,
+                        capped: row.get(1)?,
+                        mono_id: row.get(2)?,
+                        thread_id: row.get(3)?,
+                    })
+                },
+            )
+            .optional())
+    }
+
     /// The indexed sessions and their fingerprints.
     pub fn docs(&self) -> Result<HashMap<String, Doc>, String> {
         let mut query = sql(self
@@ -310,59 +319,6 @@ impl Index {
             list.sort_unstable();
         }
         Ok(out)
-    }
-
-    /// The replies of one Mono's threads that contain `query`, best match first (then the lowest
-    /// row), at most `cap`. Case-insensitive. Only the thread sessions indexed with a Mono and a
-    /// thread id are searched.
-    pub fn thread_hits(
-        &self,
-        mono_id: &str,
-        query: &str,
-        cap: usize,
-    ) -> Result<Vec<ReplyRow>, String> {
-        let folded = fold(query);
-        let cap = i64::try_from(cap).unwrap_or(i64::MAX);
-        let read = |row: &rusqlite::Row| {
-            Ok(ReplyRow {
-                thread_id: row.get(0)?,
-                row_ix: row.get::<_, i64>(1)?.max(0) as usize,
-                rank: row.get(2)?,
-                text: row.get(3)?,
-            })
-        };
-        let rows: Vec<ReplyRow> = if can_prefilter(query) {
-            let mut statement = sql(self.conn.prepare(
-                "SELECT d.thread_id, r.row_ix, bm25(rows_fts), r.text
-                 FROM rows_fts JOIN rows r ON r.id=rows_fts.rowid
-                 JOIN docs d ON d.session_id=r.session_id
-                 WHERE rows_fts MATCH ?1 AND d.mono_id=?2 AND d.thread_id IS NOT NULL
-                 ORDER BY bm25(rows_fts), r.row_ix, d.thread_id LIMIT ?3",
-            ))?;
-            let found = sql(statement.query_map(params![phrase(&folded), mono_id, cap], read))?;
-            sql(found.collect())?
-        } else {
-            let like = format!(
-                "%{}%",
-                folded
-                    .replace('\\', "\\\\")
-                    .replace('%', "\\%")
-                    .replace('_', "\\_")
-            );
-            let mut statement = sql(self.conn.prepare(
-                "SELECT d.thread_id, r.row_ix, 0.0, r.text
-                 FROM rows r JOIN docs d ON d.session_id=r.session_id
-                 WHERE d.mono_id=?1 AND d.thread_id IS NOT NULL AND r.folded LIKE ?2 ESCAPE '\\'
-                 ORDER BY r.row_ix, d.thread_id LIMIT ?3",
-            ))?;
-            let found = sql(statement.query_map(params![mono_id, like, cap], read))?;
-            sql(found.collect())?
-        };
-        // The trigram index is a prefilter: keep only the rows that really contain the text.
-        Ok(rows
-            .into_iter()
-            .filter(|row| fold(&row.text).contains(&folded))
-            .collect())
     }
 
     pub fn text(&self, id: i64) -> Result<String, String> {

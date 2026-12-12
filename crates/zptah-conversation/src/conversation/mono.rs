@@ -17,6 +17,9 @@ pub(super) struct ChatState {
     /// Drawn as the body of a thread page (spec 10.3): the first user row is the root post the
     /// page draws itself, there is no greeting, and the composer is the page's own widget.
     pub(super) thread_page: bool,
+    /// The hidden draft session behind a composer that has no thread (the channel's or a
+    /// report's reply box): nothing is ever sent to it, so a slash command is refused.
+    pub(super) draft: bool,
 }
 /// The emoji the Add menu offers where the system has no character palette to open.
 const QUICK_EMOJI: [&str; 8] = ["👍", "❤️", "🙂", "🎉", "👀", "✨", "🙏", "🚀"];

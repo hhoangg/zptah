@@ -3144,6 +3144,10 @@ fn thread_search_finds_roots_and_replies_with_the_row_of_the_reply(cx: &mut Test
             }
         };
     });
+    // The reply cache is brought up to date by the background pass, never by the search.
+    s.manager
+        .update(cx, |m, cx| m.index_thread_replies(&mono, cx));
+    cx.run_until_parked();
     s.manager.update(cx, |m, cx| {
         m.search_threads(&mono, "Zebra", None, cx);
     });

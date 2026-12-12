@@ -1524,13 +1524,36 @@ mod transcript_index {
         store
             .conn
             .execute(
-                "UPDATE sessions SET has_user_message=0 WHERE id='draft'",
+                "UPDATE sessions SET has_user_message=0, sidebar_hidden=1 WHERE id='draft'",
                 [],
             )
             .unwrap();
         let hits = run(&store.search_reader().unwrap().unwrap(), "zebra");
         assert!(!hits.is_empty());
         assert!(hits.iter().all(|h| h.title != "Zebra draft"), "{hits:?}");
+    }
+
+    #[test]
+    fn archived_and_empty_visible_sessions_are_still_found_by_title() {
+        let (_dir, store) = file_store();
+        fixture(&store);
+        put(&store, "old", "Zebra archived", json!([]), 400);
+        put(&store, "blank", "Zebra blank", json!([]), 401);
+        store
+            .conn
+            .execute("UPDATE sessions SET archived=1 WHERE id='old'", [])
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE sessions SET has_user_message=0 WHERE id='blank'",
+                [],
+            )
+            .unwrap();
+        let hits = run(&store.search_reader().unwrap().unwrap(), "zebra");
+        let titles: Vec<&str> = hits.iter().map(|h| h.title.as_str()).collect();
+        assert!(titles.contains(&"Zebra archived"), "{titles:?}");
+        assert!(titles.contains(&"Zebra blank"), "{titles:?}");
     }
 
     #[test]

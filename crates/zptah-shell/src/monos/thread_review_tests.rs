@@ -219,6 +219,69 @@ fn a_newer_keystroke_skips_the_search_it_replaced_before_it_reads_the_store(
 }
 
 #[gpui::test]
+fn a_live_change_outside_the_hits_neither_reruns_the_search_nor_empties_the_list(
+    cx: &mut TestAppContext,
+) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    seed_rows(&s, &mono, 3, |n, t| {
+        if n == 3 {
+            t.root_excerpt = "unrelated".into();
+        }
+    });
+    reload(&s, &mono, cx);
+    s.manager
+        .update(cx, |m, cx| m.set_channel_search(&mono, "thread", cx));
+    cx.run_until_parked();
+    let hits =
+        |cx: &mut TestAppContext| s.manager.read_with(cx, |m, _| m.channel_hits(&mono)).len();
+    assert_eq!(hits(cx), 2);
+    let before = SEARCH_RUNS.load(Ordering::SeqCst);
+    s.manager.update(cx, |m, cx| {
+        m.channel_live_for_test(&mono, "t0003", ThreadStatus::Done, Some(500), cx)
+    });
+    assert_eq!(hits(cx), 2, "the list does not flash empty");
+    cx.run_until_parked();
+    assert_eq!(hits(cx), 2);
+    assert_eq!(
+        SEARCH_RUNS.load(Ordering::SeqCst) - before,
+        0,
+        "a change outside the hits does not search again"
+    );
+}
+
+#[gpui::test]
+fn a_search_refresh_keeps_the_old_hits_until_the_new_ones_arrive(cx: &mut TestAppContext) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    seed_rows(&s, &mono, 2, |_, _| {});
+    reload(&s, &mono, cx);
+    s.manager
+        .update(cx, |m, cx| m.set_channel_search(&mono, "thread", cx));
+    cx.run_until_parked();
+    let mut row = MonoThread::new(
+        &mono,
+        ThreadSource::You,
+        "You",
+        "another thread",
+        ThreadStatus::Done,
+        99,
+    );
+    row.id = "t9999".into();
+    write(&s, |conn| core_threads::insert(conn, &row).unwrap());
+    s.manager
+        .update(cx, |m, cx| m.channel_insert_for_test(&row, cx));
+    assert_eq!(
+        s.manager.read_with(cx, |m, _| m.channel_hits(&mono)).len(),
+        2,
+        "the old hits stay while the refresh runs"
+    );
+    cx.run_until_parked();
+    assert_eq!(
+        s.manager.read_with(cx, |m, _| m.channel_hits(&mono)).len(),
+        3
+    );
+}
+
+#[gpui::test]
 fn the_row_of_an_unloaded_thread_is_read_in_the_background(cx: &mut TestAppContext) {
     let (s, mono) = make(cx, ChatType::Threads);
     seed_rows(&s, &mono, 3, |_, _| {});

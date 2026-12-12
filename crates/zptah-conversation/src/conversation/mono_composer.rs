@@ -62,7 +62,9 @@ impl MonoComposer {
         mono_name: impl Into<SharedString>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let subscription = (mode != MonoComposerMode::Thread).then(|| {
+        let draft = mode != MonoComposerMode::Thread;
+        conversation.update(cx, |c, _| c.mono_ui.draft = draft);
+        let subscription = draft.then(|| {
             cx.subscribe(
                 &conversation,
                 |this, conversation, event: &mono::Submitted, cx| {
@@ -226,6 +228,64 @@ mod tests {
                 assert!(!c.summary.has_messages, "a draft never reaches a session");
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_slash_command_in_a_draft_composer_is_refused_and_keeps_the_text(cx: &mut TestAppContext) {
+        for mode in [MonoComposerMode::Draft, MonoComposerMode::ThreadDraft] {
+            let (window, events) = composer(cx, mode);
+            let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+            for text in [
+                "/compact",
+                "/btw what is this",
+                "/visualize a chart",
+                "/commit",
+            ] {
+                type_text(&window, visual, text);
+                visual.simulate_keystrokes("enter");
+                visual.run_until_parked();
+                window
+                    .update(visual, |view, _, cx| {
+                        let c = view.conversation.read(cx);
+                        assert_eq!(c.input.read(cx).content, text);
+                        assert!(c.status.contains("inside a thread"), "{}", c.status);
+                        assert!(!c.summary.has_messages && !c.busy);
+                    })
+                    .unwrap();
+            }
+            assert!(events.borrow().is_empty());
+            // An ordinary message still starts the thread.
+            type_text(&window, visual, "hello");
+            visual.simulate_keystrokes("enter");
+            visual.run_until_parked();
+            assert_eq!(events.borrow().len(), 1);
+        }
+    }
+
+    #[gpui::test]
+    fn a_users_own_stage_and_commit_commands_go_through_a_draft_composer(cx: &mut TestAppContext) {
+        let (window, events) = composer(cx, MonoComposerMode::Draft);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        window
+            .update(visual, |view, _, cx| {
+                view.conversation.update(cx, |c, cx| {
+                    c.completion.update(cx, |completion, _| {
+                        completion.add_user_skill_for_test("commit")
+                    });
+                });
+            })
+            .unwrap();
+        // The user's own `/commit` is a message that starts a thread; the built-in `/stage` is
+        // still refused in a draft.
+        type_text(&window, visual, "/stage");
+        visual.simulate_keystrokes("enter");
+        visual.run_until_parked();
+        assert!(events.borrow().is_empty());
+        type_text(&window, visual, "/commit");
+        visual.simulate_keystrokes("enter");
+        visual.run_until_parked();
+        assert_eq!(events.borrow().len(), 1);
+        assert_eq!(events.borrow()[0].text, "/commit");
     }
 
     #[gpui::test]

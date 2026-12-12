@@ -2,6 +2,7 @@
 //! is decoded only when its cheap fingerprint changed since it was indexed.
 use super::{blocks, has_table, sql, Store};
 use crate::search::index::{self, Doc, Index, Message};
+use rusqlite::OptionalExtension;
 use std::{
     collections::{HashMap, HashSet},
     sync::{
@@ -23,7 +24,7 @@ impl Store {
     /// Changes whenever a session's saved transcript changes, without reading
     /// any block content: the edit time, the stored size, and for indexed
     /// Monos the number and last sequence of their blocks.
-    pub(in crate::store) fn shared_fingerprints(&self) -> Result<HashMap<String, String>, String> {
+    fn shared_fingerprints(&self) -> Result<HashMap<String, String>, String> {
         let mut monos: HashMap<String, (i64, i64)> = HashMap::new();
         if has_table(&self.conn, "mono_blocks")? {
             let mut query = sql(self.conn.prepare(
@@ -58,6 +59,36 @@ impl Store {
             );
         }
         Ok(out)
+    }
+
+    /// The fingerprint of one session, as `shared_fingerprints` computes it, without listing
+    /// the others.
+    pub(in crate::store) fn shared_fingerprint_of(&self, id: &str) -> Result<String, String> {
+        let (count, last) = if has_table(&self.conn, "mono_blocks")? {
+            sql(self.conn.query_row(
+                "SELECT count(*),max(seq) FROM mono_blocks WHERE session_id=?1",
+                [id],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, Option<i64>>(1)?.unwrap_or(0),
+                    ))
+                },
+            ))?
+        } else {
+            (0, 0)
+        };
+        let found: Option<(i64, Option<i64>)> = sql(self
+            .conn
+            .query_row(
+                "SELECT ifnull(updated_at,0),octet_length(blocks_json) FROM sessions WHERE id=?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional())?;
+        Ok(found
+            .map(|(updated, size)| format!("{updated}:{}:{count}:{last}", size.unwrap_or(0)))
+            .unwrap_or_default())
     }
 
     /// One session's searchable messages, built exactly as the direct scan

@@ -1868,10 +1868,11 @@ impl Store {
                         if cancel.load(Ordering::Acquire) {
                             return Ok((Vec::new(), false));
                         }
-                        // A session with no message (a composer's hidden draft) has no title to find.
+                        // Only a composer's hidden draft (hidden, no message) has no title to find.
+                        let hidden = self.shared_sidebar_hidden()?;
                         let titled = summaries
                             .iter()
-                            .filter(|s| !s.archived && s.has_messages)
+                            .filter(|s| s.has_messages || !hidden.contains(&s.id))
                             .cloned()
                             .collect::<Vec<_>>();
                         hits.extend(crate::search::titles(&titled, query));

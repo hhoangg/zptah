@@ -9,9 +9,7 @@ use crate::popover::{Choice, ChoiceEvent, Choices};
 use gpui::{
     FollowMode, FontWeight, Hsla, KeyBinding, ListAlignment, ListOffset, ListState, actions, list,
 };
-use monocode_core::mono::threads::{
-    self as core_threads, MonoThread, RootBody, ThreadSource, ThreadStatus,
-};
+use monocode_core::mono::threads::{MonoThread, RootBody, ThreadSource, ThreadStatus};
 use std::{cell::Cell, rc::Rc};
 
 actions!(mono_threads, [NextThread, PreviousThread]);
@@ -103,6 +101,9 @@ pub struct ThreadUi {
     /// draw never waits for the database. The live changes keep them current.
     pub(super) rows: HashMap<String, MonoThread>,
     rows_loading: HashSet<String>,
+    /// Threads whose view a page asked to load and did not get yet (or failed to get), so a
+    /// failed load is not asked again by every draw. Cleared when the view is dropped.
+    pub view_asked: HashSet<String>,
 }
 
 /// A post of the channel asked to open its thread.
@@ -544,20 +545,6 @@ impl Monos {
         self.thread_ui.rows.get(thread).cloned()
     }
 
-    /// Like [`Self::thread_row`], reading the store when the row is not in memory. For an event
-    /// (a click, a key), never for a draw.
-    pub(super) fn thread_row_now(&mut self, mono: &str, thread: &str) -> Option<MonoThread> {
-        if let Some(row) = self.thread_row(mono, thread) {
-            return Some(row);
-        }
-        let row = {
-            let db = locked(&self.store).ok()?;
-            threads::row_of_thread(&db, &self.threads.ops, thread)?
-        };
-        self.thread_ui.rows.insert(thread.to_owned(), row.clone());
-        Some(row)
-    }
-
     /// Reads the row of a thread that is not in memory (a thread page opened from a hotkey or a
     /// dock click) on the background executor, so drawing never touches the database.
     pub fn ensure_thread_row(&mut self, mono: &str, thread: &str, cx: &mut Context<Self>) {
@@ -748,15 +735,19 @@ impl Monos {
         draft: MonoDraftSubmitted,
         cx: &mut Context<Self>,
     ) {
-        self.threads.choices.insert(
-            thread.to_owned(),
-            threads::ChatChoice {
-                harness: draft.harness,
-                model: draft.model,
-                effort: draft.effort,
-                access: draft.access,
-            },
-        );
+        // The choice makes the session of a thread that has none: a thread whose view is loaded
+        // or loading already has its session, and nothing would take the choice.
+        if self.session_of_thread(thread).is_none() && !self.loading_chats.contains(thread) {
+            self.threads.choices.insert(
+                thread.to_owned(),
+                threads::ChatChoice {
+                    harness: draft.harness,
+                    model: draft.model,
+                    effort: draft.effort,
+                    access: draft.access,
+                },
+            );
+        }
         let attachments = draft
             .attachments
             .iter()
@@ -815,10 +806,57 @@ impl Monos {
         self.changed(cx);
     }
 
+    /// Called by a page that shows `thread`: loads its view when it has a session and the view
+    /// is not loaded (it was unloaded while no window showed it). Whatever route or panel led
+    /// to the page, it gets its conversation; a failed load is not asked again by every draw.
+    pub fn ensure_thread_view(&mut self, mono: &str, thread: &str, cx: &mut Context<Self>) {
+        if self.session_of_thread(thread).is_some() {
+            self.thread_ui.view_asked.remove(thread);
+            return;
+        }
+        let Some(row) = self.thread_row(mono, thread) else {
+            return;
+        };
+        if row.session_id.is_some() && self.thread_ui.view_asked.insert(thread.to_owned()) {
+            self.open_thread(mono, threads::OpenThread::Thread(thread.to_owned()), cx);
+        }
+    }
+
     /// Loads the transcript of a thread that has a session (or is being made). A report with no
-    /// session stays without one until its first reply.
+    /// session stays without one until its first reply. A row that is not in memory is read on
+    /// the background executor first, so an event never waits for the database.
     pub(super) fn load_thread_view(&mut self, mono: &str, thread: &str, cx: &mut Context<Self>) {
-        let row = self.thread_row_now(mono, thread);
+        if let Some(row) = self.thread_row(mono, thread) {
+            self.load_thread_view_of(mono, thread, Some(row), cx);
+            return;
+        }
+        let (store, ops) = (self.store.clone(), self.threads.ops.clone());
+        let (mono, thread) = (mono.to_owned(), thread.to_owned());
+        let id = thread.clone();
+        let work = cx.background_executor().spawn(async move {
+            let db = locked(&store).ok()?;
+            threads::row_of_thread(&db, &ops, &id)
+        });
+        cx.spawn(async move |this, cx| {
+            let row = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(row) = &row {
+                    this.thread_ui.rows.insert(thread.clone(), row.clone());
+                    this.changed(cx);
+                }
+                this.load_thread_view_of(&mono, &thread, row, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn load_thread_view_of(
+        &mut self,
+        mono: &str,
+        thread: &str,
+        row: Option<MonoThread>,
+        cx: &mut Context<Self>,
+    ) {
         let has_session = row
             .as_ref()
             .is_some_and(|row| row.session_id.is_some() || self.threads.fresh.contains_key(thread));
@@ -858,12 +896,15 @@ impl Monos {
         mono: &str,
         current: &str,
         delta: i64,
+        surface: Surface,
         cx: &mut Context<Self>,
     ) -> Option<String> {
-        self.adjacent_thread(mono, current, delta, cx)
+        self.adjacent_thread_from(mono, current, delta, surface, cx)
     }
 
-    /// The first thread of a Mono that needs input (a dock click opens it, T16).
+    /// The first thread of a Mono that needs input (a dock click opens it, T16). It reads what
+    /// is in memory only (the loaded channel rows, then the loaded threads): a thread that waits
+    /// for an answer keeps its view loaded, and a click never waits for the database.
     pub fn first_needs_input_thread(&self, mono: &str) -> Option<String> {
         if let Some(row) = self.threads.channels.get(mono).and_then(|c| {
             c.loaded
@@ -872,20 +913,22 @@ impl Monos {
         }) {
             return Some(row.id.clone());
         }
-        if self.thread_counts(mono).needs_input == 0 {
-            return None;
-        }
-        let db = locked(&self.store).ok()?;
-        let conn = core_threads::open(&db)?;
-        let filter = core_threads::ThreadFilter {
-            status: Some(ThreadStatus::NeedsInput),
-            ..Default::default()
-        };
-        core_threads::page(&conn, mono, &filter, None)
-            .ok()?
+        let mut waiting: Vec<(&i64, &super::threads::LiveThread)> = self
             .threads
-            .first()
-            .map(|r| r.id.clone())
+            .live
+            .iter()
+            .filter(|(session, live)| {
+                live.mono == mono
+                    && live.thread.is_some()
+                    && self
+                        .threads
+                        .meta
+                        .get(session)
+                        .is_some_and(|meta| meta.status == ThreadStatus::NeedsInput)
+            })
+            .collect();
+        waiting.sort_by_key(|(session, _)| **session);
+        waiting.first().and_then(|(_, live)| live.thread.clone())
     }
 
     /// A thread the user asked for through a search hit or a hotkey that waited for a page opens
@@ -1557,8 +1600,16 @@ impl Render for ChannelPanel {
             .min_w_0()
             .flex()
             .flex_col()
-            .on_action(cx.listener(|this, _: &NextThread, _, cx| this.walk(1, cx)))
-            .on_action(cx.listener(|this, _: &PreviousThread, _, cx| this.walk(-1, cx)))
+            .on_action(cx.listener(|this, _: &NextThread, _, cx| {
+                if !this.walk(1, cx) {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PreviousThread, _, cx| {
+                if !this.walk(-1, cx) {
+                    cx.propagate();
+                }
+            }))
             .child(bar)
             .child(body)
             .children(composer)
@@ -1573,17 +1624,37 @@ impl Render for ChannelPanel {
 impl ChannelPanel {
     /// `secondary-shift-]` and `[` in the main window's channel: the thread page walks from the
     /// thread it shows.
-    fn walk(&mut self, delta: i64, cx: &mut Context<Self>) {
+    /// False when there was nothing to walk to (the key then goes on to whoever binds it).
+    fn walk(&mut self, delta: i64, cx: &mut Context<Self>) -> bool {
         let mono = self.mono.clone();
-        let next = self.owner.update(cx, |owner, cx| {
-            let current = owner.open_thread_id()?;
-            owner.walk_thread(&mono, &current, delta, cx)
+        let surface = self.slot.surface();
+        let (next, waiting) = self.owner.update(cx, |owner, cx| {
+            // The floating channel shows no thread: it has nothing to walk from.
+            let current = owner.open_thread_id().filter(|_| surface == Surface::Main);
+            let Some(current) = current else {
+                return (None, false);
+            };
+            let next = owner.walk_thread(&mono, &current, delta, surface, cx);
+            (
+                next,
+                owner.walk_waits_for_page(&mono, &current, delta, surface),
+            )
         });
-        if let Some(thread) = next {
-            cx.emit(OpenThreadRequest {
-                thread,
-                scroll_to_row: None,
-            });
+        match next {
+            Some(thread) => {
+                cx.emit(OpenThreadRequest {
+                    thread,
+                    scroll_to_row: None,
+                });
+                true
+            }
+            None => waiting,
         }
+    }
+
+    /// Whether the key of a walk is handled (tests).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn walk_handled_for_test(&mut self, delta: i64, cx: &mut Context<Self>) -> bool {
+        self.walk(delta, cx)
     }
 }

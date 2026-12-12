@@ -35,6 +35,8 @@ mod shared;
 mod side_threads;
 mod thread_files;
 mod thread_replies;
+#[cfg(test)]
+pub(crate) use thread_replies::thread_index_ops;
 mod workflow_claims;
 pub use workflow_claims::WorkflowClaim;
 mod workflow_step_sessions;

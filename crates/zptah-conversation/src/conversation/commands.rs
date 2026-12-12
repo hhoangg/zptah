@@ -9,6 +9,15 @@ impl Conversation {
     /// A rejected command keeps its draft and attachments intact.
     pub(super) fn handle_local_command(&mut self, cx: &mut Context<Self>) -> bool {
         let text = self.input.read(cx).content.trim().to_owned();
+        if self.mono_ui.draft && self.is_local_command(&text, cx) {
+            // The draft session is hidden and never gets a message: a command would run on it.
+            if !self.input.read(cx).is_composing() {
+                self.status =
+                    "Slash commands run inside a thread. Send a message to start one.".into();
+                cx.notify();
+            }
+            return true;
+        }
         // A Mono composer has no `/` popups, so `/mcp` is an ordinary message there.
         if self.settings.mono.is_none() && text.eq_ignore_ascii_case("/mcp") {
             if self.input.read(cx).is_composing() {
@@ -35,6 +44,17 @@ impl Conversation {
         }
         self.compact_context(cx);
         true
+    }
+
+    /// Whether `text` is one of the local commands this composer runs itself.
+    /// `/stage` and `/commit` are the user's own when they have a command of that name.
+    fn is_local_command(&self, text: &str, cx: &gpui::App) -> bool {
+        ["/stage", "/commit"].iter().any(|command| {
+            text.eq_ignore_ascii_case(command)
+                && !self.completion.read(cx).has_user_command(&command[1..])
+        }) || text.eq_ignore_ascii_case("/compact")
+            || monocode_core::composer::consume_command(text, "visualize").is_some()
+            || monocode_core::composer::consume_command(text, "btw").is_some()
     }
 
     fn visualize_command(&mut self, text: &str, request: &str, cx: &mut Context<Self>) {

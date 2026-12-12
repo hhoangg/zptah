@@ -1,12 +1,11 @@
 //! Thread search over one Mono's channel (spec 10.2, 14.4): root posts through
-//! `mono_threads_fts`, replies through the search cache, merged by thread id.
-use super::{get, int, sql, Connection, MonoThread, ThreadFilter};
-use crate::search::index::ReplyRow;
-use rusqlite::{params_from_iter, types::Value};
-use std::collections::HashMap;
-
-/// Most ids one search keeps from each source; the merged list is paged inside it.
-pub const SEARCH_CAP: usize = 2000;
+//! `mono_threads_fts` and replies through the search cache, in one SQL query over the cache with
+//! the thread database attached. The query filters by Mono, chip and From, deduplicates by
+//! thread and orders before the limit, and pages by keyset.
+use super::{get, MonoThread, ThreadFilter};
+use crate::search::index::{fold, phrase, Index};
+use rusqlite::{params_from_iter, types::Value, Connection};
+use std::path::Path;
 
 impl ThreadFilter {
     /// Whether a thread passes the chip and From of the filter.
@@ -17,9 +16,6 @@ impl ThreadFilter {
     }
 }
 
-/// The excerpt line of a reply hit and the row it is in.
-type ReplyLine = Option<(String, usize)>;
-
 /// One search result: the thread, and for a reply match the matching line with its row index.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThreadHit {
@@ -29,20 +25,39 @@ pub struct ThreadHit {
     pub excerpt: Option<(String, usize)>,
 }
 
-/// One page of merged hits. `next` is the `skip` of the following page, `None` at the end.
+/// Where the next page of hits starts: the sort key of the last hit of the page before.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HitCursor {
+    pub rank: f64,
+    pub activity: i64,
+    pub id: String,
+}
+
+/// One page of hits. `next` is the cursor of the following page, `None` at the end.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HitPage {
     pub hits: Vec<ThreadHit>,
-    pub next: Option<usize>,
+    pub next: Option<HitCursor>,
 }
 
-/// `(thread id, session)` of every thread of a Mono that has a session, the replies to search.
-pub fn thread_sessions(conn: &Connection, mono_id: &str) -> Result<Vec<(String, i64)>, String> {
-    let mut stmt = sql(conn.prepare(
-        "SELECT id, session_id FROM mono_threads WHERE mono_id=?1 AND session_id IS NOT NULL",
+/// `(seq, thread id, session)` of up to `limit` threads of a Mono that have a session, with a
+/// `seq` after `after`, oldest first: one batch of the reply indexing pass.
+pub fn thread_sessions(
+    conn: &Connection,
+    mono_id: &str,
+    after: i64,
+    limit: i64,
+) -> Result<Vec<(i64, String, i64)>, String> {
+    let mut stmt = super::sql(conn.prepare(
+        "SELECT seq, id, session_id FROM mono_threads
+         WHERE mono_id=?1 AND session_id IS NOT NULL AND seq>?2 ORDER BY seq LIMIT ?3",
     ))?;
-    let rows = sql(stmt.query_map([mono_id], |r| Ok((r.get(0)?, r.get(1)?))))?;
-    sql(rows.collect())
+    let rows = super::sql(
+        stmt.query_map(rusqlite::params![mono_id, after, limit], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        }),
+    )?;
+    super::sql(rows.collect())
 }
 
 fn like_pattern(text: &str) -> String {
@@ -52,56 +67,6 @@ fn like_pattern(text: &str) -> String {
             .replace('%', "\\%")
             .replace('_', "\\_")
     )
-}
-
-/// Thread ids whose root post contains `text` (case-insensitive) and that pass `filter`, best
-/// match first with the `bm25` rank (0 for a text under three characters, which cannot use the
-/// trigram index and falls back to `LIKE`), at most `cap`.
-pub fn search_roots(
-    conn: &Connection,
-    mono_id: &str,
-    text: &str,
-    filter: &ThreadFilter,
-    cap: usize,
-) -> Result<Vec<(String, f64)>, String> {
-    let text = text.trim();
-    if text.is_empty() {
-        return Ok(Vec::new());
-    }
-    let long = text.chars().count() >= 3;
-    let mut values: Vec<Value> = Vec::new();
-    let mut query = if long {
-        // One quoted phrase: user text must never be read as FTS syntax.
-        values.push(Value::from(format!("\"{}\"", text.replace('"', "\"\""))));
-        "SELECT t.id, bm25(mono_threads_fts) FROM mono_threads_fts f \
-         JOIN mono_threads t ON t.seq=f.rowid WHERE mono_threads_fts MATCH ?1"
-            .to_owned()
-    } else {
-        values.push(Value::from(like_pattern(text)));
-        "SELECT t.id, 0.0 FROM mono_threads t WHERE t.root_excerpt LIKE ?1 ESCAPE '\\'".to_owned()
-    };
-    values.push(Value::from(mono_id.to_owned()));
-    query.push_str(" AND t.mono_id=?2");
-    if let Some(status) = filter.status {
-        values.push(Value::from(status.as_str().to_owned()));
-        query.push_str(&format!(" AND t.status=?{}", values.len()));
-    }
-    if filter.unread_only {
-        query.push_str(" AND t.unread=1");
-    }
-    if let Some(source) = filter.source {
-        values.push(Value::from(source.as_str().to_owned()));
-        query.push_str(&format!(" AND t.source=?{}", values.len()));
-    }
-    values.push(Value::from(int(cap as u64)));
-    let order = if long { "bm25(mono_threads_fts), " } else { "" };
-    query.push_str(&format!(
-        " ORDER BY {order}t.last_activity_at DESC, t.id LIMIT ?{}",
-        values.len()
-    ));
-    let mut stmt = sql(conn.prepare(&query))?;
-    let rows = sql(stmt.query_map(params_from_iter(values), |r| Ok((r.get(0)?, r.get(1)?))))?;
-    sql(rows.collect())
 }
 
 /// One line around the first match of `query` in `text`, on a single line.
@@ -133,71 +98,215 @@ pub fn reply_excerpt(text: &str, query: &str) -> String {
     line
 }
 
-/// Merges the root and reply hits by thread id, ranks them by `bm25` and then `last_activity_at`
-/// (newest first, ties by id), keeps the threads that pass `filter` and returns the page that
-/// starts at `skip`. The best reply of a thread (best rank, then the lowest row) gives its
-/// excerpt.
+/// One page of the thread search of `mono_id`: the threads whose root post or a reply contains
+/// `query` (case-insensitive) and that pass `filter`, best `bm25` first, then newest activity,
+/// then id, starting after `after`. The best reply of a thread (best rank, then the lowest row)
+/// gives its excerpt. `threads_db` is the database of `mono_threads`, attached to the cache.
 #[allow(clippy::too_many_arguments)]
-pub fn merge_hits(
+pub fn search_page(
+    index: &Index,
+    conn: &Connection,
+    threads_db: &Path,
+    mono_id: &str,
+    query: &str,
+    filter: &ThreadFilter,
+    after: Option<&HitCursor>,
+    limit: usize,
+) -> Result<HitPage, String> {
+    let text = query.trim();
+    if text.is_empty() {
+        return Ok(HitPage {
+            hits: Vec::new(),
+            next: None,
+        });
+    }
+    let folded = fold(text);
+    let long = folded.chars().count() >= 3;
+    // ?1 root pattern, ?2 Mono, ?3 reply pattern, ?4 folded text.
+    let mut values: Vec<Value> = vec![
+        Value::from(if long {
+            phrase(text)
+        } else {
+            like_pattern(text)
+        }),
+        Value::from(mono_id.to_owned()),
+        Value::from(if long {
+            phrase(&folded)
+        } else {
+            like_pattern(&folded)
+        }),
+        Value::from(folded.clone()),
+    ];
+    let (roots, replies) = if long {
+        (
+            "SELECT t.id AS tid, bm25(mono_threads_fts) AS rank FROM app.mono_threads_fts \
+             JOIN app.mono_threads t ON t.seq=mono_threads_fts.rowid \
+             WHERE mono_threads_fts MATCH ?1 AND t.mono_id=?2",
+            "SELECT d.thread_id AS tid, r.row_ix AS row_ix, r.text AS text, bm25(rows_fts) AS rank \
+             FROM rows_fts JOIN rows r ON r.id=rows_fts.rowid \
+             JOIN docs d ON d.session_id=r.session_id \
+             WHERE rows_fts MATCH ?3 AND d.mono_id=?2 AND d.thread_id IS NOT NULL \
+             AND instr(r.folded, ?4)>0",
+        )
+    } else {
+        (
+            "SELECT t.id AS tid, 0.0 AS rank FROM app.mono_threads t \
+             WHERE t.mono_id=?2 AND t.root_excerpt LIKE ?1 ESCAPE '\\'",
+            "SELECT d.thread_id AS tid, r.row_ix AS row_ix, r.text AS text, 0.0 AS rank \
+             FROM rows r JOIN docs d ON d.session_id=r.session_id \
+             WHERE d.mono_id=?2 AND d.thread_id IS NOT NULL AND r.folded LIKE ?3 ESCAPE '\\'",
+        )
+    };
+    let mut wanted = String::new();
+    if let Some(status) = filter.status {
+        values.push(Value::from(status.as_str().to_owned()));
+        wanted.push_str(&format!(" AND t.status=?{}", values.len()));
+    }
+    if filter.unread_only {
+        wanted.push_str(" AND t.unread=1");
+    }
+    if let Some(source) = filter.source {
+        values.push(Value::from(source.as_str().to_owned()));
+        wanted.push_str(&format!(" AND t.source=?{}", values.len()));
+    }
+    if let Some(after) = after {
+        let at = values.len();
+        values.push(Value::from(after.rank));
+        values.push(Value::from(after.activity));
+        values.push(Value::from(after.id.clone()));
+        wanted.push_str(&format!(
+            " AND (hit.rank>?{a} OR (hit.rank=?{a} AND (t.last_activity_at<?{b} \
+             OR (t.last_activity_at=?{b} AND t.id>?{c}))))",
+            a = at + 1,
+            b = at + 2,
+            c = at + 3
+        ));
+    }
+    // One more than the page, to know whether another follows.
+    values.push(Value::from(
+        i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX),
+    ));
+    // `CROSS JOIN` fixes the order: the hits drive and each looks its thread up by id. Left to
+    // itself the planner scans every thread of the Mono through the `mono_id` index instead, so
+    // the cost would grow with the number of threads.
+    let sql_text = format!(
+        "WITH root AS ({roots}),
+         m AS MATERIALIZED ({replies}),
+         rep AS (SELECT tid, row_ix, text, rank FROM (
+             SELECT tid, row_ix, text, rank,
+                    ROW_NUMBER() OVER (PARTITION BY tid ORDER BY rank, row_ix) AS n FROM m
+         ) WHERE n=1),
+         hit AS (SELECT tid, MIN(rank) AS rank FROM
+             (SELECT tid, rank FROM root UNION ALL SELECT tid, rank FROM rep) GROUP BY tid)
+         SELECT t.id, hit.rank, t.last_activity_at, rep.row_ix, rep.text
+         FROM hit CROSS JOIN app.mono_threads t ON t.id=hit.tid LEFT JOIN rep ON rep.tid=hit.tid
+         WHERE t.mono_id=?2{wanted}
+         ORDER BY hit.rank, t.last_activity_at DESC, t.id LIMIT ?{}",
+        values.len()
+    );
+    type Found = (String, f64, i64, Option<usize>, Option<String>);
+    let found: Vec<Found> = {
+        let attach = index.conn.execute(
+            "ATTACH DATABASE ?1 AS app",
+            [threads_db.to_string_lossy().as_ref()],
+        );
+        super::sql(attach)?;
+        let result = (|| {
+            let mut stmt = super::sql(index.conn.prepare(&sql_text))?;
+            let collected: Result<Vec<Found>, _> = {
+                let rows = super::sql(stmt.query_map(params_from_iter(values), |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get::<_, Option<i64>>(3)?.map(|row| row.max(0) as usize),
+                        r.get(4)?,
+                    ))
+                }))?;
+                rows.collect()
+            };
+            #[cfg(test)]
+            STATEMENT_WORK.with(|work| {
+                use rusqlite::StatementStatus::{FullscanStep, VmStep};
+                work.set((stmt.get_status(FullscanStep), stmt.get_status(VmStep)));
+            });
+            super::sql(collected)
+        })();
+        let _ = index.conn.execute_batch("DETACH DATABASE app");
+        result?
+    };
+    #[cfg(test)]
+    ROWS_LOADED.with(|n| n.set(n.get() + found.len()));
+    let more = found.len() > limit;
+    let mut hits = Vec::new();
+    let mut last = None;
+    for (id, rank, activity, row, reply) in found.into_iter().take(limit) {
+        last = Some(HitCursor {
+            rank,
+            activity,
+            id: id.clone(),
+        });
+        let Some(thread) = get(conn, &id)? else {
+            continue;
+        };
+        let excerpt = row
+            .zip(reply)
+            .map(|(row, line)| (reply_excerpt(&line, text), row));
+        hits.push(ThreadHit { thread, excerpt });
+    }
+    Ok(HitPage {
+        hits,
+        next: if more { last } else { None },
+    })
+}
+
+/// A page of the roots-only search, for a store that has no reply cache (an in-memory one):
+/// the threads whose root post contains `query`, best match first, in one page with no cursor.
+pub fn search_roots_page(
     conn: &Connection,
     mono_id: &str,
     query: &str,
     filter: &ThreadFilter,
-    roots: Vec<(String, f64)>,
-    replies: Vec<ReplyRow>,
-    skip: usize,
-    limit: usize,
+    after: Option<&HitCursor>,
 ) -> Result<HitPage, String> {
-    struct Found {
-        rank: f64,
-        reply: Option<(f64, usize, String)>,
-    }
-    let mut found: HashMap<String, Found> = HashMap::new();
-    for (id, rank) in roots {
-        found.insert(id, Found { rank, reply: None });
-    }
-    for reply in replies {
-        let entry = found.entry(reply.thread_id).or_insert(Found {
-            rank: reply.rank,
-            reply: None,
+    // Everything came in the first page: a later one has nothing.
+    if after.is_some() {
+        return Ok(HitPage {
+            hits: Vec::new(),
+            next: None,
         });
-        entry.rank = entry.rank.min(reply.rank);
-        let better = entry
-            .reply
-            .as_ref()
-            .is_none_or(|(rank, row, _)| (reply.rank, reply.row_ix) < (*rank, *row));
-        if better {
-            entry.reply = Some((reply.rank, reply.row_ix, reply.text));
-        }
     }
-    let mut rows: Vec<(f64, MonoThread, ReplyLine)> = Vec::new();
-    for (id, hit) in found {
-        let Some(thread) = get(conn, &id)? else {
-            continue;
-        };
-        if thread.mono_id != mono_id || !filter.matches(&thread) {
-            continue;
-        }
-        let excerpt = hit
-            .reply
-            .map(|(_, row, text)| (reply_excerpt(&text, query), row));
-        rows.push((hit.rank, thread, excerpt));
-    }
-    rows.sort_by(|a, b| {
-        a.0.total_cmp(&b.0)
-            .then(b.1.last_activity_at.cmp(&a.1.last_activity_at))
-            .then(a.1.id.cmp(&b.1.id))
-    });
-    let total = rows.len();
-    let hits: Vec<ThreadHit> = rows
+    let hits = super::search(conn, mono_id, query, 500)?
         .into_iter()
-        .skip(skip)
-        .take(limit)
-        .map(|(_, thread, excerpt)| ThreadHit { thread, excerpt })
+        .filter(|thread| filter.matches(thread))
+        .map(|thread| ThreadHit {
+            thread,
+            excerpt: None,
+        })
         .collect();
-    let end = skip + hits.len();
-    Ok(HitPage {
-        next: (end < total).then_some(end),
-        hits,
-    })
+    Ok(HitPage { hits, next: None })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// `(full scan steps, VM steps)` SQLite counted for the last page query on this thread.
+    pub(crate) static STATEMENT_WORK: std::cell::Cell<(i32, i32)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// The work SQLite counted for the last page query on this thread.
+#[cfg(test)]
+pub(crate) fn statement_work() -> (i32, i32) {
+    STATEMENT_WORK.with(|work| work.get())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Rows the thread search read from the database on this thread.
+    pub(crate) static ROWS_LOADED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Rows the thread search read on this thread so far.
+#[cfg(test)]
+pub(crate) fn rows_loaded() -> usize {
+    ROWS_LOADED.with(|n| n.get())
 }

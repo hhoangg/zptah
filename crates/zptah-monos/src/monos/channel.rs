@@ -2,10 +2,11 @@
 //! the search hits and the walk to the next or previous thread. No UI lives here. Every read of
 //! `mono_threads` or of the search cache runs on the background executor; a result is applied in
 //! the main-thread continuation only when its generation is still current.
+use super::channel_ui::Surface;
 use super::*;
 use monocode_core::mono::threads::{
-    self as store, HitPage, MonoThread, ThreadCounts, ThreadCursor, ThreadFilter, ThreadHit,
-    ThreadSource, ThreadStatus,
+    self as store, HitCursor, HitPage, MonoThread, ThreadCounts, ThreadCursor, ThreadFilter,
+    ThreadHit, ThreadSource, ThreadStatus,
 };
 use std::sync::{
     Arc,
@@ -85,8 +86,12 @@ pub struct ChannelState {
     pub loading: bool,
     /// The search hits, best match first, while the filter has search text.
     pub hits: Vec<ThreadHit>,
-    /// Where the next page of hits starts.
+    /// Set while another page of hits exists (the number of hits held); the keyset position is
+    /// `hits_after`.
     pub hits_next: Option<usize>,
+    hits_after: Option<HitCursor>,
+    /// The reply index pass of this Mono was started (once per run, spec 14.4).
+    indexed: bool,
     pub hits_exhausted: bool,
     pub searching: bool,
     /// Newer or changed threads exist that the loaded pages do not hold (a live change of a
@@ -97,7 +102,7 @@ pub struct ChannelState {
     /// The thread page the UI should show next, set by a search hit or a hotkey.
     pub pending_route: Option<(String, Option<usize>)>,
     /// A walk to the next or previous thread that waits for a page: (current, delta).
-    walk: Option<(String, i64)>,
+    walk: Option<(String, i64, Surface)>,
     /// Bumped by every change of what the channel shows (rows, hits, filter); the list view
     /// measures its rows again when it changes.
     pub rev: u64,
@@ -154,7 +159,99 @@ fn connection(db: &Database) -> Result<store::Connection, String> {
     Ok(conn)
 }
 
+/// The database that holds `mono_threads`.
+fn database_path(db: &Database) -> Result<std::path::PathBuf, String> {
+    let guard = locked(db)?;
+    store::open_at(&guard)
+        .map(|(_, database)| database)
+        .ok_or_else(|| "This store has no thread index.".to_owned())
+}
+
 impl Monos {
+    /// Brings the reply cache of the Mono's threads up to date on the background executor (spec
+    /// 14.4): every thread whose transcript changed since it was indexed. A search never does
+    /// this work. A running search is refreshed when it indexed something.
+    pub fn index_thread_replies(&mut self, mono: &str, cx: &mut Context<Self>) {
+        let (store, owner) = (self.store.clone(), mono.to_owned());
+        let work = cx.background_executor().spawn(async move {
+            let conn = connection(&store)?;
+            let reader = locked(&store)?.search_reader()?;
+            match reader {
+                Some(reader) => {
+                    reader.refresh_thread_replies(&conn, &owner, &Arc::new(AtomicBool::new(false)))
+                }
+                None => Ok(0),
+            }
+        });
+        let mono = mono.to_owned();
+        cx.spawn(async move |this, cx| {
+            let result: Result<usize, String> = work.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(0) => {}
+                Ok(_) => this.channel_replies_indexed(&mono, cx),
+                Err(error) => eprintln!("mono threads: cannot index replies of {mono}: {error}"),
+            });
+        })
+        .detach();
+    }
+
+    /// The pass, once per Mono and run (the channel opening or its first search starts it).
+    fn index_pass_once(&mut self, mono: &str, cx: &mut Context<Self>) {
+        let state = self.channel_mut(mono);
+        if !state.indexed {
+            state.indexed = true;
+            self.index_thread_replies(mono, cx);
+        }
+    }
+
+    /// Indexes one thread's replies in the background after a write (never on the search path).
+    pub(super) fn index_thread_session(
+        &mut self,
+        mono: &str,
+        thread: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self.threads.thread_sessions.get(thread).copied() else {
+            return;
+        };
+        let (store, owner, thread) = (self.store.clone(), mono.to_owned(), thread.to_owned());
+        let mono = mono.to_owned();
+        let work = cx.background_executor().spawn(async move {
+            let reader = locked(&store)?.search_reader()?;
+            match reader {
+                Some(reader) => reader.index_thread_replies(
+                    &owner,
+                    &thread,
+                    session,
+                    &Arc::new(AtomicBool::new(false)),
+                ),
+                None => Ok(false),
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let result: Result<bool, String> = work.await;
+            let _ = this.update(cx, |_, _| match result {
+                // The cache of one thread changed: a search in progress is not rerun (it would
+                // drop the pages and the cursor of the list being read); the next search sees it.
+                Ok(_) => {}
+                Err(error) => eprintln!("mono threads: cannot index a reply of {mono}: {error}"),
+            });
+        })
+        .detach();
+    }
+
+    /// The cache changed: a search in progress reads again (it keeps its hits meanwhile).
+    fn channel_replies_indexed(&mut self, mono: &str, cx: &mut Context<Self>) {
+        let Some(state) = self.threads.channels.get_mut(mono) else {
+            return;
+        };
+        // A list the user paged through is not reset for it: only the first page is read again.
+        if state.filter.searching() && state.started && state.hits.len() <= store::PAGE_SIZE {
+            state.dirty = true;
+            self.channel_refresh(mono, cx);
+        }
+    }
+
     fn channel_mut(&mut self, mono: &str) -> &mut ChannelState {
         self.threads.channels.entry(mono.to_owned()).or_default()
     }
@@ -244,6 +341,7 @@ impl Monos {
         state.hits = hits;
         state.hits_exhausted = true;
         state.hits_next = None;
+        state.hits_after = None;
         state.rev += 1;
         self.changed(cx);
     }
@@ -308,11 +406,13 @@ impl Monos {
         state.loading = false;
         state.hits.clear();
         state.hits_next = None;
+        state.hits_after = None;
         state.hits_exhausted = false;
         state.searching = false;
         state.walk = None;
         let (searching, text) = (state.filter.searching(), state.filter.search.clone());
         if searching {
+            self.index_pass_once(mono, cx);
             self.search_threads(mono, &text, None, cx);
         } else {
             self.load_first_page(mono, cx);
@@ -331,6 +431,7 @@ impl Monos {
         state.next = None;
         state.exhausted = false;
         state.dirty = false;
+        self.index_pass_once(mono, cx);
         self.read_page(mono, None, cx);
     }
 
@@ -416,12 +517,28 @@ impl Monos {
         cursor: Option<usize>,
         cx: &mut Context<Self>,
     ) {
+        self.run_search(mono, text, cursor, false, cx);
+    }
+
+    /// `keep_hits`: the first page replaces the hits only when it arrives (a refresh after a live
+    /// change), so the list never flashes empty.
+    fn run_search(
+        &mut self,
+        mono: &str,
+        text: &str,
+        cursor: Option<usize>,
+        keep_hits: bool,
+        cx: &mut Context<Self>,
+    ) {
         let state = self.channel_mut(mono);
         if cursor.is_none() {
             state.generation += 1;
-            state.hits.clear();
-            state.hits_next = None;
-            state.hits_exhausted = false;
+            if !keep_hits {
+                state.hits.clear();
+                state.hits_next = None;
+                state.hits_after = None;
+                state.hits_exhausted = false;
+            }
             if let Some(cancel) = state.cancel.take() {
                 cancel.store(true, Ordering::Release);
             }
@@ -431,10 +548,14 @@ impl Monos {
         state.searching = true;
         let generation = state.generation;
         let filter = state.filter.thread_filter();
+        let after = if cursor.is_some() {
+            state.hits_after.clone()
+        } else {
+            None
+        };
         let cancel = Arc::new(AtomicBool::new(false));
         state.cancel = Some(cancel.clone());
         let (store, owner, text) = (self.store.clone(), mono.to_owned(), text.to_owned());
-        let skip = cursor.unwrap_or(0);
         let work = cx.background_executor().spawn(async move {
             // A search a newer keystroke replaced never reaches the store.
             if cancel.load(Ordering::Acquire) {
@@ -443,39 +564,34 @@ impl Monos {
             #[cfg(any(test, feature = "test-support"))]
             SEARCH_RUNS.fetch_add(1, Ordering::SeqCst);
             let conn = connection(&store)?;
-            let roots = store::search_roots(&conn, &owner, &text, &filter, store::SEARCH_CAP)?;
-            let threads = store::thread_sessions(&conn, &owner)?;
-            // The reply search reads (and may index) many transcripts: it runs on its own
-            // reader, so the store the window uses stays free for the main thread.
+            // One query over the reply cache and the thread index: it indexes nothing (the
+            // cache is kept up to date on writes and by a background pass). It runs on its own
+            // reader, so the store the window uses stays free for the main thread. A store with
+            // no reader has no reply cache: the root posts are searched.
             let reader = locked(&store)?.search_reader()?;
-            let replies = match reader {
+            let page = match reader {
                 Some(reader) => {
-                    reader.thread_reply_hits(&owner, &text, &threads, store::SEARCH_CAP, &cancel)?
+                    let database = database_path(&store)?;
+                    reader.thread_search_page(
+                        &conn,
+                        &database,
+                        &owner,
+                        &text,
+                        &filter,
+                        after.as_ref(),
+                        store::PAGE_SIZE,
+                        &cancel,
+                    )?
                 }
-                None => locked(&store)?.thread_reply_hits(
-                    &owner,
-                    &text,
-                    &threads,
-                    store::SEARCH_CAP,
-                    &cancel,
-                )?,
+                None => store::search_roots_page(&conn, &owner, &text, &filter, after.as_ref())?,
             };
             if cancel.load(Ordering::Acquire) {
                 return Ok(None);
             }
-            store::merge_hits(
-                &conn,
-                &owner,
-                &text,
-                &filter,
-                roots,
-                replies,
-                skip,
-                store::PAGE_SIZE,
-            )
-            .map(Some)
+            Ok(Some(page))
         });
         let mono = mono.to_owned();
+        let skip = cursor.unwrap_or(0);
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -506,7 +622,8 @@ impl Monos {
                 state.hits.truncate(skip);
                 state.hits.extend(page.hits);
                 state.hits_exhausted = page.next.is_none();
-                state.hits_next = page.next;
+                state.hits_next = page.next.as_ref().map(|_| state.hits.len());
+                state.hits_after = page.next;
             }
             Ok(None) => return,
             Err(error) => {
@@ -535,27 +652,29 @@ impl Monos {
         if let Some(row) = self.thread_ui.rows.get_mut(thread) {
             apply_meta(row, meta, activity);
         }
+        // Indexed when a turn ends or the status changes (and when the view unloads), never on
+        // every streaming tick of a running thread.
+        if meta.status != ThreadStatus::Running {
+            self.index_thread_session(mono, thread, cx);
+        }
         let Some(state) = self.threads.channels.get_mut(mono) else {
             return;
         };
         let filter = state.filter.thread_filter();
         state.rev += 1;
-        let mut in_hits = false;
         for hit in &mut state.hits {
             if hit.thread.id == thread {
                 apply_meta(&mut hit.thread, meta, activity);
-                in_hits = true;
             }
         }
         let searching = state.filter.searching();
         let Some(at) = state.loaded.iter().position(|row| row.id == thread) else {
             // Searching: a thread that is not a hit may match now. Not searching: it may pass
             // the chip and belong in the newest page.
-            let wanted = if searching {
-                activity.is_some() && !in_hits
-            } else {
-                true
-            };
+            // A change outside the hits never reruns the search: the hit list is the one the
+            // user is reading, and a thread whose replies now match is found once the index
+            // pass or a write brought them to the cache (the next search).
+            let wanted = !searching;
             if state.started && wanted {
                 state.dirty = true;
             }
@@ -606,7 +725,7 @@ impl Monos {
         state.dirty = false;
         if state.filter.searching() {
             let text = state.filter.search.clone();
-            self.search_threads(mono, &text, None, cx);
+            self.run_search(mono, &text, None, true, cx);
             return;
         }
         state.loading = true;
@@ -675,6 +794,19 @@ impl Monos {
         delta: i64,
         cx: &mut Context<Self>,
     ) -> Option<String> {
+        self.adjacent_thread_from(mono, current, delta, Surface::Main, cx)
+    }
+
+    /// [`Self::adjacent_thread`] for a walk that started in `surface`: a walk that waits for a
+    /// page finishes on that surface and never on the other one.
+    pub fn adjacent_thread_from(
+        &mut self,
+        mono: &str,
+        current: &str,
+        delta: i64,
+        surface: Surface,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
         let state = self.threads.channels.get(mono)?;
         let (ids, past_start_loads, past_end_loads) = if state.filter.searching() {
             let ids: Vec<String> = state.hits.iter().map(|h| h.thread.id.clone()).collect();
@@ -687,14 +819,14 @@ impl Monos {
         match walk(&ids, current, delta) {
             Walk::Found(id) => Some(id),
             Walk::PastStart if past_start_loads => {
-                self.channel_mut(mono).walk = Some((current.to_owned(), delta));
+                self.channel_mut(mono).walk = Some((current.to_owned(), delta, surface));
                 self.load_older_page(mono, cx);
                 None
             }
             Walk::PastEnd if past_end_loads => {
                 let (text, next) = {
                     let state = self.channel_mut(mono);
-                    state.walk = Some((current.to_owned(), delta));
+                    state.walk = Some((current.to_owned(), delta, surface));
                     (state.filter.search.clone(), state.hits_next)
                 };
                 self.search_threads(mono, &text, next, cx);
@@ -704,9 +836,26 @@ impl Monos {
         }
     }
 
+    /// The walk of `current` by `delta` that started in `surface` waits for the next page of
+    /// the channel (a walk of another thread, direction or surface does not count).
+    pub fn walk_waits_for_page(
+        &self,
+        mono: &str,
+        current: &str,
+        delta: i64,
+        surface: Surface,
+    ) -> bool {
+        self.threads.channels.get(mono).is_some_and(|state| {
+            state
+                .walk
+                .as_ref()
+                .is_some_and(|(at, d, s)| at == current && *d == delta && *s == surface)
+        })
+    }
+
     /// A page arrived: finish the walk that waited for it.
     fn channel_walk_ready(&mut self, mono: &str, cx: &mut Context<Self>) {
-        let Some((current, delta)) = self
+        let Some((current, delta, surface)) = self
             .threads
             .channels
             .get_mut(mono)
@@ -715,8 +864,19 @@ impl Monos {
             return;
         };
         // When the walk leaves the list again it asked for another page and waits for it.
-        if let Some(next) = self.adjacent_thread(mono, &current, delta, cx) {
-            self.open_thread_page(mono, &next, None, cx);
+        let Some(next) = self.adjacent_thread_from(mono, &current, delta, surface, cx) else {
+            return;
+        };
+        match surface {
+            // The main window's page: only when that Mono is the one it shows, so the route does
+            // not wait for a later switch to it.
+            Surface::Main => {
+                if self.active.as_deref() == Some(mono) {
+                    self.open_thread_page(mono, &next, None, cx);
+                }
+            }
+            // The floating panel that walked stays the one that shows the next thread.
+            Surface::Floating => self.walk_floating_to(mono, &current, &next, cx),
         }
     }
 

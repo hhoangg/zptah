@@ -1,8 +1,9 @@
 //! Reply search of a Mono's threads (spec 14.4). The thread sessions are indexed in the
 //! disposable search cache with their Mono and thread id, so one FTS query finds the replies of
-//! one Mono. A store with no cache file (in memory) scans the transcripts instead.
+//! one Mono. The cache is kept up to date by `index_thread_replies` and
+//! `refresh_thread_replies`, never by a search; a store with no cache file has no reply search.
 use super::Store;
-use crate::search::index::{Doc, Index, Message, ReplyRow};
+use crate::search::index::{Doc, Index, Message};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -37,15 +38,11 @@ impl Store {
         Ok(messages_of(&self.load(session)?.rows))
     }
 
-    /// A cheap value that changes whenever the saved transcript of the session changes.
-    fn thread_fingerprint(
-        &self,
-        session: i64,
-        shared: Option<&std::collections::HashMap<String, String>>,
-        persisted: &str,
-    ) -> Result<String, String> {
-        if let Some(map) = shared {
-            return Ok(map.get(persisted).cloned().unwrap_or_default());
+    /// A cheap value that changes whenever the saved transcript of the session changes. One
+    /// session only: it never lists the others.
+    fn thread_fingerprint(&self, session: i64, persisted: &str) -> Result<String, String> {
+        if self.shared.is_some() {
+            return self.shared_fingerprint_of(persisted);
         }
         self.conn
             .query_row(
@@ -64,89 +61,127 @@ impl Store {
             .map_err(|e| e.to_string())
     }
 
-    /// The replies of the Mono's threads (`threads`: thread id and session) that contain
-    /// `query`, best match first, at most `cap`. Never touches the desktop schema.
-    pub fn thread_reply_hits(
+    /// Brings one thread's replies in the cache up to date; a no-op when its fingerprint is the
+    /// stored one. `known` is the stored doc of the session, when the caller has it.
+    fn index_thread_with(
         &self,
+        index: &Index,
         mono_id: &str,
-        query: &str,
-        threads: &[(String, i64)],
-        cap: usize,
-        cancel: &Arc<AtomicBool>,
-    ) -> Result<Vec<ReplyRow>, String> {
-        if query.trim().is_empty() || threads.is_empty() {
-            return Ok(Vec::new());
+        thread_id: &str,
+        session: i64,
+        known: Option<&Doc>,
+    ) -> Result<bool, String> {
+        #[cfg(test)]
+        THREAD_INDEX_OPS.with(|ops| ops.set(ops.get() + 1));
+        let persisted = self.persisted_session_id(session)?;
+        let fingerprint = self.thread_fingerprint(session, &persisted)?;
+        if known.is_some_and(|doc| {
+            doc.fingerprint == fingerprint
+                && doc.mono_id.as_deref() == Some(mono_id)
+                && doc.thread_id.as_deref() == Some(thread_id)
+        }) {
+            return Ok(false);
         }
-        if self.path != std::path::Path::new(":memory:") {
-            match self.indexed_thread_replies(mono_id, query, threads, cap, cancel) {
-                Ok(hits) => return Ok(hits),
-                Err(_) if cancel.load(Ordering::Acquire) => return Ok(Vec::new()),
-                Err(error) => {
-                    eprintln!("monoptah: search index unavailable ({error}); scanning directly")
-                }
-            }
-        }
-        let needle = query.trim().to_lowercase();
-        let mut hits = Vec::new();
-        for (thread, session) in threads {
-            if cancel.load(Ordering::Acquire) {
-                return Ok(Vec::new());
-            }
-            for message in self.thread_messages(*session)?.0 {
-                if message.text.to_lowercase().contains(&needle) {
-                    hits.push(ReplyRow {
-                        thread_id: thread.clone(),
-                        row_ix: message.row_ix,
-                        rank: 0.0,
-                        text: message.text,
-                    });
-                }
-            }
-        }
-        hits.truncate(cap);
-        Ok(hits)
+        let (messages, capped) = self.thread_messages(session)?;
+        let doc = Doc {
+            fingerprint,
+            capped,
+            mono_id: Some(mono_id.to_owned()),
+            thread_id: Some(thread_id.to_owned()),
+        };
+        index.replace(&persisted, &doc, &messages)?;
+        Ok(true)
     }
 
-    fn indexed_thread_replies(
+    /// Indexes the replies of one thread after a reply was written or its view was unloaded
+    /// (spec 14.4). Never called by a search. Returns whether the cache changed.
+    pub fn index_thread_replies(
         &self,
         mono_id: &str,
-        query: &str,
-        threads: &[(String, i64)],
-        cap: usize,
+        thread_id: &str,
+        session: i64,
         cancel: &Arc<AtomicBool>,
-    ) -> Result<Vec<ReplyRow>, String> {
-        let index = Index::open(&self.path, cancel.clone())?;
-        let shared = if self.shared.is_some() {
-            Some(self.shared_fingerprints()?)
-        } else {
-            None
-        };
-        let docs = index.docs()?;
-        for (thread, session) in threads {
-            if cancel.load(Ordering::Acquire) {
-                return Ok(Vec::new());
-            }
-            let Ok(persisted) = self.persisted_session_id(*session) else {
-                continue;
-            };
-            let fingerprint = self.thread_fingerprint(*session, shared.as_ref(), &persisted)?;
-            let known = docs.get(&persisted).is_some_and(|doc| {
-                doc.fingerprint == fingerprint
-                    && doc.mono_id.as_deref() == Some(mono_id)
-                    && doc.thread_id.as_deref() == Some(thread.as_str())
-            });
-            if known {
-                continue;
-            }
-            let (messages, capped) = self.thread_messages(*session)?;
-            let doc = Doc {
-                fingerprint,
-                capped,
-                mono_id: Some(mono_id.to_owned()),
-                thread_id: Some(thread.clone()),
-            };
-            index.replace(&persisted, &doc, &messages)?;
+    ) -> Result<bool, String> {
+        if self.path == std::path::Path::new(":memory:") {
+            return Ok(false);
         }
-        index.thread_hits(mono_id, query, cap)
+        let index = Index::open(&self.path, cancel.clone())?;
+        let persisted = self.persisted_session_id(session)?;
+        let known = index.doc(&persisted)?;
+        self.index_thread_with(&index, mono_id, thread_id, session, known.as_ref())
     }
+
+    /// A background pass over the Mono's threads that have a session (`conn` reads
+    /// `mono_threads`), in batches by `seq`: indexes every one whose transcript changed since it
+    /// was indexed. Returns how many threads were indexed.
+    pub fn refresh_thread_replies(
+        &self,
+        conn: &rusqlite::Connection,
+        mono_id: &str,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<usize, String> {
+        const BATCH: i64 = 500;
+        if self.path == std::path::Path::new(":memory:") {
+            return Ok(0);
+        }
+        let index = Index::open(&self.path, cancel.clone())?;
+        let (mut after, mut done) = (0i64, 0);
+        loop {
+            let batch = crate::mono::threads::thread_sessions(conn, mono_id, after, BATCH)?;
+            let Some(last) = batch.last() else {
+                return Ok(done);
+            };
+            after = last.0;
+            for (_, thread, session) in &batch {
+                if cancel.load(Ordering::Acquire) {
+                    return Ok(done);
+                }
+                let Ok(persisted) = self.persisted_session_id(*session) else {
+                    continue;
+                };
+                let known = index.doc(&persisted)?;
+                if self.index_thread_with(&index, mono_id, thread, *session, known.as_ref())? {
+                    done += 1;
+                }
+            }
+        }
+    }
+
+    /// One page of the Mono's thread search: root posts and replies in one query over the reply
+    /// cache with the thread database attached, filtered, deduplicated by thread and ordered in
+    /// SQL, then cut by keyset (spec 14.4). The cost depends on the page, not on the number of
+    /// threads: nothing is indexed here. A store with no cache file searches the root posts only.
+    #[allow(clippy::too_many_arguments)]
+    pub fn thread_search_page(
+        &self,
+        conn: &rusqlite::Connection,
+        threads_db: &std::path::Path,
+        mono_id: &str,
+        query: &str,
+        filter: &crate::mono::threads::ThreadFilter,
+        after: Option<&crate::mono::threads::HitCursor>,
+        limit: usize,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<crate::mono::threads::HitPage, String> {
+        if self.path == std::path::Path::new(":memory:") {
+            // No reply cache: the root posts are searched, the replies are not.
+            return crate::mono::threads::search_roots_page(conn, mono_id, query, filter, after);
+        }
+        let index = Index::open(&self.path, cancel.clone())?;
+        crate::mono::threads::search_page(
+            &index, conn, threads_db, mono_id, query, filter, after, limit,
+        )
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Per-thread index operations (fingerprint reads) run by this thread.
+    pub(crate) static THREAD_INDEX_OPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Per-thread index operations run by this thread so far.
+#[cfg(test)]
+pub(crate) fn thread_index_ops() -> usize {
+    THREAD_INDEX_OPS.with(|ops| ops.get())
 }

@@ -209,96 +209,342 @@ fn unopened_titles_are_searchable_and_the_reader_sees_new_writes() {
         }));
 }
 
-/// Two thread sessions of one Mono and one of another, as the Threads surface keeps them.
-type ThreadSessions = Vec<(String, i64)>;
+use crate::mono::threads::{
+    self as threads, HitCursor, MonoThread, ThreadFilter, ThreadSource, ThreadStatus,
+};
 
-fn thread_store(dir: &std::path::Path) -> (Store, ThreadSessions, ThreadSessions) {
-    let mut store = Store::open(&dir.join("threads.db")).unwrap();
-    let mut mine = Vec::new();
-    let mut other = Vec::new();
-    for (thread, mono_threads, text) in [
-        ("t1", true, "Please deploy the Release build"),
-        ("t2", true, "Nothing to see here"),
-        ("t3", false, "The RELEASE of the other Mono"),
-    ] {
-        let session = store.create("codex", "/project").unwrap();
-        store
-            .write_rows(
-                session.id,
-                0,
-                &[
-                    row("user", "hello", true),
-                    row("assistant", text, true),
-                    row("assistant", "second reply about release notes", true),
-                ],
-            )
-            .unwrap();
-        let pair = (thread.to_owned(), session.id);
-        if mono_threads {
-            mine.push(pair);
-        } else {
-            other.push(pair);
-        }
-    }
-    (store, mine, other)
+/// A thread of `mono` with a session holding one user row and the given assistant replies.
+fn add_thread(
+    store: &mut Store,
+    conn: &rusqlite::Connection,
+    mono: &str,
+    id: &str,
+    root: &str,
+    replies: &[&str],
+    at: u64,
+) -> i64 {
+    let session = store.create("codex", "/project").unwrap();
+    let mut rows = vec![row("user", "hello", true)];
+    rows.extend(replies.iter().map(|text| row("assistant", text, true)));
+    store.write_rows(session.id, 0, &rows).unwrap();
+    let mut t = MonoThread::new(mono, ThreadSource::You, "You", root, ThreadStatus::Done, at);
+    t.id = id.into();
+    t.session_id = Some(session.id);
+    threads::insert(conn, &t).unwrap();
+    session.id
+}
+
+fn thread_store(dir: &std::path::Path) -> (Store, rusqlite::Connection) {
+    let store = Store::open(&dir.join("threads.db")).unwrap();
+    let conn = threads::open(&store).unwrap();
+    threads::ensure_schema(&conn).unwrap();
+    (store, conn)
+}
+
+fn pass(store: &Store, conn: &rusqlite::Connection, mono: &str) -> usize {
+    let cancel = Arc::new(AtomicBool::new(false));
+    store.refresh_thread_replies(conn, mono, &cancel).unwrap()
+}
+
+fn page(
+    store: &Store,
+    conn: &rusqlite::Connection,
+    mono: &str,
+    text: &str,
+    filter: &ThreadFilter,
+    after: Option<&HitCursor>,
+    limit: usize,
+) -> threads::HitPage {
+    let cancel = Arc::new(AtomicBool::new(false));
+    store
+        .thread_search_page(
+            conn,
+            &threads::open_at(store).unwrap().1,
+            mono,
+            text,
+            filter,
+            after,
+            limit,
+            &cancel,
+        )
+        .unwrap()
+}
+
+fn ids(page: &threads::HitPage) -> Vec<&str> {
+    page.hits.iter().map(|h| h.thread.id.as_str()).collect()
 }
 
 #[test]
-fn thread_replies_are_found_case_insensitively_per_mono_and_follow_new_rows() {
+fn thread_search_finds_roots_and_replies_per_mono_case_insensitively() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut store, mine, other) = thread_store(dir.path());
-    let cancel = Arc::new(AtomicBool::new(false));
-    let hits = |store: &Store, mono: &str, text: &str, list: &[(String, i64)]| {
-        store
-            .thread_reply_hits(mono, text, list, 50, &cancel)
-            .unwrap()
-            .into_iter()
-            .map(|h| (h.thread_id, h.row_ix))
-            .collect::<Vec<_>>()
-    };
-    let found = hits(&store, "m1", "RELEASE", &mine);
-    assert!(found.contains(&("t1".to_owned(), 1)), "{found:?}");
-    assert!(found.contains(&("t1".to_owned(), 2)), "{found:?}");
-    assert!(found.contains(&("t2".to_owned(), 2)), "{found:?}");
-    assert!(
-        found.iter().all(|(thread, _)| thread != "t3"),
-        "another Mono's thread never matches: {found:?}"
+    let (mut store, conn) = thread_store(dir.path());
+    add_thread(
+        &mut store,
+        &conn,
+        "m1",
+        "t1",
+        "Deploy plan",
+        &[
+            "Please deploy the Release build",
+            "second reply about release notes",
+        ],
+        10,
     );
-    // The other Mono is searched on its own, from the same cache.
-    let found = hits(&store, "m2", "release", &other);
-    assert!(found.iter().all(|(thread, _)| thread == "t3"), "{found:?}");
-    assert!(!found.is_empty());
-    // A text under three characters falls back to LIKE; the root rows are not replies of t2.
-    let short = hits(&store, "m1", "he", &mine);
-    assert!(short.contains(&("t1".to_owned(), 0)), "{short:?}");
-    assert!(hits(&store, "m1", "nothing at all", &mine).is_empty());
-    // A new reply changes the fingerprint, so the cache is refreshed for that session.
+    add_thread(
+        &mut store,
+        &conn,
+        "m1",
+        "t2",
+        "Nothing here",
+        &["Nothing to see"],
+        20,
+    );
+    add_thread(&mut store, &conn, "m1", "t4", "Release root post", &[], 30);
+    add_thread(
+        &mut store,
+        &conn,
+        "m2",
+        "t3",
+        "Other",
+        &["The RELEASE of the other Mono"],
+        40,
+    );
+    assert_eq!(pass(&store, &conn, "m1"), 3);
+    assert_eq!(pass(&store, &conn, "m2"), 1);
+    assert_eq!(
+        pass(&store, &conn, "m1"),
+        0,
+        "nothing changed, nothing indexed"
+    );
+    let all = ThreadFilter::default();
+    let found = page(&store, &conn, "m1", "RELEASE", &all, None, 10);
+    let mut got = ids(&found);
+    got.sort();
+    assert_eq!(
+        got,
+        vec!["t1", "t4"],
+        "one hit per thread, never another Mono's"
+    );
+    let t1 = found.hits.iter().find(|h| h.thread.id == "t1").unwrap();
+    assert_eq!(
+        t1.excerpt.as_ref().map(|e| e.1),
+        Some(1),
+        "the lowest row of the best reply"
+    );
+    assert!(found
+        .hits
+        .iter()
+        .find(|h| h.thread.id == "t4")
+        .unwrap()
+        .excerpt
+        .is_none());
+    assert_eq!(
+        ids(&page(&store, &conn, "m2", "release", &all, None, 10)),
+        vec!["t3"]
+    );
+    // A text under three characters takes the LIKE path.
+    let short = page(&store, &conn, "m1", "he", &all, None, 10);
+    let mut short_ids = ids(&short);
+    short_ids.sort();
+    assert_eq!(
+        short_ids,
+        vec!["t1", "t2", "t4"],
+        "root and reply rows containing `he`"
+    );
+    assert!(ids(&page(&store, &conn, "m1", "nothing at all", &all, None, 10)).is_empty());
+    assert!(ids(&page(&store, &conn, "m1", "  ", &all, None, 10)).is_empty());
+}
+
+#[test]
+fn thread_search_dedupes_and_filters_before_the_limit_and_pages_by_keyset() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut store, conn) = thread_store(dir.path());
+    // One thread with many matching replies must not crowd the others out of a page.
+    let many: Vec<String> = (0..60).map(|n| format!("zebra reply {n}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    add_thread(&mut store, &conn, "m", "hot", "hot", &many, 90);
+    for (id, at) in [("a", 5), ("b", 5), ("c", 5), ("d", 9)] {
+        add_thread(&mut store, &conn, "m", id, "plain", &["a zebra here"], at);
+    }
+    let mut failed = threads::get(&conn, "c").unwrap().unwrap();
+    failed.status = ThreadStatus::Failed;
+    threads::delete(&conn, "c").unwrap();
+    threads::insert(&conn, &failed).unwrap();
+    pass(&store, &conn, "m");
+    let all = ThreadFilter::default();
+    // Walk by two with a keyset cursor: no gap, no duplicate, one row per thread.
+    let mut walked = Vec::new();
+    let mut after: Option<HitCursor> = None;
+    let mut pages = 0;
+    loop {
+        let found = page(&store, &conn, "m", "zebra", &all, after.as_ref(), 2);
+        walked.extend(ids(&found).into_iter().map(str::to_owned));
+        pages += 1;
+        match found.next {
+            Some(next) => after = Some(next),
+            None => break,
+        }
+    }
+    assert_eq!(pages, 3);
+    let mut sorted = walked.clone();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(sorted.len(), 5, "{walked:?}");
+    assert_eq!(walked.len(), 5, "{walked:?}");
+    // The chip is applied in SQL: the one failed thread is on the first page.
+    let only = ThreadFilter {
+        status: Some(ThreadStatus::Failed),
+        ..Default::default()
+    };
+    let found = page(&store, &conn, "m", "zebra", &only, None, 1);
+    assert_eq!(ids(&found), vec!["c"]);
+    assert!(found.next.is_none());
+}
+
+#[test]
+fn thread_search_work_depends_on_the_matches_not_on_the_number_of_threads() {
+    use crate::mono::threads::find_rows_loaded as rows_loaded;
+    use crate::mono::threads::find_statement_work as statement_work;
+    use crate::store::thread_index_ops as index_ops;
+    // Four threads of the Mono "m" match in every store. The others: threads of "m" that do not
+    // match, threads of another Mono that match, both, none.
+    let mut costs = Vec::new();
+    for (unrelated, foreign) in [(0usize, 0usize), (36, 0), (0, 6), (36, 6)] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, conn) = thread_store(dir.path());
+        let mut add = |mono: &str, n: usize, reply: &str| {
+            add_thread(
+                &mut store,
+                &conn,
+                mono,
+                &format!("{mono}{n:03}"),
+                "root",
+                &[reply],
+                n as u64,
+            );
+        };
+        (0..4).for_each(|n| add("m", n, "a zebra reply"));
+        (0..unrelated).for_each(|n| add("m", 100 + n, "an unrelated reply"));
+        (0..foreign).for_each(|n| add("other", n, "a zebra reply"));
+        assert_eq!(
+            pass(&store, &conn, "m") + pass(&store, &conn, "other"),
+            4 + unrelated + foreign
+        );
+        let (ops, rows) = (index_ops(), rows_loaded());
+        let found = page(
+            &store,
+            &conn,
+            "m",
+            "zebra",
+            &ThreadFilter::default(),
+            None,
+            3,
+        );
+        assert_eq!(found.hits.len(), 3);
+        assert!(found.hits.iter().all(|hit| hit.thread.mono_id == "m"));
+        costs.push((index_ops() - ops, rows_loaded() - rows, statement_work()));
+    }
+    for (ops, rows, _) in &costs {
+        assert_eq!(*ops, 0, "a search runs no per-thread index op: {costs:?}");
+        assert_eq!(*rows, 4, "the page plus one row: {costs:?}");
+    }
+    // Threads of the Mono that do not match cost nothing: no scan of the Mono's threads.
+    assert_eq!(costs[1].2, costs[0].2, "{costs:?}");
+    // A match of another Mono is read by the full-text lookup and dropped by the Mono check:
+    // a small fixed cost per such match, never a scan.
+    let per_foreign_match = (costs[2].2 .1 - costs[0].2 .1) / 6;
+    assert!(per_foreign_match <= 20, "{costs:?}");
+    assert_eq!(costs[3].2, costs[2].2, "{costs:?}");
+}
+
+#[test]
+fn a_new_reply_is_found_after_it_is_indexed_not_by_the_search() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut store, conn) = thread_store(dir.path());
+    let session = add_thread(&mut store, &conn, "m", "t1", "root", &["old text"], 1);
+    add_thread(&mut store, &conn, "m", "t2", "root", &["other"], 2);
+    pass(&store, &conn, "m");
     store
         .write_rows(
-            mine[1].1,
-            3,
+            session,
+            2,
             &[row("assistant", "A brand new zebra reply", true)],
         )
         .unwrap();
+    let all = ThreadFilter::default();
+    assert!(
+        ids(&page(&store, &conn, "m", "ZEBRA", &all, None, 10)).is_empty(),
+        "the search does not index"
+    );
+    let cancel = Arc::new(AtomicBool::new(false));
+    let before = crate::store::thread_index_ops();
+    assert!(store
+        .index_thread_replies("m", "t1", session, &cancel)
+        .unwrap());
     assert_eq!(
-        hits(&store, "m1", "ZEBRA", &mine),
-        vec![("t2".to_owned(), 3)]
+        crate::store::thread_index_ops() - before,
+        1,
+        "one thread, one op"
+    );
+    let found = page(&store, &conn, "m", "ZEBRA", &all, None, 10);
+    assert_eq!(ids(&found), vec!["t1"]);
+    assert_eq!(found.hits[0].excerpt.as_ref().map(|e| e.1), Some(2));
+    assert!(
+        !store
+            .index_thread_replies("m", "t1", session, &cancel)
+            .unwrap(),
+        "unchanged"
     );
 }
 
 #[test]
-fn thread_replies_fall_back_to_a_scan_without_a_cache_file() {
-    let mut store = Store::open_monocode(std::path::Path::new(":memory:")).unwrap();
-    let session = store.create("codex", "/project").unwrap();
-    store
-        .write_rows(session.id, 0, &[row("assistant", "Find the Needle", true)])
-        .unwrap();
+fn thread_search_of_an_in_memory_store_searches_the_root_posts_only() {
+    use crate::mono::threads::{self as threads, MonoThread, ThreadSource, ThreadStatus};
+    let store = Store::open_monocode(std::path::Path::new(":memory:")).unwrap();
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    threads::ensure_schema(&conn).unwrap();
+    for (id, text, status) in [
+        ("a", "a zebra in the root", ThreadStatus::Done),
+        ("b", "no match here", ThreadStatus::Done),
+        ("c", "another zebra", ThreadStatus::Failed),
+    ] {
+        let mut thread = MonoThread::new("m", ThreadSource::You, "You", text, status, 1);
+        thread.id = id.into();
+        threads::insert(&conn, &thread).unwrap();
+    }
     let cancel = Arc::new(AtomicBool::new(false));
-    let hits = store
-        .thread_reply_hits("m", "needle", &[("t".into(), session.id)], 10, &cancel)
-        .unwrap();
-    assert_eq!(hits.len(), 1);
-    assert_eq!((hits[0].thread_id.as_str(), hits[0].row_ix), ("t", 0));
+    let all = ThreadFilter::default();
+    let search = |filter: &ThreadFilter, after| {
+        store
+            .thread_search_page(
+                &conn,
+                std::path::Path::new(":memory:"),
+                "m",
+                "ZEBRA",
+                filter,
+                after,
+                5,
+                &cancel,
+            )
+            .unwrap()
+    };
+    let found = search(&all, None);
+    let mut found_ids = ids(&found);
+    found_ids.sort();
+    assert_eq!(found_ids, vec!["a", "c"]);
+    assert!(found.next.is_none());
+    assert!(found.hits.iter().all(|hit| hit.excerpt.is_none()));
+    let failed = ThreadFilter {
+        status: Some(ThreadStatus::Failed),
+        ..Default::default()
+    };
+    assert_eq!(ids(&search(&failed, None)), vec!["c"]);
+    let cursor = crate::mono::threads::HitCursor {
+        rank: 0.0,
+        activity: 0,
+        id: "a".into(),
+    };
+    assert!(search(&all, Some(&cursor)).hits.is_empty());
 }
 
 #[test]

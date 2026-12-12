@@ -28,6 +28,9 @@ pub struct ThreadPage {
     /// The page moved to another thread by a key: its composer takes the keyboard when it exists
     /// (the old one is gone), so the next key press still reaches the page.
     refocus: bool,
+    /// The text typed in the reply box of each report thread that has no session: the box is one
+    /// draft of the surface, so each thread keeps its own text here while the page lives.
+    drafts: HashMap<String, String>,
     _observe: Subscription,
 }
 
@@ -49,6 +52,7 @@ impl ThreadPage {
             surface,
             composer: None,
             refocus: false,
+            drafts: HashMap::new(),
             _observe: observe,
         }
     }
@@ -58,11 +62,35 @@ impl ThreadPage {
         if self.thread == thread && self.mono == mono {
             return;
         }
+        self.stash_draft(cx);
         self.refocus = true;
         self.mono = mono.to_owned();
         self.thread = thread.to_owned();
         self.composer = None;
         cx.notify();
+    }
+
+    /// Keeps the text of the draft reply box under the thread it was typed for.
+    fn stash_draft(&mut self, cx: &mut Context<Self>) {
+        let Some((_, composer)) = &self.composer else {
+            return;
+        };
+        let composer = composer.read(cx);
+        if composer.mode() != MonoComposerMode::ThreadDraft {
+            return;
+        }
+        let text = composer
+            .conversation()
+            .read(cx)
+            .input
+            .read(cx)
+            .content
+            .to_string();
+        if text.is_empty() {
+            self.drafts.remove(&self.thread);
+        } else {
+            self.drafts.insert(self.thread.clone(), text);
+        }
     }
 
     /// Focuses the reply composer once it exists.
@@ -85,6 +113,12 @@ impl ThreadPage {
             .map(|(_, c)| c.read(cx).conversation().clone())
     }
 
+    /// The mode of the reply composer, once it exists.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn composer_mode(&self, cx: &App) -> Option<MonoComposerMode> {
+        self.composer.as_ref().map(|(_, c)| c.read(cx).mode())
+    }
+
     /// The Mono whose thread the page shows (replies go to it).
     pub fn mono(&self) -> &str {
         &self.mono
@@ -102,6 +136,7 @@ impl ThreadPage {
     fn composer_for(
         &mut self,
         session: Option<i64>,
+        has_session: bool,
         cx: &mut Context<Self>,
     ) -> Option<Entity<MonoComposer>> {
         let name = self.owner.read(cx).roster.get(&self.mono)?.label();
@@ -110,6 +145,9 @@ impl ThreadPage {
                 self.owner.read(cx).chats.get(&session).cloned()?,
                 MonoComposerMode::Thread,
             ),
+            // The thread has a session whose view is loading: its composer comes with it. The
+            // draft is for a thread with no session, never a stand-in for one that has it.
+            None if has_session => return None,
             None => {
                 let (mono, slot) = (self.mono.clone(), self.slot());
                 let draft = self
@@ -124,9 +162,16 @@ impl ThreadPage {
         {
             return Some(composer.clone());
         }
-        let composer = cx.new(|cx| MonoComposer::new(conversation, mode, name, cx));
+        let composer = cx.new(|cx| MonoComposer::new(conversation.clone(), mode, name, cx));
         if session.is_none() {
+            // The box is shared by the threads of this surface: it shows this thread's text.
+            let text = self.drafts.get(&self.thread).cloned().unwrap_or_default();
+            let input = conversation.read(cx).input.clone();
+            if *input.read(cx).content != *text {
+                input.update(cx, |input, cx| input.set_text(text, cx));
+            }
             cx.subscribe(&composer, |this, _, event: &MonoDraftSubmitted, cx| {
+                this.drafts.remove(&this.thread);
                 let (mono, thread, event) = (this.mono.clone(), this.thread.clone(), event.clone());
                 this.owner.update(cx, |owner, cx| {
                     owner.submit_reply_draft(&mono, &thread, event, cx)
@@ -153,7 +198,10 @@ impl ThreadPage {
                 d.child(
                     icon_button("thread-back", "Back to channel", "chevron-left")
                         .debug_selector(|| "thread-back".into())
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(ThreadPageEvent::Close))),
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.stash_draft(cx);
+                            cx.emit(ThreadPageEvent::Close)
+                        })),
                 )
             })
             .child(
@@ -184,9 +232,10 @@ impl ThreadPage {
                         d.child(
                             icon_button("thread-close", "Close thread", "close")
                                 .debug_selector(|| "thread-close".into())
-                                .on_click(
-                                    cx.listener(|_, _, _, cx| cx.emit(ThreadPageEvent::Close)),
-                                ),
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.stash_draft(cx);
+                                    cx.emit(ThreadPageEvent::Close)
+                                })),
                         )
                     }),
             )
@@ -195,9 +244,10 @@ impl ThreadPage {
 
     fn walk(&mut self, delta: i64, cx: &mut Context<Self>) {
         let (mono, thread) = (self.mono.clone(), self.thread.clone());
-        let next = self
-            .owner
-            .update(cx, |owner, cx| owner.walk_thread(&mono, &thread, delta, cx));
+        let surface = self.surface;
+        let next = self.owner.update(cx, |owner, cx| {
+            owner.walk_thread(&mono, &thread, delta, surface, cx)
+        });
         if let Some(next) = next {
             cx.emit(ThreadPageEvent::Open(next));
         }
@@ -216,7 +266,8 @@ impl Render for ThreadPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (mono_id, thread_id) = (self.mono.clone(), self.thread.clone());
         self.owner.update(cx, |owner, cx| {
-            owner.ensure_thread_row(&mono_id, &thread_id, cx)
+            owner.ensure_thread_row(&mono_id, &thread_id, cx);
+            owner.ensure_thread_view(&mono_id, &thread_id, cx);
         });
         let (row, session, view, viewport, mono) = {
             let owner = self.owner.read(cx);
@@ -253,7 +304,9 @@ impl Render for ThreadPage {
                     .update(cx, |owner, _| owner.thread_ui.scroll_to = None);
             }
         }
-        let composer = mine.then(|| self.composer_for(session, cx)).flatten();
+        let composer = mine
+            .then(|| self.composer_for(session, row.session_id.is_some(), cx))
+            .flatten();
         if self.refocus
             && let Some(composer) = &composer
         {
@@ -297,8 +350,9 @@ impl Render for ThreadPage {
             .on_action(cx.listener(|this, _: &NextThread, _, cx| this.walk(1, cx)))
             .on_action(cx.listener(|this, _: &PreviousThread, _, cx| this.walk(-1, cx)))
             .when(self.surface == Surface::Main, |d| {
-                d.on_key_down(cx.listener(|_, event: &gpui::KeyDownEvent, _, cx| {
+                d.on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                     if event.keystroke.key == "escape" {
+                        this.stash_draft(cx);
                         cx.stop_propagation();
                         cx.emit(ThreadPageEvent::Close);
                     }
