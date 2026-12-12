@@ -1,0 +1,38 @@
+{
+  "responseHeader": { "status": 0, "QTime": 0, "params": { "q": "g:org.demo AND a:tinyparse", "core": "gav", "rows": "15", "wt": "json" } },
+  "response": {
+    "numFound": 24,
+    "start": 0,
+    "docs": [
+      {
+        "id": "org.demo:tinyparse:2.3.1",
+        "g": "org.demo",
+        "a": "tinyparse",
+        "v": "2.3.1",
+        "p": "jar",
+        "timestamp": 1765000000000,
+        "ec": [".pom", ".jar", "-sources.jar"],
+        "tags": ["parser", "incremental"]
+      },
+      {
+        "id": "org.demo:tinyparse:2.3.0",
+        "g": "org.demo",
+        "a": "tinyparse",
+        "v": "2.3.0",
+        "p": "jar",
+        "timestamp": 1762000000000,
+        "ec": [".pom", ".jar"],
+        "tags": ["parser"]
+      },
+      {
+        "id": "org.demo:tinyparse:2.2.9",
+        "g": "org.demo",
+        "a": "tinyparse",
+        "v": "2.2.9",
+        "p": "bundle",
+        "timestamp": 1750000000000,
+        "ec": [".pom", ".jar"]
+      }
+    ]
+  }
+}

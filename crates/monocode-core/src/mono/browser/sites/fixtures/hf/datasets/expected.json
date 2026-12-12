@@ -1,0 +1,39 @@
+[
+  {
+    "id": "demo-org/tiny-qa",
+    "author": "demo-org",
+    "downloads": 1253033,
+    "likes": 480,
+    "created": "2026-02-02T22:29:22.000Z",
+    "modified": "2026-10-24T13:41:37.000Z",
+    "tags": [
+      "task_categories:question-answering",
+      "language:en",
+      "license:cc-by-4.0",
+      "size_categories:10K<n<100K"
+    ]
+  },
+  {
+    "id": "acme/tiny-code",
+    "author": "acme",
+    "downloads": 220431,
+    "likes": 95,
+    "created": "2026-07-20T12:00:00.000Z",
+    "modified": "2026-08-01T09:00:00.000Z",
+    "tags": [
+      "task_categories:text-generation",
+      "language:code"
+    ]
+  },
+  {
+    "id": "example/tiny-images",
+    "author": "example",
+    "downloads": 512,
+    "likes": 3,
+    "created": "2026-11-28T10:00:00.000Z",
+    "modified": "2026-12-01T00:00:00.000Z",
+    "tags": [
+      "modality:image"
+    ]
+  }
+]

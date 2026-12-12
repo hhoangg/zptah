@@ -68,6 +68,7 @@ version = "1.0.0"
 summary = "Stories on the Hacker News front page"
 origins = ["hn.algolia.com"]       # every host the adapter may reach, exactly
 login = "none"                     # none | optional | required
+default_enabled = true             # false: ships off until the user turns it on (a login read must)
 channel = ["public"]               # public, browser, or both (tried in order)
 required = ["title"]               # most items missing one of these means `changed`
 
@@ -115,6 +116,9 @@ What the loader refuses (the adapter is not loaded):
 - An address template whose host is templated or not one of the origins, or that is not https.
   The only exception is a template that starts with a `url` argument; that argument must then be
   an https address on one of the origins.
+- A read that needs a login (`login` is `optional` or `required`) that is not browser-only or that
+  does not say `default_enabled = false`: such reads run only in the Mono's own Ardia tab, with
+  the login the user already has there, and ship off.
 - An argument with a bad pattern, a field, map entry, regex group or check field that `[fields]`
   does not declare, a channel without its section, and a version that is not semver.
 
@@ -151,6 +155,17 @@ channel:
 | `bluesky.profile` | the public AppView (`public.api.bsky.app`) | `handle` (handle or `did:...`) |
 | `bluesky.search` | the AppView's `searchPosts` (`api.bsky.app`) | `query`, `sort` (`top` or `latest`, default `top`) |
 | `v2ex.hot`, `v2ex.topic` | V2EX's JSON API (`www.v2ex.com/api/topics`) | `id` for the topic |
+| `rubygems.gem`, `rubygems.search` | RubyGems (`rubygems.org/api/v1`) | `name`, `query` |
+| `packagist.package`, `packagist.search` | Packagist (`repo.packagist.org/p2` for the newest release, `packagist.org/search.json`) | `name` (`vendor/package`), `query` |
+| `nuget.package`, `nuget.search` | the NuGet search service (`azuresearch-usnc.nuget.org/query`); `package` is the latest stable release of an id | `id`, `query` |
+| `homebrew.formula`, `homebrew.cask` | `formulae.brew.sh/api` | `name` (`wget`, `gcc@13`), `token` |
+| `dockerhub.image`, `dockerhub.search` | Docker Hub (`hub.docker.com/v2`) | `image` (`library/nginx`), `query` |
+| `goproxy.module` | the Go module proxy's latest version (`proxy.golang.org/<module>/@latest`) | `module` (lower case) |
+| `maven.search`, `maven.artifact` | Maven Central (`search.maven.org/solrsearch`) | `query`, or `group` and `artifact` |
+| `osv.vulnerability` | OSV (`api.osv.dev/v1/vulns/<id>`) | `id` (`GHSA-...`, `CVE-...`, `PYSEC-...`, `RUSTSEC-...`) |
+| `endoflife.product` | endoflife.date API v1 (release cycles, support and end-of-life dates) | `product` |
+| `flathub.app` | Flathub's appstream API (`flathub.org/api/v2/appstream/<id>`) | `id` (`org.mozilla.firefox`) |
+| `hf.models`, `hf.datasets`, `hf.spaces` | Hugging Face (`huggingface.co/api/...`), searched and sorted | `query`, `sort` (`downloads`, `likes`, `trendingScore`, `createdAt`, `lastModified`) |
 
 Text these APIs return keeps the escaping the site gives it: Stack Exchange titles and bodies carry
 HTML entities (`&#39;`, `&amp;`), Hacker News comments carry HTML, and V2EX and Reddit bodies are
@@ -190,6 +205,23 @@ and read its accessibility snapshot, using only the existing `open` and `snapsho
 | `hn.front` | `news.ycombinator.com/news`, ranked as on the site (rank, title, points) | none |
 | `youtube.search` | `www.youtube.com/results` (title, channel, views) | `query` |
 
+### Reads that need a login
+
+Some pages show their data only to a signed-in user (X, LinkedIn, Facebook, Instagram, Gmail, a
+YouTube account's history, Reddit's saved posts). Their adapters say `login = "required"` (or
+`"optional"` when the page also works signed out) and:
+
+- use the browser channel only, in the Mono's own Ardia tab, with the login the user already has
+  in Ardia. zptah never sees, stores or sends a credential, and never reads a cookie or copies a
+  browser profile;
+- ship **off** (`default_enabled = false`): until the user turns one on in Settings > Browser >
+  Site adapters (for all Monos, or for one Mono as an exception), `site_read` answers `disabled`
+  and opens nothing;
+- are read-only like every adapter: open the address, take the snapshot, nothing else. They never
+  show an approval card, and the flow classifier must find no risk in them;
+- answer `login_required` on the site's signed-out wall and `waf` on a consent, captcha or
+  "unusual activity" page, and `changed` when the page has another shape.
+
 Each adapter's regex runs over the snapshot text. The snapshot shapes in the fixtures are written
 from Ardia's snapshot format, but they are not yet measured against a real Ardia on these sites.
 `site_check` confirms them, and a page that no longer matches answers `changed`, so the Mono falls
@@ -202,14 +234,18 @@ There are two pages, one component. Everything is on until the user turns it off
 was before the pages existed. The design note's "default off" rollout is not used: the reads
 already ship on.
 
+A read that needs a login is the one exception to "everything is on": it is off until the user turns
+it on (the settings row says "off until you turn it on"). A Mono's own choice is an exception to
+the global one in both directions.
+
 **Settings > Browser > Site adapters** (the app's Settings window, rail group Browser) edits the
 choices for all Monos: the `browser-site-rules` setting of this computer. It is where a user
 decides, once, which adapters and public channels run.
 
 | Setting | Effect |
 |---|---|
-| An adapter's switch | Off: that command answers `disabled`. |
-| A public channel's switch (one per site: GitHub, YouTube with `yt-dlp`, Hacker News, arXiv, Reddit, Wikipedia, Stack Overflow, npm, PyPI, crates.io, Lobsters, DEV, Bluesky, V2EX) | Off: the public channel of every adapter of that site answers `disabled`. An adapter that also has a browser channel still reads through it. |
+| An adapter's switch | Off: that command answers `disabled`. Reads that need a login start off. |
+| A public channel's switch (one per site that has a public channel, listed on the page) | Off: the public channel of every adapter of that site answers `disabled`. An adapter that also has a browser channel still reads through it. |
 | An adapter's defaults | The items per read and any argument with a default (for example the subtitle language). A value the Mono names in the call wins. They are checked against the adapter when saved. |
 | Health and Check | The last result of each adapter (`ok`, `changed` or `unavailable`) and when it happened, and a Check button per adapter and for all of them. |
 
@@ -280,17 +316,19 @@ user's tab and the audit row.
 ## Credits
 
 The endpoints, query parameters, field choices and edge cases of the public adapters for Reddit,
-Wikipedia, Stack Overflow, npm, PyPI, crates.io, Lobsters, DEV, Bluesky and V2EX were learned from
-two open source projects. No code was copied: the adapters are zptah's own TOML files, read by
-zptah's own extractor, and every fixture is hand written.
+Wikipedia, Stack Overflow, npm, PyPI, crates.io, Lobsters, DEV, Bluesky and V2EX, and for RubyGems, Packagist, NuGet, Homebrew, Docker Hub, the Go module proxy, Maven Central, OSV, endoflife.date, Flathub and Hugging Face,
+were learned from two open source projects. No code was copied: the adapters are zptah's own TOML files, read by
+zptah's own extractor, and every fixture is hand written. Write commands, cookie extraction,
+`eval`, stealth modes and third-party relays of those projects are not ported.
 
 - [OpenCLI](https://github.com/jackwener/opencli) (`clis/<site>`), by jackwener, Apache License 2.0.
-  Source of the endpoint choices for Reddit (listing and thread JSON, `raw_json=1`), Wikipedia
-  (REST summary, action API search), Stack Overflow (`search/advanced`, the `withbody` idea), npm,
-  PyPI, crates.io, Lobsters, DEV and Bluesky.
+  Source of the endpoint and page choices above (for example Reddit's listing and thread JSON with
+  `raw_json=1`, Stack Overflow's `search/advanced`, the registries' package JSON, the Hugging Face
+  and OpenAlex search APIs, and which pages and rows a signed-in read looks at).
 - [Agent Reach](https://github.com/Panniantong/Agent-Reach) (`agent_reach/channels`), MIT License.
-  Source of the V2EX public API usage (`topics/hot.json`, `topics/show.json`) and of the idea of
-  reading public pages over plain HTTP first.
+  Source of the V2EX public API usage (`topics/hot.json`, `topics/show.json`), of the idea of
+  reading public pages over plain HTTP first, and of which signed-in pages (X, LinkedIn, Facebook,
+  Instagram, Reddit, YouTube) are worth reading in the user's own browser.
 
 The licenses and what was derived are in
 [`NOTICE-site-adapters.md`](NOTICE-site-adapters.md).

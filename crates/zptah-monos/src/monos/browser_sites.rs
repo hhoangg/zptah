@@ -15,7 +15,7 @@ use super::*;
 use monocode_core::mono::browser::sites::rules::{
     self, CHANNELS, Exceptions, GLOBAL_KEY, Health, HealthState, ToolStatus, YtDlp,
 };
-use monocode_core::mono::browser::sites::{Adapter, ChannelKind, Registry, SiteRules};
+use monocode_core::mono::browser::sites::{Adapter, ChannelKind, Login, Registry, SiteRules};
 use std::collections::BTreeSet;
 
 pub const SUBTITLE: &str = "The reads a Mono can make in one call, such as a Hacker News front page or a GitHub issue, instead of opening and scrolling a page. They only read.";
@@ -617,6 +617,16 @@ impl Monos {
             .collect::<Vec<_>>()
             .join(" + ");
         let differs = exceptions.adapters.contains(&command);
+        let login_note = match adapter.login {
+            Login::None => "",
+            Login::Optional => ", uses your login in Ardia if there is one",
+            Login::Required => ", needs your login in Ardia",
+        };
+        let off_note = if adapter.default_on {
+            ""
+        } else {
+            ", off until you turn it on"
+        };
         let toggle_id = format!("{prefix}-adapter-{command}");
         let toggle = {
             let command = command.clone();
@@ -672,7 +682,7 @@ impl Monos {
             .flex_col()
             .child(note(
                 SharedString::from(format!("{prefix}-name-{command}")),
-                format!("{command}   bundled, {channel_text}"),
+                format!("{command}   bundled, {channel_text}{login_note}{off_note}"),
                 0.9,
             ))
             .child(note(

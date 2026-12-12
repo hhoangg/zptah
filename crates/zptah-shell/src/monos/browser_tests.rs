@@ -1216,7 +1216,7 @@ fn open_global(cx: &mut TestAppContext, start: Section) -> Global {
             gpui::WindowOptions {
                 window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(
                     gpui::point(gpui::px(0.), gpui::px(0.)),
-                    gpui::size(gpui::px(1200.), gpui::px(7000.)),
+                    gpui::size(gpui::px(1200.), gpui::px(20000.)),
                 ))),
                 ..Default::default()
             },

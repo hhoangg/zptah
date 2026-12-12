@@ -1,8 +1,9 @@
-# Notice: the bundled public site adapters
+# Notice: the bundled site adapters
 
-The public-channel adapters under `crates/monocode-core/src/mono/browser/sites/adapters/` for
+The adapters under `crates/monocode-core/src/mono/browser/sites/adapters/` for
 `reddit`, `wikipedia`, `stackoverflow`, `npm`, `pypi`, `crates`, `lobsters`, `devto`, `bluesky` and
-`v2ex` were written with knowledge of the endpoints, parameters and field choices used by the two
+`v2ex`, and for RubyGems, Packagist, NuGet, Homebrew, Docker Hub, the Go module proxy, Maven Central, OSV, endoflife.date, Flathub and Hugging Face,
+were written with knowledge of the endpoints, pages, parameters and field choices used by the two
 projects below. The files are original TOML (the adapter format of `docs/browser/site-read.md`);
 no source code of these projects is included or linked. This notice names them as a courtesy and
 to meet the attribution terms of their licenses.
@@ -13,9 +14,9 @@ to meet the attribution terms of their licenses.
 - License: Apache License, Version 2.0
 - Copyright 2025 jackwener
 - Derived from it: which public endpoints to call for Reddit, Wikipedia, Stack Overflow, npm,
-  PyPI, crates.io, Lobsters, DEV and Bluesky, the query parameters (for example `raw_json=1` for
-  Reddit and `search/advanced` for Stack Overflow), and which fields of each reply are worth
-  returning.
+  PyPI, crates.io, Lobsters, DEV and Bluesky and the sites listed above, the query parameters (for example `raw_json=1` for
+  Reddit and `search/advanced` for Stack Overflow), which pages a signed-in read opens, and which
+  fields of each reply are worth returning.
 
 The license text: http://www.apache.org/licenses/LICENSE-2.0
 
@@ -25,8 +26,8 @@ The license text: http://www.apache.org/licenses/LICENSE-2.0
 - License: MIT License
 - Copyright (c) 2025 Agent Eyes
 - Derived from it: the use of V2EX's public JSON API (`/api/topics/hot.json`,
-  `/api/topics/show.json`) and the approach of reading public pages over plain HTTP before a
-  browser.
+  `/api/topics/show.json`), the approach of reading public pages over plain HTTP before a
+  browser, and which signed-in pages are worth reading in the user's own browser.
 
 Permission notice of the MIT License: Permission is hereby granted, free of charge, to any person
 obtaining a copy of this software and associated documentation files (the "Software"), to deal in

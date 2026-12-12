@@ -22,7 +22,7 @@ pub const GLOBAL_KEY: &str = "browser-site-rules";
 /// The public channels a user can turn off: the site (the first part of a command) and the label
 /// the page shows. A channel off means no read of that site goes out without a browser; its
 /// browser channel, when the adapter has one, still runs.
-pub const CHANNELS: [(&str, &str); 14] = [
+pub const CHANNELS: [(&str, &str); 25] = [
     ("github", "GitHub"),
     ("youtube", "YouTube (yt-dlp)"),
     ("hn", "Hacker News"),
@@ -37,10 +37,29 @@ pub const CHANNELS: [(&str, &str); 14] = [
     ("devto", "DEV"),
     ("bluesky", "Bluesky"),
     ("v2ex", "V2EX"),
+    ("rubygems", "RubyGems"),
+    ("packagist", "Packagist"),
+    ("nuget", "NuGet"),
+    ("homebrew", "Homebrew"),
+    ("dockerhub", "Docker Hub"),
+    ("goproxy", "Go module proxy"),
+    ("maven", "Maven Central"),
+    ("osv", "OSV.dev"),
+    ("endoflife", "endoflife.date"),
+    ("flathub", "Flathub"),
+    ("hf", "Hugging Face"),
 ];
 
 /// The most a saved default may be, in characters.
 const MAX_OPTION: usize = 40;
+
+/// Whether `command` runs when nobody chose: the adapter's `default_enabled` (a command that is
+/// not bundled counts as on).
+pub fn default_on(command: &str) -> bool {
+    Registry::bundled()
+        .get(command)
+        .is_none_or(|adapter| adapter.default_on)
+}
 
 /// The choices of one Mono, or (as [`global_rules`]) of all Monos.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,13 +76,14 @@ pub struct SiteRules {
 }
 
 impl SiteRules {
-    /// Whether `command` may run: this set's choice, else the global one, else on.
+    /// Whether `command` may run: this set's choice, else the global one, else the adapter's own
+    /// default (on, except for a read that needs a login, which ships off).
     pub fn adapter_on(&self, global: &SiteRules, command: &str) -> bool {
         self.adapters
             .get(command)
             .or_else(|| global.adapters.get(command))
             .copied()
-            .unwrap_or(true)
+            .unwrap_or_else(|| default_on(command))
     }
 
     /// Whether the public channel of `site` may run.
