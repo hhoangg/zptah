@@ -470,6 +470,32 @@ fn the_reply_pass_goes_on_after_a_thread_that_cannot_be_indexed() {
 }
 
 #[test]
+fn the_reply_pass_stops_at_an_error_of_the_index_instead_of_failing_every_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut store, conn) = thread_store(dir.path());
+    add_thread(&mut store, &conn, "m", "a", "plain", &["a zebra here"], 1);
+    add_thread(&mut store, &conn, "m", "b", "plain", &["a zebra here"], 2);
+    // The index exists and has its current version, but the table of docs cannot be read.
+    drop(
+        index::Index::open(
+            &dir.path().join("threads.db"),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap(),
+    );
+    rusqlite::Connection::open(dir.path().join("threads.db.search.sqlite3"))
+        .unwrap()
+        .execute_batch("DROP TABLE docs; CREATE VIEW docs AS SELECT 1 AS session_id;")
+        .unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let result = store.refresh_thread_replies(&conn, "m", &cancel);
+    assert!(
+        result.is_err(),
+        "an error of the index ends the pass: {result:?}"
+    );
+}
+
+#[test]
 fn the_global_search_keeps_the_reply_docs_of_threads() {
     let dir = tempfile::tempdir().unwrap();
     let database = dir.path().join("keep.db");

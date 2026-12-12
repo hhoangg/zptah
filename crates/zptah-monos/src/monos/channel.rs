@@ -620,8 +620,16 @@ impl Monos {
         state.rev += 1;
         match result {
             // A refresh of the first page while the user holds more pages: the fresh page leads
-            // and the older pages stay, so the list does not jump back to the top.
-            Ok(Some(page)) if refresh && skip == 0 && state.hits.len() > page.hits.len() => {
+            // and the older pages stay, so the list does not jump back to the top. That holds
+            // only while the search has more pages: when the fresh page is the last one, it is
+            // the whole answer and the older hits it does not have no longer match. The cursor
+            // and `hits_exhausted` are the ones of the older pages, which stay at the end.
+            Ok(Some(page))
+                if refresh
+                    && skip == 0
+                    && page.next.is_some()
+                    && state.hits.len() > page.hits.len() =>
+            {
                 let mut merged = page.hits;
                 let fresh: HashSet<String> = merged.iter().map(|h| h.thread.id.clone()).collect();
                 merged.extend(

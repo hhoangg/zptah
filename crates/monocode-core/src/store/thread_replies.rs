@@ -30,6 +30,22 @@ fn messages_of(rows: &[crate::transcript::Row]) -> (Vec<Message>, bool) {
     (messages, capped)
 }
 
+/// Why one thread was not indexed: its own session (cannot be loaded or is gone) or the search
+/// index itself (busy, corrupt). A pass skips the first and stops at the second, which would
+/// fail the same way for every other thread.
+enum IndexFailure {
+    Thread(String),
+    Index(String),
+}
+
+impl IndexFailure {
+    fn into_message(self) -> String {
+        match self {
+            Self::Thread(message) | Self::Index(message) => message,
+        }
+    }
+}
+
 impl Store {
     fn thread_messages(&self, session: i64) -> Result<(Vec<Message>, bool), String> {
         if self.shared.is_some() {
@@ -70,11 +86,15 @@ impl Store {
         thread_id: &str,
         session: i64,
         known: Option<&Doc>,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, IndexFailure> {
         #[cfg(test)]
         THREAD_INDEX_OPS.with(|ops| ops.set(ops.get() + 1));
-        let persisted = self.persisted_session_id(session)?;
-        let fingerprint = self.thread_fingerprint(session, &persisted)?;
+        let persisted = self
+            .persisted_session_id(session)
+            .map_err(IndexFailure::Thread)?;
+        let fingerprint = self
+            .thread_fingerprint(session, &persisted)
+            .map_err(IndexFailure::Thread)?;
         if known.is_some_and(|doc| {
             doc.fingerprint == fingerprint
                 && doc.mono_id.as_deref() == Some(mono_id)
@@ -82,14 +102,18 @@ impl Store {
         }) {
             return Ok(false);
         }
-        let (messages, capped) = self.thread_messages(session)?;
+        let (messages, capped) = self
+            .thread_messages(session)
+            .map_err(IndexFailure::Thread)?;
         let doc = Doc {
             fingerprint,
             capped,
             mono_id: Some(mono_id.to_owned()),
             thread_id: Some(thread_id.to_owned()),
         };
-        index.replace(&persisted, &doc, &messages)?;
+        index
+            .replace(&persisted, &doc, &messages)
+            .map_err(IndexFailure::Index)?;
         Ok(true)
     }
 
@@ -109,11 +133,14 @@ impl Store {
         let persisted = self.persisted_session_id(session)?;
         let known = index.doc(&persisted)?;
         self.index_thread_with(&index, mono_id, thread_id, session, known.as_ref())
+            .map_err(IndexFailure::into_message)
     }
 
     /// A background pass over the Mono's threads that have a session (`conn` reads
     /// `mono_threads`), in batches by `seq`: indexes every one whose transcript changed since it
-    /// was indexed. Returns how many threads were indexed.
+    /// was indexed. Returns how many threads were indexed. A thread that cannot be read is
+    /// skipped; an error of the index itself (busy, corrupt) ends the pass with that error, so
+    /// it is reported once and not once per thread.
     pub fn refresh_thread_replies(
         &self,
         conn: &rusqlite::Connection,
@@ -136,18 +163,22 @@ impl Store {
                 if cancel.load(Ordering::Acquire) {
                     return Ok(done);
                 }
-                // One thread that cannot be read (its session was deleted) must not stop the pass.
-                let indexed = (|| {
-                    let persisted = self.persisted_session_id(*session)?;
-                    let known = index.doc(&persisted)?;
-                    self.index_thread_with(&index, mono_id, thread, *session, known.as_ref())
-                })();
-                match indexed {
-                    Ok(true) => done += 1,
-                    Ok(false) => {}
+                // One thread that cannot be read (its session was deleted) must not stop the
+                // pass; an error of the index would hit every thread, so it does.
+                let known = match self.persisted_session_id(*session) {
+                    Ok(persisted) => index.doc(&persisted)?,
                     Err(error) => {
                         eprintln!("mono threads: cannot index the replies of {thread}: {error}");
+                        continue;
                     }
+                };
+                match self.index_thread_with(&index, mono_id, thread, *session, known.as_ref()) {
+                    Ok(true) => done += 1,
+                    Ok(false) => {}
+                    Err(IndexFailure::Thread(error)) => {
+                        eprintln!("mono threads: cannot index the replies of {thread}: {error}");
+                    }
+                    Err(IndexFailure::Index(error)) => return Err(error),
                 }
             }
         }

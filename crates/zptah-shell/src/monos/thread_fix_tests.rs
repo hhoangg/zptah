@@ -911,6 +911,46 @@ fn the_read_of_a_dock_click_leaves_what_a_hidden_panel_remembers_when_the_user_m
 }
 
 #[gpui::test]
+fn a_dock_click_on_another_mono_opens_its_waiting_thread_that_is_only_in_the_store(
+    cx: &mut TestAppContext,
+) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    let other = super::thread_tests::add_mono(&s, "Other", ChatType::Threads, cx);
+    // The dock panel shows a thread of the first Mono.
+    let first = started(&s, &mono, "ship it", cx);
+    dock_click(&s, &mono, cx);
+    cx.run_until_parked();
+    let panel = cx.update(|cx| s.manager.read(cx).dock_panel.unwrap());
+    panel
+        .update(cx, |f, _, cx| f.open_thread(first.clone(), cx))
+        .unwrap();
+    // After a restart the waiting thread of the other Mono is only in the store.
+    seed_rows(&s, &other, 4, |n, t| {
+        t.id = format!("o{n:04}");
+        if n == 2 {
+            t.status = ThreadStatus::NeedsInput;
+        }
+    });
+    counts_loaded(&s, cx);
+    dock_click(&s, &other, cx);
+    cx.run_until_parked();
+    // The Mono switch and the thread the dock opens are the app's own moves: the read of the
+    // store does not mistake them for the user's.
+    let shown = panel
+        .read_with(cx, |f, _| {
+            (f.selected.clone(), f.shown_thread().map(str::to_owned))
+        })
+        .unwrap();
+    assert_eq!(shown, (other.clone(), Some("o0002".to_owned())));
+    assert_eq!(
+        s.manager
+            .read_with(cx, |m, _| m.thread_ui.remembered.get(&other).cloned()),
+        Some("o0002".to_owned())
+    );
+}
+
+#[gpui::test]
 fn lost_reports_come_back_as_one_root_each_with_their_own_run_info(cx: &mut TestAppContext) {
     let (s, mono) = make(cx, ChatType::Threads);
     settled(&s, cx);

@@ -282,6 +282,55 @@ fn a_search_refresh_keeps_the_old_hits_until_the_new_ones_arrive(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn a_search_refresh_that_is_the_last_page_drops_the_hits_that_no_longer_match(
+    cx: &mut TestAppContext,
+) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    seed_rows(&s, &mono, 150, |_, _| {});
+    reload(&s, &mono, cx);
+    s.manager
+        .update(cx, |m, cx| m.set_channel_search(&mono, "thread", cx));
+    cx.run_until_parked();
+    s.manager
+        .update(cx, |m, cx| m.search_threads(&mono, "thread", Some(100), cx));
+    cx.run_until_parked();
+    assert_eq!(
+        s.manager.read_with(cx, |m, _| m.channel_hits(&mono)).len(),
+        150,
+        "two pages are loaded"
+    );
+    // Most of them stop matching; the refresh after a new thread is then the whole answer.
+    write(&s, |conn| {
+        conn.execute("DELETE FROM mono_threads WHERE id <= 't0146'", [])
+            .unwrap();
+    });
+    let mut row = MonoThread::new(
+        &mono,
+        ThreadSource::You,
+        "You",
+        "another thread",
+        ThreadStatus::Done,
+        999,
+    );
+    row.id = "t9999".into();
+    write(&s, |conn| core_threads::insert(conn, &row).unwrap());
+    s.manager
+        .update(cx, |m, cx| m.channel_insert_for_test(&row, cx));
+    cx.run_until_parked();
+    let hits: Vec<String> = s
+        .manager
+        .read_with(cx, |m, _| m.channel_hits(&mono))
+        .into_iter()
+        .map(|h| h.thread.id)
+        .collect();
+    assert_eq!(hits.len(), 5, "only the threads that still match: {hits:?}");
+    assert!(
+        !s.manager.read_with(cx, |m, _| m.channel_has_more(&mono)),
+        "the refreshed page was the last one"
+    );
+}
+
+#[gpui::test]
 fn the_row_of_an_unloaded_thread_is_read_in_the_background(cx: &mut TestAppContext) {
     let (s, mono) = make(cx, ChatType::Threads);
     seed_rows(&s, &mono, 3, |_, _| {});

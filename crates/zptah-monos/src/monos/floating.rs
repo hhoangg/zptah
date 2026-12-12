@@ -72,6 +72,10 @@ pub struct Floating {
     /// The channel and the thread page, made when the panel first shows a Threads Mono.
     channel: Option<(String, Entity<ChannelPanel>)>,
     page: Option<(String, Entity<ThreadPage>)>,
+    /// How many times the user moved this panel between a thread and the channel (see
+    /// `open_thread` and `close_thread`). The app's own moves (a Mono switch, the dock opening
+    /// the remembered thread) do not count: a background read compares it to tell them apart.
+    user_moves: u64,
     _observe: Subscription,
 }
 fn hide(window: &mut Window) {
@@ -154,8 +158,14 @@ impl Floating {
         self.owner
             .update(cx, |owner, cx| owner.sync_shown_threads(cx));
     }
-    /// Swaps the panel to a thread (T16) and takes the thread's viewport.
+    /// The user moves the panel to a thread (T16): the move is counted (`user_moves`).
     pub fn open_thread(&mut self, thread: String, cx: &mut Context<Self>) {
+        self.user_moves += 1;
+        self.show_thread(thread, cx);
+    }
+    /// Swaps the panel to a thread and takes the thread's viewport. The app's own moves call
+    /// this one, so a read that started before them does not mistake them for the user's.
+    fn show_thread(&mut self, thread: String, cx: &mut Context<Self>) {
         self.thread = Some(thread.clone());
         let mono = self.selected.clone();
         self.owner.update(cx, |owner, cx| {
@@ -172,6 +182,7 @@ impl Floating {
     pub fn close_thread(&mut self, cx: &mut Context<Self>) -> bool {
         let was = self.thread.take().is_some();
         if was {
+            self.user_moves += 1;
             let mono = self.selected.clone();
             self.owner
                 .update(cx, |owner, _| owner.thread_ui.remembered.remove(&mono));
@@ -916,7 +927,7 @@ impl Monos {
         app.defer(move |cx| {
             for panel in panels {
                 let to = to.clone();
-                let _ = panel.update(cx, |view, _, cx| view.open_thread(to, cx));
+                let _ = panel.update(cx, |view, _, cx| view.show_thread(to, cx));
             }
         });
     }
@@ -925,16 +936,18 @@ impl Monos {
     fn open_needs_input_from_store(&mut self, mono: &str, cx: &mut Context<Self>) {
         let (store, mono) = (self.store.clone(), mono.to_owned());
         let owner = mono.clone();
-        // What each panel shows now: a panel the user moved to another thread while the read ran
-        // keeps it. A panel made after this call opens the remembered thread (if any).
+        // How often the user moved each panel so far: a panel the user moved while the read ran
+        // keeps what it shows. The app's own moves (the Mono switch and the thread the dock
+        // opens, both in steps deferred after this call) are not counted, so they do not stop
+        // the read. A panel made after this call opens the remembered thread (if any).
         let remembered = self.thread_ui.remembered.get(&mono).cloned();
-        let before: Vec<(gpui::WindowId, Option<String>)> = self
+        let before: Vec<(gpui::WindowId, u64)> = self
             .floating
             .iter()
             .filter_map(|window| window.downcast::<Floating>())
             .filter_map(|window| {
                 let view = window.read(cx).ok()?;
-                Some((window.window_id(), view.thread.clone()))
+                Some((window.window_id(), view.user_moves))
             })
             .collect();
         use monocode_core::mono::threads as core;
@@ -958,14 +971,14 @@ impl Monos {
             let _ = this.update(cx, |this, cx| {
                 let thread = row.id.clone();
                 this.thread_ui.rows.entry(thread.clone()).or_insert(row);
-                // Whether a panel of the Mono (shown or hidden) is on another thread than the
-                // one it had: the user chose, so nothing is remembered over that.
+                // Whether the user moved a panel of the Mono (shown or hidden) since the read
+                // started: nothing is remembered over that choice.
                 let unchanged =
                     |window: &gpui::WindowHandle<Floating>, view: &Floating| match before
                         .iter()
                         .find(|(id, _)| *id == window.window_id())
                     {
-                        Some((_, shown)) => *shown == view.thread,
+                        Some((_, moves)) => *moves == view.user_moves,
                         None => remembered == view.thread,
                     };
                 let (mut any_shown, mut moved) = (false, false);
@@ -999,7 +1012,7 @@ impl Monos {
                 app.defer(move |cx| {
                     for panel in panels {
                         let thread = thread.clone();
-                        let _ = panel.update(cx, |view, _, cx| view.open_thread(thread, cx));
+                        let _ = panel.update(cx, |view, _, cx| view.show_thread(thread, cx));
                     }
                 });
             });
@@ -1197,7 +1210,7 @@ impl Monos {
                 let wanted = open_thread.clone();
                 let _ = other.update(cx, |view, window, cx| {
                     if let Some(thread) = wanted {
-                        view.open_thread(thread, cx);
+                        view.show_thread(thread, cx);
                     }
                     view.focus_chat(window, cx);
                     window.activate_window();
@@ -1224,7 +1237,7 @@ impl Monos {
                         view.select(id, window, cx);
                     }
                     if let Some(thread) = open_thread {
-                        view.open_thread(thread, cx);
+                        view.show_thread(thread, cx);
                     }
                     view.pin_shown_thread(cx);
                     view.focused = None;
@@ -1282,6 +1295,7 @@ impl Monos {
                         thread: open_thread,
                         channel: None,
                         page: None,
+                        user_moves: 0,
                         _observe: observation,
                     }
                 })
@@ -1406,6 +1420,7 @@ impl Monos {
                         thread: open_thread,
                         channel: None,
                         page: None,
+                        user_moves: 0,
                         _observe: observation,
                     }
                 })

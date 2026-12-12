@@ -1285,7 +1285,12 @@ fn a_failed_save_puts_its_ops_back_in_front_of_the_ones_queued_after_it(cx: &mut
 // --- async routing (spec 7, 12.2): one body per row, run for both chat types -------------------
 
 /// Another Mono of `chat_type`, named `name`, with its chat ready.
-fn add_mono(s: &Setup, name: &str, chat_type: ChatType, cx: &mut TestAppContext) -> String {
+pub(super) fn add_mono(
+    s: &Setup,
+    name: &str,
+    chat_type: ChatType,
+    cx: &mut TestAppContext,
+) -> String {
     let project = s.project.clone();
     let known: Vec<String> = cx.update(|cx| {
         s.manager
