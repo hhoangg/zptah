@@ -112,6 +112,9 @@ struct AccountSnapshot {
     book: monocode_core::accounts::Book,
     credentials: HashMap<String, monocode_core::accounts::ClaudeCredential>,
 }
+/// The project, the account and which watched paths exist.
+type CatalogKey = (String, String, crate::fs_watch::WatchKey);
+
 pub(crate) struct Completion {
     input: Entity<input::Input>,
     store: Option<crate::runtime::Database>,
@@ -159,6 +162,16 @@ pub(crate) struct Completion {
     scroll: gpui::ScrollHandle,
     loading: bool,
     loaded: Option<Instant>,
+    /// Re-reads the skills and commands when their folders change on disk. Keyed by what it
+    /// watches and which of its paths exist, so a new project or account, or a folder made
+    /// after the watch started, starts a new one.
+    catalog_watch: Option<(CatalogKey, gpui::Task<()>)>,
+    /// A watched folder changed while a load was in flight: read again when it finishes.
+    reload_after_load: bool,
+    /// Tests that drive `catalog_changed` themselves start no OS watcher (its thread is not
+    /// one the test scheduler runs).
+    #[cfg(test)]
+    no_catalog_watch: bool,
     error: Option<String>,
     generation: usize,
     cancel: Arc<AtomicBool>,
@@ -257,6 +270,10 @@ impl Completion {
             scroll: gpui::ScrollHandle::new(),
             loading: false,
             loaded: None,
+            catalog_watch: None,
+            reload_after_load: false,
+            #[cfg(test)]
+            no_catalog_watch: false,
             error: None,
             generation: 0,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -420,6 +437,7 @@ impl Completion {
     pub(crate) fn has_user_command(&self, name: &str) -> bool {
         self.skills
             .iter()
+            .filter(|skill| monocode_core::skills::usable_by(skill, self.provider))
             .map(|skill| skill.name.as_str())
             .chain(self.native_commands.iter().map(|c| c.invocation.as_str()))
             .any(|command| command.trim_start_matches('/').eq_ignore_ascii_case(name))
@@ -703,10 +721,70 @@ impl Completion {
         })
         .detach();
     }
+    /// Watches the folders the skill and command list comes from, so a new or edited one shows
+    /// in the next menu without the 30 second wait.
+    fn watch_catalog(&mut self, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        if self.no_catalog_watch {
+            return;
+        }
+        let account =
+            (self.provider == monocode_core::provider::Kind::Claude).then(|| self.account.clone());
+        let targets = monocode_core::skills::watch_targets(&self.cwd, account.as_ref());
+        let key = (
+            self.cwd.clone(),
+            account
+                .as_ref()
+                .map(|account| format!("{}:{:?}", account.id, account.root))
+                .unwrap_or_default(),
+            crate::fs_watch::watch_key(&targets),
+        );
+        if self
+            .catalog_watch
+            .as_ref()
+            .is_some_and(|(have, _)| *have == key)
+        {
+            return;
+        }
+        let task = cx.spawn(async move |this, cx| {
+            let Some((_watch, changes)) = cx
+                .background_executor()
+                .spawn(async move { crate::fs_watch::watch_targets(&targets) })
+                .await
+            else {
+                return;
+            };
+            while changes.recv().await.is_ok() {
+                // An install or a save writes several files: read once they settle.
+                cx.background_executor()
+                    .timer(Duration::from_millis(300))
+                    .await;
+                while changes.try_recv().is_ok() {}
+                let alive = this.update(cx, |this, cx| this.catalog_changed(cx));
+                if alive.is_err() {
+                    return;
+                }
+            }
+        });
+        self.catalog_watch = Some((key, task));
+    }
+    /// Something under the watched folders changed. A load in flight may have read before the
+    /// change, so it is marked to read again once it finishes rather than being trusted for 30
+    /// seconds.
+    fn catalog_changed(&mut self, cx: &mut Context<Self>) {
+        self.loaded = None;
+        if self.loading {
+            self.reload_after_load = true;
+        } else if self.token.is_some() {
+            self.load(cx);
+        }
+    }
     fn load(&mut self, cx: &mut Context<Self>) {
+        self.reload_after_load = false;
         self.loading = true;
         self.error = None;
         self.cancel = Arc::new(AtomicBool::new(false));
+        self.watch_catalog(cx);
         self.load_native(cx);
         let cancel = self.cancel.clone();
         let cwd = self.cwd.clone();
@@ -756,7 +834,7 @@ impl Completion {
                     return;
                 }
                 this.loading = false;
-                this.loaded = Some(Instant::now());
+                this.loaded = (!this.reload_after_load).then(Instant::now);
                 this.skills = skills;
                 this.mcp = mcp;
                 this.notes = notes;
@@ -816,6 +894,9 @@ impl Completion {
                 this.highlight(cx);
                 this.check_requirements(cx);
                 this.rank();
+                if this.reload_after_load && this.token.is_some() {
+                    this.load(cx);
+                }
                 cx.notify();
             });
         })
@@ -1280,7 +1361,21 @@ impl Completion {
                 }
             }
             for skill in &self.skills {
-                if !monocode_core::slash_commands::skill_listed(&skill.name) {
+                if !monocode_core::slash_commands::skill_listed(&skill.name)
+                    || !monocode_core::skills::usable_by(skill, self.provider)
+                {
+                    continue;
+                }
+                // Claude reports its command files among its own commands after the first turn:
+                // list such a command once.
+                if skill.source == monocode_core::skills::COMMAND_SOURCE
+                    && self.native_commands.iter().any(|command| {
+                        command
+                            .invocation
+                            .trim_start_matches('/')
+                            .eq_ignore_ascii_case(skill.name.trim_start_matches('/'))
+                    })
+                {
                     continue;
                 }
                 if let Some(score) = composer::score(
@@ -1660,6 +1755,70 @@ mod tests {
         cx.run_until_parked();
         window
     }
+    /// A change seen while a load is in flight is not hidden behind that load's 30 second
+    /// freshness: the load is marked stale and a second one reads the new command.
+    #[gpui::test]
+    fn a_change_during_a_load_reads_again_when_the_load_finishes(cx: &mut TestAppContext) {
+        let project =
+            std::env::temp_dir().join(format!("monocode-completion-reload-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&project);
+        std::fs::create_dir_all(&project).unwrap();
+        let cwd = project.to_string_lossy().into_owned();
+        let window = cx.update(|cx| {
+            input::bind(cx);
+            bind(cx);
+            crate::popover::bind(cx);
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| {
+                    let input = cx.new(input::Input::new);
+                    let mut completion = Completion::new(input, cwd.clone(), cx);
+                    completion.no_catalog_watch = true;
+                    completion
+                })
+            })
+            .unwrap()
+        });
+        window
+            .update(cx, |v, w, cx| w.focus(&v.input.focus_handle(cx), cx))
+            .unwrap();
+        window
+            .update(cx, |view, _, cx| {
+                view.input
+                    .update(cx, |input, cx| input.set_text("/".into(), cx));
+            })
+            .unwrap();
+        // The input notifies the completion before the load starts on the executor.
+        cx.executor().run_until_parked();
+        window
+            .update(cx, |view, _, cx| {
+                if !view.loading {
+                    view.loaded = None;
+                    view.load(cx);
+                }
+                assert!(view.loading);
+                let commands = project.join(".claude/commands");
+                std::fs::create_dir_all(&commands).unwrap();
+                std::fs::write(commands.join("ship.md"), "Ship it\n").unwrap();
+                view.catalog_changed(cx);
+                assert!(view.reload_after_load, "the load in flight is marked stale");
+                assert!(view.loaded.is_none());
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, _| {
+                assert!(!view.loading);
+                assert!(!view.reload_after_load, "the second load ran");
+                assert!(view.loaded.is_some());
+                assert!(
+                    view.skills.iter().any(|s| s.name == "ship"),
+                    "{:?}",
+                    view.skills.iter().map(|s| &s.name).collect::<Vec<_>>()
+                );
+            })
+            .unwrap();
+        std::fs::remove_dir_all(&project).unwrap();
+    }
     #[gpui::test]
     fn bare_slash_prioritizes_local_modes_and_typing_filters_skills(cx: &mut TestAppContext) {
         let window = window(cx);
@@ -1755,6 +1914,66 @@ mod tests {
                     .map(|c| c.detail.as_str())
                     .collect();
                 assert_eq!(commit, ["My own commit flow"]);
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn claude_command_files_are_offered_only_in_a_claude_session(cx: &mut TestAppContext) {
+        use monocode_core::provider::{Kind, NativeCommand};
+        let command = |name: &str| DiscoveredSkill {
+            name: name.into(),
+            description: format!("{name} command"),
+            path: format!("/proj/.claude/commands/{name}.md"),
+            scope: "project".into(),
+            source: monocode_core::skills::COMMAND_SOURCE.into(),
+        };
+        let insertions = |view: &Completion| -> Vec<String> {
+            view.choices.iter().map(|c| c.insertion.clone()).collect()
+        };
+        let window = window(cx);
+        // A Codex session (the default here) neither lists `/ship` nor loses `/commit`.
+        window
+            .update(cx, |view, _, cx| {
+                assert_eq!(view.provider, Kind::Codex);
+                view.skills = vec![command("ship"), command("commit")];
+                assert!(!view.has_user_command("commit"));
+                view.input
+                    .update(cx, |input, cx| input.set_text("/".into(), cx));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, cx| {
+                let shown = insertions(view);
+                assert!(!shown.contains(&"/ship".to_owned()), "{shown:?}");
+                assert!(shown.contains(&"/commit".to_owned()), "{shown:?}");
+                assert!(view.choices.iter().all(|c| c.detail != "commit command"));
+                // In a Claude session the command files are offered and win over `/commit`.
+                view.provider = Kind::Claude;
+                assert!(view.has_user_command("commit"));
+                view.rank();
+                let shown = insertions(view);
+                assert_eq!(shown.iter().filter(|i| *i == "/ship").count(), 1);
+                // Once Claude reports `ship` among its own commands, it is still listed once.
+                view.set_native_commands(
+                    vec![NativeCommand {
+                        name: "ship".into(),
+                        description: "ship command".into(),
+                        invocation: "ship".into(),
+                        source: Kind::Claude,
+                        origin: None,
+                        aliases: Vec::new(),
+                        input_hint: None,
+                        subcommands: Vec::new(),
+                    }],
+                    cx,
+                );
+                let shown = insertions(view);
+                assert_eq!(
+                    shown.iter().filter(|i| *i == "/ship").count(),
+                    1,
+                    "{shown:?}"
+                );
             })
             .unwrap();
     }

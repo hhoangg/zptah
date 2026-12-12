@@ -51,8 +51,7 @@ pub enum Category {
     /// A `browser` command zptah does not know. Always asks, never granted.
     UnknownCommand,
     /// A click or drag at coordinates where the gate could not tell what is under the point.
-    /// Always asks, never granted by the conversation grant (only the narrow session grant of
-    /// `trust::session_grants` can cover repeats).
+    /// Always asks, never granted.
     BlindPointer,
 }
 

@@ -18,13 +18,11 @@ pub mod audit;
 pub mod grants;
 pub mod remote;
 pub mod rules;
-pub mod session_grants;
 
 use super::copy::{ActionDesc, CardFacts};
 use super::risk::decide::{
     decide, effective, is_risky_act, never_granted, Decision, DecisionInput,
 };
-use super::risk::signals::SiteCategory;
 use super::risk::signals::{
     domains_in_text, element_classification, gate_categories, host_of, names_site_by_bare_name,
     registrable_domain_of, ActionKind, ElementSignals, FormSignals, TaskContext,
@@ -35,9 +33,6 @@ use super::ALWAYS_BLOCKED_TOOLS;
 use grants::GrantBook;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
-use session_grants::{
-    offers_session, RunOrigin, SessionContext, SessionGrants, SessionKey, SessionOffer,
-};
 use std::collections::{BTreeMap, BTreeSet};
 
 // ---- Levels ----
@@ -449,9 +444,6 @@ pub enum Answer {
     AutoAllowed,
     /// "Allow in this conversation".
     AllowedTask,
-    /// "Always allow in this session": allowed now, and the offer's key is remembered in memory
-    /// ([`TrustState::commit_with_session`]). Never touches the grant book.
-    AllowedSession,
     Denied,
     Timeout,
 }
@@ -473,13 +465,6 @@ pub struct TrustState {
     /// The grant book read once, for a check that evaluates many actions in a row (a flow).
     /// While it is held, [`TrustState::evaluate`] uses it instead of reading the book again.
     grant_snapshot: Option<BTreeMap<String, BTreeSet<Category>>>,
-    /// "Always allow in this session" grants. Memory only, never stored, never shared.
-    session_grants: SessionGrants,
-    /// Where the current run came from. `None` until [`TrustState::begin_run_origin`] sets it:
-    /// an unset origin is not the user's own turn (the session box is not offered).
-    run_origin: Option<RunOrigin>,
-    /// The message that started the current run had text (an empty one is not typed by the user).
-    run_has_message: bool,
 }
 
 impl TrustState {
@@ -492,9 +477,6 @@ impl TrustState {
             read_tokens: BTreeMap::new(),
             injection: false,
             grant_snapshot: None,
-            session_grants: SessionGrants::default(),
-            run_origin: None,
-            run_has_message: false,
         }
     }
 
@@ -517,33 +499,14 @@ impl TrustState {
     /// A new run of the conversation starts with the user's message. Task domains, user
     /// references and named recipients last for the whole conversation (decision 3); the taint and
     /// injection flag are per run. Grants are not touched: they last across runs.
-    ///
-    /// This never marks the run as the user's own: the origin resets to unknown, so the session
-    /// box of spec 5.1 is not offered and no session grant is honored until the code that starts
-    /// the run calls [`TrustState::begin_run_origin`] (fail closed).
     pub fn begin_run(&mut self, user_message: &str) {
         self.read_tokens.clear();
         self.injection = false;
-        self.run_origin = None;
-        self.run_has_message = !user_message.trim().is_empty();
         // A run that was not started by a message the user typed (an automation, another Mono)
         // brings no words of the user's own.
         if !user_message.trim().is_empty() {
             self.note_user_message(user_message);
         }
-    }
-
-    /// [`TrustState::begin_run`], and records where the run came from. A run counts as the local
-    /// user's own turn (spec 5.1, condition 4) only when `origin` is [`RunOrigin::Local`] and the
-    /// message has text.
-    pub fn begin_run_origin(&mut self, user_message: &str, origin: RunOrigin) {
-        self.begin_run(user_message);
-        self.run_origin = Some(origin);
-    }
-
-    /// Whether the current run is the local user's own turn. False until the run origin is set.
-    pub fn run_is_local(&self) -> bool {
-        self.run_origin == Some(RunOrigin::Local) && self.run_has_message
     }
 
     /// Whether this run read a page of a domain other than `site` (the tab's registrable domain):
@@ -552,48 +515,6 @@ impl TrustState {
     /// empty `site` counts every read as foreign.
     pub fn has_foreign_reads(&self, site: &str) -> bool {
         self.read_tokens.values().any(|from| from != site)
-    }
-
-    /// The facts [`offers_session`] reads, computed now.
-    pub fn session_context(&self, site: &str, site_kind: Option<SiteCategory>) -> SessionContext {
-        SessionContext {
-            injection_flagged: self.injection,
-            foreign_read: self.has_foreign_reads(site),
-            run_origin_local: self.run_is_local(),
-            site_kind,
-        }
-    }
-
-    /// Whether a card of this evaluation carries "Always allow in this session" for `key`.
-    pub fn offers_session_for(
-        &self,
-        key: &SessionKey,
-        ev: &Evaluation,
-        site_kind: Option<SiteCategory>,
-    ) -> bool {
-        offers_session(key.class, ev, &self.session_context(&key.site, site_kind))
-    }
-
-    /// Whether a live session grant answers this call: the key is held and conditions 2 to 4 of
-    /// spec 5.1 hold now (a grant is ignored while an injection is flagged or a foreign read
-    /// exists). The caller must have run the address checks first and records a hit as
-    /// `AuditDecision::SessionGrant`.
-    pub fn session_grant_covers(
-        &self,
-        key: &SessionKey,
-        ev: &Evaluation,
-        site_kind: Option<SiteCategory>,
-    ) -> bool {
-        self.session_grants.contains(key) && self.offers_session_for(key, ev, site_kind)
-    }
-
-    pub fn session_grants(&self) -> &SessionGrants {
-        &self.session_grants
-    }
-
-    /// Ends every session grant (Stop calls this).
-    pub fn clear_session_grants(&mut self) {
-        self.session_grants.clear();
     }
 
     /// A message the user typed: its domains become task domains.
@@ -938,27 +859,6 @@ impl TrustState {
     /// Applies the user's answer to an evaluation: "Allow in this conversation" records a grant (never for payment or credential entry, never for a tier K tool). Returns
     /// the categories granted.
     pub fn commit(&mut self, evaluation: &Evaluation, answer: Answer) -> BTreeSet<Category> {
-        self.commit_with_session(evaluation, answer, None)
-    }
-
-    /// [`TrustState::commit`] for a card that may have carried the session box: `Answer::AllowedSession`
-    /// records `offer`'s key in the session grants and nothing else (never the grant book, never
-    /// the store). With no offer, or when the conditions of spec 5.1 no longer hold, it records
-    /// nothing and the answer acts as "allow once".
-    pub fn commit_with_session(
-        &mut self,
-        evaluation: &Evaluation,
-        answer: Answer,
-        offer: Option<&SessionOffer>,
-    ) -> BTreeSet<Category> {
-        if answer == Answer::AllowedSession {
-            if let Some(offer) = offer {
-                if self.offers_session_for(&offer.key, evaluation, None) {
-                    self.session_grants.grant(offer.key.clone());
-                }
-            }
-            return BTreeSet::new();
-        }
         if !matches!(answer, Answer::AllowedOnce | Answer::AllowedTask) {
             return BTreeSet::new();
         }
@@ -978,16 +878,12 @@ impl TrustState {
     /// it end in every conversation.
     pub fn take_back(&mut self, site: &str) {
         self.grants.end_site_everywhere(site);
-        self.session_grants.clear();
     }
 
     /// The conversation closed or was cleared: every grant of it ends, and so does the memory of
     /// what the user approved.
     pub fn end_conversation(&mut self) {
         self.grants.end_conversation();
-        self.session_grants.clear();
-        self.run_origin = None;
-        self.run_has_message = false;
         self.task_domains.clear();
         self.user_messages.clear();
         self.user_message_ms.clear();
