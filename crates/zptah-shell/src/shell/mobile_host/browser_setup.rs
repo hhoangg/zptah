@@ -46,7 +46,6 @@ impl Shell {
             return request.reply(Err("Mono is no longer available".into()));
         };
         let grant = Grant {
-            setup_allowed: policy::flags().remote_browser_setup,
             ticket: request.device.kind == DeviceKind::Web
                 && request.params[TICKET_VERIFIED].as_bool() == Some(true),
         };
@@ -54,18 +53,7 @@ impl Shell {
         let result = monos.update(cx, |monos, cx| {
             monos.mobile_browser_update(&id, &request.params, grant, &device_name, cx)
         });
-        let fingerprint = self
-            .mobile
-            .host
-            .as_ref()
-            .and_then(|host| {
-                host.status()
-                    .devices
-                    .into_iter()
-                    .find(|device| device.id == request.device.id)
-            })
-            .map(|device| device.fingerprint)
-            .unwrap_or_default();
+        let fingerprint = self.mobile_device_fingerprint(&request.device.id);
         let changed = match result {
             Ok(changed) => changed,
             Err(refusal) => {
@@ -112,5 +100,46 @@ impl Shell {
         }
         let reply = monos.read(cx).mobile_browser_settings(&id);
         request.reply(reply.map_err(Failure::from));
+    }
+
+    /// A web device set a Mono's chat to Full access (its passkey ticket verified and the warning
+    /// confirmed): an audit row and a notice for the person at this computer.
+    pub(super) fn announce_mono_full_access(
+        &mut self,
+        device: &DeviceContext,
+        mono: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let device_name = self.mobile_device_name(&device.id);
+        let fingerprint = self.mobile_device_fingerprint(&device.id);
+        audit::record_lifecycle(
+            audit::Lifecycle::MonoAccessChanged,
+            &device.id,
+            &fingerprint,
+            device.kind.into(),
+            Some(&format!("mono={mono} access=full-access")),
+        );
+        let name = self
+            .monos
+            .as_ref()
+            .and_then(|monos| monos.read(cx).roster.get(mono).map(|m| m.label()))
+            .unwrap_or_else(|| "a Mono".to_owned());
+        self.remote_notice(
+            "monocode-remote-mono-access",
+            "Remote permission change",
+            &format!("{name} was set to Full access from {device_name}."),
+            cx,
+        );
+        self.publish_mobile_catalog(cx);
+    }
+
+    /// The fingerprint of a paired device, for the audit log (empty when it is gone).
+    fn mobile_device_fingerprint(&self, id: &str) -> String {
+        self.mobile
+            .host
+            .as_ref()
+            .and_then(|host| host.status().devices.into_iter().find(|d| d.id == id))
+            .map(|device| device.fingerprint)
+            .unwrap_or_default()
     }
 }

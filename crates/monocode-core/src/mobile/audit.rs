@@ -222,6 +222,8 @@ pub enum Lifecycle {
     MonoBrowserTicketRefused,
     /// A remote device changed a Mono's browser settings; the detail says what (no path or secret).
     MonoBrowserChanged,
+    /// A web device set a Mono's chat to Full access (passkey ticket verified, warning confirmed).
+    MonoAccessChanged,
     /// A device changed a Mono's heartbeat or its switch for messages from other Monos. The
     /// detail names the setting and its new value (`mono=<id> acceptPeerMessages=false`), never
     /// content.
@@ -250,6 +252,7 @@ impl Lifecycle {
             Lifecycle::MonoResetTicketRefused => "mono_reset_ticket_refused",
             Lifecycle::MonoBrowserTicketRefused => "mono_browser_ticket_refused",
             Lifecycle::MonoBrowserChanged => "mono_browser_changed",
+            Lifecycle::MonoAccessChanged => "mono_access_changed",
             Lifecycle::MonoSettingChange => "mono_setting_change",
         }
     }

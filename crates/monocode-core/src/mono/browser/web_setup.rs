@@ -7,10 +7,11 @@
 //! * **Lowering** (turn the browser off, a lower trust level, a new blocked origin, a narrower
 //!   allowed list) needs only Control: it is the remote kill-switch.
 //! * **Raising** (turn it on, choose or change the Ardia profile, a higher trust level, remove a
-//!   blocked origin, add an allowed origin or empty the allowed list) also needs the desktop's
-//!   "Allow browser setup from the web" toggle AND a fresh passkey ticket the host has verified
-//!   with the web server ([`TICKET_VERIFIED`]). Full auto also needs the device to say the user
-//!   confirmed [`BrowserLevel::FULL_AUTO_WARNING`].
+//!   blocked origin, add an allowed origin or empty the allowed list) also needs a fresh passkey
+//!   ticket the host has verified with the web server ([`TICKET_VERIFIED`]), so only a web device
+//!   can raise. No desktop opt-in is needed (the user's decision of 2026-12-12: a Mono is set up
+//!   from the phone alone). Full auto also needs the device to say the user confirmed
+//!   [`BrowserLevel::FULL_AUTO_WARNING`]. Every change is audited and shown on the desktop.
 //!
 //! A profile is named by id only and must be one the desktop already knows; a path never is.
 //! Every key not listed in [`PARAM_KEYS`] is refused.
@@ -65,8 +66,6 @@ pub struct Change {
 /// What the caller holds when the change is decided.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Grant {
-    /// The desktop's "Allow browser setup from the web".
-    pub setup_allowed: bool,
     /// The host verified a fresh passkey ticket for this Mono.
     pub ticket: bool,
 }
@@ -78,8 +77,6 @@ pub enum Refusal {
     Invalid(&'static str),
     /// The profile id is not one the desktop knows.
     UnknownProfile,
-    /// A raise while "Allow browser setup from the web" is off.
-    SetupOff,
     /// A raise without a verified passkey ticket.
     TicketRequired,
     /// Full auto without the user confirming the warning.
@@ -93,7 +90,6 @@ impl Refusal {
         match self {
             Refusal::Invalid(_) => None,
             Refusal::UnknownProfile => Some(Code::NotFound),
-            Refusal::SetupOff => Some(Code::Disabled),
             Refusal::TicketRequired => Some(Code::FreshRequired),
             Refusal::FullAutoUnconfirmed => Some(Code::Forbidden),
         }
@@ -104,7 +100,6 @@ impl Refusal {
         match self {
             Refusal::Invalid(text) => text,
             Refusal::UnknownProfile => "Choose a browser profile the computer knows",
-            Refusal::SetupOff => "Turn on \"Allow browser setup from the web\" on the computer",
             Refusal::TicketRequired => "Confirm with your passkey again",
             Refusal::FullAutoUnconfirmed => "Confirm the Full auto warning first",
         }
@@ -275,13 +270,8 @@ pub fn apply(
             return Err(Refusal::Invalid("Too many sites in the list"));
         }
     }
-    if !raises(before, &after).is_empty() {
-        if !grant.setup_allowed {
-            return Err(Refusal::SetupOff);
-        }
-        if !grant.ticket {
-            return Err(Refusal::TicketRequired);
-        }
+    if !raises(before, &after).is_empty() && !grant.ticket {
+        return Err(Refusal::TicketRequired);
     }
     if after.trust == BrowserLevel::FullAuto
         && before.trust != BrowserLevel::FullAuto
