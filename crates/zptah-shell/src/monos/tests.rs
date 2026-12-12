@@ -1534,6 +1534,31 @@ fn a_summary_handoff_from_a_mono_chat_reaches_the_shell(cx: &mut TestAppContext)
     assert_eq!(got.borrow().as_deref(), Some("claude"));
 }
 #[gpui::test]
+fn compact_now_in_a_mono_chat_asks_for_a_checkpoint_first(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    let chat = visual.update(|_, cx| s.manager.read(cx).chat().unwrap());
+    chat.update(visual, |_, cx| {
+        cx.emit(crate::conversation::CompactRequested)
+    });
+    visual.run_until_parked();
+    let asked = visual.update(|_, cx| {
+        s.manager
+            .read(cx)
+            .roster
+            .get(&s.id)
+            .unwrap()
+            .outbox
+            .iter()
+            .any(|message| message.text.starts_with("[Checkpoint]"))
+    });
+    assert!(
+        asked,
+        "the Mono is asked for its checkpoint before the compaction"
+    );
+}
+#[gpui::test]
 fn chat_composer_matches_the_session_box_and_opens_the_model_list(cx: &mut TestAppContext) {
     let s = setup(cx);
     cx.update(|cx| cx.set_reduce_motion(true));

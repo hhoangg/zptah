@@ -97,6 +97,18 @@ pub fn section(text: &str) -> String {
     )
 }
 
+/// What the app saw of the conversation's size since the last look.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// Nothing to do.
+    Idle,
+    /// It climbed to [`TRIGGER_RATIO`]: ask the Mono for a checkpoint.
+    Ask,
+    /// It fell below [`REARM_RATIO`] after a checkpoint was asked for: it was compacted (or
+    /// reset), so the app checks that the checkpoint was written.
+    Fell,
+}
+
 /// When to ask for a checkpoint: once each time the conversation climbs to
 /// [`TRIGGER_RATIO`] of its compact threshold, and again only after it fell back below
 /// [`REARM_RATIO`] (a compaction, a reset or a new provider session).
@@ -105,21 +117,72 @@ pub struct Trigger {
     asked: bool,
 }
 impl Trigger {
-    /// Sees the current meter; true once per crossing. An unknown meter (no window yet)
-    /// asks for nothing and changes nothing.
-    pub fn observe(&mut self, meter: Option<Meter>) -> bool {
+    /// Sees the current meter. An unknown meter (no window yet) changes nothing.
+    pub fn step(&mut self, meter: Option<Meter>) -> Step {
         let Some(meter) = meter.filter(|m| m.threshold > 0) else {
-            return false;
+            return Step::Idle;
         };
         let ratio = meter.ratio();
         if ratio < REARM_RATIO {
-            self.asked = false;
-        } else if ratio >= TRIGGER_RATIO && !self.asked {
-            self.asked = true;
-            return true;
+            return if std::mem::take(&mut self.asked) {
+                Step::Fell
+            } else {
+                Step::Idle
+            };
         }
-        false
+        if ratio >= TRIGGER_RATIO && !self.asked {
+            self.asked = true;
+            return Step::Ask;
+        }
+        Step::Idle
     }
+    /// True once per crossing, see [`Trigger::step`].
+    pub fn observe(&mut self, meter: Option<Meter>) -> bool {
+        self.step(meter) == Step::Ask
+    }
+    /// A checkpoint was asked for another way (a manual compaction), so the climb to the
+    /// threshold must not ask again.
+    pub fn mark_asked(&mut self) {
+        self.asked = true;
+    }
+}
+
+/// The heading of the part of the file the app wrote itself, not the Mono.
+pub const AUTO_HEADING: &str = "## Auto (unverified)";
+
+/// The file's text with `brief` (a mechanical summary of the conversation: the user's
+/// requests, the last report, edited files) kept under [`AUTO_HEADING`], for a compaction that
+/// came before the Mono wrote its checkpoint. An earlier auto part is replaced. The Mono's own
+/// part is kept whole and the brief is cut to what fits. None when there is no brief.
+pub fn with_fallback(existing: &str, brief: &str) -> Option<String> {
+    let brief = brief.trim();
+    if brief.is_empty() {
+        return None;
+    }
+    let own = match existing.find(AUTO_HEADING) {
+        Some(at) => &existing[..at],
+        None => existing,
+    }
+    .trim();
+    let lead = if own.is_empty() {
+        String::new()
+    } else {
+        format!("{own}\n\n")
+    };
+    // Room for the heading, the newlines and masking that lengthens a line.
+    let room = MAX_BYTES
+        .saturating_sub(lead.len() + AUTO_HEADING.len() + 64)
+        .min(brief.len());
+    if room == 0 {
+        return None;
+    }
+    let mut end = room;
+    while !brief.is_char_boundary(end) {
+        end -= 1;
+    }
+    prepare(&format!("{lead}{AUTO_HEADING}\n{}", &brief[..end]))
+        .ok()
+        .filter(|text| !text.is_empty())
 }
 
 /// How many compactions the transcript shows as finished. A turn that sees more than the
@@ -350,6 +413,60 @@ mod tests {
         assert_eq!(
             receipt(None, "h", "r", 0),
             serde_json::json!({"provider":null,"hash":"h","rules":"r"}).to_string()
+        );
+    }
+
+    #[test]
+    fn falling_back_after_an_ask_is_reported_once() {
+        let mut trigger = Trigger::default();
+        assert_eq!(trigger.step(meter(100_000)), Step::Idle);
+        assert_eq!(trigger.step(meter(380_000)), Step::Ask);
+        assert_eq!(trigger.step(meter(390_000)), Step::Idle);
+        assert_eq!(trigger.step(meter(30_000)), Step::Fell);
+        assert_eq!(trigger.step(meter(30_000)), Step::Idle);
+        assert_eq!(trigger.step(None), Step::Idle);
+    }
+
+    #[test]
+    fn a_manual_ask_stops_the_climb_from_asking_again() {
+        let mut trigger = Trigger::default();
+        trigger.mark_asked();
+        assert_eq!(trigger.step(meter(380_000)), Step::Idle);
+        assert_eq!(trigger.step(meter(30_000)), Step::Fell);
+    }
+
+    #[test]
+    fn the_fallback_keeps_the_monos_part_and_replaces_an_earlier_auto_part() {
+        let first = with_fallback("## Open work\n- fix login\n", "User: first brief").unwrap();
+        assert_eq!(
+            first,
+            "## Open work\n- fix login\n\n## Auto (unverified)\nUser: first brief\n"
+        );
+        let second = with_fallback(&first, "User: second brief").unwrap();
+        assert_eq!(
+            second,
+            "## Open work\n- fix login\n\n## Auto (unverified)\nUser: second brief\n"
+        );
+        assert_eq!(
+            with_fallback("", "User: only brief").unwrap(),
+            "## Auto (unverified)\nUser: only brief\n"
+        );
+        assert_eq!(with_fallback("## Open work\n- x\n", "  \n"), None);
+    }
+
+    #[test]
+    fn the_fallback_is_cut_to_fit_and_masks_secrets() {
+        let own = "x".repeat(MAX_BYTES - 200);
+        let fitted = with_fallback(&own, &"y".repeat(5_000)).unwrap();
+        assert!(fitted.len() <= MAX_BYTES);
+        assert!(fitted.starts_with(&own));
+        let no_room = with_fallback(&"x".repeat(MAX_BYTES - 10), "User: brief");
+        assert_eq!(no_room, None);
+        let fake = format!("sk-{}", "a1b2".repeat(6));
+        let masked = with_fallback("", &format!("User: key {fake} password: hunter2")).unwrap();
+        assert!(
+            !masked.contains(&fake) && !masked.contains("hunter2"),
+            "{masked}"
         );
     }
 }

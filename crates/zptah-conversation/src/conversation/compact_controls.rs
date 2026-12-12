@@ -82,6 +82,10 @@ impl Conversation {
             settings: self.settings.clone(),
         });
     }
+    /// Compacts the context now, with the checks of the `/compact` command.
+    pub fn compact_now(&mut self, cx: &mut Context<Self>) {
+        self.compact_context(cx);
+    }
     /// Saves a choice of compact window for this conversation; it applies on the next turn.
     fn choose_compact_window(&mut self, choice: Option<CompactWindow>, cx: &mut Context<Self>) {
         if self.settings.compact_window == choice {
@@ -344,7 +348,19 @@ impl Conversation {
                             |this, _, _, cx| {
                                 if this.compact_unavailable().is_none() {
                                     this.context_open = false;
-                                    this.compact_context(cx);
+                                    // A Mono writes its checkpoint first (the manager asks, then
+                                    // calls `compact_now`); the Chief and sessions compact now.
+                                    if this
+                                        .settings
+                                        .mono
+                                        .as_ref()
+                                        .is_some_and(|mono| !mono.is_chief())
+                                    {
+                                        cx.emit(CompactRequested);
+                                    } else {
+                                        this.compact_context(cx);
+                                    }
+                                    cx.notify();
                                 }
                             },
                         )),

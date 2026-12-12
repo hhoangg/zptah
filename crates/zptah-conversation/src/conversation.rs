@@ -158,6 +158,9 @@ struct OpenMenu {
 }
 use response_menu::ResponseMenu;
 pub struct SessionChanged;
+/// The user pressed Compact now in a Mono's chat. The Monos manager first asks the Mono for a
+/// checkpoint, then compacts (`Conversation::compact_now`).
+pub struct CompactRequested;
 /// A new checkout received its generated branch name.
 pub struct WorktreeRenamed {
     pub path: String,
@@ -1946,6 +1949,7 @@ impl Conversation {
 }
 
 impl EventEmitter<SessionChanged> for Conversation {}
+impl EventEmitter<CompactRequested> for Conversation {}
 impl EventEmitter<crate::cloud_start_view::CloudStartAction> for Conversation {}
 impl EventEmitter<WorktreeRenamed> for Conversation {}
 impl EventEmitter<ChooseFolder> for Conversation {}
