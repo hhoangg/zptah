@@ -1555,6 +1555,12 @@ fn an_ordinary_form_sent_again_runs_at_full_auto_and_asks_at_act() {
         "https://search.example/results?q=shoes",
         "https://news.example/comments",
         "https://shop.example/account/profile",
+        // A file extension or a compound name is split into words, and only whole words match.
+        "https://forum.example/search.php",
+        "https://blog.example/comment.php",
+        "https://forum.example/posting.php?mode=reply&f=2",
+        "https://news.example/facebook-comments",
+        "https://search.example/results?q=buy+shoes",
     ] {
         let (ev, facts) = resubmit(url);
         assert_eq!(ev.categories, set(&[Category::Unclear]), "{url}");
@@ -1617,6 +1623,47 @@ fn a_form_sent_again_on_an_order_payment_or_security_page_still_asks_at_full_aut
         (
             "https://vietcombank.com.vn/transfer",
             Category::SensitiveSite,
+        ),
+        // A segment with a file extension or a compound name.
+        ("https://shop.example/checkout.php", Category::Payment),
+        ("https://shop.example/cart.php", Category::Payment),
+        ("https://shop.example/order.aspx", Category::Payment),
+        ("https://shop.example/payment.do", Category::Payment),
+        (
+            "https://shop.example/checkout_process.php",
+            Category::Payment,
+        ),
+        (
+            "https://shop.example/checkout_confirmation.php",
+            Category::Payment,
+        ),
+        ("https://shop.example/order_confirm", Category::Payment),
+        ("https://shop.example/placeorder", Category::Payment),
+        ("https://shop.example/PlaceOrder.aspx", Category::Payment),
+        (
+            "https://travel.example/booking_complete.html",
+            Category::Payment,
+        ),
+        (
+            "https://shop.example/index.php?route=checkout_confirm",
+            Category::Payment,
+        ),
+        (
+            "https://site.example/change_password.php",
+            Category::AccountSecurity,
+        ),
+        (
+            "https://site.example/user/doi_mat_khau.html",
+            Category::AccountSecurity,
+        ),
+        // A percent-encoded Vietnamese path with diacritics.
+        (
+            "https://shop.vn/%C4%91%E1%BA%B7t-h%C3%A0ng/x%C3%A1c-nh%E1%BA%ADn",
+            Category::Payment,
+        ),
+        (
+            "https://shop.vn/%C4%91%E1%BB%95i-m%E1%BA%ADt-kh%E1%BA%A9u",
+            Category::AccountSecurity,
         ),
     ] {
         let (ev, facts) = resubmit(url);

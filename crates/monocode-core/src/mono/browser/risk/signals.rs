@@ -225,16 +225,83 @@ pub fn site_category(url: &str) -> Option<SiteCategory> {
     sites().category_of_host(&host_of(url)?)
 }
 
-/// Whether a URL path has a checkout segment (`/checkout`, `/cart/checkout`, `/thanh-toan`).
+/// Whether a URL path has a checkout segment (`/checkout`, `/cart/checkout`, `/thanh-toan`,
+/// `/checkout.php`, `/checkout_process`).
 pub fn is_checkout_path(url: &str) -> bool {
     let Ok(parsed) = url::Url::parse(url) else {
         return false;
     };
     let s = sites();
-    parsed.path_segments().is_some_and(|mut segs| {
-        segs.any(|seg| {
-            let seg = seg.to_lowercase();
-            s.checkout_segments.contains(&seg)
+    parsed
+        .path_segments()
+        .is_some_and(|mut segs| segs.any(|seg| segment_matches(seg, &s.checkout_segments)))
+}
+
+/// The longest run of words of a URL segment compared with a list entry (`doi-mat-khau`).
+const MAX_SEGMENT_RUN: usize = 4;
+
+/// Decodes `%XX` escapes of a URL segment; an invalid escape is kept as written.
+fn percent_decode(seg: &str) -> String {
+    let bytes = seg.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && bytes[i + 1].is_ascii_hexdigit()
+            && bytes[i + 2].is_ascii_hexdigit()
+        {
+            if let Ok(b) = u8::from_str_radix(&seg[i + 1..i + 3], 16) {
+                out.push(b);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The words of a URL path segment or query part: percent-decoded, lowercased, Vietnamese
+/// diacritics folded, split at every non-word character (`-`, `_`, `.`), so `checkout.php`,
+/// `checkout_process`, `order_confirm` and `/%C4%91%E1%BA%B7t-h%C3%A0ng` give their words.
+fn segment_words(seg: &str) -> Vec<String> {
+    normalize(&percent_decode(seg))
+        .segments
+        .into_iter()
+        .flatten()
+        .map(|w| w.plain.to_lowercase())
+        .collect()
+}
+
+/// Whether a whole URL path segment, without a trailing file extension, is an entry of `list`
+/// (`checkout.php`, `Thanh_Toan.html`, `%C4%91%E1%BA%B7t-h%C3%A0ng`). Unlike
+/// [`segment_matches`], a compound name (`thanh-toan-hoa-don`) is not taken for its first words:
+/// the menu-link exemption (F8) keeps exempting such pages.
+pub fn segment_is(seg: &str, list: &[String]) -> bool {
+    let mut words = segment_words(seg);
+    if words.len() > 1 {
+        if let Some((_, ext)) = seg.rsplit_once('.') {
+            if (1..=5).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric()) {
+                words.pop();
+            }
+        }
+    }
+    let whole = words.concat();
+    !whole.is_empty() && list.iter().any(|entry| entry.replace('-', "") == whole)
+}
+
+/// Whether a URL path segment or query part names an entry of `list`: some run of its words,
+/// joined, equals an entry with its dashes dropped. `checkout.php`, `checkout_process.php`,
+/// `placeorder`, `change_password.php` and `đặt-hàng` match; `search.php` and `facebook` do
+/// not, because a word is only ever compared whole.
+pub fn segment_matches(seg: &str, list: &[String]) -> bool {
+    let words = segment_words(seg);
+    (0..words.len()).any(|start| {
+        (start + 1..=(start + MAX_SEGMENT_RUN).min(words.len())).any(|end| {
+            let run = words[start..end].concat();
+            list.iter().any(|entry| entry.replace('-', "") == run)
         })
     })
 }
@@ -261,41 +328,44 @@ pub fn resubmit_risk(url: &str) -> BTreeSet<Category> {
         return out;
     };
     let s = sites();
+    // Every path segment, and every key and value of the query split at `/` (query-routed shops
+    // put the page there: `index.php?route=checkout/confirm`, `?action=pay`), as written.
     let mut segments: Vec<String> = parsed
         .path_segments()
         .into_iter()
         .flatten()
-        .map(|seg| seg.to_lowercase())
         .filter(|seg| !seg.is_empty())
+        .map(str::to_owned)
         .collect();
-    // Query-routed shops and apps put the page in the query (`index.php?route=checkout/confirm`,
-    // `?action=pay`): every key and value, split at `/`, is looked at like a path segment.
-    let query: Vec<String> = parsed
-        .query_pairs()
-        .flat_map(|(k, v)| {
-            [k.into_owned(), v.into_owned()]
-                .into_iter()
-                .flat_map(|part| {
-                    part.split('/')
-                        .map(|p| p.trim().to_lowercase())
-                        .filter(|p| !p.is_empty())
-                        .collect::<Vec<_>>()
-                })
+    segments.extend(parsed.query_pairs().flat_map(|(k, v)| {
+        [k.into_owned(), v.into_owned()]
+            .into_iter()
+            .flat_map(|part| {
+                part.split('/')
+                    .map(|p| p.trim().to_owned())
+                    .filter(|p| !p.is_empty())
+                    .collect::<Vec<_>>()
+            })
+    }));
+    // A part with spaces is free text the user typed (`?q=buy shoes`), not a route: only the
+    // whole of it is compared, so an ordinary search is not taken for an order.
+    let has = |list: &[String]| {
+        segments.iter().any(|seg| {
+            if seg.chars().any(char::is_whitespace) {
+                list.contains(&seg.to_lowercase())
+            } else {
+                segment_matches(seg, list)
+            }
         })
-        .collect();
-    if query.iter().any(|q| s.checkout_segments.contains(q)) {
-        out.insert(Category::Payment);
-    }
-    segments.extend(query);
-    let has = |list: &[String]| segments.iter().any(|seg| list.contains(seg));
-    if has(&s.order_segments) {
+    };
+    if has(&s.checkout_segments) || has(&s.order_segments) {
         out.insert(Category::Payment);
     }
     if has(&s.account_security_segments) {
         out.insert(Category::AccountSecurity);
     }
     for seg in &segments {
-        let words = seg.replace(['-', '_', '.'], " ");
+        let words = segment_words(seg).join(" ");
         for c in lexicon().text_categories(&words, false, true) {
             if matches!(c, Category::Payment | Category::AccountSecurity) {
                 out.insert(c);

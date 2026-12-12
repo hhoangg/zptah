@@ -664,8 +664,8 @@ impl Lexicon {
         let s = sites();
         !target.path_segments().is_some_and(|mut segs| {
             segs.any(|seg| {
-                let seg = seg.to_lowercase();
-                s.checkout_segments.contains(&seg) || s.action_segments.contains(&seg)
+                super::signals::segment_is(seg, &s.checkout_segments)
+                    || super::signals::segment_is(seg, &s.action_segments)
             })
         })
     }
