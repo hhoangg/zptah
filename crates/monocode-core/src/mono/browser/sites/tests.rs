@@ -227,6 +227,45 @@ fn values_are_percent_encoded_into_addresses_and_url_args_must_be_on_an_origin()
 }
 
 #[test]
+fn a_url_argument_may_only_start_an_address_and_is_never_put_into_a_query() {
+    let in_query = with(
+        "type = \"string\"\npattern = '[a-z ]{1,20}'",
+        "type = \"url\"",
+    )
+    .replace(
+        "url = \"https://api.demo.example/search?q={query}&n={limit}\"",
+        "url = \"https://api.demo.example/search?q={query}\"",
+    );
+    let err = Adapter::load(&in_query).unwrap_err();
+    assert!(err.contains("may only start the address"), "{err}");
+    // The expansion encodes it anyway if one ever reaches it.
+    let a = Adapter::load(
+        &with(
+            "type = \"string\"\npattern = '[a-z ]{1,20}'",
+            "type = \"url\"",
+        )
+        .replace(
+            "url = \"https://api.demo.example/search?q={query}&n={limit}\"",
+            "url = \"{query}\"",
+        ),
+    )
+    .unwrap();
+    let mut args = BTreeMap::new();
+    args.insert(
+        "query".to_owned(),
+        "https://api.demo.example/a?b=1&c=2".to_owned(),
+    );
+    assert_eq!(
+        a.expand("{query}", &args, 1),
+        "https://api.demo.example/a?b=1&c=2"
+    );
+    assert_eq!(
+        a.expand("https://api.demo.example/s?q={query}", &args, 1),
+        "https://api.demo.example/s?q=https%3A%2F%2Fapi.demo.example%2Fa%3Fb%3D1%26c%3D2"
+    );
+}
+
+#[test]
 fn a_raw_slash_argument_refuses_dot_segments() {
     let text = with(
         "pattern = '[a-z ]{1,20}'",

@@ -1,5 +1,5 @@
 //! Settings > Browser > Site adapters: the page for structured site reads (`site_read`, see
-//! `docs/browser/site-read.md`). It has the public channels (GitHub with `gh`, YouTube with `yt-dlp`, Hacker News, arXiv), the bundled adapters
+//! `docs/browser/site-read.md`). It has the public channels (GitHub through its anonymous API, YouTube with `yt-dlp`, Hacker News, arXiv, and more), the bundled adapters
 //! with an on/off switch, their health and a Check button, and the defaults an adapter runs with.
 //!
 //! One component draws both pages ([`Monos::site_sections`]), told which [`SiteScope`] it edits:
@@ -70,7 +70,7 @@ pub(super) struct SitesPane {
 /// What the pages keep between frames.
 #[derive(Default)]
 pub struct SitesUi {
-    /// `gh` and `yt-dlp` on this computer; none until the first answer arrives.
+    /// `yt-dlp` on this computer; none until the first answer arrives.
     pub(super) tools: Option<ToolStatus>,
     /// The commands whose check is running.
     pub(super) checking: BTreeSet<String>,
@@ -134,12 +134,9 @@ fn short(text: &str) -> String {
 /// The text under a channel: what is installed and what runs.
 fn channel_note(site: &str, tools: Option<&ToolStatus>) -> String {
     match (site, tools) {
-        ("github", None) | ("youtube", None) => "Looking for the tool...".into(),
-        ("github", Some(t)) if t.gh => {
-            "gh is installed: reads use its login, and the token never reaches the Mono.".into()
-        }
-        ("github", Some(_)) => {
-            "gh is not installed: reads use GitHub's anonymous API (60 an hour).".into()
+        ("youtube", None) => "Looking for the tool...".into(),
+        ("github", _) => {
+            "Reads GitHub's public API with no login (60 an hour). Private repositories are never read.".into()
         }
         ("youtube", Some(t)) => {
             let pinned = monocode_core::mono::browser::sites::channels::YTDLP_VERSION;
@@ -345,7 +342,7 @@ impl Monos {
         });
     }
 
-    /// Reads which of `gh` and `yt-dlp` are installed, on a worker.
+    /// Reads whether `yt-dlp` is installed, on a worker.
     pub(super) fn browser_sites_refresh(&mut self, cx: &mut Context<Self>) {
         let ops = self.browser_ui.ops.clone();
         cx.spawn(async move |this, cx| {

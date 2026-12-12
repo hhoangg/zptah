@@ -23,7 +23,7 @@ pub const GLOBAL_KEY: &str = "browser-site-rules";
 /// the page shows. A channel off means no read of that site goes out without a browser; its
 /// browser channel, when the adapter has one, still runs.
 pub const CHANNELS: [(&str, &str); 14] = [
-    ("github", "GitHub (gh)"),
+    ("github", "GitHub"),
     ("youtube", "YouTube (yt-dlp)"),
     ("hn", "Hacker News"),
     ("arxiv", "arXiv"),
@@ -403,11 +403,10 @@ pub enum YtDlp {
     Other(String),
 }
 
-/// Whether `gh` and `yt-dlp` are installed here (runs `yt-dlp --version`, so call it off the
-/// render thread).
+/// Whether `yt-dlp` is installed here (runs `yt-dlp --version`, so call it off the render
+/// thread).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolStatus {
-    pub gh: bool,
     pub ytdlp: YtDlp,
 }
 
@@ -441,10 +440,7 @@ pub fn tool_status(tools: &dyn Tools) -> ToolStatus {
             }
         }
     };
-    ToolStatus {
-        gh: tools.find("gh").is_some(),
-        ytdlp,
-    }
+    ToolStatus { ytdlp }
 }
 
 /// [`tool_status`] of this computer.
