@@ -12,7 +12,7 @@ use super::tests::*;
 use super::upstream::flow_model::{self as model, StepKind};
 use super::upstream::*;
 use crate::mono::browser::copy::{ActionDesc, Lang};
-use crate::mono::browser::gate::{Gate, Origins, Policy, Verdict};
+use crate::mono::browser::gate::{Gate, Origins, Policy, Upstream, Verdict};
 use crate::mono::browser::risk::Category;
 use crate::mono::browser::trust::approval::UserAnswer;
 use crate::mono::browser::BrowserLevel;
@@ -1479,35 +1479,52 @@ fn flow_save_needs_steps_says_when_it_replaces_and_reports_a_refusal() {
 }
 
 #[test]
-fn flow_save_asks_at_full_auto_and_a_denied_card_saves_nothing() {
-    // Saving writes into the flow store the user shares: the level never answers it.
+fn flow_save_runs_unasked_at_full_auto_is_logged_and_still_asks_at_act() {
+    // Full auto approves the save itself: no card, and the audit row says the level approved it.
     let a = flow_act_with(BrowserLevel::FullAuto, no_limits(), quiet_flow());
     recorded_steps(&a);
     a.answer(Some(UserAnswer::Deny));
     let (error, text) = a.call("flow_save", json!({"name": "my-flow"}));
+    assert!(!error, "{text}");
+    assert!(a.cards().is_empty(), "Full auto shows no card for a save");
+    assert_eq!(a.r.runner.lock().flow_saves.len(), 1);
+    let row = a.rows_of("flow_save").last().unwrap().clone();
+    assert_eq!(row.decision, "full_auto");
+    assert_eq!(row.reason, "Full auto approved the save");
+    // Ardia's own refusal (a flow with uploads, file paths or masked secrets) still stops it.
+    a.r.runner.lock().flow_save_refused = Some("the flow uses a file".into());
+    let (error, text) = a.call("flow_save", json!({"name": "other-flow"}));
+    assert!(error && text.contains("did not save"), "{text}");
+    assert!(a.cards().is_empty());
+    // The attempt reached Ardia (which refused it) and nothing was asked.
+    assert_eq!(a.r.runner.lock().flow_saves.len(), 2);
+    assert!(a
+        .rows_of("flow_save")
+        .last()
+        .unwrap()
+        .reason
+        .starts_with("Ardia refused the save"));
+    // Act still asks, and a denial there saves nothing.
+    let b = flow_act_with(BrowserLevel::Act, no_limits(), quiet_flow());
+    recorded_steps(&b);
+    b.answer(Some(UserAnswer::Deny));
+    let (error, text) = b.call("flow_save", json!({"name": "my-flow"}));
     assert!(error && text.contains("Denied"), "{text}");
-    assert_eq!(a.cards().len(), 1, "Full auto shows a card for a save");
-    assert_eq!(a.cards()[0].tool, "flow_save");
+    assert_eq!(b.cards().len(), 1);
+    assert_eq!(b.cards()[0].tool, "flow_save");
     assert!(
-        a.r.runner.lock().flow_saves.is_empty(),
+        b.r.runner.lock().flow_saves.is_empty(),
         "denied: nothing saved"
     );
     assert_eq!(
-        a.rows_of("flow_save").last().unwrap().decision,
+        b.rows_of("flow_save").last().unwrap().decision,
         "asked_denied"
     );
-    // Allowed once: the card was shown again and the flow is saved.
-    a.answer(Some(UserAnswer::AllowOnce));
-    let (error, text) = a.call("flow_save", json!({"name": "my-flow"}));
-    assert!(!error, "{text}");
-    assert_eq!(a.cards().len(), 2);
-    assert_eq!(a.r.runner.lock().flow_saves.len(), 1);
-    // Act still asks as before.
-    let b = flow_act_with(BrowserLevel::Act, no_limits(), quiet_flow());
-    recorded_steps(&b);
+    b.answer(Some(UserAnswer::AllowOnce));
     let (error, text) = b.call("flow_save", json!({"name": "my-flow"}));
     assert!(!error, "{text}");
-    assert_eq!(b.cards().len(), 1);
+    assert_eq!(b.cards().len(), 2);
+    assert_eq!(b.r.runner.lock().flow_saves.len(), 1);
 }
 
 #[test]
@@ -1544,4 +1561,212 @@ fn the_flow_kinds_are_read_from_their_commands() {
         SITE
     )
     .is_err());
+}
+
+/// Full auto with recorded steps on `url` and the Mono's rules from `soul`.
+fn full_auto_save_on(url: &str, soul: &str) -> Act {
+    let mut a = flow_act_with(BrowserLevel::FullAuto, no_limits(), quiet_flow());
+    a.cfg.rules = crate::mono::browser::soul_rules::parse(soul);
+    a.configure(vec![a.path("home/proj")]);
+    a.r.runner.lock().flow_steps = Some(json!([
+        {"seq": 1, "command": ["open", url], "url": url, "ok": true, "requests": [], "notKept": 0}
+    ]));
+    a.answer(Some(UserAnswer::Deny));
+    a
+}
+
+fn denied_save_card(a: &Act, name: &str) -> Vec<Category> {
+    let (error, text) = a.call("flow_save", json!({"name": name, "actions": true}));
+    assert!(error && text.contains("Denied"), "{text}");
+    assert_eq!(a.cards().len(), 1, "Full auto shows a card");
+    assert!(
+        a.r.runner.lock().flow_saves.is_empty(),
+        "denied: nothing saved"
+    );
+    a.cards()[0].facts.categories.clone()
+}
+
+#[test]
+fn at_full_auto_a_flow_save_on_a_banking_site_shows_a_card() {
+    let a = full_auto_save_on("https://vietcombank.com.vn/transfer", "");
+    denied_save_card(&a, "pay-rent");
+    assert!(a.cards()[0].facts.site_kind.is_some());
+}
+
+#[test]
+fn at_full_auto_a_flow_save_that_replaces_a_flow_shows_a_card() {
+    // A flow of this name exists on example.com, where the steps start.
+    let a = full_auto_save_on("https://example.com/", "");
+    denied_save_card(&a, NAME);
+    match &a.cards()[0].facts.action {
+        ActionDesc::FlowSave { replaces, .. } => assert!(*replaces),
+        other => panic!("{other:?}"),
+    }
+    // Another name on the same site is a new flow: answered by the level.
+    let b = full_auto_save_on("https://example.com/", "");
+    let (error, text) = b.call("flow_save", json!({"name": "new-flow"}));
+    assert!(!error, "{text}");
+    assert!(b.cards().is_empty());
+}
+
+#[test]
+fn at_full_auto_a_flow_save_after_an_injection_shows_a_card() {
+    let a = full_auto_save_on("https://example.com/", "");
+    a.up.injection_found(0);
+    assert!(denied_save_card(&a, "new-flow").contains(&Category::Injection));
+}
+
+#[test]
+fn at_full_auto_a_flow_save_follows_the_users_browser_rules() {
+    let a = full_auto_save_on(
+        "https://example.com/",
+        "## Browser rules\n```browser-rules\nask: any action on example.com\n```\n",
+    );
+    assert!(denied_save_card(&a, "new-flow").contains(&Category::SoulRule));
+    assert!(a.cards()[0].facts.rule.is_some());
+    // A block rule refuses the save before anything is asked or saved.
+    let b = full_auto_save_on(
+        "https://example.com/",
+        "## Browser rules\n```browser-rules\nblock: any action on example.com\n```\n",
+    );
+    let (error, text) = b.call("flow_save", json!({"name": "new-flow"}));
+    assert!(
+        error && text.contains("blocked by your browser rules"),
+        "{text}"
+    );
+    assert!(b.cards().is_empty());
+    assert!(b.r.runner.lock().flow_saves.is_empty());
+}
+
+#[test]
+fn at_full_auto_a_flow_save_that_reaches_a_banking_site_later_shows_a_card() {
+    let a = full_auto_save_on("https://example.com/", "");
+    a.r.runner.lock().flow_steps = Some(json!([
+        {"seq": 1, "command": ["open", "https://example.com/"], "url": "https://example.com/", "ok": true, "requests": [], "notKept": 0},
+        {"seq": 2, "command": ["open", "https://vietcombank.com.vn/transfer"], "url": "https://vietcombank.com.vn/transfer", "ok": true, "requests": [], "notKept": 0}
+    ]));
+    denied_save_card(&a, "new-flow");
+    assert!(a.cards()[0].facts.site_kind.is_some());
+}
+
+#[test]
+fn at_full_auto_a_flow_save_with_a_step_a_rule_names_shows_a_card() {
+    let rules = |rule: &str| format!("## Browser rules\n```browser-rules\n{rule}\n```\n");
+    let steps = json!([
+        {"seq": 1, "command": ["open", "https://example.com/account"], "url": "https://example.com/account", "ok": true, "requests": [], "notKept": 0},
+        {"seq": 2, "command": ["find", "role", "button", "click", "--name", "Delete"], "url": "https://example.com/account", "ok": true, "requests": [], "notKept": 0}
+    ]);
+    // An `ask` rule for a click on "delete" and a `block` rule for sending both keep the save
+    // asking (the save does not do the step, so a block rule asks rather than refuses).
+    for rule in [
+        "ask: click \"delete\" on example.com",
+        "block: send on example.com",
+    ] {
+        let a = full_auto_save_on("https://example.com/account", &rules(rule));
+        a.r.runner.lock().flow_steps = Some(steps.clone());
+        assert!(
+            denied_save_card(&a, "new-flow").contains(&Category::SoulRule),
+            "{rule}"
+        );
+        assert!(a.cards()[0].facts.rule.is_some(), "{rule}");
+    }
+    // A rule for another element does not.
+    let b = full_auto_save_on(
+        "https://example.com/account",
+        &rules("ask: click \"archive\" on example.com"),
+    );
+    b.r.runner.lock().flow_steps = Some(steps);
+    let (error, text) = b.call("flow_save", json!({"name": "new-flow", "actions": true}));
+    assert!(!error, "{text}");
+    assert!(b.cards().is_empty());
+}
+
+#[test]
+fn at_full_auto_a_flow_save_matches_each_step_against_the_page_it_acted_on() {
+    // A step's `url` is where it ended: the click on "Delete" happens on example.com and lands
+    // on another site, so a rule for example.com must still keep the save asking.
+    let rules = |rule: &str| format!("## Browser rules\n```browser-rules\n{rule}\n```\n");
+    let steps = json!([
+        {"seq": 1, "command": ["open", "https://example.com/account"], "url": "https://example.com/account", "ok": true, "requests": [], "notKept": 0},
+        {"seq": 2, "command": ["find", "role", "button", "click", "--name", "Delete"], "url": "https://accounts.other.com/bye", "ok": true, "requests": [], "notKept": 0}
+    ]);
+    let a = full_auto_save_on(
+        "https://accounts.other.com/bye",
+        &rules("ask: click \"delete\" on example.com"),
+    );
+    a.r.runner.lock().flow_steps = Some(steps.clone());
+    assert!(denied_save_card(&a, "new-flow").contains(&Category::SoulRule));
+    assert!(a.cards()[0].facts.rule.is_some());
+    // The same rule for the site the click landed on does not match the click.
+    let b = full_auto_save_on(
+        "https://accounts.other.com/bye",
+        &rules("ask: click \"delete\" on other.com"),
+    );
+    b.r.runner.lock().flow_steps = Some(steps);
+    let (error, text) = b.call("flow_save", json!({"name": "new-flow", "actions": true}));
+    assert!(!error, "{text}");
+    assert!(b.cards().is_empty());
+}
+
+#[test]
+fn at_full_auto_a_flow_save_matches_a_navigation_step_against_where_it_landed_too() {
+    // `back` acts on example.com and lands on facebook.com: a rule for navigating there holds.
+    let soul = "## Browser rules\n```browser-rules\nblock: navigate to facebook.com\n```\n";
+    let a = full_auto_save_on("https://www.facebook.com/", soul);
+    a.r.runner.lock().flow_steps = Some(json!([
+        {"seq": 1, "command": ["open", "https://example.com/"], "url": "https://example.com/", "ok": true, "requests": [], "notKept": 0},
+        {"seq": 2, "command": ["back"], "url": "https://www.facebook.com/", "ok": true, "requests": [], "notKept": 0}
+    ]));
+    assert!(denied_save_card(&a, "new-flow").contains(&Category::SoulRule));
+    assert!(a.cards()[0].facts.rule.is_some());
+}
+
+#[test]
+fn at_full_auto_a_flow_save_matches_the_first_unsaved_step_against_the_last_saved_address() {
+    // Steps 1 and 2 were saved; step 3 clicks on example.com (where step 2 ended) and leaves it.
+    let soul = "## Browser rules\n```browser-rules\nask: any action on example.com\n```\n";
+    let a = full_auto_save_on("https://other.com/done", soul);
+    {
+        let mut r = a.r.runner.lock();
+        r.flow_steps = Some(json!([
+            {"seq": 1, "command": ["open", "https://example.com/"], "url": "https://example.com/", "ok": true, "requests": [], "notKept": 0},
+            {"seq": 2, "command": ["scroll", "down", "500"], "url": "https://example.com/account", "ok": true, "requests": [], "notKept": 0},
+            {"seq": 3, "command": ["find", "role", "button", "click", "--name", "Go"], "url": "https://other.com/done", "ok": true, "requests": [], "notKept": 0}
+        ]));
+        r.flow_saved_through = Some(2);
+    }
+    assert!(denied_save_card(&a, "new-flow").contains(&Category::SoulRule));
+}
+
+#[test]
+fn at_full_auto_a_flow_save_whose_first_step_acts_on_an_unknown_page_asks_when_rules_exist() {
+    // Nothing was saved before and the first step is a click, so the page it acted on is
+    // unknown: with any rule in force the save asks rather than guess.
+    let steps = json!([
+        {"seq": 1, "command": ["find", "role", "button", "click", "--name", "Go"], "url": "https://other.com/done", "ok": true, "requests": [], "notKept": 0}
+    ]);
+    let soul = "## Browser rules\n```browser-rules\nask: click \"pay\" on shop.example\n```\n";
+    let a = full_auto_save_on("https://other.com/done", soul);
+    a.r.runner.lock().flow_steps = Some(steps.clone());
+    assert!(denied_save_card(&a, "new-flow").contains(&Category::SoulRule));
+    // Without rules there is nothing to match, and the save goes through.
+    let b = full_auto_save_on("https://other.com/done", "");
+    b.r.runner.lock().flow_steps = Some(steps);
+    let (error, text) = b.call("flow_save", json!({"name": "new-flow", "actions": true}));
+    assert!(!error, "{text}");
+    assert!(b.cards().is_empty());
+}
+
+#[test]
+fn at_full_auto_a_flow_save_off_the_web_that_replaces_a_flow_shows_a_card() {
+    let a = full_auto_save_on("about:blank", "");
+    let mut existing = quiet_flow();
+    existing["name"] = json!("local-flow");
+    existing["site"] = json!("");
+    set_flows(&a, vec![existing]);
+    denied_save_card(&a, "local-flow");
+    match &a.cards()[0].facts.action {
+        ActionDesc::FlowSave { replaces, .. } => assert!(*replaces),
+        other => panic!("{other:?}"),
+    }
 }
