@@ -626,3 +626,345 @@ fn a_hidden_panel_shown_again_loads_the_thread_view_that_was_let_go(cx: &mut Tes
         .unwrap();
     assert_thread_composer(&s, &thread, composer, panel);
 }
+
+/// Records which action ended each key press: a global `NextTab`/`PreviousTab` listener sees a key
+/// that went on past every window handler, and a keystroke observer sees the action a handler
+/// of the window (the workspace's tab keys in the main window) stopped it at. Call it instead of
+/// binding the app keys: it binds the tab keys in the context of the thread keys first, then the
+/// app keys, so the thread keys win and the tab keys run only when a thread handler lets the
+/// key go on (the window of a test has no `Workspace` context).
+fn record_key_actions(cx: &mut TestAppContext) -> std::rc::Rc<std::cell::RefCell<Vec<String>>> {
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let modifier = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    let context = Some(zptah_monos::monos::channel_ui::KEY_CONTEXT);
+    let (next, previous, observed) = (seen.clone(), seen.clone(), seen.clone());
+    cx.update(|cx| {
+        cx.bind_keys([
+            gpui::KeyBinding::new(
+                &format!("{modifier}-shift-]"),
+                crate::shell::NextTab,
+                context,
+            ),
+            gpui::KeyBinding::new(
+                &format!("{modifier}-shift-["),
+                crate::shell::PreviousTab,
+                context,
+            ),
+        ]);
+        crate::shell::bind_keys(cx);
+        cx.on_action(move |_: &crate::shell::NextTab, _| next.borrow_mut().push("NextTab".into()));
+        cx.on_action(move |_: &crate::shell::PreviousTab, _| {
+            previous.borrow_mut().push("PreviousTab".into())
+        });
+        cx.observe_keystrokes(move |event, _, _| {
+            if let Some(action) = &event.action {
+                observed.borrow_mut().push(action.name().to_owned());
+            }
+        })
+        .detach();
+    });
+    seen
+}
+
+/// The tab action a key press reached, and no thread action: `name` is `NextTab` or `PreviousTab`.
+fn assert_went_on(seen: &std::cell::RefCell<Vec<String>>, name: &str) {
+    let log = seen.borrow();
+    assert!(
+        log.iter().any(|action| action.ends_with(name)),
+        "the key did not reach {name}: {log:?}"
+    );
+    assert!(
+        !log.iter().any(|action| action.contains("Thread")),
+        "a thread action ended the key: {log:?}"
+    );
+}
+
+#[gpui::test]
+fn the_thread_page_hotkeys_go_on_to_the_tab_keys_when_there_is_no_neighbour(
+    cx: &mut TestAppContext,
+) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    let seen = record_key_actions(cx);
+    seed_rows(&s, &mono, 1, |_, _| {});
+    reload(&s, &mono, cx);
+    counts_loaded(&s, cx);
+    super::thread_ui_tests::panel(&s, &mono, cx);
+    let visual = &mut VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    s.manager
+        .update(visual, |m, cx| m.show_thread("t0001", None, cx));
+    visual.run_until_parked();
+    let page = s
+        .manager
+        .read_with(visual, |m, _| m.thread_ui.page.clone().unwrap().1);
+    visual.update(|window, cx| page.update(cx, |p, cx| p.focus_composer(window, cx)));
+    visual.simulate_keystrokes("secondary-shift-]");
+    visual.run_until_parked();
+    assert_went_on(&seen, "NextTab");
+    seen.borrow_mut().clear();
+    visual.simulate_keystrokes("secondary-shift-[");
+    visual.run_until_parked();
+    assert_went_on(&seen, "PreviousTab");
+}
+
+#[gpui::test]
+fn the_floating_panel_hotkeys_go_on_to_the_tab_keys_when_there_is_nothing_to_walk_to(
+    cx: &mut TestAppContext,
+) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    let seen = record_key_actions(cx);
+    seed_rows(&s, &mono, 1, |_, _| {});
+    reload(&s, &mono, cx);
+    let floating = float_on(cx, &s.manager, &mono);
+    let panel = &mut VisualTestContext::from_window(floating.into(), cx);
+    panel.run_until_parked();
+    // The channel is shown (no thread open): the panel has nothing to walk from.
+    floating
+        .update(panel, |f, w, cx| f.focus_composer(w, cx))
+        .unwrap();
+    panel.simulate_keystrokes("secondary-shift-]");
+    assert_went_on(&seen, "NextTab");
+    seen.borrow_mut().clear();
+    // A thread that is alone in the list: nothing to walk to either.
+    floating
+        .update(panel, |f, _, cx| f.open_thread("t0001".into(), cx))
+        .unwrap();
+    panel.run_until_parked();
+    floating
+        .update(panel, |f, w, cx| f.focus_composer(w, cx))
+        .unwrap();
+    panel.simulate_keystrokes("secondary-shift-[");
+    assert_went_on(&seen, "PreviousTab");
+    assert_eq!(
+        floating
+            .read_with(panel, |f, _| f.shown_thread().map(str::to_owned))
+            .unwrap(),
+        Some("t0001".into())
+    );
+}
+
+#[gpui::test]
+fn a_new_thread_during_a_search_keeps_the_pages_the_user_loaded(cx: &mut TestAppContext) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    seed_rows(&s, &mono, 150, |_, _| {});
+    reload(&s, &mono, cx);
+    s.manager
+        .update(cx, |m, cx| m.set_channel_search(&mono, "thread", cx));
+    cx.run_until_parked();
+    s.manager
+        .update(cx, |m, cx| m.search_threads(&mono, "thread", Some(100), cx));
+    cx.run_until_parked();
+    let hits = |cx: &mut TestAppContext| {
+        s.manager
+            .read_with(cx, |m, _| m.channel_hits(&mono))
+            .into_iter()
+            .map(|h| h.thread.id)
+            .collect::<Vec<_>>()
+    };
+    let before = hits(cx);
+    assert_eq!(before.len(), 150, "two pages are loaded");
+    let mut row = MonoThread::new(
+        &mono,
+        ThreadSource::You,
+        "You",
+        "thread",
+        ThreadStatus::Done,
+        9_999,
+    );
+    row.id = "t9999".into();
+    {
+        let db = locked(&s.store).unwrap();
+        let conn = core_threads::open(&db).unwrap();
+        core_threads::insert(&conn, &row).unwrap();
+    }
+    s.manager
+        .update(cx, |m, cx| m.channel_insert_for_test(&row, cx));
+    cx.run_until_parked();
+    let after = hits(cx);
+    assert_eq!(after.len(), 151, "the new thread joins, nothing is dropped");
+    assert!(after.contains(&"t9999".to_owned()));
+    for id in &before {
+        assert!(after.contains(id), "{id} is still loaded");
+    }
+    let mut unique = after.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), after.len(), "no thread twice");
+}
+
+#[gpui::test]
+fn a_dock_click_prefers_the_newest_waiting_thread_that_is_loaded(cx: &mut TestAppContext) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    let older = started(&s, &mono, "first question", cx);
+    let newer = started(&s, &mono, "second question", cx);
+    for thread in [&older, &newer] {
+        let session = session_of(&s, thread, cx).unwrap();
+        s.manager.update(cx, |m, _| {
+            m.threads.meta.get_mut(&session).unwrap().status = ThreadStatus::NeedsInput;
+        });
+    }
+    // The channel holds the rows (and so their activity) as the store has them.
+    let activity = |s: &Setup, thread: &str, at: u64, cx: &mut TestAppContext| {
+        {
+            let db = locked(&s.store).unwrap();
+            let conn = core_threads::open(&db).unwrap();
+            conn.execute_batch(&format!(
+                "UPDATE mono_threads SET last_activity_at={at}, status='done' WHERE id='{thread}'"
+            ))
+            .unwrap();
+        }
+        reload(s, &mono, cx);
+    };
+    // The thread of the lower session is the one with the older activity.
+    activity(&s, &older, 100, cx);
+    activity(&s, &newer, 500, cx);
+    assert_eq!(
+        s.manager
+            .read_with(cx, |m, _| m.first_needs_input_thread(&mono)),
+        Some(newer.clone())
+    );
+    // The activity decides, not the session number.
+    activity(&s, &older, 900, cx);
+    assert_eq!(
+        s.manager
+            .read_with(cx, |m, _| m.first_needs_input_thread(&mono)),
+        Some(older)
+    );
+}
+
+fn seed_waiting(s: &Setup, mono: &str, cx: &mut TestAppContext) {
+    seed_rows(s, mono, 4, |n, t| {
+        if n == 2 {
+            t.status = ThreadStatus::NeedsInput;
+        }
+    });
+    counts_loaded(s, cx);
+}
+
+#[gpui::test]
+fn the_read_of_a_dock_click_does_not_move_a_shown_panel_the_user_moved(cx: &mut TestAppContext) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    seed_waiting(&s, &mono, cx);
+    // A panel of the Mono is shown (on its channel) when the dock click starts the read.
+    let floating = float_on(cx, &s.manager, &mono);
+    s.manager.update(cx, |m, cx| {
+        m.open_floating_at(
+            mono.clone(),
+            Placement::Dock(DockPlacement {
+                display: None,
+                panel: crate::agent_dock::placement::Rect::new(560., 200., 384., 560.),
+                start_hidden: true,
+            }),
+            cx,
+        )
+    });
+    floating
+        .update(cx, |f, _, cx| f.open_thread("t0003".into(), cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        floating
+            .read_with(cx, |f, _| f.shown_thread().map(str::to_owned))
+            .unwrap(),
+        Some("t0003".into())
+    );
+}
+
+#[gpui::test]
+fn the_read_of_a_dock_click_leaves_what_a_hidden_panel_remembers_when_the_user_moved(
+    cx: &mut TestAppContext,
+) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    seed_waiting(&s, &mono, cx);
+    dock_click(&s, &mono, cx);
+    let panel = cx.update(|cx| s.manager.read(cx).dock_panel.unwrap());
+    // The panel is hidden (the dock opens it hidden) and the user picks another thread.
+    panel
+        .update(cx, |f, _, cx| f.open_thread("t0003".into(), cx))
+        .unwrap();
+    panel
+        .update(cx, |f, _, _| f.hide_in_place_for_test())
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        s.manager
+            .read_with(cx, |m, _| m.thread_ui.remembered.get(&mono).cloned()),
+        Some("t0003".to_owned()),
+        "the waiting thread is not remembered over the user's choice"
+    );
+    assert_eq!(
+        panel
+            .read_with(cx, |f, _| f.shown_thread().map(str::to_owned))
+            .unwrap(),
+        Some("t0003".into())
+    );
+}
+
+#[gpui::test]
+fn lost_reports_come_back_as_one_root_each_with_their_own_run_info(cx: &mut TestAppContext) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    let thread = started(&s, &mono, "ship it", cx);
+    let session = session_of(&s, &thread, cx).unwrap();
+    s.manager
+        .update(cx, |m, _| m.drop_thread_view_for_test(session));
+    let run = |at: u64, schedule: &str| RunInfo {
+        started_ms: at,
+        finished_ms: at + 60_000,
+        schedule: Some(schedule.into()),
+        run_number: None,
+    };
+    let (run_a, run_b) = (run(1_000, "every 8h"), run(900_000, "daily"));
+    for (text, run_info) in [("first report", &run_a), ("second report", &run_b)] {
+        s.manager.update(cx, |m, cx| {
+            m.finish_run_root_for_test(
+                &mono,
+                &thread,
+                RootBody {
+                    text: text.into(),
+                    run: Some(run_info.clone()),
+                    cards: Vec::new(),
+                },
+                cx,
+            )
+        });
+    }
+    {
+        let db = locked(&s.store).unwrap();
+        let conn = core_threads::open(&db).unwrap();
+        core_threads::delete(&conn, &thread).unwrap();
+    }
+    cx.run_until_parked();
+    let rows = {
+        let db = locked(&s.store).unwrap();
+        let conn = core_threads::open(&db).unwrap();
+        core_threads::page(&conn, &mono, &Default::default(), None)
+            .unwrap()
+            .threads
+    };
+    let mut reports: Vec<RootBody> = rows
+        .iter()
+        .filter_map(|r| r.root_body.as_deref())
+        .map(RootBody::parse)
+        .collect();
+    reports.sort_by_key(|body| body.run.as_ref().map(|r| r.started_ms));
+    assert_eq!(reports.len(), 2, "{reports:?}");
+    assert_eq!(
+        (reports[0].text.as_str(), reports[0].run.clone()),
+        ("first report", Some(run_a))
+    );
+    assert_eq!(
+        (reports[1].text.as_str(), reports[1].run.clone()),
+        ("second report", Some(run_b))
+    );
+}

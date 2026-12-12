@@ -275,9 +275,15 @@ impl Index {
         }
     }
 
-    /// Drop every session not in `keep`.
+    /// Drop every session not in `keep`, except the replies of a Mono thread: they are indexed
+    /// by the thread pass, not by the global search, which would otherwise delete them.
     pub fn retain(&self, keep: &HashSet<String>) -> Result<(), String> {
-        for stale in self.docs()?.into_keys().filter(|id| !keep.contains(id)) {
+        for stale in self
+            .docs()?
+            .into_iter()
+            .filter(|(id, doc)| !keep.contains(id) && doc.thread_id.is_none())
+            .map(|(id, _)| id)
+        {
             sql(self.conn.execute_batch("BEGIN IMMEDIATE"))?;
             let result = (|| {
                 sql(self

@@ -136,12 +136,18 @@ impl Store {
                 if cancel.load(Ordering::Acquire) {
                     return Ok(done);
                 }
-                let Ok(persisted) = self.persisted_session_id(*session) else {
-                    continue;
-                };
-                let known = index.doc(&persisted)?;
-                if self.index_thread_with(&index, mono_id, thread, *session, known.as_ref())? {
-                    done += 1;
+                // One thread that cannot be read (its session was deleted) must not stop the pass.
+                let indexed = (|| {
+                    let persisted = self.persisted_session_id(*session)?;
+                    let known = index.doc(&persisted)?;
+                    self.index_thread_with(&index, mono_id, thread, *session, known.as_ref())
+                })();
+                match indexed {
+                    Ok(true) => done += 1,
+                    Ok(false) => {}
+                    Err(error) => {
+                        eprintln!("mono threads: cannot index the replies of {thread}: {error}");
+                    }
                 }
             }
         }

@@ -242,14 +242,22 @@ impl ThreadPage {
             .into_any_element()
     }
 
+    /// The key of a walk: the next thread opens, a walk that waits for a page is handled, and
+    /// the key goes on to whoever binds it when there is nothing to walk to.
     fn walk(&mut self, delta: i64, cx: &mut Context<Self>) {
         let (mono, thread) = (self.mono.clone(), self.thread.clone());
         let surface = self.surface;
-        let next = self.owner.update(cx, |owner, cx| {
-            owner.walk_thread(&mono, &thread, delta, surface, cx)
+        let (next, waiting) = self.owner.update(cx, |owner, cx| {
+            let next = owner.walk_thread(&mono, &thread, delta, surface, cx);
+            (
+                next,
+                owner.walk_waits_for_page(&mono, &thread, delta, surface),
+            )
         });
-        if let Some(next) = next {
-            cx.emit(ThreadPageEvent::Open(next));
+        match next {
+            Some(next) => cx.emit(ThreadPageEvent::Open(next)),
+            None if waiting => {}
+            None => cx.propagate(),
         }
     }
 }

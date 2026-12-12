@@ -1346,29 +1346,45 @@ impl Monos {
     /// re-targeted (7). A Single Mono's go to the permanent thread, a Threads Mono's to one new
     /// root thread, so nothing opens the missing thread again.
     pub fn thread_gone(&mut self, mono: &str, thread: &str, cx: &mut Context<Self>) {
-        // The posts held for it become one root post of the thread's source, with the run info
-        // of its report, the report text and every card (a card stays a card, never text).
-        let held = self.take_held(thread);
-        if let Some(first) = held.first() {
-            let (source, author) = (first.source, first.author.clone());
-            let mut body = RootBody::default();
-            let mut texts: Vec<String> = Vec::new();
-            for post in held {
-                if body.run.is_none() {
-                    body.run = post.run;
-                }
-                if post.role == "mono-card" {
-                    body.cards.push(post.text);
-                } else {
-                    texts.push(post.text);
-                }
+        // The posts held for it become root posts of the thread's source, one per lost report
+        // (a report is a post with its own run info and the cards after it), each with the run
+        // info of its report, the report text and every card (a card stays a card, never text).
+        struct Lost {
+            source: ThreadSource,
+            author: String,
+            body: RootBody,
+            texts: Vec<String>,
+        }
+        let mut reports: Vec<Lost> = Vec::new();
+        for post in self.take_held(thread) {
+            let starts = post.role != "mono-card" && (post.run.is_some() || reports.is_empty());
+            if starts || reports.is_empty() {
+                reports.push(Lost {
+                    source: post.source,
+                    author: post.author.clone(),
+                    body: RootBody {
+                        run: post.run.clone(),
+                        ..RootBody::default()
+                    },
+                    texts: Vec::new(),
+                });
             }
-            body.text = if texts.is_empty() {
+            let Some(lost) = reports.last_mut() else {
+                continue;
+            };
+            if post.role == "mono-card" {
+                lost.body.cards.push(post.text);
+            } else {
+                lost.texts.push(post.text);
+            }
+        }
+        for mut lost in reports {
+            lost.body.text = if lost.texts.is_empty() {
                 "Card".into()
             } else {
-                texts.join("\n\n")
+                lost.texts.join("\n\n")
             };
-            self.create_report_thread(mono, source, &author, body, cx);
+            self.create_report_thread(mono, lost.source, &lost.author, lost.body, cx);
         }
         let Some(m) = self.roster.get(mono) else {
             return;

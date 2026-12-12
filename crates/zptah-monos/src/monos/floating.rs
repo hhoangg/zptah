@@ -320,14 +320,21 @@ impl Floating {
     /// `secondary-shift-]` and `[` in the panel: the next or previous thread of the list.
     fn walk(&mut self, delta: i64, cx: &mut Context<Self>) {
         let Some(current) = self.thread.clone() else {
+            cx.propagate();
             return;
         };
         let mono = self.selected.clone();
-        let next = self.owner.update(cx, |owner, cx| {
-            owner.walk_thread(&mono, &current, delta, Surface::Floating, cx)
+        let (next, waiting) = self.owner.update(cx, |owner, cx| {
+            let next = owner.walk_thread(&mono, &current, delta, Surface::Floating, cx);
+            (
+                next,
+                owner.walk_waits_for_page(&mono, &current, delta, Surface::Floating),
+            )
         });
-        if let Some(next) = next {
-            self.open_thread(next, cx);
+        match next {
+            Some(next) => self.open_thread(next, cx),
+            None if waiting => {}
+            None => cx.propagate(),
         }
     }
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -918,6 +925,18 @@ impl Monos {
     fn open_needs_input_from_store(&mut self, mono: &str, cx: &mut Context<Self>) {
         let (store, mono) = (self.store.clone(), mono.to_owned());
         let owner = mono.clone();
+        // What each panel shows now: a panel the user moved to another thread while the read ran
+        // keeps it. A panel made after this call opens the remembered thread (if any).
+        let remembered = self.thread_ui.remembered.get(&mono).cloned();
+        let before: Vec<(gpui::WindowId, Option<String>)> = self
+            .floating
+            .iter()
+            .filter_map(|window| window.downcast::<Floating>())
+            .filter_map(|window| {
+                let view = window.read(cx).ok()?;
+                Some((window.window_id(), view.thread.clone()))
+            })
+            .collect();
         use monocode_core::mono::threads as core;
         let work = cx.background_executor().spawn(async move {
             let db = locked(&store).ok()?;
@@ -939,18 +958,41 @@ impl Monos {
             let _ = this.update(cx, |this, cx| {
                 let thread = row.id.clone();
                 this.thread_ui.rows.entry(thread.clone()).or_insert(row);
+                // Whether a panel of the Mono (shown or hidden) is on another thread than the
+                // one it had: the user chose, so nothing is remembered over that.
+                let unchanged =
+                    |window: &gpui::WindowHandle<Floating>, view: &Floating| match before
+                        .iter()
+                        .find(|(id, _)| *id == window.window_id())
+                    {
+                        Some((_, shown)) => *shown == view.thread,
+                        None => remembered == view.thread,
+                    };
+                let (mut any_shown, mut moved) = (false, false);
+                for window in this
+                    .floating
+                    .iter()
+                    .filter_map(|w| w.downcast::<Floating>())
+                {
+                    if let Ok(view) = window.read(cx)
+                        && view.selected == mono
+                    {
+                        any_shown |= view.shown;
+                        moved |= !unchanged(&window, view);
+                    }
+                }
                 let panels: Vec<_> = this
                     .floating
                     .iter()
                     .filter_map(|window| window.downcast::<Floating>())
                     .filter(|window| {
-                        window
-                            .read(cx)
-                            .is_ok_and(|view| view.shown && view.selected == mono)
+                        window.read(cx).is_ok_and(|view| {
+                            view.shown && view.selected == mono && unchanged(window, view)
+                        })
                     })
                     .collect();
                 // No panel yet (it is still being made): the next open finds the thread here.
-                if panels.is_empty() {
+                if panels.is_empty() && !any_shown && !moved {
                     this.thread_ui.remembered.insert(mono, thread.clone());
                 }
                 let app: &mut App = cx;

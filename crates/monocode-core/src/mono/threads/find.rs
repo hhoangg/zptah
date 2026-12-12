@@ -1,7 +1,7 @@
 //! Thread search over one Mono's channel (spec 10.2, 14.4): root posts through
 //! `mono_threads_fts` and replies through the search cache, in one SQL query over the cache with
 //! the thread database attached. The query filters by Mono, chip and From, deduplicates by
-//! thread and orders before the limit, and pages by keyset.
+//! thread and orders before the limit, and pages by the threads already returned.
 use super::{get, MonoThread, ThreadFilter};
 use crate::search::index::{fold, phrase, Index};
 use rusqlite::{params_from_iter, types::Value, Connection};
@@ -25,12 +25,13 @@ pub struct ThreadHit {
     pub excerpt: Option<(String, usize)>,
 }
 
-/// Where the next page of hits starts: the sort key of the last hit of the page before.
-#[derive(Clone, Debug, PartialEq)]
+/// Where the next page of hits starts: the threads the pages before returned. The rank and the
+/// activity of a thread change between two page reads (`bm25` depends on statistics of the whole
+/// cache, a reply moves the activity), so a sort key cannot say where a page ended: a page skips
+/// the threads already returned instead, and no thread repeats or goes missing.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct HitCursor {
-    pub rank: f64,
-    pub activity: i64,
-    pub id: String,
+    pub seen: Vec<String>,
 }
 
 /// One page of hits. `next` is the cursor of the following page, `None` at the end.
@@ -100,7 +101,7 @@ pub fn reply_excerpt(text: &str, query: &str) -> String {
 
 /// One page of the thread search of `mono_id`: the threads whose root post or a reply contains
 /// `query` (case-insensitive) and that pass `filter`, best `bm25` first, then newest activity,
-/// then id, starting after `after`. The best reply of a thread (best rank, then the lowest row)
+/// then id, without the threads of `after`. The best reply of a thread (best rank, then the lowest row)
 /// gives its excerpt. `threads_db` is the database of `mono_threads`, attached to the cache.
 #[allow(clippy::too_many_arguments)]
 pub fn search_page(
@@ -170,16 +171,11 @@ pub fn search_page(
         wanted.push_str(&format!(" AND t.source=?{}", values.len()));
     }
     if let Some(after) = after {
-        let at = values.len();
-        values.push(Value::from(after.rank));
-        values.push(Value::from(after.activity));
-        values.push(Value::from(after.id.clone()));
+        let seen = serde_json::to_string(&after.seen).map_err(|e| e.to_string())?;
+        values.push(Value::from(seen));
         wanted.push_str(&format!(
-            " AND (hit.rank>?{a} OR (hit.rank=?{a} AND (t.last_activity_at<?{b} \
-             OR (t.last_activity_at=?{b} AND t.id>?{c}))))",
-            a = at + 1,
-            b = at + 2,
-            c = at + 3
+            " AND t.id NOT IN (SELECT value FROM json_each(?{}))",
+            values.len()
         ));
     }
     // One more than the page, to know whether another follows.
@@ -239,13 +235,9 @@ pub fn search_page(
     ROWS_LOADED.with(|n| n.set(n.get() + found.len()));
     let more = found.len() > limit;
     let mut hits = Vec::new();
-    let mut last = None;
-    for (id, rank, activity, row, reply) in found.into_iter().take(limit) {
-        last = Some(HitCursor {
-            rank,
-            activity,
-            id: id.clone(),
-        });
+    let mut seen = after.map(|after| after.seen.clone()).unwrap_or_default();
+    for (id, _, _, row, reply) in found.into_iter().take(limit) {
+        seen.push(id.clone());
         let Some(thread) = get(conn, &id)? else {
             continue;
         };
@@ -256,7 +248,7 @@ pub fn search_page(
     }
     Ok(HitPage {
         hits,
-        next: if more { last } else { None },
+        next: more.then_some(HitCursor { seen }),
     })
 }
 

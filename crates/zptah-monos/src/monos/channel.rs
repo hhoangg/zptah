@@ -595,7 +595,7 @@ impl Monos {
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
-                this.hits_read(&mono, generation, skip, result, cx)
+                this.hits_read(&mono, generation, skip, keep_hits, result, cx)
             });
         })
         .detach();
@@ -606,6 +606,7 @@ impl Monos {
         mono: &str,
         generation: u64,
         skip: usize,
+        refresh: bool,
         result: Result<Option<HitPage>, String>,
         cx: &mut Context<Self>,
     ) {
@@ -618,9 +619,29 @@ impl Monos {
         state.searching = false;
         state.rev += 1;
         match result {
+            // A refresh of the first page while the user holds more pages: the fresh page leads
+            // and the older pages stay, so the list does not jump back to the top.
+            Ok(Some(page)) if refresh && skip == 0 && state.hits.len() > page.hits.len() => {
+                let mut merged = page.hits;
+                let fresh: HashSet<String> = merged.iter().map(|h| h.thread.id.clone()).collect();
+                merged.extend(
+                    std::mem::take(&mut state.hits)
+                        .into_iter()
+                        .filter(|hit| !fresh.contains(&hit.thread.id)),
+                );
+                state.hits = merged;
+                state.hits_next = state.hits_next.map(|_| state.hits.len());
+            }
             Ok(Some(page)) => {
                 state.hits.truncate(skip);
-                state.hits.extend(page.hits);
+                // A thread the pages before returned is not added again.
+                let held: HashSet<String> =
+                    state.hits.iter().map(|h| h.thread.id.clone()).collect();
+                state.hits.extend(
+                    page.hits
+                        .into_iter()
+                        .filter(|h| !held.contains(&h.thread.id)),
+                );
                 state.hits_exhausted = page.next.is_none();
                 state.hits_next = page.next.as_ref().map(|_| state.hits.len());
                 state.hits_after = page.next;

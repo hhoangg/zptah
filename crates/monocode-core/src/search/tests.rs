@@ -402,6 +402,101 @@ fn thread_search_dedupes_and_filters_before_the_limit_and_pages_by_keyset() {
 }
 
 #[test]
+fn thread_search_pages_stay_whole_when_the_index_changes_between_two_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut store, conn) = thread_store(dir.path());
+    // Four threads with the same text rank alike: the newest activity orders them.
+    for (id, at) in [("a", 40), ("b", 30), ("c", 20), ("d", 10)] {
+        add_thread(&mut store, &conn, "m", id, "plain", &["a zebra here"], at);
+    }
+    pass(&store, &conn, "m");
+    let all = ThreadFilter::default();
+    let first = page(&store, &conn, "m", "zebra", &all, None, 2);
+    assert_eq!(ids(&first), vec!["a", "b"]);
+    // Between the reads the first thread of page one becomes the oldest (a reply moved the
+    // activity) and more text joins the cache, which shifts every `bm25` rank.
+    conn.execute(
+        "UPDATE mono_threads SET last_activity_at=1 WHERE id='a'",
+        [],
+    )
+    .unwrap();
+    add_thread(&mut store, &conn, "m", "e", "plain", &["zebra zebra"], 5);
+    pass(&store, &conn, "m");
+    let mut walked: Vec<String> = ids(&first).into_iter().map(str::to_owned).collect();
+    let mut after = first.next;
+    for _ in 0..10 {
+        let Some(cursor) = after.take() else {
+            break;
+        };
+        let found = page(&store, &conn, "m", "zebra", &all, Some(&cursor), 2);
+        walked.extend(ids(&found).into_iter().map(str::to_owned));
+        after = found.next;
+    }
+    let mut sorted = walked.clone();
+    sorted.sort();
+    assert_eq!(sorted, vec!["a", "b", "c", "d", "e"], "{walked:?}");
+    assert_eq!(walked.len(), 5, "no thread repeats: {walked:?}");
+}
+
+#[test]
+fn the_reply_pass_goes_on_after_a_thread_that_cannot_be_indexed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut store, conn) = thread_store(dir.path());
+    // The first thread (by `seq`) has a transcript that cannot be read.
+    let bad = add_thread(&mut store, &conn, "m", "bad", "plain", &["a zebra here"], 1);
+    rusqlite::Connection::open(dir.path().join("threads.db"))
+        .unwrap()
+        .execute(
+            "UPDATE native_rows SET body=x'ff00' WHERE session_id=?1",
+            [bad],
+        )
+        .unwrap();
+    add_thread(&mut store, &conn, "m", "ok", "plain", &["a zebra here"], 2);
+    assert_eq!(
+        pass(&store, &conn, "m"),
+        1,
+        "the readable thread is indexed"
+    );
+    let found = page(
+        &store,
+        &conn,
+        "m",
+        "zebra",
+        &ThreadFilter::default(),
+        None,
+        10,
+    );
+    assert_eq!(ids(&found), vec!["ok"]);
+}
+
+#[test]
+fn the_global_search_keeps_the_reply_docs_of_threads() {
+    let dir = tempfile::tempdir().unwrap();
+    let database = dir.path().join("keep.db");
+    let index = index::Index::open(&database, Arc::new(AtomicBool::new(false))).unwrap();
+    let message = |text: &str| index::Message {
+        row_ix: 0,
+        role: "assistant".into(),
+        text: text.into(),
+    };
+    let thread_doc = index::Doc {
+        fingerprint: "a".into(),
+        mono_id: Some("m".into()),
+        thread_id: Some("t1".into()),
+        ..index::Doc::default()
+    };
+    index
+        .replace("thread-session", &thread_doc, &[message("zebra")])
+        .unwrap();
+    index
+        .replace("other", &index::Doc::default(), &[message("zebra")])
+        .unwrap();
+    index.retain(&std::collections::HashSet::new()).unwrap();
+    let left: Vec<String> = index.docs().unwrap().into_keys().collect();
+    assert_eq!(left, vec!["thread-session".to_owned()]);
+}
+
+#[test]
 fn thread_search_work_depends_on_the_matches_not_on_the_number_of_threads() {
     use crate::mono::threads::find_rows_loaded as rows_loaded;
     use crate::mono::threads::find_statement_work as statement_work;
@@ -540,9 +635,7 @@ fn thread_search_of_an_in_memory_store_searches_the_root_posts_only() {
     };
     assert_eq!(ids(&search(&failed, None)), vec!["c"]);
     let cursor = crate::mono::threads::HitCursor {
-        rank: 0.0,
-        activity: 0,
-        id: "a".into(),
+        seen: vec!["a".into()],
     };
     assert!(search(&all, Some(&cursor)).hits.is_empty());
 }

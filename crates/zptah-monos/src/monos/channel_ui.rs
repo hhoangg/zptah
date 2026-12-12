@@ -913,6 +913,8 @@ impl Monos {
         }) {
             return Some(row.id.clone());
         }
+        // Newest activity first, as the store pages it; a thread whose row is not in memory
+        // comes last, the newer session first.
         let mut waiting: Vec<(&i64, &super::threads::LiveThread)> = self
             .threads
             .live
@@ -927,7 +929,14 @@ impl Monos {
                         .is_some_and(|meta| meta.status == ThreadStatus::NeedsInput)
             })
             .collect();
-        waiting.sort_by_key(|(session, _)| **session);
+        waiting.sort_by_key(|(session, live)| {
+            let activity = live
+                .thread
+                .as_deref()
+                .and_then(|thread| self.thread_row(mono, thread))
+                .map(|row| row.last_activity_at);
+            (std::cmp::Reverse(activity), std::cmp::Reverse(**session))
+        });
         waiting.first().and_then(|(_, live)| live.thread.clone())
     }
 
