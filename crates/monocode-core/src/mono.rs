@@ -6,6 +6,7 @@ pub mod bridge;
 pub mod browser;
 pub mod cards;
 pub mod chief;
+pub mod clone;
 pub mod cloud_api;
 mod desktop;
 pub mod emoji;
@@ -104,6 +105,14 @@ pub struct Mono {
     pub hidden: bool,
     /// Minutes of inactivity before a heartbeat; zero turns heartbeats off.
     pub heartbeat_minutes: u32,
+    /// The heartbeat keeps `heartbeat_minutes` but is not scheduled until the user resumes it
+    /// (set by Clone Mono).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub heartbeat_paused: bool,
+    /// Harness, model, effort and account the Mono's first session starts with, instead of the
+    /// usual defaults. Used once (set by Clone Mono).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chat_defaults: Option<ChatDefaults>,
     /// The model and effort for sessions it starts without naming any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subsessions: Option<Subsessions>,
@@ -125,6 +134,17 @@ pub struct Mono {
     /// Messages from other Monos queued or being handled, so a reply can go back.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub peer_inbox: Vec<peers::PeerMessage>,
+}
+
+/// The chat settings a Mono's first session starts with (see `Mono::chat_defaults`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ChatDefaults {
+    pub harness: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// The id of a provider account, never a label or token.
+    pub account: Option<String>,
 }
 
 /// What a Mono's sessions start with when it names no provider, model,
@@ -262,6 +282,8 @@ impl Default for Mono {
             chat_type: ChatType::Single,
             hidden: false,
             heartbeat_minutes: heartbeat::DEFAULT_MINUTES,
+            heartbeat_paused: false,
+            chat_defaults: None,
             subsessions: None,
             emoji: emoji::MonoEmoji::default(),
             badge_emoji: None,
@@ -272,6 +294,14 @@ impl Default for Mono {
     }
 }
 impl Mono {
+    /// The heartbeat interval the scheduler uses: zero (off) while the heartbeat is paused.
+    pub fn heartbeat_scheduled_minutes(&self) -> u32 {
+        if self.heartbeat_paused {
+            0
+        } else {
+            self.heartbeat_minutes
+        }
+    }
     pub fn label(&self) -> String {
         if !self.name.trim().is_empty() {
             return self.name.clone();
@@ -461,20 +491,31 @@ impl Roster {
         )?;
         Ok(())
     }
+    /// The mascot and color a new Mono gets: the first of each that no Mono uses yet.
+    pub(crate) fn fresh_look(&self) -> (String, u32) {
+        let mascot = MASCOTS
+            .iter()
+            .find(|name| !self.monos.iter().any(|m| &m.mascot == *name))
+            .unwrap_or(&MASCOTS[self.monos.len() % MASCOTS.len()])
+            .to_string();
+        let color = *COLORS_MONO
+            .iter()
+            .find(|color| !self.monos.iter().any(|m| m.color == **color))
+            .unwrap_or(&COLORS_MONO[self.monos.len() % COLORS_MONO.len()]);
+        (mascot, color)
+    }
+    /// The one hook for the "Chat type for new Monos" setting (PR 5): Single until then. Used
+    /// by `create` and by Clone Mono.
+    pub(crate) fn new_chat_type(&self) -> ChatType {
+        ChatType::Single
+    }
     pub fn create(&mut self, projects: Vec<String>) -> &Mono {
+        let (mascot, color) = self.fresh_look();
         let mut mono = Mono {
-            mascot: MASCOTS
-                .iter()
-                .find(|name| !self.monos.iter().any(|m| &m.mascot == *name))
-                .unwrap_or(&MASCOTS[self.monos.len() % MASCOTS.len()])
-                .to_string(),
-            color: *COLORS_MONO
-                .iter()
-                .find(|color| !self.monos.iter().any(|m| m.color == **color))
-                .unwrap_or(&COLORS_MONO[self.monos.len() % COLORS_MONO.len()]),
+            mascot,
+            color,
             projects,
-            // The one hook for the "Chat type for new Monos" setting (PR 5): Single until then.
-            chat_type: ChatType::Single,
+            chat_type: self.new_chat_type(),
             ..Default::default()
         };
         mono.normalize();
