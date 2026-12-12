@@ -1,0 +1,37 @@
+schema = 1
+command = "pypi.package"
+version = "1.0.0"
+summary = "The latest release of a PyPI package: summary, license, Python versions, links and requirements"
+origins = ["pypi.org"]
+login = "none"
+channel = ["public"]
+required = ["name", "version"]
+
+[args.name]
+type = "string"
+pattern = '[A-Za-z0-9][A-Za-z0-9._-]{0,99}'
+description = "The project name, such as requests"
+
+[public]
+kind = "http"
+url = "https://pypi.org/pypi/{name}/json"
+map = { name = "$.info.name", version = "$.info.version", summary = "$.info.summary", license = "$.info.license", requires_python = "$.info.requires_python", author = "$.info.author", keywords = "$.info.keywords", url = "$.info.package_url", links = "$.info.project_urls[*]", requires = "$.info.requires_dist", released = "$.urls[0].upload_time_iso_8601", yanked = "$.info.yanked" }
+
+[fields]
+name = "string"
+version = "string"
+summary = "string"
+license = "string"
+requires_python = "string"
+author = "string"
+keywords = "string"
+url = "url"
+links = "list"
+requires = "list"
+released = "datetime"
+yanked = "bool"
+
+[check]
+args = { name = "requests" }
+min_count = 1
+required = ["name", "version", "summary"]

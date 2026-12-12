@@ -1,0 +1,43 @@
+schema = 1
+command = "hf.models"
+version = "1.0.0"
+summary = "Search Hugging Face models: id, task, library, downloads, likes and tags"
+origins = ["huggingface.co"]
+login = "none"
+channel = ["public"]
+required = ["id"]
+
+[limit]
+default = 10
+max = 50
+
+[args.query]
+type = "string"
+pattern = '[^\x00-\x1f]{1,200}'
+description = "What to search for in model names, such as llama or whisper"
+
+[args.sort]
+type = "string"
+pattern = 'downloads|likes|trendingScore|createdAt|lastModified'
+default = "downloads"
+description = "downloads, likes, trendingScore, createdAt or lastModified"
+
+[public]
+kind = "http"
+url = "https://huggingface.co/api/models?search={query}&sort={sort}&direction=-1&limit={limit}"
+map = { pipeline = "$.pipeline_tag", library = "$.library_name", created = "$.createdAt" }
+select = "$[*]"
+
+[fields]
+id = "string"
+pipeline = "string"
+library = "string"
+downloads = "int"
+likes = "int"
+created = "datetime"
+tags = "list"
+
+[check]
+args = { query = "llama" }
+min_count = 3
+required = ["id", "downloads", "likes"]

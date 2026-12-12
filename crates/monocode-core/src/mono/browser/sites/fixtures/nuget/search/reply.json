@@ -1,0 +1,48 @@
+{
+  "totalHits": 3,
+  "data": [
+    {
+      "@type": "Package",
+      "registration": "https://api.nuget.org/v3/registration5-semver1/demo.tinyparse/index.json",
+      "id": "Demo.TinyParse",
+      "version": "4.2.0",
+      "description": "A tiny incremental parser for .NET",
+      "summary": "",
+      "title": "TinyParse",
+      "projectUrl": "https://example.org/tinyparse",
+      "tags": ["parser", "incremental"],
+      "authors": ["Ada Example"],
+      "owners": ["demo-org"],
+      "totalDownloads": 15230442,
+      "verified": true,
+      "packageTypes": [{ "name": "Dependency" }],
+      "versions": [{ "version": "4.1.0", "downloads": 120000 }, { "version": "4.2.0", "downloads": 90000 }]
+    },
+    {
+      "@type": "Package",
+      "id": "Acme.ParserKit",
+      "version": "1.8.3",
+      "description": "Composable parser combinators",
+      "title": "ParserKit",
+      "tags": ["parser"],
+      "authors": ["Acme Inc.", "Bob Sample"],
+      "owners": ["acme"],
+      "totalDownloads": 2210987,
+      "verified": false,
+      "versions": []
+    },
+    {
+      "@type": "Package",
+      "id": "Example.GrammarTools",
+      "version": "0.3.1",
+      "description": "Grammar helpers",
+      "title": "",
+      "projectUrl": "https://example.net/grammar-tools",
+      "tags": [],
+      "authors": ["Dee Example"],
+      "totalDownloads": 8120,
+      "verified": false,
+      "versions": []
+    }
+  ]
+}

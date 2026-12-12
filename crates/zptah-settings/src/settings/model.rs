@@ -2,7 +2,7 @@
 //! groups and the index Settings search jumps through.
 pub use crate::prefs::Section;
 
-pub(crate) const GROUPS: [(&str, &[Section]); 6] = [
+pub(crate) const GROUPS: [(&str, &[Section]); 7] = [
     (
         "General",
         &[Section::General, Section::Appearance, Section::Keybindings],
@@ -17,6 +17,7 @@ pub(crate) const GROUPS: [(&str, &[Section]); 6] = [
         ],
     ),
     ("Monos", &[Section::Monos, Section::Chief]),
+    ("Browser", &[Section::SiteAdapters]),
     (
         "Workspace & projects",
         &[Section::Editor, Section::Projects],
@@ -931,7 +932,7 @@ mod tests {
     }
 
     #[test]
-    fn cloud_and_connections_are_not_pages_and_the_rail_has_six_groups() {
+    fn cloud_and_connections_are_not_pages_and_the_rail_has_seven_groups() {
         let names: Vec<_> = GROUPS.iter().map(|(name, _)| *name).collect();
         assert_eq!(
             names,
@@ -939,6 +940,7 @@ mod tests {
                 "General",
                 "Agents & models",
                 "Monos",
+                "Browser",
                 "Workspace & projects",
                 "Connect",
                 "Advanced"
@@ -950,6 +952,7 @@ mod tests {
             [Section::Remote, Section::Devices, Section::Integrations]
         );
         assert_eq!(group("Monos"), [Section::Monos, Section::Chief]);
+        assert_eq!(group("Browser"), [Section::SiteAdapters]);
         assert_eq!(
             group("Workspace & projects"),
             [Section::Editor, Section::Projects]

@@ -22,15 +22,44 @@ pub const GLOBAL_KEY: &str = "browser-site-rules";
 /// The public channels a user can turn off: the site (the first part of a command) and the label
 /// the page shows. A channel off means no read of that site goes out without a browser; its
 /// browser channel, when the adapter has one, still runs.
-pub const CHANNELS: [(&str, &str); 4] = [
+pub const CHANNELS: [(&str, &str); 25] = [
     ("github", "GitHub"),
     ("youtube", "YouTube (yt-dlp)"),
     ("hn", "Hacker News"),
     ("arxiv", "arXiv"),
+    ("reddit", "Reddit"),
+    ("wikipedia", "Wikipedia"),
+    ("stackoverflow", "Stack Overflow"),
+    ("npm", "npm"),
+    ("pypi", "PyPI"),
+    ("crates", "crates.io"),
+    ("lobsters", "Lobsters"),
+    ("devto", "DEV"),
+    ("bluesky", "Bluesky"),
+    ("v2ex", "V2EX"),
+    ("rubygems", "RubyGems"),
+    ("packagist", "Packagist"),
+    ("nuget", "NuGet"),
+    ("homebrew", "Homebrew"),
+    ("dockerhub", "Docker Hub"),
+    ("goproxy", "Go module proxy"),
+    ("maven", "Maven Central"),
+    ("osv", "OSV.dev"),
+    ("endoflife", "endoflife.date"),
+    ("flathub", "Flathub"),
+    ("hf", "Hugging Face"),
 ];
 
 /// The most a saved default may be, in characters.
 const MAX_OPTION: usize = 40;
+
+/// Whether `command` runs when nobody chose: the adapter's `default_enabled` (a command that is
+/// not bundled counts as on).
+pub fn default_on(command: &str) -> bool {
+    Registry::bundled()
+        .get(command)
+        .is_none_or(|adapter| adapter.default_on)
+}
 
 /// The choices of one Mono, or (as [`global_rules`]) of all Monos.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,13 +76,14 @@ pub struct SiteRules {
 }
 
 impl SiteRules {
-    /// Whether `command` may run: this set's choice, else the global one, else on.
+    /// Whether `command` may run: this set's choice, else the global one, else the adapter's own
+    /// default (on, except for a read that needs a login, which ships off).
     pub fn adapter_on(&self, global: &SiteRules, command: &str) -> bool {
         self.adapters
             .get(command)
             .or_else(|| global.adapters.get(command))
             .copied()
-            .unwrap_or(true)
+            .unwrap_or_else(|| default_on(command))
     }
 
     /// Whether the public channel of `site` may run.
@@ -130,12 +160,86 @@ impl SiteRules {
         Ok(())
     }
 
+    /// What this set chose differently from `global`: the exceptions of a Mono. A choice that says
+    /// what `global` already says is no exception.
+    pub fn exceptions(&self, global: &SiteRules, registry: &Registry) -> Exceptions {
+        let global_option = |adapter: &Adapter, name: &str| -> Option<String> {
+            global
+                .options
+                .get(&adapter.command)
+                .and_then(|set| set.get(name))
+                .cloned()
+                .or_else(|| {
+                    adapter
+                        .options()
+                        .into_iter()
+                        .find(|o| o.name == name)
+                        .map(|o| o.default)
+                })
+        };
+        let mut out = Exceptions::default();
+        for (command, on) in &self.adapters {
+            if *on != global.adapter_on(&SiteRules::default(), command) {
+                out.adapters.push(command.clone());
+            }
+        }
+        for (site, on) in &self.channels {
+            if *on != global.channel_on(&SiteRules::default(), site) {
+                out.channels.push(site.clone());
+            }
+        }
+        for (command, set) in &self.options {
+            let Some(adapter) = registry.get(command) else {
+                continue;
+            };
+            for (name, value) in set {
+                if global_option(adapter, name).as_deref() != Some(value.as_str()) {
+                    out.options.push((command.clone(), name.clone()));
+                }
+            }
+        }
+        out
+    }
+
+    /// Drops every choice that says what `global` already says, so a Mono saves only its
+    /// exceptions and follows the global setting for the rest, including later changes to it.
+    pub fn keep_exceptions(&mut self, global: &SiteRules, registry: &Registry) {
+        let keep = self.exceptions(global, registry);
+        self.adapters.retain(|c, _| keep.adapters.contains(c));
+        self.channels.retain(|s, _| keep.channels.contains(s));
+        for (command, set) in self.options.iter_mut() {
+            set.retain(|name, _| keep.options.contains(&(command.clone(), name.clone())));
+        }
+        self.options.retain(|_, set| !set.is_empty());
+    }
+
     /// Parses saved global rules (an unreadable value is no rule).
     pub fn parse(text: &str) -> SiteRules {
         let mut rules: SiteRules = serde_json::from_str(text).unwrap_or_default();
         rules.reads_off = false;
         rules.normalize(&Registry::bundled());
         rules
+    }
+}
+
+/// What one Mono's [`SiteRules`] chose differently from the global ones ([`SiteRules::exceptions`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Exceptions {
+    /// Commands the Mono turned on or off against the global choice.
+    pub adapters: Vec<String>,
+    /// Sites whose public channel the Mono turned on or off against the global choice.
+    pub channels: Vec<String>,
+    /// (command, setting) pairs whose default the Mono changed.
+    pub options: Vec<(String, String)>,
+}
+
+impl Exceptions {
+    pub fn count(&self) -> usize {
+        self.adapters.len() + self.channels.len() + self.options.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.count() == 0
     }
 }
 
@@ -363,3 +467,6 @@ pub fn tool_status(tools: &dyn Tools) -> ToolStatus {
 pub fn local_tool_status() -> ToolStatus {
     tool_status(&channels::ProcessTools)
 }
+
+#[cfg(test)]
+mod exceptions_tests;

@@ -110,9 +110,6 @@ pub struct ArgSpec {
     #[serde(default)]
     pub description: String,
 }
-fn yes() -> bool {
-    true
-}
 
 /// How a public channel gets its data.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -241,6 +238,9 @@ pub struct CheckSpec {
 fn one() -> usize {
     1
 }
+fn yes() -> bool {
+    true
+}
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -262,6 +262,10 @@ struct AdapterFile {
     origins: Vec<String>,
     #[serde(default)]
     login: Login,
+    /// `false`: the read ships off until the user turns it on in Settings. Required for every
+    /// adapter that needs a login.
+    #[serde(default = "yes")]
+    default_enabled: bool,
     channel: Vec<ChannelKind>,
     #[serde(default)]
     limit: Option<Limits>,
@@ -300,6 +304,8 @@ pub struct Adapter {
     pub summary: String,
     pub origins: Vec<String>,
     pub login: Login,
+    /// On until the user turns it off (`false`: off until the user turns it on).
+    pub default_on: bool,
     pub channels: Vec<ChannelKind>,
     pub default_limit: usize,
     pub max_limit: usize,
@@ -402,6 +408,18 @@ impl Adapter {
         }
         if f.channel.contains(&ChannelKind::Browser) != f.browser.is_some() {
             return Err("channel `browser` and the [browser] section go together".into());
+        }
+        // A read that needs a login runs only in the Mono's own tab (the user's session in Ardia,
+        // never a credential of ours) and ships off.
+        if f.login != Login::None {
+            if f.channel != [ChannelKind::Browser] {
+                return Err("a read that needs a login uses the browser channel only".into());
+            }
+            if f.default_enabled {
+                return Err(
+                    "a read that needs a login ships off (`default_enabled = false`)".into(),
+                );
+            }
         }
         // ---- limits ----
         let max_limit = f
@@ -569,6 +587,7 @@ impl Adapter {
             summary: f.summary,
             origins: f.origins,
             login: f.login,
+            default_on: f.default_enabled,
             channels: f.channel,
             default_limit,
             max_limit,
@@ -613,6 +632,7 @@ impl Adapter {
             "version": self.version,
             "channels": self.channels.iter().map(|c| c.name()).collect::<Vec<_>>(),
             "login": match self.login { Login::None => "none", Login::Optional => "optional", Login::Required => "required" },
+            "default_enabled": self.default_on,
             "args": args,
             "fields": self.fields.keys().collect::<Vec<_>>(),
             "limit": {"default": self.default_limit, "max": self.max_limit},

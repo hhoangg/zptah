@@ -1,0 +1,4 @@
+{
+  "channel": "public",
+  "url": "https://api.stackexchange.com/2.3/search/advanced?order=desc&sort=relevance&q=borrow%20checker&site=stackoverflow&pagesize=10"
+}
