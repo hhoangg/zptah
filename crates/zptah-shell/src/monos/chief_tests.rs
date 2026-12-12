@@ -165,7 +165,9 @@ fn the_chief_chat_is_hidden_and_has_the_chief_role(cx: &mut TestAppContext) {
         assert_eq!(context.root, m.chief_root());
         assert_eq!(context.mono.id, core_chief::FILES_ID);
         assert_eq!(context.root.join("monos"), m.root);
-        assert!(m.open_chat(core_chief::FILES_ID).is_none());
+        // The Chief's chat is held by the Chief, not as a Mono's chat.
+        assert!(m.roster.get(core_chief::FILES_ID).is_none());
+        assert!(!m.chats.contains_key(&w.chief_chat));
     });
 }
 

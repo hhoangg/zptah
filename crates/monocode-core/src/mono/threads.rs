@@ -5,7 +5,8 @@
 //! plain connection and an injected `now_ms`, so the module has no clock. The only process state is the set of databases whose schema is
 //! ensured and the once-only log of claimed sessions.
 use super::{ChatType, Mono};
-use rusqlite::{params, params_from_iter, types::Value, Connection, OptionalExtension, Row};
+pub use rusqlite::Connection;
+use rusqlite::{params, params_from_iter, types::Value, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -226,8 +227,40 @@ pub struct ThreadCounts {
 const COLUMNS: &str = "id,mono_id,source,source_ref,author,root_excerpt,root_body,status,\
     reply_count,last_activity_at,unread,seen_rows,session_id,created_at";
 
+/// Ends the message of an error that a later try can get past (the database was busy or locked).
+const TRANSIENT_MARK: &str = " [transient]";
+
+/// Whether a later try of the same write can succeed: only a busy or locked database. A
+/// constraint or any other failure repeats forever.
+pub fn is_transient(error: &rusqlite::Error) -> bool {
+    matches!(
+        error,
+        rusqlite::Error::SqliteFailure(failure, _)
+            if matches!(
+                failure.code,
+                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+            )
+    )
+}
+
+/// The message of an error that [`is_transient_message`] reports as transient.
+pub fn transient_message(message: &str) -> String {
+    format!("{message}{TRANSIENT_MARK}")
+}
+
+/// [`is_transient`] for the message a store function of this module returned.
+pub fn is_transient_message(message: &str) -> bool {
+    message.ends_with(TRANSIENT_MARK)
+}
+
 fn sql<T>(result: rusqlite::Result<T>) -> Result<T, String> {
-    result.map_err(|e| e.to_string())
+    result.map_err(|e| {
+        if is_transient(&e) {
+            transient_message(&e.to_string())
+        } else {
+            e.to_string()
+        }
+    })
 }
 fn int(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)

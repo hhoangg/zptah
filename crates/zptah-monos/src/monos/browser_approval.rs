@@ -110,6 +110,8 @@ pub(super) struct ApprovalUi {
     pub(super) grants: Vec<(String, Category)>,
     pub(super) language: LanguagePref,
     pub(super) error: Option<String>,
+    /// How many times the Settings > Browser page was refreshed from a changed surface.
+    page_refreshes: u32,
 }
 
 impl ApprovalUi {
@@ -131,6 +133,7 @@ impl ApprovalUi {
             rules: HashMap::new(),
             keys: HashMap::new(),
             grants: Vec::new(),
+            page_refreshes: 0,
             language: LanguagePref::default(),
             error: None,
         }
@@ -304,6 +307,24 @@ impl Monos {
             .get(mono_id)
             .filter(|m| m.chat_type == ChatType::Single)
             .and_then(|m| m.session_id);
+        let mut any_changed = false;
+        if views.is_empty() {
+            // No loaded chat: the Mono itself is the slot, so its Settings page still follows.
+            let key = format!(
+                "{:?}|{:?}|{:?}|{}",
+                cards.iter().map(|c| &c.id).collect::<Vec<_>>(),
+                notices.iter().map(|n| &n.id).collect::<Vec<_>>(),
+                review,
+                uses && self.browser_ui.ops.ardia_owned()
+            );
+            any_changed = self
+                .browser_ui
+                .approval
+                .keys
+                .insert(mono_id.to_owned(), key.clone())
+                .as_ref()
+                != Some(&key);
+        }
         for (session, chat) in views {
             let surface = Surface {
                 // A card of a session that is no thread of this Mono (a habit, heartbeat or plan
@@ -341,10 +362,18 @@ impl Monos {
                     cx.emit(NotificationChanged);
                 }
             }
-            if changed && self.settings == Some(SettingsSection::Browser) {
-                self.browser_approval_page_refresh(cx);
-            }
+            any_changed |= changed;
         }
+        // Once for the Mono, whatever its number of views (none for a Mono without a loaded chat).
+        if any_changed && self.settings == Some(SettingsSection::Browser) {
+            self.browser_ui.approval.page_refreshes += 1;
+            self.browser_approval_page_refresh(cx);
+        }
+    }
+
+    /// How many times a changed surface refreshed the Settings > Browser page.
+    pub fn browser_page_refreshes(&self) -> u32 {
+        self.browser_ui.approval.page_refreshes
     }
 
     /// A conversation was created: it learns its Mono and what is already waiting. The

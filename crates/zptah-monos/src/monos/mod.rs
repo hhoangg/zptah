@@ -1212,20 +1212,26 @@ impl Monos {
             })
             .collect::<Vec<_>>();
         self.browser_approval_sync(cx);
-        let ops = self.take_thread_ops();
+        let ops = self.threads.ops.clone();
         let previous = self.writes.take();
         self.writes = Some(cx.spawn(async move |this, cx| {
             if let Some(previous) = previous {
                 previous.await;
             }
             let work = cx.background_executor().spawn(async move {
-                let mut ops = ops;
+                // Taken only now, after the writes before this one: a save that failed put its ops
+                // back in front, so nothing a later save wrote can overtake them.
+                let mut taken = threads::take_queued(&ops);
                 let mut db = match locked(&store) {
                     Ok(db) => db,
-                    Err(e) => return (Err(e), ops, Ok(Vec::new())),
+                    Err(e) => {
+                        threads::requeue(&ops, taken);
+                        return (Err(e), threads::Applied::default());
+                    }
                 };
                 if let Err(e) = roster.save(&db) {
-                    return (Err(e), ops, Ok(Vec::new()));
+                    threads::requeue(&ops, taken);
+                    return (Err(e), threads::Applied::default());
                 }
                 // The permanent row of each Single Mono follows `Mono.session_id` (5.1).
                 if let Err(e) = monocode_core::mono::threads::sync_singles(
@@ -1236,31 +1242,30 @@ impl Monos {
                     eprintln!("mono threads: cannot sync the single rows: {e}");
                 }
                 // The thread rows follow, in the order they were queued (5.1). What is not applied
-                // stays in `ops` for the next save.
-                let undeleted = threads::apply_ops(&mut db, &mut ops);
-                (Ok(()), ops, undeleted)
+                // goes back to the queue for the next save.
+                let applied = threads::apply_ops(&mut db, &mut taken);
+                threads::requeue(&ops, taken);
+                (Ok(()), applied)
             });
-            let (result, unapplied, undeleted) = work.await;
+            let (result, applied) = work.await;
             let _ = written.send(result.clone()).await;
             let _ = this.update(cx, |this, cx| {
-                if !unapplied.is_empty() {
-                    this.threads.ops.splice(0..0, unapplied);
+                if let Some(error) = &applied.error {
+                    eprintln!("mono threads: cannot write the thread rows: {error}");
                 }
-                match undeleted {
-                    Ok(sessions) => {
-                        // A session the delete could not remove stays hidden (5.4).
-                        let mut hide = false;
-                        for session in sessions {
-                            if !this.roster.hidden_sessions.contains(&session) {
-                                this.roster.hidden_sessions.push(session);
-                                hide = true;
-                            }
-                        }
-                        if hide {
-                            this.save(cx);
-                        }
+                // A session the delete could not remove stays hidden (5.4).
+                let mut hide = false;
+                for session in applied.undeleted {
+                    if !this.roster.hidden_sessions.contains(&session) {
+                        this.roster.hidden_sessions.push(session);
+                        hide = true;
                     }
-                    Err(error) => eprintln!("mono threads: cannot write the thread rows: {error}"),
+                }
+                if hide {
+                    this.save(cx);
+                }
+                for (mono, sessions) in applied.deleted {
+                    this.stop_deleted_sessions(&mono, &sessions);
                 }
                 match result {
                     Err(error) => {
@@ -1291,6 +1296,7 @@ impl Monos {
         self.open_thread(id, threads::OpenThread::Single, cx);
     }
     /// Loads a thread of a Threads Mono (or makes its session, for a report nobody answered).
+    #[cfg(any(test, feature = "test-support"))]
     pub fn ensure_thread(&mut self, mono: &str, thread: &str, cx: &mut Context<Self>) {
         self.open_thread(mono, threads::OpenThread::Thread(thread.into()), cx);
     }
@@ -1541,16 +1547,14 @@ impl Monos {
         if let Some(mut row) = row.clone().filter(|_| !single) {
             if fresh.is_some() {
                 row.session_id = Some(session);
-                self.threads
-                    .ops
-                    .push(threads::ThreadOp::Insert(row.clone()));
+                self.push_thread_op(threads::ThreadOp::Insert(row.clone()));
                 let counts = self.threads.counts.entry(id.clone()).or_default();
                 threads::shift(counts, row.status, row.unread, true);
                 self.threads
                     .meta
                     .insert(session, threads::ThreadMeta::of_row(&row));
             } else if row.session_id.is_none() {
-                self.threads.ops.push(threads::ThreadOp::SetSession {
+                self.push_thread_op(threads::ThreadOp::SetSession {
                     thread: row.id.clone(),
                     session,
                 });
@@ -1782,6 +1786,7 @@ impl Monos {
         );
     }
     /// A message from a Threads Mono's main composer: it starts a new thread (6).
+    #[cfg(any(test, feature = "test-support"))]
     pub fn submit_main(
         &mut self,
         mono: &str,
@@ -2156,7 +2161,8 @@ impl Monos {
     }
     /// The message `dispatch` sends next for a thread (`None`: a Single Mono's permanent one).
     pub fn next_message(&self, id: &str, busy: bool) -> Option<Message> {
-        self.next_thread_message(id, None, busy)
+        let thread = self.single_thread_id(id);
+        self.next_thread_message(id, thread.as_deref(), busy)
     }
     pub fn next_thread_message(
         &self,

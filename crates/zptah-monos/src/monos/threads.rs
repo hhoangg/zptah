@@ -59,6 +59,24 @@ impl ThreadMeta {
 /// The error of opening a thread whose row no longer exists.
 pub const THREAD_GONE: &str = "This thread no longer exists.";
 
+/// The thread writes not yet applied, shared with the writer chain.
+pub type OpQueue = std::sync::Arc<std::sync::Mutex<Vec<ThreadOp>>>;
+
+/// Puts back, in front of what was queued since, the ops a write did not apply.
+pub fn requeue(queue: &OpQueue, unapplied: Vec<ThreadOp>) {
+    if !unapplied.is_empty() {
+        queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .splice(0..0, unapplied);
+    }
+}
+
+/// Takes every queued op (called in the writer chain, once the writes before it are done).
+pub fn take_queued(queue: &OpQueue) -> Vec<ThreadOp> {
+    std::mem::take(&mut *queue.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
 /// A write for the ordered writer chain of `save_reporting`.
 pub enum ThreadOp {
     Insert(MonoThread),
@@ -91,7 +109,9 @@ pub struct ThreadState {
     pub meta: HashMap<i64, ThreadMeta>,
     /// Counts per Mono, adjusted in memory on every change (14.3).
     pub counts: HashMap<String, ThreadCounts>,
-    pub ops: Vec<ThreadOp>,
+    /// The writes waiting for the writer chain. The chain drains it itself, after the writes
+    /// before it, so a failed save cannot be overtaken by the ops a later save would carry.
+    pub ops: OpQueue,
     pub subs: HashMap<i64, Vec<Subscription>>,
     /// Threads whose rows are not stored yet, by thread id.
     pub fresh: HashMap<String, NewThread>,
@@ -356,7 +376,12 @@ impl Monos {
 
     /// Writes the thread ops now (a save does it in the writer chain).
     fn thread_ops_pending(&self) -> bool {
-        !self.threads.ops.is_empty()
+        !self
+            .threads
+            .ops
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
     }
 
     /// Records the view of a thread that was just loaded or made.
@@ -445,7 +470,7 @@ impl Monos {
         }
         let activity = (meta.status != before.status || meta.replies != before.replies)
             .then(monocode_core::time::now_ms);
-        self.threads.ops.push(ThreadOp::Live(LiveState {
+        self.push_thread_op(ThreadOp::Live(LiveState {
             session,
             status: meta.status,
             unread: meta.unread,
@@ -474,7 +499,7 @@ impl Monos {
             let counts = self.threads.counts.entry(live.mono.clone()).or_default();
             shift(counts, before.status, before.unread, false);
             shift(counts, meta.status, meta.unread, true);
-            self.threads.ops.push(ThreadOp::Live(LiveState {
+            self.push_thread_op(ThreadOp::Live(LiveState {
                 session,
                 status: meta.status,
                 unread: false,
@@ -491,6 +516,7 @@ impl Monos {
     }
 
     /// Keeps a thread loaded while a view shows it (and counts it as seen).
+    #[cfg(any(test, feature = "test-support"))]
     pub fn pin_thread(&mut self, session: i64, cx: &mut Context<Self>) {
         self.threads.pinned.insert(session);
         self.thread_seen(session, cx);
@@ -649,9 +675,12 @@ impl Monos {
         }
     }
 
-    /// Takes a thread's pending write: nothing to do when the writer chain has it.
-    pub(super) fn take_thread_ops(&mut self) -> Vec<ThreadOp> {
-        std::mem::take(&mut self.threads.ops)
+    pub(super) fn push_thread_op(&self, op: ThreadOp) {
+        self.threads
+            .ops
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(op);
     }
 
     /// Saves when thread writes are waiting.
@@ -741,60 +770,101 @@ pub enum OpenThread {
     Thread(String),
 }
 
+/// What `apply_ops` did besides the rows.
+#[derive(Default)]
+pub struct Applied {
+    /// Sessions a delete could not remove, so the caller keeps them hidden.
+    pub undeleted: Vec<i64>,
+    /// The deleted Monos with every thread session they owned, for the caller to stop.
+    pub deleted: Vec<(String, Vec<i64>)>,
+    /// Why a write is waiting for the next save (busy database), if one is.
+    pub error: Option<String>,
+}
+
 /// Applies the writes in order on the connection of the store (called in the writer chain).
-/// Returns the sessions a delete could not remove, so the caller keeps them hidden.
-pub fn apply_ops(
-    db: &mut monocode_core::store::Store,
-    ops: &mut Vec<ThreadOp>,
-) -> Result<Vec<i64>, String> {
-    let mut undeleted = Vec::new();
+pub fn apply_ops(db: &mut monocode_core::store::Store, ops: &mut Vec<ThreadOp>) -> Applied {
+    let mut applied = Applied::default();
     if ops.is_empty() {
-        return Ok(undeleted);
+        return applied;
     }
     let Some((conn, database)) = store::open_at(db) else {
         ops.clear();
-        return Ok(undeleted);
+        return applied;
     };
-    store::ensure_schema_once(&conn, database)?;
-    // An op leaves the queue only once it is applied, so a failure keeps it (and the ones after
-    // it) for the next save.
-    while !ops.is_empty() {
-        match &ops[0] {
-            ThreadOp::Insert(row) => {
-                if store::get(&conn, &row.id)?.is_none() {
-                    store::insert(&conn, row)?;
-                }
+    if let Err(error) = store::ensure_schema_once(&conn, database) {
+        applied.error = Some(error);
+        return applied;
+    }
+    drain(ops, &mut applied, |op, applied| {
+        apply_one(&conn, db, op, applied)
+    });
+    applied
+}
+
+/// Runs the ops in order. An op leaves the queue once it is applied, or once it can never be
+/// (a constraint or other permanent failure is logged and dropped, so it cannot hold back every
+/// later write). A transient failure (busy or locked database) keeps it and the ones after it
+/// for the next save.
+pub fn drain(
+    ops: &mut Vec<ThreadOp>,
+    applied: &mut Applied,
+    mut run: impl FnMut(&ThreadOp, &mut Applied) -> Result<(), String>,
+) {
+    while let Some(op) = ops.first() {
+        match run(op, applied) {
+            Ok(()) => {}
+            Err(error) if store::is_transient_message(&error) => {
+                applied.error = Some(error);
+                return;
             }
-            ThreadOp::Live(live) => {
-                store::apply_live(&conn, live)?;
-            }
-            ThreadOp::SetSession { thread, session } => {
-                store::set_session(&conn, thread, Some(*session))?;
-            }
-            ThreadOp::DeleteMono {
-                mono,
-                sessions,
-                delete_sessions,
-            } => {
-                let mut sessions = sessions.clone();
-                let rows = store::delete_mono_rows(&conn, mono)?;
-                if *delete_sessions {
-                    sessions.extend(rows);
-                    sessions.sort_unstable();
-                    sessions.dedup();
-                    for session in sessions {
-                        if db.delete(session).is_err() {
-                            undeleted.push(session);
-                            continue;
-                        }
-                        if let Some(checkpoints) = monocode_core::checkpoint::store() {
-                            let _ = checkpoints.exclusive(|c| c.forget(&session.to_string()));
-                        }
-                    }
-                }
+            Err(error) => {
+                eprintln!("mono threads: dropped a write that cannot be applied: {error}")
             }
         }
         ops.remove(0);
     }
-    Ok(undeleted)
+}
+
+fn apply_one(
+    conn: &store::Connection,
+    db: &mut monocode_core::store::Store,
+    op: &ThreadOp,
+    applied: &mut Applied,
+) -> Result<(), String> {
+    match op {
+        ThreadOp::Insert(row) => {
+            if store::get(conn, &row.id)?.is_none() {
+                store::insert(conn, row)?;
+            }
+        }
+        ThreadOp::Live(live) => {
+            store::apply_live(conn, live)?;
+        }
+        ThreadOp::SetSession { thread, session } => {
+            store::set_session(conn, thread, Some(*session))?;
+        }
+        ThreadOp::DeleteMono {
+            mono,
+            sessions,
+            delete_sessions,
+        } => {
+            let mut sessions = sessions.clone();
+            sessions.extend(store::delete_mono_rows(conn, mono)?);
+            sessions.sort_unstable();
+            sessions.dedup();
+            if *delete_sessions {
+                applied.deleted.push((mono.clone(), sessions.clone()));
+                for &session in &sessions {
+                    if db.delete(session).is_err() {
+                        applied.undeleted.push(session);
+                        continue;
+                    }
+                    if let Some(checkpoints) = monocode_core::checkpoint::store() {
+                        let _ = checkpoints.exclusive(|c| c.forget(&session.to_string()));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }

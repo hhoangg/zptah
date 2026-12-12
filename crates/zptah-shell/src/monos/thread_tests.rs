@@ -890,13 +890,11 @@ fn a_browser_card_shows_in_its_own_thread_and_stop_browser_stops_that_conversati
                 )
             })
         };
-        for _ in 0..2000 {
-            if !queue.pending().is_empty() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
+        // Bounded failure guard only: the queue notifies once the card is in it.
+        while !queue.pending().iter().any(|c| c.session_id == foreign) {
+            rx.recv_timeout(Duration::from_secs(10))
+                .expect("the foreign card was queued");
         }
-        assert!(!queue.pending().is_empty(), "the foreign card was queued");
         s.manager
             .update(cx, |m, cx| m.browser_approval_refresh(&mono, false, cx));
         let expected = usize::from(chat_type == ChatType::Single);
@@ -1056,32 +1054,191 @@ fn a_message_for_a_thread_that_no_longer_exists_is_retargeted_once_for_both_chat
     }
 }
 
-#[gpui::test]
-fn ops_not_applied_stay_queued_for_the_next_save(cx: &mut TestAppContext) {
-    let (s, mono) = make(cx, ChatType::Single);
-    let single = |text: &str| {
-        MonoThread::new(
-            &mono,
-            core_threads::ThreadSource::Single,
-            "You",
-            text,
-            ThreadStatus::Done,
-            1,
-        )
+/// Asks one card on the Mono's queue from its own thread and returns once it is queued.
+fn card_waiting(mono: &str, session: i64) -> std::thread::JoinHandle<(String, approval::Outcome)> {
+    let queue = approval::queue_for(mono);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _subscription = queue.subscribe(move || {
+        let _ = tx.send(());
+    });
+    let asked = {
+        let (queue, request) = (queue.clone(), card_request(mono, session));
+        std::thread::spawn(move || {
+            queue.ask(
+                request,
+                Duration::from_secs(30),
+                Duration::from_millis(10),
+                || {},
+            )
+        })
     };
-    let (first, second) = (single("a"), single("b"));
+    // Bounded failure guard only: the queue notifies once the card is in it.
+    while queue.pending().is_empty() {
+        rx.recv_timeout(Duration::from_secs(10))
+            .expect("the card was queued");
+    }
+    asked
+}
+
+#[gpui::test]
+fn the_browser_page_refreshes_once_per_changed_mono_whatever_its_number_of_views(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    // A Mono with no loaded chat (a Threads Mono before its first thread) still refreshes.
+    let (s, mono) = make(cx, ChatType::Threads);
+    s.manager.update(cx, |m, _| {
+        m.settings = Some(crate::monos::SettingsSection::Browser);
+    });
+    assert!(views(&s, &mono, cx).is_empty());
+    let refreshes =
+        |cx: &mut TestAppContext| s.manager.read_with(cx, |m, _| m.browser_page_refreshes());
+    let before = refreshes(cx);
+    let asked = card_waiting(&mono, 424_242);
+    // The app's own pump may have refreshed already; the count is the same either way.
+    cx.run_until_parked();
+    s.manager
+        .update(cx, |m, cx| m.browser_approval_refresh(&mono, false, cx));
+    assert_eq!(refreshes(cx), before + 1, "no view: refreshed once");
+    s.manager
+        .update(cx, |m, cx| m.browser_approval_refresh(&mono, false, cx));
+    assert_eq!(refreshes(cx), before + 1, "nothing changed: not again");
+    let queue = approval::queue_for(&mono);
+    let card = queue.pending()[0].id.clone();
+    queue.answer(&card, approval::UserAnswer::Deny);
+    asked.join().unwrap();
+
+    // Two views of one Mono: one refresh for the change, not one per view.
+    let (s, mono) = make(cx, ChatType::Threads);
+    submit(&s, &mono, "one", cx);
+    submit(&s, &mono, "two", cx);
+    assert_eq!(views(&s, &mono, cx).len(), 2);
+    s.manager.update(cx, |m, _| {
+        m.settings = Some(crate::monos::SettingsSection::Browser);
+    });
+    let refreshes =
+        |cx: &mut TestAppContext| s.manager.read_with(cx, |m, _| m.browser_page_refreshes());
+    let before = refreshes(cx);
+    let asked = card_waiting(&mono, views(&s, &mono, cx)[0].0);
+    cx.run_until_parked();
+    s.manager
+        .update(cx, |m, cx| m.browser_approval_refresh(&mono, false, cx));
+    assert_eq!(refreshes(cx), before + 1, "two views: refreshed once");
+    let queue = approval::queue_for(&mono);
+    let card = queue.pending()[0].id.clone();
+    queue.answer(&card, approval::UserAnswer::Deny);
+    asked.join().unwrap();
+}
+
+fn single_row(mono: &str, text: &str) -> MonoThread {
+    MonoThread::new(
+        mono,
+        core_threads::ThreadSource::Single,
+        "You",
+        text,
+        ThreadStatus::Done,
+        1,
+    )
+}
+
+#[gpui::test]
+fn a_permanent_write_failure_is_dropped_and_later_writes_still_apply(cx: &mut TestAppContext) {
+    use crate::monos::threads::{ThreadOp, apply_ops};
+    let (s, mono) = make(cx, ChatType::Single);
+    let (first, second) = (single_row(&mono, "a"), single_row(&mono, "b"));
     // The unique index of the permanent thread refuses a second row for the Mono.
     let mut ops = vec![
-        crate::monos::threads::ThreadOp::Insert(first.clone()),
-        crate::monos::threads::ThreadOp::Insert(second),
+        ThreadOp::Insert(first.clone()),
+        ThreadOp::Insert(second),
+        ThreadOp::SetSession {
+            thread: first.id.clone(),
+            session: 4242,
+        },
     ];
     let mut db = locked(&s.store).unwrap();
     // The Mono already has its own permanent row from setup; remove it so the first one fits.
     let conn = core_threads::open(&db).unwrap();
     conn.execute("DELETE FROM mono_threads WHERE mono_id=?1", [&mono])
         .unwrap();
-    let result = crate::monos::threads::apply_ops(&mut db, &mut ops);
-    assert!(result.is_err(), "the second insert fails");
-    assert_eq!(ops.len(), 1, "only the failed op is kept for the next save");
-    assert!(core_threads::get(&conn, &first.id).unwrap().is_some());
+    let applied = apply_ops(&mut db, &mut ops);
+    assert!(ops.is_empty(), "the refused write is dropped, not retried");
+    assert!(applied.error.is_none(), "{:?}", applied.error);
+    let row = core_threads::get(&conn, &first.id).unwrap().unwrap();
+    assert_eq!(row.session_id, Some(4242), "the write after it applied");
+}
+
+#[test]
+fn a_transient_failure_keeps_the_op_and_the_ones_after_it_queued() {
+    use crate::monos::threads::{Applied, ThreadOp, drain};
+    let mono = "m";
+    let mut ops = vec![
+        ThreadOp::Insert(single_row(mono, "a")),
+        ThreadOp::Insert(single_row(mono, "b")),
+        ThreadOp::Insert(single_row(mono, "c")),
+    ];
+    let mut applied = Applied::default();
+    let mut runs = 0;
+    drain(&mut ops, &mut applied, |_, _| {
+        runs += 1;
+        if runs == 2 {
+            Err(core_threads::transient_message("database is locked"))
+        } else {
+            Ok(())
+        }
+    });
+    assert_eq!(runs, 2, "it stops at the busy write");
+    assert_eq!(ops.len(), 2, "the busy write and the one after it stay");
+    assert!(applied.error.is_some());
+    // The next save runs them again, in the same order.
+    let mut again = 0;
+    drain(&mut ops, &mut Applied::default(), |_, _| {
+        again += 1;
+        Ok(())
+    });
+    assert_eq!((again, ops.len()), (2, 0));
+}
+
+#[gpui::test]
+fn a_failed_save_puts_its_ops_back_in_front_of_the_ones_queued_after_it(cx: &mut TestAppContext) {
+    use crate::monos::threads::{OpQueue, ThreadOp, apply_ops, requeue, take_queued};
+    let (s, mono) = make(cx, ChatType::Threads);
+    let mut row = MonoThread::new(
+        &mono,
+        core_threads::ThreadSource::You,
+        "You",
+        "topic",
+        ThreadStatus::Running,
+        1,
+    );
+    row.session_id = Some(777);
+    let live = |status| {
+        ThreadOp::Live(core_threads::LiveState {
+            session: 777,
+            status,
+            unread: false,
+            seen_rows: 3,
+            reply_count: 1,
+            activity_at: None,
+        })
+    };
+    let queue = OpQueue::default();
+    let push = |op| queue.lock().unwrap().push(op);
+    push(ThreadOp::Insert(row.clone()));
+    push(live(ThreadStatus::Running));
+    // The first save took its ops and failed; a later save's op was queued meanwhile.
+    let failed = take_queued(&queue);
+    push(live(ThreadStatus::Done));
+    requeue(&queue, failed);
+    let mut taken = take_queued(&queue);
+    assert!(
+        matches!(taken[0], ThreadOp::Insert(_)),
+        "Insert comes first"
+    );
+    assert_eq!(taken.len(), 3);
+    let mut db = locked(&s.store).unwrap();
+    let applied = apply_ops(&mut db, &mut taken);
+    assert!(applied.error.is_none() && taken.is_empty());
+    let conn = core_threads::open(&db).unwrap();
+    let stored = core_threads::get(&conn, &row.id).unwrap().unwrap();
+    assert_eq!(stored.status, ThreadStatus::Done, "the newest write wins");
 }

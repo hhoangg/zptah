@@ -680,3 +680,17 @@ fn a_single_session_and_a_thread_session_resolve_to_their_mono_and_an_unknown_on
     insert(&conn, &orphan).unwrap();
     assert_eq!(id(8), None);
 }
+
+#[test]
+fn only_a_busy_or_locked_database_is_transient() {
+    let failure = |code| rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None);
+    assert!(is_transient(&failure(rusqlite::ffi::SQLITE_BUSY)));
+    assert!(is_transient(&failure(rusqlite::ffi::SQLITE_LOCKED)));
+    assert!(!is_transient(&failure(rusqlite::ffi::SQLITE_CONSTRAINT)));
+    assert!(!is_transient(&rusqlite::Error::QueryReturnedNoRows));
+    // The message a store function returns carries the verdict.
+    let busy = sql::<()>(Err(failure(rusqlite::ffi::SQLITE_BUSY))).unwrap_err();
+    let constraint = sql::<()>(Err(failure(rusqlite::ffi::SQLITE_CONSTRAINT))).unwrap_err();
+    assert!(is_transient_message(&busy));
+    assert!(!is_transient_message(&constraint));
+}

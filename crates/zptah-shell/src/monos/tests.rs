@@ -5420,7 +5420,9 @@ mod reset_flow {
         cx.update(|cx| {
             let m = s.manager.read(cx);
             assert!(m.roster.get(&s.id).is_none());
-            assert!(!m.open_chat(&s.id).is_some());
+            // Its view is dropped from the loaded chats too, not only unreachable by id.
+            assert!(!m.chats.contains_key(&s.session));
+            assert!(m.views_of(&s.id).is_empty());
             assert!(m.phone_resets.is_empty());
         });
     }

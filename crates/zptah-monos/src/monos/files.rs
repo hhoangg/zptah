@@ -295,12 +295,6 @@ impl Monos {
             .and_then(|m| m.session_id)
             .into_iter()
             .collect();
-        if let Ok(db) = locked(&self.store)
-            && let Some(conn) = monocode_core::mono::threads::open(&db)
-        {
-            sessions
-                .extend(monocode_core::mono::threads::sessions_of(&conn, id).unwrap_or_default());
-        }
         for (session, view) in self.views_of(id) {
             view.update(cx, |v, cx| v.mono_stop(cx));
             sessions.push(session);
@@ -309,15 +303,14 @@ impl Monos {
         }
         sessions.sort_unstable();
         sessions.dedup();
-        for &session in &sessions {
-            self.browser_ui.ops.stop_browser(id, session);
-            monocode_core::mono::browser::gate::end_conversation_everywhere(session);
-            let _ = self
-                .browser_store()
-                .and_then(|b| b.revoke_conversation_grants(session));
+        // A Single Mono has one conversation and no thread rows to look up, so its browser stops
+        // now. A Threads Mono's stops once the writer has read the sessions of its rows (the
+        // database is not opened on this thread).
+        if single {
+            self.stop_deleted_sessions(id, &sessions);
         }
         self.forget_threads(id);
-        self.threads.ops.push(threads::ThreadOp::DeleteMono {
+        self.push_thread_op(threads::ThreadOp::DeleteMono {
             mono: id.to_owned(),
             sessions: if single { Vec::new() } else { sessions },
             delete_sessions: !single,
@@ -336,5 +329,16 @@ impl Monos {
             self.active = None;
         }
         self.save(cx);
+    }
+
+    /// Ends the browser conversations of sessions that belonged to a deleted Mono.
+    pub(super) fn stop_deleted_sessions(&self, mono: &str, sessions: &[i64]) {
+        for &session in sessions {
+            self.browser_ui.ops.stop_browser(mono, session);
+            monocode_core::mono::browser::gate::end_conversation_everywhere(session);
+            let _ = self
+                .browser_store()
+                .and_then(|b| b.revoke_conversation_grants(session));
+        }
     }
 }
