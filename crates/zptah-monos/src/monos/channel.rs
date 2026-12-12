@@ -173,23 +173,39 @@ impl Monos {
     /// this work. A running search is refreshed when it indexed something.
     pub fn index_thread_replies(&mut self, mono: &str, cx: &mut Context<Self>) {
         let (store, owner) = (self.store.clone(), mono.to_owned());
+        // How many threads the pass indexed, and the error that ended it (if any): threads
+        // indexed before an error still change what a search finds.
         let work = cx.background_executor().spawn(async move {
-            let conn = connection(&store)?;
-            let reader = locked(&store)?.search_reader()?;
-            match reader {
-                Some(reader) => {
-                    reader.refresh_thread_replies(&conn, &owner, &Arc::new(AtomicBool::new(false)))
+            let prepared = (|| {
+                let conn = connection(&store)?;
+                let reader = locked(&store)?.search_reader()?;
+                Ok::<_, String>((conn, reader))
+            })();
+            match prepared {
+                Err(error) => (0, Some(error)),
+                Ok((_, None)) => (0, None),
+                Ok((conn, Some(reader))) => {
+                    match reader.refresh_thread_replies(
+                        &conn,
+                        &owner,
+                        &Arc::new(AtomicBool::new(false)),
+                    ) {
+                        Ok(indexed) => (indexed, None),
+                        Err(error) => (error.indexed, Some(error.message)),
+                    }
                 }
-                None => Ok(0),
             }
         });
         let mono = mono.to_owned();
         cx.spawn(async move |this, cx| {
-            let result: Result<usize, String> = work.await;
-            let _ = this.update(cx, |this, cx| match result {
-                Ok(0) => {}
-                Ok(_) => this.channel_replies_indexed(&mono, cx),
-                Err(error) => eprintln!("mono threads: cannot index replies of {mono}: {error}"),
+            let (indexed, error): (usize, Option<String>) = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(error) = error {
+                    eprintln!("mono threads: cannot index replies of {mono}: {error}");
+                }
+                if indexed > 0 {
+                    this.channel_replies_indexed(&mono, cx);
+                }
             });
         })
         .detach();

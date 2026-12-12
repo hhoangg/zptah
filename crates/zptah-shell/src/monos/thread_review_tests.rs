@@ -330,6 +330,73 @@ fn a_search_refresh_that_is_the_last_page_drops_the_hits_that_no_longer_match(
     );
 }
 
+/// A thread with a session whose one reply says `reply`, written to the store only.
+fn thread_with_reply(s: &Setup, mono: &str, id: &str, reply: &str, at: u64) {
+    let mut db = locked(&s.store).unwrap();
+    let session = db.create("codex", &s.project).unwrap().id;
+    let row = |role: &str, text: &str| monocode_core::transcript::Row {
+        role: role.into(),
+        text: text.into(),
+        first: true,
+        sent_at: None,
+    };
+    db.write_rows(session, 0, &[row("user", "hello"), row("assistant", reply)])
+        .unwrap();
+    let conn = core_threads::open(&db).unwrap();
+    let mut thread = MonoThread::new(
+        mono,
+        ThreadSource::You,
+        "You",
+        "plain",
+        ThreadStatus::Done,
+        at,
+    );
+    thread.id = id.into();
+    thread.session_id = Some(session);
+    core_threads::insert(&conn, &thread).unwrap();
+}
+
+#[gpui::test]
+fn a_reply_pass_that_stops_at_an_index_error_still_refreshes_the_running_search(
+    cx: &mut TestAppContext,
+) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    thread_with_reply(&s, &mono, "t0001", "nothing to see", 1);
+    // The first search runs the pass once and makes the index.
+    s.manager
+        .update(cx, |m, cx| m.set_channel_search(&mono, "zebra", cx));
+    cx.run_until_parked();
+    assert!(
+        s.manager
+            .read_with(cx, |m, _| m.channel_hits(&mono))
+            .is_empty(),
+        "nothing matches yet"
+    );
+    // From now on the index rejects the replies of a thread that says `boom`.
+    let database = core_threads::open_at(&locked(&s.store).unwrap()).unwrap().1;
+    let index = monocode_core::search::index::path_for(&database).unwrap();
+    core_threads::Connection::open(index)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER reject_boom BEFORE INSERT ON rows WHEN new.text LIKE '%boom%'
+             BEGIN SELECT RAISE(ABORT, 'index is read only'); END;",
+        )
+        .unwrap();
+    thread_with_reply(&s, &mono, "t0002", "a zebra here", 2);
+    thread_with_reply(&s, &mono, "t0003", "boom here", 3);
+    // The pass indexes the zebra thread and stops at the next one: the search still reads again.
+    s.manager
+        .update(cx, |m, cx| m.index_thread_replies(&mono, cx));
+    cx.run_until_parked();
+    let hits: Vec<String> = s
+        .manager
+        .read_with(cx, |m, _| m.channel_hits(&mono))
+        .into_iter()
+        .map(|h| h.thread.id)
+        .collect();
+    assert_eq!(hits, vec!["t0002".to_owned()]);
+}
+
 #[gpui::test]
 fn the_row_of_an_unloaded_thread_is_read_in_the_background(cx: &mut TestAppContext) {
     let (s, mono) = make(cx, ChatType::Threads);

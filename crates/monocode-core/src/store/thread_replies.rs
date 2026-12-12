@@ -38,6 +38,13 @@ enum IndexFailure {
     Index(String),
 }
 
+/// A reply pass that ended with an error of the index: how many threads it indexed before.
+#[derive(Debug)]
+pub struct ReplyPassError {
+    pub indexed: usize,
+    pub message: String,
+}
+
 impl IndexFailure {
     fn into_message(self) -> String {
         match self {
@@ -140,21 +147,24 @@ impl Store {
     /// `mono_threads`), in batches by `seq`: indexes every one whose transcript changed since it
     /// was indexed. Returns how many threads were indexed. A thread that cannot be read is
     /// skipped; an error of the index itself (busy, corrupt) ends the pass with that error, so
-    /// it is reported once and not once per thread.
+    /// it is reported once and not once per thread. The error says how many threads the pass
+    /// had indexed by then.
     pub fn refresh_thread_replies(
         &self,
         conn: &rusqlite::Connection,
         mono_id: &str,
         cancel: &Arc<AtomicBool>,
-    ) -> Result<usize, String> {
+    ) -> Result<usize, ReplyPassError> {
         const BATCH: i64 = 500;
         if self.path == std::path::Path::new(":memory:") {
             return Ok(0);
         }
-        let index = Index::open(&self.path, cancel.clone())?;
+        let fail = |indexed: usize| move |message: String| ReplyPassError { indexed, message };
+        let index = Index::open(&self.path, cancel.clone()).map_err(fail(0))?;
         let (mut after, mut done) = (0i64, 0);
         loop {
-            let batch = crate::mono::threads::thread_sessions(conn, mono_id, after, BATCH)?;
+            let batch = crate::mono::threads::thread_sessions(conn, mono_id, after, BATCH)
+                .map_err(fail(done))?;
             let Some(last) = batch.last() else {
                 return Ok(done);
             };
@@ -166,7 +176,7 @@ impl Store {
                 // One thread that cannot be read (its session was deleted) must not stop the
                 // pass; an error of the index would hit every thread, so it does.
                 let known = match self.persisted_session_id(*session) {
-                    Ok(persisted) => index.doc(&persisted)?,
+                    Ok(persisted) => index.doc(&persisted).map_err(fail(done))?,
                     Err(error) => {
                         eprintln!("mono threads: cannot index the replies of {thread}: {error}");
                         continue;
@@ -178,7 +188,7 @@ impl Store {
                     Err(IndexFailure::Thread(error)) => {
                         eprintln!("mono threads: cannot index the replies of {thread}: {error}");
                     }
-                    Err(IndexFailure::Index(error)) => return Err(error),
+                    Err(IndexFailure::Index(error)) => return Err(fail(done)(error)),
                 }
             }
         }

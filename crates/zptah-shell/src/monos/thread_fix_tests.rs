@@ -951,6 +951,43 @@ fn a_dock_click_on_another_mono_opens_its_waiting_thread_that_is_only_in_the_sto
 }
 
 #[gpui::test]
+fn a_walk_that_waited_for_a_page_is_the_users_move_and_the_store_read_keeps_out_of_it(
+    cx: &mut TestAppContext,
+) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    // The loaded page holds t0051 to t0150; the waiting thread is older and only in the store.
+    seed_rows(&s, &mono, 150, |n, t| {
+        if n == 10 {
+            t.status = ThreadStatus::NeedsInput;
+        }
+    });
+    reload(&s, &mono, cx);
+    counts_loaded(&s, cx);
+    dock_click(&s, &mono, cx);
+    cx.run_until_parked();
+    let panel = cx.update(|cx| s.manager.read(cx).dock_panel.unwrap());
+    // The user is on the oldest loaded thread and walks up: the older page is read first.
+    panel
+        .update(cx, |f, _, cx| f.open_thread("t0051".into(), cx))
+        .unwrap();
+    let waits = s.manager.update(cx, |m, cx| {
+        m.adjacent_thread_from(&mono, "t0051", -1, Surface::Floating, cx)
+    });
+    assert_eq!(waits, None, "the older page is being read");
+    // A dock click starts the read of the waiting thread while the walk is still waiting.
+    dock_click(&s, &mono, cx);
+    cx.run_until_parked();
+    assert_eq!(
+        panel
+            .read_with(cx, |f, _| f.shown_thread().map(str::to_owned))
+            .unwrap(),
+        Some("t0050".into()),
+        "the walk of the user is not undone by the read"
+    );
+}
+
+#[gpui::test]
 fn lost_reports_come_back_as_one_root_each_with_their_own_run_info(cx: &mut TestAppContext) {
     let (s, mono) = make(cx, ChatType::Threads);
     settled(&s, cx);

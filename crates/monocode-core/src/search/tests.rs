@@ -246,6 +246,19 @@ fn pass(store: &Store, conn: &rusqlite::Connection, mono: &str) -> usize {
     store.refresh_thread_replies(conn, mono, &cancel).unwrap()
 }
 
+/// The index of the store, made if it is not there yet, with a trigger that makes writing the
+/// replies of a thread whose text has `boom` fail (an index that cannot be written).
+fn index_that_rejects_boom(dir: &std::path::Path) {
+    drop(index::Index::open(&dir.join("threads.db"), Arc::new(AtomicBool::new(false))).unwrap());
+    rusqlite::Connection::open(dir.join("threads.db.search.sqlite3"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER reject_boom BEFORE INSERT ON rows WHEN new.text LIKE '%boom%'
+             BEGIN SELECT RAISE(ABORT, 'index is read only'); END;",
+        )
+        .unwrap();
+}
+
 fn page(
     store: &Store,
     conn: &rusqlite::Connection,
@@ -493,6 +506,52 @@ fn the_reply_pass_stops_at_an_error_of_the_index_instead_of_failing_every_thread
         result.is_err(),
         "an error of the index ends the pass: {result:?}"
     );
+}
+
+#[test]
+fn the_reply_pass_stops_when_the_index_cannot_be_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut store, conn) = thread_store(dir.path());
+    add_thread(&mut store, &conn, "m", "a", "plain", &["boom one"], 1);
+    add_thread(&mut store, &conn, "m", "b", "plain", &["boom two"], 2);
+    index_that_rejects_boom(dir.path());
+    let before = crate::store::thread_index_ops();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let error = store
+        .refresh_thread_replies(&conn, "m", &cancel)
+        .expect_err("a write error of the index ends the pass");
+    assert_eq!(error.indexed, 0);
+    assert!(error.message.contains("read only"), "{}", error.message);
+    assert_eq!(
+        crate::store::thread_index_ops() - before,
+        1,
+        "the second thread was not tried"
+    );
+}
+
+#[test]
+fn a_reply_pass_that_stops_says_how_many_threads_it_had_indexed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut store, conn) = thread_store(dir.path());
+    add_thread(&mut store, &conn, "m", "a", "plain", &["a zebra here"], 1);
+    add_thread(&mut store, &conn, "m", "b", "plain", &["boom here"], 2);
+    add_thread(&mut store, &conn, "m", "c", "plain", &["another zebra"], 3);
+    index_that_rejects_boom(dir.path());
+    let cancel = Arc::new(AtomicBool::new(false));
+    let error = store
+        .refresh_thread_replies(&conn, "m", &cancel)
+        .expect_err("the second thread cannot be written");
+    assert_eq!(error.indexed, 1, "the first thread was indexed");
+    let found = page(
+        &store,
+        &conn,
+        "m",
+        "zebra",
+        &ThreadFilter::default(),
+        None,
+        10,
+    );
+    assert_eq!(ids(&found), vec!["a"], "what was indexed can be found");
 }
 
 #[test]

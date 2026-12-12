@@ -904,7 +904,7 @@ impl Monos {
             .collect()
     }
     /// A walk of a floating panel that waited for a page ends: the panels of `mono` that show
-    /// `from` move to `to`.
+    /// `from` move to `to`. It is the user's walk (a hotkey), so it counts as a user move.
     pub(super) fn walk_floating_to(
         &mut self,
         mono: &str,
@@ -927,7 +927,7 @@ impl Monos {
         app.defer(move |cx| {
             for panel in panels {
                 let to = to.clone();
-                let _ = panel.update(cx, |view, _, cx| view.show_thread(to, cx));
+                let _ = panel.update(cx, |view, _, cx| view.open_thread(to, cx));
             }
         });
     }
