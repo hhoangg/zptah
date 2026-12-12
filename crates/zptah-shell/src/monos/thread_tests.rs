@@ -2351,6 +2351,35 @@ fn a_row_still_queued_or_being_written_is_never_missing_for_a_reader(cx: &mut Te
     go_tx.send(()).unwrap();
     writer.join().unwrap();
     assert_eq!(reader.join().unwrap(), Some(row.id.clone()));
+
+    // Step 3: a write queued after the row (a run's report, its session) is seen too.
+    let body = core_threads::RootBody {
+        text: "Final report".into(),
+        ..Default::default()
+    };
+    {
+        let mut ops = queue.lock().unwrap();
+        ops.push(ThreadOp::SetRoot {
+            thread: row.id.clone(),
+            text: body.text.clone(),
+            body: body.to_json(),
+            mono: s.id.clone(),
+            source: core_threads::ThreadSource::Habit,
+            author: "Habit".into(),
+        });
+        ops.push(ThreadOp::SetSession {
+            thread: row.id.clone(),
+            session: 77,
+        });
+    }
+    let db = locked(&s.store).unwrap();
+    let seen = row_of_thread(&db, &queue, &row.id).unwrap();
+    assert_eq!(seen.root_excerpt, "Final report");
+    assert_eq!(seen.session_id, Some(77));
+    assert_eq!(
+        core_threads::RootBody::parse(seen.root_body.as_deref().unwrap()).text,
+        "Final report"
+    );
 }
 
 #[gpui::test]
@@ -2369,7 +2398,11 @@ fn a_held_card_of_a_missing_thread_becomes_the_card_of_a_root_of_the_same_source
     s.manager.update(cx, |m, cx| {
         m.threads.origins.insert(
             gone.id.clone(),
-            (core_threads::ThreadSource::Habit, gone.author.clone()),
+            (
+                mono.clone(),
+                core_threads::ThreadSource::Habit,
+                gone.author.clone(),
+            ),
         );
         m.hold_post(&mono, &gone.id, "mono-card", card.into(), cx);
         m.thread_gone(&mono, &gone.id, cx);
@@ -2432,9 +2465,20 @@ fn deleting_a_mono_forgets_its_routed_and_run_thread_entries(cx: &mut TestAppCon
             .run_threads
             .insert(run, (mono.clone(), "t-run".into()));
     });
+    assert!(
+        cx.update(|cx| s
+            .manager
+            .read(cx)
+            .threads
+            .origins
+            .values()
+            .any(|(o, ..)| *o == mono)),
+        "the unloaded report thread has an origin"
+    );
     s.manager.update(cx, |m, cx| m.remove_mono(&mono, cx));
     cx.update(|cx| {
         let m = s.manager.read(cx);
+        assert!(m.threads.origins.values().all(|(owner, ..)| *owner != mono));
         assert!(m.threads.routed.values().all(|owner| *owner != mono));
         assert!(
             m.threads
@@ -2493,6 +2537,121 @@ fn a_second_failing_thread_brings_the_dock_dot_back_after_the_first_was_seen(
     });
     cx.run_until_parked();
     assert_eq!(state(cx), Some(DockState::Failed));
+}
+
+#[gpui::test]
+fn a_report_reaches_a_run_thread_whose_view_was_unloaded_meanwhile(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (s, mono) = make(cx, ChatType::Threads);
+    let fake = Arc::new(Fake::default());
+    let ops = fake.clone();
+    s.manager.update(cx, |m, _| m.browser_ui.use_fakes(ops));
+    // Idle threads are unloaded, as in the app (the fixture keeps them by default).
+    s.manager.update(cx, |m, _| m.keep_idle_threads = false);
+    let run = start_run(&s, &mono, "h1", "Book", None, Some("Booked it."), cx);
+    let queue = approval::queue_for(&mono);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _subscription = queue.subscribe(move || {
+        let _ = tx.send(());
+    });
+    let asked = {
+        let (queue, request) = (queue.clone(), card_request(&mono, run));
+        std::thread::spawn(move || {
+            queue.ask(
+                request,
+                Duration::from_secs(30),
+                Duration::from_millis(10),
+                || {},
+            )
+        })
+    };
+    rx.recv_timeout(Duration::from_secs(10))
+        .expect("the card was queued");
+    s.manager
+        .update(cx, |m, cx| m.browser_approval_refresh(&mono, false, cx));
+    let thread = cx
+        .update(|cx| s.manager.read(cx).threads.run_threads.get(&run).cloned())
+        .expect("the card gave the run its thread")
+        .1;
+    let (session, _) = view_of_thread(&s, &mono, &thread, cx).expect("the thread got its view");
+    let pending = queue.pending();
+    assert!(queue.answer(&pending[0].id, UserAnswer::Deny));
+    asked.join().unwrap();
+    // The idle thread is unloaded while the run goes on.
+    s.manager.update(cx, |m, cx| {
+        m.browser_approval_refresh(&mono, false, cx);
+        m.unpin_thread(session, cx)
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.update(|cx| s.manager.read(cx).session_of_thread(&thread))
+            .is_none(),
+        "the view was unloaded"
+    );
+    // The run ends: the report is posted into the session, which loads again for it.
+    s.manager.update(cx, |m, cx| m.habit_changed(run, cx));
+    cx.run_until_parked();
+    // The thread loaded for the post and unloaded again (it is idle): the report is in the
+    // transcript the provider reads on the next reply.
+    let session_now = row_of(&s, session)
+        .expect("the thread kept its session")
+        .session_id;
+    assert_eq!(session_now, Some(session));
+    let transcript = locked(&s.store).unwrap().load(session).unwrap();
+    let text = transcript
+        .rows
+        .iter()
+        .map(|r| r.text.clone())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(text.contains("Booked it."), "{text}");
+    assert!(
+        cx.update(|cx| s
+            .manager
+            .read(cx)
+            .roster
+            .get(&mono)
+            .unwrap()
+            .held_posts
+            .is_empty()),
+        "nothing is left waiting"
+    );
+}
+
+#[gpui::test]
+fn a_report_of_a_run_whose_thread_was_deleted_gets_a_new_root(cx: &mut TestAppContext) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    let all = idle_threads(&s, &mono, ChatType::Threads, cx);
+    let _ = all;
+    let run = start_run(
+        &s,
+        &mono,
+        "h1",
+        "Sweep",
+        None,
+        Some("Started the work."),
+        cx,
+    );
+    let thread = s
+        .manager
+        .update(cx, |m, cx| m.launch_thread(&mono, run, cx))
+        .expect("the run got its thread");
+    cx.run_until_parked();
+    {
+        let db = locked(&s.store).unwrap();
+        let conn = core_threads::open(&db).unwrap();
+        assert!(
+            core_threads::delete(&conn, &thread).unwrap(),
+            "it was written"
+        );
+    }
+    s.manager.update(cx, |m, cx| m.habit_changed(run, cx));
+    cx.run_until_parked();
+    let rows = report_rows(&s, &mono, core_threads::ThreadSource::Habit);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_ne!(rows[0].id, thread);
+    let body = core_threads::RootBody::parse(rows[0].root_body.as_deref().unwrap());
+    assert_eq!(body.text, "Started the work.");
 }
 
 #[gpui::test]

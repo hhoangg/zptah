@@ -1307,6 +1307,13 @@ impl Monos {
                 for (mono, sessions) in applied.deleted {
                     this.stop_deleted_sessions(&mono, &sessions);
                 }
+                // A run's report whose thread was deleted meanwhile gets a new root.
+                for (mono, source, author, body) in applied.lost_roots {
+                    if this.roster.get(&mono).is_some() {
+                        let body = monocode_core::mono::threads::RootBody::parse(&body);
+                        this.create_report_thread(&mono, source, &author, body, cx);
+                    }
+                }
                 match result {
                     Err(error) => {
                         this.error = Some(error);

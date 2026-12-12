@@ -96,19 +96,40 @@ pub fn row_of_thread(
     queue: &OpQueue,
     thread: &str,
 ) -> Option<MonoThread> {
-    let stored = monocode_core::mono::threads::open(db)
+    let mut row = monocode_core::mono::threads::open(db)
         .and_then(|conn| monocode_core::mono::threads::get(&conn, thread).ok())
         .flatten();
-    stored.or_else(|| {
-        queue
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .find_map(|op| match op {
-                ThreadOp::Insert(row) if row.id == thread => Some(row.clone()),
-                _ => None,
-            })
-    })
+    // The queued writes of the row, in order: its Insert when the database has none yet, then
+    // the changes after it (a run's report, its session).
+    for op in queue.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        match op {
+            ThreadOp::Insert(queued) if queued.id == thread && row.is_none() => {
+                row = Some(queued.clone());
+            }
+            ThreadOp::SetRoot {
+                thread: id,
+                text,
+                body,
+                ..
+            } if id == thread => {
+                if let Some(row) = row.as_mut() {
+                    row.root_excerpt = monocode_core::mono::threads::excerpt(text);
+                    row.root_body = Some(body.clone());
+                    row.unread = true;
+                }
+            }
+            ThreadOp::SetSession {
+                thread: id,
+                session,
+            } if id == thread => {
+                if let Some(row) = row.as_mut() {
+                    row.session_id = Some(*session);
+                }
+            }
+            _ => {}
+        }
+    }
+    row
 }
 
 /// Takes every queued op (called in the writer chain, once the writes before it are done).
@@ -129,6 +150,10 @@ pub enum ThreadOp {
         thread: String,
         text: String,
         body: String,
+        /// Who the thread belongs to, to make a new root of the report if the row is gone.
+        mono: String,
+        source: ThreadSource,
+        author: String,
     },
     /// The Mono was deleted: its rows go, and the sessions they owned when `delete_sessions`
     /// (a Single Mono's chat session stays saved and hidden).
@@ -167,7 +192,10 @@ pub struct ThreadState {
     pub routed: HashMap<String, String>,
     /// Posts (cards, quiet results) waiting for a thread to be idle, by thread id, with its Mono.
     /// The source and author of each thread seen, for a post held for it.
-    pub origins: HashMap<String, (ThreadSource, String)>,
+    pub origins: HashMap<String, (String, ThreadSource, String)>,
+    /// The session each loaded-once thread had, kept when its view is unloaded, so a report for
+    /// a thread with a session is posted into it again.
+    pub thread_sessions: HashMap<String, i64>,
     /// A habit or heartbeat run's session to the thread its report went to (7).
     pub run_threads: HashMap<i64, (String, String)>,
     /// Sessions the index said belong to no thread.
@@ -522,9 +550,13 @@ impl Monos {
     ) {
         self.threads.owners.insert(session, live.mono.clone());
         if let (Some(thread), Some(row)) = (&live.thread, row) {
-            self.threads
-                .origins
-                .insert(thread.clone(), (row.source, row.author.clone()));
+            self.threads.origins.insert(
+                thread.clone(),
+                (live.mono.clone(), row.source, row.author.clone()),
+            );
+        }
+        if let Some(thread) = &live.thread {
+            self.threads.thread_sessions.insert(thread.clone(), session);
         }
         // A session looked up before its row was written is not foreign any more.
         self.threads.foreign.borrow_mut().remove(&session);
@@ -844,6 +876,10 @@ impl Monos {
         row.unread = true;
         row.root_body = Some(body.to_json());
         let id = row.id.clone();
+        self.threads.origins.insert(
+            id.clone(),
+            (mono.to_owned(), row.source, row.author.clone()),
+        );
         let counts = self.threads.counts.entry(mono.to_owned()).or_default();
         shift(counts, row.status, row.unread, true);
         self.push_thread_op(ThreadOp::Insert(row));
@@ -931,19 +967,36 @@ impl Monos {
         for card in &mut body.cards {
             *card = monocode_core::mono::chief::neutralize_chief_header(card);
         }
+        // The root takes the final report (the sidebar excerpt and a later seed read it).
+        let (source, author) = self
+            .threads
+            .origins
+            .get(thread)
+            .map(|(_, source, author)| (*source, author.clone()))
+            .unwrap_or((ThreadSource::You, "You".into()));
         self.push_thread_op(ThreadOp::SetRoot {
             thread: thread.to_owned(),
             text: body.text.clone(),
             body: body.to_json(),
+            mono: mono.to_owned(),
+            source,
+            author,
         });
-        let session = self.session_of_thread(thread);
+        let session = self
+            .session_of_thread(thread)
+            .or_else(|| self.threads.thread_sessions.get(thread).copied());
         if let Some(session) = session {
-            // The view was seeded with the run still going: the report arrives as a post.
+            // The thread already has a session, loaded or not: the report is also a post into
+            // it, so the transcript and the provider read it (a held post loads the view).
             self.hold_post(mono, thread, "assistant", body.text.clone(), cx);
             for card in body.cards {
                 self.hold_post(mono, thread, "mono-card", card, cx);
             }
-            self.thread_mark_unread(session);
+            if self.session_of_thread(thread).is_some() {
+                self.thread_mark_unread(session);
+            } else {
+                self.thread_routed(mono, Some(thread));
+            }
             self.dispatch(mono, cx);
         } else {
             self.thread_routed(mono, Some(thread));
@@ -1142,7 +1195,7 @@ impl Monos {
             .threads
             .origins
             .get(thread)
-            .cloned()
+            .map(|(_, source, author)| (*source, author.clone()))
             .unwrap_or((ThreadSource::You, "You".into()));
         if let Some(m) = self.roster.get_mut(mono) {
             m.held_posts.push(monocode_core::mono::threads::HeldPost {
@@ -1198,11 +1251,19 @@ impl Monos {
         self.threads
             .run_threads
             .retain(|_, (owner, _)| owner != mono);
-        self.threads.origins.retain(|thread, _| {
-            self.threads
-                .live
-                .values()
-                .all(|l| l.thread.as_deref() != Some(thread.as_str()) || l.mono != mono)
+        self.threads
+            .origins
+            .retain(|_, (owner, _, _)| owner != mono);
+        let gone: Vec<String> = self
+            .threads
+            .live
+            .values()
+            .filter(|l| l.mono == mono)
+            .filter_map(|l| l.thread.clone())
+            .collect();
+        self.threads.thread_sessions.retain(|thread, session| {
+            !gone.contains(thread)
+                && self.threads.owners.get(session).map(String::as_str) != Some(mono)
         });
         self.threads.indexed.borrow_mut().clear();
         let sessions: Vec<i64> = self
@@ -1254,6 +1315,8 @@ pub struct Applied {
     pub undeleted: Vec<i64>,
     /// The deleted Monos with every thread session they owned, for the caller to stop.
     pub deleted: Vec<(String, Vec<i64>)>,
+    /// Reports whose thread was deleted before they were written: (Mono, source, author, body).
+    pub lost_roots: Vec<(String, ThreadSource, String, String)>,
     /// Why a write is waiting for the next save (busy database), if one is.
     pub error: Option<String>,
 }
@@ -1320,8 +1383,19 @@ fn apply_one(
         ThreadOp::SetSession { thread, session } => {
             store::set_session(conn, thread, Some(*session))?;
         }
-        ThreadOp::SetRoot { thread, text, body } => {
-            store::set_root(conn, thread, text, body)?;
+        ThreadOp::SetRoot {
+            thread,
+            text,
+            body,
+            mono,
+            source,
+            author,
+        } => {
+            if !store::set_root(conn, thread, text, body)? {
+                applied
+                    .lost_roots
+                    .push((mono.clone(), *source, author.clone(), body.clone()));
+            }
         }
         ThreadOp::DeleteMono {
             mono,
