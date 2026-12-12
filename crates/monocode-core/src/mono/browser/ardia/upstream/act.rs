@@ -342,8 +342,6 @@ impl ArdiaUpstream {
     /// Stop: the open cards of the conversation are withdrawn and one row says so.
     pub(super) fn stopped_by_user(&self, conversation: i64) {
         self.end_run_cards(conversation);
-        // A Stop ends every "always allow in this session" the user gave (spec section 5.1).
-        self.with_trust(conversation, |state, _| state.clear_session_grants());
         let url = self.conv(conversation, |c| c.page.clone());
         self.write_row(DecisionAudit {
             ts_ms: crate::time::now_ms(),
@@ -906,7 +904,6 @@ impl ArdiaUpstream {
             facts,
             screenshot: None,
             offer_conversation: offers_conversation(&categories, ev.tier == Tier::Always),
-            offer_session: None,
         };
         // All the cards of one call share one wait (`approval_timeout`): a call that shows
         // several must still end before the harness gives up.
@@ -941,7 +938,6 @@ impl ArdiaUpstream {
             }
             Outcome::Answered(UserAnswer::AllowOnce) => Ok((Answer::AllowedOnce, card)),
             Outcome::Answered(UserAnswer::AllowConversation) => Ok((Answer::AllowedTask, card)),
-            Outcome::Answered(UserAnswer::AllowSession) => Ok((Answer::AllowedSession, card)),
             Outcome::Answered(UserAnswer::Deny) => Err((
                 "Denied by the user. Do not do this action, and do not try another way to do it."
                     .into(),

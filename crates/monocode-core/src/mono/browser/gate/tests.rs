@@ -1113,7 +1113,6 @@ fn open_card(held: &Held) -> std::thread::JoinHandle<()> {
             ),
             screenshot: None,
             offer_conversation: true,
-            offer_session: None,
         };
         let _ = queue.ask(
             request,

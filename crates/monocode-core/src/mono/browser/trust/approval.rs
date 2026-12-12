@@ -13,7 +13,6 @@
 
 use super::super::copy::{self, CardFacts, CardText, Lang};
 use super::super::risk::Category;
-use super::session_grants::SessionOffer;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -27,8 +26,6 @@ pub enum UserAnswer {
     AllowOnce,
     /// "Allow in this conversation". Ignored (as "Allow once") when the card does not offer it.
     AllowConversation,
-    /// "Always allow in this session". Ignored (as "Allow once") when the card does not offer it.
-    AllowSession,
     /// "Don't allow".
     Deny,
 }
@@ -68,10 +65,6 @@ pub struct Request {
     pub screenshot: Option<CardScreenshot>,
     /// A conversation grant is offered (false for payment, credential entry and tier K tools).
     pub offer_conversation: bool,
-    /// The session box ("Always allow in this session", spec 5.1) is offered, with its key and
-    /// scope. `None` when a condition of 5.1 fails; phase 1 never sets it until the run origin is
-    /// wired.
-    pub offer_session: Option<SessionOffer>,
 }
 
 /// An open card.
@@ -89,7 +82,6 @@ pub struct PendingApproval {
     pub facts: CardFacts,
     pub screenshot: Option<CardScreenshot>,
     pub offer_conversation: bool,
-    pub offer_session: Option<SessionOffer>,
 }
 
 impl PendingApproval {
@@ -105,11 +97,6 @@ impl PendingApproval {
     /// The card text in the app language ([`copy::app_language`]).
     pub fn text(&self) -> CardText {
         self.text_in(copy::app_language())
-    }
-
-    /// The label of the session box in `lang`, naming its scope; `None` when it is not offered.
-    pub fn session_label(&self, lang: Lang) -> Option<String> {
-        self.offer_session.as_ref().map(|offer| offer.label(lang))
     }
 }
 
@@ -331,9 +318,6 @@ impl ApprovalQueue {
             UserAnswer::AllowConversation if !open.pending.offer_conversation => {
                 UserAnswer::AllowOnce
             }
-            UserAnswer::AllowSession if open.pending.offer_session.is_none() => {
-                UserAnswer::AllowOnce
-            }
             other => other,
         };
         let _ = open.reply.send(Outcome::Answered(answer));
@@ -400,7 +384,6 @@ impl ApprovalQueue {
             facts: request.facts,
             screenshot: request.screenshot,
             offer_conversation: request.offer_conversation,
-            offer_session: request.offer_session,
         };
         let card = pending.clone();
         self.lock().open.push(Open { pending, reply });
