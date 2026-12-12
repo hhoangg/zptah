@@ -6,8 +6,8 @@ pub(crate) use zptah_base::cloud_fixtures;
 #[allow(unused_imports)]
 pub(crate) use zptah_base::{
     beta_badge, chrome, cloud_checks, cloud_dialog_ui, cloud_kit_ui, cloud_mark, cloud_presets,
-    drawer, fonts, image_memory, input, markdown_model, modal, popover, prefs, runtime, segmented,
-    settings_pages, theme,
+    drawer, fonts, fs_watch, image_memory, input, markdown_model, modal, popover, prefs, runtime,
+    segmented, settings_pages, theme,
 };
 #[allow(unused_imports)]
 pub(crate) use zptah_conversation::{

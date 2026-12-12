@@ -252,6 +252,11 @@ Rules behind the table:
 
 ### 5.1 "Always allow in this session" (owner decision O1)
 
+> **Status (2026-12-09): not built.** The phase 1 code (`trust/session_grants.rs`) was removed:
+> no card ever offered the box, because the run origin of condition 4 was never wired. Every
+> card offers only Allow once, Allow in this conversation (where allowed) and Don't allow. Build
+> this section again from scratch together with the run origin.
+
 Some always-ask tools get asked many times in a row (several resizes to the same size, the same
 route, the same unknown command, clicks inside one canvas). The card of those tools carries a
 checkbox "Always allow in this session". It is narrow, in memory and short-lived.

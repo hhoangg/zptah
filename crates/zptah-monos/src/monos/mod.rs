@@ -4,6 +4,7 @@ pub mod ask_sweep;
 pub use zptah_base::avatar;
 pub mod browser_approval;
 pub mod browser_ardia;
+pub mod browser_sites;
 pub mod browser_ui;
 pub mod cards;
 mod changes;
@@ -869,6 +870,7 @@ impl Monos {
         };
         this.watch_emoji_library(cx);
         this.sweep_asks(cx);
+        this.browser_sites_load();
         this.browser_approval_start(cx);
         if let Some(rx) = rx {
             this._bridge_task = Some(cx.spawn(async move |this, cx| {

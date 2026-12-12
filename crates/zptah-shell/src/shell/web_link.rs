@@ -628,7 +628,6 @@ fn with_flag(mut flags: PolicyFlags, flag: WebPolicyFlag, on: bool) -> PolicyFla
         WebPolicyFlag::CloudStart => flags.remote_cloud_start = on,
         WebPolicyFlag::Approvals => flags.remote_approvals = on,
         WebPolicyFlag::PushContent => flags.show_push_content = on,
-        WebPolicyFlag::BrowserSetup => flags.remote_browser_setup = on,
     }
     flags
 }

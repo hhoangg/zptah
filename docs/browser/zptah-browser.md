@@ -109,6 +109,13 @@ the parameters in the check. A run that could change something asks once for the
 approval covers exactly that content: if the flow changes before the run, it is checked again. A
 flow with a password, an upload step or any file path is never run.
 
+## Structured site reads
+
+`site_list`, `site_read` and `site_check` read common sites through bundled read-only adapters and
+return typed data in one call. They run at every level, never ask and never click, type or post.
+The data is page content: fenced, scanned and tainting like any read. See
+[site-read.md](site-read.md).
+
 ## Stop
 
 There is no glow or Stop button in the page. While a Mono works in Ardia, its conversation shows a

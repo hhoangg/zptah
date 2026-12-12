@@ -667,6 +667,22 @@ describe("classify (architecture.md 7.1)", () => {
     expect(classify("session.start", { projectId: "p", text: "x", runtimeMode: "full-access" }, flags)).toBe("denied");
     expect(classify("session.configure", { conversationId: "s", runtimeMode: "auto" })).toBe("control");
   });
+  it("full-access in session.configure is control only on a Mono's chat, confirmed and with a ticket", () => {
+    const full = { conversationId: "mono:m1", runtimeMode: "full-access", confirmFullAccess: true, ticket: "t" };
+    expect(classify("session.configure", full)).toBe("control");
+    expect(METHODS["session.configure"].params.safeParse(full).success).toBe(true);
+    for (const bad of [
+      { ...full, conversationId: "s1" },
+      { ...full, conversationId: "mono:" },
+      { ...full, conversationId: "chief" },
+      { ...full, confirmFullAccess: undefined },
+      { ...full, ticket: undefined },
+      { ...full, ticket: "" },
+    ]) {
+      expect(classify("session.configure", bad)).toBe("denied");
+      expect(METHODS["session.configure"].params.safeParse(bad).success).toBe(false);
+    }
+  });
   it("cloud moves need both toggles", () => {
     for (const name of ["cloud.moveToCloud", "cloud.moveToLocal", "cloud.cancelMove"]) {
       expect(classify(name, { sessionId: "s" })).toBe("denied");

@@ -8,14 +8,8 @@ use monocode_core::mono::browser::{BrowserLevel, MonoBrowser, MonoBrowserStore};
 use serde_json::json;
 use std::sync::Arc;
 
-const NONE: Grant = Grant {
-    setup_allowed: false,
-    ticket: false,
-};
-const BOTH: Grant = Grant {
-    setup_allowed: true,
-    ticket: true,
-};
+const NONE: Grant = Grant { ticket: false };
+const BOTH: Grant = Grant { ticket: true };
 
 #[gpui::test]
 fn a_remote_browser_change_is_checked_saved_and_logged(cx: &mut TestAppContext) {
@@ -39,8 +33,13 @@ fn a_remote_browser_change_is_checked_saved_and_logged(cx: &mut TestAppContext) 
     );
     assert_eq!(settings["fullAutoWarning"], BrowserLevel::FULL_AUTO_WARNING);
     // The web shows the desktop's own copy, so it follows every change of the Full auto rules:
-    // forms sent again, saved flows and blind pointer clicks still ask at that level.
-    for phrase in ["sending a form again", "saving a flow", "blind pointer"] {
+    // a form sent again on an order or payment page, replacing a saved flow and blind pointer
+    // clicks still ask at that level, saving a new flow and an ordinary form sent again do not.
+    for phrase in [
+        "sending a form again on an order, checkout, payment, booking, purchase, banking or account-security page",
+        "replacing a saved flow",
+        "blind pointer",
+    ] {
         assert!(
             BrowserLevel::FULL_AUTO_WARNING.contains(phrase),
             "{phrase} is missing from the Full auto warning"
@@ -50,6 +49,12 @@ fn a_remote_browser_change_is_checked_saved_and_logged(cx: &mut TestAppContext) 
             "{phrase} is missing from the Full auto explanation"
         );
     }
+    assert!(BrowserLevel::FULL_AUTO_WARNING.contains("saving a flow"));
+    assert!(
+        BrowserLevel::FullAuto
+            .explanation()
+            .contains("saving a new flow run without asking you")
+    );
     let levels = settings["levels"].as_array().unwrap();
     assert_eq!(levels.len(), BrowserLevel::ALL.len());
     for (sent, level) in levels.iter().zip(BrowserLevel::ALL) {
@@ -65,16 +70,16 @@ fn a_remote_browser_change_is_checked_saved_and_logged(cx: &mut TestAppContext) 
             m.mobile_browser_update(&id, &params, grant, "iPhone", cx)
         })
     };
-    // Raising without the toggle and ticket is refused and nothing changes.
+    // Raising without a ticket is refused and nothing changes.
     assert_eq!(
         update(
             json!({"monoId": id, "enabled": true, "profileId": "default"}),
             NONE,
             cx
         ),
-        Err(Refusal::SetupOff)
+        Err(Refusal::TicketRequired)
     );
-    // An unknown profile is refused even with both.
+    // An unknown profile is refused even with a ticket.
     assert_eq!(
         update(
             json!({"monoId": id, "enabled": true, "profileId": "nope"}),

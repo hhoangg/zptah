@@ -582,7 +582,7 @@ fn check_mono_fields(method: &str, params: &Value) -> Result<(), Failure> {
 }
 
 /// The access mode a remote device asked for, if any. Full access is never
-/// enabled remotely, for any device (H-03).
+/// enabled remotely on a session (H-03); a Mono's own chat is [`mono_remote_access`].
 fn remote_access(params: &Value) -> Result<Option<AccessMode>, Failure> {
     let Some(mode) = params["runtimeMode"].as_str() else {
         return Ok(None);
@@ -594,6 +594,29 @@ fn remote_access(params: &Value) -> Result<Option<AccessMode>, Failure> {
         AccessMode::FullAccess => Err(policy::Code::Forbidden.failure()),
         access => Ok(Some(access)),
     }
+}
+
+/// The access mode a remote device asked for on a Mono's own chat. Full access is allowed only
+/// for a web device with Control whose call the host marked as carrying a verified passkey ticket
+/// (`ticketVerified`, never a device's own copy) and that confirmed the warning. The policy layer
+/// checked the same before the call got here; this is the app's own check of the host's flag.
+fn mono_remote_access(
+    device: &DeviceContext,
+    params: &Value,
+) -> Result<Option<AccessMode>, Failure> {
+    if params["runtimeMode"].as_str() != Some(AccessMode::FullAccess.id()) {
+        return remote_access(params);
+    }
+    if device.kind != DeviceKind::Web || device.permission != policy::Permission::Control {
+        return Err(policy::Code::Forbidden.failure());
+    }
+    if params["confirmFullAccess"] != true {
+        return Err(policy::Code::Forbidden.failure());
+    }
+    if params[policy::TICKET_VERIFIED] != true {
+        return Err(policy::Code::FreshRequired.failure());
+    }
+    Ok(Some(AccessMode::FullAccess))
 }
 
 /// The permission modes any remote device may pick: never full access.
@@ -2871,7 +2894,10 @@ impl Shell {
                 Ok(reply)
             }
             ("session.configure", target) => {
-                let access = remote_access(params)?;
+                let access = match target {
+                    Target::Mono(_) => mono_remote_access(device, params)?,
+                    _ => remote_access(params)?,
+                };
                 let view = match target {
                     Target::Session(id) => self.ensure_session(*id, cx),
                     Target::Mono(mono) => self
@@ -2925,6 +2951,9 @@ impl Shell {
                     v.mobile_switch_account(profile, cx)
                 })?;
                 self.update_usage_provider(cx);
+                if let (Some(AccessMode::FullAccess), Target::Mono(mono)) = (access, target) {
+                    self.announce_mono_full_access(device, mono, cx);
+                }
                 Ok(reply)
             }
             ("session.rename", Target::Session(id)) => {
@@ -6295,6 +6324,7 @@ mod tests {
                         blocked_origins: vec!["https://bank.example".into()],
                         allowed_origins: vec![],
                         trust: BrowserLevel::ReadOnly,
+                        site: Default::default(),
                     });
                 });
             })
@@ -6425,16 +6455,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_remote_browser_raise_needs_the_toggle_and_a_ticket_and_every_change_is_announced(
+    fn a_remote_browser_raise_needs_a_ticket_and_every_change_is_announced(
         cx: &mut gpui::TestAppContext,
     ) {
-        let before_flags = policy::flags();
-        let set_toggle = |on: bool| {
-            policy::set_flags(policy::PolicyFlags {
-                remote_browser_setup: on,
-                ..before_flags
-            })
-        };
         let (window, _, _) = super::super::tests::window(cx);
         let (id, name) = new_mono(&window, cx);
         let notices = |cx: &mut gpui::TestAppContext| {
@@ -6452,18 +6475,7 @@ mod tests {
                 .and_then(|failure| failure.code)
         };
         let raise = json!({"monoId": id, "enabled": true, "ticketVerified": true});
-        // Toggle off: refused even with a verified ticket.
-        set_toggle(false);
-        let answer = browser_call(
-            &window,
-            cx,
-            &web(None, None),
-            "mono.browserUpdate",
-            raise.clone(),
-        );
-        assert_eq!(code(answer).as_deref(), Some("disabled"));
-        set_toggle(true);
-        // No ticket: refused.
+        // No ticket: refused. No desktop setting is involved.
         let answer = browser_call(
             &window,
             cx,
@@ -6493,7 +6505,7 @@ mod tests {
             start,
             "nothing changed, nothing announced"
         );
-        // Toggle on and a verified ticket: applied and announced.
+        // A verified ticket: applied and announced.
         let answer = browser_call(&window, cx, &web(None, None), "mono.browserUpdate", raise);
         let reply = answer.expect("answered").expect("applied");
         assert_eq!(reply["setting"]["enabled"], true);
@@ -6501,8 +6513,7 @@ mod tests {
             notices(cx).last().unwrap(),
             &format!("Browser for {name} changed from A remote device: on.")
         );
-        // Lowering needs only Control, also with the toggle off.
-        set_toggle(false);
+        // Lowering needs only Control.
         let answer = browser_call(
             &window,
             cx,
@@ -6526,14 +6537,85 @@ mod tests {
             json!({"monoId": id}),
         );
         let settings = answer.expect("answered").expect("settings");
-        assert_eq!(settings["setupAllowed"], false);
+        assert_eq!(settings["setupAllowed"], true);
         assert!(
             settings["fullAutoWarning"]
                 .as_str()
                 .unwrap()
                 .contains("prompt injection")
         );
-        policy::set_flags(before_flags);
+    }
+
+    #[gpui::test]
+    fn full_access_on_a_mono_chat_from_the_web_needs_the_hosts_ticket_and_is_announced(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (window, _, _) = super::super::tests::window(cx);
+        let (id, name) = new_mono(&window, cx);
+        let notices = |cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                cx.default_global::<super::super::remote_update::State>()
+                    .notices
+                    .clone()
+            })
+        };
+        let start = notices(cx).len();
+        let code = |answer: Option<Result<Value, Failure>>| {
+            answer
+                .expect("answered")
+                .err()
+                .and_then(|failure| failure.code)
+        };
+        let full = |extra: Value| {
+            let mut params =
+                json!({"conversationId": format!("mono:{id}"), "runtimeMode": "full-access"});
+            for (key, value) in extra.as_object().unwrap() {
+                params[key] = value.clone();
+            }
+            params
+        };
+        let verified = full(json!({"confirmFullAccess": true, "ticketVerified": true}));
+        // A phone has no passkey: refused even if the call claims a verified ticket.
+        let answer = browser_call(&window, cx, &phone(), "session.configure", verified.clone());
+        assert_eq!(code(answer).as_deref(), Some("forbidden"));
+        // No verified ticket, or the warning not confirmed: refused.
+        let answer = browser_call(
+            &window,
+            cx,
+            &web(None, None),
+            "session.configure",
+            full(json!({"confirmFullAccess": true})),
+        );
+        assert_eq!(code(answer).as_deref(), Some("fresh_required"));
+        let answer = browser_call(
+            &window,
+            cx,
+            &web(None, None),
+            "session.configure",
+            full(json!({"ticketVerified": true})),
+        );
+        assert_eq!(code(answer).as_deref(), Some("forbidden"));
+        // A device whose selection leaves the Mono out.
+        let answer = browser_call(
+            &window,
+            cx,
+            &web(None, Some(vec!["other".into()])),
+            "session.configure",
+            verified.clone(),
+        );
+        assert_eq!(code(answer).as_deref(), Some("not_selected"));
+        assert_eq!(
+            notices(cx).len(),
+            start,
+            "nothing changed, nothing announced"
+        );
+        // A web device with Control, the host's verified ticket and the warning confirmed.
+        let answer = browser_call(&window, cx, &web(None, None), "session.configure", verified);
+        answer.expect("answered").expect("applied");
+        assert_eq!(
+            notices(cx).last().unwrap(),
+            &format!("{name} was set to Full access from A remote device.")
+        );
     }
 
     #[gpui::test]

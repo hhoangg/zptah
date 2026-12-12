@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils";
 import { MENU_ITEM, MENU_ITEM_ATTR, MENU_ITEM_HIGHLIGHTED } from "@/ui/menuSurface";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuTrigger } from "@/ui/dropdown-menu";
 import { Check, ChevronDown, Lock, Pencil, Shield, Sparkles } from "@/ui/icons";
-import { ACCESS_MODES, FULL_ACCESS_DISPLAY, FULL_ACCESS_OFFER_NOTE, accessMode, isFullAccess, type AccessMode } from "./access";
+import { ACCESS_MODES, FULL_ACCESS_CHOICE, FULL_ACCESS_DISPLAY, FULL_ACCESS_OFFER_NOTE, accessMode, isFullAccess, type AccessMode } from "./access";
 
 const ICONS = { lock: Lock, edit: Pencil, sparkle: Sparkles } as const;
 
@@ -23,6 +23,11 @@ export interface AccessPickerProps {
   disabled?: boolean;
   side?: "top" | "bottom";
   variant?: "pill" | "plain";
+  /**
+   * Offers "Full access" as a choice (a Mono's own chat on a desktop that advertises `monoFullAccess`). Picking it
+   * calls this instead of `onChange`: the caller shows the warning and asks for the passkey before anything is sent.
+   */
+  onFullAccess?: () => void;
 }
 
 export function AccessPicker({
@@ -33,11 +38,12 @@ export function AccessPicker({
   disabled = false,
   side = "top",
   variant = "pill",
+  onFullAccess,
 }: AccessPickerProps) {
   const fullAccess = isFullAccess(value);
   const current: AccessMode | null = fullAccess ? null : accessMode(value);
   const label = fullAccess ? FULL_ACCESS_DISPLAY.label : current!.label;
-  const hint = fullAccess ? FULL_ACCESS_DISPLAY.hint : current!.hint;
+  const hint = fullAccess ? (onFullAccess ? FULL_ACCESS_CHOICE.hint : FULL_ACCESS_DISPLAY.hint) : current!.hint;
   const TriggerIcon = fullAccess ? Shield : ICONS[current!.icon];
 
   return (
@@ -61,7 +67,7 @@ export function AccessPicker({
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent side={side} align="start" className="w-72" aria-label="Access">
-        {fullAccess ? (
+        {fullAccess && !onFullAccess ? (
           <>
             <DropdownMenuLabel className="flex items-center gap-2 text-content">
               <Shield size={14} className="shrink-0" />
@@ -71,8 +77,12 @@ export function AccessPicker({
           </>
         ) : null}
         <DropdownMenuPrimitive.RadioGroup
-          value={fullAccess ? "" : value}
+          value={fullAccess ? (onFullAccess ? "full-access" : "") : value}
           onValueChange={(next) => {
+            if (next === "full-access") {
+              if (!fullAccess) onFullAccess?.();
+              return;
+            }
             const mode = ACCESS_MODES.find((item) => item.id === next);
             if (mode) onChange(mode.id);
           }}
@@ -97,8 +107,24 @@ export function AccessPicker({
               </DropdownMenuPrimitive.RadioItem>
             );
           })}
+          {onFullAccess ? (
+            <DropdownMenuPrimitive.RadioItem
+              value="full-access"
+              {...MENU_ITEM_ATTR}
+              className={`flex min-h-11 cursor-default items-start gap-2.5 ${MENU_ITEM} px-3 py-2 outline-none select-none ${MENU_ITEM_HIGHLIGHTED} pointer-fine:min-h-9`}
+            >
+              <Shield size={14} className="mt-1 shrink-0 text-muted-text" />
+              <span className="min-w-0 flex-1">
+                <span className="block text-row font-medium text-content">{FULL_ACCESS_CHOICE.label}</span>
+                <span className="mt-0.5 block text-caption text-muted-text">{FULL_ACCESS_CHOICE.hint}</span>
+              </span>
+              <DropdownMenuPrimitive.ItemIndicator className="mt-1 shrink-0">
+                <Check size={14} />
+              </DropdownMenuPrimitive.ItemIndicator>
+            </DropdownMenuPrimitive.RadioItem>
+          ) : null}
         </DropdownMenuPrimitive.RadioGroup>
-        {fullAccess ? null : (
+        {fullAccess || onFullAccess ? null : (
           <p className="flex items-center gap-2 px-3 py-1.5 text-caption text-muted-text" data-full-access-offer>
             <Shield size={14} className="shrink-0" />
             {FULL_ACCESS_OFFER_NOTE}

@@ -33,7 +33,7 @@ Global rules that apply to every row:
 - Routes live under `/d/:desktopId/...` (one prefix per desktop). Layout classes: mobile (single column), tablet (list + detail), desktop (sidebar + list + detail), described in [design-system.md](design-system.md).
 - A device with read-only permission can use every read method and cannot call any mutating method. Mutating controls are hidden or disabled with a reason ("This device is read-only").
 - Mutations reuse one command id per `[method, params]` signature until success (idempotency), as in the removed Expo app's `src/features/workspace/WorkspaceProvider.tsx:418`. The web link keeps this.
-- Full-access runtime mode (`runtimeMode: "full-access"`) is forbidden from the web. The desktop rejects it for every remote device (phones included) and the UI never offers it.
+- Full-access runtime mode (`runtimeMode: "full-access"`) is forbidden from the web on sessions. The desktop rejects it for every remote device (phones included) and the UI never offers it there. The one exception is a Mono's own chat: a Control web device may set it after a warning and a passkey re-auth (security.md "Mono browser setup", capability `monoFullAccess`).
 - Haptics: iOS Safari has no Vibration API and no haptic API. Every "haptic" in mobile becomes a short visual cue (pressed state, check flash). Not repeated per row below unless relevant.
 - Native-only UI (SwiftUI menus, action sheets, `Alert.prompt`, liquid glass, gesture-handler swipe) maps to shadcn DropdownMenu, AlertDialog, Dialog, vaul sheets and CSS `backdrop-filter`.
 
@@ -288,7 +288,7 @@ Permission: R = read-only device allowed; C = control device only; T = class `te
 | `conversation.older` | F-32 | read | R | MVP | |
 | `models.list` | F-51, F-52, F-56, F-57 | read | R | MVP | Reply must drop `full-access` from `runtimeModes` for every remote device. |
 | `accounts.usage` | F-54 | read (cached usage); `refresh` is control | R without `refresh`, C with `refresh` | P1 | |
-| `session.configure` | F-51..F-53 | mutate | C | MVP | Rejects `runtimeMode: "full-access"` from every remote device. |
+| `session.configure` | F-51..F-53 | mutate | C | MVP | Rejects `runtimeMode: "full-access"` from every remote device, except on a Mono's chat from a Control web device with `confirmFullAccess` and a passkey ticket. |
 | `project.changes` | F-64, F-68 | read | R | P1 | Diff content subject to the deny-list. |
 | `project.worktrees` | F-19 | read | R | P1 | |
 | `project.files` | F-59 | read | R | P1 | Deny-list; hides `.git`. |

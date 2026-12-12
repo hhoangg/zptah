@@ -234,19 +234,35 @@ export const SessionStartTargetSchema = z.strictObject({
 });
 export type SessionStartTarget = z.infer<typeof SessionStartTargetSchema>;
 
-/** `runtimeMode` here is `SendableRuntimeModeSchema`: `full-access` is rejected for every remote device. */
+/**
+ * `runtimeMode` is `SendableRuntimeModeSchema`, plus `full-access` on a Mono's own chat only (`conversationId:
+ * mono:<id>`, capability `monoFullAccess`): that call also carries `confirmFullAccess` and a single-use passkey
+ * `ticket`. The desktop refuses `full-access` on any other conversation and from any phone.
+ */
+/** A `session.configure` that sets a Mono's own chat to Full access: confirmed, with a passkey ticket. */
+function isMonoFullAccess(p: { conversationId?: unknown; confirmFullAccess?: unknown; ticket?: unknown }): boolean {
+  return typeof p.conversationId === "string" && /^mono:./.test(p.conversationId) && p.confirmFullAccess === true && typeof p.ticket === "string" && p.ticket !== "";
+}
+
 export const SessionConfigureParamsSchema = z.object({
   conversationId: ConversationId,
   harness: HarnessSchema.optional(),
   model: z.string().max(256).optional(),
   modelSettings: ModelSettings.optional(),
-  runtimeMode: SendableRuntimeModeSchema.optional(),
+  runtimeMode: z.union([SendableRuntimeModeSchema, z.literal("full-access")]).optional(),
+  /** The user confirmed the Full access warning (only with `runtimeMode: full-access`). */
+  confirmFullAccess: z.literal(true).optional(),
+  /** A passkey ticket for the Mono (only with `runtimeMode: full-access`). */
+  ticket: z.string().min(1).max(4096).optional(),
   providerAccountId: z.string().optional(),
   /**
    * The user picked `providerAccountId` for this request. Without it the desktop ignores the account:
    * older clients resend the account they last saw with every change, and a stale one must not switch.
    */
   switchAccount: z.literal(true).optional(),
+}).refine((p) => p.runtimeMode !== "full-access" || isMonoFullAccess(p), {
+  message: "Full access is set only on a Mono's chat, with the warning confirmed and a passkey ticket",
+  path: ["runtimeMode"],
 });
 
 export const SessionStartParamsSchema = z.object({
@@ -473,7 +489,7 @@ export const MonoBrowserSettingsResultSchema = z.looseObject({
     allowedOrigins: z.array(z.string()),
   }),
   profiles: z.array(z.object({ id: z.string(), name: z.string() })),
-  /** The desktop's "Allow browser setup from the web": off means the web may only lower. */
+  /** Always true on current desktops (raising needs only a passkey ticket); false on older ones, which need their opt-in. */
   setupAllowed: z.boolean(),
   levels: z.array(z.looseObject({ id: z.string(), label: z.string(), explanation: z.string() })).catch([]),
   /** The exact warning the desktop shows before Full auto; the web shows it before asking for a ticket. */
@@ -1014,8 +1030,8 @@ export const METHODS = {
     result: MonoBrowserSettingsResultSchema,
   }),
   // Lowering (off, a lower level, a blocked site, a narrower allowed list) needs Control only. Raising (on, a profile,
-  // a higher level, unblocking or allowing a site) also needs the desktop's "Allow browser setup from the web" and a
-  // single-use `ticket` minted after a passkey re-auth; Full auto also needs `confirmFullAuto`. Any other key is refused.
+  // a higher level, unblocking or allowing a site) also needs a single-use `ticket` minted after a passkey re-auth (no
+  // desktop opt-in); Full auto also needs `confirmFullAuto`. Any other key is refused.
   "mono.browserUpdate": method({
     class: "control",
     transport: "app",
@@ -1332,8 +1348,8 @@ function record(value: unknown): Record<string, unknown> {
 
 /**
  * Resolves the permission class of a call. `param` methods look at `params`; fixed
- * classes are returned as they are, except that `full-access` in `session.configure`
- * or `session.start` and the toggle-gated cloud moves are `denied`. Unknown methods
+ * classes are returned as they are, except that `full-access` in `session.start`, `full-access` in
+ * `session.configure` other than a confirmed, ticketed Mono chat, and the toggle-gated cloud moves are `denied`. Unknown methods
  * return `"unknown"` (the desktop answers `Unsupported mobile operation`).
  */
 export function classify(name: string, params: unknown = {}, flags: ClassifyFlags = {}): ResolvedClass | "unknown" {
@@ -1361,7 +1377,9 @@ export function classify(name: string, params: unknown = {}, flags: ClassifyFlag
       if (p.target !== undefined && p.target !== null) return flags.remoteCloudStart ? "control" : "denied";
       return "control";
     case "session.configure":
-      return p.runtimeMode === "full-access" ? "denied" : "control";
+      // Full access only on a Mono's own chat, with the warning confirmed and a passkey ticket (the desktop checks it).
+      if (p.runtimeMode !== "full-access") return "control";
+      return isMonoFullAccess(p) ? "control" : "denied";
     case "cloud.moveToCloud":
     case "cloud.moveToLocal":
     case "cloud.cancelMove":

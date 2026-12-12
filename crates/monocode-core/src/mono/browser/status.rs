@@ -97,6 +97,7 @@ mod tests {
             blocked_origins: vec!["https://bank.example".into()],
             allowed_origins: vec!["https://a.example".into(), "https://b.example:8443".into()],
             trust: BrowserLevel::FullAuto,
+            site: Default::default(),
         }
     }
 

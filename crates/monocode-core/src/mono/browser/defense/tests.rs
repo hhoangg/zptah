@@ -674,3 +674,20 @@ fn a_content_site_is_matched_by_host_whatever_the_scheme_or_www() {
         .is_some());
     assert!(turn.check(&go("http://evil.example/a")).is_none());
 }
+
+#[test]
+fn a_public_site_read_taints_the_turn_with_its_source_not_the_tab() {
+    let mut turn = Turn::new("summarise the top stories", "https://mail.example/inbox");
+    turn.read_from(
+        Some("https://hn.algolia.com/api/v1/search"),
+        "title: a story",
+        true,
+    );
+    assert_eq!(turn.tainting_origin.as_deref(), Some("hn.algolia.com"));
+    assert!(turn.content_origins.contains("hn.algolia.com"));
+    assert!(!turn.content_origins.contains("mail.example"));
+    // A later read of the page itself still counts the page.
+    turn.read("page text", true);
+    assert!(turn.content_origins.contains("mail.example"));
+    assert_eq!(turn.tainting_origin.as_deref(), Some("hn.algolia.com"));
+}

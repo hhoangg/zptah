@@ -714,7 +714,6 @@ fn the_cloud_methods_are_gated_by_their_toggles_and_the_permission() {
         remote_cloud_start: cloud,
         remote_approvals: false,
         show_push_content: true,
-        remote_browser_setup: false,
     };
     let control = device("gate-control", DeviceKind::Web, Permission::Control);
     let reader = device("gate-reader", DeviceKind::Web, Permission::Read);

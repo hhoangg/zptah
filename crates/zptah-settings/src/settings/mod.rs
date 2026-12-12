@@ -269,8 +269,6 @@ pub enum WebPolicyFlag {
     /// "Show message content in notifications" (not a capability: it only
     /// picks what a web push says; on by default).
     PushContent,
-    /// "Allow browser setup from the web" (capability `monoBrowserSetup`).
-    BrowserSetup,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -341,6 +339,9 @@ impl SliderKind {
     }
 }
 
+/// The watched skill paths and which of them exist.
+type SkillsWatchKey = (Vec<std::path::PathBuf>, crate::fs_watch::WatchKey);
+
 pub struct SettingsView {
     pub section: Section,
     prefs: Preferences,
@@ -401,6 +402,9 @@ pub struct SettingsView {
     discovery: data::Discovery,
     discovery_loading: bool,
     discovery_task: Option<Task<()>>,
+    /// What the skill and command watcher watches, and the task that re-reads on a change.
+    /// Keyed by the watched paths and which of them exist (a folder made later re-arms it).
+    skills_watch: Option<(SkillsWatchKey, Task<()>)>,
     selected_project: String,
     provider_scope: String,
     mcp_filter: String,
@@ -575,6 +579,7 @@ impl SettingsView {
             discovery: data::Discovery::default(),
             discovery_loading: false,
             discovery_task: None,
+            skills_watch: None,
             selected_project,
             provider_scope: "global".into(),
             mcp_filter: "all".into(),
@@ -624,8 +629,14 @@ impl SettingsView {
         if self.section == Section::Remote {
             self.refresh_cloud(cx);
         }
+        self.refresh_discovery(cx);
+    }
+    /// Reads the skills, MCP servers and worktrees again, and watches the skill and command
+    /// folders so a change on disk shows without reopening Settings.
+    fn refresh_discovery(&mut self, cx: &mut Context<Self>) {
         let cwd = self.selected_project.clone();
         let account = self.mcp_profile(cx);
+        self.watch_skills(&cwd, account.as_ref(), cx);
         let codex_home = self.mcp_codex_home(cx);
         self.discovery_loading = true;
         let work = cx
@@ -645,6 +656,45 @@ impl SettingsView {
             });
         }));
         cx.notify();
+    }
+    fn watch_skills(
+        &mut self,
+        cwd: &str,
+        account: Option<&monocode_core::accounts::Profile>,
+        cx: &mut Context<Self>,
+    ) {
+        let targets = monocode_core::skills::watch_targets(cwd, account);
+        let key = (targets.clone(), crate::fs_watch::watch_key(&targets));
+        if self
+            .skills_watch
+            .as_ref()
+            .is_some_and(|(have, _)| *have == key)
+        {
+            return;
+        }
+        let watched = targets.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let Some((_watch, changes)) = cx
+                .background_executor()
+                .spawn(async move { crate::fs_watch::watch_targets(&watched) })
+                .await
+            else {
+                return;
+            };
+            while changes.recv().await.is_ok() {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(300))
+                    .await;
+                while changes.try_recv().is_ok() {}
+                if this
+                    .update(cx, |this, cx| this.refresh_discovery(cx))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        });
+        self.skills_watch = Some((key, task));
     }
     pub fn set_context(&mut self, ctx: SettingsContext, cx: &mut Context<Self>) {
         if self.ctx != ctx {

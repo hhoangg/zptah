@@ -79,7 +79,8 @@ pub const fn level_index(level: BrowserLevel) -> usize {
     }
 }
 
-/// The 14 tools `ArdiaUpstream::dispatch` runs after the live checks. An exhaustive `match` on
+/// The 17 tools of the read group. `ArdiaUpstream::dispatch` runs the site tools before the live
+/// checks (a public read needs no browser) and the others after them. An exhaustive `match` on
 /// this enum is the dispatch, so a row without an arm and an arm without a row do not compile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReadTool {
@@ -97,6 +98,9 @@ pub enum ReadTool {
     Scroll,
     FlowList,
     FlowShow,
+    SiteList,
+    SiteRead,
+    SiteCheck,
 }
 
 /// Which code runs a tool.
@@ -301,6 +305,29 @@ pub const ROWS: &[ToolRow] = &[
         Class::Read,
         "browser_snapshot",
         ReadTool::FlowShow,
+    ),
+    // The structured site reads: bundled read-only adapters, judged by the flow classifier before
+    // they run and refused (never carded) when it finds anything.
+    read_row(
+        "site_list",
+        &[],
+        Class::Read,
+        "browser_snapshot",
+        ReadTool::SiteList,
+    ),
+    read_row(
+        "site_read",
+        &[],
+        Class::Read,
+        "browser_read",
+        ReadTool::SiteRead,
+    ),
+    read_row(
+        "site_check",
+        &[],
+        Class::Read,
+        "browser_snapshot",
+        ReadTool::SiteCheck,
     ),
     // ---- the act group (`upstream::ACT_TOOLS`) ----
     // `browser_click` and `browser_hover` stay `Class::Act` here. They will also take a `g` ref

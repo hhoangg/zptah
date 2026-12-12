@@ -82,7 +82,9 @@ impl Monos {
             "monoId": id,
             "setting": web_setup::view(&setting),
             "profiles": profiles,
-            "setupAllowed": monocode_core::mobile::policy::flags().remote_browser_setup,
+            // Always true: raising needs only a passkey ticket now. Kept for web clients that
+            // still read it (they hide the raise controls while it is false).
+            "setupAllowed": true,
             "levels": BrowserLevel::ALL
                 .iter()
                 .map(|level| json!({"id": level.id(), "label": level.label(), "explanation": level.explanation()}))

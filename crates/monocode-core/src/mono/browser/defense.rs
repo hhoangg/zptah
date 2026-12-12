@@ -268,6 +268,7 @@ pub fn returns_content(tool: &str, text: &str) -> bool {
             | "flow_list"
             | "flow_show"
             | "flow_run"
+            | "site_read"
     ) || text.contains("```yaml")
         || text.contains("### Page")
         || text.contains("### Snapshot")
@@ -832,10 +833,17 @@ impl Turn {
     /// Records a read of untrusted content and returns the hits of this read. `taint` is false
     /// for a read that is not judged by what it says (the user approved the steps that made it).
     pub fn read(&mut self, text: &str, taint: bool) -> Vec<Hit> {
-        self.content_origins.extend(host_key(&self.last_page));
+        self.read_from(None, text, taint)
+    }
+
+    /// [`Self::read`] of content that came from `source` (a public site read) rather than the
+    /// page the browser is on. `None`: the page.
+    pub fn read_from(&mut self, source: Option<&str>, text: &str, taint: bool) -> Vec<Hit> {
+        let from = source.unwrap_or(&self.last_page).to_owned();
+        self.content_origins.extend(host_key(&from));
         if taint && !self.tainted {
             self.tainted = true;
-            self.tainting_origin = host_key(&self.last_page);
+            self.tainting_origin = host_key(&from);
             self.first_read = safe_snippet(text, 140);
         }
         self.content.push_str(text);

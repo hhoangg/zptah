@@ -1,0 +1,41 @@
+schema = 1
+command = "github.repo"
+version = "1.0.0"
+summary = "One GitHub repository: description, stars, forks, language and topics"
+origins = ["api.github.com"]
+login = "none"
+channel = ["public"]
+required = ["name"]
+
+[args.repo]
+type = "string"
+pattern = '[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}'
+raw_slash = true
+description = "owner/name, such as rust-lang/rust"
+
+[public]
+kind = "github"
+path = "repos/{repo}"
+map = { name = "$.full_name", stars = "$.stargazers_count", forks = "$.forks_count", open_issues = "$.open_issues_count", license = "$.license.spdx_id", pushed = "$.pushed_at", url = "$.html_url" }
+
+[fields]
+name = "string"
+description = "text"
+stars = "int"
+forks = "int"
+open_issues = "int"
+language = "string"
+topics = "list"
+license = "string"
+default_branch = "string"
+archived = "bool"
+pushed = "datetime"
+url = "url"
+
+[detect]
+rate_limited = { text = ["API rate limit exceeded"] }
+
+[check]
+args = { repo = "cli/cli" }
+min_count = 1
+required = ["name", "stars"]

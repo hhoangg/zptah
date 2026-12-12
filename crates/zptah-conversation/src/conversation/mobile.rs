@@ -331,8 +331,15 @@ impl Conversation {
                 }
             }
         }
-        if let Some(access) = access {
-            self.menu_choice(&format!("access:{}", access.id()), cx);
+        match access {
+            // Full access from a remote device (a Mono's chat only, see the shell) applies to
+            // this chat alone: it never becomes the remembered default of new chats.
+            Some(AccessMode::FullAccess) => {
+                self.settings.access = AccessMode::FullAccess;
+                self.save_settings(cx);
+            }
+            Some(access) => self.menu_choice(&format!("access:{}", access.id()), cx),
+            None => {}
         }
         cx.emit(SessionChanged);
         cx.notify();

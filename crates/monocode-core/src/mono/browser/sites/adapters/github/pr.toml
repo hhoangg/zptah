@@ -1,0 +1,52 @@
+schema = 1
+command = "github.pr"
+version = "1.0.0"
+summary = "One GitHub pull request: title, state, branches, size and body"
+origins = ["api.github.com"]
+login = "none"
+channel = ["public"]
+required = ["number", "title"]
+
+[args.repo]
+type = "string"
+pattern = '[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}'
+raw_slash = true
+description = "owner/name, such as rust-lang/rust"
+
+[args.number]
+type = "int"
+min = 1
+max = 100000000
+description = "The pull request number"
+
+[public]
+kind = "github"
+path = "repos/{repo}/pulls/{number}"
+map = { author = "$.user.login", base = "$.base.ref", head = "$.head.ref", labels = "$.labels[*].name", created = "$.created_at", merged_at = "$.merged_at", url = "$.html_url" }
+
+[fields]
+number = "int"
+title = "string"
+state = "string"
+draft = "bool"
+merged = "bool"
+author = "string"
+base = "string"
+head = "string"
+labels = "list"
+additions = "int"
+deletions = "int"
+changed_files = "int"
+comments = "int"
+created = "datetime"
+merged_at = "datetime"
+url = "url"
+body = "text"
+
+[detect]
+rate_limited = { text = ["API rate limit exceeded"] }
+
+[check]
+args = { repo = "cli/cli", number = "1" }
+min_count = 1
+required = ["number", "title", "state"]
