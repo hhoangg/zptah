@@ -1,0 +1,18 @@
+[
+  {
+    "id": "https://openalex.org/W9000000001",
+    "title": "A Survey of Incremental Parsing",
+    "type": "article",
+    "date": "2021-03-14",
+    "authors": [
+      "Ada Example",
+      "Dee Placeholder",
+      "Bob Sample"
+    ],
+    "venue": "Journal of Example Computing",
+    "citations": 412,
+    "open_access": true,
+    "oa_url": "https://example.org/papers/incremental.pdf",
+    "doi": "https://doi.org/10.9999/example.parser.1"
+  }
+]

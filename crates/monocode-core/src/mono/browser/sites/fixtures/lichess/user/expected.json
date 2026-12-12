@@ -1,0 +1,12 @@
+[
+  {
+    "username": "ExampleName",
+    "games": 3100,
+    "wins": 1490,
+    "losses": 1400,
+    "bullet": 1710,
+    "blitz": 1890,
+    "rapid": 1822,
+    "url": "https://lichess.org/@/ExampleName"
+  }
+]

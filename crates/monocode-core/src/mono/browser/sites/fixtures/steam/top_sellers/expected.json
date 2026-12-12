@@ -1,0 +1,23 @@
+[
+  {
+    "id": 9000001,
+    "name": "Example Tycoon",
+    "price_cents": 999,
+    "discount": 50,
+    "currency": "USD"
+  },
+  {
+    "id": 9000004,
+    "name": "Sample Strategy",
+    "price_cents": 2999,
+    "discount": 0,
+    "currency": "USD"
+  },
+  {
+    "id": 9000005,
+    "name": "Placeholder Racing 2",
+    "price_cents": 4499,
+    "discount": 25,
+    "currency": "USD"
+  }
+]

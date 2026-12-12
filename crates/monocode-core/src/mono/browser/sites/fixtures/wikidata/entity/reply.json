@@ -1,0 +1,89 @@
+{
+  "entities": {
+    "Q900001": {
+      "pageid": 9100001,
+      "ns": 0,
+      "title": "Q900001",
+      "lastrevid": 2000000001,
+      "modified": "2026-11-30T08:15:42Z",
+      "type": "item",
+      "id": "Q900001",
+      "labels": {
+        "en": {
+          "language": "en",
+          "value": "parser"
+        },
+        "fr": {
+          "language": "fr",
+          "value": "analyseur syntaxique"
+        }
+      },
+      "descriptions": {
+        "en": {
+          "language": "en",
+          "value": "program that analyses text against a grammar"
+        }
+      },
+      "aliases": {
+        "en": [
+          {
+            "language": "en",
+            "value": "syntax analyser"
+          },
+          {
+            "language": "en",
+            "value": "parsing program"
+          }
+        ]
+      },
+      "claims": {
+        "P31": [
+          {
+            "mainsnak": {
+              "snaktype": "value",
+              "property": "P31",
+              "datavalue": {
+                "value": {
+                  "entity-type": "item",
+                  "numeric-id": 900002,
+                  "id": "Q900002"
+                },
+                "type": "wikibase-entityid"
+              }
+            },
+            "type": "statement",
+            "rank": "normal"
+          },
+          {
+            "mainsnak": {
+              "snaktype": "value",
+              "property": "P31",
+              "datavalue": {
+                "value": {
+                  "entity-type": "item",
+                  "numeric-id": 900003,
+                  "id": "Q900003"
+                },
+                "type": "wikibase-entityid"
+              }
+            },
+            "type": "statement",
+            "rank": "normal"
+          }
+        ]
+      },
+      "sitelinks": {
+        "enwiki": {
+          "site": "enwiki",
+          "title": "Parser (computing)",
+          "badges": []
+        },
+        "frwiki": {
+          "site": "frwiki",
+          "title": "Analyse syntaxique",
+          "badges": []
+        }
+      }
+    }
+  }
+}

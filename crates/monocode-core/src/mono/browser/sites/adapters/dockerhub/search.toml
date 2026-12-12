@@ -1,0 +1,35 @@
+schema = 1
+command = "dockerhub.search"
+version = "1.0.0"
+summary = "Search Docker Hub repositories: image name, description, stars, pulls and whether it is official"
+origins = ["hub.docker.com"]
+login = "none"
+channel = ["public"]
+required = ["image"]
+
+[limit]
+default = 10
+max = 50
+
+[args.query]
+type = "string"
+pattern = '[^\x00-\x1f]{1,200}'
+description = "What to search for, such as redis"
+
+[public]
+kind = "http"
+url = "https://hub.docker.com/v2/search/repositories/?query={query}&page_size={limit}"
+select = "$.results[*]"
+map = { image = "$.repo_name", description = "$.short_description", stars = "$.star_count", pulls = "$.pull_count", official = "$.is_official" }
+
+[fields]
+image = "string"
+description = "string"
+stars = "int"
+pulls = "int"
+official = "bool"
+
+[check]
+args = { query = "nginx" }
+min_count = 3
+required = ["image", "pulls"]

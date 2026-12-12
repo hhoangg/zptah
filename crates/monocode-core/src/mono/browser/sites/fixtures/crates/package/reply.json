@@ -1,0 +1,41 @@
+{
+  "crate": {
+    "id": "tinyparse",
+    "name": "tinyparse",
+    "updated_at": "2026-12-08T22:29:31.624491Z",
+    "versions": null,
+    "keywords": ["parser", "incremental"],
+    "categories": ["parsing", "development-tools"],
+    "badges": [],
+    "created_at": "2024-03-05T20:20:39.487502Z",
+    "downloads": 1250034,
+    "recent_downloads": null,
+    "default_version": "1.4.2",
+    "num_versions": 17,
+    "yanked": false,
+    "max_version": "0.0.0",
+    "newest_version": "0.0.0",
+    "max_stable_version": null,
+    "description": "A tiny incremental parser",
+    "homepage": "https://example.org/tinyparse",
+    "documentation": "https://docs.rs/tinyparse",
+    "repository": "https://github.com/demo-org/tinyparse",
+    "links": { "versions": "/api/v1/crates/tinyparse/versions" },
+    "exact_match": false
+  },
+  "versions": [
+    {
+      "id": 5000001,
+      "crate": "tinyparse",
+      "num": "1.4.2",
+      "downloads": 52000,
+      "yanked": false,
+      "license": "MIT OR Apache-2.0",
+      "rust_version": "1.71",
+      "edition": "2021",
+      "created_at": "2026-12-08T22:29:31.624491Z"
+    }
+  ],
+  "keywords": [{ "id": "parser", "keyword": "parser" }],
+  "categories": [{ "id": "parsing", "category": "Parsing tools", "slug": "parsing" }]
+}

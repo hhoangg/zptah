@@ -1,0 +1,41 @@
+schema = 1
+command = "wikidata.search"
+version = "1.0.0"
+summary = "Wikidata items matching a keyword: Q-id, label, description and which label or alias matched"
+origins = ["www.wikidata.org"]
+login = "none"
+channel = ["public"]
+required = ["id", "label"]
+
+[limit]
+default = 10
+max = 50
+
+[args.query]
+type = "string"
+pattern = '[^\x00-\x1f]{1,200}'
+description = "What to search for (a label or alias)"
+
+[args.language]
+type = "string"
+pattern = '[a-z]{2,3}(?:-[a-z]{2,8})?'
+default = "en"
+description = "Language code of the search and the labels, such as en, fr or de"
+
+[public]
+kind = "http"
+url = "https://www.wikidata.org/w/api.php?action=wbsearchentities&search={query}&language={language}&uselang={language}&type=item&format=json&limit={limit}&origin=*"
+select = "$.search[*]"
+map = { matched = "$.match.text" }
+
+[fields]
+id = "string"
+label = "string"
+description = "string"
+matched = "string"
+url = "url"
+
+[check]
+args = { query = "Albert Einstein" }
+min_count = 3
+required = ["id", "label", "url"]

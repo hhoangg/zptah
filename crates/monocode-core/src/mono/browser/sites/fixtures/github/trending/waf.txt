@@ -1,0 +1,4 @@
+- main
+  - heading "Whoa there!" [level=1]
+  - paragraph
+    - StaticText "You have triggered an abuse detection mechanism. Please wait a few minutes before you try again."

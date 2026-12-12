@@ -1,0 +1,17 @@
+[
+  {
+    "name": "tinyparse",
+    "tap": "homebrew/core",
+    "version": "2.3.1",
+    "description": "Tiny incremental parser command line tool",
+    "license": "MIT",
+    "homepage": "https://example.org/tinyparse",
+    "dependencies": [
+      "pcre2",
+      "openssl@3"
+    ],
+    "deprecated": false,
+    "disabled": false,
+    "source": "https://example.org/tinyparse/tinyparse-2.3.1.tar.gz"
+  }
+]

@@ -1,0 +1,30 @@
+[
+  {
+    "group": "org.demo",
+    "artifact": "tinyparse",
+    "version": "2.3.1",
+    "packaging": "jar",
+    "timestamp": 1765000000000,
+    "tags": [
+      "parser",
+      "incremental"
+    ]
+  },
+  {
+    "group": "org.demo",
+    "artifact": "tinyparse",
+    "version": "2.3.0",
+    "packaging": "jar",
+    "timestamp": 1762000000000,
+    "tags": [
+      "parser"
+    ]
+  },
+  {
+    "group": "org.demo",
+    "artifact": "tinyparse",
+    "version": "2.2.9",
+    "packaging": "bundle",
+    "timestamp": 1750000000000
+  }
+]

@@ -1,0 +1,377 @@
+{
+  "current_condition": [
+    {
+      "temp_C": "5",
+      "weatherDesc": [
+        {
+          "value": "Overcast"
+        }
+      ]
+    }
+  ],
+  "nearest_area": [
+    {
+      "areaName": [
+        {
+          "value": "Exampleton"
+        }
+      ],
+      "country": [
+        {
+          "value": "Examplia"
+        }
+      ],
+      "latitude": "51.500",
+      "longitude": "-0.100",
+      "population": "0",
+      "region": [
+        {
+          "value": "Exampleshire"
+        }
+      ],
+      "weatherUrl": [
+        {
+          "value": ""
+        }
+      ]
+    }
+  ],
+  "weather": [
+    {
+      "date": "2026-12-12",
+      "astronomy": [
+        {
+          "moon_illumination": "10",
+          "moon_phase": "Waxing Crescent",
+          "moonrise": "10:00 AM",
+          "moonset": "08:00 PM",
+          "sunrise": "07:45 AM",
+          "sunset": "03:55 PM"
+        }
+      ],
+      "maxtempC": "7",
+      "maxtempF": "44",
+      "mintempC": "2",
+      "mintempF": "34",
+      "avgtempC": "5",
+      "avgtempF": "40",
+      "totalSnow_cm": "0.0",
+      "sunHour": "6.6",
+      "uvIndex": "1",
+      "hourly": [
+        {
+          "time": "0",
+          "tempC": "4",
+          "weatherCode": "116",
+          "weatherDesc": [
+            {
+              "value": "Cloudy"
+            }
+          ],
+          "chanceofrain": "10"
+        },
+        {
+          "time": "300",
+          "tempC": "4",
+          "weatherCode": "116",
+          "weatherDesc": [
+            {
+              "value": "Cloudy"
+            }
+          ],
+          "chanceofrain": "10"
+        },
+        {
+          "time": "600",
+          "tempC": "4",
+          "weatherCode": "116",
+          "weatherDesc": [
+            {
+              "value": "Cloudy"
+            }
+          ],
+          "chanceofrain": "10"
+        },
+        {
+          "time": "900",
+          "tempC": "4",
+          "weatherCode": "116",
+          "weatherDesc": [
+            {
+              "value": "Cloudy"
+            }
+          ],
+          "chanceofrain": "10"
+        },
+        {
+          "time": "1200",
+          "tempC": "4",
+          "weatherCode": "116",
+          "weatherDesc": [
+            {
+              "value": "Light rain"
+            }
+          ],
+          "chanceofrain": "10"
+        },
+        {
+          "time": "1500",
+          "tempC": "4",
+          "weatherCode": "116",
+          "weatherDesc": [
+            {
+              "value": "Cloudy"
+            }
+          ],
+          "chanceofrain": "10"
+        },
+        {
+          "time": "1800",
+          "tempC": "4",
+          "weatherCode": "116",
+          "weatherDesc": [
+            {
+              "value": "Cloudy"
+            }
+          ],
+          "chanceofrain": "10"
+        },
+        {
+          "time": "2100",
+          "tempC": "4",
+          "weatherCode": "116",
+          "weatherDesc": [
+            {
+              "value": "Cloudy"
+            }
+          ],
+          "chanceofrain": "10"
+        }
+      ]
+    },
+    {
+      "date": "2026-12-13",
+      "astronomy": [
+        {
+          "moon_illumination": "10",
+          "moon_phase": "Waxing Crescent",
+          "moonrise": "10:00 AM",
+          "moonset": "08:00 PM",
+          "sunrise": "07:46 AM",
+          "sunset": "03:55 PM"
+        }
+      ],
+      "maxtempC": "9",
+      "maxtempF": "48",
+      "mintempC": "4",
+      "mintempF": "38",
+      "avgtempC": "6",
+      "avgtempF": "42",
+      "totalSnow_cm": "0.0",
+      "sunHour": "3.2",
+      "uvIndex": "1",
+      "hourly": [
+        {
+          "time": "0",
+          "tempC": "4",
+          "weatherCode": "116",
+          "weatherDesc": [
+            {
+              "value": "Cloudy"
+            }
+          ],
+          "chanceofrain": "10"
+        },
+        {
+          "time": "300",
+          "tempC": "4",
+          "weatherCode": "116",
+          "weatherDesc": [
+            {
+              "value": "Cloudy"
+            }
+          ],
+          "chanceofrain": "10"
+        },
+        {
+          "time": "600",
+          "tempC": "4",
+          "weatherCode": "116",
+          "weatherDesc": [
+            {
+              "value": "Cloudy"
+            }
+          ],
+          "chanceofrain": "10"
+        },
+        {
+          "time": "900",
+          "tempC": "4",
+          "weatherCode": "116",
+          "weatherDesc": [
+            {
+              "value": "Cloudy"
+            }
+          ],
+          "chanceofrain": "10"
+        },
+        {
+          "time": "1200",
+          "tempC": "4",
+          "weatherCode": "116",
+          "weatherDesc": [
+            {
+              "value": "Partly cloudy"
+            }
+          ],
+          "chanceofrain": "10"
+        },
+        {
+          "time": "1500",
+          "tempC": "4",
+          "weatherCode": "116",
+          "weatherDesc": [
+            {
+              "value": "Cloudy"
+            }
+          ],
+          "chanceofrain": "10"
+        },
+        {
+          "time": "1800",
+          "tempC": "4",
+          "weatherCode": "116",
+          "weatherDesc": [
+            {
+              "value": "Cloudy"
+            }
+          ],
+          "chanceofrain": "10"
+        },
+        {
+          "time": "2100",
+          "tempC": "4",
+          "weatherCode": "116",
+          "weatherDesc": [
+            {
+              "value": "Cloudy"
+            }
+          ],
+          "chanceofrain": "10"
+        }
+      ]
+    },
+    {
+      "date": "2026-12-14",
+      "astronomy": [
+        {
+          "moon_illumination": "10",
+          "moon_phase": "Waxing Crescent",
+          "moonrise": "10:00 AM",
+          "moonset": "08:00 PM",
+          "sunrise": "07:47 AM",
+          "sunset": "03:55 PM"
+        }
+      ],
+      "maxtempC": "1",
+      "maxtempF": "32",
+      "mintempC": "-3",
+      "mintempF": "24",
+      "avgtempC": "-1",
+      "avgtempF": "28",
+      "totalSnow_cm": "2.1",
+      "sunHour": "8.7",
+      "uvIndex": "2",
+      "hourly": [
+        {
+          "time": "0",
+          "tempC": "4",
+          "weatherCode": "116",
+          "weatherDesc": [
+            {
+              "value": "Cloudy"
+            }
+          ],
+          "chanceofrain": "10"
+        },
+        {
+          "time": "300",
+          "tempC": "4",
+          "weatherCode": "116",
+          "weatherDesc": [
+            {
+              "value": "Cloudy"
+            }
+          ],
+          "chanceofrain": "10"
+        },
+        {
+          "time": "600",
+          "tempC": "4",
+          "weatherCode": "116",
+          "weatherDesc": [
+            {
+              "value": "Cloudy"
+            }
+          ],
+          "chanceofrain": "10"
+        },
+        {
+          "time": "900",
+          "tempC": "4",
+          "weatherCode": "116",
+          "weatherDesc": [
+            {
+              "value": "Cloudy"
+            }
+          ],
+          "chanceofrain": "10"
+        },
+        {
+          "time": "1200",
+          "tempC": "4",
+          "weatherCode": "116",
+          "weatherDesc": [
+            {
+              "value": "Light snow"
+            }
+          ],
+          "chanceofrain": "10"
+        },
+        {
+          "time": "1500",
+          "tempC": "4",
+          "weatherCode": "116",
+          "weatherDesc": [
+            {
+              "value": "Cloudy"
+            }
+          ],
+          "chanceofrain": "10"
+        },
+        {
+          "time": "1800",
+          "tempC": "4",
+          "weatherCode": "116",
+          "weatherDesc": [
+            {
+              "value": "Cloudy"
+            }
+          ],
+          "chanceofrain": "10"
+        },
+        {
+          "time": "2100",
+          "tempC": "4",
+          "weatherCode": "116",
+          "weatherDesc": [
+            {
+              "value": "Cloudy"
+            }
+          ],
+          "chanceofrain": "10"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+[
+  {
+    "id": "Q900001",
+    "type": "item",
+    "label": "parser",
+    "description": "program that analyses text against a grammar",
+    "aliases": [
+      "syntax analyser",
+      "parsing program"
+    ],
+    "instance_of": [
+      "Q900002",
+      "Q900003"
+    ],
+    "wikipedia": "Parser (computing)",
+    "modified": "2026-11-30T08:15:42Z"
+  }
+]

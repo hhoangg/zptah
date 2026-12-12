@@ -1,0 +1,38 @@
+[
+  {
+    "cycle": "5.0",
+    "label": "5.0 (LTS)",
+    "released": "2026-05-05",
+    "latest": "5.0.3",
+    "latest_date": "2026-12-09",
+    "lts": true,
+    "maintained": true,
+    "eol": false,
+    "eol_from": "2029-04-30",
+    "support_until": "2027-10-27"
+  },
+  {
+    "cycle": "4.2",
+    "label": "4.2",
+    "released": "2025-10-15",
+    "latest": "4.2.9",
+    "latest_date": "2026-11-20",
+    "lts": false,
+    "maintained": true,
+    "eol": false,
+    "eol_from": "2027-06-01",
+    "support_until": "2026-04-01"
+  },
+  {
+    "cycle": "3.9",
+    "label": "3.9",
+    "released": "2023-04-18",
+    "latest": "3.9.18",
+    "latest_date": "2025-03-01",
+    "lts": false,
+    "maintained": false,
+    "eol": true,
+    "eol_from": "2025-04-30",
+    "support_until": "2024-04-01"
+  }
+]

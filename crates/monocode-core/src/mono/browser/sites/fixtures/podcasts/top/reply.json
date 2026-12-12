@@ -1,0 +1,58 @@
+{
+  "feed": {
+    "title": "Top Podcasts",
+    "id": "podcasts-us-top",
+    "country": "us",
+    "updated": "2026-12-12T06:00:00.000-08:00",
+    "results": [
+      {
+        "id": "9200000001",
+        "name": "Example Daily",
+        "artistName": "Sample Media",
+        "releaseDate": "2026-12-10",
+        "kind": "podcasts",
+        "artworkUrl100": "https://example.org/art/9200000001.jpg",
+        "genres": [
+          {
+            "genreId": "1318",
+            "name": "News",
+            "url": "https://itunes.apple.com/us/genre/id1318"
+          }
+        ],
+        "url": "https://podcasts.apple.com/us/podcast/example-daily/id9200000001"
+      },
+      {
+        "id": "9200000002",
+        "name": "The Invented Show",
+        "artistName": "Ada Example",
+        "releaseDate": "2026-12-10",
+        "kind": "podcasts",
+        "artworkUrl100": "https://example.org/art/9200000002.jpg",
+        "genres": [
+          {
+            "genreId": "1318",
+            "name": "Comedy",
+            "url": "https://itunes.apple.com/us/genre/id1318"
+          }
+        ],
+        "url": "https://podcasts.apple.com/us/podcast/the-invented-show/id9200000002"
+      },
+      {
+        "id": "9200000003",
+        "name": "Placeholder Stories",
+        "artistName": "Cy Test",
+        "releaseDate": "2026-12-10",
+        "kind": "podcasts",
+        "artworkUrl100": "https://example.org/art/9200000003.jpg",
+        "genres": [
+          {
+            "genreId": "1318",
+            "name": "Society & Culture",
+            "url": "https://itunes.apple.com/us/genre/id1318"
+          }
+        ],
+        "url": "https://podcasts.apple.com/us/podcast/placeholder-stories/id9200000003"
+      }
+    ]
+  }
+}

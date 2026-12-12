@@ -1,0 +1,12 @@
+[
+  {
+    "namespace": "demo-org",
+    "name": "tinyweb",
+    "description": "A tiny static web server",
+    "stars": 342,
+    "pulls": 18204431,
+    "updated": "2026-12-09T22:11:05.123456Z",
+    "registered": "2021-03-14T10:00:00Z",
+    "status": "active"
+  }
+]

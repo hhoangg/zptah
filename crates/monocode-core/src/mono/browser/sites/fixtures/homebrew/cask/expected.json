@@ -1,0 +1,16 @@
+[
+  {
+    "token": "tinyviewer",
+    "name": [
+      "TinyViewer",
+      "Tiny Viewer Pro"
+    ],
+    "tap": "homebrew/cask",
+    "version": "5.0",
+    "description": "Small image and document viewer",
+    "homepage": "https://example.org/tinyviewer",
+    "auto_updates": true,
+    "deprecated": false,
+    "disabled": false
+  }
+]

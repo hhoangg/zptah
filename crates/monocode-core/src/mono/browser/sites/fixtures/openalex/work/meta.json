@@ -1,0 +1,4 @@
+{
+  "channel": "public",
+  "url": "https://api.openalex.org/works/W9000000001?select=id,doi,title,publication_date,cited_by_count,authorships,primary_location,open_access,type"
+}

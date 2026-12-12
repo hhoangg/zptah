@@ -1,4 +1,4 @@
-//! The pages registered from above (Monos with its Agent Dock card, and Chief): `SettingsPages` holds their render
+//! The pages registered from above (Monos with its Agent Dock card, Chief and Site adapters): `SettingsPages` holds their render
 //! functions, and this file is the view of Settings they draw with. Both types forward to the
 //! same helpers the pages of this crate use, so a registered page is laid out the same way.
 use super::super::management::Target;
@@ -68,6 +68,9 @@ impl PageHost for Host<'_, '_> {
     }
     fn chief(&self) -> Option<AnyView> {
         self.view.chief.clone()
+    }
+    fn site_adapters(&self) -> Option<AnyView> {
+        self.view.site_adapters.clone()
     }
     fn group(
         &self,

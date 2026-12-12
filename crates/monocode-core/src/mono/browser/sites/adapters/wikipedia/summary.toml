@@ -1,0 +1,32 @@
+schema = 1
+command = "wikipedia.summary"
+version = "1.0.0"
+summary = "The summary of an English Wikipedia article: description, intro text and link"
+origins = ["en.wikipedia.org"]
+login = "none"
+channel = ["public"]
+required = ["title"]
+
+[args.title]
+type = "string"
+pattern = '[^\x00-\x1f]{1,200}'
+description = "The article title, such as Rust (programming language); a redirect is followed"
+
+[public]
+kind = "http"
+url = "https://en.wikipedia.org/api/rest_v1/page/summary/{title}"
+map = { url = "$.content_urls.desktop.page", updated = "$.timestamp", thumbnail = "$.thumbnail.source" }
+
+[fields]
+title = "string"
+type = "string"
+description = "string"
+extract = "text"
+url = "url"
+updated = "datetime"
+thumbnail = "url"
+
+[check]
+args = { title = "Rust (programming language)" }
+min_count = 1
+required = ["title", "extract", "url"]

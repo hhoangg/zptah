@@ -1,0 +1,16 @@
+[
+  {
+    "name": "tinyparse",
+    "version": "1.4.2",
+    "summary": "A tiny incremental parser",
+    "license": "MIT",
+    "requires_python": ">=3.9",
+    "author": "Ada Example",
+    "keywords": "parser, incremental",
+    "url": "https://pypi.org/project/tinyparse/",
+    "links": ["https://tinyparse.readthedocs.io", "https://github.com/demo-org/tinyparse"],
+    "requires": ["attrs>=23.1", "typing-extensions>=4.8; python_version < \"3.11\""],
+    "released": "2026-11-20T09:15:30.123456Z",
+    "yanked": false
+  }
+]

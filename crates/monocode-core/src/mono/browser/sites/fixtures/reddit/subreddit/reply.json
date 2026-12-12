@@ -1,0 +1,84 @@
+{
+  "kind": "Listing",
+  "data": {
+    "after": "t3_1k2e5f",
+    "dist": 3,
+    "modhash": "",
+    "geo_filter": "",
+    "children": [
+      {
+        "kind": "t3",
+        "data": {
+          "subreddit": "rust",
+          "selftext": "",
+          "title": "Announcing tinyparse 2.0, an incremental parser crate",
+          "name": "t3_1k2a3b",
+          "id": "1k2a3b",
+          "upvote_ratio": 0.97,
+          "ups": 412,
+          "score": 412,
+          "created_utc": 1797000000.0,
+          "author": "ada_dev",
+          "num_comments": 87,
+          "over_18": false,
+          "stickied": false,
+          "is_self": false,
+          "domain": "example.org",
+          "link_flair_text": "announcement",
+          "permalink": "/r/rust/comments/1k2a3b/announcing_tinyparse_20_an_incremental_parser/",
+          "url": "https://example.org/tinyparse",
+          "subreddit_name_prefixed": "r/rust"
+        }
+      },
+      {
+        "kind": "t3",
+        "data": {
+          "subreddit": "rust",
+          "selftext": "Share what you are building this week.",
+          "title": "What are you working on this week?",
+          "name": "t3_1k2c4d",
+          "id": "1k2c4d",
+          "upvote_ratio": 0.91,
+          "ups": 38,
+          "score": 38,
+          "created_utc": 1797003600.0,
+          "author": "weekly_thread_bot",
+          "num_comments": 112,
+          "over_18": false,
+          "stickied": true,
+          "is_self": true,
+          "domain": "self.rust",
+          "link_flair_text": null,
+          "permalink": "/r/rust/comments/1k2c4d/what_are_you_working_on_this_week/",
+          "url": "https://www.reddit.com/r/rust/comments/1k2c4d/what_are_you_working_on_this_week/",
+          "subreddit_name_prefixed": "r/rust"
+        }
+      },
+      {
+        "kind": "t3",
+        "data": {
+          "subreddit": "rust",
+          "selftext": "I compared an arena against Box nodes in a small parser.",
+          "title": "Benchmarks: arena allocation vs Box in a parser",
+          "name": "t3_1k2e5f",
+          "id": "1k2e5f",
+          "upvote_ratio": 0.95,
+          "ups": 129,
+          "score": 129,
+          "created_utc": 1797007200.0,
+          "author": "bob_codes",
+          "num_comments": 31,
+          "over_18": false,
+          "stickied": false,
+          "is_self": true,
+          "domain": "self.rust",
+          "link_flair_text": "discussion",
+          "permalink": "/r/rust/comments/1k2e5f/benchmarks_arena_allocation_vs_box_in_a_parser/",
+          "url": "https://www.reddit.com/r/rust/comments/1k2e5f/benchmarks_arena_allocation_vs_box_in_a_parser/",
+          "subreddit_name_prefixed": "r/rust"
+        }
+      }
+    ],
+    "before": null
+  }
+}
