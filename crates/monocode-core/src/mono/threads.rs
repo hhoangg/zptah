@@ -12,6 +12,10 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+mod find;
+pub use find::{
+    merge_hits, reply_excerpt, search_roots, thread_sessions, HitPage, ThreadHit, SEARCH_CAP,
+};
 mod target;
 pub use target::{resolve_target, RouteEvent, Target};
 
@@ -341,7 +345,7 @@ pub fn is_transient_message(message: &str) -> bool {
     message.ends_with(TRANSIENT_MARK)
 }
 
-fn sql<T>(result: rusqlite::Result<T>) -> Result<T, String> {
+pub(crate) fn sql<T>(result: rusqlite::Result<T>) -> Result<T, String> {
     result.map_err(|e| {
         if is_transient(&e) {
             transient_message(&e.to_string())
@@ -350,7 +354,7 @@ fn sql<T>(result: rusqlite::Result<T>) -> Result<T, String> {
         }
     })
 }
-fn int(value: u64) -> i64 {
+pub(crate) fn int(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
 fn from_row(row: &Row) -> rusqlite::Result<MonoThread> {

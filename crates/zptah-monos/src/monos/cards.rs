@@ -608,6 +608,12 @@ impl Monos {
             }
             "session" => {
                 if let Some(id) = value["sessionId"].as_i64() {
+                    // A session opened from a thread offers "Back to thread".
+                    self.thread_ui.back_to_thread = match &self.route {
+                        Some(Route::Thread(thread)) => Some(thread.clone()),
+                        Some(Route::Session(_)) => self.thread_ui.back_to_thread.clone(),
+                        _ => None,
+                    };
                     self.route = Some(Route::Session(id));
                     self.show_overview(cx);
                     self.overview_tab = OverviewTab::Sessions;

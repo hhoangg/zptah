@@ -1,7 +1,11 @@
 //! FloatingMonoChat.tsx: the menu bar's chat panel. It floats over other
 //! apps without activating zptah, and its rail moves between Monos without
 //! touching the workspace window's selection.
+use super::channel_ui::{
+    ChannelPanel, KEY_CONTEXT, NextThread, OpenThreadRequest, PreviousThread, Slot, Surface,
+};
 use super::chief_ui::CHIEF_ID;
+use super::thread_page::{ThreadPage, ThreadPageEvent};
 use super::*;
 use gpui::{
     Bounds, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, point, size,
@@ -63,6 +67,11 @@ pub struct Floating {
     /// slides in while the panel opens). The panel's fill is not part of it, so
     /// it never blinks.
     content: (f32, (f32, f32)),
+    /// The thread a Threads Mono's panel shows instead of its channel; kept across toggles.
+    pub thread: Option<String>,
+    /// The channel and the thread page, made when the panel first shows a Threads Mono.
+    channel: Option<(String, Entity<ChannelPanel>)>,
+    page: Option<(String, Entity<ThreadPage>)>,
     _observe: Subscription,
 }
 fn hide(window: &mut Window) {
@@ -106,6 +115,12 @@ fn status_fill(state: &str, color: u32) -> gpui::Hsla {
 }
 impl Floating {
     pub fn select(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected != id {
+            self.thread = None;
+            // The thread page and the channel belong to one Mono.
+            self.page = None;
+            self.channel = None;
+        }
         self.selected = id.clone();
         self.focused = None;
         self.owner.update(cx, |owner, cx| {
@@ -124,6 +139,105 @@ impl Floating {
             window.focus(&chat.read(cx).input.focus_handle(cx), cx);
             self.focused = Some(self.selected.clone());
         }
+    }
+    /// Whether the selected Mono has threads (the panel then shows its channel, not a chat).
+    fn threads_mono(&self, cx: &App) -> bool {
+        self.owner
+            .read(cx)
+            .roster
+            .get(&self.selected)
+            .is_some_and(|m| m.chat_type == ChatType::Threads)
+    }
+    /// Swaps the panel to a thread (T16) and takes the thread's viewport.
+    pub fn open_thread(&mut self, thread: String, cx: &mut Context<Self>) {
+        self.thread = Some(thread.clone());
+        let mono = self.selected.clone();
+        self.owner.update(cx, |owner, cx| {
+            owner
+                .thread_ui
+                .remembered
+                .insert(mono.clone(), thread.clone());
+            owner.claim_thread(&thread, Surface::Floating, cx);
+            owner.load_thread_view(&mono, &thread, cx);
+        });
+        cx.notify();
+    }
+    /// Back to the channel. False when the panel was on the channel already.
+    pub fn close_thread(&mut self, cx: &mut Context<Self>) -> bool {
+        let was = self.thread.take().is_some();
+        if was {
+            let mono = self.selected.clone();
+            self.owner
+                .update(cx, |owner, _| owner.thread_ui.remembered.remove(&mono));
+            cx.notify();
+        }
+        was
+    }
+    /// Focuses the composer of the channel or thread the panel shows.
+    pub fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.thread.is_some() {
+            if let Some((_, page)) = &self.page {
+                page.update(cx, |page, cx| page.focus_composer(window, cx));
+            }
+        } else if let Some((_, channel)) = &self.channel {
+            channel.update(cx, |channel, cx| channel.focus_composer(window, cx));
+        }
+    }
+    /// The Mono the panel's thread page is bound to (tests).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn page_mono(&self, cx: &App) -> Option<String> {
+        self.page
+            .as_ref()
+            .map(|(_, page)| page.read(cx).mono().to_owned())
+    }
+    /// The thread the panel shows, if any.
+    pub fn shown_thread(&self) -> Option<&str> {
+        self.thread.as_deref()
+    }
+    /// The channel or the open thread of a Threads Mono (made once per Mono and thread).
+    fn threads_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let mono = self.selected.clone();
+        if let Some(thread) = self.thread.clone() {
+            if let Some((open, page)) = &mut self.page {
+                *open = thread.clone();
+                page.update(cx, |page, cx| page.set_thread(&mono, &thread, cx));
+            }
+            let page = match &self.page {
+                Some((_, page)) => page.clone(),
+                None => {
+                    let owner = self.owner.clone();
+                    let page = cx.new(|cx| {
+                        ThreadPage::new(owner, mono.clone(), thread.clone(), Surface::Floating, cx)
+                    });
+                    cx.subscribe(&page, |this, _, event: &ThreadPageEvent, cx| match event {
+                        ThreadPageEvent::Close => {
+                            this.close_thread(cx);
+                        }
+                        ThreadPageEvent::Open(thread) => this.open_thread(thread.clone(), cx),
+                    })
+                    .detach();
+                    self.page = Some((thread, page.clone()));
+                    page
+                }
+            };
+            return div().size_full().child(page).into_any_element();
+        }
+        let channel = match &self.channel {
+            Some((open, channel)) if *open == mono => channel.clone(),
+            _ => {
+                let owner = self.owner.clone();
+                owner.update(cx, |owner, cx| owner.ensure_channel(&mono, cx));
+                let channel =
+                    cx.new(|cx| ChannelPanel::new(owner, mono.clone(), Slot::Floating, cx));
+                cx.subscribe(&channel, |this, _, request: &OpenThreadRequest, cx| {
+                    this.open_thread(request.thread.clone(), cx)
+                })
+                .detach();
+                self.channel = Some((mono, channel.clone()));
+                channel
+            }
+        };
+        div().size_full().child(channel).into_any_element()
     }
     #[cfg(any(test, feature = "test-support"))]
     pub fn hide_for_test(&mut self) {
@@ -170,6 +284,19 @@ impl Floating {
                 let app: &mut App = cx;
                 app.defer(move |cx| owner.update(cx, |owner, cx| owner.hide_dock_panel(cx)));
             }
+        }
+    }
+    /// `secondary-shift-]` and `[` in the panel: the next or previous thread of the list.
+    fn walk(&mut self, delta: i64, cx: &mut Context<Self>) {
+        let Some(current) = self.thread.clone() else {
+            return;
+        };
+        let mono = self.selected.clone();
+        let next = self.owner.update(cx, |owner, cx| {
+            owner.walk_thread(&mono, &current, delta, cx)
+        });
+        if let Some(next) = next {
+            self.open_thread(next, cx);
         }
     }
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -530,6 +657,12 @@ impl gpui::Render for Floating {
             let c = c.read(cx);
             (c.mono_status().to_owned(), c.busy)
         });
+        let threads = self.threads_mono(cx);
+        let threads_body = if threads {
+            self.threads_body(cx)
+        } else {
+            div().into_any_element()
+        };
         let light = is_light();
         // The dock panel has no rail of its own: the dock is the Mono rail.
         let docked = self.dock_window || self.is_dock_panel(window, cx);
@@ -547,8 +680,22 @@ impl gpui::Render for Floating {
                     this.preview_path(&event.0, cx)
                 }),
             )
+            .key_context(KEY_CONTEXT)
+            .on_action(cx.listener(|this, _: &NextThread, _, cx| this.walk(1, cx)))
+            .on_action(cx.listener(|this, _: &PreviousThread, _, cx| this.walk(-1, cx)))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
+                    // A Threads Mono: Esc in a thread goes back to the channel (T16).
+                    if this.close_thread(cx) {
+                        cx.stop_propagation();
+                        return;
+                    }
+                    // ... and in the channel it closes the panel.
+                    if this.threads_mono(cx) && !this.is_dock_panel(window, cx) {
+                        cx.stop_propagation();
+                        this.close(window, cx);
+                        return;
+                    }
                     if this.is_dock_panel(window, cx) {
                         this.close_from_dock(window, cx);
                     } else {
@@ -592,10 +739,20 @@ impl gpui::Render for Floating {
                                         d.relative().left(px(offset.0)).top(px(offset.1))
                                     })
                                     .when(alpha < 1., |d| d.opacity(alpha))
-                                    .when_some(mono.clone(), |d, mono| {
-                                        d.child(self.header(&mono, &state, busy, cx))
+                                    .when(threads && self.thread.is_none(), |d| {
+                                        d.when_some(mono.clone(), |d, mono| {
+                                            d.child(self.header(&mono, &state, busy, cx))
+                                        })
+                                    })
+                                    .when(!threads, |d| {
+                                        d.when_some(mono.clone(), |d, mono| {
+                                            d.child(self.header(&mono, &state, busy, cx))
+                                        })
                                     })
                                     .map(|d| match (chat, mono) {
+                                        _ if threads => {
+                                            d.child(div().flex_1().min_h_0().child(threads_body))
+                                        }
                                         (Some(chat), Some(_)) => {
                                             d.child(div().flex_1().min_h_0().child(chat))
                                         }
@@ -640,6 +797,14 @@ pub fn placeholder_surface(
     mono: &Mono,
     show_here: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    placeholder_with(mono, "is open in a floating chat.", show_here)
+}
+/// `placeholder_surface` with its own line after the Mono's name (a thread shown elsewhere).
+pub fn placeholder_with(
+    mono: &Mono,
+    says: &str,
+    show_here: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
     div()
         .debug_selector(|| "floating-placeholder".into())
         .flex_1()
@@ -656,7 +821,7 @@ pub fn placeholder_surface(
                 .text_size(px(13.))
                 .text_color(content(0.5))
                 .text_center()
-                .child(format!("{} is open in a floating chat.", mono.label())),
+                .child(format!("{} {says}", mono.label())),
         )
         .child(
             crate::prefs::secondary_button("floating-show-here", "Show here", false, false)
@@ -679,6 +844,19 @@ impl Monos {
             .collect();
         ids.sort();
         ids
+    }
+    /// The threads the shown floating panels hold open.
+    pub fn floating_threads(&self, cx: &App) -> Vec<String> {
+        self.floating
+            .iter()
+            .filter_map(|window| window.downcast::<Floating>()?.read(cx).ok())
+            .filter(|view| view.shown)
+            .filter_map(|view| view.thread.clone())
+            .collect()
+    }
+    /// A shown floating panel has this thread open.
+    pub fn floating_shows_thread(&self, thread: &str, cx: &App) -> bool {
+        self.floating_threads(cx).iter().any(|open| open == thread)
     }
     pub fn visible_idle_sessions(&self, cx: &App) -> Vec<i64> {
         let mut ids = self
@@ -828,6 +1006,10 @@ impl Monos {
         self.ensure_chat_for(&id, cx);
         // Looking at the Mono clears its failed dot (6.2.1), whoever opened it.
         self.acknowledge_dock_failures(&id, cx);
+        // A Threads Mono with a thread that needs input opens on that thread (T16).
+        let open_thread = self
+            .first_needs_input_thread(&id)
+            .or_else(|| self.thread_ui.remembered.get(&id).cloned());
         // A Mono already shown in another panel: focus that one, do not move it.
         let mut other = None;
         for window in &self.floating {
@@ -856,7 +1038,11 @@ impl Monos {
             }
             let app: &mut App = cx;
             app.defer(move |cx| {
+                let wanted = open_thread.clone();
                 let _ = other.update(cx, |view, window, cx| {
+                    if let Some(thread) = wanted {
+                        view.open_thread(thread, cx);
+                    }
                     view.focus_chat(window, cx);
                     window.activate_window();
                     cx.notify();
@@ -880,6 +1066,9 @@ impl Monos {
                     view.shown = true;
                     if view.selected != id {
                         view.select(id, window, cx);
+                    }
+                    if let Some(thread) = open_thread {
+                        view.open_thread(thread, cx);
                     }
                     view.focused = None;
                     view.focus_chat(window, cx);
@@ -933,6 +1122,9 @@ impl Monos {
                         focused: None,
                         dock_window: true,
                         content: (1., (0., 0.)),
+                        thread: open_thread,
+                        channel: None,
+                        page: None,
                         _observe: observation,
                     }
                 })
@@ -1005,6 +1197,7 @@ impl Monos {
             return;
         }
         let owner = cx.entity();
+        let open_thread = self.thread_ui.remembered.get(&id).cloned();
         let display = cx.primary_display();
         let bounds = match &display {
             Some(display) => {
@@ -1052,6 +1245,9 @@ impl Monos {
                         focused: None,
                         dock_window: false,
                         content: (1., (0., 0.)),
+                        thread: open_thread,
+                        channel: None,
+                        page: None,
                         _observe: observation,
                     }
                 })

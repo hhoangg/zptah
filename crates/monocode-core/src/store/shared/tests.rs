@@ -1516,6 +1516,24 @@ mod transcript_index {
     }
 
     #[test]
+    fn a_session_with_no_message_is_not_found_by_its_title() {
+        let (_dir, store) = file_store();
+        fixture(&store);
+        // A composer's hidden draft session has a title and no message.
+        put(&store, "draft", "Zebra draft", json!([]), 400);
+        store
+            .conn
+            .execute(
+                "UPDATE sessions SET has_user_message=0 WHERE id='draft'",
+                [],
+            )
+            .unwrap();
+        let hits = run(&store.search_reader().unwrap().unwrap(), "zebra");
+        assert!(!hits.is_empty());
+        assert!(hits.iter().all(|h| h.title != "Zebra draft"), "{hits:?}");
+    }
+
+    #[test]
     fn tool_output_is_searchable() {
         let (_dir, store) = file_store();
         fixture(&store);

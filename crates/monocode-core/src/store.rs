@@ -34,6 +34,7 @@ mod edit;
 mod shared;
 mod side_threads;
 mod thread_files;
+mod thread_replies;
 mod workflow_claims;
 pub use workflow_claims::WorkflowClaim;
 mod workflow_step_sessions;

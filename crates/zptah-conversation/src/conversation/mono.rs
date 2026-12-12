@@ -14,9 +14,22 @@ pub(super) struct ChatState {
     pub(super) models: Option<(Entity<ModelList>, Vec<Subscription>)>,
     /// The setting pills' anchors, by `ComposerMenu::Setting` index.
     pub(super) setting_anchors: Vec<AnchorSlot>,
+    /// Drawn as the body of a thread page (spec 10.3): the first user row is the root post the
+    /// page draws itself, there is no greeting, and the composer is the page's own widget.
+    pub(super) thread_page: bool,
 }
 /// The emoji the Add menu offers where the system has no character palette to open.
 const QUICK_EMOJI: [&str; 8] = ["👍", "❤️", "🙂", "🎉", "👀", "✨", "🙏", "🚀"];
+/// The Mono's greeting before its first message: its avatar, name and a line about its projects.
+/// Shared by the Mono chat and an empty channel.
+pub fn mono_greeting(mono: &Mono, status: &str) -> AnyElement {
+    let name = mono.label();
+    div().flex().flex_col().items_center().justify_center().px_6().py_12()
+                .child(crate::avatar::avatar(&mono.mascot, mono.color, status, 56., false))
+                .child(div().mt(px(-8.)).h(px(32.)).px(px(14.)).flex().items_center().rounded_full().border_1().border_color(content(0.14)).bg(content(0.06)).text_size(px(13.)).font_weight(gpui::FontWeight::SEMIBOLD).child(name))
+                .child(div().mt_3().max_w(px(384.)).text_center().text_size(px(13.)).line_height(px(21.)).text_color(content(0.5)).child(if mono.projects.is_empty(){"Add the projects I should work on in my settings, or just ask me something.".into()}else{format!("I can see every session, note and folder in {}. Ask what’s going on, or hand me work.",mono.projects.iter().map(|p|std::path::Path::new(p).file_name().unwrap_or_default().to_string_lossy()).collect::<Vec<_>>().join(", "))}))
+        .into_any_element()
+}
 pub struct Submitted {
     pub text: String,
     pub attachments: Vec<PathBuf>,
@@ -1041,6 +1054,25 @@ impl Conversation {
         cx.notify();
         Ok(())
     }
+    /// Draws this conversation as the body of a thread page (spec 10.3) or as a plain Mono chat.
+    pub fn set_thread_page(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.mono_ui.thread_page == on {
+            return;
+        }
+        self.mono_ui.thread_page = on;
+        self.transcript
+            .update(cx, |t, cx| t.set_hide_first_prompt(on, cx));
+        cx.notify();
+    }
+    /// Scrolls the transcript to transcript row `row` (a search hit). False until it is loaded.
+    pub fn mono_scroll_to_row(&mut self, row: usize, cx: &mut Context<Self>) -> bool {
+        self.transcript
+            .update(cx, |t, cx| t.scroll_to_source_row(row, cx))
+    }
+    /// Whether this conversation is drawn as a thread page body.
+    pub fn is_thread_page(&self) -> bool {
+        self.mono_ui.thread_page
+    }
     pub(super) fn render_mono(
         &mut self,
         window: &mut Window,
@@ -1048,13 +1080,10 @@ impl Conversation {
     ) -> AnyElement {
         let mono = self.settings.mono.as_ref().unwrap().mono.clone();
         let status = self.mono_status();
-        let name = mono.label();
+        let thread_page = self.mono_ui.thread_page;
         // MonoHeader's greeting: it shows only before the first message.
-        let body = if !self.summary.has_messages {
-            let greeting = div().flex().flex_col().items_center().justify_center().px_6().py_12()
-                .child(crate::avatar::avatar(&mono.mascot, mono.color, status, 56., false))
-                .child(div().mt(px(-8.)).h(px(32.)).px(px(14.)).flex().items_center().rounded_full().border_1().border_color(content(0.14)).bg(content(0.06)).text_size(px(13.)).font_weight(gpui::FontWeight::SEMIBOLD).child(name))
-                .child(div().mt_3().max_w(px(384.)).text_center().text_size(px(13.)).line_height(px(21.)).text_color(content(0.5)).child(if mono.projects.is_empty(){"Add the projects I should work on in my settings, or just ask me something.".into()}else{format!("I can see every session, note and folder in {}. Ask what’s going on, or hand me work.",mono.projects.iter().map(|p|std::path::Path::new(p).file_name().unwrap_or_default().to_string_lossy()).collect::<Vec<_>>().join(", "))}));
+        let body = if !self.summary.has_messages && !thread_page {
+            let greeting = mono_greeting(&mono, status);
             div()
                 .flex_1()
                 .flex()
@@ -1215,15 +1244,8 @@ impl Conversation {
                     // composer, as in a plain chat: a Mono chat does not use `composer()`.
                     .child(self.browser_shelf(cx))
                     .child(self.approval_shelf(window, cx))
-                    .child({
-                        let composer = div()
-                            .debug_selector(|| "mono-composer-wrap".into())
-                            .child(self.mono_composer_box(window, cx))
-                            .into_any_element();
-                        let focus = self.input.focus_handle(cx);
-                        let card = self.questions.front().map(|(card, _)| card);
-                        self.question_overlay
-                            .wrap(composer, card, &focus, window, cx)
+                    .when(!thread_page, |d| {
+                        d.child(self.mono_composer_wrap(window, cx))
                     }),
             )
             .into_any_element()
@@ -1391,9 +1413,29 @@ impl Conversation {
         }
         ("Model setting", items, 210., MenuStyle::Explorer)
     }
+    /// The composer box wrapped with the question overlay, as the Mono chat and every
+    /// `MonoComposer` embed it.
+    pub(super) fn mono_composer_wrap(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let composer = div()
+            .debug_selector(|| "mono-composer-wrap".into())
+            .child(self.mono_composer_box(window, cx))
+            .into_any_element();
+        let focus = self.input.focus_handle(cx);
+        let card = self.questions.front().map(|(card, _)| card);
+        self.question_overlay
+            .wrap(composer, card, &focus, window, cx)
+    }
     /// The session composer's box: the field, then a toolbar with the model
     /// picker, its settings, access and send.
-    fn mono_composer_box(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn mono_composer_box(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let radius = COMPOSER_RADIUS;
         let has_value = self.input.read(cx).has_message_text() || !self.attachments.is_empty();
         // As the session composer: setting pills only with controls beside
