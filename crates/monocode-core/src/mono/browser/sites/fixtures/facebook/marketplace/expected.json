@@ -1,0 +1,16 @@
+[
+  {
+    "price": "$250",
+    "title": "Standing desk, oak",
+    "location": "Berlin, DE"
+  },
+  {
+    "price": "$80",
+    "title": "Small writing desk",
+    "location": "Potsdam, DE"
+  },
+  {
+    "price": "Free",
+    "title": "Office chair"
+  }
+]

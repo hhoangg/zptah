@@ -47,6 +47,18 @@ pub const FILES: &[(&str, &str)] = &[
         include_str!("adapters/endoflife/product.toml"),
     ),
     (
+        "facebook/events.toml",
+        include_str!("adapters/facebook/events.toml"),
+    ),
+    (
+        "facebook/marketplace.toml",
+        include_str!("adapters/facebook/marketplace.toml"),
+    ),
+    (
+        "facebook/profile.toml",
+        include_str!("adapters/facebook/profile.toml"),
+    ),
+    (
         "flathub/app.toml",
         include_str!("adapters/flathub/app.toml"),
     ),
@@ -90,12 +102,52 @@ pub const FILES: &[(&str, &str)] = &[
         include_str!("adapters/homebrew/formula.toml"),
     ),
     (
+        "instagram/explore.toml",
+        include_str!("adapters/instagram/explore.toml"),
+    ),
+    (
+        "instagram/profile.toml",
+        include_str!("adapters/instagram/profile.toml"),
+    ),
+    (
+        "instagram/saved.toml",
+        include_str!("adapters/instagram/saved.toml"),
+    ),
+    (
+        "instagram/user_posts.toml",
+        include_str!("adapters/instagram/user_posts.toml"),
+    ),
+    (
         "lichess/top.toml",
         include_str!("adapters/lichess/top.toml"),
     ),
     (
         "lichess/user.toml",
         include_str!("adapters/lichess/user.toml"),
+    ),
+    (
+        "linkedin/company.toml",
+        include_str!("adapters/linkedin/company.toml"),
+    ),
+    (
+        "linkedin/connections.toml",
+        include_str!("adapters/linkedin/connections.toml"),
+    ),
+    (
+        "linkedin/job_detail.toml",
+        include_str!("adapters/linkedin/job_detail.toml"),
+    ),
+    (
+        "linkedin/jobs.toml",
+        include_str!("adapters/linkedin/jobs.toml"),
+    ),
+    (
+        "linkedin/people_search.toml",
+        include_str!("adapters/linkedin/people_search.toml"),
+    ),
+    (
+        "linkedin/profile.toml",
+        include_str!("adapters/linkedin/profile.toml"),
     ),
     (
         "lobsters/front.toml",
@@ -155,12 +207,28 @@ pub const FILES: &[(&str, &str)] = &[
         include_str!("adapters/pypi/package.toml"),
     ),
     (
+        "reddit/home.toml",
+        include_str!("adapters/reddit/home.toml"),
+    ),
+    (
+        "reddit/saved.toml",
+        include_str!("adapters/reddit/saved.toml"),
+    ),
+    (
         "reddit/subreddit.toml",
         include_str!("adapters/reddit/subreddit.toml"),
     ),
     (
         "reddit/thread.toml",
         include_str!("adapters/reddit/thread.toml"),
+    ),
+    (
+        "reddit/upvoted.toml",
+        include_str!("adapters/reddit/upvoted.toml"),
+    ),
+    (
+        "reddit/user_posts.toml",
+        include_str!("adapters/reddit/user_posts.toml"),
     ),
     (
         "rubygems/gem.toml",
@@ -205,6 +273,42 @@ pub const FILES: &[(&str, &str)] = &[
     (
         "tvmaze/show.toml",
         include_str!("adapters/tvmaze/show.toml"),
+    ),
+    (
+        "twitter/bookmarks.toml",
+        include_str!("adapters/twitter/bookmarks.toml"),
+    ),
+    (
+        "twitter/followers.toml",
+        include_str!("adapters/twitter/followers.toml"),
+    ),
+    (
+        "twitter/following.toml",
+        include_str!("adapters/twitter/following.toml"),
+    ),
+    (
+        "twitter/profile.toml",
+        include_str!("adapters/twitter/profile.toml"),
+    ),
+    (
+        "twitter/search.toml",
+        include_str!("adapters/twitter/search.toml"),
+    ),
+    (
+        "twitter/thread.toml",
+        include_str!("adapters/twitter/thread.toml"),
+    ),
+    (
+        "twitter/timeline.toml",
+        include_str!("adapters/twitter/timeline.toml"),
+    ),
+    (
+        "twitter/trending.toml",
+        include_str!("adapters/twitter/trending.toml"),
+    ),
+    (
+        "twitter/tweets.toml",
+        include_str!("adapters/twitter/tweets.toml"),
     ),
     ("v2ex/hot.toml", include_str!("adapters/v2ex/hot.toml")),
     ("v2ex/topic.toml", include_str!("adapters/v2ex/topic.toml")),

@@ -215,6 +215,11 @@ and read its accessibility snapshot, using only the existing `open` and `snapsho
 | `github.trending` | `github.com/trending` (name, description, stars today) | `since`: daily, weekly or monthly |
 | `hn.front` | `news.ycombinator.com/news`, ranked as on the site (rank, title, points) | none |
 | `youtube.search` | `www.youtube.com/results` (title, channel, views) | `query` |
+| `twitter.timeline`, `twitter.search`, `twitter.tweets`, `twitter.thread`, `twitter.bookmarks`, `twitter.profile`, `twitter.followers`, `twitter.following`, `twitter.trending` | `x.com` home, search (`tab`: top or live), a profile's posts, a post and its replies, bookmarks, a profile, its followers and following, trends | `query`, `username`, `id` |
+| `linkedin.jobs`, `linkedin.job_detail`, `linkedin.people_search`, `linkedin.profile`, `linkedin.company`, `linkedin.connections` | `www.linkedin.com` job search, a job, people search, a profile, a company's About page, the user's connections | `query`, `id`, `handle`, `slug` |
+| `facebook.profile`, `facebook.events`, `facebook.marketplace` | `www.facebook.com` a profile, events, Marketplace search | `username`, `query` |
+| `instagram.profile`, `instagram.user_posts`, `instagram.explore`, `instagram.saved` | `www.instagram.com` a profile, its posts, Explore, the user's saved posts | `username` |
+| `reddit.home`, `reddit.user_posts`, `reddit.saved`, `reddit.upvoted` | `www.reddit.com` the home feed and a user's posts, saved and upvoted (the signed-in views; the public `reddit.subreddit` and `reddit.thread` stay on the public channel) | `username` |
 
 ### Reads that need a login
 
@@ -328,7 +333,7 @@ user's tab and the audit row.
 
 The endpoints, query parameters, field choices and edge cases of the public adapters for Reddit,
 Wikipedia, Stack Overflow, npm, PyPI, crates.io, Lobsters, DEV, Bluesky and V2EX, and for RubyGems, Packagist, NuGet, Homebrew, Docker Hub, the Go module proxy, Maven Central, OSV, endoflife.date, Flathub and Hugging Face and, in a second round, Wikidata, the Free Dictionary API, MDN, OpenAlex, Semantic Scholar, the Internet Archive, TVmaze, wttr.in, Lichess, Steam and Apple Podcasts,
-were learned from two open source projects. No code was copied: the adapters are zptah's own TOML files, read by
+were learned from two open source projects. The pages, anchors and arguments of the browser reads for X, LinkedIn, Facebook, Instagram and Reddit (signed-in views) follow what they read. No code was copied: the adapters are zptah's own TOML files, read by
 zptah's own extractor, and every fixture is hand written. Write commands, cookie extraction,
 `eval`, stealth modes and third-party relays of those projects are not ported.
 

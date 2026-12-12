@@ -1,0 +1,8 @@
+- main
+  - heading "Senior Rust Engineer" [level=1]
+  - link "Acme Corp" [ref=e30]
+  - StaticText "Berlin, Germany"
+  - StaticText "2 days ago"
+  - StaticText "Over 100 applicants"
+  - heading "About the job" [level=2]
+  - StaticText "We build developer tools in Rust. You will own the parser and the language server."

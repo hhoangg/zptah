@@ -1,0 +1,39 @@
+schema = 1
+command = "linkedin.job_detail"
+version = "1.0.0"
+summary = "One LinkedIn job posting: title, company, location, when posted and the description. Needs the user to be signed in to LinkedIn."
+origins = ["www.linkedin.com"]
+login = "required"
+default_enabled = false
+channel = ["browser"]
+required = ["title", "company"]
+
+[limit]
+default = 1
+max = 1
+
+[args.id]
+type = "string"
+pattern = '\d{6,15}'
+description = "The numeric job id of a linkedin.com/jobs/view/<id> address"
+
+[browser]
+open = "https://www.linkedin.com/jobs/view/{id}/"
+read = "snapshot"
+pattern = '(?m)^[ \t]*- heading "(?P<title>[^"\n]+)" \[level=1\]\n(?:[ \t]*- (?:[^a\n]|a[^r])[^\n]*\n){0,3}?[ \t]*- link "(?P<company>[^"\n]+)" \[ref=e\d+\]\n[ \t]*- StaticText "(?P<location>[^"\n]+)"\n(?:(?:[ \t]*- (?:[^a\n]|a[^r])[^\n]*\n){0,8}?[ \t]*- StaticText "(?P<listed>(?:\d+ (?:minute|hour|day|week|month)s? ago|Just now|Reposted [^"\n]+))"\n)?(?:(?:[ \t]*- (?:[^a\n]|a[^r])[^\n]*\n){0,10}?[ \t]*- heading "About the job" \[level=\d\]\n(?:[ \t]*- (?:[^a\n]|a[^r])[^\n]*\n){0,2}?[ \t]*- StaticText "(?P<description>[^"\n]+)"\n)?'
+
+[fields]
+title = "string"
+company = "string"
+location = "string"
+listed = "string"
+description = "text"
+
+[detect]
+login_required = { text = ["Join LinkedIn", "Sign in to view"] }
+waf = { text = ["quick security check", "Security Verification", "unusual activity from your"] }
+
+[check]
+args = { id = "3900000001" }
+min_count = 1
+required = ["title", "company"]

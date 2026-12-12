@@ -1,0 +1,20 @@
+[
+  {
+    "name": "Ada Lovelace",
+    "degree": "2nd",
+    "headline": "Staff Engineer at Acme Corp",
+    "location": "Berlin, Germany"
+  },
+  {
+    "name": "Bob Example",
+    "degree": "3rd+",
+    "headline": "Platform engineer | Rust",
+    "location": "London, England, United Kingdom"
+  },
+  {
+    "name": "Cy Sample",
+    "degree": "1st",
+    "headline": "Product designer",
+    "location": "Hanoi, Vietnam"
+  }
+]

@@ -1,0 +1,18 @@
+[
+  {
+    "when": "SAT, MAR 14 AT 7:00 PM",
+    "title": "Rust Berlin Meetup",
+    "venue": "Co-Up, Berlin",
+    "interested": 120
+  },
+  {
+    "when": "SUN, MAR 15 AT 10:00 AM",
+    "title": "Sunday Parser Workshop",
+    "interested": 45
+  },
+  {
+    "when": "TOMORROW AT 6:30 PM",
+    "title": "Demo Night",
+    "venue": "Online"
+  }
+]

@@ -1,0 +1,4 @@
+- main
+  - heading "Suspicious Login Attempt" [level=1]
+  - StaticText "We suspect automated behavior on your account."
+  - button "This Was Me" [ref=e5]

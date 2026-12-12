@@ -473,3 +473,58 @@ fn the_tool_status_names_the_yt_dlp_version() {
     let other = status(vec!["yt-dlp"], "2020.01.01");
     assert_eq!(other.ytdlp, rules::YtDlp::Other("2020.01.01".into()));
 }
+
+// ---- reads that need a login ship off ----
+
+#[test]
+fn a_read_that_needs_a_login_is_off_until_turned_on_and_a_mono_can_turn_it_on() {
+    let registry = Registry::bundled();
+    let page = include_str!("../sites/fixtures/twitter/timeline/page.txt");
+    let fetch = Arc::new(Fetch {
+        reply: Mutex::new(reply(&[])),
+        calls: AtomicUsize::new(0),
+        seen: Mutex::new(Vec::new()),
+    });
+    let a = act_with(BrowserLevel::ReadOnly, no_limits());
+    a.up.set_sites(registry.clone(), fetch.clone());
+    a.up.policy_changed(&Policy::ardia(BrowserLevel::ReadOnly, vec![]));
+    a.r.runner.lock().snapshot = Some(page.to_owned());
+    // Nobody chose: it is off, and nothing was opened.
+    let (error, text) = a.call("site_read", json!({"command": "twitter.timeline"}));
+    assert!(error, "{text}");
+    assert_eq!(envelope(&text)["error"]["code"], "disabled", "{text}");
+    assert_eq!(a.r.runner.count("tabs open"), 0);
+    let (_, list) = a.call("site_list", json!({"site": "twitter"}));
+    let commands = envelope(&list)["commands"].as_array().unwrap().clone();
+    assert!(!commands.is_empty());
+    assert!(commands.iter().all(|c| c["enabled"] == false
+        && c["default_enabled"] == false
+        && c["login"] == "required"));
+    // The Mono turns that one on: it reads in its own tab. Another one stays off.
+    let on = SiteRules {
+        adapters: [("twitter.timeline".to_owned(), true)].into(),
+        ..Default::default()
+    };
+    a.up.policy_changed(&Policy::ardia(BrowserLevel::ReadOnly, vec![]).with_site(on.clone()));
+    let (error, text) = a.call("site_read", json!({"command": "twitter.timeline"}));
+    assert!(!error, "{text}");
+    assert_eq!(envelope(&text)["ok"], true, "{text}");
+    assert_eq!(a.r.runner.count("tabs open"), 1);
+    let (error, text) = a.call("site_read", json!({"command": "twitter.bookmarks"}));
+    assert!(error, "{text}");
+    assert_eq!(envelope(&text)["error"]["code"], "disabled", "{text}");
+    // As a choice it differs from the default (off), so it is an exception; turning it off again
+    // says what the default says and is none.
+    let none = SiteRules::default();
+    assert_eq!(
+        on.exceptions(&none, &registry).adapters,
+        ["twitter.timeline"]
+    );
+    let off = SiteRules {
+        adapters: [("twitter.timeline".to_owned(), false)].into(),
+        ..Default::default()
+    };
+    assert!(off.exceptions(&none, &registry).is_empty());
+    assert!(!none.adapter_on(&none, "twitter.timeline"));
+    assert!(none.adapter_on(&none, "hn.top"));
+}

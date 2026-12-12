@@ -1,0 +1,39 @@
+schema = 1
+command = "twitter.profile"
+version = "1.0.0"
+summary = "One X profile: name, handle, bio and follower counts. Needs the user to be signed in to X."
+origins = ["x.com", "twitter.com"]
+login = "required"
+default_enabled = false
+channel = ["browser"]
+required = ["handle", "followers"]
+
+[limit]
+default = 1
+max = 1
+
+[args.username]
+type = "string"
+pattern = '[A-Za-z0-9_]{1,15}'
+description = "X screen name without the @"
+
+[browser]
+open = "https://x.com/{username}"
+read = "snapshot"
+pattern = '(?m)(?:^[ \t]*- heading "(?P<name>[^"\n]+)" \[level=2\][^\n]*\n(?:[ \t]*- (?:[^a\n]|a[^r])[^\n]*\n){0,3}?)?[ \t]*- StaticText "(?P<handle>@[A-Za-z0-9_]{1,15})"\n(?:[ \t]*- StaticText "(?P<bio>[^"\n@J][^"\n]{2,})"\n)?(?:[ \t]*- (?:[^a\n]|a[^r])[^\n]*\n){0,25}?[ \t]*- link "(?P<following>[\d.,]+[KMB]?) Following" \[ref=e\d+\]\n(?:[ \t]*- (?:[^a\n]|a[^r])[^\n]*\n){0,3}?[ \t]*- link "(?P<followers>[\d.,]+[KMB]?) Followers?" \[ref=e\d+\]'
+
+[fields]
+name = "string"
+handle = "string"
+bio = "text"
+following = "int"
+followers = "int"
+
+[detect]
+login_required = { text = ["People on X are the first to know", "Sign in to X"] }
+waf = { text = ["Verify you are human", "Your account is temporarily locked", "Checking your browser"] }
+
+[check]
+args = { username = "nasa" }
+min_count = 1
+required = ["handle", "followers"]

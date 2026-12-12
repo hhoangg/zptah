@@ -1,0 +1,38 @@
+schema = 1
+command = "reddit.saved"
+version = "1.0.0"
+summary = "Posts you saved on Reddit: subreddit, title, score and comments. Needs the user to be signed in to Reddit."
+origins = ["www.reddit.com", "reddit.com"]
+login = "required"
+default_enabled = false
+channel = ["browser"]
+required = ["subreddit", "title"]
+
+[limit]
+default = 25
+max = 50
+
+[args.username]
+type = "string"
+pattern = '[A-Za-z0-9_-]{3,20}'
+description = "Your own Reddit user name without u/"
+
+[browser]
+open = "https://www.reddit.com/user/{username}/saved/"
+read = "snapshot"
+pattern = '(?m)^[ \t]*- link "r/(?P<subreddit>[A-Za-z0-9_]{2,21})" \[ref=e\d+\]\n(?:[ \t]*- (?:[^a\n]|a[^r])[^\n]*\n){0,5}?[ \t]*- link "(?P<title>[^"\n]{3,300})" \[ref=e\d+\]\n(?:(?:[ \t]*- (?:[^a\n]|a[^r])[^\n]*\n){0,4}?[ \t]*- StaticText "(?P<score>[\d.,]+[KMB]?)"\n)?(?:[ \t]*- (?:[^a\n]|a[^r])[^\n]*\n){0,3}?[ \t]*- (?:link|button) "(?P<comments>[\d.,]+[KMB]?) (?i:comments?)" \[ref=e\d+\]'
+
+[fields]
+subreddit = "string"
+title = "string"
+score = "int"
+comments = "int"
+
+[detect]
+login_required = { text = ["Log in to Reddit", "By continuing, you agree to our User Agreement"] }
+waf = { text = ["blocked by network security", "whoa there, pardner", "Prove your humanity"] }
+
+[check]
+args = { username = "spez" }
+min_count = 3
+required = ["subreddit", "title", "comments"]

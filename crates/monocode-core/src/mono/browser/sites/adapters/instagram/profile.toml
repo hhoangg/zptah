@@ -1,0 +1,39 @@
+schema = 1
+command = "instagram.profile"
+version = "1.0.0"
+summary = "An Instagram profile header: user name and the counts of posts, followers and following. Works signed out for public profiles, with a wall, and is fuller signed in."
+origins = ["www.instagram.com", "instagram.com"]
+login = "optional"
+default_enabled = false
+channel = ["browser"]
+required = ["username", "followers"]
+
+[limit]
+default = 1
+max = 1
+
+[args.username]
+type = "string"
+pattern = '[A-Za-z0-9._]{1,30}'
+description = "Instagram user name without the @"
+
+[browser]
+open = "https://www.instagram.com/{username}/"
+read = "snapshot"
+pattern = '(?m)^[ \t]*- heading "(?P<username>[A-Za-z0-9._]{1,30})" \[level=[12]\]\n(?:[ \t]*- (?:[^a\n]|a[^r])[^\n]*\n){0,10}?[ \t]*- (?:link|StaticText|button|listitem) "(?P<posts>[\d.,]+[KMB]?) ?posts?"[^\n]*\n(?:[ \t]*- (?:[^a\n]|a[^r])[^\n]*\n){0,3}?[ \t]*- (?:link|StaticText|button|listitem) "(?P<followers>[\d.,]+[KMB]?) ?followers?"[^\n]*\n(?:[ \t]*- (?:[^a\n]|a[^r])[^\n]*\n){0,3}?[ \t]*- (?:link|StaticText|button|listitem) "(?P<following>[\d.,]+[KMB]?) ?following"'
+
+[fields]
+username = "string"
+posts = "int"
+followers = "int"
+following = "int"
+
+[detect]
+login_required = { text = ["Log in to continue", "Sign up to see photos and videos", "Log in to see photos and videos"] }
+waf = { text = ["Suspicious Login Attempt", "We suspect automated behavior", "Confirm you are human"] }
+rate_limited = { text = ["Please wait a few minutes before you try again"] }
+
+[check]
+args = { username = "instagram" }
+min_count = 1
+required = ["username", "followers"]
