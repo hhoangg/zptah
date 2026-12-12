@@ -1,0 +1,19 @@
+- table
+  - link "Hacker News" [ref=e1]
+  - StaticText "1."
+  - link "upvote" [ref=e10]
+  - link "Show HN: A tiny Rust parser" [ref=e11]
+  - link "example.org" [ref=e12]
+  - StaticText "312 points"
+  - link "ada" [ref=e13]
+  - StaticText "2."
+  - link "upvote" [ref=e20]
+  - link "Ask HN: What are you reading this winter?" [ref=e21]
+  - StaticText "95 points"
+  - link "bob" [ref=e22]
+  - StaticText "3."
+  - link "upvote" [ref=e30]
+  - link "Notes on incremental compilation" [ref=e31]
+  - link "blog.example.net" [ref=e32]
+  - StaticText "1 point"
+  - link "cy" [ref=e33]

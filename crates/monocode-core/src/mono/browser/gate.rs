@@ -21,6 +21,7 @@
 //! An approval is shown through the app's approval card: the gate sends an [`Ask`] to the run
 //! that is attached ([`Gate::attach`]), the provider loop turns it into an `Event::Approval` and
 //! answers it from the user's decision.
+use super::sites::SiteRules;
 use super::ALWAYS_BLOCKED_TOOLS;
 use super::{ardia, defense, output, AuditEntry, BrowserLevel, MonoBrowserStore};
 use serde_json::{json, Value};
@@ -191,6 +192,9 @@ pub struct Policy {
     /// `browser_upload` can run: there is a private folder for the copies of uploaded files
     /// ([`ardia::upstream::private_staging_dir`]). Without one the tool is not offered.
     pub uploads: bool,
+    /// What the user chose for the Mono's structured site reads (Settings > Browser > Site
+    /// adapters).
+    pub site: SiteRules,
 }
 impl Policy {
     /// The rules of a gate in front of Ardia.
@@ -200,7 +204,13 @@ impl Policy {
             blocked_origins,
             allowed_origins: Vec::new(),
             uploads: true,
+            site: SiteRules::default(),
         }
+    }
+    /// The same rules with the Mono's site read choices.
+    pub fn with_site(mut self, site: SiteRules) -> Self {
+        self.site = site;
+        self
     }
     /// The same rules for a system with (`true`) or without a private upload folder.
     pub fn with_uploads(mut self, uploads: bool) -> Self {

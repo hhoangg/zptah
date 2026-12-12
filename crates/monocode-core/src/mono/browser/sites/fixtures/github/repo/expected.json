@@ -1,0 +1,19 @@
+[
+  {
+    "name": "demo-org/parser",
+    "description": "A small, fast parser",
+    "stars": 1520,
+    "forks": 88,
+    "open_issues": 12,
+    "language": "Rust",
+    "topics": [
+      "parser",
+      "rust"
+    ],
+    "license": "MIT",
+    "default_branch": "main",
+    "archived": false,
+    "pushed": "2026-12-10T18:00:00Z",
+    "url": "https://github.com/demo-org/parser"
+  }
+]

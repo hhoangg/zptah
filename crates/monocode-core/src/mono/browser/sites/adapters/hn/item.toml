@@ -1,0 +1,35 @@
+schema = 1
+command = "hn.item"
+version = "1.0.0"
+summary = "One Hacker News item (a story or a comment) by its id"
+origins = ["hn.algolia.com"]
+login = "none"
+channel = ["public"]
+required = ["id"]
+
+[args.id]
+type = "int"
+min = 1
+max = 1000000000
+description = "The item id, the number in news.ycombinator.com/item?id=..."
+
+[public]
+kind = "http"
+url = "https://hn.algolia.com/api/v1/items/{id}"
+map = { link = "$.url", score = "$.points", created = "$.created_at", parent = "$.parent_id" }
+
+[fields]
+id = "int"
+type = "string"
+title = "string"
+link = "url"
+author = "string"
+score = "int"
+text = "text"
+parent = "int"
+created = "datetime"
+
+[check]
+args = { id = "1" }
+min_count = 1
+required = ["id", "author"]

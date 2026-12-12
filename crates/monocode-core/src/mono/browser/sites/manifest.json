@@ -1,0 +1,17 @@
+{
+  "adapters": {
+    "arxiv.search": "sha256:e8ec758c128d941a6b85a61d89e582cb2ca3356ac3986ad5cbdfe96a7b96be57",
+    "github.issue": "sha256:9fecaae6d8eca9c42157cffe1ae73029211258f0900ec916a2ac67bfa40d7fe0",
+    "github.pr": "sha256:12b1d19aa18ab14b36026818ebdcb996c48c07aac5a6e2768e2d76d59503b23e",
+    "github.repo": "sha256:154fec2acbbae1d3ad4d0bf879766bf4456743d8913e60c9847dddec5aa61d1e",
+    "github.trending": "sha256:40d0ddb667fee788fafbfe81d88a01623d47e4a218e92d40c835dd9f19a28d00",
+    "hn.comments": "sha256:734fa468293d0c22fe19b8f907c55bb11487e5cdea85ff77ac19538de6bce75d",
+    "hn.front": "sha256:c2ecd519da0e7a5482f3c330b5fff3bcdd21a2aa1797ca7147819503094b607a",
+    "hn.item": "sha256:6ce7c22b511972f0249792a13f58c2c6b79e1b116f12de7a2ccd7e4b0a4c6f2c",
+    "hn.search": "sha256:589f4a953a71b5267178d2c78212e1b38aa793c09f2ba5e61fb0f5c25e8ad29b",
+    "hn.top": "sha256:75549ef61172d3429ebcdd01b32f061d6637fb194f7deeaf35d632a07080b469",
+    "youtube.search": "sha256:ee3a937e107734c272461c969d8555f7920245e4e73403579e406549c0a36af5",
+    "youtube.transcript": "sha256:6bc8f65c52b4d81e6d7227e455846d4ddf25a7f88e9a2177a5b1f56e3cf41e30",
+    "youtube.video": "sha256:deb49ee5eec41c1eaec6585326926475a456d72aa313d9deda86a33f49258c28"
+  }
+}

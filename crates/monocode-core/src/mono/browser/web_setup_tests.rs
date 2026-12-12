@@ -15,6 +15,7 @@ fn on() -> MonoBrowser {
         blocked_origins: vec!["https://bank.example".into()],
         allowed_origins: vec!["https://a.example".into(), "https://b.example".into()],
         trust: BrowserLevel::FullAuto,
+        site: Default::default(),
     }
 }
 

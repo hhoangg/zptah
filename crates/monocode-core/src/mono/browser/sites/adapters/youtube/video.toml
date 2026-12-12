@@ -1,0 +1,36 @@
+schema = 1
+command = "youtube.video"
+version = "1.0.0"
+summary = "One YouTube video's details: title, channel, length, views and description (yt-dlp)"
+origins = ["www.youtube.com"]
+login = "none"
+channel = ["public"]
+required = ["id", "title"]
+
+[args.id]
+type = "string"
+pattern = '[A-Za-z0-9_-]{11}'
+description = "The 11-character video id (the v= part of the address)"
+
+[public]
+kind = "ytdlp"
+mode = "metadata"
+video = "https://www.youtube.com/watch?v={id}"
+map = { channel = "$.channel", duration_s = "$.duration", views = "$.view_count", likes = "$.like_count", uploaded = "$.upload_date", url = "$.webpage_url" }
+
+[fields]
+id = "string"
+title = "string"
+channel = "string"
+duration_s = "int"
+views = "int"
+likes = "int"
+uploaded = "datetime"
+tags = "list"
+url = "url"
+description = "text"
+
+[check]
+args = { id = "jNQXAC9IVRw" }
+min_count = 1
+required = ["id", "title", "channel"]

@@ -1,0 +1,35 @@
+schema = 1
+command = "youtube.search"
+version = "1.0.0"
+summary = "YouTube search results: title, channel and views"
+origins = ["www.youtube.com"]
+login = "none"
+channel = ["browser"]
+required = ["title"]
+
+[limit]
+default = 15
+max = 20
+
+[args.query]
+type = "string"
+pattern = '[^\x00-\x1f]{1,150}'
+description = "What to search for"
+
+[browser]
+open = "https://www.youtube.com/results?search_query={query}"
+read = "snapshot"
+pattern = '(?m)^[ \t]*- heading "(?P<title>[^"\n]+)" \[level=3\]\n[ \t]*- link "[^"\n]*" \[ref=e\d+\]\n(?:[^\n]*\n){0,4}?[ \t]*- link "(?P<channel>[^"\n]+)" \[ref=e\d+\]\n(?:[^\n]*\n){0,4}?[ \t]*- StaticText "(?P<views>[\d.,]+[KMB]?) views"'
+
+[fields]
+title = "string"
+channel = "string"
+views = "int"
+
+[detect]
+waf = { text = ["Before you continue to YouTube", "unusual traffic"] }
+
+[check]
+args = { query = "rust programming" }
+min_count = 3
+required = ["title", "channel"]

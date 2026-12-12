@@ -1,0 +1,17 @@
+[
+  {
+    "id": "aBcDeFgHiJk",
+    "title": "Building a parser in an afternoon",
+    "channel": "Demo Channel",
+    "duration_s": 754,
+    "views": 120345,
+    "likes": 4300,
+    "uploaded": "20261201",
+    "tags": [
+      "rust",
+      "parsing"
+    ],
+    "url": "https://www.youtube.com/watch?v=aBcDeFgHiJk",
+    "description": "Line one.\nLine two."
+  }
+]

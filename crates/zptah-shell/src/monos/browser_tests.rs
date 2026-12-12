@@ -7,6 +7,8 @@ use crate::monos::tests::{Setup, setup};
 use gpui::{TestAppContext, VisualTestContext};
 use monocode_core::mono::browser::ardia::controller::{IDLE_SETTING_KEY, LiveInfo};
 use monocode_core::mono::browser::ardia::{ArdiaProfile, Owner, Readiness, Report};
+use monocode_core::mono::browser::sites::SiteRules;
+use monocode_core::mono::browser::sites::rules::{self, HealthState, ToolStatus, YtDlp};
 use monocode_core::mono::browser::{self, BrowserLevel, MonoBrowser, MonoBrowserStore};
 use std::sync::{Arc, Mutex as StdMutex};
 
@@ -14,12 +16,17 @@ use std::sync::{Arc, Mutex as StdMutex};
 /// the Ardia ones are far below the fold of the test window, and a click only lands on what is
 /// visible. A selector outside the page (the conversation's) is clicked where it is.
 pub(super) fn tap(visual: &mut VisualTestContext, selector: &'static str) {
+    tap_in(visual, selector, "mono-browser-page");
+}
+
+/// [`tap`] on a page other than the Browser one.
+fn tap_in(visual: &mut VisualTestContext, selector: &'static str, page_selector: &'static str) {
     use gpui::{ScrollDelta, ScrollWheelEvent, point, px};
     for _ in 0..60 {
         visual.refresh().unwrap();
         let (Some(target), Some(page)) = (
             visual.debug_bounds(selector),
-            visual.debug_bounds("mono-browser-page"),
+            visual.debug_bounds(page_selector),
         ) else {
             break;
         };
@@ -52,6 +59,8 @@ pub(super) struct Fake {
     pub(super) working: StdMutex<bool>,
     pub(super) stops: StdMutex<Vec<(String, i64)>>,
     pub(super) uploads: StdMutex<bool>,
+    pub(super) tools: StdMutex<ToolStatus>,
+    pub(super) checked: StdMutex<Vec<String>>,
 }
 impl Default for Fake {
     fn default() -> Self {
@@ -68,6 +77,11 @@ impl Default for Fake {
             working: StdMutex::new(false),
             stops: StdMutex::new(Vec::new()),
             uploads: StdMutex::new(true),
+            tools: StdMutex::new(ToolStatus {
+                gh: true,
+                ytdlp: YtDlp::Missing,
+            }),
+            checked: StdMutex::new(Vec::new()),
         }
     }
 }
@@ -119,6 +133,18 @@ impl BrowserOps for Fake {
     }
     fn uploads_available(&self) -> bool {
         *self.uploads.lock().unwrap()
+    }
+    fn site_tools(&self) -> ToolStatus {
+        self.tools.lock().unwrap().clone()
+    }
+    fn site_check(&self, command: &str) -> Result<(), String> {
+        self.checked.lock().unwrap().push(command.to_owned());
+        if command == "hn.search" {
+            rules::record_health(command, HealthState::Changed, "the reply lost its shape");
+            return Ok(());
+        }
+        rules::record_health(command, HealthState::Ok, "");
+        Ok(())
     }
     fn stop_browser(&self, mono_id: &str, conversation: i64) {
         self.stops
@@ -884,4 +910,187 @@ fn the_reason_a_launch_could_not_attach_the_browser_is_shown_on_the_tab(cx: &mut
     browser::server::servers().set_attach_error(&id, None);
     page.manager(|m, cx| m.browser_refresh(cx));
     assert!(!page.on("mono-browser-attach-error"));
+}
+
+// ---- Settings > Site adapters ----
+
+impl Page {
+    fn open_sites(&mut self) {
+        click(&mut self.visual, "mono-settings-Site adapters");
+        self.settle();
+    }
+    fn tap_site(&mut self, selector: &'static str) {
+        tap_in(&mut self.visual, selector, "mono-sites-page");
+        self.settle();
+    }
+    fn site(&self) -> SiteRules {
+        self.setting().map(|b| b.site).unwrap_or_default()
+    }
+}
+
+/// The global rules are shared by the process: a test puts them back.
+struct ResetGlobal;
+impl Drop for ResetGlobal {
+    fn drop(&mut self) {
+        rules::set_global_rules(SiteRules::default());
+    }
+}
+
+#[gpui::test]
+fn the_site_adapters_page_lists_the_switch_the_channels_and_the_bundled_adapters(
+    cx: &mut TestAppContext,
+) {
+    let _reset = ResetGlobal;
+    let mut page = open(cx);
+    page.open_sites();
+    assert!(page.on("mono-sites-page"));
+    assert!(page.on("mono-sites-reads"));
+    for channel in ["github", "youtube", "hn", "arxiv"] {
+        let id: &'static str = Box::leak(format!("mono-sites-channel-{channel}").into_boxed_str());
+        assert!(page.on(id), "{id}");
+    }
+    assert!(page.on("mono-sites-adapter-hn.top"));
+    assert!(page.on("mono-sites-health-hn.top"));
+    assert!(
+        page.on("mono-sites-check-hn.top"),
+        "a public adapter can be checked"
+    );
+    assert!(
+        !page.on("mono-sites-check-hn.front"),
+        "a browser adapter has no standalone check"
+    );
+    // Nothing user-added or proposed exists yet, so there is nothing to show for it.
+    for none in ["mono-sites-user", "mono-sites-proposed"] {
+        assert!(!page.on(none), "{none}");
+    }
+    assert!(
+        page.setting().is_none(),
+        "looking at the page saves nothing, and every read is on"
+    );
+}
+
+#[gpui::test]
+fn the_structured_site_reads_switch_is_per_mono_and_on_by_default(cx: &mut TestAppContext) {
+    let _reset = ResetGlobal;
+    let mut page = open(cx);
+    page.open_sites();
+    assert!(!page.site().reads_off);
+    page.tap_site("mono-sites-reads");
+    assert!(page.site().reads_off, "the Mono's reads are off");
+    page.tap_site("mono-sites-reads");
+    assert!(!page.site().reads_off);
+}
+
+#[gpui::test]
+fn an_adapter_and_a_channel_switch_for_this_mono_or_for_all_monos(cx: &mut TestAppContext) {
+    let _reset = ResetGlobal;
+    let mut page = open(cx);
+    page.open_sites();
+    page.tap_site("mono-sites-adapter-hn.top");
+    assert_eq!(page.site().adapters.get("hn.top"), Some(&false));
+    assert!(rules::global_rules().adapters.is_empty(), "this Mono only");
+    page.tap_site("mono-sites-channel-youtube");
+    assert_eq!(page.site().channels.get("youtube"), Some(&false));
+    // All Monos: saved in the settings store and live at once.
+    page.tap_site("mono-sites-scope-all");
+    page.tap_site("mono-sites-adapter-arxiv.search");
+    assert_eq!(
+        rules::global_rules().adapters.get("arxiv.search"),
+        Some(&false)
+    );
+    let saved = locked(&page.s.store)
+        .unwrap()
+        .setting(rules::GLOBAL_KEY)
+        .unwrap()
+        .expect("saved");
+    assert_eq!(SiteRules::parse(&saved), rules::global_rules());
+    assert!(
+        !page.site().adapters.contains_key("arxiv.search"),
+        "the Mono keeps no copy of a choice made for all"
+    );
+    // This Mono sees the global choice until it makes its own.
+    page.tap_site("mono-sites-scope-mono");
+    let mine = page.site();
+    assert!(!mine.adapter_on(&rules::global_rules(), "arxiv.search"));
+    assert!(mine.adapter_on(&rules::global_rules(), "hn.item"));
+}
+
+#[gpui::test]
+fn check_runs_site_check_and_the_health_shows_ok_changed_or_not_checked(cx: &mut TestAppContext) {
+    let _reset = ResetGlobal;
+    let mut page = open(cx);
+    page.open_sites();
+    assert!(rules::health_of("hn.top").is_none());
+    page.tap_site("mono-sites-check-hn.top");
+    assert_eq!(*page.ops.checked.lock().unwrap(), ["hn.top"]);
+    assert_eq!(rules::health_of("hn.top").unwrap().state, HealthState::Ok);
+    page.tap_site("mono-sites-check-hn.search");
+    let changed = rules::health_of("hn.search").unwrap();
+    assert_eq!(changed.state, HealthState::Changed);
+    assert!(changed.detail.contains("shape"));
+    // Check all runs every public adapter once, none twice at the same time.
+    page.tap_site("mono-sites-check-all");
+    let checked = page.ops.checked.lock().unwrap().clone();
+    assert!(checked.contains(&"hn.item".to_owned()), "{checked:?}");
+    assert!(
+        !checked.contains(&"hn.front".to_owned()),
+        "a browser adapter is checked by a Mono: {checked:?}"
+    );
+    assert!(page.ui(|ui| ui.sites.checking_none()));
+}
+
+#[gpui::test]
+fn the_public_channels_show_the_installed_tools_and_the_pinned_yt_dlp(cx: &mut TestAppContext) {
+    let _reset = ResetGlobal;
+    let ops = Fake::default();
+    *ops.tools.lock().unwrap() = ToolStatus {
+        gh: false,
+        ytdlp: YtDlp::Other("2020.01.01".into()),
+    };
+    let mut page = open_with(cx, ops);
+    page.open_sites();
+    page.manager(|m, cx| m.browser_refresh(cx));
+    let tools = page.ui(|ui| ui.sites.tools().cloned()).expect("read");
+    assert!(!tools.gh);
+    assert_eq!(tools.ytdlp, YtDlp::Other("2020.01.01".into()));
+}
+
+#[gpui::test]
+fn adapter_defaults_are_saved_checked_and_refused_when_wrong(cx: &mut TestAppContext) {
+    let _reset = ResetGlobal;
+    let mut page = open(cx);
+    page.open_sites();
+    page.tap_site("mono-sites-options-youtube.transcript");
+    let key = format!("site-option:{}:youtube.transcript:lang", page.s.id);
+    page.type_into(&key, "vi");
+    page.manager(|m, cx| m.browser_sites_set_option("youtube.transcript", "lang", "vi", cx));
+    assert_eq!(page.site().options["youtube.transcript"]["lang"], "vi");
+    page.manager(|m, cx| m.browser_sites_set_option("hn.top", "limit", "9999", cx));
+    assert!(
+        page.ui(|ui| ui.sites.error().is_some()),
+        "a limit over the adapter's maximum is refused"
+    );
+    assert!(!page.site().options.contains_key("hn.top"));
+    page.manager(|m, cx| m.browser_sites_set_option("hn.top", "limit", "7", cx));
+    assert_eq!(page.site().options["hn.top"]["limit"], "7");
+    assert!(page.ui(|ui| ui.sites.error().is_none()));
+}
+
+#[gpui::test]
+fn the_page_says_when_the_browser_is_off_and_a_remote_change_keeps_the_site_choices(
+    cx: &mut TestAppContext,
+) {
+    let _reset = ResetGlobal;
+    let mut page = open(cx);
+    page.open_sites();
+    assert!(page.on("mono-sites-browser-off"));
+    page.tap_site("mono-sites-adapter-hn.top");
+    let before = page.site();
+    // Turning the browser on and off again (as a remote device may) keeps the choices.
+    page.manager(|m, cx| m.browser_edit(cx, |b| b.enabled = true));
+    page.manager(|m, cx| m.browser_edit(cx, |b| b.enabled = false));
+    assert_eq!(page.site(), before);
+    page.manager(|m, cx| m.browser_edit(cx, |b| b.enabled = true));
+    page.settle();
+    assert!(!page.on("mono-sites-browser-off"));
 }
