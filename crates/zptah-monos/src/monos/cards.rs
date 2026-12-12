@@ -552,7 +552,7 @@ impl Monos {
             run.cards.push(value);
             return;
         }
-        let thread = self.launch_thread(mono, session);
+        let thread = self.launch_thread(mono, session, cx);
         if self.post_to_thread(
             mono,
             RouteEvent::Card { thread },
@@ -594,7 +594,7 @@ impl Monos {
         match value["type"].as_str().unwrap_or_default() {
             "choice" => {
                 if let Some(text) = value["text"].as_str() {
-                    let thread = session.and_then(|s| self.launch_thread(mono, s));
+                    let thread = session.and_then(|s| self.launch_thread(mono, s, cx));
                     self.enqueue_event(
                         mono,
                         RouteEvent::Card { thread },

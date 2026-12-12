@@ -92,6 +92,10 @@ pub struct Mono {
     /// pushed them, as a remote update's result).
     #[serde(default)]
     pub quiet_reports: Vec<String>,
+    /// A Threads Mono's quiet posts (cards, remote update results) waiting for their thread's
+    /// view. A Single Mono never has any: it uses `pending_reports`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held_posts: Vec<threads::HeldPost>,
     /// The Mono was told once that a workflow id from before workflows were global is no longer
     /// used.
     #[serde(default)]
@@ -276,6 +280,7 @@ impl Default for Mono {
             outbox: Vec::new(),
             pending_reports: Vec::new(),
             quiet_reports: Vec::new(),
+            held_posts: Vec::new(),
             legacy_workflow_noticed: false,
             habit_sessions: Vec::new(),
             seen_rows: 0,

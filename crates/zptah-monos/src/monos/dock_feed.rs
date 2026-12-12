@@ -65,13 +65,6 @@ impl Monos {
         }
     }
 
-    /// A report could not be posted into this Mono's chat (6.2.1 c). The dock's
-    /// failure counter hears of it here, whether or not the dock is on.
-    pub fn report_failed(&mut self, id: &str) {
-        self.failed_reports.insert(id.into());
-        self.observe_failed_reports();
-    }
-
     /// Tells the failure counters that `failed_reports` changed.
     pub(super) fn observe_failed_reports(&self) {
         self.failed_seen

@@ -43,8 +43,15 @@ fn mono_seat(dock: &Entity<AgentDock>, id: &str, cx: &mut TestAppContext) -> (Do
 fn a_report_that_failed_before_the_dock_started_shows_the_red_dot(cx: &mut TestAppContext) {
     let w = world(cx, "codex");
     let id = w.mono.clone();
-    w.manager
-        .update(cx, |m, _| m.failed_reports.insert(id.clone()));
+    w.manager.update(cx, |m, _| {
+        let key = m
+            .roster
+            .get(&id)
+            .and_then(|x| x.session_id)
+            .expect("the Mono has its session")
+            .to_string();
+        m.failed_reports.insert(key)
+    });
     let dock = start(&w, on(), cx);
     assert_eq!(
         mono_seat(&dock, &id, cx),
@@ -57,8 +64,15 @@ fn a_report_that_failed_before_the_dock_started_shows_the_red_dot(cx: &mut TestA
 fn opening_the_seat_clears_the_dot_and_a_new_failure_brings_it_back(cx: &mut TestAppContext) {
     let w = world(cx, "codex");
     let id = w.mono.clone();
-    w.manager
-        .update(cx, |m, _| m.failed_reports.insert(id.clone()));
+    w.manager.update(cx, |m, _| {
+        let key = m
+            .roster
+            .get(&id)
+            .and_then(|x| x.session_id)
+            .expect("the Mono has its session")
+            .to_string();
+        m.failed_reports.insert(key)
+    });
     let dock = start(&w, on(), cx);
     dock.update(cx, |d, cx| {
         d.act(
@@ -75,7 +89,13 @@ fn opening_the_seat_clears_the_dot_and_a_new_failure_brings_it_back(cx: &mut Tes
     });
     cx.run_until_parked();
     w.manager.update(cx, |m, cx| {
-        m.failed_reports.insert(id.clone());
+        let key = m
+            .roster
+            .get(&id)
+            .and_then(|x| x.session_id)
+            .expect("the Mono has its session")
+            .to_string();
+        m.failed_reports.insert(key);
         cx.notify();
     });
     cx.run_until_parked();
@@ -146,8 +166,15 @@ fn the_acknowledgment_works_while_no_window_is_open(cx: &mut TestAppContext) {
     // forget the snapshot the acknowledgment reads.
     let w = world(cx, "codex");
     let id = w.mono.clone();
-    w.manager
-        .update(cx, |m, _| m.failed_reports.insert(id.clone()));
+    w.manager.update(cx, |m, _| {
+        let key = m
+            .roster
+            .get(&id)
+            .and_then(|x| x.session_id)
+            .expect("the Mono has its session")
+            .to_string();
+        m.failed_reports.insert(key)
+    });
     let dock = start(&w, DockPrefs::default(), cx);
     assert_eq!(mono_seat(&dock, &id, cx).0, DockState::Failed);
     dock.update(cx, |d, cx| {

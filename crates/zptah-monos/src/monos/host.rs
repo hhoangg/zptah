@@ -440,14 +440,32 @@ impl Monos {
     }
     /// The thread a launch made by `caller` belongs to, so its results go back there (7). Only a
     /// Threads Mono's launches carry one: a Single Mono's resolve to the permanent thread.
-    pub(super) fn launch_thread(&self, mono_id: &str, caller: i64) -> Option<String> {
+    pub fn launch_thread(
+        &mut self,
+        mono_id: &str,
+        caller: i64,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
         if self.roster.get(mono_id)?.chat_type != ChatType::Threads {
             return None;
         }
         self.thread_of_session(caller)
             .filter(|live| live.mono == mono_id)
             .and_then(|live| live.thread)
-            .or_else(|| self.threads.run_threads.get(&caller).cloned())
+            // A habit or heartbeat run asking for a home gets it now, once.
+            .or_else(|| {
+                self.running
+                    .get(&caller)
+                    .is_some_and(|r| r.mono == mono_id)
+                    .then(|| self.run_home(caller, cx))
+                    .flatten()
+                    .or_else(|| {
+                        self.threads
+                            .run_threads
+                            .get(&caller)
+                            .map(|(_, thread)| thread.clone())
+                    })
+            })
     }
     fn app_caller(&self, call: &Call) -> Result<Mono, String> {
         // `chief.*` belongs to the Chief's own chat, which never reaches this function.
@@ -849,7 +867,7 @@ impl Monos {
             "{LEGACY_ID_ERROR}. Workflows are now shared by every Mono, and the old per-Mono ones are no longer used."
         );
         // Told in the thread that asked (a Threads Mono), else in its permanent chat.
-        let thread = self.launch_thread(&mono.id, call.session);
+        let thread = self.launch_thread(&mono.id, call.session, cx);
         self.post_quiet(&mono.id, thread, text, cx);
     }
 
@@ -1017,7 +1035,7 @@ impl Monos {
                 proposal_id: proposal.to_owned(),
                 follow_up_id: None,
             });
-        let thread = self.launch_thread(mono_id, caller);
+        let thread = self.launch_thread(mono_id, caller, cx);
         if let Some(mono) = self.roster.get_mut(mono_id) {
             mono.launches.push(Launch {
                 session_id: id,
@@ -1477,7 +1495,7 @@ impl Monos {
                                 }
                             });
                             if flag(&input, "notifyOnComplete", false) {
-                                let launch_thread = self.launch_thread(&mono.id, call.session);
+                                let launch_thread = self.launch_thread(&mono.id, call.session, cx);
                                 if let Some(m) = self.roster.get_mut(&mono.id) {
                                     let origin = source.map(|v| v.read(cx).mono_turn).unwrap_or(0);
                                     let (origin_turn, each) =
@@ -2038,7 +2056,7 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.set_enabled
         let depth = mono::peers::admit(depth, recent, now_ms())?;
         let text = mono::peers::request_text(sender, &message, notify);
         // The reply comes back to the thread that sent the message (7).
-        let reply_thread = self.launch_thread(&sender.id, session);
+        let reply_thread = self.launch_thread(&sender.id, session, cx);
         let message_id = self
             .enqueue_peer(
                 &sender.id,
@@ -2562,6 +2580,21 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.set_enabled
                     if let Some(mono) = this.roster.get_mut(&id) {
                         finish_batch(&mut mono.launches, batch);
                     }
+                    // Work a habit or heartbeat run started reports to the thread of that run,
+                    // also while the run is still going, never to a new root of its own.
+                    let thread = thread.or_else(|| {
+                        this.running
+                            .get(&owner)
+                            .is_some_and(|r| r.mono == id)
+                            .then(|| this.run_home(owner, cx))
+                            .flatten()
+                            .or_else(|| {
+                                this.threads
+                                    .run_threads
+                                    .get(&owner)
+                                    .map(|(_, thread)| thread.clone())
+                            })
+                    });
                     // The thread that started the work: a Single Mono's permanent thread, a
                     // Threads Mono's launching thread, else a new root thread (7). A habit
                     // run's sessions report there too.

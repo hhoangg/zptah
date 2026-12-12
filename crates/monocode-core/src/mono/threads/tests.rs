@@ -805,3 +805,41 @@ fn the_last_activity_of_a_mono_is_its_newest_thread() {
     insert(&c, &thread("other", "c", 99)).unwrap();
     assert_eq!(last_activity(&c, "m").unwrap(), 9);
 }
+
+#[test]
+fn a_run_filling_its_thread_replaces_the_root_and_marks_it_unread() {
+    let c = conn();
+    let mut row = thread("m", "a", 5);
+    row.unread = false;
+    insert(&c, &row).unwrap();
+    let body = RootBody {
+        text: "Final report".into(),
+        ..RootBody::default()
+    };
+    assert!(set_root(&c, "a", &body.text, &body.to_json()).unwrap());
+    let stored = get(&c, "a").unwrap().unwrap();
+    assert_eq!(stored.root_excerpt, "Final report");
+    assert!(stored.unread);
+    assert_eq!(
+        RootBody::parse(stored.root_body.as_deref().unwrap()).text,
+        "Final report"
+    );
+    assert!(!set_root(&c, "missing", "x", "{}").unwrap());
+}
+
+#[test]
+fn held_posts_round_trip_through_the_saved_mono() {
+    let mut mono = crate::mono::Mono::default();
+    mono.held_posts.push(HeldPost {
+        thread: "t".into(),
+        role: "mono-card".into(),
+        text: "{}".into(),
+        source: ThreadSource::Habit,
+        author: "Habit \u{b7} Book".into(),
+    });
+    let back: crate::mono::Mono =
+        serde_json::from_str(&serde_json::to_string(&mono).unwrap()).unwrap();
+    assert_eq!(back.held_posts, mono.held_posts);
+    let none = serde_json::to_string(&crate::mono::Mono::default()).unwrap();
+    assert!(!none.contains("heldPosts"), "an empty list is not written");
+}

@@ -257,8 +257,26 @@ impl MonoThread {
             ),
             None => format!("[Report] {}", self.author),
         };
-        Some((format!("{head}\n\n{}", body.text), body.cards))
+        // Report text comes from other sessions: it never carries the header of a Chief command.
+        let clean = super::chief::neutralize_chief_header;
+        Some((
+            clean(&format!("{head}\n\n{}", body.text)),
+            body.cards.iter().map(|card| clean(card)).collect(),
+        ))
     }
+}
+
+/// A quiet post (a card, a remote update result) waiting for the view of a Threads Mono's thread.
+/// It is saved with the Mono, so it survives a restart; `source` and `author` are those of the
+/// thread, to make its root again if the thread is gone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeldPost {
+    pub thread: String,
+    pub role: String,
+    pub text: String,
+    pub source: ThreadSource,
+    pub author: String,
 }
 
 pub fn excerpt(text: &str) -> String {
@@ -557,6 +575,16 @@ pub fn set_excerpt(conn: &Connection, id: &str, text: &str) -> Result<bool, Stri
     sql(conn.execute(
         "UPDATE mono_threads SET root_excerpt=?2 WHERE id=?1",
         params![id, excerpt(text)],
+    ))
+    .map(|n| n > 0)
+}
+
+/// Replaces the root body of a report thread (a run finished: its report fills the thread the
+/// run made for a card or a launch) and its excerpt, and marks it unread again.
+pub fn set_root(conn: &Connection, id: &str, text: &str, body: &str) -> Result<bool, String> {
+    sql(conn.execute(
+        "UPDATE mono_threads SET root_excerpt=?2, root_body=?3, unread=1 WHERE id=?1",
+        params![id, excerpt(text), body],
     ))
     .map(|n| n > 0)
 }

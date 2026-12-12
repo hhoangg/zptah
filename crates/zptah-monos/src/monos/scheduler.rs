@@ -1905,7 +1905,12 @@ impl Monos {
                 },
                 cx,
             );
-            if ok && report.is_none() && run.cards.is_empty() && run.created.is_empty() {
+            if ok
+                && report.is_none()
+                && run.cards.is_empty()
+                && run.created.is_empty()
+                && !self.threads.run_threads.contains_key(&session)
+            {
                 self.discard_quiet_heartbeat(&run.mono, session, cx);
             }
         } else {
@@ -1930,8 +1935,9 @@ impl Monos {
             remaining,
             &stuck,
         ) {
-            // A Threads Mono gets a new root thread named by the source, with the run info; the
-            // sessions the run started report there too (7).
+            // A Threads Mono gets a root thread named by the source, with the run info: the
+            // one the run already made for a card or a launch, else a new one now (7). The
+            // sessions the run started report there too.
             let event = if beat {
                 RouteEvent::Heartbeat
             } else {
@@ -1949,8 +1955,22 @@ impl Monos {
                 }),
                 cards: run.cards.iter().map(|card| card.to_string()).collect(),
             };
-            if let Some(thread) = self.route_report(&run.mono, event, body, cx) {
-                self.threads.run_threads.insert(session, thread.clone());
+            let made = self
+                .threads
+                .run_threads
+                .get(&session)
+                .map(|(_, thread)| thread.clone());
+            let routed = match made {
+                Some(thread) => {
+                    self.finish_run_root(&run.mono, &thread, body, cx);
+                    Some(thread)
+                }
+                None => self.route_report(&run.mono, event, body, cx),
+            };
+            if let Some(thread) = routed {
+                self.threads
+                    .run_threads
+                    .insert(session, (run.mono.clone(), thread.clone()));
                 if let Some(m) = self.roster.get_mut(&run.mono) {
                     for launch in m
                         .launches
@@ -1959,15 +1979,6 @@ impl Monos {
                     {
                         launch.thread = Some(thread.clone());
                     }
-                }
-                // A browser card the run left waiting shows in the thread of its report, so
-                // that thread gets its view now (9.3).
-                let waiting = monocode_core::mono::browser::trust::approval::queue_for(&run.mono)
-                    .pending()
-                    .iter()
-                    .any(|card| card.session_id == session);
-                if waiting {
-                    self.open_thread(&run.mono, threads::OpenThread::Thread(thread), cx);
                 }
                 self.save(cx);
             } else {
@@ -1985,6 +1996,19 @@ impl Monos {
                 self.save(cx);
                 self.dispatch(&run.mono, cx);
             }
+        } else if let Some((mono, thread)) = self.threads.run_threads.get(&session).cloned() {
+            // The run made its thread for a card or a launch and has nothing to report.
+            let body = RootBody {
+                text: "Nothing to report.".into(),
+                run: Some(RunInfo {
+                    started_ms: at,
+                    finished_ms: now_ms(),
+                    schedule: run.schedule.clone(),
+                    run_number: None,
+                }),
+                cards: Vec::new(),
+            };
+            self.finish_run_root(&mono, &thread, body, cx);
         }
         self.changed(cx);
     }
