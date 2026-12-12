@@ -526,6 +526,50 @@ fn merge(entries: Vec<Entry>, habits: &[Habit]) -> Result<Vec<Value>, String> {
     }
     Ok(out)
 }
+/// habits.json for a clone (spec 11.1): every habit paused with its run state cleared, so
+/// resuming recomputes `next_run_at`. Entries this app cannot read are kept, switched off.
+pub fn paused_copy(text: Option<&str>) -> Result<Option<String>, String> {
+    let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
+        return Ok(None);
+    };
+    let Parsed {
+        entries,
+        mut habits,
+    } = parse_entries(Some(text))?;
+    for habit in &mut habits {
+        habit.enabled = false;
+        habit.runs.clear();
+        habit.running_since = None;
+        habit.run_requested = false;
+        habit.last_run_at = None;
+        habit.last_outcome = None;
+        habit.last_error = None;
+        habit.next_run_at = 0;
+        habit.from_card = None;
+    }
+    let mut values = merge(entries, &habits)?;
+    // Every entry, also one this app cannot read, is switched off with its run state removed.
+    for value in &mut values {
+        if let Some(object) = value.as_object_mut() {
+            object.insert("enabled".into(), false.into());
+            for key in [
+                "runs",
+                "runningSince",
+                "runRequested",
+                "lastRunAt",
+                "lastOutcome",
+                "lastError",
+                "nextRunAt",
+                "fromCard",
+            ] {
+                object.remove(key);
+            }
+        }
+    }
+    Ok(Some(
+        serde_json::to_string_pretty(&values).map_err(|e| e.to_string())? + "\n",
+    ))
+}
 pub fn update<T: Send>(
     root: &Path,
     id: &str,

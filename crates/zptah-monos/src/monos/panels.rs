@@ -1766,15 +1766,32 @@ impl Monos {
             .child(heading("Heartbeat",Some("When it has been quiet for a while, it looks over its recent work, sessions you left, your notes and inbox, and suggests what to do next. It never acts without asking.")))
             .child(card()
                 .child(switch_setting("Check in on its own","Quiet check-ins leave nothing behind; you only hear from it when it has an idea.",false,
-                    self.switch("mono-heartbeat",mono.heartbeat_minutes>0,false,|m,on|m.heartbeat_minutes=if on {heartbeat::DEFAULT_MINUTES} else {0},cx)))
+                    self.switch("mono-heartbeat",mono.heartbeat_minutes>0,false,|m,on|{m.heartbeat_minutes=if on {heartbeat::DEFAULT_MINUTES} else {0}; if on {m.heartbeat_paused=false;}},cx)))
                 .child(setting("After it has been quiet for",None,self.heartbeat_intervals(mono,cx))
-                    .when(mono.heartbeat_minutes==0,|d|d.opacity(0.4)).border_t_1().border_color(content(0.04))))
+                    .when(mono.heartbeat_minutes==0,|d|d.opacity(0.4)).border_t_1().border_color(content(0.04)))
+                .when(mono.heartbeat_paused&&mono.heartbeat_minutes>0,|d|d.child(setting("Paused",Some("Cloned Monos start with the heartbeat paused. Resume it when this Mono should check in."),
+                    div().id("mono-heartbeat-resume").debug_selector(||"mono-heartbeat-resume".into()).role(Role::Button).aria_label("Resume heartbeat").flex().items_center().px_3().py_1p5().rounded_md().text_size(px(12.)).border_1().border_color(content(0.1)).text_color(content(0.85)).hover(|s|s.bg(content(0.05))).child("Resume")
+                        .on_click(cx.listener(|this,_,_,cx|this.resume_heartbeat(cx))).into_any_element())
+                    .border_t_1().border_color(content(0.04)))))
             // A Threads Mono has no reset: each thread is compacted instead (5.4).
             .when(mono.chat_type==ChatType::Single,|d|d.child(heading("Conversation",None))
             .child(card().child(setting("Reset conversation",Some("Clear all messages and start fresh. Its soul, memory and habits stay."),
                 div().id("mono-reset").role(Role::Button).aria_label("Reset").flex().items_center().px_3().py_1p5().rounded_md().text_size(px(12.)).border_1().border_color(content(0.04)).text_color(rgb(0xff6467)).hover(|s|s.bg(rgb(0xfb2c36).opacity(0.1))).child("Reset")
                     .on_click(cx.listener(move |this,_,w,cx|this.request_reset(&reset,w,cx))).into_any_element()))))
             .into_any_element()
+    }
+    /// Resume on a paused heartbeat (a clone starts paused): it is scheduled again from now.
+    pub fn resume_heartbeat(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.active.clone() else {
+            return;
+        };
+        if let Some(m) = self.roster.get_mut(&id)
+            && m.heartbeat_paused
+        {
+            m.heartbeat_paused = false;
+            self.save(cx);
+            cx.notify();
+        }
     }
     fn heartbeat_intervals(&self, mono: &Mono, cx: &mut Context<Self>) -> AnyElement {
         let enabled = mono.heartbeat_minutes > 0;
@@ -1809,6 +1826,7 @@ impl Monos {
                             && m.heartbeat_minutes > 0
                         {
                             m.heartbeat_minutes = minutes;
+                            m.heartbeat_paused = false;
                             this.save(cx);
                             cx.notify();
                         }
@@ -1874,6 +1892,9 @@ impl Monos {
                     MenuAction::new("background", "Background image")
                         .icon("image-add")
                         .into(),
+                    MenuAction::new("clone", "Clone Mono…")
+                        .icon("response-copy")
+                        .into(),
                     MenuAction::new("delete", "Delete mono…")
                         .icon("trash")
                         .danger()
@@ -1891,6 +1912,7 @@ impl Monos {
             if let MenuEvent::Picked(action, _) = event {
                 match action.as_ref() {
                     "background" => this.open_background(&target, w, cx),
+                    "clone" => this.request_clone(&target, w, cx),
                     "delete" => this.delete_mono(&target, w, cx),
                     _ => {}
                 }

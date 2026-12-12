@@ -6130,11 +6130,36 @@ mod tests {
                 })
                 .unwrap()
         };
+        // A paused heartbeat (a clone starts so) resumes when the phone sets it.
+        window
+            .update(cx, |shell, _, cx| {
+                shell.monos.clone().unwrap().update(cx, |m, _| {
+                    m.roster.get_mut(&id).unwrap().heartbeat_paused = true
+                })
+            })
+            .unwrap();
         assert_eq!(
             update(json!({"heartbeatMinutes": 60}), cx),
             Some(Ok(Value::Null))
         );
         assert_eq!(read(&window, cx).0, 60);
+        let paused = window
+            .update(cx, |shell, _, cx| {
+                shell
+                    .monos
+                    .clone()
+                    .unwrap()
+                    .read(cx)
+                    .roster
+                    .get(&id)
+                    .unwrap()
+                    .heartbeat_paused
+            })
+            .unwrap();
+        assert!(
+            !paused,
+            "setting the heartbeat from the phone clears the pause"
+        );
         assert_eq!(
             update(json!({"heartbeatMinutes": 0}), cx),
             Some(Ok(Value::Null))

@@ -33,6 +33,7 @@ pub mod host;
 pub mod hotkeys;
 #[allow(unused_imports)]
 pub(crate) use zptah_widgets::{color_picker, html};
+mod clone_dialog;
 mod memory_ui;
 mod mobile;
 mod mobile_browser;
@@ -220,6 +221,7 @@ pub struct Monos {
     /// The roster could not be loaded, so `roster` is empty by default, not by choice.
     pub roster_failed: bool,
     pub reset: Option<reset::ResetDialog>,
+    pub clone_dialog: Option<clone_dialog::CloneDialog>,
     /// Monos a paired phone is resetting; there is no dialog to mark them busy.
     pub phone_resets: HashSet<String>,
     pub cleanup: reset::CleanupRunner,
@@ -781,6 +783,7 @@ impl Monos {
             roster_failed: roster_error.is_some(),
             error: roster_error,
             reset: None,
+            clone_dialog: None,
             phone_resets: HashSet::new(),
             emoji_exists: Default::default(),
             cleanup: reset::default_cleanup(),
@@ -1296,15 +1299,19 @@ impl Monos {
         db: &monocode_core::store::Store,
         prefs: &crate::prefs::Preferences,
         title: &str,
+        defaults: Option<&monocode_core::mono::ChatDefaults>,
     ) -> Result<(Session, Settings), String> {
         let home = std::env::var("HOME")
             .or_else(|_| std::env::var("USERPROFILE"))
             .unwrap_or_else(|_| ".".into());
-        let provider = prefs
-            .default_provider
-            .as_deref()
-            .and_then(Kind::parse)
+        // A clone starts from its source's chat settings, once (spec 11.1).
+        let chosen = defaults.cloned().unwrap_or_default();
+        let harness = chosen.harness.as_deref().and_then(Kind::parse);
+        let provider = harness
+            .or_else(|| prefs.default_provider.as_deref().and_then(Kind::parse))
             .unwrap_or(Kind::Codex);
+        // A model and effort belong to the harness they were picked for.
+        let same_harness = harness == Some(provider);
         // Always a chat: the app drives this session, whatever the surface preference.
         let mut summary = db.create(provider.id(), &home)?;
         summary.title = title.to_owned();
@@ -1314,8 +1321,16 @@ impl Monos {
         // this; existing Monos keep whatever effort they already have.
         let settings = Settings {
             access: AccessMode::Auto,
-            model: prefs.default_models.get(provider.id()).cloned(),
-            effort: Some("low".into()),
+            model: chosen
+                .model
+                .clone()
+                .filter(|_| same_harness)
+                .or_else(|| prefs.default_models.get(provider.id()).cloned()),
+            effort: chosen
+                .effort
+                .clone()
+                .filter(|_| same_harness)
+                .or(Some("low".into())),
             ..Default::default()
         };
         db.configure_agent(summary.id, provider.id(), &settings)?;
@@ -1396,7 +1411,7 @@ impl Monos {
                             row,
                         });
                     }
-                    let (summary, settings) = Self::create_chat_session(&db, &prefs, &mono.label())?;
+                    let (summary, settings) = Self::create_chat_session(&db, &prefs, &mono.label(), mono.chat_defaults.as_ref())?;
                     Ok(threads::Loaded {
                         summary,
                         settings: Some(settings),
@@ -1430,7 +1445,7 @@ impl Monos {
                         || row.root_excerpt.chars().take(60).collect(),
                         |f| f.title.clone(),
                     );
-                    let (summary, settings) = Self::create_chat_session(&db, &prefs, &title)?;
+                    let (summary, settings) = Self::create_chat_session(&db, &prefs, &title, None)?;
                     // A report thread's first reply: the report goes first, so the provider
                     // reads it as context (6).
                     let seed = fresh
@@ -1514,6 +1529,11 @@ impl Monos {
             mono.session_id = Some(session);
         }
         mono.outbox.retain(|q| !delivered.contains(&q.id));
+        // The clone's chat settings are used for its first session only.
+        let account_choice = (single && settings.is_some())
+            .then(|| mono.chat_defaults.take())
+            .flatten()
+            .and_then(|d| d.account);
         let seen = mono.seen_rows;
         let thread_id = row.as_ref().map(|r| r.id.clone());
         // A new thread stores its row with its session, and a report that got its session now
@@ -1550,7 +1570,14 @@ impl Monos {
             single.then_some(seen),
         );
         let context = self.thread_context(&id, session);
+        let kind = Kind::parse(&summary.provider);
+        let saved_store = self.store.clone();
         let view = cx.new(|cx| Conversation::new(summary, self.store.clone(), cx));
+        // The account a clone's source used, when this machine still has it.
+        let account_profile = account_choice.and_then(|id| {
+            let center = crate::accounts::get(cx)?.read(cx);
+            center.book.exists(kind?, &id).then(|| center.profile(&id))
+        });
         let root = self.root.clone();
         let env = self
             .bridge
@@ -1574,6 +1601,14 @@ impl Monos {
                 // chat loaded, so load() would never apply it.
                 if settings.account.id == monocode_core::accounts::DEFAULT {
                     settings.account = view.settings.account.clone();
+                }
+                if let Some(profile) = account_profile {
+                    settings.account = profile;
+                    // `install_transfer` does not save: keep the clone's account.
+                    let (id, provider) = (view.summary.id, view.summary.provider.clone());
+                    if let Ok(db) = locked(&saved_store) {
+                        let _ = db.configure_agent(id, &provider, &settings);
+                    }
                 }
                 let config = view.settings.mono.take();
                 let env = std::mem::take(&mut view.settings.environment);
@@ -2331,8 +2366,12 @@ impl Monos {
         if let Some(mono) = self.roster.get_mut(&id) {
             mono.chat_type = chat_type;
         }
+        self.show_new(&id, window, cx);
+    }
+    /// A Mono just added to the roster: save, open it on its General settings.
+    fn show_new(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.save(cx);
-        self.open(&id, window, cx);
+        self.open(id, window, cx);
         self.settings = Some(SettingsSection::General);
         self.note_settings_model(cx);
         window.focus(&self.settings_focus, cx);
@@ -2692,6 +2731,7 @@ impl Monos {
             .when(self.current().is_none(), |d| {
                 d.children(self.options_surface(cx))
                     .children(self.background_modal())
+                    .children(self.clone_modal(None, cx))
             })
             .into_any_element()
     }
@@ -2927,6 +2967,7 @@ impl gpui::Render for Monos {
             )
             .children(self.settings_modal(&mono, window, cx))
             .children(self.reset_modal(window, cx))
+            .children(self.clone_modal(Some(window), cx))
             .children(self.emoji_select_popover(cx))
             .children(self.browser_select_popover(cx))
             .children(self.picker_surface(cx))
