@@ -4,8 +4,10 @@
 //!   client: each one is checked against the adapter's origins (https only) and followed by hand,
 //!   at most [`MAX_REDIRECTS`] times. Bounded by [`HTTP_TIMEOUT`] and [`MAX_BODY`]. No cookie,
 //!   no token and no header of the user's is ever sent.
-//! * `github`: `gh api --method GET <path>` when `gh` is installed (its own login, which the Mono
-//!   never sees), else the anonymous REST API at `https://api.github.com/<path>`.
+//! * `github`: the anonymous REST API at `https://api.github.com/<path>`, over the same `http`
+//!   path. It never runs `gh` and never reads gh's config, token or keyring: a read sees only
+//!   what an anonymous visitor sees, so public data on every platform and never a private
+//!   repository.
 //! * `ytdlp`: `yt-dlp` of exactly [`YTDLP_VERSION`], metadata (`--dump-json`) or subtitles, never a
 //!   download. zptah never installs it: when it is missing or another version, the read is
 //!   `unavailable` and says how to install the pinned one. It runs with `--ignore-config`, an
@@ -23,7 +25,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// The most bytes of a reply that are read; a larger one is cut and reported as changed.
 pub const MAX_BODY: usize = 10 * 1024 * 1024;
 pub const MAX_REDIRECTS: usize = 3;
-/// The most time `gh` and `yt-dlp` may run.
+/// The most time `yt-dlp` may run.
 pub const TOOL_TIMEOUT: Duration = Duration::from_secs(30);
 /// The yt-dlp version zptah runs, and only this one.
 pub const YTDLP_VERSION: &str = "2026.08.19";
@@ -177,7 +179,7 @@ pub struct ToolOutput {
     pub stderr: String,
 }
 
-/// Runs a local tool (`gh`, `yt-dlp`). The real one is [`ProcessTools`]; tests fake it.
+/// Runs a local tool (`yt-dlp`). The real one is [`ProcessTools`]; tests fake it.
 pub trait Tools: Send + Sync {
     /// The path of a tool, if it is installed.
     fn find(&self, name: &str) -> Option<PathBuf>;
@@ -289,17 +291,6 @@ fn tool_env(home: &Path) -> Vec<(&'static str, String)> {
     env
 }
 
-/// The HTTP status `gh api` reports on failure (`HTTP 404: Not Found`).
-fn gh_status(stderr: &str) -> Option<u16> {
-    let at = stderr.find("HTTP ")?;
-    stderr[at + 5..]
-        .chars()
-        .take_while(char::is_ascii_digit)
-        .collect::<String>()
-        .parse()
-        .ok()
-}
-
 /// Whether a `yt-dlp --version` line is [`YTDLP_VERSION`] (`2026.08.19` and `2026.8.19` are the
 /// same version).
 pub fn ytdlp_version_ok(printed: &str) -> bool {
@@ -317,7 +308,7 @@ fn ytdlp_install_hint() -> String {
 
 // ---- the fetcher ----
 
-/// The public channels: HTTP, `gh` and `yt-dlp`.
+/// The public channels: HTTP and `yt-dlp`.
 pub struct Channels {
     pub http: Arc<dyn Http>,
     pub tools: Arc<dyn Tools>,
@@ -340,55 +331,9 @@ fn accept_of(adapter: &Adapter) -> &'static str {
 }
 
 impl Channels {
-    fn github(&self, adapter: &Adapter, path: &str, url: &str) -> Result<Raw, SiteError> {
-        if let Some(gh) = self.tools.find("gh") {
-            let home = tempfile::tempdir()
-                .map_err(|_| SiteError::new(ErrorCode::Unavailable, "No temporary folder."))?;
-            // gh keeps its login in the user's config: it is the one variable passed through, so
-            // the token stays inside gh and never reaches the Mono.
-            let mut env = tool_env(home.path());
-            if let Some(config) = gh_config_dir() {
-                env.push(("GH_CONFIG_DIR", config));
-            }
-            env.extend([
-                ("GH_HOST", "github.com".to_owned()),
-                ("GH_PROMPT_DISABLED", "1".to_owned()),
-                ("GH_NO_UPDATE_NOTIFIER", "1".to_owned()),
-                ("NO_COLOR", "1".to_owned()),
-                ("GH_PAGER", "cat".to_owned()),
-            ]);
-            let args: Vec<String> = [
-                "api",
-                "--method",
-                "GET",
-                "-H",
-                "Accept: application/vnd.github+json",
-                path,
-            ]
-            .iter()
-            .map(|s| (*s).to_owned())
-            .collect();
-            if let Ok(out) = self.tools.run(&gh, &args, home.path(), &env, TOOL_TIMEOUT) {
-                if out.code == Some(0) {
-                    return Ok(Raw {
-                        status: 200,
-                        body: out.stdout,
-                        url: url.to_owned(),
-                        retry_after_s: None,
-                    });
-                }
-                // A plain "not found" is the answer; anything else (not logged in, rate limit)
-                // tries the anonymous API.
-                if gh_status(&out.stderr) == Some(404) {
-                    return Ok(Raw {
-                        status: 404,
-                        body: String::new(),
-                        url: url.to_owned(),
-                        retry_after_s: None,
-                    });
-                }
-            }
-        }
+    /// A GitHub read is the anonymous REST API over `http`: no `gh`, no token, no config and no
+    /// keyring of the user's, so it reads what any visitor reads and nothing private.
+    fn github(&self, adapter: &Adapter, url: &str) -> Result<Raw, SiteError> {
         http_read(
             self.http.as_ref(),
             adapter,
@@ -533,31 +478,13 @@ impl Channels {
     }
 }
 
-/// Where gh keeps its login: `GH_CONFIG_DIR`, else the platform default.
-fn gh_config_dir() -> Option<String> {
-    if let Ok(dir) = std::env::var("GH_CONFIG_DIR") {
-        return Some(dir);
-    }
-    if cfg!(windows) {
-        return std::env::var("APPDATA")
-            .ok()
-            .map(|d| format!("{d}\\GitHub CLI"));
-    }
-    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
-        return Some(format!("{xdg}/gh"));
-    }
-    std::env::var("HOME")
-        .ok()
-        .map(|h| format!("{h}/.config/gh"))
-}
-
 impl Fetcher for Channels {
     fn fetch(&self, adapter: &Adapter, call: &PublicCall) -> Result<Raw, SiteError> {
         match call {
             PublicCall::Http { url } => {
                 http_read(self.http.as_ref(), adapter, url, accept_of(adapter))
             }
-            PublicCall::Github { path, url } => self.github(adapter, path, url),
+            PublicCall::Github { url } => self.github(adapter, url),
             PublicCall::Ytdlp {
                 video,
                 transcript,

@@ -78,7 +78,6 @@ impl Default for Fake {
             stops: StdMutex::new(Vec::new()),
             uploads: StdMutex::new(true),
             tools: StdMutex::new(ToolStatus {
-                gh: true,
                 ytdlp: YtDlp::Missing,
             }),
             checked: StdMutex::new(Vec::new()),
@@ -1040,18 +1039,18 @@ fn check_runs_site_check_and_the_health_shows_ok_changed_or_not_checked(cx: &mut
 }
 
 #[gpui::test]
-fn the_public_channels_show_the_installed_tools_and_the_pinned_yt_dlp(cx: &mut TestAppContext) {
+fn the_public_channels_show_the_installed_yt_dlp_against_the_pinned_version(
+    cx: &mut TestAppContext,
+) {
     let _reset = ResetGlobal;
     let ops = Fake::default();
     *ops.tools.lock().unwrap() = ToolStatus {
-        gh: false,
         ytdlp: YtDlp::Other("2020.01.01".into()),
     };
     let mut page = open_with(cx, ops);
     page.open_sites();
     page.manager(|m, cx| m.browser_refresh(cx));
     let tools = page.ui(|ui| ui.sites.tools().cloned()).expect("read");
-    assert!(!tools.gh);
     assert_eq!(tools.ytdlp, YtDlp::Other("2020.01.01".into()));
 }
 

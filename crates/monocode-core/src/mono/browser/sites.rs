@@ -120,8 +120,7 @@ fn yes() -> bool {
 pub enum PublicKind {
     /// A GET request to `url`.
     Http,
-    /// The GitHub REST API at `path`: `gh api` when it is installed and logged in, else the
-    /// anonymous API.
+    /// The GitHub REST API at `path`, anonymously (no `gh`, no login of the user's).
     Github,
     /// `yt-dlp`, metadata or subtitles, never a download.
     Ytdlp,
@@ -734,23 +733,33 @@ impl Adapter {
         }
     }
 
-    /// `template` with every placeholder replaced: `url` arguments as they are (already checked),
-    /// the others percent-encoded (`/` kept for a `raw_slash` argument).
+    /// `template` with every placeholder replaced, in one pass (a value is never scanned for
+    /// placeholders again). A `url` argument is inserted as it is (already checked) only when it
+    /// is the whole start of the template (`{url}`, `{url}.json`); anywhere else it is
+    /// percent-encoded like the other arguments, so a `&`, `#` or `?` in it cannot add query
+    /// parameters or a fragment. A `raw_slash` argument keeps its `/`.
     pub fn expand(&self, template: &str, args: &BTreeMap<String, String>, limit: usize) -> String {
-        let mut out = template.to_owned();
-        for name in placeholders(template) {
-            let value = if name == "limit" {
-                limit.to_string()
-            } else {
-                let raw = args.get(&name).cloned().unwrap_or_default();
-                match self.args.get(&name) {
-                    Some(spec) if spec.kind == ArgType::Url => raw,
-                    Some(spec) => encode(&raw, spec.raw_slash),
-                    None => String::new(),
-                }
-            };
-            out = out.replace(&format!("{{{name}}}"), &value);
+        static RE: OnceLock<Regex> = OnceLock::new();
+        let re = RE.get_or_init(|| Regex::new(r"\{([a-z_][a-z0-9_]*)\}").expect("valid"));
+        let mut out = String::with_capacity(template.len());
+        let mut last = 0;
+        for found in re.captures_iter(template) {
+            let whole = found.get(0).expect("group 0");
+            let name = &found[1];
+            out.push_str(&template[last..whole.start()]);
+            last = whole.end();
+            if name == "limit" {
+                out.push_str(&limit.to_string());
+                continue;
+            }
+            let raw = args.get(name).map(String::as_str).unwrap_or_default();
+            match self.args.get(name) {
+                Some(spec) if spec.kind == ArgType::Url && whole.start() == 0 => out.push_str(raw),
+                Some(spec) => out.push_str(&encode(raw, spec.raw_slash)),
+                None => {}
+            }
         }
+        out.push_str(&template[last..]);
         out
     }
 
@@ -1387,8 +1396,9 @@ pub fn compiled_flow(adapter: &Adapter, channel: ChannelKind, url: &str) -> Valu
 pub enum PublicCall {
     /// A GET of `url`.
     Http { url: String },
-    /// The GitHub API at `path` (`repos/o/r/issues/1`); `url` is the anonymous REST address of it.
-    Github { path: String, url: String },
+    /// The GitHub REST API, anonymously: `url` is `https://api.github.com/<path>` (for example
+    /// `repos/o/r/issues/1`). Never `gh`, never a token of the user's.
+    Github { url: String },
     /// `yt-dlp` on one video: its metadata, or its subtitles in `lang`.
     Ytdlp {
         video: String,
@@ -1401,7 +1411,7 @@ impl PublicCall {
     /// The address the data comes from (shown in the envelope and taints the turn).
     pub fn url(&self) -> &str {
         match self {
-            Self::Http { url } | Self::Github { url, .. } => url,
+            Self::Http { url } | Self::Github { url } => url,
             Self::Ytdlp { video, .. } => video,
         }
     }
@@ -1439,7 +1449,7 @@ pub fn public_call(
         PublicKind::Github => {
             let path = adapter.expand(public.path.as_deref().unwrap_or(""), args, limit);
             let url = format!("https://api.github.com/{path}");
-            PublicCall::Github { path, url }
+            PublicCall::Github { url }
         }
         PublicKind::Ytdlp => {
             let video = adapter.expand(public.video.as_deref().unwrap_or(""), args, limit);

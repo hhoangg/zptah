@@ -231,8 +231,15 @@ impl ArdiaUpstream {
                 .collect(),
         );
         let started = Instant::now();
+        // A browser check moves the conversation's tab, so its reply names the page like a
+        // site_read does and the gate's idea of the page follows the tab. A public check moves
+        // nothing and carries no header.
+        let mut page_header = String::new();
         let report = match self.site_run(id, &command, &check_args, None) {
             Ok(read) => {
+                if read.channel == ChannelKind::Browser {
+                    page_header = reply_header(read.channel, &read.raw.url);
+                }
                 let report = sites::check_items(&read.adapter, &read.items);
                 if report.ok {
                     rules::record_health(&command, HealthState::Ok, "");
@@ -271,7 +278,7 @@ impl ArdiaUpstream {
             if report["ok"] == true { "ok" } else { "failed" }
         );
         self.audit(id, "site_check", "", &entry);
-        Ok(report.to_string())
+        Ok(format!("{page_header}{report}"))
     }
 
     /// Finds the adapter, checks the arguments, then tries its channels in order.

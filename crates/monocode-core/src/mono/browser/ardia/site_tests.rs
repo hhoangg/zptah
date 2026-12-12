@@ -82,6 +82,11 @@ pattern = '(?m)^\s*- link "(?P<title>[^"]+)" \[ref=e\d+\]\n\s*- StaticText "(?P<
 [fields]
 title = "string"
 points = "int"
+
+[check]
+args = {}
+min_count = 2
+required = ["title", "points"]
 "#;
 
 /// Answers every public read with one reply and counts the calls.
@@ -422,6 +427,26 @@ fn a_browser_read_opens_its_own_tab_then_reads_the_snapshot() {
     );
     assert_eq!(a.r.runner.count("snapshot"), 1);
     assert!(a.cards().is_empty());
+}
+
+#[test]
+fn a_browser_check_names_the_page_it_moved_the_tab_to_and_a_public_check_does_not() {
+    let (a, _) = rigged(BrowserLevel::ReadOnly, no_limits(), hits(&["One", "Two"]));
+    a.r.runner.lock().snapshot = Some(FRONT_SNAPSHOT.into());
+    let (error, text) = a.call("site_check", json!({"command": "demo.front"}));
+    assert!(!error, "{text}");
+    assert!(
+        text.starts_with("### Page\n- Page URL: https://news.demo.example/"),
+        "{text}"
+    );
+    let r = envelope(&text);
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["channel"], "browser");
+    assert!(!text.contains("Rust 2027 roadmap"), "no data: {text}");
+    // A public check moves no tab: no page header.
+    let (error, text) = a.call("site_check", json!({"command": "demo.list"}));
+    assert!(!error, "{text}");
+    assert!(!text.contains("Page URL"), "{text}");
 }
 
 #[test]

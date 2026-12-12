@@ -227,6 +227,48 @@ fn values_are_percent_encoded_into_addresses_and_url_args_must_be_on_an_origin()
 }
 
 #[test]
+fn a_url_argument_is_encoded_unless_the_template_starts_with_it() {
+    // Placed after a literal host, a url argument must stay inside its slot.
+    let slot = with(
+        "type = \"string\"\npattern = '[a-z ]{1,20}'",
+        "type = \"url\"",
+    );
+    let a = Adapter::load(&slot).unwrap();
+    let url = "https://api.demo.example/x?a=1&b=2#frag";
+    let args = a.check_args(&json!({"query": url})).unwrap();
+    let out = a.expand(a.public.as_ref().unwrap().url.as_deref().unwrap(), &args, 3);
+    assert_eq!(
+        out,
+        "https://api.demo.example/search?q=https%3A%2F%2Fapi.demo.example%2Fx%3Fa%3D1%26b%3D2%23frag&n=3"
+    );
+    let parsed = url::Url::parse(&out).unwrap();
+    assert_eq!(parsed.fragment(), None);
+    assert_eq!(parsed.query_pairs().count(), 2, "{out}");
+    // At the start of the template the value is the address itself, as it was given.
+    let first = slot.replace(
+        "url = \"https://api.demo.example/search?q={query}&n={limit}\"",
+        "url = \"{query}.json\"",
+    );
+    let u = Adapter::load(&first).unwrap();
+    let args = u
+        .check_args(&json!({"query": "https://api.demo.example/x?a=1&b=2"}))
+        .unwrap();
+    assert_eq!(
+        u.expand("{query}.json", &args, 3),
+        "https://api.demo.example/x?a=1&b=2.json"
+    );
+    // A second use of the same argument further on is encoded, and a value is never
+    // scanned for placeholders again.
+    let args = u
+        .check_args(&json!({"query": "https://api.demo.example/{limit}"}))
+        .unwrap();
+    assert_eq!(
+        u.expand("{query}?again={query}", &args, 9),
+        "https://api.demo.example/{limit}?again=https%3A%2F%2Fapi.demo.example%2F%7Blimit%7D"
+    );
+}
+
+#[test]
 fn a_raw_slash_argument_refuses_dot_segments() {
     let text = with(
         "pattern = '[a-z ]{1,20}'",

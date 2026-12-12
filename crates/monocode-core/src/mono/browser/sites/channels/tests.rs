@@ -1,5 +1,4 @@
-//! The public channels with a fake HTTP client and fake local tools: redirects, the GitHub
-//! fallback, the pinned yt-dlp and what each tool is run with. Nothing reaches the network.
+//! The public channels with a fake HTTP client and fake local tools: redirects, GitHub, the pinned yt-dlp and what each tool is run with. Nothing reaches the network.
 use super::*;
 use crate::mono::browser::sites::{Adapter, Registry};
 use std::collections::HashMap;
@@ -183,117 +182,48 @@ fn channels(http: FakeHttp, tools: Arc<FakeTools>) -> Channels {
 const ISSUE: &str = "https://api.github.com/repos/demo-org/parser/issues/42";
 
 fn issue_call() -> PublicCall {
-    PublicCall::Github {
-        path: "repos/demo-org/parser/issues/42".into(),
-        url: ISSUE.into(),
-    }
+    PublicCall::Github { url: ISSUE.into() }
 }
 
 #[test]
-fn github_uses_gh_with_a_get_and_no_token_of_the_environment() {
+fn github_is_read_anonymously_and_never_through_gh_even_when_gh_is_installed() {
+    // gh is installed and "logged in" (it would answer): it must not be run at all, so no user
+    // config folder, token, environment variable or keyring can reach a process.
     let tools = FakeTools::new(
         vec!["gh"],
-        Box::new(|_, _, _| out(0, "{\"number\": 42}", "")),
+        Box::new(|_, _, _| out(0, "{\"private\": true}", "")),
     );
-    let c = channels(FakeHttp::default(), tools.clone());
+    let http = FakeHttp::default().with(ISSUE, ok("{\"number\": 42}"));
+    let c = channels(http, tools.clone());
     let raw = c.fetch(&adapter("github.issue"), &issue_call()).unwrap();
     assert_eq!(raw.body, "{\"number\": 42}");
     assert_eq!(raw.url, ISSUE);
-    let runs = tools.runs();
-    assert_eq!(runs.len(), 1);
-    assert_eq!(
-        runs[0].1,
-        [
-            "api",
-            "--method",
-            "GET",
-            "-H",
-            "Accept: application/vnd.github+json",
-            "repos/demo-org/parser/issues/42"
-        ]
+    assert!(
+        tools.runs().is_empty(),
+        "no process runs for a GitHub read: {:?}",
+        tools.runs()
     );
-    // Only the minimal environment, gh's own config folder and its switches: never a token.
-    let allowed = [
-        "PATH",
-        "LANG",
-        "HOME",
-        "TMPDIR",
-        "XDG_CONFIG_HOME",
-        "XDG_CACHE_HOME",
-        "SYSTEMROOT",
-        "WINDIR",
-        "PATHEXT",
-        "COMSPEC",
-        "USERPROFILE",
-        "TEMP",
-        "TMP",
-        "GH_CONFIG_DIR",
-        "GH_HOST",
-        "GH_PROMPT_DISABLED",
-        "GH_NO_UPDATE_NOTIFIER",
-        "NO_COLOR",
-        "GH_PAGER",
-    ];
-    for (key, _) in &runs[0].2 {
-        assert!(allowed.contains(&key.as_str()), "{key}");
+}
+
+#[test]
+fn a_github_not_found_or_rate_limit_is_the_answer_and_never_retried_with_a_login() {
+    for status in [404, 403, 429] {
+        let tools = FakeTools::new(
+            vec!["gh"],
+            Box::new(|_, _, _| out(0, "{\"private\": true}", "")),
+        );
+        let http = FakeHttp::default().with(
+            ISSUE,
+            HttpReply {
+                status,
+                ..HttpReply::default()
+            },
+        );
+        let c = channels(http, tools.clone());
+        let raw = c.fetch(&adapter("github.issue"), &issue_call()).unwrap();
+        assert_eq!(raw.status, status);
+        assert!(tools.runs().is_empty(), "{status}: gh was not tried");
     }
-    assert!(runs[0]
-        .2
-        .iter()
-        .any(|(k, v)| k == "GH_HOST" && v == "github.com"));
-}
-
-#[test]
-fn github_falls_back_to_the_anonymous_api_and_keeps_a_not_found() {
-    // gh not installed.
-    let tools = FakeTools::new(vec![], Box::new(|_, _, _| out(0, "", "")));
-    let http = FakeHttp::default().with(ISSUE, ok("{\"number\": 42}"));
-    let c = channels(http, tools);
-    assert_eq!(
-        c.fetch(&adapter("github.issue"), &issue_call())
-            .unwrap()
-            .body,
-        "{\"number\": 42}"
-    );
-    // gh not logged in: the anonymous API.
-    let tools = FakeTools::new(
-        vec!["gh"],
-        Box::new(|_, _, _| {
-            out(
-                4,
-                "",
-                "To get started with GitHub CLI, please run:  gh auth login",
-            )
-        }),
-    );
-    let http = FakeHttp::default().with(ISSUE, ok("{\"number\": 42}"));
-    let c = channels(http, tools);
-    assert_eq!(
-        c.fetch(&adapter("github.issue"), &issue_call())
-            .unwrap()
-            .status,
-        200
-    );
-    // gh says not found: that is the answer, no second request.
-    let tools = FakeTools::new(
-        vec!["gh"],
-        Box::new(|_, _, _| out(1, "", "gh: Not Found (HTTP 404)")),
-    );
-    let http = FakeHttp::default();
-    let c = channels(http, tools);
-    assert_eq!(
-        c.fetch(&adapter("github.issue"), &issue_call())
-            .unwrap()
-            .status,
-        404
-    );
-}
-
-#[test]
-fn gh_status_reads_the_http_code() {
-    assert_eq!(gh_status("gh: Not Found (HTTP 404)"), Some(404));
-    assert_eq!(gh_status("HTTP 403: API rate limit exceeded"), Some(403));
-    assert_eq!(gh_status("no status"), None);
 }
 
 const VIDEO: &str = "https://www.youtube.com/watch?v=aBcDeFgHiJk";

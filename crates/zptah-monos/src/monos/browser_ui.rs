@@ -153,10 +153,9 @@ pub trait BrowserOps: Send + Sync {
     /// Stop on the "Working in Ardia" row: ends the browser work of the conversation's turn.
     /// Non-blocking, safe on the UI thread.
     fn stop_browser(&self, mono_id: &str, conversation: i64);
-    /// Whether `gh` and `yt-dlp` are installed (runs `yt-dlp --version`: call it off the UI thread).
+    /// Whether `yt-dlp` is installed (runs `yt-dlp --version`: call it off the UI thread).
     fn site_tools(&self) -> ToolStatus {
         ToolStatus {
-            gh: false,
             ytdlp: YtDlp::Missing,
         }
     }
