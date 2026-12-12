@@ -198,6 +198,12 @@ impl Conversation {
     pub fn test_hold_launches(&mut self) {
         self.hold_launches = true;
     }
+    /// `test_hold_launches`, and a recorded send leaves the chat busy like a real turn.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn test_hold_launches_running(&mut self) {
+        self.hold_launches = true;
+        self.hold_running = true;
+    }
     #[cfg(any(test, feature = "test-support"))]
     pub fn test_launched(&self) -> Vec<String> {
         self.launched.clone()

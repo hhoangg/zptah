@@ -139,7 +139,7 @@ impl Monos {
                 status: monocode_core::mobile::peer_wire::canonical_status(
                     if mono.unavailable_session.is_some() {
                         "unavailable"
-                    } else if self.chats.get(&mono.id).is_some_and(|c| c.read(cx).busy) {
+                    } else if self.mono_busy(&mono.id, cx) {
                         "busy"
                     } else {
                         "idle"

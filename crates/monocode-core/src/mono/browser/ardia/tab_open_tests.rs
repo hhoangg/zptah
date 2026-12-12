@@ -41,23 +41,33 @@ fn two_tab_opens_never_overlap() {
     assert_eq!(*log.lock().unwrap(), ["first-in", "first-out", "second-in"]);
 }
 
-/// Counts the `tabs open` commands that reach the fake and blocks the first one.
+/// Counts the `tabs open` commands that reach the fake, blocks the first one and records how many
+/// were inside `tabs open` at once.
 struct GatedRunner {
     inner: Arc<FakeRunner>,
     opens: AtomicUsize,
+    in_flight: AtomicUsize,
+    max_overlap: AtomicUsize,
     entered: Mutex<mpsc::Sender<()>>,
     release: Mutex<mpsc::Receiver<()>>,
 }
 impl Runner for GatedRunner {
     fn run(&self, args: &[String], timeout: Duration) -> Result<Output, RunFailure> {
-        if args.first().map(String::as_str) == Some("tabs")
-            && args.get(1).map(String::as_str) == Some("open")
-            && self.opens.fetch_add(1, Ordering::SeqCst) == 0
-        {
-            self.entered.lock().unwrap().send(()).unwrap();
-            self.release.lock().unwrap().recv().unwrap();
+        let is_open = args.first().map(String::as_str) == Some("tabs")
+            && args.get(1).map(String::as_str) == Some("open");
+        if is_open {
+            let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_overlap.fetch_max(now, Ordering::SeqCst);
+            if self.opens.fetch_add(1, Ordering::SeqCst) == 0 {
+                self.entered.lock().unwrap().send(()).unwrap();
+                self.release.lock().unwrap().recv().unwrap();
+            }
         }
-        self.inner.run(args, timeout)
+        let result = self.inner.run(args, timeout);
+        if is_open {
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+        }
+        result
     }
     fn watch(&self, args: &[String]) -> Result<Box<dyn LineStream>, RunFailure> {
         self.inner.watch(args)
@@ -75,6 +85,8 @@ fn browser_open_of_two_monos_reaches_ardia_one_tab_open_at_a_time() {
     let gated = Arc::new(GatedRunner {
         inner: fake.clone(),
         opens: AtomicUsize::new(0),
+        in_flight: AtomicUsize::new(0),
+        max_overlap: AtomicUsize::new(0),
         entered: Mutex::new(entered_tx),
         release: Mutex::new(release_rx),
     });
@@ -120,9 +132,14 @@ fn browser_open_of_two_monos_reaches_ardia_one_tab_open_at_a_time() {
     });
     about_rx.recv().unwrap();
     // The second thread is about to open (or waiting on the lock): it must not reach Ardia yet.
-    // Give the scheduler a chance without sleeping by yielding; the assertion holds at any point
-    // while the first open is blocked.
-    std::thread::yield_now();
+    // Without `TAB_OPEN` it reaches `tabs open` at once and `max_overlap` becomes 2, so spin
+    // (bounded, no sleep) until that shows. With the lock the loop just ends and nothing changed.
+    for _ in 0..100_000 {
+        if gated.max_overlap.load(Ordering::SeqCst) > 1 {
+            break;
+        }
+        std::thread::yield_now();
+    }
     assert_eq!(gated.opens.load(Ordering::SeqCst), 1);
 
     release_tx.send(()).unwrap();
@@ -131,4 +148,9 @@ fn browser_open_of_two_monos_reaches_ardia_one_tab_open_at_a_time() {
     let (error, text) = second.join().unwrap();
     assert!(!error, "{text}");
     assert_eq!(gated.opens.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        gated.max_overlap.load(Ordering::SeqCst),
+        1,
+        "two tab opens were inside Ardia at once"
+    );
 }

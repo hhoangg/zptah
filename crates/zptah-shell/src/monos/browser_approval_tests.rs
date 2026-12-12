@@ -124,7 +124,12 @@ impl Rig {
     fn surface_cards(&mut self) -> usize {
         let id = self.mono();
         self.s.manager.read_with(&self.visual, |m, cx| {
-            m.chats[&id].read(cx).browser_surface().cards.len()
+            m.open_chat(&id)
+                .unwrap()
+                .read(cx)
+                .browser_surface()
+                .cards
+                .len()
         })
     }
     fn click(&mut self, selector: &'static str) {
@@ -151,14 +156,14 @@ fn a_waiting_card_reaches_its_conversation_and_an_answer_reaches_the_queue(
         rig.wait_for_cards(1);
         let id = rig.mono();
         let card = rig.s.manager.read_with(&rig.visual, |m, cx| {
-            m.chats[&id].read(cx).browser_surface().cards[0].clone()
+            m.open_chat(&id).unwrap().read(cx).browser_surface().cards[0].clone()
         });
         assert!(card.offer_conversation && card.text().allow_conversation.is_some());
         // The conversation's own buttons call this.
         let chat = rig
             .s
             .manager
-            .read_with(&rig.visual, |m, _| m.chats[&id].clone());
+            .read_with(&rig.visual, |m, _| m.open_chat(&id).unwrap().clone());
         let card_id = card.id.clone();
         assert!(chat.update(&mut rig.visual, |c, cx| {
             c.browser_answer(&card_id, answer, cx)
@@ -178,7 +183,7 @@ fn the_card_text_follows_the_language_and_hides_the_conversation_answer_when_not
     rig.wait_for_cards(1);
     let id = rig.mono();
     let card = rig.s.manager.read_with(&rig.visual, |m, cx| {
-        m.chats[&id].read(cx).browser_surface().cards[0].clone()
+        m.open_chat(&id).unwrap().read(cx).browser_surface().cards[0].clone()
     });
     let text = card.text();
     assert_eq!(text.deny, copy::card(Lang::Vi, &card.facts).deny);
@@ -218,7 +223,12 @@ fn a_notice_and_the_attention_state_follow_the_queue(cx: &mut TestAppContext) {
     for _ in 0..200 {
         rig.settle();
         let shown = rig.s.manager.read_with(&rig.visual, |m, cx| {
-            m.chats[&id].read(cx).browser_surface().notices.len()
+            m.open_chat(&id)
+                .unwrap()
+                .read(cx)
+                .browser_surface()
+                .notices
+                .len()
         });
         if shown == 1 {
             break;
@@ -226,13 +236,13 @@ fn a_notice_and_the_attention_state_follow_the_queue(cx: &mut TestAppContext) {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(rig.s.manager.read_with(&rig.visual, |m, cx| {
-        m.chats[&id].read(cx).needs_approval()
+        m.open_chat(&id).unwrap().read(cx).needs_approval()
     }));
     let notice = queue.notices()[0].id.clone();
     let chat = rig
         .s
         .manager
-        .read_with(&rig.visual, |m, _| m.chats[&id].clone());
+        .read_with(&rig.visual, |m, _| m.open_chat(&id).unwrap().clone());
     assert_eq!(
         chat.read_with(&rig.visual, |c, _| c.browser_inputs().len()),
         1,
@@ -241,7 +251,7 @@ fn a_notice_and_the_attention_state_follow_the_queue(cx: &mut TestAppContext) {
     assert!(queue.dismiss_notice(&notice));
     rig.settle();
     assert!(!rig.s.manager.read_with(&rig.visual, |m, cx| {
-        m.chats[&id].read(cx).needs_approval()
+        m.open_chat(&id).unwrap().read(cx).needs_approval()
     }));
 }
 
@@ -303,7 +313,12 @@ fn a_changed_rule_list_waits_for_confirmation_in_settings_and_in_the_conversatio
     let review = |rig: &Rig| {
         let id = rig.mono();
         rig.s.manager.read_with(&rig.visual, |m, cx| {
-            m.chats[&id].read(cx).browser_surface().review.clone()
+            m.open_chat(&id)
+                .unwrap()
+                .read(cx)
+                .browser_surface()
+                .review
+                .clone()
         })
     };
     assert!(review(&rig).is_some());
@@ -357,7 +372,11 @@ fn ardia_is_the_only_backend_so_there_is_no_preview_switch(cx: &mut TestAppConte
 fn ardia_row_flag(rig: &mut Rig) -> bool {
     let id = rig.mono();
     rig.s.manager.read_with(&rig.visual, |m, cx| {
-        m.chats[&id].read(cx).browser_surface().ardia_running
+        m.open_chat(&id)
+            .unwrap()
+            .read(cx)
+            .browser_surface()
+            .ardia_running
     })
 }
 
@@ -416,14 +435,13 @@ fn the_working_row_follows_the_running_call_and_stop_stops_it_once(cx: &mut Test
     let mut rig = open(cx, Lang::En);
     let ops = with_ardia(&mut rig, closed());
     let id = rig.mono();
-    let conversation = rig
-        .s
-        .manager
-        .read_with(&rig.visual, |m, cx| m.chats[&id].read(cx).summary.id);
+    let conversation = rig.s.manager.read_with(&rig.visual, |m, cx| {
+        m.open_chat(&id).unwrap().read(cx).summary.id
+    });
     let working = |rig: &mut Rig| {
         let id = rig.mono();
         rig.s.manager.read_with(&rig.visual, |m, cx| {
-            m.chats[&id].read(cx).browser_surface().working
+            m.open_chat(&id).unwrap().read(cx).browser_surface().working
         })
     };
     assert!(!working(&mut rig));
@@ -455,7 +473,7 @@ impl Rig {
         let chat = self
             .s
             .manager
-            .read_with(&self.visual, |m, _| m.chats[&id].clone());
+            .read_with(&self.visual, |m, _| m.open_chat(&id).unwrap().clone());
         chat.update(&mut self.visual, |c, _| {
             c.set_browser_activation_delay(Duration::ZERO)
         });
@@ -511,7 +529,7 @@ fn a_card_in_the_floating_panel_is_drawn_there_and_answered_there(cx: &mut TestA
     let chat = rig
         .s
         .manager
-        .read_with(&rig.visual, |m, _| m.chats[&id].clone());
+        .read_with(&rig.visual, |m, _| m.open_chat(&id).unwrap().clone());
     chat.update(&mut floating, |c, _| {
         c.set_browser_activation_delay(Duration::ZERO)
     });
@@ -545,7 +563,7 @@ fn a_browser_card_marks_the_mono_in_the_rail_and_the_notification_opens_its_chat
     let chat = rig
         .s
         .manager
-        .read_with(&rig.visual, |m, _| m.chats[&id].clone());
+        .read_with(&rig.visual, |m, _| m.open_chat(&id).unwrap().clone());
     assert_eq!(
         chat.read_with(&rig.visual, |c, _| c.mono_status().to_owned()),
         "idle"
@@ -586,7 +604,7 @@ fn the_phone_is_told_to_answer_a_browser_card_on_the_desktop_and_cannot_answer_i
     let chat = rig
         .s
         .manager
-        .read_with(&rig.visual, |m, _| m.chats[&id].clone());
+        .read_with(&rig.visual, |m, _| m.open_chat(&id).unwrap().clone());
     let asked = ask(&id, true, Duration::from_secs(30));
     rig.wait_for_cards(1);
     let card = approval::queue_for(&id).pending()[0].id.clone();

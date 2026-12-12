@@ -261,7 +261,8 @@ is executed in both places, like `BROWSER_TABLES`.
 
 ```sql
 CREATE TABLE IF NOT EXISTS mono_threads(
-  id TEXT PRIMARY KEY,                 -- uuid v4, stable
+  seq INTEGER PRIMARY KEY,             -- rowid alias: the stable key the FTS table points at
+  id TEXT NOT NULL UNIQUE,             -- uuid v4, stable, the key everything else uses
   mono_id TEXT NOT NULL,
   source TEXT NOT NULL,                -- 'single' | 'you' | 'habit' | 'heartbeat' | 'workflow' | 'mono'
   source_ref TEXT,                     -- JSON: habit id and name, workflow id, name and run id, sender Mono and peer message id
@@ -282,9 +283,10 @@ CREATE INDEX IF NOT EXISTS mono_threads_unread ON mono_threads(mono_id) WHERE un
 CREATE UNIQUE INDEX IF NOT EXISTS mono_threads_session ON mono_threads(session_id) WHERE session_id IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS mono_threads_single ON mono_threads(mono_id) WHERE source = 'single';
 CREATE VIRTUAL TABLE IF NOT EXISTS mono_threads_fts USING fts5(
-  root_excerpt, content='mono_threads', content_rowid='rowid', tokenize='trigram case_sensitive 0'
+  root_excerpt, content='mono_threads', content_rowid='seq', tokenize='trigram case_sensitive 0'
 );
--- plus insert, update and delete triggers that keep mono_threads_fts in sync
+-- plus insert, update and delete triggers that keep mono_threads_fts in sync (they use `seq`,
+-- and the delete and update ones use the FTS 'delete' command for an external-content table)
 ```
 
 - **Schema migration:** the table, indexes and FTS table are created with `IF NOT EXISTS` at

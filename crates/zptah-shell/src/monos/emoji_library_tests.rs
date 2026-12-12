@@ -947,7 +947,7 @@ fn the_dialog_starts_on_the_model_of_the_mono_whose_settings_were_open(cx: &mut 
     });
     s.manager
         .update(&mut visual, |m, cx| {
-            m.chats[&s.id].update(cx, |chat, cx| {
+            m.open_chat(&s.id).unwrap().update(cx, |chat, cx| {
                 chat.mono_config(
                     Kind::Claude,
                     Some("claude-test".into()),
@@ -961,7 +961,7 @@ fn the_dialog_starts_on_the_model_of_the_mono_whose_settings_were_open(cx: &mut 
     // The Mono's settings are open on the Emoji page: its model is remembered.
     click(&mut visual, "mono-settings-Emoji");
     let (kind, model, account) = s.manager.read_with(&visual, |m, cx| {
-        let chat = m.chats[&s.id].read(cx);
+        let chat = m.open_chat(&s.id).unwrap().read(cx);
         (
             Kind::from_id(&chat.summary.provider),
             chat.mono_model(),

@@ -438,8 +438,7 @@ impl Monos {
             return Err(super::chief::NOT_A_CHIEF.into());
         }
         let mono = self
-            .roster
-            .of_session(call.session)
+            .mono_of_session(call.session)
             .or_else(|| {
                 self.running
                     .get(&call.session)
@@ -1089,7 +1088,7 @@ impl Monos {
             // Never another Mono's chat, nor this one's own: a send or a stop there would drive
             // a Mono from outside its own queue.
             if matches!(action.as_str(), "sessions.send" | "sessions.stop")
-                && self.roster.of_session(target).is_some()
+                && self.mono_of_session(target).is_some()
             {
                 self.finish_call(call, Err(super::chief::MONO_CHAT_REFUSED.into()), cx);
                 return;
@@ -1171,8 +1170,7 @@ impl Monos {
         let hidden = self.roster.hidden_sessions.clone();
         let run_chat = self.run_chat(call.session, &mono.id);
         let source = self
-            .chats
-            .get(&mono.id)
+            .single_chat(&mono.id)
             .or_else(|| self.running.get(&call.session).map(|r| &r.view))
             .cloned();
         let result = match action.as_str() {
@@ -1954,9 +1952,11 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.set_enabled
         let target = mono::peers::resolve(&self.roster, &sender.id, &wanted)?.clone();
         // Only the Mono's own chat turn can be one that a peer message started; a habit run or
         // heartbeat starts a fresh exchange.
-        let inflight = (sender.session_id == Some(session))
-            .then(|| self.inflight.get(&sender.id).map(|m| m.id.as_str()))
-            .flatten();
+        let inflight = self
+            .thread_of_session(session)
+            .filter(|live| live.mono == sender.id)
+            .and_then(|_| self.inflight.get(&session))
+            .map(|m| m.id.as_str());
         let depth = mono::peers::current_depth(sender, inflight);
         let recent = self.peer_sends.entry(sender.id.clone()).or_default();
         let depth = mono::peers::admit(depth, recent, now_ms())?;
@@ -2351,8 +2351,7 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.set_enabled
         caller: Option<i64>,
         cx: &App,
     ) -> Option<String> {
-        self.chats
-            .get(mono)
+        self.single_chat(mono)
             .or_else(|| caller.and_then(|c| self.running.get(&c)).map(|r| &r.view))
             .map(|v| v.read(cx).summary.provider.clone())
             .or_else(|| {

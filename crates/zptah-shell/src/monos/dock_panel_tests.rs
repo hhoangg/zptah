@@ -303,13 +303,16 @@ fn the_default_open_keeps_the_top_right_place_and_no_dock_panel(cx: &mut TestApp
 
 fn make_busy(s: &Setup, cx: &mut TestAppContext) {
     s.manager.update(cx, |m, cx| {
-        m.chats[&s.id].update(cx, |chat, _| chat.busy = true);
+        m.open_chat(&s.id)
+            .unwrap()
+            .update(cx, |chat, _| chat.busy = true);
     });
 }
 
 fn running(s: &Setup, cx: &mut TestAppContext) -> bool {
-    s.manager
-        .read_with(cx, |m, cx| m.chats[&s.id].read(cx).responding())
+    s.manager.read_with(cx, |m, cx| {
+        m.open_chat(&s.id).unwrap().read(cx).responding()
+    })
 }
 
 #[gpui::test]
@@ -647,7 +650,7 @@ fn esc_with_a_transient_surface_open_dismisses_it_and_keeps_the_panel(cx: &mut T
     open_at(&s.manager, &s.id, dock_at(200.), cx);
     make_busy(&s, cx);
     s.manager.update(cx, |m, cx| {
-        m.chats[&s.id].update(cx, |chat, cx| {
+        m.open_chat(&s.id).unwrap().update(cx, |chat, cx| {
             chat.transcript.update(cx, |t, _| t.select_for_test());
         });
     });
@@ -706,7 +709,7 @@ fn a_hidden_mono_keeps_its_seat_while_its_dock_panel_is_open(cx: &mut TestAppCon
     };
     s.manager.update(cx, |m, cx| {
         m.roster.get_mut(&s.id).unwrap().hidden = true;
-        m.chats[&s.id].update(cx, |chat, cx| {
+        m.open_chat(&s.id).unwrap().update(cx, |chat, cx| {
             chat.finish_for_test("boom");
             cx.notify();
         });

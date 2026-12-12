@@ -93,7 +93,7 @@ impl Monos {
 
     /// The source's chat settings as they are now, for the clone's `chat_defaults`.
     fn live_chat_defaults(&self, id: &str, cx: &App) -> Option<ChatDefaults> {
-        let chat = self.chats.get(id)?.read(cx);
+        let chat = self.single_chat(id)?.read(cx);
         let account = chat.settings.account.id.clone();
         Some(ChatDefaults {
             harness: Some(chat.summary.provider.clone()),

@@ -653,3 +653,44 @@ fn an_existing_single_row_follows_the_mono_session() {
     assert!(!ensure_single(&conn, &mono_of("m1", ChatType::Single, Some(9), 2), 300).unwrap());
     assert_eq!(single_of(&conn, "m1").unwrap().unwrap().session_id, Some(8));
 }
+
+#[test]
+fn a_single_session_and_a_thread_session_resolve_to_their_mono_and_an_unknown_one_does_not() {
+    let conn = conn();
+    let roster = crate::mono::Roster {
+        monos: vec![
+            mono_of("single", ChatType::Single, Some(5), 0),
+            mono_of("multi", ChatType::Threads, None, 0),
+        ],
+        ..Default::default()
+    };
+    let mut t = thread("multi", "t1", 1);
+    t.session_id = Some(6);
+    insert(&conn, &t).unwrap();
+    let id = |s| mono_of_thread_session(&conn, &roster, s).map(|m| m.id.clone());
+    assert_eq!(id(5).as_deref(), Some("single"));
+    assert_eq!(id(6).as_deref(), Some("multi"));
+    assert_eq!(id(99), None);
+    // The caller's in-memory lookup is consulted without the index.
+    let by_map = roster.of_thread_session(7, |s| (s == 7).then(|| "multi".to_string()));
+    assert_eq!(by_map.map(|m| m.id.as_str()), Some("multi"));
+    // A row that names a Mono the roster no longer has resolves to nothing.
+    let mut orphan = thread("gone", "t2", 1);
+    orphan.session_id = Some(8);
+    insert(&conn, &orphan).unwrap();
+    assert_eq!(id(8), None);
+}
+
+#[test]
+fn only_a_busy_or_locked_database_is_transient() {
+    let failure = |code| rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None);
+    assert!(is_transient(&failure(rusqlite::ffi::SQLITE_BUSY)));
+    assert!(is_transient(&failure(rusqlite::ffi::SQLITE_LOCKED)));
+    assert!(!is_transient(&failure(rusqlite::ffi::SQLITE_CONSTRAINT)));
+    assert!(!is_transient(&rusqlite::Error::QueryReturnedNoRows));
+    // The message a store function returns carries the verdict.
+    let busy = sql::<()>(Err(failure(rusqlite::ffi::SQLITE_BUSY))).unwrap_err();
+    let constraint = sql::<()>(Err(failure(rusqlite::ffi::SQLITE_CONSTRAINT))).unwrap_err();
+    assert!(is_transient_message(&busy));
+    assert!(!is_transient_message(&constraint));
+}

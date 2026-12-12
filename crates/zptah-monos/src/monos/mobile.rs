@@ -50,11 +50,7 @@ impl Monos {
             .iter()
             .filter(|v| mono.launches.iter().any(|l| l.session_id == v.id))
             .collect();
-        let state = self
-            .chats
-            .get(&mono.id)
-            .map(|chat| chat.read(cx).mono_status().to_string())
-            .unwrap_or_else(|| "idle".into());
+        let state = self.mono_summary(&mono, cx).state.to_string();
         let busy: Vec<_> = mine.iter().filter(|v| v.busy).collect();
         let state = match state.as_str() {
             "idle" if !busy.is_empty() => "working",
@@ -294,8 +290,11 @@ impl Monos {
         delete_files: Option<bool>,
         cx: &mut Context<Self>,
     ) -> gpui::Task<Result<Value, String>> {
-        if self.roster.get(id).is_none() {
+        let Some(mono) = self.roster.get(id) else {
             return gpui::Task::ready(Err("Mono is no longer available".into()));
+        };
+        if mono.chat_type != ChatType::Single {
+            return gpui::Task::ready(Err(super::reset::NO_RESET.into()));
         }
         if self.resetting(id) {
             return gpui::Task::ready(Err("This Mono is already being reset".into()));

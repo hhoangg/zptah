@@ -281,10 +281,40 @@ impl Monos {
     }
     /// Takes the Mono off the roster, once confirmed here or on the phone.
     pub fn remove_mono(&mut self, id: &str, cx: &mut Context<Self>) {
-        if let Some(view) = self.chats.remove(id) {
+        // Every thread of the Mono (both chat types): stop its view and end its browser
+        // conversation. A Threads Mono's rows and sessions are deleted in the ordered writer
+        // (5.4, 9.3). A Single Mono's chat session stays saved, hidden through
+        // `hidden_sessions`, exactly as before; only its row goes.
+        let single = self
+            .roster
+            .get(id)
+            .is_some_and(|m| m.chat_type == ChatType::Single);
+        let mut sessions: Vec<i64> = self
+            .roster
+            .get(id)
+            .and_then(|m| m.session_id)
+            .into_iter()
+            .collect();
+        for (session, view) in self.views_of(id) {
             view.update(cx, |v, cx| v.mono_stop(cx));
+            sessions.push(session);
+            self.drop_thread_view(session);
+            self.forget_thread_meta(id, session);
         }
-        self.routes.remove(id);
+        sessions.sort_unstable();
+        sessions.dedup();
+        // A Single Mono has one conversation and no thread rows to look up, so its browser stops
+        // now. A Threads Mono's stops once the writer has read the sessions of its rows (the
+        // database is not opened on this thread).
+        if single {
+            self.stop_deleted_sessions(id, &sessions);
+        }
+        self.forget_threads(id);
+        self.push_thread_op(threads::ThreadOp::DeleteMono {
+            mono: id.to_owned(),
+            sessions: if single { Vec::new() } else { sessions },
+            delete_sessions: !single,
+        });
         for run in self.running.values().filter(|r| r.mono == id) {
             run.view.update(cx, |v, cx| v.mono_stop(cx));
         }
@@ -299,5 +329,16 @@ impl Monos {
             self.active = None;
         }
         self.save(cx);
+    }
+
+    /// Ends the browser conversations of sessions that belonged to a deleted Mono.
+    pub(super) fn stop_deleted_sessions(&self, mono: &str, sessions: &[i64]) {
+        for &session in sessions {
+            self.browser_ui.ops.stop_browser(mono, session);
+            monocode_core::mono::browser::gate::end_conversation_everywhere(session);
+            let _ = self
+                .browser_store()
+                .and_then(|b| b.revoke_conversation_grants(session));
+        }
     }
 }

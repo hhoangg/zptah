@@ -271,7 +271,7 @@ fn a_clone_of_a_mono_whose_chat_is_not_loaded_reads_the_saved_session(cx: &mut T
         visual,
     );
     s.manager.update(visual, |m, _| {
-        m.chats.remove(&id);
+        m.drop_chat_for_test(&id);
     });
     let handle: gpui::AnyWindowHandle = s.window.into();
     handle

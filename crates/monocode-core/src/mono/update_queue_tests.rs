@@ -116,11 +116,20 @@ fn waiting(mono: &str) -> usize {
     state.jobs.len()
 }
 
-/// Waits until `count` jobs wait in the queue, by yielding (no timing assumption beyond progress).
+/// Waits until `count` jobs wait in the queue, by yielding. The bound is only a failure guard so
+/// a broken queue fails with a message instead of hanging; it is not a timing assumption.
 fn wait_for_waiting(mono: &str, count: usize) {
-    while waiting(mono) < count {
+    const GUARD: u64 = 50_000_000;
+    for _ in 0..GUARD {
+        if waiting(mono) >= count {
+            return;
+        }
         std::thread::yield_now();
     }
+    panic!(
+        "queue of {mono} never reached {count} waiting jobs (has {})",
+        waiting(mono)
+    );
 }
 
 #[test]

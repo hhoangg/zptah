@@ -144,7 +144,7 @@ fn saved_desktop_mono_opens_in_actual_manager_without_replacing_its_conversation
             assert_eq!(mono.session_id, Some(session.id));
             assert_eq!(mono.name, "Big Boss");
             assert_eq!(mono.mascot, "ghost");
-            let chat = m.chats[&mono.id].read(cx);
+            let chat = m.open_chat(&mono.id).unwrap().read(cx);
             assert_eq!(chat.summary.id, session.id);
             assert_eq!(chat.summary.provider, "codex");
             assert_eq!(chat.settings.model.as_deref(), Some("gpt-6.1-sol"));
@@ -416,7 +416,7 @@ fn heartbeat_runs_keep_the_monos_selected_permissions(cx: &mut TestAppContext) {
     ] {
         let s = setup(cx);
         s.manager.update(cx, |m, cx| {
-            m.chats[&s.id].update(cx, |chat, _| {
+            m.open_chat(&s.id).unwrap().update(cx, |chat, _| {
                 // Avoid catalog probes or provider requests: exercise the actual
                 // background runner, stopping before it dispatches a prompt.
                 chat.settings.access = mode;
@@ -636,7 +636,7 @@ fn floating_chat_opens_after_releasing_the_manager_and_shares_the_runtime(cx: &m
         let manager = s.manager.read(cx);
         assert_eq!(manager.floating.len(), 1);
         assert_eq!(manager.chats.len(), 1);
-        assert!(manager.chats.contains_key(&s.id));
+        assert!(manager.open_chat(&s.id).is_some());
         // The panel owns the chat; the workspace draws a placeholder rather
         // than the same transcript in a second window.
         assert!(manager.floating_shows(&s.id, cx));
@@ -1130,7 +1130,7 @@ fn errored_user_message_still_blocks_later_messages(cx: &mut TestAppContext) {
 /// A user message and a report that both failed, then a typed one behind them, on a chat whose
 /// account no longer exists (so nothing here starts a provider).
 fn held_queue(m: &mut Monos, id: &str, cx: &mut Context<Monos>) {
-    m.chats[id].update(cx, |chat, _| {
+    m.open_chat(id).unwrap().update(cx, |chat, _| {
         chat.settings.account.id = "gone-account".into();
     });
     let outbox = &mut m.roster.get_mut(id).unwrap().outbox;
@@ -1167,7 +1167,7 @@ fn a_new_account_or_model_retries_the_failed_message_that_held_the_queue(cx: &mu
         held_queue(m, &s.id, cx);
         m.dispatch_limit = Some(50);
         // The first sight of a chat only records its route.
-        m.routes.remove(&s.id);
+        m.forget_route_for_test(&s.id);
         m.route_observed(&s.id, cx);
         assert!(
             m.next_message(&s.id, false).is_none(),
@@ -1180,7 +1180,7 @@ fn a_new_account_or_model_retries_the_failed_message_that_held_the_queue(cx: &mu
             Some("oauth_org_not_allowed")
         );
         // The user picks another account (or model): the failed message runs again.
-        m.chats[&s.id].update(cx, |chat, _| {
+        m.open_chat(&s.id).unwrap().update(cx, |chat, _| {
             chat.settings.account.id = "other-account".into();
         });
         m.route_observed(&s.id, cx);
@@ -1218,13 +1218,13 @@ fn opening_a_chat_does_not_retry_a_failed_message_but_a_change_after_the_load_do
         held_queue(m, &s.id, cx);
         m.dispatch_limit = Some(50);
         // The app starts: the chat is not open and nothing has been observed yet.
-        m.chats.remove(&s.id);
-        m.routes.remove(&s.id);
+        m.drop_chat_for_test(&s.id);
+        m.forget_route_for_test(&s.id);
         m.ensure_chat(&s.id, cx);
     });
     cx.run_until_parked();
     s.manager.update(cx, |m, cx| {
-        let chat = m.chats[&s.id].clone();
+        let chat = m.open_chat(&s.id).unwrap().clone();
         assert_eq!(
             chat.read(cx).mono_route().and_then(|r| r.model).as_deref(),
             Some("saved-model"),
@@ -1278,7 +1278,7 @@ fn mono_update_checks_the_account_against_the_provider_of_a_mono_whose_chat_is_n
     let own = s.manager.update(cx, |m, cx| {
         let own = Kind::from_id(&m.own_provider_of(&s.id, None, cx));
         // Closed: the provider can only come from the saved conversation.
-        m.chats.remove(&s.id);
+        m.drop_chat_for_test(&s.id);
         own
     });
     let (foreign, own_account) = if own == Kind::Claude {
@@ -1316,7 +1316,7 @@ fn a_message_that_fails_as_the_route_changes_is_retried_on_the_new_route(cx: &mu
         m.route_observed(&s.id, cx);
         // The turn fails on the old route in the same update that picks another account, so
         // the failure is still in the chat when the route is compared.
-        m.chats[&s.id].update(cx, |chat, cx| {
+        m.open_chat(&s.id).unwrap().update(cx, |chat, cx| {
             chat.mono_message_failed("inflight".into(), "oauth_org_not_allowed".into());
             chat.settings.account.id = "other-account".into();
             cx.notify();
@@ -1360,7 +1360,7 @@ fn a_phone_send_behind_a_failed_message_retries_it_instead_of_waiting_silently(
 fn dispatch_to_a_missing_account_settles_instead_of_looping(cx: &mut TestAppContext) {
     let s = setup(cx);
     s.manager.update(cx, |m, cx| {
-        m.chats[&s.id].update(cx, |chat, _| {
+        m.open_chat(&s.id).unwrap().update(cx, |chat, _| {
             chat.settings.account.id = "gone-account".into();
         });
         m.roster.get_mut(&s.id).unwrap().outbox.push(Message {
@@ -1385,7 +1385,7 @@ fn dispatch_to_a_missing_account_settles_instead_of_looping(cx: &mut TestAppCont
             1,
             "the message stays queued until an account is available"
         );
-        assert!(!m.inflight.contains_key(&s.id));
+        assert!(!m.mono_inflight(&s.id).is_some());
     });
 }
 
@@ -2411,7 +2411,7 @@ fn sidebar_mono_only_marks_unread_replies_and_swaps_the_mark_for_options_on_hove
     let post = |role, text: &str, visual: &mut gpui::VisualTestContext| {
         s.window
             .update(visual, |_, _, cx| {
-                let chat = s.manager.read(cx).chats[&s.id].clone();
+                let chat = s.manager.read(cx).open_chat(&s.id).unwrap();
                 chat.update(cx, |v, cx| v.mono_post(role, text.into(), cx))
                     .unwrap();
             })
@@ -2463,7 +2463,7 @@ fn sidebar_mono_only_marks_unread_replies_and_swaps_the_mark_for_options_on_hove
             s.manager.update(cx, |m, cx| {
                 assert_eq!(
                     m.roster.get(&s.id).unwrap().seen_rows,
-                    m.chats[&s.id].read(cx).mono_rows(cx).len()
+                    m.open_chat(&s.id).unwrap().read(cx).mono_rows(cx).len()
                 );
                 m.close(cx);
             });
@@ -2617,8 +2617,7 @@ fn subsessions_fill_a_start_that_names_no_model_and_yield_to_one_that_does(
     let source = cx.update(|cx| {
         s.manager
             .read(cx)
-            .chats
-            .get(&s.id)
+            .open_chat(&s.id)
             .map(|chat| chat.read(cx).summary.provider.clone())
     });
     let other = if source.as_deref() == Some("claude") {
@@ -3462,7 +3461,7 @@ pub(crate) fn fake_run(s: &Setup, cx: &mut TestAppContext) -> i64 {
         .id;
     cx.update(|cx| {
         s.manager.update(cx, |m, _| {
-            let view = m.chats.get(&s.id).unwrap().clone();
+            let view = m.open_chat(&s.id).unwrap();
             m.running.insert(
                 run,
                 RunningHabit {
@@ -4433,7 +4432,7 @@ mod reset_flow {
         cx.update(|cx| {
             s.manager.update(cx, |m, cx| {
                 m.roster.get_mut(&s.id).unwrap().session_id = None;
-                m.chats.remove(&s.id);
+                m.drop_chat_for_test(&s.id);
                 m.save(cx);
             })
         });
@@ -4570,7 +4569,7 @@ mod reset_flow {
         ask(&s, cx);
         // A turn that never reports back stays stopping.
         cx.update(|cx| {
-            let chat = s.manager.read(cx).chats[&s.id].clone();
+            let chat = s.manager.read(cx).open_chat(&s.id).unwrap();
             chat.update(cx, |chat, cx| {
                 chat.busy = true;
                 chat.mono_stop(cx);
@@ -4637,7 +4636,9 @@ mod reset_flow {
         let posted = cx.update(|cx| {
             let m = s.manager.read(cx);
             let pending = m.roster.get(&s.id).unwrap().pending_reports.clone();
-            let rows = m.chats[&s.id]
+            let rows = m
+                .open_chat(&s.id)
+                .unwrap()
                 .read(cx)
                 .transcript
                 .read(cx)
@@ -4670,7 +4671,9 @@ mod reset_flow {
         let (waiting, shown) = cx.update(|cx| {
             let m = s.manager.read(cx);
             let waiting = m.roster.get(&s.id).unwrap().pending_reports.clone();
-            let rows = m.chats[&s.id]
+            let rows = m
+                .open_chat(&s.id)
+                .unwrap()
                 .read(cx)
                 .transcript
                 .read(cx)
@@ -4744,7 +4747,9 @@ mod reset_flow {
         assert_eq!(session_of(&s, cx), Some(s.session));
         let (busy, pending, posted) = cx.update(|cx| {
             let m = s.manager.read(cx);
-            let rows = m.chats[&s.id]
+            let rows = m
+                .open_chat(&s.id)
+                .unwrap()
                 .read(cx)
                 .transcript
                 .read(cx)
@@ -4936,7 +4941,9 @@ mod reset_flow {
                 let mono = m.roster.get_mut(&s.id).unwrap();
                 mono.outbox.push(queued("taken"));
                 mono.outbox.push(queued("waiting"));
-                m.chats[&s.id].update(cx, |chat, _| chat.mark_mono_delivered("taken"));
+                m.open_chat(&s.id)
+                    .unwrap()
+                    .update(cx, |chat, _| chat.mark_mono_delivered("taken"));
             })
         });
         let answer = phone_reset(&s, cx);
@@ -5005,7 +5012,7 @@ mod reset_flow {
         conversation(&s, "claude", Some(A), &[]);
         let calls = recorder(&s, Vec::new(), cx);
         cx.update(|cx| {
-            let chat = s.manager.read(cx).chats[&s.id].clone();
+            let chat = s.manager.read(cx).open_chat(&s.id).unwrap();
             chat.update(cx, |chat, cx| {
                 chat.busy = true;
                 chat.mono_stop(cx);
@@ -5080,7 +5087,9 @@ mod reset_flow {
         assert!(!resetting(&s, cx));
         let (pending, posted) = cx.update(|cx| {
             let m = s.manager.read(cx);
-            let rows = m.chats[&s.id]
+            let rows = m
+                .open_chat(&s.id)
+                .unwrap()
                 .read(cx)
                 .transcript
                 .read(cx)
@@ -5120,7 +5129,9 @@ mod reset_flow {
         cx.update(|cx| {
             let m = s.manager.read(cx);
             assert_eq!(m.roster.get(&s.id).unwrap().outbox.len(), 1);
-            let rows = m.chats[&s.id]
+            let rows = m
+                .open_chat(&s.id)
+                .unwrap()
                 .read(cx)
                 .transcript
                 .read(cx)
@@ -5141,7 +5152,7 @@ mod reset_flow {
         recorder(&s, Vec::new(), cx);
         cx.update(|cx| {
             s.manager.update(cx, |m, cx| {
-                m.chats.remove(&s.id);
+                m.drop_chat_for_test(&s.id);
                 m.mobile_reset(&s.id, None, cx).detach();
                 m.ensure_chat(&s.id, cx);
                 assert!(m.loading_chats.is_empty(), "opening waits for the reset");
@@ -5149,7 +5160,7 @@ mod reset_flow {
         });
         cx.run_until_parked();
         assert!(!old_exists(&s));
-        let opened = cx.update(|cx| s.manager.read(cx).chats.contains_key(&s.id));
+        let opened = cx.update(|cx| s.manager.read(cx).open_chat(&s.id).is_some());
         assert!(opened, "the reset opens the fresh chat itself");
     }
 
@@ -5172,7 +5183,7 @@ mod reset_flow {
         let out = slot.clone();
         cx.update(|cx| {
             s.manager.update(cx, |m, cx| {
-                m.chats.remove(&s.id);
+                m.drop_chat_for_test(&s.id);
                 let task = m.mobile_reset(&s.id, None, cx);
                 cx.spawn(async move |_, _| *out.lock().unwrap() = Some(task.await))
                     .detach();
@@ -5183,7 +5194,7 @@ mod reset_flow {
         assert!(answer_of(&slot).unwrap().is_err());
         assert!(old_exists(&s));
         assert_eq!(session_of(&s, cx), Some(s.session));
-        let opened = cx.update(|cx| s.manager.read(cx).chats.contains_key(&s.id));
+        let opened = cx.update(|cx| s.manager.read(cx).open_chat(&s.id).is_some());
         assert!(opened, "the kept conversation can be used again");
     }
 
@@ -5197,7 +5208,7 @@ mod reset_flow {
         cx.update(|cx| {
             s.manager.update(cx, |m, _| {
                 // The chat is closed, so only the store knows it took "taken".
-                m.chats.remove(&s.id);
+                m.drop_chat_for_test(&s.id);
                 let mono = m.roster.get_mut(&s.id).unwrap();
                 mono.outbox.push(queued("taken"));
                 mono.outbox.push(queued("waiting"));
@@ -5279,7 +5290,7 @@ mod reset_flow {
         recorder(&s, Vec::new(), cx);
         // A turn that never reports back keeps the reset waiting to stop it.
         cx.update(|cx| {
-            let chat = s.manager.read(cx).chats[&s.id].clone();
+            let chat = s.manager.read(cx).open_chat(&s.id).unwrap();
             chat.update(cx, |chat, cx| {
                 chat.busy = true;
                 chat.mono_stop(cx);
@@ -5409,7 +5420,9 @@ mod reset_flow {
         cx.update(|cx| {
             let m = s.manager.read(cx);
             assert!(m.roster.get(&s.id).is_none());
-            assert!(!m.chats.contains_key(&s.id));
+            // Its view is dropped from the loaded chats too, not only unreachable by id.
+            assert!(!m.chats.contains_key(&s.session));
+            assert!(m.views_of(&s.id).is_empty());
             assert!(m.phone_resets.is_empty());
         });
     }
@@ -6777,7 +6790,7 @@ fn a_new_mono_chat_starts_on_the_providers_default_account(cx: &mut TestAppConte
     cx.update(|cx| {
         let m = manager.read(cx);
         let id = m.current().unwrap().id.clone();
-        let chat = m.chats[&id].read(cx);
+        let chat = m.open_chat(&id).unwrap().read(cx);
         assert_eq!(chat.summary.provider, "codex");
         assert_eq!(chat.settings.account.id, account);
     });
@@ -7056,7 +7069,7 @@ fn an_unloaded_chat_still_has_the_monos_own_provider_for_the_default_account(
         .unwrap();
     cx.update(|cx| {
         s.manager.update(cx, |m, _| {
-            m.chats.remove(&s.id);
+            m.drop_chat_for_test(&s.id);
         })
     });
     let own = cx.update(|cx| s.manager.read(cx).own_provider_of(&s.id, None, cx));
@@ -7179,7 +7192,7 @@ fn accounts_list_returns_ids_labels_and_kinds_only(cx: &mut TestAppContext) {
 /// A Mono on Codex with two models, the first with two reasoning efforts, its settings open.
 fn settings_with_models(s: &Setup, busy: bool, cx: &mut TestAppContext) {
     let profile = s.manager.read_with(cx, |m, cx| {
-        let chat = m.chats[&s.id].read(cx);
+        let chat = m.open_chat(&s.id).unwrap().read(cx);
         chat.settings.account.clone()
     });
     cx.update(|cx| {
@@ -7200,7 +7213,7 @@ fn settings_with_models(s: &Setup, busy: bool, cx: &mut TestAppContext) {
         );
     });
     s.manager.update(cx, |m, cx| {
-        m.chats[&s.id].update(cx, |chat, _| {
+        m.open_chat(&s.id).unwrap().update(cx, |chat, _| {
             chat.seed_mono_model_for_test("model-a", &["low", "high"]);
             chat.busy = busy;
         });
@@ -7214,7 +7227,7 @@ fn mono_chat_state(
     cx: &mut TestAppContext,
 ) -> (Option<String>, Option<String>, AccessMode) {
     s.manager.read_with(cx, |m, cx| {
-        let chat = m.chats[&s.id].read(cx);
+        let chat = m.open_chat(&s.id).unwrap().read(cx);
         (
             chat.mono_model(),
             chat.settings.effort.clone(),
@@ -7317,7 +7330,9 @@ fn a_refused_model_switch_says_so_in_a_toast_above_the_settings(cx: &mut TestApp
     });
     settings_with_models(&s, true, cx);
     s.manager.update(cx, |m, cx| {
-        m.chats[&s.id].update(cx, |chat, _| chat.hold_handoff_for_test())
+        m.open_chat(&s.id)
+            .unwrap()
+            .update(cx, |chat, _| chat.hold_handoff_for_test())
     });
     let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
     visual.run_until_parked();

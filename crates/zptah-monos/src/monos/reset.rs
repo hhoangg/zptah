@@ -27,6 +27,8 @@ pub fn option_note(files: &MonoProviderFiles) -> String {
         (false, note) => note.clone().unwrap_or_default(),
     }
 }
+/// What a reset of a Threads Mono answers (5.4): its threads are compacted, never reset.
+pub const NO_RESET: &str = "This Mono uses threads and has no reset";
 pub(super) const STOP_TIMEOUT: &str = "The reply did not stop in time. Try again.";
 const STOP_POLL: Duration = Duration::from_millis(50);
 const STOP_WAIT: Duration = Duration::from_secs(10);
@@ -67,6 +69,10 @@ impl Monos {
         let Some(mono) = self.roster.get(id) else {
             return;
         };
+        // A Threads Mono has no reset entry (5.4).
+        if mono.chat_type != ChatType::Single {
+            return;
+        }
         let (name, session) = (mono.label(), mono.session_id);
         let store = self.store.clone();
         let read = cx.background_executor().spawn(async move {
@@ -173,7 +179,7 @@ impl Monos {
         label: Option<String>,
         cx: &mut Context<Self>,
     ) -> gpui::Task<Result<(), String>> {
-        if let Some(view) = self.chats.get(&id) {
+        if let Some(view) = self.single_chat(&id) {
             view.update(cx, |v, cx| v.mono_stop_turn(cx));
         }
         let old = self.roster.get(&id).and_then(|m| m.session_id);
@@ -182,7 +188,7 @@ impl Monos {
             .get(&id)
             .map(|m| m.outbox.iter().map(|q| q.id.clone()).collect())
             .unwrap_or_default();
-        let view = self.chats.get(&id).cloned();
+        let view = self.single_chat(&id).cloned();
         let store = self.store.clone();
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -279,15 +285,14 @@ impl Monos {
         // Messages the old conversation already took are not sent again; the
         // rest, and any reports, wait for the fresh conversation.
         let mut delivered = self
-            .chats
-            .get(id)
+            .single_chat(id)
             .map(|v| v.read(cx).mono_delivered().clone())
             .unwrap_or_default();
         delivered.extend(taken);
-        self.chats.remove(id);
         // The fresh chat records its own route once it has loaded.
-        self.routes.remove(id);
         if let Some(old) = old {
+            self.drop_thread_view(old);
+            self.forget_thread_meta(id, old);
             monocode_core::mono::browser::gate::end_conversation_everywhere(old);
             let _ = self
                 .browser_store()
