@@ -81,7 +81,7 @@ pattern = '[^\x00-\x1f]{1,200}'    # the whole value must match
 required = true                    # default true; `default = "…"` fills a missing one
 
 [public]
-kind = "http"                      # http | github | ytdlp
+kind = "http"                      # http | github (anonymous) | ytdlp
 url = "https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage={limit}"
 select = "$.hits[*]"               # JSON path of the items
 map = { score = "$.points" }       # field = JSON path inside one item
@@ -130,7 +130,7 @@ channel:
 
 | Command | Backend | Arguments |
 |---|---|---|
-| `github.issue`, `github.pr` | `gh api` when `gh` is installed, else the anonymous REST API | `repo` (`owner/name`), `number` |
+| `github.issue`, `github.pr` | GitHub's anonymous REST API (`api.github.com`), never your `gh` login | `repo` (`owner/name`), `number` |
 | `github.repo` | the same | `repo` |
 | `hn.top`, `hn.search` | Algolia's public Hacker News API (`hn.algolia.com`) | `query` for search |
 | `hn.item`, `hn.comments` | the same | `id` |
@@ -144,10 +144,11 @@ Rules of the public channel:
   follows at most 3. A read takes at most 15 seconds and 10 MB. No cookie, token or header of the
   user's is sent, so a request to a link-local or internal address is never made: those are not
   the hosts of any adapter.
-- `gh`: run as `gh api --method GET <path>` with an empty environment except `PATH`, a locale, a
-  temporary home and gh's own config folder, so it uses its own login and the token never
-  reaches the Mono. If `gh` is missing or not logged in, the anonymous API is used (GitHub
-  limits it to 60 requests an hour). A "not found" from `gh` is the answer.
+- GitHub: read from `https://api.github.com/<path>` with the same HTTP client, so with no login at
+  all: zptah never starts `gh`, never reads `GH_CONFIG_DIR`, `GH_TOKEN`, `GITHUB_TOKEN` or the
+  keyring, and sends no header of yours. Only what GitHub serves to anyone is read (60 requests
+  an hour). A private repository answers "not found"; a 401 or a reply that says
+  `"private": true` is refused. To read private repositories the Mono must use the browser.
 - `yt-dlp`: zptah runs only the pinned version (2026.08.19, `YTDLP_VERSION` in
   `sites/channels.rs`) and never installs it. When it is missing, or another version, the read is
   `unavailable` and says how the user can install the pinned one (for example
@@ -183,7 +184,7 @@ on until the user turns it off, as `site_read` was before the page existed. The 
 |---|---|
 | Structured site reads (per Mono) | Off: every `site_read` and `site_check` of that Mono answers `disabled`, `site_list` marks every command `enabled: false`, and the Mono's prompt says to use the browser tools. |
 | An adapter's switch | Off: that command answers `disabled`. |
-| A public channel's switch (GitHub with `gh`, YouTube with `yt-dlp`, Hacker News, arXiv) | Off: the public channel of every adapter of that site answers `disabled`. An adapter that also has a browser channel still reads through it. |
+| A public channel's switch (GitHub, YouTube with `yt-dlp`, Hacker News, arXiv) | Off: the public channel of every adapter of that site answers `disabled`. An adapter that also has a browser channel still reads through it. |
 | An adapter's defaults | The items per read and any argument with a default (for example the subtitle language). A value the Mono names in the call wins. They are checked against the adapter when saved. |
 
 A switch is saved for this Mono (in its browser setting, which is part of the roster and syncs with
@@ -195,8 +196,7 @@ The page also shows the health of every adapter: the last result (`ok`, `changed
 and when it happened, from the last `site_read` or `site_check` of any Mono and from the Check
 button. Check runs the adapter's `[check]` on its public channel without a Mono; an adapter that
 reads a page in a browser tab has no standalone check and is checked when a Mono runs `site_check`.
-Health is kept in memory and starts empty with the app. The public channels show whether `gh` is
-installed and which `yt-dlp` is there against the pinned version.
+Health is kept in memory and starts empty with the app. The public channels show which `yt-dlp` is there against the pinned version.
 
 Adapters the user adds and adapters a Mono proposes for approval do not exist in this build, so the
 page has no section for them yet.

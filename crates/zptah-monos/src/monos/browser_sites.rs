@@ -85,12 +85,9 @@ fn short(text: &str) -> String {
 /// The text under a channel: what is installed and what runs.
 fn channel_note(site: &str, tools: Option<&ToolStatus>) -> String {
     match (site, tools) {
-        ("github", None) | ("youtube", None) => "Looking for the tool...".into(),
-        ("github", Some(t)) if t.gh => {
-            "gh is installed: reads use its login, and the token never reaches the Mono.".into()
-        }
-        ("github", Some(_)) => {
-            "gh is not installed: reads use GitHub's anonymous API (60 an hour).".into()
+        ("youtube", None) => "Looking for the tool...".into(),
+        ("github", _) => {
+            "Reads GitHub's public API with no login (60 an hour). Private repositories are never read.".into()
         }
         ("youtube", Some(t)) => {
             let pinned = monocode_core::mono::browser::sites::channels::YTDLP_VERSION;
