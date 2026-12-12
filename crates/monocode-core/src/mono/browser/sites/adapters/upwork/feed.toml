@@ -1,0 +1,39 @@
+schema = 1
+command = "upwork.feed"
+version = "1.0.0"
+summary = "The signed-in user's Upwork job feed: best matches or most recent (title, posted time, budget)"
+origins = ["www.upwork.com"]
+login = "required"
+default_enabled = false
+channel = ["browser"]
+required = ["title"]
+
+[limit]
+default = 10
+max = 50
+
+[args.tab]
+type = "string"
+pattern = 'best-matches|most-recent'
+required = false
+default = "best-matches"
+description = "best-matches or most-recent (default best-matches)"
+
+[browser]
+open = "https://www.upwork.com/nx/find-work/{tab}"
+read = "snapshot"
+pattern = '(?m)(?:^[ \t]*- StaticText "(?P<posted>Posted [^"\n]+)"\n(?:[ \t]*- (?:StaticText|link|button|generic|img|paragraph|text|time|group|listitem|list|cell|gridcell)[^\n]*\n){0,2}?)?^[ \t]*- heading "(?P<title>[^"\n]+)" \[level=[23]\]\n(?:[ \t]*- link "[^"\n]*" \[ref=e\d+\][^\n]*\n)?(?:(?:[ \t]*- (?:StaticText|link|button|generic|img|paragraph|text|time|group|listitem|list|cell|gridcell)[^\n]*\n){0,4}?[ \t]*- StaticText "(?P<budget>(?:Hourly|Fixed)[^"\n]*)")?'
+
+[fields]
+title = "string"
+posted = "string"
+budget = "string"
+
+[detect]
+login_required = { text = ["Log in to Upwork", "Username or Email"] }
+waf = { text = ["Just a moment...", "Verify you are human by completing the action below", "Verifying you are human"] }
+
+[check]
+args = { tab = "best-matches" }
+min_count = 3
+required = ["title"]

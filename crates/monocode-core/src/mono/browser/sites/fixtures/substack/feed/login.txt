@@ -1,0 +1,4 @@
+- main
+  - heading "Sign in to Substack" [level=1]
+  - textbox "Your email" [ref=e4]
+  - button "Continue" [ref=e5]

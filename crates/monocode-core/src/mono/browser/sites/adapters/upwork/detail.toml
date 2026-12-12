@@ -1,0 +1,38 @@
+schema = 1
+command = "upwork.detail"
+version = "1.0.0"
+summary = "One Upwork job post: title, posted time, budget and the start of the description"
+origins = ["www.upwork.com"]
+login = "optional"
+default_enabled = false
+channel = ["browser"]
+required = ["title", "description"]
+
+[limit]
+default = 1
+max = 1
+
+[args.id]
+type = "string"
+pattern = '~0[0-9][0-9a-z]{10,40}'
+description = "Job id from a job address: the ~02... part of /jobs/~02..."
+
+[browser]
+open = "https://www.upwork.com/jobs/{id}"
+read = "snapshot"
+pattern = '(?m)^[ \t]*- heading "(?P<title>[^"\n]+)" \[level=1\]\n(?:[^\n]*\n){0,3}?(?:[ \t]*- StaticText "(?P<posted>Posted [^"\n]+)"\n)?(?:[^\n]*\n){0,2}?(?:[ \t]*- StaticText "(?P<budget>(?:Hourly|Fixed)[^"\n]*)"\n)?(?:[^\n]*\n){0,6}?[ \t]*- StaticText "(?P<description>[^"\n]{60,})"'
+
+[fields]
+title = "string"
+posted = "string"
+budget = "string"
+description = "text"
+
+[detect]
+login_required = { text = ["Log in to Upwork", "Username or Email"] }
+waf = { text = ["Just a moment...", "Verify you are human by completing the action below", "Verifying you are human"] }
+
+[check]
+args = { id = "~021234567890abcdef12" }
+min_count = 1
+required = ["title"]

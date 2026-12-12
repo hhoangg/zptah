@@ -1,0 +1,32 @@
+schema = 1
+command = "youtube.watch_later"
+version = "1.0.0"
+summary = "The signed-in user's YouTube Watch Later queue (title, channel, views, age)"
+origins = ["www.youtube.com", "consent.youtube.com", "accounts.google.com"]
+login = "required"
+default_enabled = false
+channel = ["browser"]
+required = ["title", "channel"]
+
+[limit]
+default = 50
+max = 50
+
+[browser]
+open = "https://www.youtube.com/playlist?list=WL"
+read = "snapshot"
+pattern = '(?m)^[ \t]*- heading "(?P<title>[^"\n]+)" \[level=3\]\n(?:[ \t]*- link "[^"\n]*" \[ref=e\d+\][^\n]*\n)?(?:[ \t]*- (?:StaticText|link|button|generic|img|paragraph|text|time|group|listitem|list|cell|gridcell)[^\n]*\n){0,3}?[ \t]*- link "(?P<channel>[^"\n]+)" \[ref=e\d+\][^\n]*\n(?:(?:[ \t]*- (?:StaticText|link|button|generic|img|paragraph|text|time|group|listitem|list|cell|gridcell)[^\n]*\n){0,3}?[ \t]*- StaticText "(?P<views>[\d.,]+[KMB]?) views?(?: [•·] (?P<published>[^"\n]+))?")?'
+
+[fields]
+title = "string"
+channel = "string"
+views = "int"
+published = "string"
+
+[detect]
+login_required = { text = ["to continue to YouTube", "Forgot email?"] }
+waf = { text = ["Before you continue to YouTube", "Our systems have detected unusual traffic"] }
+
+[check]
+min_count = 3
+required = ["title", "channel"]

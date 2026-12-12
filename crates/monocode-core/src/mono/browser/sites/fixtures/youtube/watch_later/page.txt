@@ -1,0 +1,17 @@
+- main
+  - heading "Watch later" [level=1]
+  - heading "Intro to lexers" [level=3]
+    - link "Intro to lexers" [ref=e30]
+  - link "Demo Channel" [ref=e31]
+  - StaticText "45K views • 2 years ago"
+  - heading "A tiny database in a weekend" [level=3]
+    - link "A tiny database in a weekend" [ref=e40]
+  - link "Sample Tutorials" [ref=e41]
+  - StaticText "1.1M views • 6 months ago"
+  - heading "Private video" [level=3]
+    - link "Private video" [ref=e50]
+  - link "Placeholder Streams" [ref=e51]
+  - heading "Notes on type systems" [level=3]
+    - link "Notes on type systems" [ref=e60]
+  - link "Demo Channel" [ref=e61]
+  - StaticText "980 views • 3 days ago"

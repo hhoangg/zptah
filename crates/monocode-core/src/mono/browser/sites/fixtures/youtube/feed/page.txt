@@ -1,0 +1,16 @@
+- main
+  - heading "Why parsers are fun" [level=3]
+    - link "Why parsers are fun" [ref=e40]
+  - link "Demo Channel" [ref=e41]
+  - StaticText "120K views"
+  - StaticText "2 days ago"
+  - heading "Weekend build log" [level=3]
+    - link "Weekend build log" [ref=e50]
+  - link "Sample Tutorials" [ref=e51]
+  - StaticText "1.2M views"
+  - StaticText "3 weeks ago"
+  - heading "Quiet coding hour" [level=3]
+    - link "Quiet coding hour" [ref=e60]
+  - link "Placeholder Streams" [ref=e61]
+  - StaticText "3,400 views"
+  - StaticText "1 year ago"

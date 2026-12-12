@@ -1,0 +1,20 @@
+- main
+  - article
+    - StaticText "In Demo Notes"
+    - heading "Parsing without tears" [level=2]
+      - link "Parsing without tears" [ref=e21]
+    - heading "A gentle tour of recursive descent" [level=3]
+    - StaticText "Dec 3"
+    - StaticText "·"
+    - StaticText "6 min read"
+  - article
+    - heading "Shipping a CLI in a weekend" [level=2]
+      - link "Shipping a CLI in a weekend" [ref=e31]
+    - StaticText "Nov 28, 2025"
+    - StaticText "4 min read"
+  - article
+    - heading "Small teams, big codebases" [level=2]
+      - link "Small teams, big codebases" [ref=e41]
+    - paragraph
+      - StaticText "What changes when the repo outgrows the team."
+    - StaticText "3d ago"

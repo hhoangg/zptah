@@ -76,6 +76,18 @@ pub const FILES: &[(&str, &str)] = &[
         include_str!("adapters/github/trending.toml"),
     ),
     (
+        "gmail/labels.toml",
+        include_str!("adapters/gmail/labels.toml"),
+    ),
+    (
+        "gmail/search.toml",
+        include_str!("adapters/gmail/search.toml"),
+    ),
+    (
+        "gmail/thread.toml",
+        include_str!("adapters/gmail/thread.toml"),
+    ),
+    (
         "goproxy/module.toml",
         include_str!("adapters/goproxy/module.toml"),
     ),
@@ -100,6 +112,11 @@ pub const FILES: &[(&str, &str)] = &[
     (
         "homebrew/formula.toml",
         include_str!("adapters/homebrew/formula.toml"),
+    ),
+    ("indeed/job.toml", include_str!("adapters/indeed/job.toml")),
+    (
+        "indeed/search.toml",
+        include_str!("adapters/indeed/search.toml"),
     ),
     (
         "instagram/explore.toml",
@@ -163,6 +180,19 @@ pub const FILES: &[(&str, &str)] = &[
     ),
     ("mdn/search.toml", include_str!("adapters/mdn/search.toml")),
     (
+        "medium/feed.toml",
+        include_str!("adapters/medium/feed.toml"),
+    ),
+    (
+        "medium/search.toml",
+        include_str!("adapters/medium/search.toml"),
+    ),
+    ("medium/tag.toml", include_str!("adapters/medium/tag.toml")),
+    (
+        "medium/user.toml",
+        include_str!("adapters/medium/user.toml"),
+    ),
+    (
         "npm/package.toml",
         include_str!("adapters/npm/package.toml"),
     ),
@@ -201,6 +231,14 @@ pub const FILES: &[(&str, &str)] = &[
     (
         "podcasts/top.toml",
         include_str!("adapters/podcasts/top.toml"),
+    ),
+    (
+        "producthunt/browse.toml",
+        include_str!("adapters/producthunt/browse.toml"),
+    ),
+    (
+        "producthunt/today.toml",
+        include_str!("adapters/producthunt/today.toml"),
     ),
     (
         "pypi/package.toml",
@@ -267,6 +305,10 @@ pub const FILES: &[(&str, &str)] = &[
         include_str!("adapters/steam/top_sellers.toml"),
     ),
     (
+        "substack/feed.toml",
+        include_str!("adapters/substack/feed.toml"),
+    ),
+    (
         "tvmaze/search.toml",
         include_str!("adapters/tvmaze/search.toml"),
     ),
@@ -310,6 +352,18 @@ pub const FILES: &[(&str, &str)] = &[
         "twitter/tweets.toml",
         include_str!("adapters/twitter/tweets.toml"),
     ),
+    (
+        "upwork/detail.toml",
+        include_str!("adapters/upwork/detail.toml"),
+    ),
+    (
+        "upwork/feed.toml",
+        include_str!("adapters/upwork/feed.toml"),
+    ),
+    (
+        "upwork/search.toml",
+        include_str!("adapters/upwork/search.toml"),
+    ),
     ("v2ex/hot.toml", include_str!("adapters/v2ex/hot.toml")),
     ("v2ex/topic.toml", include_str!("adapters/v2ex/topic.toml")),
     (
@@ -337,8 +391,28 @@ pub const FILES: &[(&str, &str)] = &[
         include_str!("adapters/wttr/forecast.toml"),
     ),
     (
+        "youtube/channel.toml",
+        include_str!("adapters/youtube/channel.toml"),
+    ),
+    (
+        "youtube/feed.toml",
+        include_str!("adapters/youtube/feed.toml"),
+    ),
+    (
+        "youtube/history.toml",
+        include_str!("adapters/youtube/history.toml"),
+    ),
+    (
+        "youtube/playlist.toml",
+        include_str!("adapters/youtube/playlist.toml"),
+    ),
+    (
         "youtube/search.toml",
         include_str!("adapters/youtube/search.toml"),
+    ),
+    (
+        "youtube/subscriptions.toml",
+        include_str!("adapters/youtube/subscriptions.toml"),
     ),
     (
         "youtube/transcript.toml",
@@ -347,5 +421,9 @@ pub const FILES: &[(&str, &str)] = &[
     (
         "youtube/video.toml",
         include_str!("adapters/youtube/video.toml"),
+    ),
+    (
+        "youtube/watch_later.toml",
+        include_str!("adapters/youtube/watch_later.toml"),
     ),
 ];

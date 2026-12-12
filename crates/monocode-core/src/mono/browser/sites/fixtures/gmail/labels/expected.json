@@ -1,0 +1,20 @@
+[
+  {
+    "name": "Inbox",
+    "count": 12
+  },
+  {
+    "name": "Starred"
+  },
+  {
+    "name": "Sent"
+  },
+  {
+    "name": "Drafts",
+    "count": 2
+  },
+  {
+    "name": "Spam",
+    "count": 7
+  }
+]

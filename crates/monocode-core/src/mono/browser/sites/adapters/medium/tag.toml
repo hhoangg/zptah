@@ -1,0 +1,36 @@
+schema = 1
+command = "medium.tag"
+version = "1.0.0"
+summary = "Medium articles of a tag, as listed on medium.com/tag/<tag> (title, author, date, read time)"
+origins = ["medium.com"]
+login = "none"
+channel = ["browser"]
+required = ["title"]
+
+[limit]
+default = 20
+max = 50
+
+[args.tag]
+type = "string"
+pattern = '[a-z0-9][a-z0-9-]{0,59}'
+description = "Tag slug, for example programming or machine-learning"
+
+[browser]
+open = "https://medium.com/tag/{tag}"
+read = "snapshot"
+pattern = '(?m)(?:^[ \t]*- link "(?P<author>[^"\n]+)" \[ref=e\d+\][^\n]*\n(?:[ \t]*- StaticText "[^"\n]*"\n){0,3})?^[ \t]*- heading "(?P<title>[^"\n]+)" \[level=2\]\n(?:[ \t]*- link "[^"\n]*" \[ref=e\d+\][^\n]*\n)?(?:(?:[ \t]*- (?:StaticText|paragraph|time|generic|img|button|heading "[^"\n]*" \[level=[3-6]\])[^\n]*\n){0,6}?[ \t]*- StaticText "(?P<date>[A-Z][a-z]{2} \d{1,2}(?:, \d{4})?|\d+[hdwm] ago)[^"\n]*"\n)?(?:(?:[ \t]*- (?:StaticText|paragraph|time|generic|img|button|heading "[^"\n]*" \[level=[3-6]\])[^\n]*\n){0,3}?[ \t]*- StaticText "(?P<read_time>\d+ min read)")?'
+
+[fields]
+title = "string"
+author = "string"
+date = "string"
+read_time = "string"
+
+[detect]
+waf = { text = ["Just a moment...", "Verify you are human by completing the action below", "Verifying you are human"] }
+
+[check]
+args = { tag = "programming" }
+min_count = 3
+required = ["title"]

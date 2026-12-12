@@ -1,0 +1,12 @@
+- main
+  - heading "Best Developer Tools products" [level=1]
+  - link "Tinyparse Featured" [ref=e30]
+  - StaticText "A tiny parser generator for Rust"
+  - link "1,204 reviews" [ref=e31]
+  - link "Notekeeper Launched this month" [ref=e40]
+  - StaticText "Plain text notes that sync everywhere"
+  - StaticText "4.8"
+  - link "310 reviews" [ref=e41]
+  - link "Gridly" [ref=e50]
+  - StaticText "Spreadsheets for small teams"
+  - link "87 reviews" [ref=e51]

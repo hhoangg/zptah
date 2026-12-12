@@ -1,0 +1,4 @@
+- main
+  - heading "www.upwork.com" [level=1]
+  - StaticText "Verify you are human by completing the action below."
+  - StaticText "Just a moment..."

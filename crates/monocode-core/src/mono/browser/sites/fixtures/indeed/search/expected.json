@@ -1,0 +1,19 @@
+[
+  {
+    "title": "Rust Developer",
+    "company": "Demo Systems Inc.",
+    "location": "Remote",
+    "salary": "$120,000 - $150,000 a year"
+  },
+  {
+    "title": "Backend Engineer",
+    "company": "Sample Labs",
+    "location": "Austin, TX"
+  },
+  {
+    "title": "Platform Engineer",
+    "company": "Placeholder Corp",
+    "location": "Hybrid remote in Denver, CO",
+    "salary": "$110,000 a year"
+  }
+]

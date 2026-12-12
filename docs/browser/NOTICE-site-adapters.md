@@ -2,7 +2,7 @@
 
 The adapters under `crates/monocode-core/src/mono/browser/sites/adapters/` for
 `reddit`, `wikipedia`, `stackoverflow`, `npm`, `pypi`, `crates`, `lobsters`, `devto`, `bluesky` and
-`v2ex`, and for RubyGems, Packagist, NuGet, Homebrew, Docker Hub, the Go module proxy, Maven Central, OSV, endoflife.date, Flathub and Hugging Face; Wikidata, the Free Dictionary API, MDN, OpenAlex, Semantic Scholar, the Internet Archive, TVmaze, wttr.in, Lichess, Steam and Apple Podcasts, and the browser reads for X, LinkedIn, Facebook, Instagram and Reddit (signed-in views),
+`v2ex`, and for RubyGems, Packagist, NuGet, Homebrew, Docker Hub, the Go module proxy, Maven Central, OSV, endoflife.date, Flathub and Hugging Face; Wikidata, the Free Dictionary API, MDN, OpenAlex, Semantic Scholar, the Internet Archive, TVmaze, wttr.in, Lichess, Steam and Apple Podcasts, and the browser reads for X, LinkedIn, Facebook, Instagram and Reddit (signed-in views); Gmail, YouTube (signed-in views), Medium, Substack, Upwork, Indeed and Product Hunt,
 were written with knowledge of the endpoints, pages, parameters and field choices used by the two
 projects below. The files are original TOML (the adapter format of `docs/browser/site-read.md`);
 no source code of these projects is included or linked. This notice names them as a courtesy and

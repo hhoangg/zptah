@@ -1,0 +1,35 @@
+schema = 1
+command = "producthunt.browse"
+version = "1.0.0"
+summary = "Best Product Hunt products of one category (name, tagline, reviews)"
+origins = ["www.producthunt.com"]
+login = "none"
+channel = ["browser"]
+required = ["name", "tagline"]
+
+[limit]
+default = 20
+max = 50
+
+[args.category]
+type = "string"
+pattern = '[a-z0-9][a-z0-9-]{1,59}'
+description = "Category slug, for example developer-tools or ai-agents"
+
+[browser]
+open = "https://www.producthunt.com/categories/{category}"
+read = "snapshot"
+pattern = '(?m)^[ \t]*- link "(?P<name>[^"\n]+?)(?: (?:Featured|Launched this (?:day|week|month|year)))*" \[ref=e\d+\][^\n]*\n(?:[ \t]*- StaticText "(?:Featured|Launched this [a-z]+)"\n)*[ \t]*- StaticText "(?P<tagline>[^"\n]{8,})"\n(?:[^\n\[]*\n){0,4}?[ \t]*- link "(?P<reviews>[\d.,]+K?) reviews?" \[ref=e\d+\]'
+
+[fields]
+name = "string"
+tagline = "string"
+reviews = "int"
+
+[detect]
+waf = { text = ["Just a moment...", "Verify you are human by completing the action below", "Verifying you are human"] }
+
+[check]
+args = { category = "developer-tools" }
+min_count = 3
+required = ["name", "tagline"]

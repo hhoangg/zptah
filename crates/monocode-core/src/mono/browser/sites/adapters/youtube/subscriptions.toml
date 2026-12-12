@@ -1,0 +1,31 @@
+schema = 1
+command = "youtube.subscriptions"
+version = "1.0.0"
+summary = "The channels the signed-in user subscribes to (name, handle, subscribers), from /feed/channels"
+origins = ["www.youtube.com", "consent.youtube.com", "accounts.google.com"]
+login = "required"
+default_enabled = false
+channel = ["browser"]
+required = ["name", "handle"]
+
+[limit]
+default = 50
+max = 50
+
+[browser]
+open = "https://www.youtube.com/feed/channels"
+read = "snapshot"
+pattern = '(?m)^[ \t]*- (?:heading|link) "(?P<name>[^"\n]+)" \[[^\n]*\n(?:[ \t]*- (?:StaticText|link|button|generic|img|paragraph|text|time|group|listitem|list|cell|gridcell)[^\n]*\n){0,3}?[ \t]*- StaticText "(?P<handle>@[A-Za-z0-9._-]+)"\n(?:[ \t]*- (?:StaticText|link|button|generic|img|paragraph|text|time|group|listitem|list|cell|gridcell)[^\n]*\n){0,2}?[ \t]*- StaticText "(?P<subscribers>[\d.,]+[KMB]?) subscribers?"'
+
+[fields]
+name = "string"
+handle = "string"
+subscribers = "int"
+
+[detect]
+login_required = { text = ["to continue to YouTube", "Forgot email?", "Sign in to see updates from your favorite YouTube channels"] }
+waf = { text = ["Before you continue to YouTube", "Our systems have detected unusual traffic"] }
+
+[check]
+min_count = 3
+required = ["name", "handle"]
