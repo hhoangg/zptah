@@ -1,0 +1,49 @@
+name: ios-core
+
+# The Rust core of the iOS app (ios/core): fmt, clippy -D warnings and tests on Linux. The Swift app and the
+# Apple-target builds need Xcode and run on the maintainer's Mac only (no macOS runners); see ios/README.md.
+# The tests read web/protocol/methods.json, web/protocol/vectors.json and the Noise vectors of the PWA, so a
+# protocol change re-runs them.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "ios/core/**"
+      - "ios/scripts/test-core.sh"
+      - "web/protocol/methods.json"
+      - "web/protocol/vectors.json"
+      - "web/app/src/link/fixtures/**"
+      - ".github/workflows/ios-core.yml"
+  pull_request:
+    paths:
+      - "ios/core/**"
+      - "ios/scripts/test-core.sh"
+      - "web/protocol/methods.json"
+      - "web/protocol/vectors.json"
+      - "web/app/src/link/fixtures/**"
+      - ".github/workflows/ios-core.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-core-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core:
+    name: iOS core (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ios/core
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: ios/scripts/test-core.sh
