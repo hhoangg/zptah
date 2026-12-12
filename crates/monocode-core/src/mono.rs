@@ -490,6 +490,17 @@ impl Roster {
     pub fn of_session(&self, id: i64) -> Option<&Mono> {
         self.monos.iter().find(|m| m.session_id == Some(id))
     }
+    /// The Mono that owns `id`: a Single Mono's own session first, then a thread session through
+    /// `thread_mono`, which maps a session to its Mono id (the caller passes its in-memory map
+    /// first and the `mono_threads.session_id` index second).
+    pub fn of_thread_session(
+        &self,
+        id: i64,
+        thread_mono: impl Fn(i64) -> Option<String>,
+    ) -> Option<&Mono> {
+        self.of_session(id)
+            .or_else(|| thread_mono(id).and_then(|mono| self.get(&mono)))
+    }
     pub fn reorder(&mut self, ids: &[String]) {
         let mut seen = HashSet::new();
         let ordered: Vec<_> = ids

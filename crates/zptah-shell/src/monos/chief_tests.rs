@@ -165,7 +165,7 @@ fn the_chief_chat_is_hidden_and_has_the_chief_role(cx: &mut TestAppContext) {
         assert_eq!(context.root, m.chief_root());
         assert_eq!(context.mono.id, core_chief::FILES_ID);
         assert_eq!(context.root.join("monos"), m.root);
-        assert!(m.chats.is_empty() || !m.chats.contains_key(core_chief::FILES_ID));
+        assert!(m.open_chat(core_chief::FILES_ID).is_none());
     });
 }
 
@@ -933,7 +933,7 @@ fn a_habit_or_workflow_report_posted_to_a_mono_carries_no_chief_header(cx: &mut 
     cx.run_until_parked();
     cx.update(|cx| {
         let m = s.manager.read(cx);
-        let rows = m.chats[&s.id].read(cx).mono_rows(cx).to_vec();
+        let rows = m.open_chat(&s.id).unwrap().read(cx).mono_rows(cx).to_vec();
         let text = rows
             .iter()
             .map(|r| r.text.as_str())

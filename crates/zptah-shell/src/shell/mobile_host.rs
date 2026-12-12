@@ -1273,8 +1273,7 @@ impl Shell {
         {
             let monos = monos.read(cx);
             let owner = monos
-                .roster
-                .of_session(session)
+                .mono_of_session(session)
                 .or_else(|| {
                     monos
                         .roster

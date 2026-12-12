@@ -1769,10 +1769,11 @@ impl Monos {
                     self.switch("mono-heartbeat",mono.heartbeat_minutes>0,false,|m,on|m.heartbeat_minutes=if on {heartbeat::DEFAULT_MINUTES} else {0},cx)))
                 .child(setting("After it has been quiet for",None,self.heartbeat_intervals(mono,cx))
                     .when(mono.heartbeat_minutes==0,|d|d.opacity(0.4)).border_t_1().border_color(content(0.04))))
-            .child(heading("Conversation",None))
+            // A Threads Mono has no reset: each thread is compacted instead (5.4).
+            .when(mono.chat_type==ChatType::Single,|d|d.child(heading("Conversation",None))
             .child(card().child(setting("Reset conversation",Some("Clear all messages and start fresh. Its soul, memory and habits stay."),
                 div().id("mono-reset").role(Role::Button).aria_label("Reset").flex().items_center().px_3().py_1p5().rounded_md().text_size(px(12.)).border_1().border_color(content(0.04)).text_color(rgb(0xff6467)).hover(|s|s.bg(rgb(0xfb2c36).opacity(0.1))).child("Reset")
-                    .on_click(cx.listener(move |this,_,w,cx|this.request_reset(&reset,w,cx))).into_any_element())))
+                    .on_click(cx.listener(move |this,_,w,cx|this.request_reset(&reset,w,cx))).into_any_element()))))
             .into_any_element()
     }
     fn heartbeat_intervals(&self, mono: &Mono, cx: &mut Context<Self>) -> AnyElement {

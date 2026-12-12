@@ -54,6 +54,7 @@ impl Monos {
             .monos
             .iter()
             .find(|m| m.session_id == Some(id) || m.habit_sessions.contains(&id))
+            .or_else(|| self.mono_of_session(id))
     }
     pub fn active_notification_session(&self, cx: &App) -> Option<i64> {
         if self.settings.is_some() {
@@ -79,7 +80,7 @@ impl Monos {
         if !self.prefs.monos {
             return false;
         }
-        let Some(mono) = self.roster.of_session(id).map(|mono| mono.id.clone()) else {
+        let Some(mono) = self.mono_of_session(id).map(|mono| mono.id.clone()) else {
             return false;
         };
         self.settings = None;

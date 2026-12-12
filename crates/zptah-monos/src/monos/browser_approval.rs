@@ -113,6 +113,11 @@ pub(super) struct ApprovalUi {
 }
 
 impl ApprovalUi {
+    /// A conversation went: its last pushed surface key goes too.
+    pub(super) fn forget_session(&mut self, session: i64) {
+        let suffix = format!(":{session}");
+        self.keys.retain(|slot, _| !slot.ends_with(&suffix));
+    }
     pub(super) fn new() -> Self {
         let (wake, wake_rx) = async_channel::unbounded();
         Self {
@@ -288,65 +293,100 @@ impl Monos {
                 mono_label: label,
                 changed_lines,
             });
-        let conversation = self.chats.get(mono_id).map(|chat| chat.read(cx).summary.id);
-        let surface = Surface {
-            cards: queue.pending(),
-            notices: queue.notices(),
-            working: uses && conversation.is_some_and(|id| self.browser_ui.ops.browser_working(id)),
-            review,
-            ardia_running: uses && self.browser_ui.ops.ardia_owned(),
-        };
-        let key = format!(
-            "{:?}|{:?}|{}|{:?}|{}",
-            surface.cards.iter().map(|c| &c.id).collect::<Vec<_>>(),
-            surface.notices.iter().map(|n| &n.id).collect::<Vec<_>>(),
-            surface.working,
-            surface.review,
-            surface.ardia_running
-        );
-        let changed = self.browser_ui.approval.keys.get(mono_id) != Some(&key);
-        let counting = !surface.cards.is_empty();
-        self.browser_ui
-            .approval
-            .keys
-            .insert(mono_id.to_owned(), key);
-        if let Some(chat) = self.chats.get(mono_id).cloned()
-            && (changed || counting)
-        {
-            chat.update(cx, |chat, cx| chat.set_browser_surface(surface, cx));
-            // The countdown only repaints; the notification layer hears about real changes.
-            if changed {
-                cx.emit(NotificationChanged);
+        // Each thread of the Mono gets its own surface: the cards of its own conversation, the
+        // Mono's notices and review, and its own "Working in Ardia" row (9.3).
+        let cards = queue.pending();
+        let notices = queue.notices();
+        let views = self.views_of(mono_id);
+        let known: Vec<i64> = views.iter().map(|(session, _)| *session).collect();
+        let permanent = self
+            .roster
+            .get(mono_id)
+            .filter(|m| m.chat_type == ChatType::Single)
+            .and_then(|m| m.session_id);
+        for (session, chat) in views {
+            let surface = Surface {
+                // A card of a session that is no thread of this Mono (a habit, heartbeat or plan
+                // run asking through the Mono's queue) shows in a Single Mono's one chat, as it
+                // always did; a Threads Mono has no place for it yet.
+                cards: cards
+                    .iter()
+                    .filter(|card| {
+                        card.session_id == session
+                            || (permanent == Some(session) && !known.contains(&card.session_id))
+                    })
+                    .cloned()
+                    .collect(),
+                notices: notices.clone(),
+                working: uses && self.browser_ui.ops.browser_working(session),
+                review: review.clone(),
+                ardia_running: uses && self.browser_ui.ops.ardia_owned(),
+            };
+            let key = format!(
+                "{:?}|{:?}|{}|{:?}|{}",
+                surface.cards.iter().map(|c| &c.id).collect::<Vec<_>>(),
+                surface.notices.iter().map(|n| &n.id).collect::<Vec<_>>(),
+                surface.working,
+                surface.review,
+                surface.ardia_running
+            );
+            let slot = format!("{mono_id}:{session}");
+            let changed = self.browser_ui.approval.keys.get(&slot) != Some(&key);
+            let counting = !surface.cards.is_empty();
+            self.browser_ui.approval.keys.insert(slot, key);
+            if changed || counting {
+                chat.update(cx, |chat, cx| chat.set_browser_surface(surface, cx));
+                // The countdown only repaints; the notification layer hears about real changes.
+                if changed {
+                    cx.emit(NotificationChanged);
+                }
             }
-        }
-        if changed && self.settings == Some(SettingsSection::Browser) {
-            self.browser_approval_page_refresh(cx);
+            if changed && self.settings == Some(SettingsSection::Browser) {
+                self.browser_approval_page_refresh(cx);
+            }
         }
     }
 
-    /// A conversation was created: it learns its Mono and what is already waiting.
+    /// A conversation was created: it learns its Mono and what is already waiting. The
+    /// subscriptions belong to the thread's view.
     pub(super) fn browser_approval_attach(
         &mut self,
         mono_id: &str,
+        session: i64,
         chat: &Entity<Conversation>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Vec<gpui::Subscription> {
         chat.update(cx, |chat, _| chat.set_browser_mono(mono_id));
         let source = mono_id.to_owned();
-        self.observations.push(
-            cx.subscribe(chat, move |this, _, event: &BrowserAction, cx| {
-                this.browser_action(&source, *event, cx)
-            }),
-        );
-        self.browser_ui.approval.keys.remove(mono_id);
+        let subscription = cx.subscribe(chat, move |this, _, event: &BrowserAction, cx| {
+            this.browser_action_in(&source, Some(session), *event, cx)
+        });
+        self.browser_ui
+            .approval
+            .keys
+            .remove(&format!("{mono_id}:{session}"));
+        vec![subscription]
     }
 
     /// Stop, Quit, Confirm or Keep from a conversation's surface.
     pub fn browser_action(&mut self, mono_id: &str, event: BrowserAction, cx: &mut Context<Self>) {
+        let session = self
+            .single_chat(mono_id)
+            .map(|chat| chat.read(cx).summary.id);
+        self.browser_action_in(mono_id, session, event, cx);
+    }
+
+    /// [`Self::browser_action`] from the thread whose conversation is `session`.
+    pub fn browser_action_in(
+        &mut self,
+        mono_id: &str,
+        session: Option<i64>,
+        event: BrowserAction,
+        cx: &mut Context<Self>,
+    ) {
         match event {
             BrowserAction::StopBrowser => {
-                let conversation = self.chats.get(mono_id).map(|chat| chat.read(cx).summary.id);
-                if let Some(conversation) = conversation {
+                if let Some(conversation) = session {
                     // Non-blocking: the process is killed and the holds are released on a thread.
                     self.browser_ui.ops.stop_browser(mono_id, conversation);
                 }

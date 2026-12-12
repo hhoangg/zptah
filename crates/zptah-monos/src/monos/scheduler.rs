@@ -1430,8 +1430,8 @@ impl Monos {
             .monos
             .iter()
             .filter(|m| m.heartbeat_minutes > 0 && m.session_id.is_some() && m.outbox.is_empty())
-            .filter(|m| !self.chats.get(&m.id).is_some_and(|v| v.read(cx).busy))
-            .filter(|m| !self.inflight.contains_key(&m.id))
+            .filter(|m| !self.mono_busy(&m.id, cx))
+            .filter(|m| self.mono_inflight(&m.id).is_none())
             .map(|m| HeartbeatCandidate {
                 mono: m.clone(),
                 skip: skip.clone(),
@@ -1672,13 +1672,11 @@ impl Monos {
         };
         self.ensure_chat(id, cx);
         let mut inherited = self
-            .chats
-            .get(id)
+            .single_chat(id)
             .map(|v| v.read(cx).settings.clone())
             .unwrap_or_default();
         let provider = self
-            .chats
-            .get(id)
+            .single_chat(id)
             .map(|v| v.read(cx).summary.provider.clone())
             .unwrap_or_else(|| "codex".into());
         let store = self.store.clone();

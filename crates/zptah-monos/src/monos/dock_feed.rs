@@ -5,6 +5,7 @@ use crate::agent_dock::model::{SeatId, SeatInput};
 use crate::agent_dock::settings::DockPrefs;
 use crate::agent_dock::status::SeatFlags;
 use gpui::{App, Context};
+use monocode_core::mono::ChatType;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// What the sessions a Mono started tell the dock: which Monos have one that
@@ -105,9 +106,15 @@ impl Monos {
     pub(crate) fn dock_chats(
         &self,
     ) -> Vec<(String, gpui::Entity<crate::conversation::Conversation>)> {
-        self.chats
+        self.threads
+            .live
             .iter()
-            .map(|(id, chat)| (id.clone(), chat.clone()))
+            .filter_map(|(session, live)| {
+                Some((
+                    format!("{}:{session}", live.mono),
+                    self.chats.get(session)?.clone(),
+                ))
+            })
             .chain(
                 self.chief_chat()
                     .map(|c| (super::CHIEF_ID.to_string(), c.clone())),
@@ -157,28 +164,43 @@ impl Monos {
             .monos
             .iter()
             .map(|mono| {
-                let chat = self.chats.get(&mono.id).map(|c| c.read(cx));
-                let active = self.active.as_deref() == Some(&mono.id);
-                // Like the rail: an open Mono has already been seen.
-                let unread = if active {
-                    0
+                // One reading for both chat types (V3): a Single Mono's numbers are its
+                // permanent thread's, as they always were; a Threads Mono's come from all of its
+                // threads (10.6).
+                let summary = self.mono_summary(mono, cx);
+                let threads_mono = mono.chat_type == ChatType::Threads;
+                let chat = self.single_chat(&mono.id).map(|c| c.read(cx));
+                let unread = summary.unread;
+                let views = self.views_of(&mono.id);
+                let working = if threads_mono {
+                    summary.running > 0
                 } else {
-                    self.chats
-                        .get(&mono.id)
-                        .map(|v| {
-                            v.read(cx)
-                                .mono_rows(cx)
-                                .iter()
-                                .skip(mono.seen_rows)
-                                .filter(|r| {
-                                    r.role == "assistant" && r.first && !r.text.trim().is_empty()
-                                })
-                                .count()
-                        })
-                        .unwrap_or(0)
+                    chat.is_some_and(|c| c.responding())
                 };
-                let working = chat.is_some_and(|c| c.responding());
-                let usage_limit = chat.is_some_and(|c| c.mono_usage_limited());
+                let usage_limit = if threads_mono {
+                    views.iter().any(|(_, v)| v.read(cx).mono_usage_limited())
+                } else {
+                    chat.is_some_and(|c| c.mono_usage_limited())
+                };
+                let mut failed_launches = self
+                    .dock_launch
+                    .failed
+                    .get(&mono.id)
+                    .cloned()
+                    .unwrap_or_default();
+                if threads_mono {
+                    // A thread whose latest turn failed is a failure the user has not seen
+                    // until the dock is acknowledged (the ids work like failed launches).
+                    failed_launches.extend(self.failed_thread_ids(&mono.id));
+                }
+                let (last_turn, turns_done) = if threads_mono {
+                    (None, 0)
+                } else {
+                    (
+                        chat.and_then(|c| c.dock_last_turn()),
+                        chat.map_or(0, |c| c.dock_turns_done()),
+                    )
+                };
                 SeatSnapshot {
                     input: SeatInput {
                         id: SeatId::Mono(mono.id.clone()),
@@ -188,8 +210,11 @@ impl Monos {
                         flags: SeatFlags {
                             // An approval or question in its own chat, or a session
                             // it started that waits for an answer.
-                            waiting: chat.is_some_and(|c| c.needs_approval())
-                                || self.dock_launch.waiting.contains(&mono.id),
+                            waiting: if threads_mono {
+                                summary.needs_input > 0
+                            } else {
+                                chat.is_some_and(|c| c.needs_approval())
+                            } || self.dock_launch.waiting.contains(&mono.id),
                             failed: false,
                             limit: usage_limit,
                             working,
@@ -206,14 +231,9 @@ impl Monos {
                         .collect(),
                     working,
                     usage_limit,
-                    last_turn: chat.and_then(|c| c.dock_last_turn()),
-                    turns_done: chat.map_or(0, |c| c.dock_turns_done()),
-                    failed_launches: self
-                        .dock_launch
-                        .failed
-                        .get(&mono.id)
-                        .cloned()
-                        .unwrap_or_default(),
+                    last_turn,
+                    turns_done,
+                    failed_launches,
                 }
             })
             .collect();

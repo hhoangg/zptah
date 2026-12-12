@@ -397,7 +397,7 @@ fn a_relayed_command_reads_as_from_you_via_the_chief_in_the_monos_chat(cx: &mut 
         let p = proposal(&w, &id, cx);
         core_chief::command_text(&p)
     };
-    let chat = cx.update(|cx| w.manager.read(cx).chats["mono-one"].clone());
+    let chat = cx.update(|cx| w.manager.read(cx).open_chat("mono-one").unwrap());
     chat.update(cx, |v, cx| v.load(cx));
     cx.run_until_parked();
     chat.update(cx, |v, cx| {

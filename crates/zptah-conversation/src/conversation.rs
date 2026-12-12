@@ -308,6 +308,10 @@ pub struct Conversation {
     /// A test that only counts sends: no provider is started after the prompt is recorded.
     #[cfg(any(test, feature = "test-support"))]
     pub(super) hold_launches: bool,
+    /// With `hold_launches`: the recorded send counts as a turn that is running, as a real launch
+    /// does, so the same message is not sent again until the test ends the turn.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) hold_running: bool,
     /// For each run that started, whether it was marked no-wake.
     #[cfg(any(test, feature = "test-support"))]
     pub(super) launched_no_wake: Vec<bool>,
@@ -833,6 +837,8 @@ impl Conversation {
             launched: Vec::new(),
             #[cfg(any(test, feature = "test-support"))]
             hold_launches: false,
+            #[cfg(any(test, feature = "test-support"))]
+            hold_running: false,
             #[cfg(any(test, feature = "test-support"))]
             launched_no_wake: Vec::new(),
             #[cfg(any(test, feature = "test-support"))]
@@ -1414,6 +1420,10 @@ impl Conversation {
         self.launched.push(prompt.clone());
         #[cfg(any(test, feature = "test-support"))]
         if self.hold_launches {
+            if self.hold_running {
+                self.busy = true;
+                cx.notify();
+            }
             return;
         }
         if self.stopping && self.is_remote() {

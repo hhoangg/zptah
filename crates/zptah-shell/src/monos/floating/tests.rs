@@ -43,7 +43,7 @@ pub(crate) fn mono_with_history(
     cx.run_until_parked();
     cx.update(|cx| {
         manager.update(cx, |m, _| {
-            m.chats.remove(&id);
+            m.drop_chat_for_test(&id);
         })
     });
     let session = {

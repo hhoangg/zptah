@@ -141,7 +141,7 @@ fn a_turn_started_by_a_peer_message_cannot_go_past_the_hop_limit(cx: &mut TestAp
                 depth: mono::peers::MAX_DEPTH,
                 notify_on_reply: false,
             });
-        m.inflight.insert(
+        m.set_inflight_for_test(
             sender.clone(),
             Message {
                 thread: None,
@@ -200,7 +200,7 @@ fn add_live_peer(s: &super::tests::Setup, cx: &mut TestAppContext) -> String {
             .id
             .clone();
         m.roster.get_mut(&id).unwrap().name = "MonoXiaoyue".into();
-        m.chats[&id].update(cx, |chat, _| {
+        m.open_chat(&id).unwrap().update(cx, |chat, _| {
             chat.settings.usage_limit = Some(Default::default());
         });
         id
@@ -225,7 +225,7 @@ fn deliver(s: &super::tests::Setup, peer: &str, cx: &mut TestAppContext) -> Stri
         let target = m.roster.get_mut(peer).unwrap();
         let at = target.outbox.iter().position(|q| q.id == id).unwrap();
         let message = target.outbox.remove(at);
-        m.inflight.insert(peer.to_owned(), message);
+        m.set_inflight_for_test(peer, message);
     });
     id
 }
@@ -233,7 +233,7 @@ fn deliver(s: &super::tests::Setup, peer: &str, cx: &mut TestAppContext) -> Stri
 /// Ends the target's turn with `status` through the chat's own change notification.
 fn end_turn(s: &super::tests::Setup, peer: &str, status: &str, cx: &mut TestAppContext) {
     s.manager.update(cx, |m, cx| {
-        m.chats[peer].update(cx, |v, _| {
+        m.open_chat(peer).unwrap().update(cx, |v, _| {
             v.set_busy_for_test(false);
             v.set_status_for_test(status);
         });
@@ -248,7 +248,7 @@ fn a_finished_turn_replies_to_the_sender_through_chat_changed(cx: &mut TestAppCo
     let id = deliver(&s, &peer, cx);
     end_turn(&s, &peer, "Ready", cx);
     s.manager.update(cx, |m, _| {
-        assert!(!m.inflight.contains_key(&peer));
+        assert!(!m.mono_inflight(&peer).is_some());
         assert!(m.roster.get(&peer).unwrap().peer_inbox.is_empty());
         let reply = m.roster.get(&s.id).unwrap().outbox.last().unwrap();
         assert!(reply.text.starts_with(mono::peers::REPLY_HEADER), "{id}");
@@ -305,7 +305,7 @@ fn a_failed_turn_keeps_waiting_and_the_retry_replies(cx: &mut TestAppContext) {
     s.manager.update(cx, |m, _| {
         let target = m.roster.get_mut(&peer).unwrap();
         let message = target.outbox.remove(0);
-        m.inflight.insert(peer.clone(), message);
+        m.set_inflight_for_test(peer.clone(), message);
     });
     end_turn(&s, &peer, "Ready", cx);
     s.manager.update(cx, |m, _| {
@@ -322,7 +322,7 @@ fn a_failed_turn_whose_message_is_still_queued_keeps_its_id(cx: &mut TestAppCont
     let id = deliver(&s, &peer, cx);
     // The message is queued again (a retry in flight) before the failed turn ends.
     s.manager.update(cx, |m, _| {
-        let message = m.inflight[&peer].clone();
+        let message = m.mono_inflight(&peer).unwrap().clone();
         m.roster.get_mut(&peer).unwrap().outbox.push(message);
     });
     end_turn(&s, &peer, "Error: the provider failed", cx);
@@ -343,7 +343,7 @@ fn a_turn_without_a_peer_entry_routes_nothing(cx: &mut TestAppContext) {
         .manager
         .update(cx, |m, _| m.roster.get(&s.id).unwrap().outbox.len());
     s.manager.update(cx, |m, _| {
-        m.inflight.insert(
+        m.set_inflight_for_test(
             peer.clone(),
             Message {
                 thread: None,

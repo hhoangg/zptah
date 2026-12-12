@@ -14,8 +14,13 @@ impl Monos {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<Conversation>> {
-        let id = self.roster.of_session(session)?.id.clone();
+        let id = self.mono_of_session(session)?.id.clone();
         self.open(&id, window, cx);
-        self.chats.get(&id).cloned()
+        // A thread's own session is shown by its thread page (a Threads surface); until then it
+        // is the view the Mono has loaded for it.
+        self.chats
+            .get(&session)
+            .cloned()
+            .or_else(|| self.single_chat(&id).cloned())
     }
 }

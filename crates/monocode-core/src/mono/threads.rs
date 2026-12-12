@@ -2,10 +2,17 @@
 //! text search and the migration that gives each Single Mono its permanent thread (spec 5.3).
 //!
 //! Only the index lives here. Transcripts stay in the session storage. Every function takes a
-//! plain connection and an injected `now_ms`, so the module has no clock and no global state.
+//! plain connection and an injected `now_ms`, so the module has no clock. The only process state is the set of databases whose schema is
+//! ensured and the once-only log of claimed sessions.
 use super::{ChatType, Mono};
 use rusqlite::{params, params_from_iter, types::Value, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+mod target;
+pub use target::{resolve_target, RouteEvent, Target};
 
 /// Rows per page of the channel (13.2).
 pub const PAGE_SIZE: usize = 100;
@@ -258,10 +265,10 @@ pub fn ensure_schema(conn: &Connection) -> Result<(), String> {
     sql(conn.execute_batch(MONO_THREADS_TABLE))
 }
 
-/// The one INSERT of a thread row. `verb` is `INSERT` or `INSERT OR IGNORE`.
-fn insert_row(conn: &Connection, verb: &str, t: &MonoThread) -> Result<usize, String> {
+/// The one INSERT of a thread row.
+fn insert_row(conn: &Connection, t: &MonoThread) -> Result<usize, String> {
     sql(conn.execute(
-        &format!("{verb} INTO mono_threads({COLUMNS}) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)"),
+        &format!("INSERT INTO mono_threads({COLUMNS}) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)"),
         params![
             t.id,
             t.mono_id,
@@ -282,7 +289,7 @@ fn insert_row(conn: &Connection, verb: &str, t: &MonoThread) -> Result<usize, St
 }
 
 pub fn insert(conn: &Connection, t: &MonoThread) -> Result<(), String> {
-    insert_row(conn, "INSERT", t).map(|_| ())
+    insert_row(conn, t).map(|_| ())
 }
 
 pub fn get(conn: &Connection, id: &str) -> Result<Option<MonoThread>, String> {
@@ -293,6 +300,18 @@ pub fn get(conn: &Connection, id: &str) -> Result<Option<MonoThread>, String> {
             from_row,
         )
         .optional())
+}
+
+/// The Mono that owns `session`, whether it is a Single Mono's own session or the session of one
+/// of its threads (looked up through the unique `session_id` index).
+pub fn mono_of_thread_session<'a>(
+    conn: &Connection,
+    roster: &'a super::Roster,
+    session: i64,
+) -> Option<&'a Mono> {
+    roster.of_thread_session(session, |id| {
+        by_session(conn, id).ok().flatten().map(|t| t.mono_id)
+    })
 }
 
 /// The thread that owns `session`, through the unique `session_id` index.
@@ -367,6 +386,59 @@ pub fn set_session(conn: &Connection, id: &str, session: Option<i64>) -> Result<
         params![id, session],
     ))
     .map(|n| n > 0)
+}
+
+/// The live state of a thread that has a session, written by session id (the unique index), so the
+/// writer needs neither the thread id nor a read first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveState {
+    pub session: i64,
+    pub status: ThreadStatus,
+    pub unread: bool,
+    pub seen_rows: u64,
+    pub reply_count: u64,
+    /// New activity at this time (a reply or a status change); `None` keeps `last_activity_at`.
+    pub activity_at: Option<u64>,
+}
+
+/// Writes a [`LiveState`] to the row that owns its session. False when no row owns it.
+pub fn apply_live(conn: &Connection, live: &LiveState) -> Result<bool, String> {
+    sql(conn.execute(
+        "UPDATE mono_threads SET status=?2, unread=?3, seen_rows=?4, reply_count=?5,
+         last_activity_at=COALESCE(?6, last_activity_at) WHERE session_id=?1",
+        params![
+            live.session,
+            live.status.as_str(),
+            live.unread as i64,
+            int(live.seen_rows),
+            int(live.reply_count),
+            live.activity_at.map(int),
+        ],
+    ))
+    .map(|n| n > 0)
+}
+
+/// Deletes every row of a Mono (it was deleted) and returns the sessions they owned.
+pub fn delete_mono_rows(conn: &Connection, mono_id: &str) -> Result<Vec<i64>, String> {
+    let mut stmt = sql(conn.prepare(
+        "SELECT session_id FROM mono_threads WHERE mono_id=?1 AND session_id IS NOT NULL",
+    ))?;
+    let sessions = sql(stmt.query_map([mono_id], |row| row.get::<_, i64>(0)))?
+        .collect::<rusqlite::Result<Vec<_>>>();
+    let sessions = sql(sessions)?;
+    drop(stmt);
+    sql(conn.execute("DELETE FROM mono_threads WHERE mono_id=?1", [mono_id]))?;
+    Ok(sessions)
+}
+
+/// The sessions of every thread of a Mono.
+pub fn sessions_of(conn: &Connection, mono_id: &str) -> Result<Vec<i64>, String> {
+    let mut stmt = sql(conn.prepare(
+        "SELECT session_id FROM mono_threads WHERE mono_id=?1 AND session_id IS NOT NULL",
+    ))?;
+    let rows = sql(stmt.query_map([mono_id], |row| row.get::<_, i64>(0)))?
+        .collect::<rusqlite::Result<Vec<_>>>();
+    sql(rows)
 }
 
 pub fn set_excerpt(conn: &Connection, id: &str, text: &str) -> Result<bool, String> {
@@ -540,6 +612,24 @@ pub fn single_of(conn: &Connection, mono_id: &str) -> Result<Option<MonoThread>,
         .optional())
 }
 
+/// Logs a claimed session once per (Mono, session) per process, not on every roster save.
+fn log_claimed_once(mono_id: &str, session: i64, without_session: bool) {
+    static SEEN: Mutex<Option<HashSet<(String, i64)>>> = Mutex::new(None);
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if !seen
+        .get_or_insert_with(HashSet::new)
+        .insert((mono_id.to_owned(), session))
+    {
+        return;
+    }
+    let tail = if without_session {
+        "; creating its single row without a session"
+    } else {
+        ""
+    };
+    eprintln!("mono threads: session {session} of Mono {mono_id} belongs to another row{tail}");
+}
+
 /// Gives a Single Mono its permanent thread when it has none (5.3 step 3): `session_id` and
 /// `seen_rows` come from the Mono, status `done`. Idempotent, and a Threads Mono gets nothing.
 /// When the Mono's session is already claimed by another row, the new row gets no session and
@@ -554,10 +644,7 @@ pub fn ensure_single(conn: &Connection, mono: &Mono, now_ms: u64) -> Result<bool
         if existing.session_id != mono.session_id {
             if let Some(session) = mono.session_id {
                 if by_session(conn, session)?.is_some_and(|owner| owner.id != existing.id) {
-                    eprintln!(
-                        "mono threads: session {session} of Mono {} belongs to another row",
-                        mono.id
-                    );
+                    log_claimed_once(&mono.id, session, false);
                     return Ok(false);
                 }
             }
@@ -579,27 +666,42 @@ pub fn ensure_single(conn: &Connection, mono: &Mono, now_ms: u64) -> Result<bool
     row.seen_rows = mono.seen_rows as u64;
     row.session_id = match mono.session_id {
         Some(session) if by_session(conn, session)?.is_some() => {
-            eprintln!(
-                "mono threads: session {session} of Mono {} belongs to another row; \
-                 creating its single row without a session",
-                mono.id
-            );
+            log_claimed_once(&mono.id, session, true);
             None
         }
         other => other,
     };
-    insert_row(conn, "INSERT", &row).map(|_| true)
+    insert_row(conn, &row).map(|_| true)
 }
 
 /// Opens the database the store keeps its app tables in, creating nothing when it has none
 /// (an in-memory store).
 pub fn open(store: &crate::store::Store) -> Option<Connection> {
+    open_at(store).map(|(conn, _)| conn)
+}
+
+pub fn open_at(store: &crate::store::Store) -> Option<(Connection, PathBuf)> {
     let dir = store.data_dir()?;
     let database = crate::accounts::database_for(dir)?;
     let conn =
         Connection::open_with_flags(&database, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE).ok()?;
     conn.busy_timeout(std::time::Duration::from_secs(5)).ok()?;
-    Some(conn)
+    Some((conn, database))
+}
+
+/// Databases whose schema this process already ensured (by path), so a roster save does not run
+/// the DDL batch again.
+static SCHEMA_READY: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
+
+pub fn ensure_schema_once(conn: &Connection, database: PathBuf) -> Result<(), String> {
+    let mut ready = SCHEMA_READY.lock().unwrap_or_else(|e| e.into_inner());
+    let ready = ready.get_or_insert_with(HashSet::new);
+    if ready.contains(&database) {
+        return Ok(());
+    }
+    ensure_schema(conn)?;
+    ready.insert(database);
+    Ok(())
 }
 
 /// Keeps every Single Mono's permanent row in step with `Mono.session_id` (5.1): called in the
@@ -609,10 +711,10 @@ pub fn sync_singles(
     monos: &[Mono],
     now_ms: u64,
 ) -> Result<(), String> {
-    let Some(conn) = open(store) else {
+    let Some((conn, database)) = open_at(store) else {
         return Ok(());
     };
-    ensure_schema(&conn)?;
+    ensure_schema_once(&conn, database)?;
     for mono in monos {
         ensure_single(&conn, mono, now_ms)?;
     }
@@ -622,10 +724,10 @@ pub fn sync_singles(
 /// The startup path (called by `Roster::load`): `running` rows become `done` and each Single Mono
 /// gets its permanent thread. Failures are logged and never block a start.
 pub(crate) fn startup(store: &crate::store::Store, monos: &[Mono], now_ms: u64) {
-    let Some(conn) = open(store) else {
+    let Some((conn, database)) = open_at(store) else {
         return;
     };
-    if let Err(e) = ensure_schema(&conn) {
+    if let Err(e) = ensure_schema_once(&conn, database) {
         eprintln!("mono threads: cannot create the schema: {e}");
         return;
     }
