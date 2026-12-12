@@ -86,12 +86,22 @@ pub fn finish_copy(
     files::write_new_mono(root, &clone.id, &copied)?;
     if let Some(browser) = browser {
         if let Err(error) = browser.copy_rules(source_id, &clone.id) {
-            let _ = browser.delete_mono(&clone.id);
-            let _ = std::fs::remove_dir_all(root.join(&clone.id));
+            discard(root, Some(browser), &clone.id);
             return Err(error);
         }
     }
     Ok(())
+}
+
+/// Removes what a finished [`finish_copy`] left for a clone that will not be added to the roster:
+/// its folder and its browser rules row.
+pub fn discard(root: &Path, browser: Option<&MonoBrowserStore>, clone_id: &str) {
+    if let Some(browser) = browser {
+        let _ = browser.delete_mono(clone_id);
+    }
+    if files::valid_id(clone_id) {
+        let _ = std::fs::remove_dir_all(root.join(clone_id));
+    }
 }
 
 /// [`start_read`] and [`finish_copy`] in one call: blocks on the source's update queue, so call
@@ -121,7 +131,11 @@ pub fn stored_defaults(store: &crate::store::Store, session: i64) -> Option<Chat
 
 impl Roster {
     /// Appends a prepared clone at the end of the roster, after its files were copied.
-    pub fn add_clone(&mut self, clone: Mono) -> &Mono {
+    pub fn add_clone(&mut self, mut clone: Mono) -> &Mono {
+        // Another Mono may have been added while the files were copied: pick the look now.
+        let (mascot, color) = self.fresh_look();
+        clone.mascot = mascot;
+        clone.color = color;
         self.monos.push(clone);
         self.monos.last().unwrap()
     }

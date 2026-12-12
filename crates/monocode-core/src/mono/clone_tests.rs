@@ -487,7 +487,7 @@ fn paused_copy_switches_off_every_entry_also_unreadable_ones() {
     let text = r#"[
       {"id":"x","name":"Newer","instructions":"i","schedule":{"kind":"future"},
        "enabled":true,"runs":[{"at":1}],"runningSince":5,"runRequested":true,
-       "lastRunAt":3,"lastOutcome":"posted","lastError":"e","nextRunAt":9}
+       "fromCard":"c","lastRunAt":3,"lastOutcome":"posted","lastError":"e","nextRunAt":9}
     ]"#;
     let out = habits::paused_copy(Some(text)).unwrap().unwrap();
     let values: Vec<serde_json::Value> = serde_json::from_str(&out).unwrap();
@@ -531,4 +531,61 @@ fn stored_defaults_read_the_saved_session_settings() {
         })
     );
     assert_eq!(stored_defaults(&store, 99_999), None);
+}
+
+#[test]
+fn a_failed_rules_copy_rolls_the_clone_back() {
+    let temp = temp();
+    let path = temp.path().join("browser.sqlite");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    // A rules table without the columns the copy needs makes the copy fail.
+    conn.execute_batch("CREATE TABLE mono_browser_rules(mono_id TEXT PRIMARY KEY, lines TEXT);")
+        .unwrap();
+    let store = MonoBrowserStore::at(path);
+    let mut roster = Roster::default();
+    let id = busy_source(&mut roster);
+    seed_files(temp.path(), &id);
+    let before = roster.monos.len();
+    let err = roster
+        .clone_mono(temp.path(), Some(&store), &id, "Copy", None)
+        .unwrap_err();
+    assert!(err.contains("browser rules"), "{err}");
+    assert_eq!(roster.monos.len(), before);
+    assert_eq!(
+        std::fs::read_dir(temp.path())
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().path().is_dir())
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn discard_removes_the_folder_and_the_rules_row() {
+    let temp = temp();
+    let store = browser_store(temp.path());
+    let mut roster = Roster::default();
+    let id = busy_source(&mut roster);
+    seed_files(temp.path(), &id);
+    store.confirm_rules(&id, &["ask: x".to_string()]).unwrap();
+    let clone = prepare(&roster, &id, "Copy", None).unwrap();
+    copy_files(temp.path(), Some(&store), &id, &clone).unwrap();
+    assert!(temp.path().join(&clone.id).is_dir());
+    assert!(store.confirmed_rules(&clone.id).is_some());
+    discard(temp.path(), Some(&store), &clone.id);
+    assert!(!temp.path().join(&clone.id).exists());
+    assert!(store.confirmed_rules(&clone.id).is_none());
+    assert!(store.confirmed_rules(&id).is_some());
+}
+
+#[test]
+fn add_clone_picks_the_look_at_add_time() {
+    let mut roster = Roster::default();
+    let id = busy_source(&mut roster);
+    let clone = prepare(&roster, &id, "Copy", None).unwrap();
+    roster.create(vec![]);
+    let (mascot, color) = roster.fresh_look();
+    assert_ne!(clone.mascot, mascot, "the prepared look is already taken");
+    let added = roster.add_clone(clone);
+    assert_eq!((added.mascot.clone(), added.color), (mascot, color));
 }

@@ -127,18 +127,27 @@ impl Monos {
                 return;
             }
         };
+        let root = self.root.clone();
+        let browser = match self.browser_store() {
+            Ok(browser) => browser,
+            Err(error) => return self.clone_failed(&name, &error, cx),
+        };
+        // Queued here, on the main thread, so the copy is ordered after the writes queued so far.
+        let read = match mono_clone::start_read(&root, &source) {
+            Ok(read) => read,
+            Err(error) => return self.clone_failed(&name, &error, cx),
+        };
         if let Some(d) = &mut self.clone_dialog {
             d.busy = true;
             d.error = None;
         }
-        let root = self.root.clone();
-        let browser = self.browser_store().ok();
         // A source whose chat is not loaded: its settings are read from the saved session.
         let stored_session = defaults_missing
             .then(|| self.roster.get(&source).and_then(|m| m.session_id))
             .flatten();
         let store = self.store.clone();
-        let copy_source = source.clone();
+        let (copy_root, copy_browser, copy_source) =
+            (root.clone(), browser.clone(), source.clone());
         let work = cx.background_executor().spawn(async move {
             let mut copy = clone;
             if let Some(session) = stored_session
@@ -147,30 +156,45 @@ impl Monos {
             {
                 copy.chat_defaults = Some(found);
             }
-            mono_clone::copy_files(&root, browser.as_ref(), &copy_source, &copy).map(|()| copy)
+            mono_clone::finish_copy(&copy_root, Some(&copy_browser), &copy_source, &copy, read)
+                .map(|()| copy)
         });
+        // The result is parked here, so a view that is gone by now still finds it to clean up.
+        let parked = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let slot = parked.clone();
         cx.spawn_in(window, async move |this, cx| {
             let result = work.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                let Some(dialog) = &mut this.clone_dialog else {
-                    return;
-                };
-                dialog.busy = false;
+            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+            let updated = this.update_in(cx, |this, window, cx| {
+                let result = parked.lock().unwrap_or_else(|e| e.into_inner()).take();
                 match result {
-                    Ok(clone) => {
+                    Some(Ok(clone)) => {
+                        // The dialog may be gone already: the copy is done, so the clone is kept.
                         let id = clone.id.clone();
                         this.roster.add_clone(clone);
                         this.clone_dialog = None;
                         this.show_new(&id, window, cx);
                     }
-                    Err(error) => {
-                        dialog.error = Some(failure(&name, &error));
-                        cx.notify();
-                    }
+                    Some(Err(error)) => this.clone_failed(&name, &error, cx),
+                    None => {}
                 }
             });
+            if updated.is_err()
+                && let Some(Ok(clone)) = parked.lock().unwrap_or_else(|e| e.into_inner()).take()
+            {
+                mono_clone::discard(&root, Some(&browser), &clone.id);
+            }
         })
         .detach();
+    }
+
+    /// Shows why the clone failed and lets the user try again.
+    fn clone_failed(&mut self, name: &str, error: &str, cx: &mut Context<Self>) {
+        if let Some(d) = &mut self.clone_dialog {
+            d.busy = false;
+            d.error = Some(failure(name, error));
+        }
+        cx.notify();
     }
 
     /// `window` is None where the sidebar paints it (no window at hand): no scrim then, as for the

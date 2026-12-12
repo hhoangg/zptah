@@ -545,6 +545,7 @@ pub fn paused_copy(text: Option<&str>) -> Result<Option<String>, String> {
         habit.last_outcome = None;
         habit.last_error = None;
         habit.next_run_at = 0;
+        habit.from_card = None;
     }
     let mut values = merge(entries, &habits)?;
     // Every entry, also one this app cannot read, is switched off with its run state removed.
@@ -559,6 +560,7 @@ pub fn paused_copy(text: Option<&str>) -> Result<Option<String>, String> {
                 "lastOutcome",
                 "lastError",
                 "nextRunAt",
+                "fromCard",
             ] {
                 object.remove(key);
             }

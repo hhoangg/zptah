@@ -1766,10 +1766,10 @@ impl Monos {
             .child(heading("Heartbeat",Some("When it has been quiet for a while, it looks over its recent work, sessions you left, your notes and inbox, and suggests what to do next. It never acts without asking.")))
             .child(card()
                 .child(switch_setting("Check in on its own","Quiet check-ins leave nothing behind; you only hear from it when it has an idea.",false,
-                    self.switch("mono-heartbeat",mono.heartbeat_minutes>0,false,|m,on|m.heartbeat_minutes=if on {heartbeat::DEFAULT_MINUTES} else {0},cx)))
+                    self.switch("mono-heartbeat",mono.heartbeat_minutes>0,false,|m,on|{m.heartbeat_minutes=if on {heartbeat::DEFAULT_MINUTES} else {0}; if on {m.heartbeat_paused=false;}},cx)))
                 .child(setting("After it has been quiet for",None,self.heartbeat_intervals(mono,cx))
                     .when(mono.heartbeat_minutes==0,|d|d.opacity(0.4)).border_t_1().border_color(content(0.04)))
-                .when(mono.heartbeat_paused,|d|d.child(setting("Paused",Some("Cloned Monos start with the heartbeat paused. Resume it when this Mono should check in."),
+                .when(mono.heartbeat_paused&&mono.heartbeat_minutes>0,|d|d.child(setting("Paused",Some("Cloned Monos start with the heartbeat paused. Resume it when this Mono should check in."),
                     div().id("mono-heartbeat-resume").debug_selector(||"mono-heartbeat-resume".into()).role(Role::Button).aria_label("Resume heartbeat").flex().items_center().px_3().py_1p5().rounded_md().text_size(px(12.)).border_1().border_color(content(0.1)).text_color(content(0.85)).hover(|s|s.bg(content(0.05))).child("Resume")
                         .on_click(cx.listener(|this,_,_,cx|this.resume_heartbeat(cx))).into_any_element())
                     .border_t_1().border_color(content(0.04)))))
@@ -1825,6 +1825,7 @@ impl Monos {
                             && m.heartbeat_minutes > 0
                         {
                             m.heartbeat_minutes = minutes;
+                            m.heartbeat_paused = false;
                             this.save(cx);
                             cx.notify();
                         }

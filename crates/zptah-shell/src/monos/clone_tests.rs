@@ -287,18 +287,113 @@ fn a_clone_of_a_mono_whose_chat_is_not_loaded_reads_the_saved_session(cx: &mut T
         .manager
         .read_with(visual, |m, _| m.roster.monos.last().unwrap().clone());
     assert_ne!(copy.id, id);
-    // The clone's chat may already have used and cleared its defaults.
-    let defaults = copy.chat_defaults.clone();
-    let session = copy.session_id.map(|session| {
-        let db = s.store.lock().unwrap();
+    // The chat of the clone is created once the page opened: its session carries the settings
+    // read from the source's saved session, and the defaults are used up.
+    assert_eq!(copy.chat_defaults, None);
+    let session = copy.session_id.expect("the clone's chat was created");
+    let db = s.store.lock().unwrap();
+    let got = (
+        db.mono_session(session).unwrap().unwrap().provider,
+        db.agent_settings(session).unwrap().unwrap().model,
+    );
+    assert_eq!(got, ("claude".to_string(), Some("model-x".to_string())));
+}
+
+#[gpui::test]
+fn a_finished_copy_is_kept_when_the_dialog_is_gone(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    prepare(&s, cx);
+    open(&s, cx);
+    let handle: gpui::AnyWindowHandle = s.window.into();
+    let before = s.manager.read_with(cx, |m, _| m.roster.monos.len());
+    handle
+        .update(cx, |_, w, cx| {
+            s.manager.update(cx, |m, cx| m.confirm_clone(w, cx))
+        })
+        .unwrap();
+    // The dialog disappears while the copy is still running.
+    s.manager.update(cx, |m, _| m.clone_dialog = None);
+    cx.run_until_parked();
+    let (count, last) = s.manager.read_with(cx, |m, _| {
         (
-            db.mono_session(session).unwrap().unwrap().provider,
-            db.agent_settings(session).unwrap().unwrap().model,
+            m.roster.monos.len(),
+            m.roster.monos.last().unwrap().id.clone(),
         )
     });
-    let got = defaults
-        .map(|d| (d.harness.unwrap(), d.model))
-        .or(session)
-        .expect("defaults or a session built from them");
-    assert_eq!(got, ("claude".to_string(), Some("model-x".to_string())));
+    assert_eq!(count, before + 1);
+    assert!(s.root.join(&last).is_dir());
+}
+
+#[gpui::test]
+fn a_paused_heartbeat_is_not_a_candidate_until_resumed(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let visual = &mut VisualTestContext::from_window(s.window.into(), cx);
+    let candidates = |visual: &mut VisualTestContext| {
+        s.manager
+            .read_with(visual, |m, cx| m.heartbeat_candidate_ids(cx))
+    };
+    s.manager.update(visual, |m, _| {
+        let mono = m.roster.get_mut(&s.id).unwrap();
+        assert!(mono.session_id.is_some());
+        mono.heartbeat_minutes = 30;
+        mono.heartbeat_paused = false;
+    });
+    assert!(candidates(visual).contains(&s.id));
+    s.manager.update(visual, |m, _| {
+        m.roster.get_mut(&s.id).unwrap().heartbeat_paused = true;
+    });
+    assert!(!candidates(visual).contains(&s.id));
+    s.manager.update(visual, |m, cx| m.resume_heartbeat(cx));
+    assert!(candidates(visual).contains(&s.id));
+}
+
+#[gpui::test]
+fn the_first_session_uses_an_existing_account_and_keeps_it(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let visual = &mut VisualTestContext::from_window(s.window.into(), cx);
+    let account = visual.update(|_, cx| {
+        let center = crate::accounts::get(cx).expect("the shell installs the accounts");
+        center.update(cx, |c, _| {
+            c.book
+                .add(monocode_core::provider::Kind::Claude, "Work")
+                .unwrap()
+                .id
+        })
+    });
+    let id = new_mono_with(
+        &s,
+        ChatDefaults {
+            harness: Some("claude".into()),
+            account: Some(account.clone()),
+            ..Default::default()
+        },
+        visual,
+    );
+    let session = session_of(&s, &id, visual);
+    let saved = s
+        .store
+        .lock()
+        .unwrap()
+        .agent_settings(session)
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.account.id, account);
+    let missing = new_mono_with(
+        &s,
+        ChatDefaults {
+            harness: Some("claude".into()),
+            account: Some("no-such-account".into()),
+            ..Default::default()
+        },
+        visual,
+    );
+    let session = session_of(&s, &missing, visual);
+    let saved = s
+        .store
+        .lock()
+        .unwrap()
+        .agent_settings(session)
+        .unwrap()
+        .unwrap();
+    assert_ne!(saved.account.id, "no-such-account");
 }

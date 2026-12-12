@@ -1331,6 +1331,7 @@ impl Monos {
                 let mut mono = mono.clone();
                 mono.chief_rules = this.chief_enabled();
                 let kind = Kind::parse(&summary.provider);
+                let saved_store = this.store.clone();
                 let view = cx.new(|cx| Conversation::new(summary, this.store.clone(), cx));
                 // The account a clone's source used, when this machine still has it.
                 let account_profile = account_choice.and_then(|id| {
@@ -1355,6 +1356,11 @@ impl Monos {
                         }
                         if let Some(profile) = account_profile {
                             settings.account = profile;
+                            // `install_transfer` does not save: keep the clone's account.
+                            let (id, provider) = (view.summary.id, view.summary.provider.clone());
+                            if let Ok(db) = locked(&saved_store) {
+                                let _ = db.configure_agent(id, &provider, &settings);
+                            }
                         }
                         let config = view.settings.mono.take();
                         let env = std::mem::take(&mut view.settings.environment);

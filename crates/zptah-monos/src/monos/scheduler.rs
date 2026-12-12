@@ -1419,6 +1419,13 @@ impl Monos {
         })
         .detach();
     }
+    /// The ids of the Monos a heartbeat may look at now.
+    pub fn heartbeat_candidate_ids(&self, cx: &App) -> Vec<String> {
+        self.heartbeat_candidates(cx)
+            .into_iter()
+            .map(|c| c.mono.id)
+            .collect()
+    }
     /// Monos whose chat is idle with nothing queued; habits run first.
     fn heartbeat_candidates(&self, cx: &App) -> Vec<HeartbeatCandidate> {
         let mut skip: HashSet<i64> = self.roster.hidden_sessions.iter().copied().collect();

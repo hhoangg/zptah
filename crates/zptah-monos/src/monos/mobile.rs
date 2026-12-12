@@ -174,6 +174,7 @@ impl Monos {
                 "updatedAt": d.updated_at.max(d.created_at),
             })).collect::<Vec<_>>(),
             "heartbeatMinutes": mono.heartbeat_minutes,
+            "heartbeatPaused": mono.heartbeat_paused,
             "heartbeatIntervals": heartbeat::INTERVALS,
             "acceptPeerMessages": mono.accept_peer_messages,
             "browser": browser::status::remote_status(mono.browser.as_ref(), &audit),
@@ -433,6 +434,8 @@ impl Monos {
         // Last, so an update refused above (a mascot, a colour, a model) leaves them as they were.
         if let Some(minutes) = heartbeat {
             mono.heartbeat_minutes = minutes;
+            // Choosing a setting on the phone is choosing to run it.
+            mono.heartbeat_paused = false;
         }
         if let Some(on) = peer_messages {
             mono.accept_peer_messages = on;
