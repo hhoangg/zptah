@@ -1,0 +1,4 @@
+{
+  "channel": "public",
+  "url": "https://hub.docker.com/v2/search/repositories/?query=tinyweb&page_size=10"
+}

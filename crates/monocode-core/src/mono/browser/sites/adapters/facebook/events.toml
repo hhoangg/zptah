@@ -1,0 +1,32 @@
+schema = 1
+command = "facebook.events"
+version = "1.0.0"
+summary = "Upcoming Facebook events: when, title, venue and interest. Needs the user to be signed in to Facebook."
+origins = ["www.facebook.com", "facebook.com"]
+login = "required"
+default_enabled = false
+channel = ["browser"]
+required = ["when", "title"]
+
+[limit]
+default = 15
+max = 50
+
+[browser]
+open = "https://www.facebook.com/events/"
+read = "snapshot"
+pattern = '(?m)^[ \t]*- StaticText "(?P<when>(?i:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*,? [^"\n]*\d[^"\n]*|today[^"\n]*|tomorrow[^"\n]*))"\n[ \t]*- (?:link|heading) "(?P<title>[^"\n]+)"(?: \[ref=e\d+\]| \[level=\d\])\n(?:[ \t]*- StaticText "(?P<venue>[^"\n0-9][^"\n]*)"\n)?(?:[ \t]*- StaticText "(?P<interested>[\d.,]+[KMB]?) (?:people )?(?i:interested|going)"\n)?'
+
+[fields]
+when = "string"
+title = "string"
+venue = "string"
+interested = "int"
+
+[detect]
+login_required = { text = ["You must log in to continue", "Log in to Facebook", "See more on Facebook"] }
+waf = { text = ["Temporarily Blocked", "Security Check", "Confirm you are human"] }
+
+[check]
+min_count = 3
+required = ["when", "title"]

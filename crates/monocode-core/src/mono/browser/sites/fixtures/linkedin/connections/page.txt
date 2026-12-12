@@ -1,0 +1,14 @@
+- main
+  - heading "3 Connections" [level=1]
+  - list
+    - link "Ada Lovelace" [ref=e30]
+    - StaticText "Staff Engineer at Acme Corp"
+    - StaticText "Connected 2 weeks ago"
+    - button "Message" [ref=e31]
+    - link "Bob Example" [ref=e40]
+    - link "Bob Example" [ref=e41]
+    - StaticText "Platform engineer"
+    - StaticText "Connected 3 months ago"
+    - link "Cy Sample" [ref=e50]
+    - StaticText "Product designer"
+    - StaticText "Connected 1 year ago"

@@ -1,0 +1,31 @@
+schema = 1
+command = "v2ex.hot"
+version = "1.0.0"
+summary = "The hot topics on V2EX: title, node, author, replies and link"
+origins = ["www.v2ex.com"]
+login = "none"
+channel = ["public"]
+required = ["id", "title"]
+
+[limit]
+default = 10
+max = 20
+
+[public]
+kind = "http"
+url = "https://www.v2ex.com/api/topics/hot.json"
+select = "$[*]"
+map = { node = "$.node.title", author = "$.member.username", created_utc = "$.created" }
+
+[fields]
+id = "int"
+title = "string"
+node = "string"
+author = "string"
+replies = "int"
+created_utc = "int"
+url = "url"
+
+[check]
+min_count = 3
+required = ["id", "title", "url"]

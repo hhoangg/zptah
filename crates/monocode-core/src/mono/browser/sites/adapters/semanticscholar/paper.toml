@@ -1,0 +1,35 @@
+schema = 1
+command = "semanticscholar.paper"
+version = "1.0.0"
+summary = "One Semantic Scholar paper by paper id, DOI:... or ARXIV:... id: title, authors, counts, the AI one-line summary (tldr), abstract and DOI"
+origins = ["api.semanticscholar.org"]
+login = "none"
+channel = ["public"]
+required = ["id", "title"]
+
+[args.id]
+type = "string"
+pattern = '[A-Za-z0-9][A-Za-z0-9:._/()-]{2,149}'
+description = "A paper id (40 hex digits), or DOI:10.xxxx/yyyy, ARXIV:1706.03762, PMID:12345"
+
+[public]
+kind = "http"
+url = "https://api.semanticscholar.org/graph/v1/paper/{id}?fields=paperId,title,year,authors,citationCount,referenceCount,tldr,abstract,externalIds,url"
+map = { id = "$.paperId", citations = "$.citationCount", references = "$.referenceCount", tldr = "$.tldr.text", doi = "$.externalIds.DOI" }
+
+[fields]
+id = "string"
+title = "string"
+year = "int"
+authors = "list"
+citations = "int"
+references = "int"
+tldr = "text"
+abstract = "text"
+doi = "string"
+url = "url"
+
+[check]
+args = { id = "ARXIV:1706.03762" }
+min_count = 1
+required = ["id", "title"]

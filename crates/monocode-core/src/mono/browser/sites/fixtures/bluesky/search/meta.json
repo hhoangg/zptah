@@ -1,0 +1,4 @@
+{
+  "channel": "public",
+  "url": "https://api.bsky.app/xrpc/app.bsky.feed.searchPosts?q=rust&limit=20&sort=top"
+}

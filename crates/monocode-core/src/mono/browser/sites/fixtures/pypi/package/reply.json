@@ -1,0 +1,41 @@
+{
+  "info": {
+    "name": "tinyparse",
+    "version": "1.4.2",
+    "summary": "A tiny incremental parser",
+    "description": "# tinyparse\n\nLong README text that the adapter does not read.",
+    "author": "Ada Example",
+    "author_email": "ada@example.org",
+    "license": "MIT",
+    "home_page": null,
+    "keywords": "parser, incremental",
+    "package_url": "https://pypi.org/project/tinyparse/",
+    "project_url": "https://pypi.org/project/tinyparse/",
+    "release_url": "https://pypi.org/project/tinyparse/1.4.2/",
+    "project_urls": {
+      "Documentation": "https://tinyparse.readthedocs.io",
+      "Source": "https://github.com/demo-org/tinyparse"
+    },
+    "requires_python": ">=3.9",
+    "requires_dist": ["attrs>=23.1", "typing-extensions>=4.8; python_version < \"3.11\""],
+    "classifiers": ["License :: OSI Approved :: MIT License"],
+    "yanked": false
+  },
+  "last_serial": 28000000,
+  "releases": {},
+  "urls": [
+    {
+      "filename": "tinyparse-1.4.2-py3-none-any.whl",
+      "packagetype": "bdist_wheel",
+      "size": 31200,
+      "upload_time_iso_8601": "2026-11-20T09:15:30.123456Z"
+    },
+    {
+      "filename": "tinyparse-1.4.2.tar.gz",
+      "packagetype": "sdist",
+      "size": 28100,
+      "upload_time_iso_8601": "2026-11-20T09:15:32.654321Z"
+    }
+  ],
+  "vulnerabilities": []
+}

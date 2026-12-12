@@ -1,0 +1,16 @@
+- main
+  - heading "Jobs" [level=1]
+  - list
+    - link "Senior Rust Engineer" [ref=e30]
+    - StaticText "Acme Corp"
+    - StaticText "Berlin, Germany (Remote)"
+    - StaticText "2 days ago"
+    - link "Platform Developer" [ref=e40]
+    - StaticText "Sample Labs"
+    - StaticText "Remote"
+    - StaticText "Promoted"
+    - StaticText "1 week ago"
+    - link "Backend Engineer, Parsers" [ref=e50]
+    - StaticText "Demo Systems"
+    - StaticText "London, England, United Kingdom"
+    - StaticText "Just now"

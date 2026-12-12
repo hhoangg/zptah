@@ -1,0 +1,15 @@
+- main
+  - list
+    - link "Ada Lovelace" [ref=e30]
+    - StaticText "• 2nd"
+    - StaticText "Staff Engineer at Acme Corp"
+    - StaticText "Berlin, Germany"
+    - button "Connect" [ref=e31]
+    - link "Bob Example" [ref=e40]
+    - StaticText "• 3rd+"
+    - StaticText "Platform engineer | Rust"
+    - StaticText "London, England, United Kingdom"
+    - link "Cy Sample" [ref=e50]
+    - StaticText "• 1st"
+    - StaticText "Product designer"
+    - StaticText "Hanoi, Vietnam"

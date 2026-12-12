@@ -1,0 +1,35 @@
+schema = 1
+command = "v2ex.topic"
+version = "1.0.0"
+summary = "One V2EX topic by id: title, body, node, author and reply count"
+origins = ["www.v2ex.com"]
+login = "none"
+channel = ["public"]
+required = ["id", "title"]
+
+[args.id]
+type = "int"
+min = 1
+max = 2147483647
+description = "The topic id, the number in v2ex.com/t/<id>"
+
+[public]
+kind = "http"
+url = "https://www.v2ex.com/api/topics/show.json?id={id}"
+select = "$[*]"
+map = { body = "$.content", node = "$.node.title", author = "$.member.username", created_utc = "$.created" }
+
+[fields]
+id = "int"
+title = "string"
+body = "text"
+node = "string"
+author = "string"
+replies = "int"
+created_utc = "int"
+url = "url"
+
+[check]
+args = { id = "1" }
+min_count = 1
+required = ["id", "title", "body"]

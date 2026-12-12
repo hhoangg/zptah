@@ -1,0 +1,50 @@
+[
+  {
+    "word": "parse",
+    "phonetic": "/pɑːs/",
+    "phonetics": [
+      {
+        "text": "/pɑːs/",
+        "audio": ""
+      }
+    ],
+    "origin": "from Latin pars, a part",
+    "meanings": [
+      {
+        "partOfSpeech": "verb",
+        "definitions": [
+          {
+            "definition": "To analyse a string of symbols according to the rules of a grammar.",
+            "synonyms": [],
+            "antonyms": [],
+            "example": "The compiler parses the source file before checking types."
+          },
+          {
+            "definition": "To make sense of something by examining its parts.",
+            "synonyms": [],
+            "antonyms": []
+          }
+        ],
+        "synonyms": [
+          "analyse",
+          "break down"
+        ],
+        "antonyms": []
+      },
+      {
+        "partOfSpeech": "noun",
+        "definitions": [
+          {
+            "definition": "An act of parsing.",
+            "synonyms": [],
+            "antonyms": []
+          }
+        ],
+        "synonyms": [],
+        "antonyms": [
+          "generate"
+        ]
+      }
+    ]
+  }
+]

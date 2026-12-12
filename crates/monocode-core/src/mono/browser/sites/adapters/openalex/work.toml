@@ -1,0 +1,35 @@
+schema = 1
+command = "openalex.work"
+version = "1.0.0"
+summary = "One OpenAlex work by its W number: title, type, date, authors, venue, citations, open-access link and DOI"
+origins = ["api.openalex.org"]
+login = "none"
+channel = ["public"]
+required = ["id", "title"]
+
+[args.id]
+type = "string"
+pattern = 'W[0-9]{4,12}'
+description = "The OpenAlex work id, a W followed by digits (the end of the id openalex.search returns)"
+
+[public]
+kind = "http"
+url = "https://api.openalex.org/works/{id}?select=id,doi,title,publication_date,cited_by_count,authorships,primary_location,open_access,type"
+map = { date = "$.publication_date", authors = "$.authorships[*].author.display_name", venue = "$.primary_location.source.display_name", citations = "$.cited_by_count", open_access = "$.open_access.is_oa", oa_url = "$.open_access.oa_url" }
+
+[fields]
+id = "url"
+title = "string"
+type = "string"
+date = "datetime"
+authors = "list"
+venue = "string"
+citations = "int"
+open_access = "bool"
+oa_url = "url"
+doi = "url"
+
+[check]
+args = { id = "W2741809807" }
+min_count = 1
+required = ["id", "title"]

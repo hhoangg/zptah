@@ -1,0 +1,16 @@
+[
+  {
+    "name": "Ada Lovelace",
+    "handle": "@ada",
+    "bio": "Writing parsers and notes."
+  },
+  {
+    "name": "Bob Example",
+    "handle": "@bobex"
+  },
+  {
+    "name": "Cy Sample",
+    "handle": "@cysample",
+    "bio": "Demo account."
+  }
+]

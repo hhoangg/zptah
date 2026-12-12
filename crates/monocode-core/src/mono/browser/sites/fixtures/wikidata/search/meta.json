@@ -1,0 +1,4 @@
+{
+  "channel": "public",
+  "url": "https://www.wikidata.org/w/api.php?action=wbsearchentities&search=parser&language=en&uselang=en&type=item&format=json&limit=10&origin=*"
+}

@@ -1,0 +1,35 @@
+schema = 1
+command = "homebrew.formula"
+version = "1.0.0"
+summary = "A Homebrew formula: stable version, description, license, dependencies and deprecation"
+origins = ["formulae.brew.sh"]
+login = "none"
+channel = ["public"]
+required = ["name", "version"]
+
+[args.name]
+type = "string"
+pattern = '[A-Za-z0-9][A-Za-z0-9@+._-]{0,63}'
+description = "The formula name, such as wget or gcc@13"
+
+[public]
+kind = "http"
+url = "https://formulae.brew.sh/api/formula/{name}.json"
+map = { version = "$.versions.stable", description = "$.desc", source = "$.urls.stable.url" }
+
+[fields]
+name = "string"
+tap = "string"
+version = "string"
+description = "string"
+license = "string"
+homepage = "url"
+dependencies = "list"
+deprecated = "bool"
+disabled = "bool"
+source = "url"
+
+[check]
+args = { name = "wget" }
+min_count = 1
+required = ["name", "version", "description"]

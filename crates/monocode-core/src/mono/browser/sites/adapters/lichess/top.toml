@@ -1,0 +1,36 @@
+schema = 1
+command = "lichess.top"
+version = "1.0.0"
+summary = "The Lichess leaderboard for one game type (bullet, blitz, rapid, classical...): player, title, rating and recent progress"
+origins = ["lichess.org"]
+login = "none"
+channel = ["public"]
+required = ["username", "rating"]
+
+[limit]
+default = 10
+max = 50
+
+[args.perf]
+type = "string"
+pattern = 'ultraBullet|bullet|blitz|rapid|classical|chess960|crazyhouse|antichess|atomic|horde|kingOfTheHill|racingKings|threeCheck'
+default = "blitz"
+description = "The game type: bullet, blitz, rapid, classical, ultraBullet, chess960, crazyhouse..."
+
+[public]
+kind = "http"
+url = "https://lichess.org/api/player/top/{limit}/{perf}"
+select = "$.users[*]"
+map = { rating = "$.perfs[*].rating", progress = "$.perfs[*].progress" }
+
+[fields]
+username = "string"
+title = "string"
+rating = "int"
+progress = "int"
+online = "bool"
+
+[check]
+args = { perf = "blitz" }
+min_count = 3
+required = ["username", "rating"]

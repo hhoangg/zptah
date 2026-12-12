@@ -1,0 +1,4 @@
+{
+  "channel": "public",
+  "url": "https://archive.org/advancedsearch.php?q=parser&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=creator&fl%5B%5D=date&fl%5B%5D=mediatype&fl%5B%5D=downloads&sort%5B%5D=downloads%20desc&rows=10&output=json"
+}

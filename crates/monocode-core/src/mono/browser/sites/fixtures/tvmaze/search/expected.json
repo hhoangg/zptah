@@ -1,0 +1,35 @@
+[
+  {
+    "id": 9001,
+    "name": "Example Frontier",
+    "genres": [
+      "Drama",
+      "Science-Fiction"
+    ],
+    "status": "Ended",
+    "premiered": "2011-04-17",
+    "network": "Example Network",
+    "rating": 8.6,
+    "url": "https://www.tvmaze.com/shows/9001/example-frontier"
+  },
+  {
+    "id": 9002,
+    "name": "The Example Files",
+    "genres": [
+      "Mystery"
+    ],
+    "status": "Running",
+    "premiered": "2011-04-17",
+    "web_channel": "Example Stream",
+    "url": "https://www.tvmaze.com/shows/9002/the-example-files"
+  },
+  {
+    "id": 9003,
+    "name": "Examples at Dawn",
+    "genres": [],
+    "status": "To Be Determined",
+    "network": "Example Network",
+    "rating": 7.25,
+    "url": "https://www.tvmaze.com/shows/9003/examples-at-dawn"
+  }
+]

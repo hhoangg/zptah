@@ -1,0 +1,11 @@
+- main
+  - heading "Trending" [level=2]
+  - StaticText "1 · Trending"
+  - StaticText "#RustLang"
+  - StaticText "25.1K posts"
+  - StaticText "2 · Technology · Trending"
+  - StaticText "Open source"
+  - button "More" [ref=e31]
+  - StaticText "8,412 posts"
+  - StaticText "3 · Trending in Vietnam"
+  - StaticText "Demo Topic"

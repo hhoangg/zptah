@@ -1,0 +1,35 @@
+schema = 1
+command = "steam.top_sellers"
+version = "1.0.0"
+summary = "The Steam store's current top sellers: app id, name, price in cents with its currency, and the discount percent"
+origins = ["store.steampowered.com"]
+login = "none"
+channel = ["public"]
+required = ["id", "name"]
+
+[limit]
+default = 10
+max = 50
+
+[args.country]
+type = "string"
+pattern = '[a-z]{2}'
+default = "us"
+description = "Two-letter store country for the price, such as us, de or jp"
+
+[public]
+kind = "http"
+url = "https://store.steampowered.com/api/featuredcategories/?cc={country}&l=english"
+select = "$.top_sellers.items[*]"
+map = { price_cents = "$.final_price", discount = "$.discount_percent" }
+
+[fields]
+id = "int"
+name = "string"
+price_cents = "int"
+discount = "int"
+currency = "string"
+
+[check]
+min_count = 3
+required = ["id", "name"]

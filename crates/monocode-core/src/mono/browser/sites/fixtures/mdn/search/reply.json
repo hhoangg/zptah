@@ -1,0 +1,60 @@
+{
+  "documents": [
+    {
+      "mdn_url": "/en-US/docs/Web/API/Fetch_API",
+      "score": 312.5,
+      "title": "Fetch API",
+      "locale": "en-US",
+      "slug": "Web/API/Fetch_API",
+      "popularity": 0.0412,
+      "archived": false,
+      "summary": "The Fetch API provides an interface for fetching resources, including across the network.",
+      "highlight": {
+        "body": [
+          "<mark>fetch</mark>"
+        ],
+        "title": [
+          "<mark>Fetch</mark> API"
+        ]
+      }
+    },
+    {
+      "mdn_url": "/en-US/docs/Web/API/Window/fetch",
+      "score": 280.25,
+      "title": "Window: fetch() method",
+      "locale": "en-US",
+      "slug": "Web/API/Window/fetch",
+      "popularity": 0.0377,
+      "archived": false,
+      "summary": "The fetch() method of the Window interface starts the process of fetching a resource from the network.",
+      "highlight": {
+        "body": [],
+        "title": []
+      }
+    },
+    {
+      "mdn_url": "/en-US/docs/Web/API/Request/Request",
+      "score": 120.0,
+      "title": "Request: Request() constructor",
+      "locale": "en-US",
+      "slug": "Web/API/Request/Request",
+      "popularity": 0.0101,
+      "archived": false,
+      "summary": "The Request() constructor creates a new Request object.",
+      "highlight": {
+        "body": [],
+        "title": []
+      }
+    }
+  ],
+  "metadata": {
+    "took_ms": 12,
+    "total": {
+      "value": 3,
+      "relation": "eq"
+    },
+    "size": 10,
+    "page": 1
+  },
+  "suggestions": []
+}

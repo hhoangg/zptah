@@ -1,0 +1,31 @@
+schema = 1
+command = "linkedin.connections"
+version = "1.0.0"
+summary = "Your LinkedIn connections: name, occupation and when you connected. Needs the user to be signed in to LinkedIn."
+origins = ["www.linkedin.com"]
+login = "required"
+default_enabled = false
+channel = ["browser"]
+required = ["name", "occupation"]
+
+[limit]
+default = 20
+max = 50
+
+[browser]
+open = "https://www.linkedin.com/mynetwork/invite-connect/connections/"
+read = "snapshot"
+pattern = '(?m)^[ \t]*- link "(?P<name>[^"\n]+)" \[ref=e\d+\]\n(?:[ \t]*- link "[^"\n]+" \[ref=e\d+\]\n)?[ \t]*- StaticText "(?P<occupation>[^"\n]+)"\n[ \t]*- StaticText "Connected (?P<connected>[^"\n]+)"'
+
+[fields]
+name = "string"
+occupation = "text"
+connected = "string"
+
+[detect]
+login_required = { text = ["Join LinkedIn", "Sign in to view"] }
+waf = { text = ["quick security check", "Security Verification", "unusual activity from your"] }
+
+[check]
+min_count = 3
+required = ["name", "occupation"]
