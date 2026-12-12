@@ -459,7 +459,7 @@ impl Tools for FakeTools {
 }
 
 #[test]
-fn the_tool_status_names_gh_and_the_yt_dlp_version() {
+fn the_tool_status_names_the_yt_dlp_version() {
     let status = |installed: Vec<&'static str>, printed: &str| {
         rules::tool_status(&FakeTools {
             installed,
@@ -467,10 +467,8 @@ fn the_tool_status_names_gh_and_the_yt_dlp_version() {
         })
     };
     let none = status(vec![], "");
-    assert!(!none.gh);
     assert_eq!(none.ytdlp, rules::YtDlp::Missing);
-    let pinned = status(vec!["gh", "yt-dlp"], YTDLP_VERSION);
-    assert!(pinned.gh);
+    let pinned = status(vec!["yt-dlp"], YTDLP_VERSION);
     assert_eq!(pinned.ytdlp, rules::YtDlp::Pinned(YTDLP_VERSION.into()));
     let other = status(vec!["yt-dlp"], "2020.01.01");
     assert_eq!(other.ytdlp, rules::YtDlp::Other("2020.01.01".into()));

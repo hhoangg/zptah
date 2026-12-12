@@ -231,8 +231,14 @@ impl ArdiaUpstream {
                 .collect(),
         );
         let started = Instant::now();
+        // A browser check moves the tab, so its reply names the page like any page reply
+        // (`- Page URL:`) and the gate's remembered page stays current. A public check does not.
+        let mut header = String::new();
         let report = match self.site_run(id, &command, &check_args, None) {
             Ok(read) => {
+                if read.channel == ChannelKind::Browser {
+                    header = reply_header(read.channel, &read.raw.url);
+                }
                 let report = sites::check_items(&read.adapter, &read.items);
                 if report.ok {
                     rules::record_health(&command, HealthState::Ok, "");
@@ -271,7 +277,7 @@ impl ArdiaUpstream {
             if report["ok"] == true { "ok" } else { "failed" }
         );
         self.audit(id, "site_check", "", &entry);
-        Ok(report.to_string())
+        Ok(format!("{header}{report}"))
     }
 
     /// Finds the adapter, checks the arguments, then tries its channels in order.

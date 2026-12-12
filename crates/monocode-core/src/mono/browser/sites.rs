@@ -120,8 +120,7 @@ fn yes() -> bool {
 pub enum PublicKind {
     /// A GET request to `url`.
     Http,
-    /// The GitHub REST API at `path`: `gh api` when it is installed and logged in, else the
-    /// anonymous API.
+    /// GitHub's REST API at `path`, read anonymously (never with the user's `gh` login).
     Github,
     /// `yt-dlp`, metadata or subtitles, never a download.
     Ytdlp,
@@ -460,6 +459,17 @@ impl Adapter {
                     return Err(format!("{what} names `{{{p}}}`, which is not an argument"));
                 }
             }
+            // A `url` argument is only ever the start of the address: anywhere else it would be
+            // put into a query or path, where its own `&`, `#` or `/` could change the request.
+            for p in placeholders(template) {
+                if f.args.get(&p).is_some_and(|a| a.kind == ArgType::Url)
+                    && !template.starts_with(&format!("{{{p}}}"))
+                {
+                    return Err(format!(
+                        "{what}: `{{{p}}}` (a url argument) may only start the address"
+                    ));
+                }
+            }
             check_address_template(what, template, &f.origins, &f.args)
         };
         if let Some(public) = &f.public {
@@ -734,8 +744,10 @@ impl Adapter {
         }
     }
 
-    /// `template` with every placeholder replaced: `url` arguments as they are (already checked),
-    /// the others percent-encoded (`/` kept for a `raw_slash` argument).
+    /// `template` with every placeholder replaced: a `url` argument as it is (already checked)
+    /// only when it is the whole start of the template (the address itself), every other
+    /// placeholder percent-encoded (`/` kept for a `raw_slash` argument), so a `url` value can
+    /// never add query parameters or fragments to another address.
     pub fn expand(&self, template: &str, args: &BTreeMap<String, String>, limit: usize) -> String {
         let mut out = template.to_owned();
         for name in placeholders(template) {
@@ -744,7 +756,12 @@ impl Adapter {
             } else {
                 let raw = args.get(&name).cloned().unwrap_or_default();
                 match self.args.get(&name) {
-                    Some(spec) if spec.kind == ArgType::Url => raw,
+                    Some(spec)
+                        if spec.kind == ArgType::Url
+                            && template.starts_with(&format!("{{{name}}}")) =>
+                    {
+                        raw
+                    }
                     Some(spec) => encode(&raw, spec.raw_slash),
                     None => String::new(),
                 }
