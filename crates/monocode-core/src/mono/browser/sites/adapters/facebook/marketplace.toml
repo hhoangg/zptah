@@ -1,0 +1,37 @@
+schema = 1
+command = "facebook.marketplace"
+version = "1.0.0"
+summary = "Facebook Marketplace search results: price, title and place. Needs the user to be signed in to Facebook."
+origins = ["www.facebook.com", "facebook.com"]
+login = "required"
+default_enabled = false
+channel = ["browser"]
+required = ["price", "title"]
+
+[limit]
+default = 20
+max = 50
+
+[args.query]
+type = "string"
+pattern = '[^\x00-\x1f]{1,150}'
+description = "What to look for"
+
+[browser]
+open = "https://www.facebook.com/marketplace/search?query={query}"
+read = "snapshot"
+pattern = '(?m)^[ \t]*- StaticText "(?P<price>[$€£]\s?[\d.,]+[KM]?|Free)"\n(?:[ \t]*- StaticText "[$€£][^"\n]*"\n)?[ \t]*- StaticText "(?P<title>[^"\n$€£][^"\n]*)"\n(?:[ \t]*- StaticText "(?P<location>[^"\n]+)"\n)?'
+
+[fields]
+price = "string"
+title = "string"
+location = "string"
+
+[detect]
+login_required = { text = ["You must log in to continue", "Log in to Facebook", "See more on Facebook"] }
+waf = { text = ["Temporarily Blocked", "Security Check", "Confirm you are human"] }
+
+[check]
+args = { query = "desk" }
+min_count = 3
+required = ["price", "title"]

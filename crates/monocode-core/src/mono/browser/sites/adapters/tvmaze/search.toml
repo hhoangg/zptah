@@ -1,0 +1,39 @@
+schema = 1
+command = "tvmaze.search"
+version = "1.0.0"
+summary = "TV shows matching a title on TVmaze: id, name, genres, status, premiere date, network or streaming channel and rating"
+origins = ["api.tvmaze.com"]
+login = "none"
+channel = ["public"]
+required = ["id", "name"]
+
+[limit]
+default = 10
+max = 50
+
+[args.query]
+type = "string"
+pattern = '[^\x00-\x1f]{1,200}'
+description = "A show title or part of one"
+
+[public]
+kind = "http"
+url = "https://api.tvmaze.com/search/shows?q={query}"
+select = "$[*]"
+map = { id = "$.show.id", name = "$.show.name", genres = "$.show.genres", status = "$.show.status", premiered = "$.show.premiered", network = "$.show.network.name", web_channel = "$.show.webChannel.name", rating = "$.show.rating.average", url = "$.show.url" }
+
+[fields]
+id = "int"
+name = "string"
+genres = "list"
+status = "string"
+premiered = "datetime"
+network = "string"
+web_channel = "string"
+rating = "float"
+url = "url"
+
+[check]
+args = { query = "girls" }
+min_count = 3
+required = ["id", "name", "url"]

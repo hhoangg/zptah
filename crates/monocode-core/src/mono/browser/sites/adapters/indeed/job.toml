@@ -1,0 +1,37 @@
+schema = 1
+command = "indeed.job"
+version = "1.0.0"
+summary = "One Indeed job post by job key: title, company, location, salary and the start of the description"
+origins = ["www.indeed.com"]
+login = "none"
+channel = ["browser"]
+required = ["title", "company"]
+
+[limit]
+default = 1
+max = 1
+
+[args.id]
+type = "string"
+pattern = '[0-9a-f]{16}'
+description = "Job key (16 hex characters, the jk= part of a job address)"
+
+[browser]
+open = "https://www.indeed.com/viewjob?jk={id}"
+read = "snapshot"
+pattern = '(?m)^[ \t]*- heading "(?P<title>[^"\n]+?)(?: - job post)?" \[level=1\]\n(?:[^\n]*\n){0,3}?[ \t]*- link "(?P<company>[^"\n]+)" \[ref=e\d+\][^\n]*\n(?:[ \t]*- StaticText "(?P<location>[^"\n$]{2,80})"\n)?(?:[ \t]*- StaticText "(?P<salary>[^"\n]*\$[^"\n]*)"\n)?(?:[^\n]*\n){0,5}?[ \t]*- StaticText "(?P<description>[^"\n]{60,})"'
+
+[fields]
+title = "string"
+company = "string"
+location = "string"
+salary = "string"
+description = "text"
+
+[detect]
+waf = { text = ["Just a moment...", "Additional Verification Required", "Verify you are human by completing the action below"] }
+
+[check]
+args = { id = "0123456789abcdef" }
+min_count = 1
+required = ["title"]

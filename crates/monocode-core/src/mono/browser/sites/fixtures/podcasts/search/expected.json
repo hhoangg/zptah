@@ -1,0 +1,29 @@
+[
+  {
+    "id": 9100000001,
+    "title": "The Parsing Hour",
+    "author": "Ada Example",
+    "episodes": 212,
+    "genre": "Technology",
+    "url": "https://podcasts.apple.com/us/podcast/the-parsing-hour/id9100000001?uo=4",
+    "released": "2026-12-08T05:00:00Z"
+  },
+  {
+    "id": 9100000002,
+    "title": "Grammar Notes",
+    "author": "Sample Media",
+    "episodes": 48,
+    "genre": "Education",
+    "url": "https://podcasts.apple.com/us/podcast/grammar-notes/id9100000002?uo=4",
+    "released": "2026-12-08T05:00:00Z"
+  },
+  {
+    "id": 9100000003,
+    "title": "Leaves and Trees",
+    "author": "Cy Test",
+    "episodes": 7,
+    "genre": "Technology",
+    "url": "https://podcasts.apple.com/us/podcast/leaves-and-trees/id9100000003?uo=4",
+    "released": "2026-12-08T05:00:00Z"
+  }
+]

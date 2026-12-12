@@ -1,0 +1,4 @@
+- main
+  - heading "Log in to continue" [level=1]
+  - StaticText "Sign up to see photos and videos from your friends."
+  - button "Log in" [ref=e5]

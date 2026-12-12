@@ -1,0 +1,37 @@
+schema = 1
+command = "facebook.profile"
+version = "1.0.0"
+summary = "A Facebook profile or page: name, friends or followers and following. Needs the user to be signed in to Facebook."
+origins = ["www.facebook.com", "facebook.com"]
+login = "required"
+default_enabled = false
+channel = ["browser"]
+required = ["name", "audience"]
+
+[limit]
+default = 1
+max = 1
+
+[args.username]
+type = "string"
+pattern = '[A-Za-z0-9.]{3,50}'
+description = "The profile name in the address (facebook.com/<name>)"
+
+[browser]
+open = "https://www.facebook.com/{username}"
+read = "snapshot"
+pattern = '(?m)^[ \t]*- heading "(?P<name>[^"\n]+)" \[level=1\]\n(?:[ \t]*- (?:[^a\n]|a[^r])[^\n]*\n){0,25}?[ \t]*- (?:link|StaticText) "(?P<audience>[\d.,]+[KMB]? (?:friends?|followers?))"[^\n]*\n(?:(?:[ \t]*- (?:[^a\n]|a[^r])[^\n]*\n){0,4}?[ \t]*- (?:link|StaticText) "(?P<following>[\d.,]+[KMB]?) following"[^\n]*\n)?'
+
+[fields]
+name = "string"
+audience = "string"
+following = "int"
+
+[detect]
+login_required = { text = ["You must log in to continue", "Log in to Facebook", "See more on Facebook"] }
+waf = { text = ["Temporarily Blocked", "Security Check", "Confirm you are human"] }
+
+[check]
+args = { username = "zuck" }
+min_count = 1
+required = ["name", "audience"]

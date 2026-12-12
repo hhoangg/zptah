@@ -1,0 +1,30 @@
+schema = 1
+command = "gmail.labels"
+version = "1.0.0"
+summary = "Gmail system labels with their counts (Inbox unread, Drafts, Spam), read-only"
+origins = ["mail.google.com", "accounts.google.com"]
+login = "required"
+default_enabled = false
+channel = ["browser"]
+required = ["name"]
+
+[limit]
+default = 20
+max = 30
+
+[browser]
+open = "https://mail.google.com/mail/u/0/#inbox"
+read = "snapshot"
+pattern = '(?m)^[ \t]*- link "(?P<name>Inbox|Starred|Snoozed|Important|Sent|Drafts|Scheduled|All Mail|Spam|Trash|Chats)(?: (?P<count>[\d,]+)(?: unread)?)?" \[ref=e\d+\]'
+
+[fields]
+name = "string"
+count = "int"
+
+[detect]
+login_required = { text = ["to continue to Gmail", "Forgot email?"] }
+waf = { text = ["This browser or app may not be secure", "Our systems have detected unusual traffic"] }
+
+[check]
+min_count = 3
+required = ["name"]

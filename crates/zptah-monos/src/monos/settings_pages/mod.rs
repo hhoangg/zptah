@@ -1,14 +1,15 @@
-//! The Monos and Chief pages of Settings (the Agent Dock is a card of the Monos page).
+//! The Monos, Chief and Site adapters pages of Settings (the Agent Dock is a card of the Monos page).
 //! `zptah-settings` is a sibling of this crate,
 //! so it cannot call them: `register` hands each page to the `SettingsPages` registry in the base
 //! layer and Settings looks it up by section when the page is shown.
 mod chief;
 mod monos;
+mod site_adapters;
 
 use crate::settings_pages::{SettingsPage, SettingsPages};
 use gpui::App;
 
-/// Registers the two pages. The shell calls it before Settings can open; a second call just
+/// Registers the three pages. The shell calls it before Settings can open; a second call just
 /// replaces the same entries.
 pub fn register(cx: &mut App) {
     use crate::prefs::Section;
@@ -20,6 +21,10 @@ pub fn register(cx: &mut App) {
         SettingsPage {
             section: Section::Chief,
             render: chief::chief_page,
+        },
+        SettingsPage {
+            section: Section::SiteAdapters,
+            render: site_adapters::site_adapters_page,
         },
     ] {
         SettingsPages::register(cx, page);

@@ -1,0 +1,36 @@
+[
+  {
+    "_id": "000000000000000000000001",
+    "id": "demo-org/tiny-llm-7b",
+    "likes": 5120,
+    "private": false,
+    "downloads": 2840113,
+    "tags": ["transformers", "safetensors", "llama", "text-generation", "license:apache-2.0", "region:us"],
+    "pipeline_tag": "text-generation",
+    "library_name": "transformers",
+    "createdAt": "2026-03-02T23:29:05.000Z",
+    "modelId": "demo-org/tiny-llm-7b"
+  },
+  {
+    "_id": "000000000000000000000002",
+    "id": "acme/tiny-embed",
+    "likes": 310,
+    "private": false,
+    "downloads": 918344,
+    "tags": ["sentence-transformers", "feature-extraction", "en"],
+    "pipeline_tag": "feature-extraction",
+    "library_name": "sentence-transformers",
+    "createdAt": "2026-06-11T08:00:00.000Z",
+    "modelId": "acme/tiny-embed"
+  },
+  {
+    "_id": "000000000000000000000003",
+    "id": "example/tiny-gguf",
+    "likes": 12,
+    "private": false,
+    "downloads": 4120,
+    "tags": ["gguf"],
+    "createdAt": "2026-11-30T17:45:00.000Z",
+    "modelId": "example/tiny-gguf"
+  }
+]

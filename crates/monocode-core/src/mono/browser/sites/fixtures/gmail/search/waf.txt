@@ -1,0 +1,4 @@
+- main
+  - heading "Couldn't sign you in" [level=1]
+  - StaticText "This browser or app may not be secure. Try using a different browser."
+  - link "Try again" [ref=e3]

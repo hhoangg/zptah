@@ -1,0 +1,4 @@
+- main
+  - heading "Human stories & ideas" [level=1]
+  - StaticText "A place to read, write, and deepen your understanding"
+  - link "Start reading" [ref=e5]

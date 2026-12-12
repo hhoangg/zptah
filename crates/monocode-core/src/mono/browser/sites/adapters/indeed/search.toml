@@ -1,0 +1,42 @@
+schema = 1
+command = "indeed.search"
+version = "1.0.0"
+summary = "Indeed job search (title, company, location, salary)"
+origins = ["www.indeed.com"]
+login = "none"
+channel = ["browser"]
+required = ["title", "company"]
+
+[limit]
+default = 15
+max = 25
+
+[args.query]
+type = "string"
+pattern = '[^\x00-\x1f]{1,100}'
+description = "Job keyword: a title, skill or company"
+
+[args.location]
+type = "string"
+pattern = '[^\x00-\x1f]{1,80}'
+required = false
+description = "City, state or remote (optional)"
+
+[browser]
+open = "https://www.indeed.com/jobs?q={query}&l={location}"
+read = "snapshot"
+pattern = '(?m)^[ \t]*- heading "(?P<title>[^"\n]+)" \[level=2\]\n(?:[ \t]*- link "[^"\n]*" \[ref=e\d+\][^\n]*\n)?[ \t]*- StaticText "(?P<company>[^"\n]+)"\n(?:[ \t]*- StaticText "(?P<location>[^"\n]+)"\n)?(?:(?:[^\n\[]*\n){0,5}?[ \t]*- StaticText "(?P<salary>[^"\n]*\$[^"\n]*)")?'
+
+[fields]
+title = "string"
+company = "string"
+location = "string"
+salary = "string"
+
+[detect]
+waf = { text = ["Just a moment...", "Additional Verification Required", "Verify you are human by completing the action below"] }
+
+[check]
+args = { query = "software engineer" }
+min_count = 3
+required = ["title", "company"]

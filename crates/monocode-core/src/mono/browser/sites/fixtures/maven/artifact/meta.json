@@ -1,0 +1,4 @@
+{
+  "channel": "public",
+  "url": "https://search.maven.org/solrsearch/select?q=g:org.demo+AND+a:tinyparse&core=gav&rows=15&wt=json"
+}

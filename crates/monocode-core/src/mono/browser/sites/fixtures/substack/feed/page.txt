@@ -1,0 +1,12 @@
+- main
+  - heading "Why small newsletters win" [level=3]
+    - link "Why small newsletters win" [ref=e30]
+  - paragraph
+    - StaticText "Notes on writing for a few hundred readers."
+  - StaticText "Ada Byron ∙ 7 min read"
+  - heading "The quiet decade of compilers" [level=3]
+    - link "The quiet decade of compilers" [ref=e40]
+  - StaticText "Grace Hopper ∙ 12 min read"
+  - heading "Interview: building in public" [level=3]
+    - link "Interview: building in public" [ref=e50]
+  - StaticText "Alan Example ∙ 48 min listen"

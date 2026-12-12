@@ -1,0 +1,14 @@
+- main
+  - heading "Acme Corp" [level=1]
+  - StaticText "Software Development"
+  - StaticText "12,345 followers"
+  - heading "Overview" [level=2]
+  - StaticText "Acme builds developer tools."
+  - StaticText "Industry"
+  - StaticText "Software Development"
+  - StaticText "Company size"
+  - StaticText "201-500 employees"
+  - StaticText "Headquarters"
+  - StaticText "Berlin, Berlin"
+  - StaticText "Founded"
+  - StaticText "2015"

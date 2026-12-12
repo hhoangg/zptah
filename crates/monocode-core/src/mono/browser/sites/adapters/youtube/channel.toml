@@ -1,0 +1,35 @@
+schema = 1
+command = "youtube.channel"
+version = "1.0.0"
+summary = "The latest videos of a YouTube channel (title, views, age), from its Videos tab"
+origins = ["www.youtube.com", "consent.youtube.com"]
+login = "none"
+channel = ["browser"]
+required = ["title"]
+
+[limit]
+default = 20
+max = 30
+
+[args.handle]
+type = "string"
+pattern = '[A-Za-z0-9][A-Za-z0-9._-]{1,59}'
+description = "Channel handle without the @, for example YouTube"
+
+[browser]
+open = "https://www.youtube.com/@{handle}/videos"
+read = "snapshot"
+pattern = '(?m)^[ \t]*- heading "(?P<title>[^"\n]+)" \[level=3\]\n(?:[ \t]*- link "[^"\n]*" \[ref=e\d+\][^\n]*\n)?(?:[ \t]*- (?:StaticText|link|button|generic|img|paragraph|text|time|group|listitem|list|cell|gridcell)[^\n]*\n){0,4}?[ \t]*- StaticText "(?P<views>[\d.,]+[KMB]?) views?"(?:\n[ \t]*- StaticText "(?P<published>[^"\n]*ago)")?'
+
+[fields]
+title = "string"
+views = "int"
+published = "string"
+
+[detect]
+waf = { text = ["Before you continue to YouTube", "Our systems have detected unusual traffic"] }
+
+[check]
+args = { handle = "YouTube" }
+min_count = 3
+required = ["title", "views"]

@@ -1,0 +1,35 @@
+schema = 1
+command = "medium.user"
+version = "1.0.0"
+summary = "The latest Medium articles of one author (title, date, read time)"
+origins = ["medium.com"]
+login = "none"
+channel = ["browser"]
+required = ["title"]
+
+[limit]
+default = 20
+max = 50
+
+[args.username]
+type = "string"
+pattern = '[A-Za-z0-9][A-Za-z0-9._]{1,59}'
+description = "Medium username without the @"
+
+[browser]
+open = "https://medium.com/@{username}"
+read = "snapshot"
+pattern = '(?m)^[ \t]*- heading "(?P<title>[^"\n]+)" \[level=2\]\n(?:[ \t]*- link "[^"\n]*" \[ref=e\d+\][^\n]*\n)?(?:(?:[ \t]*- (?:StaticText|paragraph|time|generic|img|button|heading "[^"\n]*" \[level=[3-6]\])[^\n]*\n){0,6}?[ \t]*- StaticText "(?P<date>[A-Z][a-z]{2} \d{1,2}(?:, \d{4})?|\d+[hdwm] ago)[^"\n]*"\n)?(?:(?:[ \t]*- (?:StaticText|paragraph|time|generic|img|button|heading "[^"\n]*" \[level=[3-6]\])[^\n]*\n){0,3}?[ \t]*- StaticText "(?P<read_time>\d+ min read)")?'
+
+[fields]
+title = "string"
+date = "string"
+read_time = "string"
+
+[detect]
+waf = { text = ["Just a moment...", "Verify you are human by completing the action below", "Verifying you are human"] }
+
+[check]
+args = { username = "medium" }
+min_count = 3
+required = ["title"]

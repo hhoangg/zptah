@@ -1,0 +1,32 @@
+schema = 1
+command = "youtube.history"
+version = "1.0.0"
+summary = "The signed-in user's YouTube watch history (title, channel, views, age)"
+origins = ["www.youtube.com", "consent.youtube.com", "accounts.google.com"]
+login = "required"
+default_enabled = false
+channel = ["browser"]
+required = ["title", "channel"]
+
+[limit]
+default = 30
+max = 50
+
+[browser]
+open = "https://www.youtube.com/feed/history"
+read = "snapshot"
+pattern = '(?m)^[ \t]*- heading "(?P<title>[^"\n]+)" \[level=3\]\n(?:[ \t]*- link "[^"\n]*" \[ref=e\d+\][^\n]*\n)?(?:[ \t]*- (?:StaticText|link|button|generic|img|paragraph|text|time|group|listitem|list|cell|gridcell)[^\n]*\n){0,3}?[ \t]*- link "(?P<channel>[^"\n]+)" \[ref=e\d+\][^\n]*\n(?:[ \t]*- (?:StaticText|link|button|generic|img|paragraph|text|time|group|listitem|list|cell|gridcell)[^\n]*\n){0,4}?[ \t]*- StaticText "(?P<views>[\d.,]+[KMB]?) views?"(?:\n[ \t]*- StaticText "(?P<published>[^"\n]*ago)")?'
+
+[fields]
+title = "string"
+channel = "string"
+views = "int"
+published = "string"
+
+[detect]
+login_required = { text = ["to continue to YouTube", "Forgot email?", "Watch history isn't viewable when signed out", "Keep track of what you watch"] }
+waf = { text = ["Before you continue to YouTube", "Our systems have detected unusual traffic"] }
+
+[check]
+min_count = 3
+required = ["title", "channel"]

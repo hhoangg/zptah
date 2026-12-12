@@ -1,0 +1,41 @@
+schema = 1
+command = "maven.artifact"
+version = "1.0.0"
+summary = "The versions of one Maven Central artifact, newest first: version, packaging and publish time"
+origins = ["search.maven.org"]
+login = "none"
+channel = ["public"]
+required = ["group", "artifact", "version"]
+
+[limit]
+default = 15
+max = 50
+
+[args.group]
+type = "string"
+pattern = '[A-Za-z0-9][A-Za-z0-9_.-]{0,99}'
+description = "The group id, such as com.google.guava"
+
+[args.artifact]
+type = "string"
+pattern = '[A-Za-z0-9][A-Za-z0-9_.-]{0,99}'
+description = "The artifact id, such as guava"
+
+[public]
+kind = "http"
+url = "https://search.maven.org/solrsearch/select?q=g:{group}+AND+a:{artifact}&core=gav&rows={limit}&wt=json"
+select = "$.response.docs[*]"
+map = { group = "$.g", artifact = "$.a", version = "$.v", packaging = "$.p", timestamp = "$.timestamp", tags = "$.tags" }
+
+[fields]
+group = "string"
+artifact = "string"
+version = "string"
+packaging = "string"
+timestamp = "int"
+tags = "list"
+
+[check]
+args = { group = "com.google.guava", artifact = "guava" }
+min_count = 3
+required = ["group", "artifact", "version"]

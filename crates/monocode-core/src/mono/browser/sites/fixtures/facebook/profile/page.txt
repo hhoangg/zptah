@@ -1,0 +1,5 @@
+- main
+  - heading "Ada Lovelace" [level=1]
+  - StaticText "Posts"
+  - link "1.2K followers" [ref=e22]
+  - link "345 following" [ref=e23]

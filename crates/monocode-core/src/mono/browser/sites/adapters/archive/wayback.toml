@@ -1,0 +1,29 @@
+schema = 1
+command = "archive.wayback"
+version = "1.0.0"
+summary = "Whether the Wayback Machine has a snapshot of a page, and the closest one. The snapshot is at https://web.archive.org/web/<timestamp>/<original>"
+origins = ["archive.org"]
+login = "none"
+channel = ["public"]
+required = ["original"]
+
+[args.target]
+type = "string"
+pattern = '[A-Za-z0-9][^\s\x00-\x1f]{1,300}'
+description = "The page to look up, such as example.com/docs or https://example.com/"
+
+[public]
+kind = "http"
+url = "https://archive.org/wayback/available?url={target}"
+map = { original = "$.url", available = "$.archived_snapshots.closest.available", timestamp = "$.archived_snapshots.closest.timestamp", status = "$.archived_snapshots.closest.status" }
+
+[fields]
+original = "string"
+available = "bool"
+timestamp = "int"
+status = "string"
+
+[check]
+args = { target = "example.com" }
+min_count = 1
+required = ["original", "available", "timestamp"]

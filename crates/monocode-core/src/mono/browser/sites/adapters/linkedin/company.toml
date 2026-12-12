@@ -1,0 +1,39 @@
+schema = 1
+command = "linkedin.company"
+version = "1.0.0"
+summary = "A LinkedIn company About page: name, followers, industry, size and headquarters. Needs the user to be signed in to LinkedIn."
+origins = ["www.linkedin.com"]
+login = "required"
+default_enabled = false
+channel = ["browser"]
+required = ["name", "followers"]
+
+[limit]
+default = 1
+max = 1
+
+[args.slug]
+type = "string"
+pattern = '[A-Za-z0-9_-]{1,100}'
+description = "The company id (the part after linkedin.com/company/)"
+
+[browser]
+open = "https://www.linkedin.com/company/{slug}/about/"
+read = "snapshot"
+pattern = '(?m)^[ \t]*- heading "(?P<name>[^"\n]+)" \[level=1\]\n(?:[ \t]*- (?:[^a\n]|a[^r])[^\n]*\n){0,6}?[ \t]*- (?:link|StaticText) "(?P<followers>\d[\d,]*) followers?"[^\n]*\n(?:(?:[ \t]*- (?:[^a\n]|a[^r])[^\n]*\n){0,25}?[ \t]*- (?:term|heading|StaticText|generic) "Industry"[^\n]*\n(?:[ \t]*- (?:[^a\n]|a[^r])[^\n]*\n){0,1}?[ \t]*- (?:definition|StaticText|generic|link) "(?P<industry>[^"\n]+)"[^\n]*\n)?(?:(?:[ \t]*- (?:[^a\n]|a[^r])[^\n]*\n){0,6}?[ \t]*- (?:term|heading|StaticText|generic) "Company size"[^\n]*\n(?:[ \t]*- (?:[^a\n]|a[^r])[^\n]*\n){0,1}?[ \t]*- (?:definition|StaticText|generic|link) "(?P<size>[^"\n]+)"[^\n]*\n)?(?:(?:[ \t]*- (?:[^a\n]|a[^r])[^\n]*\n){0,6}?[ \t]*- (?:term|heading|StaticText|generic) "Headquarters"[^\n]*\n(?:[ \t]*- (?:[^a\n]|a[^r])[^\n]*\n){0,1}?[ \t]*- (?:definition|StaticText|generic|link) "(?P<headquarters>[^"\n]+)"[^\n]*\n)?'
+
+[fields]
+name = "string"
+followers = "int"
+industry = "string"
+size = "string"
+headquarters = "string"
+
+[detect]
+login_required = { text = ["Join LinkedIn", "Sign in to view"] }
+waf = { text = ["quick security check", "Security Verification", "unusual activity from your"] }
+
+[check]
+args = { slug = "microsoft" }
+min_count = 1
+required = ["name", "followers"]

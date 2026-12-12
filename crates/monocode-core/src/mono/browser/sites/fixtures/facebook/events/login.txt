@@ -1,0 +1,4 @@
+- main
+  - heading "Log in to Facebook" [level=1]
+  - StaticText "You must log in to continue."
+  - button "Log in" [ref=e5]

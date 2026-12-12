@@ -1,0 +1,93 @@
+{
+  "meta": {
+    "count": 3,
+    "db_response_time_ms": 21,
+    "page": 1,
+    "per_page": 10
+  },
+  "results": [
+    {
+      "id": "https://openalex.org/W9000000001",
+      "doi": "https://doi.org/10.9999/example.parser.1",
+      "title": "A Survey of Incremental Parsing",
+      "publication_year": 2021,
+      "cited_by_count": 412,
+      "type": "article",
+      "authorships": [
+        {
+          "author_position": "first",
+          "author": {
+            "id": "https://openalex.org/A9000000001",
+            "display_name": "Ada Example"
+          }
+        },
+        {
+          "author_position": "last",
+          "author": {
+            "id": "https://openalex.org/A9000000002",
+            "display_name": "Bob Sample"
+          }
+        }
+      ],
+      "primary_location": {
+        "is_oa": true,
+        "source": {
+          "id": "https://openalex.org/S9000000001",
+          "display_name": "Journal of Example Computing"
+        }
+      },
+      "open_access": {
+        "is_oa": true,
+        "oa_status": "gold",
+        "oa_url": "https://example.org/papers/incremental.pdf"
+      }
+    },
+    {
+      "id": "https://openalex.org/W9000000002",
+      "doi": "https://doi.org/10.9999/example.parser.2",
+      "title": "Parsing Expression Grammars Revisited",
+      "publication_year": 2018,
+      "cited_by_count": 88,
+      "type": "preprint",
+      "authorships": [
+        {
+          "author_position": "first",
+          "author": {
+            "id": "https://openalex.org/A9000000003",
+            "display_name": "Cy Test"
+          }
+        }
+      ],
+      "primary_location": {
+        "is_oa": true,
+        "source": null
+      },
+      "open_access": {
+        "is_oa": false,
+        "oa_status": "closed",
+        "oa_url": null
+      }
+    },
+    {
+      "id": "https://openalex.org/W9000000003",
+      "doi": null,
+      "title": "Notes on Recursive Descent",
+      "publication_year": 2009,
+      "cited_by_count": 0,
+      "type": "book-chapter",
+      "authorships": [],
+      "primary_location": {
+        "is_oa": false,
+        "source": {
+          "id": "https://openalex.org/S9000000002",
+          "display_name": "Examples in Computing Press"
+        }
+      },
+      "open_access": {
+        "is_oa": false,
+        "oa_status": "closed",
+        "oa_url": null
+      }
+    }
+  ]
+}

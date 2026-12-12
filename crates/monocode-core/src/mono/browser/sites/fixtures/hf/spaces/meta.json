@@ -1,0 +1,4 @@
+{
+  "channel": "public",
+  "url": "https://huggingface.co/api/spaces?search=tiny&sort=likes&direction=-1&limit=10"
+}

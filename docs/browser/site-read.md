@@ -45,7 +45,7 @@ A failed read has `ok: false`, `data: null` and `error: {code, message, retry_af
 | `not_found` | The page or item does not exist. |
 | `changed` | The reply no longer has the shape the adapter expects (or the page has no results). |
 | `timeout`, `unavailable` | The channel did not answer in time, or cannot run here (a tool is not installed, Ardia is not reachable). |
-| `disabled` | The user turned this read off in Settings > Site adapters (the Mono's site reads, the adapter, or its public channel). Nothing was fetched. Use `browser_open` and `browser_read` instead; do not ask the user to turn it on. |
+| `disabled` | The user turned this read off in Settings > Browser > Site adapters (the Mono's site reads, the adapter, or its public channel). Nothing was fetched. Use `browser_open` and `browser_read` instead; do not ask the user to turn it on. |
 
 On `changed`, `login_required`, `waf`, `rate_limited` or `unavailable` the Mono falls back to
 `browser_open` and `browser_read`.
@@ -68,6 +68,7 @@ version = "1.0.0"
 summary = "Stories on the Hacker News front page"
 origins = ["hn.algolia.com"]       # every host the adapter may reach, exactly
 login = "none"                     # none | optional | required
+default_enabled = true             # false: ships off until the user turns it on (a login read must)
 channel = ["public"]               # public, browser, or both (tried in order)
 required = ["title"]               # most items missing one of these means `changed`
 
@@ -115,6 +116,9 @@ What the loader refuses (the adapter is not loaded):
 - An address template whose host is templated or not one of the origins, or that is not https.
   The only exception is a template that starts with a `url` argument; that argument must then be
   an https address on one of the origins.
+- A read that needs a login (`login` is `optional` or `required`) that is not browser-only or that
+  does not say `default_enabled = false`: such reads run only in the Mono's own Ardia tab, with
+  the login the user already has there, and ship off.
 - An argument with a bad pattern, a field, map entry, regex group or check field that `[fields]`
   does not declare, a channel without its section, and a version that is not semver.
 
@@ -136,6 +140,50 @@ channel:
 | `hn.item`, `hn.comments` | the same | `id` |
 | `arxiv.search` | arXiv's export API (Atom, `export.arxiv.org`) | `query` |
 | `youtube.video`, `youtube.transcript` | `yt-dlp`, metadata or subtitles, never a download | `id`, `lang` for the transcript (default `en`) |
+| `reddit.subreddit` | Reddit's public listing JSON (`www.reddit.com/r/<name>/<sort>.json`) | `name`, `sort` (default `hot`), `time` (default `all`, for `top`) |
+| `reddit.thread` | Reddit's public thread JSON (`www.reddit.com/comments/<id>.json`): the post, then top-level comments | `id`, `sort` (default `confidence`) |
+| `wikipedia.summary` | Wikipedia's REST summary (`en.wikipedia.org/api/rest_v1`) | `title` |
+| `wikipedia.search` | the MediaWiki action API (`en.wikipedia.org/w/api.php`), with a short intro per hit | `query` |
+| `stackoverflow.search` | the Stack Exchange API (`api.stackexchange.com`, site `stackoverflow`) | `query` |
+| `stackoverflow.question` | the same, with a filter that adds the Markdown body | `id` |
+| `stackoverflow.answers` | the same, best voted first (`accepted` marks the accepted one) | `id` |
+| `npm.package` | the npm registry's latest manifest (`registry.npmjs.org/<name>/latest`) | `name` (`react`, `@types/node`) |
+| `pypi.package` | PyPI's JSON API (`pypi.org/pypi/<name>/json`) | `name` |
+| `crates.package` | the crates.io API (`crates.io/api/v1/crates/<name>`) | `name` |
+| `lobsters.front` | `lobste.rs/hottest.json` | none |
+| `devto.tag`, `devto.article` | the DEV (Forem) API (`dev.to/api/articles`): the latest articles of a tag, one article with its Markdown body | `tag`, `id` |
+| `bluesky.profile` | the public AppView (`public.api.bsky.app`) | `handle` (handle or `did:...`) |
+| `bluesky.search` | the AppView's `searchPosts` (`api.bsky.app`) | `query`, `sort` (`top` or `latest`, default `top`) |
+| `v2ex.hot`, `v2ex.topic` | V2EX's JSON API (`www.v2ex.com/api/topics`) | `id` for the topic |
+| `wikidata.search`, `wikidata.entity` | Wikidata (`wbsearchentities`, `Special:EntityData/<id>.json`) | `query` and `language` (default `en`), `id` (`Q42`) |
+| `dictionary.search` | the Free Dictionary API (`api.dictionaryapi.dev`, English) | `word` |
+| `mdn.search` | MDN's search API (`developer.mozilla.org/api/v1/search`) | `query` |
+| `openalex.search`, `openalex.work` | OpenAlex (`api.openalex.org/works`) | `query`, `id` (`W...`) |
+| `semanticscholar.search`, `semanticscholar.paper` | the Semantic Scholar Graph API (`api.semanticscholar.org/graph/v1/paper`) | `query`, `id` (a paper id, `DOI:...` or `ARXIV:...`) |
+| `archive.search`, `archive.wayback` | the Internet Archive (`archive.org/advancedsearch.php`, `archive.org/wayback/available`) | `query`, `target` (an address) |
+| `tvmaze.search`, `tvmaze.show` | TVmaze (`api.tvmaze.com`) | `query`, `id` |
+| `wttr.current`, `wttr.forecast` | wttr.in (`?format=j1`) | `location` |
+| `lichess.user`, `lichess.top` | Lichess (`lichess.org/api/user/<name>`, `/api/player/top/<n>/<perf>`) | `username`, `perf` (default `blitz`) |
+| `steam.search`, `steam.top_sellers` | the Steam store (`store.steampowered.com/api/storesearch`, `featuredcategories`) | `query`, `country` (default `us`) |
+| `podcasts.search`, `podcasts.top` | Apple Podcasts (`itunes.apple.com/search`, the marketing-tools top list) | `query`, `country` (default `us`) |
+| `rubygems.gem`, `rubygems.search` | RubyGems (`rubygems.org/api/v1`) | `name`, `query` |
+| `packagist.package`, `packagist.search` | Packagist (`repo.packagist.org/p2` for the newest release, `packagist.org/search.json`) | `name` (`vendor/package`), `query` |
+| `nuget.package`, `nuget.search` | the NuGet search service (`azuresearch-usnc.nuget.org/query`); `package` is the latest stable release of an id | `id`, `query` |
+| `homebrew.formula`, `homebrew.cask` | `formulae.brew.sh/api` | `name` (`wget`, `gcc@13`), `token` |
+| `dockerhub.image`, `dockerhub.search` | Docker Hub (`hub.docker.com/v2`) | `image` (`library/nginx`), `query` |
+| `goproxy.module` | the Go module proxy's latest version (`proxy.golang.org/<module>/@latest`) | `module` (lower case) |
+| `maven.search`, `maven.artifact` | Maven Central (`search.maven.org/solrsearch`) | `query`, or `group` and `artifact` |
+| `osv.vulnerability` | OSV (`api.osv.dev/v1/vulns/<id>`) | `id` (`GHSA-...`, `CVE-...`, `PYSEC-...`, `RUSTSEC-...`) |
+| `endoflife.product` | endoflife.date API v1 (release cycles, support and end-of-life dates) | `product` |
+| `flathub.app` | Flathub's appstream API (`flathub.org/api/v2/appstream/<id>`) | `id` (`org.mozilla.firefox`) |
+| `hf.models`, `hf.datasets`, `hf.spaces` | Hugging Face (`huggingface.co/api/...`), searched and sorted | `query`, `sort` (`downloads`, `likes`, `trendingScore`, `createdAt`, `lastModified`) |
+
+Text these APIs return keeps the escaping the site gives it: Stack Exchange titles and bodies carry
+HTML entities (`&#39;`, `&amp;`), Hacker News comments carry HTML, and V2EX and Reddit bodies are
+Markdown. Times of Reddit, Stack Exchange and V2EX are Unix seconds (`created_utc`). The
+sites do not promise anonymous reads: Reddit often answers 403 to a request without a login from a
+shared or server address (`waf`), Stack Exchange allows 300 anonymous requests a day per address
+(`rate_limited`), and DEV has no anonymous text search, so `devto.tag` reads by tag.
 
 Rules of the public channel:
 
@@ -167,6 +215,35 @@ and read its accessibility snapshot, using only the existing `open` and `snapsho
 | `github.trending` | `github.com/trending` (name, description, stars today) | `since`: daily, weekly or monthly |
 | `hn.front` | `news.ycombinator.com/news`, ranked as on the site (rank, title, points) | none |
 | `youtube.search` | `www.youtube.com/results` (title, channel, views) | `query` |
+| `gmail.search`, `gmail.labels`, `gmail.thread` | `mail.google.com` search results (one row per thread), the system labels, one thread | `query`, `thread` |
+| `youtube.feed`, `youtube.history`, `youtube.watch_later`, `youtube.subscriptions`, `youtube.playlist`, `youtube.channel` | `www.youtube.com` the home feed, watch history, Watch later, the user's subscriptions, a playlist, a channel's videos | `id`, `handle` |
+| `medium.feed`, `medium.tag`, `medium.search`, `medium.user` | `medium.com` the home feed, a tag, search, a writer's profile | `tag`, `query`, `username` |
+| `substack.feed` | `substack.com` the home feed | none |
+| `upwork.search`, `upwork.feed`, `upwork.detail` | `www.upwork.com` job search, the user's job feed (`tab`: best-matches or most-recent), one job | `query`, `tab`, `id` |
+| `indeed.search`, `indeed.job` | `www.indeed.com` job search, one job | `query` and `location`, `id` |
+| `producthunt.today`, `producthunt.browse` | `www.producthunt.com` today's launches, a category | `category` |
+| `twitter.timeline`, `twitter.search`, `twitter.tweets`, `twitter.thread`, `twitter.bookmarks`, `twitter.profile`, `twitter.followers`, `twitter.following`, `twitter.trending` | `x.com` home, search (`tab`: top or live), a profile's posts, a post and its replies, bookmarks, a profile, its followers and following, trends | `query`, `username`, `id` |
+| `linkedin.jobs`, `linkedin.job_detail`, `linkedin.people_search`, `linkedin.profile`, `linkedin.company`, `linkedin.connections` | `www.linkedin.com` job search, a job, people search, a profile, a company's About page, the user's connections | `query`, `id`, `handle`, `slug` |
+| `facebook.profile`, `facebook.events`, `facebook.marketplace` | `www.facebook.com` a profile, events, Marketplace search | `username`, `query` |
+| `instagram.profile`, `instagram.user_posts`, `instagram.explore`, `instagram.saved` | `www.instagram.com` a profile, its posts, Explore, the user's saved posts | `username` |
+| `reddit.home`, `reddit.user_posts`, `reddit.saved`, `reddit.upvoted` | `www.reddit.com` the home feed and a user's posts, saved and upvoted (the signed-in views; the public `reddit.subreddit` and `reddit.thread` stay on the public channel) | `username` |
+
+### Reads that need a login
+
+Some pages show their data only to a signed-in user (X, LinkedIn, Facebook, Instagram, Gmail, a
+YouTube account's history, Reddit's saved posts). Their adapters say `login = "required"` (or
+`"optional"` when the page also works signed out) and:
+
+- use the browser channel only, in the Mono's own Ardia tab, with the login the user already has
+  in Ardia. zptah never sees, stores or sends a credential, and never reads a cookie or copies a
+  browser profile;
+- ship **off** (`default_enabled = false`): until the user turns one on in Settings > Browser >
+  Site adapters (for all Monos, or for one Mono as an exception), `site_read` answers `disabled`
+  and opens nothing;
+- are read-only like every adapter: open the address, take the snapshot, nothing else. They never
+  show an approval card, and the flow classifier must find no risk in them;
+- answer `login_required` on the site's signed-out wall and `waf` on a consent, captcha or
+  "unusual activity" page, and `changed` when the page has another shape.
 
 Each adapter's regex runs over the snapshot text. The snapshot shapes in the fixtures are written
 from Ardia's snapshot format, but they are not yet measured against a real Ardia on these sites.
@@ -176,30 +253,49 @@ detection) answers `waf`. Logged-in sites (X, LinkedIn, Facebook) come after the
 
 ## Settings
 
-Settings > Site adapters (next to Browser, in a Mono's settings) controls the reads. Everything is
-on until the user turns it off, as `site_read` was before the page existed. The design note's
-"default off" rollout is not used: the reads already ship on.
+There are two pages, one component. Everything is on until the user turns it off, as `site_read`
+was before the pages existed. The design note's "default off" rollout is not used: the reads
+already ship on.
+
+A read that needs a login is the one exception to "everything is on": it is off until the user turns
+it on (the settings row says "off until you turn it on"). A Mono's own choice is an exception to
+the global one in both directions.
+
+**Settings > Browser > Site adapters** (the app's Settings window, rail group Browser) edits the
+choices for all Monos: the `browser-site-rules` setting of this computer. It is where a user
+decides, once, which adapters and public channels run.
 
 | Setting | Effect |
 |---|---|
-| Structured site reads (per Mono) | Off: every `site_read` and `site_check` of that Mono answers `disabled`, `site_list` marks every command `enabled: false`, and the Mono's prompt says to use the browser tools. |
-| An adapter's switch | Off: that command answers `disabled`. |
-| A public channel's switch (GitHub, YouTube with `yt-dlp`, Hacker News, arXiv) | Off: the public channel of every adapter of that site answers `disabled`. An adapter that also has a browser channel still reads through it. |
+| An adapter's switch | Off: that command answers `disabled`. Reads that need a login start off. |
+| A public channel's switch (one per site that has a public channel, listed on the page) | Off: the public channel of every adapter of that site answers `disabled`. An adapter that also has a browser channel still reads through it. |
 | An adapter's defaults | The items per read and any argument with a default (for example the subtitle language). A value the Mono names in the call wins. They are checked against the adapter when saved. |
+| Health and Check | The last result of each adapter (`ok`, `changed` or `unavailable`) and when it happened, and a Check button per adapter and for all of them. |
 
-A switch is saved for this Mono (in its browser setting, which is part of the roster and syncs with
-it) or for all Monos (the `browser-site-rules` setting of this computer). A choice made for a Mono
-wins over the one for all Monos. The gate reads both on every call, so a change applies to a turn
-that is already running. The page is desktop only.
+**A Mono's own Site adapters page** (in that Mono's settings, next to Browser) holds only its
+exceptions. It has the Mono's "Structured site reads" switch (off: every `site_read` and
+`site_check` of that Mono answers `disabled`, `site_list` marks every command `enabled: false`,
+and the Mono's prompt says to use the browser tools). It lists the same channels and adapters with
+the value the Mono uses now, and:
 
-The page also shows the health of every adapter: the last result (`ok`, `changed` or `unavailable`)
-and when it happened, from the last `site_read` or `site_check` of any Mono and from the Check
-button. Check runs the adapter's `[check]` on its public channel without a Mono; an adapter that
-reads a page in a browser tab has no standalone check and is checked when a Mono runs `site_check`.
-Health is kept in memory and starts empty with the app. The public channels show which `yt-dlp` is there against the pinned version.
+- a choice that says what the global setting says is not saved, so the Mono follows the global
+  setting, including later changes to it, until it makes a choice that differs;
+- a value that differs shows "Differs from the global setting (on, off or the global default)"
+  and a "Reset to global" button; "Reset all to global" clears every exception and keeps the
+  Mono's own switch.
+
+A choice made for a Mono wins over the one for all Monos (a Mono's setting is part of its browser
+setting in the roster and syncs with it). The gate reads both on every call, so a change applies
+to a turn that is already running. The pages are desktop only.
+
+Health is shared by both pages: the last result from any `site_read` or `site_check` of any Mono
+and from the Check button. Check runs the adapter's `[check]` on its public channel without a
+Mono; an adapter that reads a page in a browser tab has no standalone check and is checked when a
+Mono runs `site_check`. Health is kept in memory and starts empty with the app. The public channels
+show which `yt-dlp` is there against the pinned version.
 
 Adapters the user adds and adapters a Mono proposes for approval do not exist in this build, so the
-page has no section for them yet.
+pages have no section for them yet.
 
 ## How a read is checked
 
@@ -239,3 +335,23 @@ The tests run on Linux with no network. Every bundled adapter must load, be list
 `meta.json` and `expected.json`) and pass its own `[check]` on them. The gate tests cover the
 level, origins, the manifest, the classifier refusal, taint, fencing, the injection warning, the
 user's tab and the audit row.
+
+## Credits
+
+The endpoints, query parameters, field choices and edge cases of the public adapters for Reddit,
+Wikipedia, Stack Overflow, npm, PyPI, crates.io, Lobsters, DEV, Bluesky and V2EX, and for RubyGems, Packagist, NuGet, Homebrew, Docker Hub, the Go module proxy, Maven Central, OSV, endoflife.date, Flathub and Hugging Face and, in a second round, Wikidata, the Free Dictionary API, MDN, OpenAlex, Semantic Scholar, the Internet Archive, TVmaze, wttr.in, Lichess, Steam and Apple Podcasts,
+were learned from two open source projects. The pages, anchors and arguments of the browser reads for X, LinkedIn, Facebook, Instagram and Reddit (signed-in views) and for Gmail, YouTube (signed-in views), Medium, Substack, Upwork, Indeed and Product Hunt follow what they read. No code was copied: the adapters are zptah's own TOML files, read by
+zptah's own extractor, and every fixture is hand written. Write commands, cookie extraction,
+`eval`, stealth modes and third-party relays of those projects are not ported.
+
+- [OpenCLI](https://github.com/jackwener/opencli) (`clis/<site>`), by jackwener, Apache License 2.0.
+  Source of the endpoint and page choices above (for example Reddit's listing and thread JSON with
+  `raw_json=1`, Stack Overflow's `search/advanced`, the registries' package JSON, the Hugging Face
+  and OpenAlex search APIs, and which pages and rows a signed-in read looks at).
+- [Agent Reach](https://github.com/Panniantong/Agent-Reach) (`agent_reach/channels`), MIT License.
+  Source of the V2EX public API usage (`topics/hot.json`, `topics/show.json`), of the idea of
+  reading public pages over plain HTTP first, and of which signed-in pages (X, LinkedIn, Facebook,
+  Instagram, Reddit, YouTube) are worth reading in the user's own browser.
+
+The licenses and what was derived are in
+[`NOTICE-site-adapters.md`](NOTICE-site-adapters.md).

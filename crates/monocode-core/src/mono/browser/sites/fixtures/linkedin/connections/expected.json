@@ -1,0 +1,17 @@
+[
+  {
+    "name": "Ada Lovelace",
+    "occupation": "Staff Engineer at Acme Corp",
+    "connected": "2 weeks ago"
+  },
+  {
+    "name": "Bob Example",
+    "occupation": "Platform engineer",
+    "connected": "3 months ago"
+  },
+  {
+    "name": "Cy Sample",
+    "occupation": "Product designer",
+    "connected": "1 year ago"
+  }
+]

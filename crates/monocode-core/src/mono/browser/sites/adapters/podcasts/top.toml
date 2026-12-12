@@ -1,0 +1,35 @@
+schema = 1
+command = "podcasts.top"
+version = "1.0.0"
+summary = "The Apple Podcasts top chart of a country, in rank order: id, title, author, genres and Apple page"
+origins = ["rss.marketingtools.apple.com"]
+login = "none"
+channel = ["public"]
+required = ["id", "title"]
+
+[limit]
+default = 10
+max = 50
+
+[args.country]
+type = "string"
+pattern = '[a-z]{2}'
+default = "us"
+description = "Two-letter country of the chart, such as us, gb or jp"
+
+[public]
+kind = "http"
+url = "https://rss.marketingtools.apple.com/api/v2/{country}/podcasts/top/50/podcasts.json"
+select = "$.feed.results[*]"
+map = { title = "$.name", author = "$.artistName", genres = "$.genres[*].name" }
+
+[fields]
+id = "string"
+title = "string"
+author = "string"
+genres = "list"
+url = "url"
+
+[check]
+min_count = 3
+required = ["id", "title", "url"]

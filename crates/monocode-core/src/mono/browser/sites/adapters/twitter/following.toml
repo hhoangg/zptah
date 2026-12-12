@@ -1,0 +1,37 @@
+schema = 1
+command = "twitter.following"
+version = "1.0.0"
+summary = "The accounts followed by of an X account: name, handle and bio. Needs the user to be signed in to X."
+origins = ["x.com", "twitter.com"]
+login = "required"
+default_enabled = false
+channel = ["browser"]
+required = ["handle"]
+
+[limit]
+default = 30
+max = 50
+
+[args.username]
+type = "string"
+pattern = '[A-Za-z0-9_]{1,15}'
+description = "X screen name without the @"
+
+[browser]
+open = "https://x.com/{username}/following"
+read = "snapshot"
+pattern = '(?m)^[ \t]*- link "(?P<name>[^"\n@][^"\n]*)" \[ref=e\d+\]\n[ \t]*- link "(?P<handle>@[A-Za-z0-9_]{1,15})" \[ref=e\d+\]\n(?:[ \t]*- button "[^"\n]*" \[ref=e\d+\]\n)?(?:[ \t]*- StaticText "(?P<bio>[^"\n]+)"\n)?'
+
+[fields]
+name = "string"
+handle = "string"
+bio = "text"
+
+[detect]
+login_required = { text = ["People on X are the first to know", "Sign in to X"] }
+waf = { text = ["Verify you are human", "Your account is temporarily locked", "Checking your browser"] }
+
+[check]
+args = { username = "nasa" }
+min_count = 3
+required = ["name", "handle"]

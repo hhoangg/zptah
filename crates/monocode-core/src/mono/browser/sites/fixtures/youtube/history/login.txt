@@ -1,0 +1,4 @@
+- main
+  - heading "Keep track of what you watch" [level=1]
+  - StaticText "Watch history isn't viewable when signed out."
+  - link "Sign in" [ref=e7]

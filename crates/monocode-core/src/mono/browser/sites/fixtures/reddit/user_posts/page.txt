@@ -1,0 +1,24 @@
+- main
+  - heading "Posts" [level=1]
+  - article
+    - link "r/rust" [ref=e30]
+    - StaticText "3 hr. ago"
+    - link "Show: a tiny Rust parser" [ref=e31]
+    - button "Upvote" [ref=e32]
+    - StaticText "312"
+    - button "Downvote" [ref=e33]
+    - link "45 comments" [ref=e34]
+  - article
+    - link "r/programming" [ref=e40]
+    - StaticText "7 hr. ago"
+    - link "Notes on incremental compilation" [ref=e41]
+    - button "Upvote" [ref=e42]
+    - StaticText "1.2K"
+    - button "Downvote" [ref=e43]
+    - link "128 comments" [ref=e44]
+  - article
+    - link "r/AskReddit" [ref=e50]
+    - link "What are you reading this winter?" [ref=e51]
+    - button "Upvote" [ref=e52]
+    - StaticText "89"
+    - link "2 comments" [ref=e53]

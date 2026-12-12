@@ -1,0 +1,4 @@
+- main
+  - heading "Verify you are human" [level=1]
+  - StaticText "Checking your browser before you continue."
+  - button "Verify" [ref=e5]

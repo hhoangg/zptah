@@ -1,0 +1,14 @@
+- main
+  - heading "All subscriptions" [level=1]
+  - heading "Demo Channel" [level=3]
+    - link "Demo Channel" [ref=e30]
+  - StaticText "@demochannel"
+  - StaticText "1.2M subscribers"
+  - heading "Sample Tutorials" [level=3]
+    - link "Sample Tutorials" [ref=e40]
+  - StaticText "@sampletutorials"
+  - StaticText "45.3K subscribers"
+  - heading "Placeholder Streams" [level=3]
+    - link "Placeholder Streams" [ref=e50]
+  - StaticText "@placeholder.streams"
+  - StaticText "812 subscribers"

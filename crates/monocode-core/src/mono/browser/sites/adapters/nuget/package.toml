@@ -1,0 +1,36 @@
+schema = 1
+command = "nuget.package"
+version = "1.0.0"
+summary = "One NuGet package by id: latest stable version, description, authors, owners, tags and downloads"
+origins = ["azuresearch-usnc.nuget.org"]
+login = "none"
+channel = ["public"]
+required = ["id", "version"]
+
+[args.id]
+type = "string"
+pattern = '[A-Za-z0-9][A-Za-z0-9._-]{0,99}'
+description = "The package id, such as Newtonsoft.Json (case does not matter)"
+
+[public]
+kind = "http"
+url = "https://azuresearch-usnc.nuget.org/query?q=packageid:{id}&take=1&prerelease=false"
+select = "$.data[*]"
+map = { downloads = "$.totalDownloads", project_url = "$.projectUrl" }
+
+[fields]
+id = "string"
+version = "string"
+title = "string"
+description = "string"
+authors = "list"
+owners = "list"
+tags = "list"
+downloads = "int"
+verified = "bool"
+project_url = "url"
+
+[check]
+args = { id = "Newtonsoft.Json" }
+min_count = 1
+required = ["id", "version", "downloads"]

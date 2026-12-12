@@ -1,0 +1,37 @@
+schema = 1
+command = "upwork.search"
+version = "1.0.0"
+summary = "Upwork job search, newest first (title, posted time, budget)"
+origins = ["www.upwork.com"]
+login = "optional"
+default_enabled = false
+channel = ["browser"]
+required = ["title"]
+
+[limit]
+default = 10
+max = 50
+
+[args.query]
+type = "string"
+pattern = '[^\x00-\x1f]{1,100}'
+description = "Job keyword: a skill, title or company"
+
+[browser]
+open = "https://www.upwork.com/nx/search/jobs/?q={query}&sort=recency"
+read = "snapshot"
+pattern = '(?m)(?:^[ \t]*- StaticText "(?P<posted>Posted [^"\n]+)"\n(?:[ \t]*- (?:StaticText|link|button|generic|img|paragraph|text|time|group|listitem|list|cell|gridcell)[^\n]*\n){0,2}?)?^[ \t]*- heading "(?P<title>[^"\n]+)" \[level=[23]\]\n(?:[ \t]*- link "[^"\n]*" \[ref=e\d+\][^\n]*\n)?(?:(?:[ \t]*- (?:StaticText|link|button|generic|img|paragraph|text|time|group|listitem|list|cell|gridcell)[^\n]*\n){0,4}?[ \t]*- StaticText "(?P<budget>(?:Hourly|Fixed)[^"\n]*)")?'
+
+[fields]
+title = "string"
+posted = "string"
+budget = "string"
+
+[detect]
+login_required = { text = ["Log in to Upwork", "Username or Email"] }
+waf = { text = ["Just a moment...", "Verify you are human by completing the action below", "Verifying you are human"] }
+
+[check]
+args = { query = "rust developer" }
+min_count = 3
+required = ["title"]

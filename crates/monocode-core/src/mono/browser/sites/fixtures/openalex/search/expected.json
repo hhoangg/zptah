@@ -1,0 +1,32 @@
+[
+  {
+    "id": "https://openalex.org/W9000000001",
+    "title": "A Survey of Incremental Parsing",
+    "year": 2021,
+    "citations": 412,
+    "first_author": "Ada Example",
+    "venue": "Journal of Example Computing",
+    "open_access": true,
+    "type": "article",
+    "doi": "https://doi.org/10.9999/example.parser.1"
+  },
+  {
+    "id": "https://openalex.org/W9000000002",
+    "title": "Parsing Expression Grammars Revisited",
+    "year": 2018,
+    "citations": 88,
+    "first_author": "Cy Test",
+    "open_access": false,
+    "type": "preprint",
+    "doi": "https://doi.org/10.9999/example.parser.2"
+  },
+  {
+    "id": "https://openalex.org/W9000000003",
+    "title": "Notes on Recursive Descent",
+    "year": 2009,
+    "citations": 0,
+    "venue": "Examples in Computing Press",
+    "open_access": false,
+    "type": "book-chapter"
+  }
+]

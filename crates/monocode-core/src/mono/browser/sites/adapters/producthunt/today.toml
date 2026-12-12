@@ -1,0 +1,30 @@
+schema = 1
+command = "producthunt.today"
+version = "1.0.0"
+summary = "Today's top Product Hunt launches from the home page (rank, name, tagline, votes)"
+origins = ["www.producthunt.com"]
+login = "none"
+channel = ["browser"]
+required = ["name", "votes"]
+
+[limit]
+default = 20
+max = 50
+
+[browser]
+open = "https://www.producthunt.com/"
+read = "snapshot"
+pattern = '(?m)^[ \t]*- link "(?P<rank>\d{1,2})\. (?P<name>[^"\n]+)" \[ref=e\d+\][^\n]*\n[ \t]*- link "(?P<tagline>[^"\n]+)" \[ref=e\d+\][^\n]*\n(?:[ \t]*- (?:StaticText|link|button|generic|img|paragraph|text|time|group|listitem|list|cell|gridcell)[^\n]*\n){0,8}?[ \t]*- button "(?:Upvote )?(?P<votes>[\d,]+)"'
+
+[fields]
+rank = "int"
+name = "string"
+tagline = "string"
+votes = "int"
+
+[detect]
+waf = { text = ["Just a moment...", "Verify you are human by completing the action below", "Verifying you are human"] }
+
+[check]
+min_count = 3
+required = ["name", "votes"]

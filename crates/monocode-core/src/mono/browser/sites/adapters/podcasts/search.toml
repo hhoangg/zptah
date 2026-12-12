@@ -1,0 +1,37 @@
+schema = 1
+command = "podcasts.search"
+version = "1.0.0"
+summary = "Apple Podcasts shows matching a search: collection id, title, author, episode count, genre, and Apple page"
+origins = ["itunes.apple.com"]
+login = "none"
+channel = ["public"]
+required = ["id", "title"]
+
+[limit]
+default = 10
+max = 50
+
+[args.query]
+type = "string"
+pattern = '[^\x00-\x1f]{1,200}'
+description = "What to search for"
+
+[public]
+kind = "http"
+url = "https://itunes.apple.com/search?term={query}&media=podcast&entity=podcast&limit={limit}"
+select = "$.results[*]"
+map = { id = "$.collectionId", title = "$.collectionName", author = "$.artistName", episodes = "$.trackCount", genre = "$.primaryGenreName", url = "$.collectionViewUrl", released = "$.releaseDate" }
+
+[fields]
+id = "int"
+title = "string"
+author = "string"
+episodes = "int"
+genre = "string"
+url = "url"
+released = "datetime"
+
+[check]
+args = { query = "history" }
+min_count = 3
+required = ["id", "title", "url"]

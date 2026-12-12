@@ -1,0 +1,42 @@
+{
+  "responseHeader": {
+    "status": 0,
+    "QTime": 7,
+    "params": {
+      "query": "parser",
+      "rows": "10",
+      "wt": "json"
+    }
+  },
+  "response": {
+    "numFound": 3,
+    "start": 0,
+    "docs": [
+      {
+        "identifier": "example-parser-handbook",
+        "title": "The Parser Handbook",
+        "creator": "Ada Example",
+        "date": "2004-06-01T00:00:00Z",
+        "mediatype": "texts",
+        "downloads": 15230
+      },
+      {
+        "identifier": "example-parsing-lecture-01",
+        "title": "Parsing Lecture 1",
+        "creator": [
+          "Bob Sample",
+          "Cy Test"
+        ],
+        "date": "2012-02-14T00:00:00Z",
+        "mediatype": "movies",
+        "downloads": 4021
+      },
+      {
+        "identifier": "example-parser-toolkit-1.0",
+        "title": "Parser Toolkit 1.0",
+        "mediatype": "software",
+        "downloads": 87
+      }
+    ]
+  }
+}
