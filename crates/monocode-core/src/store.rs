@@ -208,6 +208,8 @@ impl Store {
             .map_err(|e| e.to_string())?;
         conn.execute_batch(crate::mono::browser::BROWSER_TABLES)
             .map_err(|e| e.to_string())?;
+        conn.execute_batch(crate::mono::threads::MONO_THREADS_TABLE)
+            .map_err(|e| e.to_string())?;
         crate::mono::browser::drop_retired_tables(&conn).map_err(|e| e.to_string())?;
         crate::mono::browser::trust::audit::migrate_audit_columns(&conn)
             .map_err(|e| e.to_string())?;
@@ -1934,6 +1936,7 @@ mod tests {
                 internal: false,
                 error: None,
                 attachments: Vec::new(),
+                thread: None,
             });
         roster.save(&store).unwrap();
         drop(store);

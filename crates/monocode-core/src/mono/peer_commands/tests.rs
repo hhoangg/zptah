@@ -53,6 +53,7 @@ fn roster() -> Roster {
                 each: false,
                 visible: false,
                 origin: None,
+                thread: None,
             }],
             ..Default::default()
         }],

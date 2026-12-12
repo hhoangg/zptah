@@ -1100,7 +1100,7 @@ fn open_card(held: &Held) -> std::thread::JoinHandle<()> {
         let _subscription = subscription;
         let request = Request {
             mono_id: "held-mono".into(),
-            session_id: 1,
+            session_id: 0,
             tool: "browser_click".into(),
             tab: None,
             facts: CardFacts::new(

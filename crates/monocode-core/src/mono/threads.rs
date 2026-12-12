@@ -1,0 +1,646 @@
+//! Mono chat threads: the index of a Mono's channel (`mono_threads`), its keyset paging, counts,
+//! text search and the migration that gives each Single Mono its permanent thread (spec 5.3).
+//!
+//! Only the index lives here. Transcripts stay in the session storage. Every function takes a
+//! plain connection and an injected `now_ms`, so the module has no clock and no global state.
+use super::{ChatType, Mono};
+use rusqlite::{params, params_from_iter, types::Value, Connection, OptionalExtension, Row};
+use serde::{Deserialize, Serialize};
+
+/// Rows per page of the channel (13.2).
+pub const PAGE_SIZE: usize = 100;
+/// The excerpt kept for search and the channel row.
+pub const EXCERPT_CHARS: usize = 500;
+/// Executed where `BROWSER_TABLES` is: the native store and the shared mode's settings database.
+/// The FTS table is an external-content table, so its triggers use the special `'delete'`
+/// command to remove an entry.
+pub(crate) const MONO_THREADS_TABLE: &str = "CREATE TABLE IF NOT EXISTS mono_threads(
+  seq INTEGER PRIMARY KEY,
+  id TEXT NOT NULL UNIQUE,
+  mono_id TEXT NOT NULL,
+  source TEXT NOT NULL,
+  source_ref TEXT,
+  author TEXT NOT NULL,
+  root_excerpt TEXT NOT NULL,
+  root_body TEXT,
+  status TEXT NOT NULL,
+  reply_count INTEGER NOT NULL DEFAULT 0,
+  last_activity_at INTEGER NOT NULL,
+  unread INTEGER NOT NULL DEFAULT 0,
+  seen_rows INTEGER NOT NULL DEFAULT 0,
+  session_id INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS mono_threads_activity ON mono_threads(mono_id, last_activity_at DESC, id);
+CREATE INDEX IF NOT EXISTS mono_threads_status ON mono_threads(mono_id, status);
+CREATE INDEX IF NOT EXISTS mono_threads_unread ON mono_threads(mono_id) WHERE unread = 1;
+CREATE UNIQUE INDEX IF NOT EXISTS mono_threads_session ON mono_threads(session_id) WHERE session_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS mono_threads_single ON mono_threads(mono_id) WHERE source = 'single';
+CREATE VIRTUAL TABLE IF NOT EXISTS mono_threads_fts USING fts5(
+  root_excerpt, content='mono_threads', content_rowid='seq', tokenize='trigram case_sensitive 0'
+);
+CREATE TRIGGER IF NOT EXISTS mono_threads_fts_insert AFTER INSERT ON mono_threads BEGIN
+  INSERT INTO mono_threads_fts(rowid, root_excerpt) VALUES (new.seq, new.root_excerpt);
+END;
+CREATE TRIGGER IF NOT EXISTS mono_threads_fts_delete AFTER DELETE ON mono_threads BEGIN
+  INSERT INTO mono_threads_fts(mono_threads_fts, rowid, root_excerpt) VALUES ('delete', old.seq, old.root_excerpt);
+END;
+CREATE TRIGGER IF NOT EXISTS mono_threads_fts_update AFTER UPDATE OF root_excerpt ON mono_threads BEGIN
+  INSERT INTO mono_threads_fts(mono_threads_fts, rowid, root_excerpt) VALUES ('delete', old.seq, old.root_excerpt);
+  INSERT INTO mono_threads_fts(rowid, root_excerpt) VALUES (new.seq, new.root_excerpt);
+END;";
+
+pub fn new_thread_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThreadSource {
+    /// The one permanent thread of a Single Mono.
+    Single,
+    You,
+    Habit,
+    Heartbeat,
+    Workflow,
+    Mono,
+}
+impl ThreadSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Single => "single",
+            Self::You => "you",
+            Self::Habit => "habit",
+            Self::Heartbeat => "heartbeat",
+            Self::Workflow => "workflow",
+            Self::Mono => "mono",
+        }
+    }
+    pub fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "single" => Self::Single,
+            "you" => Self::You,
+            "habit" => Self::Habit,
+            "heartbeat" => Self::Heartbeat,
+            "workflow" => Self::Workflow,
+            "mono" => Self::Mono,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadStatus {
+    Running,
+    NeedsInput,
+    Failed,
+    Done,
+    Quiet,
+}
+impl ThreadStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::NeedsInput => "needs_input",
+            Self::Failed => "failed",
+            Self::Done => "done",
+            Self::Quiet => "quiet",
+        }
+    }
+    pub fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "running" => Self::Running,
+            "needs_input" => Self::NeedsInput,
+            "failed" => Self::Failed,
+            "done" => Self::Done,
+            "quiet" => Self::Quiet,
+            _ => return None,
+        })
+    }
+}
+
+/// When and how a scheduled report ran (stored inside `root_body`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RunInfo {
+    pub started_ms: u64,
+    pub finished_ms: u64,
+    pub schedule: Option<String>,
+    pub run_number: Option<u64>,
+}
+
+/// The JSON kept in `root_body` of a report thread.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RootBody {
+    pub text: String,
+    pub run: Option<RunInfo>,
+}
+
+/// One row of `mono_threads`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MonoThread {
+    pub id: String,
+    pub mono_id: String,
+    pub source: ThreadSource,
+    pub source_ref: Option<String>,
+    pub author: String,
+    pub root_excerpt: String,
+    pub root_body: Option<String>,
+    pub status: ThreadStatus,
+    pub reply_count: u64,
+    pub last_activity_at: u64,
+    pub unread: bool,
+    pub seen_rows: u64,
+    pub session_id: Option<i64>,
+    pub created_at: u64,
+}
+impl MonoThread {
+    /// A new thread with nothing but its root: no replies, unread only when `unread`.
+    pub fn new(
+        mono_id: &str,
+        source: ThreadSource,
+        author: &str,
+        text: &str,
+        status: ThreadStatus,
+        now_ms: u64,
+    ) -> Self {
+        Self {
+            id: new_thread_id(),
+            mono_id: mono_id.into(),
+            source,
+            source_ref: None,
+            author: author.into(),
+            root_excerpt: excerpt(text),
+            root_body: None,
+            status,
+            reply_count: 0,
+            last_activity_at: now_ms,
+            unread: false,
+            seen_rows: 0,
+            session_id: None,
+            created_at: now_ms,
+        }
+    }
+}
+
+pub fn excerpt(text: &str) -> String {
+    text.chars().take(EXCERPT_CHARS).collect()
+}
+
+/// Where the next older page starts: strictly after this `(last_activity_at, id)` in the
+/// channel order (newest first, ties by id ascending).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreadCursor {
+    pub last_activity_at: u64,
+    pub id: String,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreadPage {
+    pub threads: Vec<MonoThread>,
+    /// `Some` when the page is full, so an older page may exist.
+    pub next: Option<ThreadCursor>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ThreadFilter {
+    pub status: Option<ThreadStatus>,
+    pub unread_only: bool,
+    pub source: Option<ThreadSource>,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ThreadCounts {
+    pub running: u64,
+    pub needs_input: u64,
+    pub unread: u64,
+    pub failed: u64,
+}
+
+const COLUMNS: &str = "id,mono_id,source,source_ref,author,root_excerpt,root_body,status,\
+    reply_count,last_activity_at,unread,seen_rows,session_id,created_at";
+
+fn sql<T>(result: rusqlite::Result<T>) -> Result<T, String> {
+    result.map_err(|e| e.to_string())
+}
+fn int(value: u64) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
+}
+fn from_row(row: &Row) -> rusqlite::Result<MonoThread> {
+    let bad = |what: &str, text: String| {
+        rusqlite::Error::FromSqlConversionFailure(
+            0,
+            rusqlite::types::Type::Text,
+            format!("unknown thread {what}: {text}").into(),
+        )
+    };
+    let source: String = row.get(2)?;
+    let status: String = row.get(7)?;
+    Ok(MonoThread {
+        id: row.get(0)?,
+        mono_id: row.get(1)?,
+        source: ThreadSource::parse(&source).ok_or_else(|| bad("source", source.clone()))?,
+        source_ref: row.get(3)?,
+        author: row.get(4)?,
+        root_excerpt: row.get(5)?,
+        root_body: row.get(6)?,
+        status: ThreadStatus::parse(&status).ok_or_else(|| bad("status", status.clone()))?,
+        reply_count: row.get::<_, i64>(8)?.max(0) as u64,
+        last_activity_at: row.get::<_, i64>(9)?.max(0) as u64,
+        unread: row.get::<_, i64>(10)? != 0,
+        seen_rows: row.get::<_, i64>(11)?.max(0) as u64,
+        session_id: row.get(12)?,
+        created_at: row.get::<_, i64>(13)?.max(0) as u64,
+    })
+}
+
+/// Creates the tables, indexes, FTS table and triggers. Idempotent.
+pub fn ensure_schema(conn: &Connection) -> Result<(), String> {
+    sql(conn.execute_batch(MONO_THREADS_TABLE))
+}
+
+/// The one INSERT of a thread row. `verb` is `INSERT` or `INSERT OR IGNORE`.
+fn insert_row(conn: &Connection, verb: &str, t: &MonoThread) -> Result<usize, String> {
+    sql(conn.execute(
+        &format!("{verb} INTO mono_threads({COLUMNS}) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)"),
+        params![
+            t.id,
+            t.mono_id,
+            t.source.as_str(),
+            t.source_ref,
+            t.author,
+            t.root_excerpt,
+            t.root_body,
+            t.status.as_str(),
+            int(t.reply_count),
+            int(t.last_activity_at),
+            t.unread as i64,
+            int(t.seen_rows),
+            t.session_id,
+            int(t.created_at),
+        ],
+    ))
+}
+
+pub fn insert(conn: &Connection, t: &MonoThread) -> Result<(), String> {
+    insert_row(conn, "INSERT", t).map(|_| ())
+}
+
+pub fn get(conn: &Connection, id: &str) -> Result<Option<MonoThread>, String> {
+    sql(conn
+        .query_row(
+            &format!("SELECT {COLUMNS} FROM mono_threads WHERE id=?1"),
+            [id],
+            from_row,
+        )
+        .optional())
+}
+
+/// The thread that owns `session`, through the unique `session_id` index.
+pub fn by_session(conn: &Connection, session: i64) -> Result<Option<MonoThread>, String> {
+    sql(conn
+        .query_row(
+            &format!("SELECT {COLUMNS} FROM mono_threads WHERE session_id=?1"),
+            [session],
+            from_row,
+        )
+        .optional())
+}
+
+/// Sets the status and counts it as activity.
+pub fn set_status(
+    conn: &Connection,
+    id: &str,
+    status: ThreadStatus,
+    now_ms: u64,
+) -> Result<bool, String> {
+    sql(conn.execute(
+        "UPDATE mono_threads SET status=?2, last_activity_at=?3 WHERE id=?1",
+        params![id, status.as_str(), int(now_ms)],
+    ))
+    .map(|n| n > 0)
+}
+
+/// A new reply: one more reply, new activity and, when `unread`, the unread mark.
+pub fn record_reply(
+    conn: &Connection,
+    id: &str,
+    now_ms: u64,
+    unread: bool,
+) -> Result<bool, String> {
+    sql(conn.execute(
+        "UPDATE mono_threads SET reply_count=reply_count+1, last_activity_at=?2,
+         unread=CASE WHEN ?3 THEN 1 ELSE unread END WHERE id=?1",
+        params![id, int(now_ms), unread],
+    ))
+    .map(|n| n > 0)
+}
+
+pub fn set_unread(conn: &Connection, id: &str, unread: bool) -> Result<bool, String> {
+    sql(conn.execute(
+        "UPDATE mono_threads SET unread=?2 WHERE id=?1",
+        params![id, unread as i64],
+    ))
+    .map(|n| n > 0)
+}
+
+/// The thread was opened: everything up to `seen_rows` is read.
+pub fn mark_seen(conn: &Connection, id: &str, seen_rows: u64) -> Result<bool, String> {
+    sql(conn.execute(
+        "UPDATE mono_threads SET unread=0, seen_rows=?2 WHERE id=?1",
+        params![id, int(seen_rows)],
+    ))
+    .map(|n| n > 0)
+}
+
+pub fn set_reply_count(conn: &Connection, id: &str, count: u64) -> Result<bool, String> {
+    sql(conn.execute(
+        "UPDATE mono_threads SET reply_count=?2 WHERE id=?1",
+        params![id, int(count)],
+    ))
+    .map(|n| n > 0)
+}
+
+/// Attaches the session a report thread got on its first reply.
+pub fn set_session(conn: &Connection, id: &str, session: Option<i64>) -> Result<bool, String> {
+    sql(conn.execute(
+        "UPDATE mono_threads SET session_id=?2 WHERE id=?1",
+        params![id, session],
+    ))
+    .map(|n| n > 0)
+}
+
+pub fn set_excerpt(conn: &Connection, id: &str, text: &str) -> Result<bool, String> {
+    sql(conn.execute(
+        "UPDATE mono_threads SET root_excerpt=?2 WHERE id=?1",
+        params![id, excerpt(text)],
+    ))
+    .map(|n| n > 0)
+}
+
+pub fn delete(conn: &Connection, id: &str) -> Result<bool, String> {
+    sql(conn.execute("DELETE FROM mono_threads WHERE id=?1", [id])).map(|n| n > 0)
+}
+
+/// One page of a Mono's channel, newest first, by keyset (13.2). No `OFFSET`.
+pub fn page(
+    conn: &Connection,
+    mono_id: &str,
+    filter: &ThreadFilter,
+    after: Option<&ThreadCursor>,
+) -> Result<ThreadPage, String> {
+    let (query, values) = page_query(mono_id, filter, after);
+    let mut stmt = sql(conn.prepare(&query))?;
+    let rows = sql(stmt.query_map(params_from_iter(values), from_row))?;
+    let threads = sql(rows.collect::<Result<Vec<_>, _>>())?;
+    let next = (threads.len() == PAGE_SIZE)
+        .then(|| threads.last())
+        .flatten()
+        .map(|t| ThreadCursor {
+            last_activity_at: t.last_activity_at,
+            id: t.id.clone(),
+        });
+    Ok(ThreadPage { threads, next })
+}
+
+/// The SQL and parameters of `page`, exposed so tests can ask SQLite for its plan.
+pub(crate) fn page_query(
+    mono_id: &str,
+    filter: &ThreadFilter,
+    after: Option<&ThreadCursor>,
+) -> (String, Vec<Value>) {
+    // The order matches the `mono_threads_activity` index (`last_activity_at DESC, id`), so the
+    // page is an index range scan with no sort. A row-value compare would not use that index.
+    let mut query = format!("SELECT {COLUMNS} FROM mono_threads WHERE mono_id=?1");
+    let mut values = vec![Value::from(mono_id.to_owned())];
+    if let Some(status) = filter.status {
+        values.push(Value::from(status.as_str().to_owned()));
+        query.push_str(&format!(" AND status=?{}", values.len()));
+    }
+    if filter.unread_only {
+        query.push_str(" AND unread=1");
+    }
+    if let Some(source) = filter.source {
+        values.push(Value::from(source.as_str().to_owned()));
+        query.push_str(&format!(" AND source=?{}", values.len()));
+    }
+    if let Some(cursor) = after {
+        values.push(Value::from(int(cursor.last_activity_at)));
+        let at = values.len();
+        values.push(Value::from(cursor.id.clone()));
+        let id = values.len();
+        query.push_str(&format!(
+            " AND (last_activity_at<?{at} OR (last_activity_at=?{at} AND id>?{id}))"
+        ));
+    }
+    query.push_str(&format!(
+        " ORDER BY last_activity_at DESC, id ASC LIMIT {PAGE_SIZE}"
+    ));
+    (query, values)
+}
+
+pub(crate) const COUNT_BY_STATUS: &str =
+    "SELECT status, COUNT(*) FROM mono_threads WHERE mono_id=?1 GROUP BY status";
+pub(crate) const COUNT_UNREAD: &str =
+    "SELECT COUNT(*) FROM mono_threads WHERE mono_id=?1 AND unread=1";
+#[cfg(test)]
+pub(crate) const BY_SESSION: &str = "SELECT id FROM mono_threads WHERE session_id=?1";
+
+/// Running, needs-input, unread and failed counts from indexed queries (13.3).
+pub fn counts(conn: &Connection, mono_id: &str) -> Result<ThreadCounts, String> {
+    let mut counts = ThreadCounts::default();
+    let mut stmt = sql(conn.prepare(COUNT_BY_STATUS))?;
+    let rows = sql(stmt.query_map([mono_id], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, i64>(1)?.max(0) as u64,
+        ))
+    }))?;
+    for row in rows {
+        let (status, n) = sql(row)?;
+        match ThreadStatus::parse(&status) {
+            Some(ThreadStatus::Running) => counts.running = n,
+            Some(ThreadStatus::NeedsInput) => counts.needs_input = n,
+            Some(ThreadStatus::Failed) => counts.failed = n,
+            _ => {}
+        }
+    }
+    counts.unread = sql(conn.query_row(COUNT_UNREAD, [mono_id], |row| {
+        row.get::<_, i64>(0).map(|n| n.max(0) as u64)
+    }))?;
+    Ok(counts)
+}
+
+pub(crate) const SEARCH: &str =
+    "SELECT t.id FROM mono_threads_fts f JOIN mono_threads t ON t.seq=f.rowid
+     WHERE mono_threads_fts MATCH ?1 AND t.mono_id=?2
+     ORDER BY bm25(mono_threads_fts), t.last_activity_at DESC, t.id LIMIT ?3";
+
+/// Threads of `mono_id` whose root excerpt contains `text`, case-insensitive, best match first.
+/// A text under three characters cannot use the trigram index, so it falls back to `LIKE`.
+#[allow(clippy::let_and_return)] // the binding drops the statement borrow before the block ends
+pub fn search(
+    conn: &Connection,
+    mono_id: &str,
+    text: &str,
+    limit: usize,
+) -> Result<Vec<MonoThread>, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(Vec::new());
+    }
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let ids: Vec<String> = if text.chars().count() >= 3 {
+        // One quoted phrase: user text must never be read as FTS syntax.
+        let phrase = format!("\"{}\"", text.replace('"', "\"\""));
+        let mut stmt = sql(conn.prepare(SEARCH))?;
+        let rows = sql(stmt.query_map(params![phrase, mono_id, limit], |r| r.get(0)))?;
+        let ids = sql(rows.collect::<Result<Vec<String>, _>>())?;
+        ids
+    } else {
+        let like = format!(
+            "%{}%",
+            text.replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_")
+        );
+        let mut stmt = sql(conn.prepare(
+            "SELECT id FROM mono_threads WHERE mono_id=?1 AND root_excerpt LIKE ?2 ESCAPE '\\'
+             ORDER BY last_activity_at DESC, id LIMIT ?3",
+        ))?;
+        let rows = sql(stmt.query_map(params![mono_id, like, limit], |r| r.get(0)))?;
+        let ids = sql(rows.collect::<Result<Vec<String>, _>>())?;
+        ids
+    };
+    let mut found = Vec::with_capacity(ids.len());
+    for id in ids {
+        if let Some(thread) = get(conn, &id)? {
+            found.push(thread);
+        }
+    }
+    Ok(found)
+}
+
+/// No harness process survives a restart: every `running` row becomes `done` (5.1). Returns how
+/// many rows changed.
+pub fn reset_running(conn: &Connection) -> Result<usize, String> {
+    sql(conn.execute(
+        "UPDATE mono_threads SET status='done' WHERE status='running'",
+        [],
+    ))
+}
+
+/// The permanent thread of a Single Mono (5.1), through the unique `mono_threads_single` index.
+pub fn single_of(conn: &Connection, mono_id: &str) -> Result<Option<MonoThread>, String> {
+    sql(conn
+        .query_row(
+            &format!("SELECT {COLUMNS} FROM mono_threads WHERE mono_id=?1 AND source='single'"),
+            [mono_id],
+            from_row,
+        )
+        .optional())
+}
+
+/// Gives a Single Mono its permanent thread when it has none (5.3 step 3): `session_id` and
+/// `seen_rows` come from the Mono, status `done`. Idempotent, and a Threads Mono gets nothing.
+/// When the Mono's session is already claimed by another row, the new row gets no session and
+/// the case is logged. When the row exists with a different session, it is pointed at the Mono's
+/// session (`seen_rows` follows the Mono, `unread` is cleared and `status` becomes `done`: a new
+/// conversation, as after a reset). Returns true when a row was created.
+pub fn ensure_single(conn: &Connection, mono: &Mono, now_ms: u64) -> Result<bool, String> {
+    if mono.chat_type != ChatType::Single {
+        return Ok(false);
+    }
+    if let Some(existing) = single_of(conn, &mono.id)? {
+        if existing.session_id != mono.session_id {
+            if let Some(session) = mono.session_id {
+                if by_session(conn, session)?.is_some_and(|owner| owner.id != existing.id) {
+                    eprintln!(
+                        "mono threads: session {session} of Mono {} belongs to another row",
+                        mono.id
+                    );
+                    return Ok(false);
+                }
+            }
+            sql(conn.execute(
+                "UPDATE mono_threads SET session_id=?2, seen_rows=?3, unread=0, status='done' WHERE id=?1",
+                params![existing.id, mono.session_id, int(mono.seen_rows as u64)],
+            ))?;
+        }
+        return Ok(false);
+    }
+    let mut row = MonoThread::new(
+        &mono.id,
+        ThreadSource::Single,
+        "You",
+        "",
+        ThreadStatus::Done,
+        now_ms,
+    );
+    row.seen_rows = mono.seen_rows as u64;
+    row.session_id = match mono.session_id {
+        Some(session) if by_session(conn, session)?.is_some() => {
+            eprintln!(
+                "mono threads: session {session} of Mono {} belongs to another row; \
+                 creating its single row without a session",
+                mono.id
+            );
+            None
+        }
+        other => other,
+    };
+    insert_row(conn, "INSERT", &row).map(|_| true)
+}
+
+/// Opens the database the store keeps its app tables in, creating nothing when it has none
+/// (an in-memory store).
+pub fn open(store: &crate::store::Store) -> Option<Connection> {
+    let dir = store.data_dir()?;
+    let database = crate::accounts::database_for(dir)?;
+    let conn =
+        Connection::open_with_flags(&database, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE).ok()?;
+    conn.busy_timeout(std::time::Duration::from_secs(5)).ok()?;
+    Some(conn)
+}
+
+/// Keeps every Single Mono's permanent row in step with `Mono.session_id` (5.1): called in the
+/// same write step as the roster save, so a session `ensure_chat` or a reset creates is on both.
+pub fn sync_singles(
+    store: &crate::store::Store,
+    monos: &[Mono],
+    now_ms: u64,
+) -> Result<(), String> {
+    let Some(conn) = open(store) else {
+        return Ok(());
+    };
+    ensure_schema(&conn)?;
+    for mono in monos {
+        ensure_single(&conn, mono, now_ms)?;
+    }
+    Ok(())
+}
+
+/// The startup path (called by `Roster::load`): `running` rows become `done` and each Single Mono
+/// gets its permanent thread. Failures are logged and never block a start.
+pub(crate) fn startup(store: &crate::store::Store, monos: &[Mono], now_ms: u64) {
+    let Some(conn) = open(store) else {
+        return;
+    };
+    if let Err(e) = ensure_schema(&conn) {
+        eprintln!("mono threads: cannot create the schema: {e}");
+        return;
+    }
+    if let Err(e) = reset_running(&conn) {
+        eprintln!("mono threads: cannot settle running rows: {e}");
+    }
+    for mono in monos {
+        if let Err(e) = ensure_single(&conn, mono, now_ms) {
+            eprintln!(
+                "mono threads: cannot ensure the single row of {}: {e}",
+                mono.id
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

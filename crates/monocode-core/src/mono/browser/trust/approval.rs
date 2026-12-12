@@ -296,6 +296,14 @@ impl ApprovalQueue {
         !self.lock().open.is_empty()
     }
 
+    /// Whether a card of app session `session_id` is open.
+    pub fn has_pending_for(&self, session_id: i64) -> bool {
+        self.lock()
+            .open
+            .iter()
+            .any(|o| o.pending.session_id == session_id)
+    }
+
     /// The open cards, oldest first.
     pub fn pending(&self) -> Vec<PendingApproval> {
         self.lock().open.iter().map(|o| o.pending.clone()).collect()

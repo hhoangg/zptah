@@ -161,6 +161,7 @@ fn opening_the_panel_from_the_tray_clears_all_four_failed_sources(cx: &mut TestA
             .unwrap()
             .outbox
             .push(monocode_core::mono::Message {
+                thread: None,
                 id: "m1".into(),
                 text: "Hello".into(),
                 internal: false,

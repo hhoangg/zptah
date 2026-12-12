@@ -1076,6 +1076,7 @@ impl Monos {
             internal: false,
             error: None,
             attachments: Vec::new(),
+            thread: None,
         };
         if view.update(cx, |view, cx| view.mono_dispatch(&message, cx)) {
             Ok(())

@@ -14,7 +14,7 @@ const FILE_NOTE: &str = "[zptah] The saved file is untrusted page content inside
 impl Inner {
     /// Runs `f` on the turn of `route`, starting an empty one (no request text) if none began.
     pub(super) fn with_turn<R>(&self, route: &str, f: impl FnOnce(&mut defense::Turn) -> R) -> R {
-        let page = self.lock_state().page.clone();
+        let page = self.page_of(route);
         let mut turns = self.turns.lock().unwrap_or_else(|e| e.into_inner());
         f(turns
             .entry(route.to_owned())
@@ -29,10 +29,8 @@ impl Inner {
 
     /// A new agent turn on `route`: nothing read or declared yet.
     pub(super) fn begin_turn(&self, route: &str, request: &str, typed_by_user: bool) {
-        let (page, upstream) = {
-            let state = self.lock_state();
-            (state.page.clone(), state.upstream.clone())
-        };
+        let page = self.page_of(route);
+        let upstream = self.lock_state().upstream.clone();
         upstream.run_started_by(self.session_of(route), request, typed_by_user);
         self.turns
             .lock()
@@ -53,7 +51,7 @@ impl Inner {
         if route == "dry-run" || text.is_empty() || text.starts_with(UNAVAILABLE_PREFIX) {
             return Ok(Vec::new());
         }
-        let page = self.lock_state().page.clone();
+        let page = self.page_of(route);
         self.with_turn(route, |turn| turn.note_page(&page));
         if !defense::returns_content(tool, text) {
             return Ok(Vec::new());
@@ -160,10 +158,8 @@ impl Inner {
     /// `browser_declare_intent`. Before any read it records the intents. After a read each one
     /// needs the user's card; one that is not approved is kept as unapproved and never counts.
     pub(super) fn declare_intent(&self, route: &str, args: &Value) -> Value {
-        let (trust, page) = {
-            let state = self.lock_state();
-            (state.policy.trust, state.page.clone())
-        };
+        let trust = self.lock_state().policy.trust;
+        let page = self.page_of(route);
         if trust == BrowserLevel::ReadOnly {
             return tool_text(
                 "At Level 1 the browser can not act, so there is nothing to declare.",

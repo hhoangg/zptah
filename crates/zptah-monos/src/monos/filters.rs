@@ -199,6 +199,7 @@ mod tests {
             dismissed: false,
             each: false,
             visible: false,
+            thread: None,
             origin: None,
         }
     }

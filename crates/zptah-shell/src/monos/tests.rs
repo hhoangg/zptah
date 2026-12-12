@@ -958,6 +958,7 @@ fn internal_completion_queue_stays_hidden_until_delivery_fails(cx: &mut TestAppC
             s.manager.update(cx, |m, cx| {
                 m.dismiss_settings(window, cx);
                 m.roster.get_mut(&s.id).unwrap().outbox.push(Message {
+                    thread: None,
                     id: "completion".into(),
                     text: "[Delegated work completed]".into(),
                     internal: true,
@@ -1016,6 +1017,7 @@ fn huge_queued_report_error_keeps_composer_and_retry_on_screen(cx: &mut TestAppC
                 m.dismiss_settings(window, cx);
                 for n in 0..3 {
                     m.roster.get_mut(&s.id).unwrap().outbox.push(Message {
+                        thread: None,
                         id: format!("completion-{n}"),
                         text: "[Delegated work completed]".into(),
                         internal: true,
@@ -1078,6 +1080,7 @@ fn errored_completion_report_does_not_block_later_user_messages(cx: &mut TestApp
     s.manager.update(cx, |m, _| {
         let outbox = &mut m.roster.get_mut(&s.id).unwrap().outbox;
         outbox.push(Message {
+            thread: None,
             id: "report".into(),
             text: "[Delegated work completed]".into(),
             internal: true,
@@ -1086,6 +1089,7 @@ fn errored_completion_report_does_not_block_later_user_messages(cx: &mut TestApp
             attachments: Vec::new(),
         });
         outbox.push(Message {
+            thread: None,
             id: "typed".into(),
             text: "Hello".into(),
             internal: false,
@@ -1109,6 +1113,7 @@ fn errored_user_message_still_blocks_later_messages(cx: &mut TestAppContext) {
         let outbox = &mut m.roster.get_mut(&s.id).unwrap().outbox;
         for (id, error) in [("first", Some("Failed")), ("second", None)] {
             outbox.push(Message {
+                thread: None,
                 id: id.into(),
                 text: id.into(),
                 internal: false,
@@ -1135,6 +1140,7 @@ fn held_queue(m: &mut Monos, id: &str, cx: &mut Context<Monos>) {
         ("continue", false, None),
     ] {
         outbox.push(Message {
+            thread: None,
             id: key.into(),
             text: key.into(),
             internal,
@@ -1297,6 +1303,7 @@ fn a_message_that_fails_as_the_route_changes_is_retried_on_the_new_route(cx: &mu
     s.manager.update(cx, |m, cx| {
         m.dispatch_limit = Some(50);
         m.roster.get_mut(&s.id).unwrap().outbox.push(Message {
+            thread: None,
             id: "inflight".into(),
             text: "inflight".into(),
             internal: false,
@@ -1357,6 +1364,7 @@ fn dispatch_to_a_missing_account_settles_instead_of_looping(cx: &mut TestAppCont
             chat.settings.account.id = "gone-account".into();
         });
         m.roster.get_mut(&s.id).unwrap().outbox.push(Message {
+            thread: None,
             id: "typed".into(),
             text: "Hello".into(),
             internal: false,
@@ -1472,6 +1480,7 @@ fn queued_messages_are_saved_before_dispatch_and_do_not_run_while_blocked(cx: &m
     cx.update(|cx| {
         s.manager.update(cx, |m, cx| {
             m.roster.get_mut(&s.id).unwrap().outbox.push(Message {
+                thread: None,
                 sent_at: None,
                 id: message.clone(),
                 text: "Keep this queued".into(),
@@ -3038,6 +3047,7 @@ fn start_rejects_a_parent_this_mono_did_not_start(cx: &mut TestAppContext) {
         s.manager.update(cx, |m, _| {
             let other = m.roster.monos.iter_mut().find(|x| x.id != s.id).unwrap();
             other.launches.push(mono::Launch {
+                thread: None,
                 session_id: other_launch,
                 cwd: s.project.clone(),
                 title: "x".into(),
@@ -3139,6 +3149,7 @@ fn start_rejects_a_malformed_parent_id(cx: &mut TestAppContext) {
 
 pub(crate) fn launch_of(session: i64, cwd: &str) -> mono::Launch {
     mono::Launch {
+        thread: None,
         session_id: session,
         cwd: cwd.into(),
         title: "x".into(),
@@ -4404,6 +4415,62 @@ mod reset_flow {
         assert!(calls.lock().unwrap().is_empty());
     }
 
+    fn single_row(s: &Setup) -> Option<monocode_core::mono::threads::MonoThread> {
+        let db = locked(&s.store).unwrap();
+        let conn = monocode_core::mono::threads::open(&db).expect("the data folder has a database");
+        monocode_core::mono::threads::single_of(&conn, &s.id).unwrap()
+    }
+
+    #[gpui::test]
+    fn a_mono_without_a_session_gets_a_row_with_no_session_filled_in_when_ensure_chat_creates_the_session(
+        cx: &mut TestAppContext,
+    ) {
+        let s = setup(cx);
+        assert_eq!(
+            single_row(&s).expect("a single row").session_id,
+            Some(s.session)
+        );
+        cx.update(|cx| {
+            s.manager.update(cx, |m, cx| {
+                m.roster.get_mut(&s.id).unwrap().session_id = None;
+                m.chats.remove(&s.id);
+                m.save(cx);
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(single_row(&s).expect("a single row").session_id, None);
+        cx.update(|cx| s.manager.update(cx, |m, cx| m.ensure_chat(&s.id, cx)));
+        cx.run_until_parked();
+        let fresh = session_of(&s, cx).expect("ensure_chat created a session");
+        assert_eq!(single_row(&s).unwrap().session_id, Some(fresh));
+    }
+
+    #[gpui::test]
+    fn a_reset_points_the_single_row_at_the_new_session_and_clears_its_state(
+        cx: &mut TestAppContext,
+    ) {
+        use monocode_core::mono::threads::ThreadStatus;
+        let s = setup(cx);
+        conversation(&s, "claude", Some(A), &[]);
+        let row = single_row(&s).unwrap();
+        {
+            let db = locked(&s.store).unwrap();
+            let conn = monocode_core::mono::threads::open(&db).unwrap();
+            monocode_core::mono::threads::mark_seen(&conn, &row.id, 5).unwrap();
+            monocode_core::mono::threads::set_unread(&conn, &row.id, true).unwrap();
+            monocode_core::mono::threads::set_status(&conn, &row.id, ThreadStatus::Failed, 1)
+                .unwrap();
+        }
+        recorder(&s, Vec::new(), cx);
+        ask(&s, cx);
+        confirm(&s, cx);
+        cx.run_until_parked();
+        let fresh = session_of(&s, cx).expect("a fresh conversation");
+        let row = single_row(&s).unwrap();
+        assert_eq!(row.session_id, Some(fresh));
+        assert_eq!((row.seen_rows, row.unread), (0, false));
+        assert_eq!(row.status, ThreadStatus::Done);
+    }
     #[gpui::test]
     fn cleanup_problems_become_a_notice_after_the_reset(cx: &mut TestAppContext) {
         let s = setup(cx);
@@ -4534,6 +4601,7 @@ mod reset_flow {
         recorder(&s, Vec::new(), cx);
         ask(&s, cx);
         let queued = mono::Message {
+            thread: None,
             id: "queued".into(),
             text: "do it later".into(),
             sent_at: None,
@@ -4720,6 +4788,7 @@ mod reset_flow {
     }
     fn queued(id: &str) -> mono::Message {
         mono::Message {
+            thread: None,
             id: id.into(),
             text: id.into(),
             sent_at: None,

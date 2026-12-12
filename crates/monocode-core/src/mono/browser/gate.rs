@@ -14,9 +14,10 @@
 //! * By the agent's cooperation: the actions the classifier can not recognise from a click.
 //!   The gate offers the agent `browser_request_approval` for them and the Mono's rules require
 //!   it, but nothing stops an agent that skips it.
-//! * One gate serves all sessions of a Mono and they share one browser. Cards, denials and the
-//!   remembered page are kept per route (one per app session): a session's cards show only in
-//!   that session, and one session ending does not deny another's.
+//! * One gate serves all sessions of a Mono. Cards, denials, the remembered page and the run
+//!   lock are kept per route (one per app session): a session's cards show only in that
+//!   session, one session ending does not deny another's, and the calls of one session run one
+//!   at a time while the sessions of a Mono run in parallel.
 //!
 //! An approval is shown through the app's approval card: the gate sends an [`Ask`] to the run
 //! that is attached ([`Gate::attach`]), the provider loop turns it into an `Event::Approval` and
@@ -612,10 +613,10 @@ struct State {
     /// Names the running backend (a new one gets a new key).
     upstream_key: String,
     session: Option<Session>,
-    /// The page the browser is on, as the last tool result or opened address said. The browser
-    /// (and its current tab) is shared by every session of the Mono, so the checks read this one
-    /// value whichever session writes.
-    page: String,
+    /// The page each route (app session) is on, as the last tool result or opened address of that
+    /// route said. A thread has its own Ardia session and tabs, so the checks read the page of
+    /// the route that makes the call.
+    pages: std::collections::HashMap<Option<i64>, String>,
     /// Issued routes: an unguessable token per app session (`None`: no session).
     routes: std::collections::HashMap<Option<i64>, String>,
 }
@@ -627,9 +628,10 @@ struct Inner {
     state: Mutex<State>,
     init: Mutex<()>,
     approvers: Mutex<std::collections::HashMap<String, Approver>>,
-    /// Held by an agent call while it is forwarded, so calls are never interleaved in the same tab.
-    run: Mutex<()>,
-    /// How long a call waits for `run` when no card is pending, in milliseconds.
+    /// One lock per route (app session), held by an agent call while it is forwarded, so the
+    /// calls of one route never interleave in its tabs while routes run in parallel.
+    runs: Mutex<std::collections::HashMap<Option<i64>, Arc<Mutex<()>>>>,
+    /// How long a call waits for its route's run lock when no card is pending, in milliseconds.
     run_wait_ms: AtomicU64,
     /// The Mono's approval queue: a pending card explains why `run` is held.
     approvals: Mutex<Option<Arc<super::trust::approval::ApprovalQueue>>>,
@@ -709,12 +711,12 @@ impl Gate {
                 upstream,
                 upstream_key: upstream_key.to_owned(),
                 session: None,
-                page: String::new(),
+                pages: Default::default(),
                 routes: Default::default(),
             }),
             init: Mutex::new(()),
             approvers: Mutex::new(Default::default()),
-            run: Mutex::new(()),
+            runs: Mutex::new(Default::default()),
             run_wait_ms: AtomicU64::new(RUN_WAIT.as_millis() as u64),
             approvals: Mutex::new(None),
             workspace: Mutex::new(None),
@@ -829,7 +831,7 @@ impl Gate {
                 state.upstream_key = upstream_key.to_owned();
                 state.upstream = upstream;
                 state.session = None;
-                state.page.clear();
+                state.pages.clear();
             }
             state.upstream.clone()
         };
@@ -1032,35 +1034,55 @@ impl Inner {
             return reply;
         }
         let result = {
-            let _one_at_a_time = match self.take_turn() {
-                Ok(turn) => turn,
-                Err(reply) => return reply,
-            };
-            // The commands of this call share one budget (the harness gives up after
-            // `TOOL_TIMEOUT`); the wait for a card does not count.
-            let _budget = ardia::budget::enter(WORK_BUDGET);
-            self.forward(name, &args)
+            self.take_turn(route, || {
+                // The commands of this call share one budget (the harness gives up after
+                // `TOOL_TIMEOUT`); the wait for a card does not count.
+                let _budget = ardia::budget::enter(WORK_BUDGET);
+                self.forward(route, name, &args)
+            })
+        };
+        let result = match result {
+            Ok(result) => result,
+            Err(reply) => return reply,
         };
         self.defend(route, name, result)
     }
 
-    /// The turn at the browser: one call at a time, so calls never interleave in the same tab.
-    /// A call whose predecessor waits for the user's answer is refused at once, and any other
-    /// waits for [`RUN_WAIT`] at most, so no call hangs until the harness gives up.
-    fn take_turn(&self) -> Result<std::sync::MutexGuard<'_, ()>, Value> {
+    /// The lock of `route`'s turn at the browser (created on first use).
+    fn run_lock(&self, route: &str) -> Arc<Mutex<()>> {
+        let key = self.session_key(route);
+        self.runs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(key)
+            .or_default()
+            .clone()
+    }
+
+    /// The turn at the browser: one call at a time per route, so calls of a thread never
+    /// interleave in its tabs, while other threads' routes run in parallel. Runs `work` holding
+    /// the route's lock. A call whose predecessor on the same route waits for the user's answer
+    /// (a card of that session) is refused at once, and any other waits for [`RUN_WAIT`] at most,
+    /// so no call hangs until the harness gives up. `Err` is the reply to give instead.
+    fn take_turn<R>(&self, route: &str, work: impl FnOnce() -> R) -> Result<R, Value> {
+        let lock = self.run_lock(route);
+        let session = self.session_of(route);
         let deadline = std::time::Instant::now()
             + Duration::from_millis(self.run_wait_ms.load(Ordering::SeqCst));
         loop {
-            match self.run.try_lock() {
-                Ok(guard) => return Ok(guard),
-                Err(std::sync::TryLockError::Poisoned(e)) => return Ok(e.into_inner()),
+            match lock.try_lock() {
+                Ok(_guard) => return Ok(work()),
+                Err(std::sync::TryLockError::Poisoned(e)) => {
+                    let _guard = e.into_inner();
+                    return Ok(work());
+                }
                 Err(std::sync::TryLockError::WouldBlock) => {}
             }
             // A gate shut down while the call waited ends the wait: the turn is over.
             if self.stopped.load(Ordering::SeqCst) {
                 return Err(tool_text(STOPPED_GATE, true));
             }
-            if self.card_pending() {
+            if self.card_pending(session) {
                 return Err(tool_text(CARD_PENDING, true));
             }
             if std::time::Instant::now() >= deadline {
@@ -1070,25 +1092,51 @@ impl Inner {
         }
     }
 
-    fn card_pending(&self) -> bool {
+    /// Whether a card of app session `session` waits for the user.
+    fn card_pending(&self, session: i64) -> bool {
         self.approvals
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
-            .is_some_and(|queue| queue.has_pending())
+            .is_some_and(|queue| queue.has_pending_for(session))
+    }
+
+    /// The app session id a route was issued for (`None`: a caller with no session, or an
+    /// unknown route).
+    fn session_key(&self, route: &str) -> Option<i64> {
+        self.lock_state()
+            .routes
+            .iter()
+            .find(|(_, r)| r.as_str() == route)
+            .and_then(|(session, _)| *session)
+    }
+
+    /// The page `route` is on (empty before it opened one).
+    fn page_of(&self, route: &str) -> String {
+        let key = self.session_key(route);
+        self.lock_state()
+            .pages
+            .get(&key)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn set_page(&self, route: &str, url: String) {
+        let key = self.session_key(route);
+        self.lock_state().pages.insert(key, url);
     }
 
     /// One call to the backend, after the policy allowed it. Remembers the page.
-    fn forward(&self, name: &str, forwarded: &Value) -> Value {
+    fn forward(&self, route: &str, name: &str, forwarded: &Value) -> Value {
         // Opening a page makes it this session's page at once, so the next write is checked
         // against it even when the result does not repeat the address.
         if let Some(target) = opened_address(name, forwarded) {
-            self.lock_state().page = target;
+            self.set_page(route, target);
         }
         match self.upstream_rpc("tools/call", json!({"name": name, "arguments": forwarded})) {
             Ok(result) => {
                 if let Some(url) = page_url_of(&result) {
-                    self.lock_state().page = url;
+                    self.set_page(route, url);
                 }
                 result
             }
@@ -1300,5 +1348,7 @@ fn result_text(result: &Value) -> String {
         .join("\n")
 }
 
+#[cfg(test)]
+mod routes_tests;
 #[cfg(test)]
 mod tests;

@@ -1,0 +1,655 @@
+use super::*;
+use crate::mono::{peers::PeerMessage, ChatType, Launch, Message, Mono};
+use crate::store::Store;
+
+fn conn() -> Connection {
+    let conn = Connection::open_in_memory().unwrap();
+    ensure_schema(&conn).unwrap();
+    conn
+}
+fn thread(mono: &str, id: &str, at: u64) -> MonoThread {
+    let mut t = MonoThread::new(
+        mono,
+        ThreadSource::You,
+        "You",
+        &format!("topic {id}"),
+        ThreadStatus::Done,
+        at,
+    );
+    t.id = id.into();
+    t
+}
+fn plan(conn: &Connection, query: &str, values: Vec<Value>) -> String {
+    let mut stmt = conn
+        .prepare(&format!("EXPLAIN QUERY PLAN {query}"))
+        .unwrap();
+    stmt.query_map(params_from_iter(values), |r| r.get::<_, String>(3))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+fn fts_count(conn: &Connection, word: &str) -> i64 {
+    conn.query_row(
+        "SELECT COUNT(*) FROM mono_threads_fts WHERE mono_threads_fts MATCH ?1",
+        [format!("\"{word}\"")],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+fn tables(conn: &Connection) -> Vec<String> {
+    let mut stmt = conn
+        .prepare("SELECT name FROM sqlite_master WHERE name LIKE 'mono_threads%' ORDER BY name")
+        .unwrap();
+    stmt.query_map([], |r| r.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect()
+}
+#[test]
+fn schema_is_created_on_a_fresh_store_and_opening_twice_is_a_no_op() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("native.sqlite");
+    let first = {
+        let _store = Store::open(&path).unwrap();
+        tables(&Connection::open(&path).unwrap())
+    };
+    let _again = Store::open(&path).unwrap();
+    let second = tables(&Connection::open(&path).unwrap());
+    assert_eq!(first, second);
+    for name in [
+        "mono_threads",
+        "mono_threads_activity",
+        "mono_threads_status",
+        "mono_threads_unread",
+        "mono_threads_session",
+        "mono_threads_single",
+        "mono_threads_fts",
+        "mono_threads_fts_insert",
+        "mono_threads_fts_delete",
+        "mono_threads_fts_update",
+    ] {
+        assert!(first.iter().any(|n| n == name), "missing {name}: {first:?}");
+    }
+}
+
+#[test]
+fn schema_is_created_on_the_shared_mode_settings_database() {
+    // The shared mode runs the same constant on its settings database (`store/shared/settings.rs`),
+    // a database that has its own `settings` table and no `native_*` tables.
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);")
+        .unwrap();
+    conn.execute_batch(MONO_THREADS_TABLE).unwrap();
+    conn.execute_batch(MONO_THREADS_TABLE).unwrap();
+    insert(&conn, &thread("m", "a", 1)).unwrap();
+    assert_eq!(fts_count(&conn, "topic"), 1);
+}
+
+#[test]
+fn fts_stays_in_sync_on_insert_update_and_delete() {
+    let conn = conn();
+    insert(&conn, &thread("m", "a", 1)).unwrap();
+    assert_eq!(fts_count(&conn, "topic a"), 1);
+    set_excerpt(&conn, "a", "release notes").unwrap();
+    assert_eq!(fts_count(&conn, "topic a"), 0);
+    assert_eq!(fts_count(&conn, "release"), 1);
+    // A status change is not an excerpt change and leaves the index alone.
+    set_status(&conn, "a", ThreadStatus::Failed, 9).unwrap();
+    assert_eq!(fts_count(&conn, "release"), 1);
+    delete(&conn, "a").unwrap();
+    assert_eq!(fts_count(&conn, "release"), 0);
+    conn.execute(
+        "INSERT INTO mono_threads_fts(mono_threads_fts) VALUES('integrity-check')",
+        [],
+    )
+    .unwrap();
+}
+
+#[test]
+fn search_is_case_insensitive_per_mono_and_handles_short_and_quoted_text() {
+    let conn = conn();
+    let mut a = thread("m", "a", 1);
+    a.root_excerpt = "Deploy the Release tonight".into();
+    let mut b = thread("other", "b", 2);
+    b.root_excerpt = "release elsewhere".into();
+    let mut c = thread("m", "c", 3);
+    c.root_excerpt = "say \"hi\" 100% now".into();
+    for t in [&a, &b, &c] {
+        insert(&conn, t).unwrap();
+    }
+    let ids = |text: &str| -> Vec<String> {
+        search(&conn, "m", text, 10)
+            .unwrap()
+            .into_iter()
+            .map(|t| t.id)
+            .collect()
+    };
+    assert_eq!(ids("RELEASE"), vec!["a"]);
+    assert_eq!(ids("\"hi\""), vec!["c"]);
+    assert_eq!(ids("hi"), vec!["c"]);
+    assert_eq!(ids("%"), vec!["c"]);
+    assert_eq!(ids("nothing here"), Vec::<String>::new());
+    assert_eq!(ids("  "), Vec::<String>::new());
+}
+
+#[test]
+fn keyset_paging_has_no_duplicates_or_gaps_with_equal_timestamps() {
+    let conn = conn();
+    // 250 rows over only three distinct timestamps.
+    for i in 0..250u64 {
+        insert(&conn, &thread("m", &format!("t{i:03}"), 1000 + i % 3)).unwrap();
+    }
+    insert(&conn, &thread("other", "x", 1000)).unwrap();
+    let mut seen = Vec::new();
+    let mut cursor = None;
+    let mut sizes = Vec::new();
+    loop {
+        let page = page(&conn, "m", &ThreadFilter::default(), cursor.as_ref()).unwrap();
+        sizes.push(page.threads.len());
+        seen.extend(page.threads.iter().map(|t| t.id.clone()));
+        match page.next {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+    assert_eq!(sizes, vec![100, 100, 50]);
+    assert_eq!(seen.len(), 250);
+    let mut unique = seen.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), 250, "duplicates or gaps");
+    // Newest first, ties by id ascending: the whole order is checkable.
+    let mut expected: Vec<(u64, String)> = (0..250u64)
+        .map(|i| (1000 + i % 3, format!("t{i:03}")))
+        .collect();
+    expected.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    assert_eq!(
+        seen,
+        expected.into_iter().map(|(_, id)| id).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn page_filters_combine_with_the_cursor() {
+    let conn = conn();
+    for i in 0..30u64 {
+        let mut t = thread("m", &format!("t{i:02}"), i);
+        t.status = if i % 2 == 0 {
+            ThreadStatus::Running
+        } else {
+            ThreadStatus::Done
+        };
+        t.unread = i % 3 == 0;
+        t.source = if i % 5 == 0 {
+            ThreadSource::Habit
+        } else {
+            ThreadSource::You
+        };
+        insert(&conn, &t).unwrap();
+    }
+    let all = |filter: ThreadFilter| page(&conn, "m", &filter, None).unwrap().threads;
+    let running = all(ThreadFilter {
+        status: Some(ThreadStatus::Running),
+        ..Default::default()
+    });
+    assert_eq!(running.len(), 15);
+    assert!(running.iter().all(|t| t.status == ThreadStatus::Running));
+    let unread_habit = all(ThreadFilter {
+        unread_only: true,
+        source: Some(ThreadSource::Habit),
+        ..Default::default()
+    });
+    assert_eq!(
+        unread_habit
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["t15", "t00"]
+    );
+    let after = ThreadCursor {
+        last_activity_at: 15,
+        id: "t15".into(),
+    };
+    let rest = page(
+        &conn,
+        "m",
+        &ThreadFilter {
+            unread_only: true,
+            source: Some(ThreadSource::Habit),
+            ..Default::default()
+        },
+        Some(&after),
+    )
+    .unwrap();
+    assert_eq!(rest.threads.len(), 1);
+    assert_eq!(rest.threads[0].id, "t00");
+}
+
+fn brute_force(conn: &Connection, mono: &str) -> ThreadCounts {
+    let all = {
+        let mut out = Vec::new();
+        let mut cursor = None;
+        loop {
+            let p = page(conn, mono, &ThreadFilter::default(), cursor.as_ref()).unwrap();
+            out.extend(p.threads);
+            match p.next {
+                Some(n) => cursor = Some(n),
+                None => break out,
+            }
+        }
+    };
+    let n = |f: &dyn Fn(&MonoThread) -> bool| all.iter().filter(|t| f(t)).count() as u64;
+    ThreadCounts {
+        running: n(&|t| t.status == ThreadStatus::Running),
+        needs_input: n(&|t| t.status == ThreadStatus::NeedsInput),
+        unread: n(&|t| t.unread),
+        failed: n(&|t| t.status == ThreadStatus::Failed),
+    }
+}
+
+#[test]
+fn counts_match_a_brute_force_count() {
+    let conn = conn();
+    let statuses = [
+        ThreadStatus::Running,
+        ThreadStatus::NeedsInput,
+        ThreadStatus::Failed,
+        ThreadStatus::Done,
+        ThreadStatus::Quiet,
+    ];
+    for i in 0..137u64 {
+        let mut t = thread("m", &format!("t{i:03}"), i);
+        t.status = statuses[(i as usize * 7) % statuses.len()];
+        t.unread = i % 4 == 0;
+        insert(&conn, &t).unwrap();
+    }
+    insert(&conn, &thread("other", "o", 1)).unwrap();
+    let counted = counts(&conn, "m").unwrap();
+    assert_eq!(counted, brute_force(&conn, "m"));
+    assert!(counted.running > 0 && counted.needs_input > 0 && counted.failed > 0);
+    assert_eq!(counts(&conn, "none").unwrap(), ThreadCounts::default());
+    // Changes show up in the next count.
+    set_status(&conn, "t000", ThreadStatus::Failed, 500).unwrap();
+    mark_seen(&conn, "t000", 4).unwrap();
+    assert_eq!(counts(&conn, "m").unwrap(), brute_force(&conn, "m"));
+}
+
+#[test]
+fn updates_change_only_what_they_name() {
+    let conn = conn();
+    insert(&conn, &thread("m", "a", 10)).unwrap();
+    assert!(record_reply(&conn, "a", 20, true).unwrap());
+    let t = get(&conn, "a").unwrap().unwrap();
+    assert_eq!((t.reply_count, t.last_activity_at, t.unread), (1, 20, true));
+    assert!(record_reply(&conn, "a", 30, false).unwrap());
+    let t = get(&conn, "a").unwrap().unwrap();
+    assert_eq!((t.reply_count, t.last_activity_at, t.unread), (2, 30, true));
+    assert!(mark_seen(&conn, "a", 7).unwrap());
+    let t = get(&conn, "a").unwrap().unwrap();
+    assert_eq!((t.unread, t.seen_rows), (false, 7));
+    assert!(set_session(&conn, "a", Some(42)).unwrap());
+    assert_eq!(by_session(&conn, 42).unwrap().unwrap().id, "a");
+    assert!(by_session(&conn, 43).unwrap().is_none());
+    // A session belongs to one thread.
+    insert(&conn, &thread("m", "b", 1)).unwrap();
+    assert!(set_session(&conn, "b", Some(42)).is_err());
+    assert!(!set_status(&conn, "missing", ThreadStatus::Done, 1).unwrap());
+}
+
+#[test]
+fn startup_turns_running_rows_into_done() {
+    let conn = conn();
+    for (id, status) in [
+        ("r1", ThreadStatus::Running),
+        ("r2", ThreadStatus::Running),
+        ("n", ThreadStatus::NeedsInput),
+        ("f", ThreadStatus::Failed),
+    ] {
+        let mut t = thread("m", id, 5);
+        t.status = status;
+        insert(&conn, &t).unwrap();
+    }
+    assert_eq!(reset_running(&conn).unwrap(), 2);
+    let status = |id: &str| get(&conn, id).unwrap().unwrap().status;
+    assert_eq!(status("r1"), ThreadStatus::Done);
+    assert_eq!(status("r2"), ThreadStatus::Done);
+    assert_eq!(status("n"), ThreadStatus::NeedsInput);
+    assert_eq!(status("f"), ThreadStatus::Failed);
+    assert_eq!(reset_running(&conn).unwrap(), 0);
+}
+
+fn plan_has_no_table_scan(plan: &str) {
+    assert!(
+        !plan
+            .lines()
+            .any(|l| l.trim_start().starts_with("SCAN mono_threads") && !l.contains("INDEX")),
+        "full table scan in plan:\n{plan}"
+    );
+}
+
+fn assert_plans(conn: &Connection) {
+    let page_plan = |filter: &ThreadFilter, after: Option<&ThreadCursor>| {
+        let (query, values) = page_query("m", filter, after);
+        plan(conn, &query, values)
+    };
+    let first = page_plan(&ThreadFilter::default(), None);
+    assert!(first.contains("mono_threads_activity"), "{first}");
+    assert!(
+        !first.contains("TEMP B-TREE"),
+        "page needs a sort:\n{first}"
+    );
+    assert_plan_searches(&first);
+    let cursor = ThreadCursor {
+        last_activity_at: 50,
+        id: "t5".into(),
+    };
+    let next = page_plan(&ThreadFilter::default(), Some(&cursor));
+    assert!(next.contains("mono_threads_activity"), "{next}");
+    assert!(!next.contains("TEMP B-TREE"), "{next}");
+    assert_plan_searches(&next);
+    for filter in [
+        ThreadFilter {
+            status: Some(ThreadStatus::Running),
+            ..Default::default()
+        },
+        ThreadFilter {
+            unread_only: true,
+            ..Default::default()
+        },
+        ThreadFilter {
+            source: Some(ThreadSource::Habit),
+            ..Default::default()
+        },
+    ] {
+        let filtered = page_plan(&filter, Some(&cursor));
+        assert!(filtered.contains("mono_threads_"), "{filtered}");
+        assert_plan_searches(&filtered);
+    }
+    let by_status = plan(conn, COUNT_BY_STATUS, vec![Value::from("m".to_owned())]);
+    assert!(
+        by_status.contains("COVERING INDEX mono_threads_status"),
+        "{by_status}"
+    );
+    plan_has_no_table_scan(&by_status);
+    let unread = plan(conn, COUNT_UNREAD, vec![Value::from("m".to_owned())]);
+    assert!(
+        unread.contains("COVERING INDEX mono_threads_unread"),
+        "{unread}"
+    );
+    let session = plan(conn, BY_SESSION, vec![Value::from(5i64)]);
+    assert!(session.contains("mono_threads_session"), "{session}");
+    plan_has_no_table_scan(&session);
+    let search_plan = plan(
+        conn,
+        SEARCH,
+        vec![
+            Value::from("\"abc\"".to_owned()),
+            Value::from("m".to_owned()),
+            Value::from(10i64),
+        ],
+    );
+    assert!(search_plan.contains("VIRTUAL TABLE INDEX"), "{search_plan}");
+    plan_has_no_table_scan(&search_plan);
+}
+/// Every line that reads `mono_threads` is a `SEARCH` (index lookup), never a `SCAN`.
+fn assert_plan_searches(plan: &str) {
+    assert!(
+        plan.lines()
+            .filter(|l| l.contains("mono_threads"))
+            .all(|l| !l.trim_start().starts_with("SCAN") || l.contains("INDEX")),
+        "full scan in plan:\n{plan}"
+    );
+    assert!(plan.contains("SEARCH"), "no index search in plan:\n{plan}");
+}
+
+#[test]
+fn query_plans_use_the_indexes() {
+    let conn = conn();
+    for i in 0..500u64 {
+        let mut t = thread("m", &format!("t{i}"), i);
+        t.session_id = Some(i as i64);
+        t.unread = i % 7 == 0;
+        insert(&conn, &t).unwrap();
+    }
+    conn.execute_batch("ANALYZE").unwrap();
+    assert_plans(&conn);
+}
+
+#[test]
+fn a_hundred_thousand_threads_page_count_and_search_correctly_through_the_indexes() {
+    let mut conn = conn();
+    let tx = conn.transaction().unwrap();
+    {
+        let mut stmt = tx
+            .prepare(&format!(
+                "INSERT INTO mono_threads({COLUMNS}) VALUES(?1,'m',?2,NULL,'You',?3,NULL,?4,0,?5,?6,0,?7,?5)"
+            ))
+            .unwrap();
+        for i in 0..100_000u64 {
+            let status = match i % 10 {
+                0 => ThreadStatus::Running,
+                1 => ThreadStatus::NeedsInput,
+                2 => ThreadStatus::Failed,
+                _ => ThreadStatus::Done,
+            };
+            let source = if i % 4 == 0 { "habit" } else { "you" };
+            // Many equal timestamps: ten rows share each one.
+            let at = (i / 10) as i64;
+            stmt.execute(params![
+                format!("t{i:06}"),
+                source,
+                format!("row number {i} needle{}", i % 1000),
+                status.as_str(),
+                at,
+                (i % 50 == 0) as i64,
+                i as i64,
+            ])
+            .unwrap();
+        }
+    }
+    tx.commit().unwrap();
+    conn.execute_batch("ANALYZE").unwrap();
+
+    let counted = counts(&conn, "m").unwrap();
+    assert_eq!(
+        counted,
+        ThreadCounts {
+            running: 10_000,
+            needs_input: 10_000,
+            unread: 2_000,
+            failed: 10_000,
+        }
+    );
+    let mut cursor = None;
+    let mut collected = Vec::new();
+    for _ in 0..30 {
+        let page = page(&conn, "m", &ThreadFilter::default(), cursor.as_ref()).unwrap();
+        assert_eq!(page.threads.len(), PAGE_SIZE);
+        collected.extend(page.threads.iter().map(|t| t.id.clone()));
+        cursor = page.next;
+    }
+    let mut unique = collected.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), 3000);
+    // Newest first: the first ten ids are the highest timestamp, by id ascending.
+    assert_eq!(collected[0], "t099990");
+    assert_eq!(collected[9], "t099999");
+    assert_eq!(collected[10], "t099980");
+    let hits = search(&conn, "m", "NEEDLE123", 5000).unwrap();
+    assert_eq!(hits.len(), 100);
+    assert!(hits
+        .iter()
+        .all(|t| t.id[1..].parse::<u64>().unwrap() % 1000 == 123));
+    assert_eq!(by_session(&conn, 77_777).unwrap().unwrap().id, "t077777");
+    assert_plans(&conn);
+}
+
+fn mono_of(id: &str, chat_type: ChatType, session: Option<i64>, seen: usize) -> Mono {
+    Mono {
+        id: id.into(),
+        chat_type,
+        session_id: session,
+        seen_rows: seen,
+        ..Default::default()
+    }
+}
+fn rows_of(conn: &Connection, mono: &str) -> Vec<MonoThread> {
+    page(conn, mono, &ThreadFilter::default(), None)
+        .unwrap()
+        .threads
+}
+
+#[test]
+fn a_single_mono_gets_one_single_row_with_its_session_and_seen_rows() {
+    let conn = conn();
+    let mono = mono_of("m1", ChatType::Single, Some(7), 3);
+    assert!(ensure_single(&conn, &mono, 5000).unwrap());
+    let rows = rows_of(&conn, "m1");
+    assert_eq!(rows.len(), 1);
+    let t = &rows[0];
+    assert_eq!(t.source, ThreadSource::Single);
+    assert_eq!((t.session_id, t.seen_rows), (Some(7), 3));
+    assert_eq!(t.status, ThreadStatus::Done);
+    assert_eq!(single_of(&conn, "m1").unwrap().unwrap().id, t.id);
+    assert_eq!(by_session(&conn, 7).unwrap().unwrap().id, t.id);
+}
+
+#[test]
+fn the_migration_run_twice_changes_nothing() {
+    let conn = conn();
+    let mono = mono_of("m1", ChatType::Single, Some(7), 3);
+    assert!(ensure_single(&conn, &mono, 100).unwrap());
+    let before = rows_of(&conn, "m1");
+    assert!(!ensure_single(&conn, &mono, 999).unwrap());
+    assert_eq!(rows_of(&conn, "m1"), before);
+    // The unique index also refuses a second single row by any other path.
+    let mut dup = thread("m1", "dup", 1);
+    dup.source = ThreadSource::Single;
+    assert!(insert(&conn, &dup).is_err());
+}
+
+#[test]
+fn a_single_mono_without_a_session_gets_a_row_with_no_session() {
+    let conn = conn();
+    let mono = mono_of("m1", ChatType::Single, None, 0);
+    assert!(ensure_single(&conn, &mono, 100).unwrap());
+    let t = single_of(&conn, "m1").unwrap().unwrap();
+    assert_eq!(t.session_id, None);
+    // When the session is created later the row is filled in (what `ensure_chat` does).
+    assert!(set_session(&conn, &t.id, Some(9)).unwrap());
+    assert_eq!(single_of(&conn, "m1").unwrap().unwrap().session_id, Some(9));
+}
+
+#[test]
+fn a_threads_mono_gets_no_row() {
+    let conn = conn();
+    let mono = mono_of("m1", ChatType::Threads, None, 0);
+    assert!(!ensure_single(&conn, &mono, 100).unwrap());
+    assert!(rows_of(&conn, "m1").is_empty());
+}
+
+#[test]
+fn chat_type_reads_as_single_from_old_json_and_roundtrips() {
+    let old: Mono = serde_json::from_str(r#"{"id":"abc","name":"Old"}"#).unwrap();
+    assert_eq!(old.chat_type, ChatType::Single);
+    let threads = Mono {
+        chat_type: ChatType::Threads,
+        ..Default::default()
+    };
+    let text = serde_json::to_string(&threads).unwrap();
+    assert!(text.contains(r#""chatType":"threads""#), "{text}");
+    let back: Mono = serde_json::from_str(&text).unwrap();
+    assert_eq!(back.chat_type, ChatType::Threads);
+}
+
+#[test]
+fn a_created_mono_is_single() {
+    let mut roster = crate::mono::Roster::default();
+    assert_eq!(roster.create(vec![]).chat_type, ChatType::Single);
+}
+
+#[test]
+fn roster_load_gives_single_monos_a_row_once_and_resets_running_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("native.sqlite");
+    let store = Store::open(&path).unwrap();
+    let mut roster = crate::mono::Roster::default();
+    let single = roster.create(vec![]).id.clone();
+    let threads = roster.create(vec![]).id.clone();
+    roster.get_mut(&single).unwrap().session_id = Some(11);
+    roster.get_mut(&single).unwrap().seen_rows = 2;
+    roster.get_mut(&threads).unwrap().chat_type = ChatType::Threads;
+    roster.save(&store).unwrap();
+
+    crate::mono::Roster::load(&store).unwrap();
+    let conn = open(&store).unwrap();
+    let row = single_of(&conn, &single).unwrap().unwrap();
+    assert_eq!((row.session_id, row.seen_rows), (Some(11), 2));
+    assert!(rows_of(&conn, &threads).is_empty());
+
+    set_status(&conn, &row.id, ThreadStatus::Running, 5).unwrap();
+    crate::mono::Roster::load(&store).unwrap();
+    assert_eq!(rows_of(&conn, &single).len(), 1);
+    assert_eq!(
+        get(&conn, &row.id).unwrap().unwrap().status,
+        ThreadStatus::Done
+    );
+}
+
+#[test]
+fn old_json_without_the_thread_fields_reads_as_none() {
+    let message: Message = serde_json::from_str(r#"{"id":"m","text":"hi","sentAt":null}"#).unwrap();
+    assert_eq!(message.thread, None);
+    let launch: Launch = serde_json::from_str(
+        r#"{"sessionId":1,"cwd":"/","title":"t","harness":"claude","model":null,
+            "originTurn":0,"notifyOnComplete":false}"#,
+    )
+    .unwrap();
+    assert_eq!(launch.thread, None);
+    let peer: PeerMessage =
+        serde_json::from_str(r#"{"messageId":"a","from":"b","depth":1,"notifyOnReply":true}"#)
+            .unwrap();
+    assert_eq!((&peer.reply_thread, &peer.target_thread), (&None, &None));
+    // Unset fields stay out of the saved JSON, so an older build reads what a new one wrote.
+    let text = serde_json::to_string(&message).unwrap();
+    assert!(!text.contains("thread"), "{text}");
+    let text = serde_json::to_string(&peer).unwrap();
+    assert!(!text.contains("Thread"), "{text}");
+    let set = Message {
+        thread: Some("t1".into()),
+        ..message
+    };
+    let back: Message = serde_json::from_str(&serde_json::to_string(&set).unwrap()).unwrap();
+    assert_eq!(back.thread.as_deref(), Some("t1"));
+}
+
+#[test]
+fn a_session_claimed_by_another_row_gives_the_single_row_no_session() {
+    let conn = conn();
+    let mut other = thread("other", "o", 1);
+    other.session_id = Some(7);
+    insert(&conn, &other).unwrap();
+    let mono = mono_of("m1", ChatType::Single, Some(7), 3);
+    assert!(ensure_single(&conn, &mono, 100).unwrap());
+    let t = single_of(&conn, "m1").unwrap().unwrap();
+    assert_eq!((t.session_id, t.seen_rows), (None, 3));
+    assert_eq!(by_session(&conn, 7).unwrap().unwrap().id, "o");
+}
+
+#[test]
+fn an_existing_single_row_follows_the_mono_session() {
+    let conn = conn();
+    assert!(ensure_single(&conn, &mono_of("m1", ChatType::Single, Some(7), 3), 100).unwrap());
+    let moved = mono_of("m1", ChatType::Single, Some(8), 2);
+    assert!(!ensure_single(&conn, &moved, 200).unwrap());
+    let t = single_of(&conn, "m1").unwrap().unwrap();
+    assert_eq!((t.session_id, t.seen_rows), (Some(8), 2));
+    // A session owned by another row is an error-free no-op, never a failed start.
+    let mut other = thread("other", "o", 1);
+    other.session_id = Some(9);
+    insert(&conn, &other).unwrap();
+    assert!(!ensure_single(&conn, &mono_of("m1", ChatType::Single, Some(9), 2), 300).unwrap());
+    assert_eq!(single_of(&conn, "m1").unwrap().unwrap().session_id, Some(8));
+}
