@@ -90,6 +90,9 @@ use std::{
 };
 pub struct Changed;
 pub struct TabOpened(pub String);
+/// The user asked, in a Mono's chat, for a new session that carries a summary of it. The shell
+/// creates the session (the same path as a response's Handoff).
+pub struct TransferRequested(pub zptah_base::response_actions::Transfer);
 pub struct ShowDetails(pub String);
 /// A workflow run page asked to open a session the run used (its id).
 pub struct OpenWorkflowSession(pub i64);
@@ -369,6 +372,7 @@ pub struct Monos {
 }
 impl EventEmitter<Changed> for Monos {}
 impl EventEmitter<TabOpened> for Monos {}
+impl EventEmitter<TransferRequested> for Monos {}
 impl EventEmitter<ShowDetails> for Monos {}
 impl EventEmitter<OpenWorkflowSession> for Monos {}
 impl EventEmitter<OpenWorkflowTerminal> for Monos {}
@@ -1336,6 +1340,12 @@ impl Monos {
                 // the library finished loading first; otherwise the library's `Changed`
                 // follows it.
                 this.push_emoji(&id, &view, cx);
+                this.observations.push(cx.subscribe(
+                    &view,
+                    |_, _, transfer: &zptah_base::response_actions::Transfer, cx| {
+                        cx.emit(TransferRequested(transfer.clone()));
+                    },
+                ));
                 let source = id.clone();
                 this.observations.push(cx.subscribe(
                     &view,

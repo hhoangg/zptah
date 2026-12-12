@@ -1518,6 +1518,12 @@ impl Shell {
                 cx.notify();
             }),
         );
+        this.observations.push(cx.subscribe(
+            &monos,
+            |this, _, request: &crate::monos::TransferRequested, cx| {
+                this.transfer_response(request.0.clone(), cx)
+            },
+        ));
         this.observations.push(
             cx.subscribe(&monos, |this, _, _: &crate::monos::ChatOpened, cx| {
                 this.push_mobile_watches(cx)

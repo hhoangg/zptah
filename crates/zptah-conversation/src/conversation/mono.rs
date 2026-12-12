@@ -1719,7 +1719,7 @@ impl Conversation {
     /// How full the current thread of this Mono is, as a ring in the composer toolbar. A Mono is
     /// one long conversation; it rotates threads itself.
     fn mono_context_meter(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        self.context_meter_button("mono-context-meter", 26., false, cx)
+        self.context_meter_button("mono-context-meter", 26., true, cx)
             .into_any_element()
     }
 }
