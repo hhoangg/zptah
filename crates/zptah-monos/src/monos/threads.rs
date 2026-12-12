@@ -6,8 +6,8 @@ use super::*;
 use monocode_core::mono::{
     ChatType,
     threads::{
-        self as store, LiveState, MonoThread, RouteEvent, Target, ThreadCounts, ThreadSource,
-        ThreadStatus,
+        self as store, LiveState, MonoThread, RootBody, RouteEvent, Target, ThreadCounts,
+        ThreadSource, ThreadStatus,
     },
 };
 use std::cell::RefCell;
@@ -94,12 +94,14 @@ pub enum ThreadOp {
     },
 }
 
+/// A Mono's id and the posts (a transcript role and its text) a thread's view is yet to take.
+pub type HeldPosts = (String, Vec<(&'static str, String)>);
+
 /// A thread whose session is being made.
 #[derive(Clone)]
 pub struct NewThread {
     pub row: MonoThread,
     pub title: String,
-    pub seed: Option<String>,
 }
 
 #[derive(Default)]
@@ -119,6 +121,12 @@ pub struct ThreadState {
     pub pinned: HashSet<i64>,
     /// The Mono of every thread session seen this run (kept after its view is unloaded).
     pub owners: HashMap<i64, String>,
+    /// Threads a routed message went to before their view was loaded: marked unread on load.
+    pub routed: HashSet<String>,
+    /// Posts (cards, quiet results) waiting for a thread to be idle, by thread id, with its Mono.
+    pub held: HashMap<String, HeldPosts>,
+    /// A habit or heartbeat run's session to the thread its report went to (7).
+    pub run_threads: HashMap<i64, String>,
     /// Sessions the index said belong to no thread.
     foreign: RefCell<HashSet<i64>>,
     /// Sessions the index said belong to a thread, so a list does not ask the store again.
@@ -133,8 +141,28 @@ pub struct MonoSummary {
     pub running: u64,
     pub needs_input: u64,
     pub failed: u64,
+    /// Threads stopped by a usage limit.
+    pub limited: u64,
     /// Unread threads (Threads) or unread replies (Single, today's number).
     pub unread: usize,
+    /// What the row shows first, by priority waiting > failed > limit > unread (10.5, 10.6):
+    /// "waiting", "failed", "limit", "unread" or "" when nothing needs the owner.
+    pub attention: &'static str,
+}
+impl MonoSummary {
+    pub fn attention_of(waiting: bool, failed: bool, limited: bool, unread: bool) -> &'static str {
+        if waiting {
+            "waiting"
+        } else if failed {
+            "failed"
+        } else if limited {
+            "limit"
+        } else if unread {
+            "unread"
+        } else {
+            ""
+        }
+    }
 }
 
 /// Where a message goes: the thread it was written for.
@@ -160,6 +188,7 @@ pub(super) fn shift(counts: &mut ThreadCounts, status: ThreadStatus, unread: boo
         ThreadStatus::Running => apply(&mut counts.running),
         ThreadStatus::NeedsInput => apply(&mut counts.needs_input),
         ThreadStatus::Failed => apply(&mut counts.failed),
+        ThreadStatus::Limit => apply(&mut counts.limited),
         ThreadStatus::Done | ThreadStatus::Quiet => {}
     }
     if unread {
@@ -208,6 +237,31 @@ impl Monos {
             .iter()
             .find_map(|session| self.inflight.get(session))
     }
+    /// Whether a failed report holds back what is posted into this thread (6.2.1). A report
+    /// failure belongs to one thread: its session id is the key. A Mono's id is kept as a key too
+    /// (the dock's own mark) and holds back every thread of the Mono.
+    pub fn reports_blocked(&self, mono: &str, session: i64) -> bool {
+        self.failed_reports.contains(&session.to_string()) || self.failed_reports.contains(mono)
+    }
+    /// A report could not be posted into the thread of `session`.
+    pub fn report_failed_thread(&mut self, session: i64) {
+        self.failed_reports.insert(session.to_string());
+        self.observe_failed_reports();
+    }
+    /// The seats (Mono ids, or the Chief's) that have a failed report: a thread's key stands for
+    /// its Mono, so the Agent Dock keeps its one dot per seat.
+    pub(super) fn failed_report_seats(&self) -> HashSet<String> {
+        self.failed_reports
+            .iter()
+            .map(|key| {
+                key.parse::<i64>()
+                    .ok()
+                    .and_then(|session| self.threads.owners.get(&session).cloned())
+                    .unwrap_or_else(|| key.clone())
+            })
+            .collect()
+    }
+
     /// The thread a session belongs to: the loaded views first, a Single Mono's own session next,
     /// then the `session_id` index of the store (only a Threads Mono has threads beyond those).
     pub fn thread_of_session(&self, session: i64) -> Option<LiveThread> {
@@ -286,12 +340,26 @@ impl Monos {
                             .count()
                     })
                 };
+                let failed = chat.is_some_and(|c| {
+                    self.threads
+                        .meta
+                        .get(&c.summary.id)
+                        .is_some_and(|m| m.status == ThreadStatus::Failed)
+                });
+                let limited = chat.is_some_and(|c| c.mono_usage_limited());
                 MonoSummary {
                     state,
                     running: (state == "working") as u64,
                     needs_input: (state == "needs-you") as u64,
-                    failed: 0,
+                    failed: failed as u64,
+                    limited: limited as u64,
                     unread,
+                    attention: MonoSummary::attention_of(
+                        chat.is_some_and(|c| c.needs_approval()),
+                        failed,
+                        limited,
+                        unread > 0,
+                    ),
                 }
             }
             ChatType::Threads => {
@@ -308,7 +376,14 @@ impl Monos {
                     running: counts.running,
                     needs_input: counts.needs_input,
                     failed: counts.failed,
+                    limited: counts.limited,
                     unread: counts.unread as usize,
+                    attention: MonoSummary::attention_of(
+                        counts.needs_input > 0,
+                        counts.failed > 0,
+                        counts.limited > 0,
+                        counts.unread > 0,
+                    ),
                 }
             }
         }
@@ -404,6 +479,67 @@ impl Monos {
             }
             slot.insert(meta);
         }
+        // A message routed here before the view was loaded marks the thread unread now.
+        let routed = self
+            .threads
+            .live
+            .get(&session)
+            .and_then(|l| l.thread.clone())
+            .is_some_and(|thread| self.threads.routed.remove(&thread));
+        if routed {
+            self.thread_mark_unread(session);
+        }
+    }
+
+    /// A message was routed to the thread (7): it is unread until opened, whatever the Mono
+    /// answers. A Single Mono keeps counting its unread replies as it always did.
+    pub(super) fn thread_routed(&mut self, mono: &str, thread: Option<&str>) {
+        let Some(thread) = thread else {
+            return;
+        };
+        if self.roster.get(mono).map(|m| m.chat_type) != Some(ChatType::Threads) {
+            return;
+        }
+        let session = self
+            .threads
+            .live
+            .iter()
+            .find(|(_, l)| l.thread.as_deref() == Some(thread))
+            .map(|(session, _)| *session);
+        match session {
+            Some(session) => self.thread_mark_unread(session),
+            None => {
+                self.threads.routed.insert(thread.to_owned());
+            }
+        }
+    }
+
+    /// Marks a loaded thread unread unless the user is looking at it.
+    fn thread_mark_unread(&mut self, session: i64) {
+        let Some(live) = self.threads.live.get(&session).cloned() else {
+            return;
+        };
+        if self.thread_seen_now(session, &live) {
+            return;
+        }
+        let before = self.threads.meta.get(&session).copied().unwrap_or_default();
+        if before.unread {
+            return;
+        }
+        let mut meta = before;
+        meta.unread = true;
+        self.threads.meta.insert(session, meta);
+        let counts = self.threads.counts.entry(live.mono).or_default();
+        shift(counts, before.status, before.unread, false);
+        shift(counts, meta.status, meta.unread, true);
+        self.push_thread_op(ThreadOp::Live(LiveState {
+            session,
+            status: meta.status,
+            unread: true,
+            seen_rows: meta.seen_rows as u64,
+            reply_count: meta.replies,
+            activity_at: Some(monocode_core::time::now_ms()),
+        }));
     }
 
     /// Whether the user is looking at the thread now (a Single Mono is seen while it is the open
@@ -436,6 +572,8 @@ impl Monos {
         let row_count = rows.len();
         let replies = rows.iter().filter(|r| is_reply(r)).count() as u64;
         let state = view.mono_status();
+        let needs_input = view.needs_approval();
+        let limited = view.mono_usage_limited();
         let before = self.threads.meta.get(&session).copied().unwrap_or_default();
         let mut meta = before;
         if let Some(failed) = turn_failed {
@@ -445,12 +583,15 @@ impl Monos {
             meta.seen_rows = row_count;
             meta.unread = false;
         } else {
-            meta.unread = rows.iter().skip(meta.seen_rows).any(is_reply);
+            // Sticky: a routed message or a report marks it unread before any reply exists.
+            meta.unread = before.unread || rows.iter().skip(meta.seen_rows).any(is_reply);
         }
         meta.replies = replies;
         let running = self.inflight.contains_key(&session);
+        // A usage limit is a state of its own, not a question (10.6).
         meta.status = match state {
-            "needs-you" => ThreadStatus::NeedsInput,
+            _ if needs_input => ThreadStatus::NeedsInput,
+            _ if limited => ThreadStatus::Limit,
             "working" => ThreadStatus::Running,
             _ if running => ThreadStatus::Running,
             _ if meta.failed => ThreadStatus::Failed,
@@ -596,10 +737,9 @@ impl Monos {
         source: ThreadSource,
         author: &str,
         text: &str,
-        seed: Option<String>,
         cx: &mut Context<Self>,
     ) -> String {
-        let mut row = MonoThread::new(
+        let row = MonoThread::new(
             mono,
             source,
             author,
@@ -607,16 +747,118 @@ impl Monos {
             ThreadStatus::Running,
             monocode_core::time::now_ms(),
         );
-        if let Some(seed) = &seed {
-            row.root_body = Some(seed.clone());
-        }
         let id = row.id.clone();
         let title: String = text.chars().take(TITLE_CHARS).collect();
         self.threads
             .fresh
-            .insert(id.clone(), NewThread { row, title, seed });
+            .insert(id.clone(), NewThread { row, title });
         self.open_thread(mono, OpenThread::Thread(id.clone()), cx);
         id
+    }
+
+    /// Makes the root post of a report: a thread with no session until someone replies (6). It
+    /// counts as unread until opened (10.6). Returns the thread id.
+    pub(super) fn create_report_thread(
+        &mut self,
+        mono: &str,
+        source: ThreadSource,
+        author: &str,
+        body: RootBody,
+        cx: &mut Context<Self>,
+    ) -> String {
+        let mut row = MonoThread::new(
+            mono,
+            source,
+            author,
+            &body.text,
+            ThreadStatus::Quiet,
+            monocode_core::time::now_ms(),
+        );
+        row.unread = true;
+        row.root_body = Some(body.to_json());
+        let id = row.id.clone();
+        let counts = self.threads.counts.entry(mono.to_owned()).or_default();
+        shift(counts, row.status, row.unread, true);
+        self.push_thread_op(ThreadOp::Insert(row));
+        self.flush_thread_ops(cx);
+        id
+    }
+
+    /// Where a report of a Mono lands (7). A Threads Mono gets a new root thread named by its
+    /// source, with the run info, and the thread id comes back. A Single Mono gets `None`: its
+    /// caller posts into the permanent thread as it always did.
+    pub(super) fn route_report(
+        &mut self,
+        mono: &str,
+        event: RouteEvent,
+        body: RootBody,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let chat_type = self.roster.get(mono)?.chat_type;
+        if chat_type != ChatType::Threads {
+            return None;
+        }
+        match store::resolve_target(chat_type, None, &event) {
+            Target::NewRoot { source, author } => {
+                Some(self.create_report_thread(mono, source, &author, body, cx))
+            }
+            Target::Existing(thread) => Some(thread),
+            Target::NeedsSingle => None,
+        }
+    }
+
+    /// Puts a quiet post (a card, a remote update result) where the event lands: the thread that
+    /// asked, else a new root post. A Single Mono's permanent thread takes it through its own
+    /// lists, so `false` comes back for it.
+    pub(super) fn post_to_thread(
+        &mut self,
+        mono: &str,
+        event: RouteEvent,
+        role: &'static str,
+        text: String,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(chat_type) = self.roster.get(mono).map(|m| m.chat_type) else {
+            return false;
+        };
+        if chat_type != ChatType::Threads {
+            return false;
+        }
+        match store::resolve_target(chat_type, None, &event) {
+            Target::Existing(thread) => {
+                self.threads
+                    .held
+                    .entry(thread.clone())
+                    .or_insert_with(|| (mono.to_owned(), Vec::new()))
+                    .1
+                    .push((role, text));
+                self.thread_routed(mono, Some(&thread));
+                self.dispatch(mono, cx);
+            }
+            Target::NewRoot { source, author } => {
+                let body = RootBody {
+                    text,
+                    ..RootBody::default()
+                };
+                self.create_report_thread(mono, source, &author, body, cx);
+            }
+            Target::NeedsSingle => return false,
+        }
+        true
+    }
+
+    /// The loaded thread a run's report went to (the run is a habit or heartbeat session).
+    pub(super) fn run_thread_session(&self, run: i64) -> Option<i64> {
+        self.session_of_thread(self.threads.run_threads.get(&run)?)
+    }
+
+    /// The session of a thread whose view is loaded.
+    pub fn session_of_thread(&self, thread: &str) -> Option<i64> {
+        self.threads
+            .live
+            .iter()
+            .find(|(_, l)| l.thread.as_deref() == Some(thread))
+            .map(|(session, _)| *session)
     }
 
     /// Where an event of a Mono lands, through the one rule of the spec (7). A Threads Mono's
@@ -635,9 +877,9 @@ impl Monos {
         match store::resolve_target(chat_type, single.as_deref(), &event) {
             Target::Existing(id) => Some((chat_type == ChatType::Threads).then_some(id)),
             Target::NeedsSingle => Some(None),
-            Target::NewRoot { source, author } => Some(Some(
-                self.create_thread(mono, source, &author, text, None, cx),
-            )),
+            Target::NewRoot { source, author } => {
+                Some(Some(self.create_thread(mono, source, &author, text, cx)))
+            }
         }
     }
 
@@ -660,6 +902,12 @@ impl Monos {
             if let Some(thread) = &message.thread
                 && !wanted.contains(thread)
             {
+                wanted.push(thread.clone());
+            }
+        }
+        // Posts waiting for a thread need its view too.
+        for (thread, (owner, _)) in &self.threads.held {
+            if owner == mono && !wanted.contains(thread) {
                 wanted.push(thread.clone());
             }
         }
@@ -694,6 +942,16 @@ impl Monos {
     /// re-targeted (7). A Single Mono's go to the permanent thread, a Threads Mono's to one new
     /// root thread, so nothing opens the missing thread again.
     pub(super) fn thread_gone(&mut self, mono: &str, thread: &str, cx: &mut Context<Self>) {
+        // Posts held for it become root posts of their own.
+        if let Some((_, posts)) = self.threads.held.remove(thread) {
+            for (_, text) in posts {
+                let body = RootBody {
+                    text,
+                    ..RootBody::default()
+                };
+                self.create_report_thread(mono, ThreadSource::You, "You", body, cx);
+            }
+        }
         let Some(m) = self.roster.get(mono) else {
             return;
         };
@@ -727,6 +985,7 @@ impl Monos {
     /// A Mono left: its thread state goes.
     pub(super) fn forget_threads(&mut self, mono: &str) {
         self.threads.counts.remove(mono);
+        self.threads.held.retain(|_, (owner, _)| owner != mono);
         self.threads.indexed.borrow_mut().clear();
         let sessions: Vec<i64> = self
             .threads

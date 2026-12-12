@@ -150,6 +150,8 @@ pub trait BrowserOps: Send + Sync {
     /// Stop on the "Working in Ardia" row: ends the browser work of the conversation's turn.
     /// Non-blocking, safe on the UI thread.
     fn stop_browser(&self, mono_id: &str, conversation: i64);
+    /// A deleted Mono's browser server stops and its conversations end. Non-blocking.
+    fn forget_browser(&self, mono_id: &str);
 }
 #[cfg(not(any(test, feature = "test-support")))]
 struct RealOps;
@@ -182,6 +184,9 @@ impl BrowserOps for RealOps {
     }
     fn stop_browser(&self, mono_id: &str, conversation: i64) {
         monocode_core::mono::browser::stop_browser(mono_id, conversation);
+    }
+    fn forget_browser(&self, mono_id: &str) {
+        stop_server(mono_id, true);
     }
     fn uploads_available(&self) -> bool {
         monocode_core::mono::browser::uploads_available()
@@ -222,6 +227,7 @@ impl BrowserOps for InertOps {
         false
     }
     fn stop_browser(&self, _mono_id: &str, _conversation: i64) {}
+    fn forget_browser(&self, _mono_id: &str) {}
     fn uploads_available(&self) -> bool {
         true
     }
@@ -788,7 +794,7 @@ impl Monos {
 
     /// A deleted Mono leaves no token and no audit rows.
     pub(super) fn browser_forget(&mut self, id: &str) {
-        stop_server(id, true);
+        self.browser_ui.ops.forget_browser(id);
         if let Ok(store) = self.browser_store() {
             let _ = store.delete_mono(id);
         }

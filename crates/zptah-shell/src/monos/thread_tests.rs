@@ -373,8 +373,8 @@ fn a_thread_status_follows_its_turn_and_the_counts_follow_the_status(cx: &mut Te
         );
         assert_eq!(row_of(&s, session).unwrap().status, ThreadStatus::Running);
 
-        // A question waits for the owner.
-        view.update(cx, |v, _| v.settings.usage_limit = Some(Default::default()));
+        // A permission prompt waits for the owner.
+        view.update(cx, |v, _| v.mobile_test_use_approvals(vec![prompt("p1")]));
         s.manager.update(cx, |m, cx| m.thread_changed(session, cx));
         cx.run_until_parked();
         let c = counts(cx);
@@ -386,7 +386,7 @@ fn a_thread_status_follows_its_turn_and_the_counts_follow_the_status(cx: &mut Te
 
         // The turn ends with an error: the thread shows Failed until its next turn starts.
         view.update(cx, |v, _| {
-            v.settings.usage_limit = None;
+            v.mobile_test_use_approvals(Vec::new());
             v.set_busy_for_test(false);
             v.set_status_for_test("Something broke");
         });
@@ -772,8 +772,26 @@ fn the_sidebar_row_of_a_threads_mono_shows_running_and_needs_input(cx: &mut Test
         let all = s.manager.read_with(visual, |m, _| m.views_of(&mono));
         all[0].clone()
     };
+    // A usage limit is a state of its own: it is not a thread that needs the owner (10.6).
     view.update(visual, |v, _| {
         v.settings.usage_limit = Some(Default::default())
+    });
+    s.manager
+        .update(visual, |m, cx| m.thread_changed(session, cx));
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    let limit: &'static str = Box::leak(format!("mono-rail-limit-{mono}").into_boxed_str());
+    assert!(
+        visual.debug_bounds(needs).is_none(),
+        "a limit is no question"
+    );
+    assert!(
+        visual.debug_bounds(limit).is_some(),
+        "the row shows the limit"
+    );
+    view.update(visual, |v, _| {
+        v.settings.usage_limit = None;
+        v.mobile_test_use_approvals(vec![prompt("p1")]);
     });
     s.manager
         .update(visual, |m, cx| m.thread_changed(session, cx));
@@ -783,10 +801,22 @@ fn the_sidebar_row_of_a_threads_mono_shows_running_and_needs_input(cx: &mut Test
         visual.debug_bounds(needs).is_some(),
         "a thread needs the owner"
     );
+    assert!(visual.debug_bounds(limit).is_none(), "waiting comes first");
     assert!(
         visual.debug_bounds(running).is_some(),
         "the other one still runs"
     );
+}
+
+/// A permission prompt in front of a thread.
+fn prompt(id: &str) -> monocode_core::agent::Approval {
+    monocode_core::agent::Approval {
+        id: id.into(),
+        title: "Run git fetch?".into(),
+        detail: "git fetch origin main".into(),
+        can_remember: true,
+        can_allow_once: true,
+    }
 }
 
 fn card_request(mono: &str, session: i64) -> approval::Request {
@@ -1241,4 +1271,967 @@ fn a_failed_save_puts_its_ops_back_in_front_of_the_ones_queued_after_it(cx: &mut
     let conn = core_threads::open(&db).unwrap();
     let stored = core_threads::get(&conn, &row.id).unwrap().unwrap();
     assert_eq!(stored.status, ThreadStatus::Done, "the newest write wins");
+}
+
+// --- async routing (spec 7, 12.2): one body per row, run for both chat types -------------------
+
+/// Another Mono of `chat_type`, named `name`, with its chat ready.
+fn add_mono(s: &Setup, name: &str, chat_type: ChatType, cx: &mut TestAppContext) -> String {
+    let project = s.project.clone();
+    let known: Vec<String> = cx.update(|cx| {
+        s.manager
+            .read(cx)
+            .roster
+            .monos
+            .iter()
+            .map(|m| m.id.clone())
+            .collect()
+    });
+    let handle: gpui::AnyWindowHandle = s.window.into();
+    handle
+        .update(cx, |_, w, cx| {
+            s.manager
+                .update(cx, |m, cx| m.create_typed(vec![project], chat_type, w, cx))
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let id = cx.update(|cx| {
+        s.manager
+            .read(cx)
+            .roster
+            .monos
+            .iter()
+            .find(|m| !known.contains(&m.id))
+            .unwrap()
+            .id
+            .clone()
+    });
+    s.manager.update(cx, |m, _| {
+        m.roster.get_mut(&id).unwrap().name = name.into();
+    });
+    id
+}
+
+/// The Mono's threads: a Single Mono has its one; a Threads Mono gets two. Every turn is over.
+fn idle_threads(
+    s: &Setup,
+    mono: &str,
+    chat_type: ChatType,
+    cx: &mut TestAppContext,
+) -> Vec<(i64, Entity<Conversation>)> {
+    submit(s, mono, "one", cx);
+    if chat_type == ChatType::Threads {
+        submit(s, mono, "two", cx);
+    }
+    let all = views(s, mono, cx);
+    for (session, view) in &all {
+        finish(s, mono, *session, view, cx);
+    }
+    all
+}
+
+fn got(view: &Entity<Conversation>, start: &str, cx: &mut TestAppContext) -> bool {
+    launched(view, cx)
+        .iter()
+        .any(|text| text.starts_with(start))
+}
+
+fn launch_of(session: i64, caller: i64, thread: Option<String>) -> mono::Launch {
+    mono::Launch {
+        session_id: session,
+        cwd: "/tmp".into(),
+        title: "Fix build".into(),
+        harness: "codex".into(),
+        model: None,
+        origin_turn: (caller as u64) << 32 | 1,
+        notify_on_complete: true,
+        completed: false,
+        dismissed: false,
+        each: false,
+        visible: false,
+        origin: None,
+        thread,
+    }
+}
+
+#[gpui::test]
+fn a_completion_report_goes_to_the_thread_that_started_the_work(cx: &mut TestAppContext) {
+    for chat_type in BOTH {
+        let (s, mono) = make(cx, chat_type);
+        let all = idle_threads(&s, &mono, chat_type, cx);
+        let (session, view) = all.last().cloned().unwrap();
+        let thread = message_thread(&s, &mono, session, cx);
+        let work = 9_001;
+        s.manager.update(cx, |m, _| {
+            m.roster.get_mut(&mono).unwrap().launches.push(launch_of(
+                work,
+                session,
+                thread.clone(),
+            ));
+        });
+        s.manager.update(cx, |m, cx| m.check_completions(cx));
+        cx.run_until_parked();
+        assert!(
+            got(&view, "[Delegated work completed]", cx),
+            "{chat_type:?}: the thread that launched it hears of it"
+        );
+        for (other, other_view) in all.iter().filter(|(id, _)| *id != session) {
+            assert!(
+                !got(other_view, "[Delegated work completed]", cx),
+                "{chat_type:?}: thread {other} did not start it"
+            );
+        }
+        assert_eq!(rows_of(&s, &mono).len(), all.len(), "no thread was made");
+    }
+}
+
+#[gpui::test]
+fn a_launch_saved_before_the_upgrade_lands_in_the_permanent_thread(cx: &mut TestAppContext) {
+    // Only a Single Mono has such launches (thread None): they resolve to the permanent thread.
+    let (s, mono) = make(cx, ChatType::Single);
+    let all = idle_threads(&s, &mono, ChatType::Single, cx);
+    let (session, view) = all[0].clone();
+    s.manager.update(cx, |m, _| {
+        m.roster
+            .get_mut(&mono)
+            .unwrap()
+            .launches
+            .push(launch_of(9_002, session, None));
+    });
+    s.manager.update(cx, |m, cx| m.check_completions(cx));
+    cx.run_until_parked();
+    assert!(got(&view, "[Delegated work completed]", cx));
+    assert_eq!(rows_of(&s, &mono).len(), 1);
+
+    // A Threads Mono whose launch names no thread falls back to one new root thread (7).
+    let (s, mono) = make(cx, ChatType::Threads);
+    let all = idle_threads(&s, &mono, ChatType::Single, cx);
+    let (session, _) = all[0].clone();
+    s.manager.update(cx, |m, _| {
+        m.roster
+            .get_mut(&mono)
+            .unwrap()
+            .launches
+            .push(launch_of(9_003, session, None));
+    });
+    s.manager.update(cx, |m, cx| m.check_completions(cx));
+    cx.run_until_parked();
+    assert_eq!(rows_of(&s, &mono).len(), 2, "one new root thread");
+}
+
+#[gpui::test]
+fn completion_work_is_kept_per_thread(cx: &mut TestAppContext) {
+    for chat_type in BOTH {
+        let (s, mono) = make(cx, chat_type);
+        let all = idle_threads(&s, &mono, chat_type, cx);
+        s.manager.update(cx, |m, _| {
+            for (n, (session, _)) in all.iter().enumerate() {
+                let thread = m.threads.live.get(session).and_then(|l| l.thread.clone());
+                let thread = thread.filter(|_| chat_type == ChatType::Threads);
+                m.roster.get_mut(&mono).unwrap().launches.push(launch_of(
+                    9_100 + n as i64,
+                    *session,
+                    thread,
+                ));
+            }
+        });
+        // Composed in the background: each thread's report is its own entry.
+        s.manager.update(cx, |m, cx| m.check_completions(cx));
+        for (session, _) in &all {
+            let n = cx.update(|cx| s.manager.read(cx).completion_work_of(*session));
+            assert_eq!(n, 1, "{chat_type:?}: thread {session}");
+        }
+        cx.run_until_parked();
+        for (session, view) in &all {
+            assert_eq!(
+                cx.update(|cx| s.manager.read(cx).completion_work_of(*session)),
+                0
+            );
+            assert!(got(view, "[Delegated work completed]", cx));
+        }
+    }
+}
+
+#[gpui::test]
+fn a_session_that_needs_input_is_reported_to_the_thread_that_started_it(cx: &mut TestAppContext) {
+    for chat_type in BOTH {
+        let (s, mono) = make(cx, chat_type);
+        let all = idle_threads(&s, &mono, chat_type, cx);
+        let (session, view) = all.last().cloned().unwrap();
+        let started = call_from(
+            &s,
+            session,
+            "start",
+            "sessions.start",
+            json!({"project":s.project,"prompt":"Fix the build","title":"Fix build","draft":true}),
+            cx,
+        )
+        .try_recv()
+        .unwrap()
+        .unwrap();
+        let child = started["sessionId"].as_i64().unwrap();
+        let thread = message_thread(&s, &mono, session, cx);
+        let launch = cx.update(|cx| {
+            let m = s.manager.read(cx);
+            m.roster
+                .get(&mono)
+                .unwrap()
+                .launches
+                .iter()
+                .find(|l| l.session_id == child)
+                .cloned()
+                .unwrap()
+        });
+        assert_eq!(
+            launch.thread, thread,
+            "{chat_type:?}: the launch knows its thread"
+        );
+        super::needs_input_tests::ask(&s, child, super::needs_input_tests::question("q1"), cx);
+        s.manager
+            .update(cx, |m, cx| m.check_waiting_inputs(2_000, cx));
+        cx.run_until_parked();
+        assert!(
+            got(&view, monocode_core::mono::needs_input::LABEL, cx),
+            "{chat_type:?}"
+        );
+        for (_, other) in all.iter().filter(|(id, _)| *id != session) {
+            assert!(!got(other, monocode_core::mono::needs_input::LABEL, cx));
+        }
+    }
+}
+
+#[gpui::test]
+fn a_choice_card_is_answered_into_the_thread_that_holds_it(cx: &mut TestAppContext) {
+    for chat_type in BOTH {
+        let (s, mono) = make(cx, chat_type);
+        let all = idle_threads(&s, &mono, chat_type, cx);
+        let (session, view) = all.last().cloned().unwrap();
+        let card = json!({"id":"c1","type":"choice","text":"Ship it"});
+        s.manager.update(cx, |m, cx| {
+            m.card_action_in(&mono, Some(session), &card, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            launched(&view, cx).last().map(String::as_str),
+            Some("Ship it"),
+            "{chat_type:?}"
+        );
+        for (_, other) in all.iter().filter(|(id, _)| *id != session) {
+            assert!(!got(other, "Ship it", cx), "{chat_type:?}");
+        }
+        assert_eq!(rows_of(&s, &mono).len(), all.len(), "no thread was made");
+    }
+}
+
+/// A habit or heartbeat run of `mono` that ended: its view holds `report` (a finished reply).
+fn finish_run(
+    s: &Setup,
+    mono: &str,
+    habit: &str,
+    name: &str,
+    schedule: Option<&str>,
+    report: Option<&str>,
+    cx: &mut TestAppContext,
+) -> i64 {
+    // A chat of its own, so the run's words are not any thread's.
+    let helper = add_mono(s, "Runner", ChatType::Single, cx);
+    let view = cx.update(|cx| s.manager.read(cx).open_chat(&helper).unwrap());
+    if let Some(text) = report {
+        view.update(cx, |v, cx| v.mono_post("assistant", text.into(), cx))
+            .unwrap();
+    }
+    let run = locked(&s.store)
+        .unwrap()
+        .create("codex", &s.project)
+        .unwrap()
+        .id;
+    let now = monocode_core::time::now_ms();
+    s.manager.update(cx, |m, _| {
+        m.running.insert(
+            run,
+            RunningHabit {
+                mono: mono.into(),
+                habit: habit.into(),
+                name: name.into(),
+                schedule: schedule.map(Into::into),
+                view,
+                started: now,
+                launched: now.saturating_sub(12 * 60_000),
+                failure: None,
+                waiting_since: None,
+                cards: Vec::new(),
+                sessions: Vec::new(),
+                created: Vec::new(),
+                stop: None,
+            },
+        );
+    });
+    s.manager.update(cx, |m, cx| m.habit_changed(run, cx));
+    cx.run_until_parked();
+    run
+}
+
+fn report_rows(s: &Setup, mono: &str, source: core_threads::ThreadSource) -> Vec<MonoThread> {
+    rows_of(s, mono)
+        .into_iter()
+        .filter(|r| r.source == source)
+        .collect()
+}
+
+fn permanent_text(s: &Setup, mono: &str, cx: &mut TestAppContext) -> String {
+    let (_, view) = nth(s, mono, 0, cx);
+    cx.update(|cx| {
+        view.read(cx)
+            .mono_rows(cx)
+            .iter()
+            .map(|r| r.text.clone())
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
+}
+
+#[gpui::test]
+fn a_habit_report_is_a_root_thread_for_threads_and_the_permanent_chat_for_single(
+    cx: &mut TestAppContext,
+) {
+    for chat_type in BOTH {
+        let (s, mono) = make(cx, chat_type);
+        finish_run(
+            &s,
+            &mono,
+            "h1",
+            "Review PRs",
+            Some("every 8h"),
+            Some("Three PRs are open."),
+            cx,
+        );
+        match chat_type {
+            ChatType::Single => {
+                assert!(
+                    rows_of(&s, &mono)
+                        .iter()
+                        .all(|r| r.source == core_threads::ThreadSource::Single)
+                );
+                let text = permanent_text(&s, &mono, cx);
+                assert!(text.contains("Three PRs are open."), "{text}");
+                assert!(cx.update(|cx| {
+                    s.manager
+                        .read(cx)
+                        .roster
+                        .get(&mono)
+                        .unwrap()
+                        .pending_reports
+                        .is_empty()
+                }));
+            }
+            ChatType::Threads => {
+                let rows = report_rows(&s, &mono, core_threads::ThreadSource::Habit);
+                assert_eq!(rows.len(), 1);
+                let row = &rows[0];
+                assert_eq!(row.author, "Habit \u{b7} Review PRs");
+                assert_eq!(row.session_id, None, "no session until the first reply");
+                assert_eq!(row.status, ThreadStatus::Quiet);
+                assert!(row.unread);
+                let body = core_threads::RootBody::parse(row.root_body.as_deref().unwrap());
+                assert_eq!(body.text, "Three PRs are open.");
+                let info = body.run.expect("the run info is kept");
+                assert_eq!(info.schedule.as_deref(), Some("every 8h"));
+                let (seed, _) = row.seed().unwrap();
+                assert!(
+                    seed.contains("(every 8h), took 12 min")
+                        && seed.contains("Three PRs are open."),
+                    "{seed}"
+                );
+                assert!(views(&s, &mono, cx).is_empty(), "nothing is loaded for it");
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn a_heartbeat_with_something_to_report_posts_and_a_quiet_one_leaves_nothing(
+    cx: &mut TestAppContext,
+) {
+    let beat = monocode_core::mono::heartbeat::RUN_ID;
+    for chat_type in BOTH {
+        let (s, mono) = make(cx, chat_type);
+        finish_run(
+            &s,
+            &mono,
+            beat,
+            "Heartbeat",
+            None,
+            Some("A session is stuck."),
+            cx,
+        );
+        match chat_type {
+            ChatType::Single => {
+                let text = permanent_text(&s, &mono, cx);
+                assert!(text.contains("A session is stuck."), "{text}");
+            }
+            ChatType::Threads => {
+                let rows = report_rows(&s, &mono, core_threads::ThreadSource::Heartbeat);
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].author, "Heartbeat");
+                let body = core_threads::RootBody::parse(rows[0].root_body.as_deref().unwrap());
+                assert_eq!(body.text, "A session is stuck.");
+                assert!(body.run.is_some(), "a heartbeat carries its run info too");
+            }
+        }
+        // Nothing to report: no post, no thread, no pending report; the run session is deleted.
+        let before = rows_of(&s, &mono).len();
+        let run = finish_run(&s, &mono, beat, "Heartbeat", None, None, cx);
+        assert_eq!(rows_of(&s, &mono).len(), before, "{chat_type:?}");
+        assert!(cx.update(|cx| {
+            let m = s.manager.read(cx);
+            m.roster.get(&mono).unwrap().pending_reports.is_empty()
+                && !m.roster.hidden_sessions.contains(&run)
+        }));
+    }
+}
+
+#[gpui::test]
+fn a_workflow_summary_goes_to_each_mono_it_names_as_its_own_report(cx: &mut TestAppContext) {
+    for chat_type in BOTH {
+        let (s, report_to) = make(cx, chat_type);
+        let caller = add_mono(&s, "Caller", chat_type, cx);
+        for mono in [&report_to, &caller] {
+            s.manager.update(cx, |m, cx| {
+                m.workflow_post(
+                    mono,
+                    "Shipped 3 of 3.".into(),
+                    vec![(555, "Build".into())],
+                    WorkflowReport {
+                        name: "Ship".into(),
+                        run: core_threads::RunInfo {
+                            started_ms: 1_000,
+                            finished_ms: 61_000,
+                            schedule: None,
+                            run_number: Some(14),
+                        },
+                    },
+                    cx,
+                )
+            });
+            cx.run_until_parked();
+        }
+        for mono in [&report_to, &caller] {
+            match chat_type {
+                ChatType::Single => {
+                    let (_, view) = nth(&s, mono, 0, cx);
+                    let text = cx.update(|cx| {
+                        view.read(cx)
+                            .mono_rows(cx)
+                            .iter()
+                            .map(|r| r.text.clone())
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    });
+                    assert!(text.contains("Shipped 3 of 3."), "{text}");
+                    assert!(text.contains("\"sessionId\":555"), "{text}");
+                }
+                ChatType::Threads => {
+                    let rows = report_rows(&s, mono, core_threads::ThreadSource::Workflow);
+                    assert_eq!(rows.len(), 1, "one root thread per Mono");
+                    assert_eq!(rows[0].author, "Workflow \u{b7} Ship");
+                    assert_eq!(rows[0].session_id, None);
+                    let (seed, cards) = rows[0].seed().unwrap();
+                    assert!(seed.contains("Run #14 finished"), "{seed}");
+                    assert!(seed.contains("Shipped 3 of 3."));
+                    assert_eq!(cards.len(), 1);
+                }
+            }
+        }
+    }
+}
+
+/// Sends a message from `session` (a thread of `from`) to the Mono named `to`.
+fn send_peer(s: &Setup, session: i64, to: &str, text: &str, cx: &mut TestAppContext) -> String {
+    let sent = call_from(
+        s,
+        session,
+        "send",
+        "monos.send",
+        json!({"mono":to,"message":text}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    cx.run_until_parked();
+    sent["messageId"].as_str().unwrap().to_owned()
+}
+
+#[gpui::test]
+fn a_peer_message_lands_in_the_target_and_its_reply_in_the_sender_thread(cx: &mut TestAppContext) {
+    for chat_type in BOTH {
+        let (s, sender) = make(cx, chat_type);
+        let target = add_mono(&s, "Peer", chat_type, cx);
+        let sender_threads = idle_threads(&s, &sender, chat_type, cx);
+        let (from_session, from_view) = sender_threads.last().cloned().unwrap();
+        send_peer(&s, from_session, "Peer", "Look at the build", cx);
+
+        // The message: the permanent thread of a Single target, a root thread named after the
+        // sender for a Threads target (7).
+        let (target_session, target_view) = nth(&s, &target, 0, cx);
+        assert!(
+            got(&target_view, mono::peers::REQUEST_HEADER, cx),
+            "{chat_type:?}"
+        );
+        let rows = rows_of(&s, &target);
+        match chat_type {
+            ChatType::Single => assert_eq!(rows.len(), 1),
+            ChatType::Threads => {
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].source, core_threads::ThreadSource::Mono);
+                let label = cx.update(|cx| s.manager.read(cx).roster.get(&sender).unwrap().label());
+                assert_eq!(rows[0].author, label);
+            }
+        }
+
+        // The reply goes to the thread that sent the message, and only to it.
+        finish(&s, &target, target_session, &target_view, cx);
+        assert!(
+            got(&from_view, mono::peers::REPLY_HEADER, cx),
+            "{chat_type:?}"
+        );
+        for (_, other) in sender_threads.iter().filter(|(id, _)| *id != from_session) {
+            assert!(!got(other, mono::peers::REPLY_HEADER, cx), "{chat_type:?}");
+        }
+    }
+}
+
+#[gpui::test]
+fn a_remote_update_result_lands_in_the_asking_thread_else_a_new_root(cx: &mut TestAppContext) {
+    for chat_type in BOTH {
+        let (s, mono) = make(cx, chat_type);
+        let all = idle_threads(&s, &mono, chat_type, cx);
+        let (session, view) = all.last().cloned().unwrap();
+        let thread = message_thread(&s, &mono, session, cx);
+        s.manager.update(cx, |m, cx| {
+            assert!(m.post_update_result(&mono, thread.as_deref(), "Updated to 1.0.0", cx));
+        });
+        cx.run_until_parked();
+        let text = cx.update(|cx| {
+            view.read(cx)
+                .mono_rows(cx)
+                .iter()
+                .map(|r| r.text.clone())
+                .collect::<Vec<_>>()
+                .join("\n")
+        });
+        assert!(text.contains("Updated to 1.0.0"), "{chat_type:?}: {text}");
+        assert_eq!(rows_of(&s, &mono).len(), all.len(), "no thread was made");
+
+        // Nobody asked from a thread: a Threads Mono gets a new root post.
+        s.manager.update(cx, |m, cx| {
+            assert!(m.post_update_result(&mono, None, "Updated again", cx));
+        });
+        cx.run_until_parked();
+        let expected = if chat_type == ChatType::Threads {
+            all.len() + 1
+        } else {
+            1
+        };
+        assert_eq!(rows_of(&s, &mono).len(), expected, "{chat_type:?}");
+    }
+}
+
+#[gpui::test]
+fn the_phone_writes_to_a_single_mono_and_is_refused_by_a_threads_mono(cx: &mut TestAppContext) {
+    for chat_type in BOTH {
+        let (s, mono) = make(cx, chat_type);
+        let sent = s.manager.update(cx, |m, cx| {
+            m.mobile_send(&mono, "From the phone".into(), Vec::new(), cx)
+        });
+        cx.run_until_parked();
+        match chat_type {
+            ChatType::Single => {
+                assert_eq!(sent, Ok(()));
+                let (_, view) = nth(&s, &mono, 0, cx);
+                assert_eq!(launched(&view, cx), vec!["From the phone".to_owned()]);
+            }
+            ChatType::Threads => {
+                assert_eq!(sent, Err("Open this Mono on the desktop".to_owned()));
+                assert!(views(&s, &mono, cx).is_empty(), "no thread was made");
+                assert!(rows_of(&s, &mono).is_empty());
+                assert!(cx.update(|cx| {
+                    s.manager
+                        .read(cx)
+                        .roster
+                        .get(&mono)
+                        .unwrap()
+                        .outbox
+                        .is_empty()
+                }));
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn a_failed_report_belongs_to_one_thread_and_the_dock_shows_its_mono(cx: &mut TestAppContext) {
+    for chat_type in BOTH {
+        let (s, mono) = make(cx, chat_type);
+        let all = idle_threads(&s, &mono, chat_type, cx);
+        let (first, _) = all[0].clone();
+        s.manager.update(cx, |m, _| m.report_failed_thread(first));
+        let (blocked, others) = cx.update(|cx| {
+            let m = s.manager.read(cx);
+            (
+                m.reports_blocked(&mono, first),
+                all.iter()
+                    .filter(|(id, _)| *id != first)
+                    .map(|(id, _)| m.reports_blocked(&mono, *id))
+                    .collect::<Vec<_>>(),
+            )
+        });
+        assert!(blocked, "{chat_type:?}");
+        assert!(
+            others.iter().all(|b| !b),
+            "{chat_type:?}: another thread is not held back"
+        );
+        assert!(cx.update(|cx| {
+            s.manager
+                .read(cx)
+                .failed_reports
+                .contains(&first.to_string())
+        }));
+
+        let monos = s.manager.clone();
+        let dock = cx.update(|cx| cx.new(|cx| AgentDock::new(&monos, cx)));
+        s.manager.update(cx, |m, _| {
+            m.prefs.dock = DockPrefs {
+                agent_dock: true,
+                ..DockPrefs::default()
+            };
+            m.dock = Some(dock.clone());
+        });
+        cx.run_until_parked();
+        let state = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                dock.read(cx)
+                    .presentation()
+                    .seats
+                    .iter()
+                    .find(|seat| seat.id == SeatId::Mono(mono.clone()))
+                    .map(|seat| seat.state)
+            })
+        };
+        assert_eq!(state(cx), Some(DockState::Failed), "{chat_type:?}");
+        s.manager.update(cx, |m, cx| m.dismiss_error(cx));
+        assert!(cx.update(|cx| !s.manager.read(cx).reports_blocked(&mono, first)));
+    }
+}
+
+#[gpui::test]
+fn a_usage_limit_is_its_own_state_below_waiting_and_failed_and_above_unread(
+    cx: &mut TestAppContext,
+) {
+    for chat_type in BOTH {
+        let (s, mono) = make(cx, chat_type);
+        let all = idle_threads(&s, &mono, chat_type, cx);
+        let (first, first_view) = all[0].clone();
+        let attention = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let m = s.manager.read(cx);
+                m.mono_summary(m.roster.get(&mono).unwrap(), cx).attention
+            })
+        };
+        let counts =
+            |cx: &mut TestAppContext| cx.update(|cx| s.manager.read(cx).thread_counts(&mono));
+
+        first_view.update(cx, |v, _| v.settings.usage_limit = Some(Default::default()));
+        s.manager.update(cx, |m, cx| m.thread_changed(first, cx));
+        cx.run_until_parked();
+        let c = counts(cx);
+        assert_eq!(
+            (c.limited, c.needs_input, c.failed),
+            (1, 0, 0),
+            "{chat_type:?}"
+        );
+        assert_eq!(row_of(&s, first).unwrap().status, ThreadStatus::Limit);
+        assert_eq!(attention(cx), "limit", "{chat_type:?}");
+
+        // A thread that waits for the owner comes first.
+        first_view.update(cx, |v, _| v.mobile_test_use_approvals(vec![prompt("p1")]));
+        s.manager.update(cx, |m, cx| m.thread_changed(first, cx));
+        cx.run_until_parked();
+        assert_eq!(attention(cx), "waiting", "{chat_type:?}");
+        assert_eq!(row_of(&s, first).unwrap().status, ThreadStatus::NeedsInput);
+        first_view.update(cx, |v, _| v.mobile_test_use_approvals(Vec::new()));
+
+        if chat_type == ChatType::Threads {
+            // A failed thread beats a limited one; an unread one comes last.
+            let (second, second_view) = all[1].clone();
+            second_view.update(cx, |v, _| {
+                v.set_busy_for_test(false);
+                v.set_status_for_test("Something broke");
+            });
+            s.manager.update(cx, |m, cx| {
+                m.threads.meta.get_mut(&second).unwrap().failed = true;
+                m.thread_changed(second, cx);
+                m.thread_changed(first, cx);
+            });
+            cx.run_until_parked();
+            assert_eq!(attention(cx), "failed");
+            let c = counts(cx);
+            assert_eq!((c.limited, c.failed), (1, 1));
+        }
+    }
+}
+
+#[gpui::test]
+fn the_usage_limit_shows_in_the_dock_as_limit_not_waiting(cx: &mut TestAppContext) {
+    for chat_type in BOTH {
+        let (s, mono) = make(cx, chat_type);
+        let all = idle_threads(&s, &mono, chat_type, cx);
+        let (first, view) = all[0].clone();
+        view.update(cx, |v, _| v.settings.usage_limit = Some(Default::default()));
+        s.manager.update(cx, |m, cx| m.thread_changed(first, cx));
+        let monos = s.manager.clone();
+        let dock = cx.update(|cx| cx.new(|cx| AgentDock::new(&monos, cx)));
+        s.manager.update(cx, |m, _| {
+            m.prefs.dock = DockPrefs {
+                agent_dock: true,
+                ..DockPrefs::default()
+            };
+            m.dock = Some(dock.clone());
+        });
+        cx.run_until_parked();
+        let state = cx.update(|cx| {
+            dock.read(cx)
+                .presentation()
+                .seats
+                .iter()
+                .find(|seat| seat.id == SeatId::Mono(mono.clone()))
+                .map(|seat| seat.state)
+        });
+        assert_eq!(state, Some(DockState::Limit), "{chat_type:?}");
+    }
+}
+
+#[gpui::test]
+fn a_threads_mono_has_a_heartbeat_without_a_main_session(cx: &mut TestAppContext) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    assert_eq!(
+        cx.update(|cx| s.manager.read(cx).roster.get(&mono).unwrap().session_id),
+        None
+    );
+    let candidates = cx.update(|cx| s.manager.read(cx).heartbeat_candidate_ids(cx));
+    assert!(candidates.contains(&mono), "{candidates:?}");
+    // The run starts in its own hidden session and reports through a root thread.
+    s.manager.update(cx, |m, cx| {
+        m.start_heartbeat(&mono, "Check for follow-ups".into(), cx)
+    });
+    cx.run_until_parked();
+    // No harness is installed in the test, so the run ends at once; it still started
+    // and left its own hidden session, with no main session on the Mono.
+    cx.update(|cx| {
+        let m = s.manager.read(cx);
+        assert!(m.error.is_none(), "{:?}", m.error);
+        assert!(m.running.is_empty());
+    });
+    let hidden = cx.update(|cx| s.manager.read(cx).roster.hidden_sessions.len());
+    assert!(hidden >= 1, "the run created its own hidden session");
+}
+
+#[gpui::test]
+fn a_habit_runs_browser_card_shows_in_the_thread_its_report_went_to(cx: &mut TestAppContext) {
+    // The Mono's gate asks on its own thread and wakes the app's pump from there.
+    cx.executor().allow_parking();
+    for chat_type in BOTH {
+        let (s, mono) = make(cx, chat_type);
+        let fake = Arc::new(Fake::default());
+        let ops = fake.clone();
+        s.manager.update(cx, |m, _| m.browser_ui.use_fakes(ops));
+        let all = idle_threads(&s, &mono, chat_type, cx);
+
+        // The run's own conversation asks for approval, then the run ends with a report.
+        let run = locked(&s.store)
+            .unwrap()
+            .create("codex", &s.project)
+            .unwrap()
+            .id;
+        let queue = approval::queue_for(&mono);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _subscription = queue.subscribe(move || {
+            let _ = tx.send(());
+        });
+        let asked = {
+            let (queue, request) = (queue.clone(), card_request(&mono, run));
+            std::thread::spawn(move || {
+                queue.ask(
+                    request,
+                    Duration::from_secs(30),
+                    Duration::from_millis(10),
+                    || {},
+                )
+            })
+        };
+        rx.recv_timeout(Duration::from_secs(10))
+            .expect("the card was queued");
+
+        // The run's view is its own chat; its session is the card's session.
+        let helper = add_mono(&s, "Runner", ChatType::Single, cx);
+        let view = cx.update(|cx| s.manager.read(cx).open_chat(&helper).unwrap());
+        view.update(cx, |v, cx| {
+            v.mono_post("assistant", "Needs the browser.".into(), cx)
+        })
+        .unwrap();
+        let now = monocode_core::time::now_ms();
+        s.manager.update(cx, |m, _| {
+            m.running.insert(
+                run,
+                RunningHabit {
+                    mono: mono.clone(),
+                    habit: "h1".into(),
+                    name: "Book".into(),
+                    schedule: None,
+                    view,
+                    started: now,
+                    launched: now,
+                    failure: None,
+                    waiting_since: None,
+                    cards: Vec::new(),
+                    sessions: Vec::new(),
+                    created: Vec::new(),
+                    stop: None,
+                },
+            );
+        });
+        s.manager.update(cx, |m, cx| m.habit_changed(run, cx));
+        cx.run_until_parked();
+        s.manager
+            .update(cx, |m, cx| m.browser_approval_refresh(&mono, false, cx));
+
+        let cards = |view: &Entity<Conversation>, cx: &mut TestAppContext| {
+            cx.update(|cx| view.read(cx).browser_surface().cards.len())
+        };
+        match chat_type {
+            // A Single Mono shows it in its one chat, as it always did.
+            ChatType::Single => assert_eq!(cards(&all[0].1, cx), 1),
+            ChatType::Threads => {
+                let thread =
+                    cx.update(|cx| s.manager.read(cx).threads.run_threads.get(&run).cloned());
+                let thread = thread.expect("the run's report is a thread");
+                // The view loads on the background executor: park a bounded number of times.
+                let mut session = None;
+                for _ in 0..200 {
+                    session = cx.update(|cx| s.manager.read(cx).session_of_thread(&thread));
+                    if session.is_some() {
+                        break;
+                    }
+                    cx.run_until_parked();
+                }
+                let session = session.expect("the report thread got its view to show the card");
+                let (_, report_view) = views(&s, &mono, cx)
+                    .into_iter()
+                    .find(|(id, _)| *id == session)
+                    .unwrap();
+                assert_eq!(
+                    cards(&report_view, cx),
+                    1,
+                    "the thread of the report shows it"
+                );
+                for (_, other) in &all {
+                    assert_eq!(
+                        cards(other, cx),
+                        0,
+                        "no other thread is blocked or shown it"
+                    );
+                }
+            }
+        }
+        let pending = queue.pending();
+        assert!(queue.answer(&pending[0].id, UserAnswer::Deny));
+        asked.join().unwrap();
+    }
+}
+
+#[gpui::test]
+fn deleting_a_mono_stops_the_browsers_of_its_known_threads_before_forgetting_it(
+    cx: &mut TestAppContext,
+) {
+    for chat_type in BOTH {
+        let (s, mono) = make(cx, chat_type);
+        let fake = Arc::new(Fake::default());
+        let ops = fake.clone();
+        s.manager.update(cx, |m, _| m.browser_ui.use_fakes(ops));
+        let all = idle_threads(&s, &mono, chat_type, cx);
+        s.manager.update(cx, |m, cx| m.remove_mono(&mono, cx));
+        // Read at once, before the writer ran: the known threads were stopped by then.
+        let log = fake.log.lock().unwrap().clone();
+        let forget = log
+            .iter()
+            .position(|e| *e == format!("forget {mono}"))
+            .expect("the Mono's browser was forgotten");
+        for (session, _) in &all {
+            let stop = log
+                .iter()
+                .position(|e| *e == format!("stop {mono} {session}"))
+                .unwrap_or_else(|| {
+                    panic!("{chat_type:?}: thread {session} was not stopped: {log:?}")
+                });
+            assert!(
+                stop < forget,
+                "{chat_type:?}: stopped before forgotten: {log:?}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn a_routed_message_marks_its_thread_unread_and_an_unopened_report_counts(cx: &mut TestAppContext) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    let all = idle_threads(&s, &mono, ChatType::Threads, cx);
+    s.manager.update(cx, |m, cx| m.close(cx));
+    let (session, _) = all[1].clone();
+    let thread = message_thread(&s, &mono, session, cx);
+    // A completion is routed to the thread: it is unread before the Mono answers.
+    s.manager.update(cx, |m, _| {
+        m.roster
+            .get_mut(&mono)
+            .unwrap()
+            .launches
+            .push(launch_of(9_200, session, thread.clone()));
+    });
+    s.manager.update(cx, |m, cx| m.check_completions(cx));
+    cx.run_until_parked();
+    assert!(
+        row_of(&s, session).unwrap().unread,
+        "the routed thread is unread"
+    );
+    let before = cx.update(|cx| s.manager.read(cx).thread_counts(&mono).unread);
+
+    // An unopened report counts as unread: in the counts, the sidebar number and the dock.
+    finish_run(&s, &mono, "h1", "Review PRs", None, Some("Three PRs."), cx);
+    let (counts, summary) = cx.update(|cx| {
+        let m = s.manager.read(cx);
+        (
+            m.thread_counts(&mono),
+            m.mono_summary(m.roster.get(&mono).unwrap(), cx),
+        )
+    });
+    assert_eq!(counts.unread, before + 1);
+    assert_eq!(summary.unread as u64, counts.unread);
+    let monos = s.manager.clone();
+    let dock = cx.update(|cx| cx.new(|cx| AgentDock::new(&monos, cx)));
+    s.manager.update(cx, |m, _| {
+        m.prefs.dock = DockPrefs {
+            agent_dock: true,
+            ..DockPrefs::default()
+        };
+        m.dock = Some(dock.clone());
+    });
+    cx.run_until_parked();
+    let badge = cx.update(|cx| {
+        dock.read(cx)
+            .presentation()
+            .seats
+            .iter()
+            .find(|seat| seat.id == SeatId::Mono(mono.clone()))
+            .map(|seat| seat.badge)
+    });
+    assert_eq!(badge, Some(Badge::Count(counts.unread as u32)));
 }

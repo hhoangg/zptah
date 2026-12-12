@@ -19,6 +19,8 @@ fn fake_run(s: &Setup, habit: &str, cx: &mut TestAppContext) -> i64 {
                 RunningHabit {
                     mono: s.id.clone(),
                     habit: habit.into(),
+                    name: habit.into(),
+                    schedule: None,
                     view,
                     started: now_ms(),
                     launched: now_ms(),

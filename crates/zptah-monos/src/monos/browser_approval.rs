@@ -335,6 +335,8 @@ impl Monos {
                     .filter(|card| {
                         card.session_id == session
                             || (permanent == Some(session) && !known.contains(&card.session_id))
+                            // A habit or heartbeat run's card shows in the thread its report went to.
+                            || self.run_thread_session(card.session_id) == Some(session)
                     })
                     .cloned()
                     .collect(),

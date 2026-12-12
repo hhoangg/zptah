@@ -303,12 +303,11 @@ impl Monos {
         }
         sessions.sort_unstable();
         sessions.dedup();
-        // A Single Mono has one conversation and no thread rows to look up, so its browser stops
-        // now. A Threads Mono's stops once the writer has read the sessions of its rows (the
-        // database is not opened on this thread).
-        if single {
-            self.stop_deleted_sessions(id, &sessions);
-        }
+        // The sessions known now (every loaded thread, and a Single Mono's one conversation) end
+        // their browser conversation at once, before the Mono's browser state goes. The rest of
+        // a Threads Mono's sessions stop once the writer has read the rows (the database is not
+        // opened on this thread).
+        self.stop_deleted_sessions(id, &sessions);
         self.forget_threads(id);
         self.push_thread_op(threads::ThreadOp::DeleteMono {
             mono: id.to_owned(),

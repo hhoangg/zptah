@@ -539,15 +539,47 @@ impl Monos {
         }
     }
 
-    pub(super) fn hold_card(&mut self, session: i64, mono: &str, value: Value) {
+    /// A card the Mono made: a habit run keeps it for its report; a Single Mono posts it through
+    /// its pending reports; a Threads Mono's goes to the thread that made it (7).
+    pub(super) fn hold_card(
+        &mut self,
+        session: i64,
+        mono: &str,
+        value: Value,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(run) = self.running.get_mut(&session) {
             run.cards.push(value);
-        } else if let Some(mono) = self.roster.get_mut(mono) {
+            return;
+        }
+        let thread = self.launch_thread(mono, session);
+        if self.post_to_thread(
+            mono,
+            RouteEvent::Card { thread },
+            "mono-card",
+            value.to_string(),
+            cx,
+        ) {
+            return;
+        }
+        if let Some(mono) = self.roster.get_mut(mono) {
             mono.pending_reports.push(format!("mono-card:{value}"));
         }
     }
 
     pub fn card_action(&mut self, mono: &str, value: &Value, cx: &mut Context<Self>) {
+        self.card_action_in(mono, None, value, cx);
+    }
+
+    /// A card was clicked in the thread whose conversation is `session`: a choice is answered
+    /// into the thread that holds the card (7).
+    pub fn card_action_in(
+        &mut self,
+        mono: &str,
+        session: Option<i64>,
+        value: &Value,
+        cx: &mut Context<Self>,
+    ) {
         if value["type"] != "choice" {
             self.active = Some(mono.into());
             // The card brings the Mono up in the main window: it counts as seen (6.2.1).
@@ -562,7 +594,16 @@ impl Monos {
         match value["type"].as_str().unwrap_or_default() {
             "choice" => {
                 if let Some(text) = value["text"].as_str() {
-                    self.enqueue(mono, text.into(), Vec::new(), false, cx);
+                    let thread = session.and_then(|s| self.launch_thread(mono, s));
+                    self.enqueue_event(
+                        mono,
+                        RouteEvent::Card { thread },
+                        mono::new_id(),
+                        text.into(),
+                        Vec::new(),
+                        false,
+                        cx,
+                    );
                 }
             }
             "session" => {
