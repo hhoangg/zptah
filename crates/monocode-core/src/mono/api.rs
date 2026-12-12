@@ -31,7 +31,7 @@ pub fn is_format_char(c: char) -> bool {
 pub fn validate(action: &str, input: &Value) -> Result<(), String> {
     let cloud_fields;
     let fields=match action{
-        "models.list"|"soul.read"|"habits.list"|"projects.list"=>"",
+        "models.list"|"soul.read"|"checkpoint.read"|"habits.list"|"projects.list"=>"",
         "accounts.list"=>"provider",
         "sessions.list"|"folders.list"|"worktrees.list"=>"project",
         "sessions.read"=>"sessionId project before limit maxChars",
@@ -63,7 +63,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "folders.move"=>"sessionId folderId newFolderName project",
         "notes.list"=>"limit offset","notes.read"=>"id","notes.write"=>"id title body tags",
         "artifacts.list"=>"kind limit offset","artifacts.read"=>"id","artifacts.write"=>"id kind title body summary",
-        "soul.update"=>"text expectedHash","memory.read"=>"topic","memory.search"=>"query since",
+        "soul.update"=>"text expectedHash","checkpoint.write"=>"text","memory.read"=>"topic","memory.search"=>"query since",
         "memory.add"=>"fact topic until","memory.replace"=>"find fact topic until","memory.remove"=>"find topic",
         "habits.add"=>"name instructions schedule","habits.update"=>"id name instructions schedule enabled","habits.run"|"habits.remove"|"habits.export"=>"id","habits.import"=>"yaml",
         "monos.list"=>"","monos.send"=>"mono message notifyOnReply",

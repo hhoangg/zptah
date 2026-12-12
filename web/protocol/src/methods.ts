@@ -115,6 +115,14 @@ export type HostProcess = z.infer<typeof HostProcessSchema>;
 
 // --- Catalog (workspace.list, sessions.list) ---
 
+/**
+ * Where Claude Code compacts a conversation: `standard` near 400K tokens (its own default on 1M models), `full` only near the
+ * model's whole window. Other harnesses compact at their own window and take no choice.
+ */
+export const COMPACT_WINDOWS = ["standard", "full"] as const;
+export const CompactWindowSchema = z.enum(COMPACT_WINDOWS);
+export type CompactWindow = z.infer<typeof CompactWindowSchema>;
+
 export const SessionCardSchema = z.looseObject({
   id: z.string(),
   projectId: z.string(),
@@ -130,6 +138,14 @@ export const SessionCardSchema = z.looseObject({
   updatedAt: z.number(),
   busy: z.boolean().optional(),
   waiting: z.enum(["approval", "question"]).optional(),
+  // The context meter of an open conversation (absent while the desktop has not opened it or the harness has not reported its
+  // window). `contextThreshold` is where the harness compacts: the window itself unless it compacts earlier.
+  contextUsed: z.number().nonnegative().optional(),
+  contextWindow: z.number().positive().optional(),
+  contextThreshold: z.number().positive().optional(),
+  /** The compact window that applies (Claude Code only), and the conversation's own pick of it, `null` when it made none. */
+  compactWindow: CompactWindowSchema.optional(),
+  compactWindowOverride: CompactWindowSchema.nullable().optional(),
   // Web transport only (architecture.md 6.6)
   target: SessionTargetSchema.optional(),
   cloudState: CloudStateSchema.optional(),
@@ -260,6 +276,8 @@ export const SessionConfigureParamsSchema = z.object({
    * older clients resend the account they last saw with every change, and a stale one must not switch.
    */
   switchAccount: z.literal(true).optional(),
+  /** This conversation's own compact window (Claude Code only; another harness ignores it). Applies on the next turn. */
+  compactWindow: CompactWindowSchema.optional(),
 }).refine((p) => p.runtimeMode !== "full-access" || isMonoFullAccess(p), {
   message: "Full access is set only on a Mono's chat, with the warning confirmed and a passkey ticket",
   path: ["runtimeMode"],
@@ -779,6 +797,12 @@ export const METHODS = {
     result: SessionAck,
   }),
   "session.delete": method({ class: "control", transport: "app", params: z.object({ conversationId: ConversationId }), result: SessionAck }),
+  /**
+   * "New session with summary": a new conversation on the same provider and model that starts from the brief of this one (the
+   * desktop's own handoff). It sends nothing and leaves this one as it is. `sessionId` of the answer is the new conversation.
+   * Refused while a turn runs, for a Mono's chat and for a cloud session.
+   */
+  "sessions.handoff": method({ class: "control", transport: "app", params: z.object({ conversationId: ConversationId }), result: z.looseObject({ sessionId: z.string() }) }),
 
   // Session folders (control): the sidebar's own folder edits, for sessions of one shared project.
   "folder.create": method({

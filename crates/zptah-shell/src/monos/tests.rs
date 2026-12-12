@@ -1498,6 +1498,67 @@ fn queued_messages_are_saved_before_dispatch_and_do_not_run_while_blocked(cx: &m
 }
 
 #[gpui::test]
+fn a_summary_handoff_from_a_mono_chat_reaches_the_shell(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    let got = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let seen = got.clone();
+    let _subscription = visual.update(|_, cx| {
+        cx.subscribe(
+            &s.manager,
+            move |_, request: &crate::monos::TransferRequested, _| {
+                *seen.borrow_mut() = Some(request.0.target.provider.clone());
+            },
+        )
+    });
+    let chat = visual.update(|_, cx| s.manager.read(cx).chat().unwrap());
+    chat.update(visual, |_, cx| {
+        cx.emit(crate::response_actions::Transfer {
+            kind: monocode_core::response::TransferKind::Handoff,
+            target: monocode_core::response::Target {
+                provider: "claude".into(),
+                model: None,
+                effort: None,
+                settings: Default::default(),
+            },
+            from: "claude".into(),
+            turn: Vec::new(),
+            through: Vec::new(),
+            cwd: "/work/monocode".into(),
+            title: "Chat".into(),
+            settings: Default::default(),
+        })
+    });
+    visual.run_until_parked();
+    assert_eq!(got.borrow().as_deref(), Some("claude"));
+}
+#[gpui::test]
+fn compact_now_in_a_mono_chat_asks_for_a_checkpoint_first(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    let chat = visual.update(|_, cx| s.manager.read(cx).chat().unwrap());
+    chat.update(visual, |_, cx| {
+        cx.emit(crate::conversation::CompactRequested)
+    });
+    visual.run_until_parked();
+    let asked = visual.update(|_, cx| {
+        s.manager
+            .read(cx)
+            .roster
+            .get(&s.id)
+            .unwrap()
+            .outbox
+            .iter()
+            .any(|message| message.text.starts_with("[Checkpoint]"))
+    });
+    assert!(
+        asked,
+        "the Mono is asked for its checkpoint before the compaction"
+    );
+}
+#[gpui::test]
 fn chat_composer_matches_the_session_box_and_opens_the_model_list(cx: &mut TestAppContext) {
     let s = setup(cx);
     cx.update(|cx| cx.set_reduce_motion(true));

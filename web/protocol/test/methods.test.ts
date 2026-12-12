@@ -4,6 +4,7 @@ import {
   METHOD_CLASSES,
   METHOD_LIST,
   FolderCardSchema,
+  SessionCardSchema,
   SessionStartTargetSchema,
   RuntimeModeSchema,
   classify,
@@ -93,7 +94,7 @@ const fixtures: Record<MethodName, { params: unknown; result: unknown }> = {
     params: { provider: "claude" },
     result: { accounts: { default: { status: { tone: "ready", label: "Ready", detail: "ok" }, updatedAt: 1, stale: false, meters: [{ title: "5h", usedPercent: 10, percent: 10, label: "10% used", reset: "in 2h" }] } } },
   },
-  "session.configure": { params: { conversationId: "s1", harness: "claude", model: "claude:opus", modelSettings: { effort: "high" }, runtimeMode: "auto-accept-edits" }, result: Ok },
+  "session.configure": { params: { conversationId: "s1", harness: "claude", model: "claude:opus", modelSettings: { effort: "high" }, runtimeMode: "auto-accept-edits", compactWindow: "full" }, result: Ok },
   "session.start": { params: { projectId: "p1", text: "Add a test", harness: "claude", runtimeMode: "supervised", workspaceMode: "worktree" }, result: Ok },
   "session.resumeUsage": { params: { conversationId: "s1", token: "tok" }, result: Ok },
   "session.resumeUsageAtReset": { params: { conversationId: "s1", token: "tok", enabled: true }, result: Ok },
@@ -107,6 +108,7 @@ const fixtures: Record<MethodName, { params: unknown; result: unknown }> = {
   "session.rename": { params: { conversationId: "s1", title: "New title" }, result: Ok },
   "session.archive": { params: { conversationId: "s1", cloud: "stop" }, result: Ok },
   "session.delete": { params: { conversationId: "s1" }, result: Ok },
+  "sessions.handoff": { params: { conversationId: "s1" }, result: { sessionId: "s2" } },
   "folder.create": { params: { projectId: "p1", conversationIds: ["s1", "s2"], name: "Docs" }, result: { folderId: "f1" } },
   "folder.rename": { params: { projectId: "p1", folderId: "f1", name: "Specs" }, result: { folderId: "f1" } },
   "folder.move": { params: { projectId: "p1", conversationId: "s1", folderId: null }, result: { folderId: null } },
@@ -559,6 +561,31 @@ describe("param validation", () => {
     const archive = METHODS["session.archive"].params;
     expect(archive.safeParse({ conversationId: "s", cloud: "keep" }).success).toBe(true);
     expect(archive.safeParse({ conversationId: "s", cloud: "delete" }).success).toBe(false);
+  });
+  it("sessions.handoff is a control method that names one conversation and answers with the new one", () => {
+    expect(METHODS["sessions.handoff"].class).toBe("control");
+    expect(METHODS["sessions.handoff"].transport).toBe("app");
+    expect(classify("sessions.handoff", { conversationId: "s" })).toBe("control");
+    const handoff = METHODS["sessions.handoff"];
+    expect(handoff.params.safeParse({ conversationId: "s" }).success).toBe(true);
+    expect(handoff.params.safeParse({}).success).toBe(false);
+    expect(handoff.params.safeParse({ conversationId: "" }).success).toBe(false);
+    expect(handoff.result.safeParse({ sessionId: "s2" }).success).toBe(true);
+    expect(handoff.result.safeParse({}).success).toBe(false);
+  });
+  it("session.configure takes the compact window as standard or full, and a card reports the context meter", () => {
+    const configure = METHODS["session.configure"].params;
+    expect(configure.safeParse({ conversationId: "s", compactWindow: "standard" }).success).toBe(true);
+    expect(configure.safeParse({ conversationId: "s", compactWindow: "full" }).success).toBe(true);
+    expect(configure.safeParse({ conversationId: "s", compactWindow: "huge" }).success).toBe(false);
+    expect(configure.safeParse({ conversationId: "s", compactWindow: null }).success).toBe(false);
+    expect(classify("session.configure", { conversationId: "s", compactWindow: "full" })).toBe("control");
+    const metered = { ...session, contextUsed: 351_000, contextWindow: 1_000_000, contextThreshold: 400_000, compactWindow: "standard", compactWindowOverride: null };
+    expect(SessionCardSchema.parse(metered)).toMatchObject({ contextUsed: 351_000, contextThreshold: 400_000, compactWindow: "standard", compactWindowOverride: null });
+    expect(SessionCardSchema.safeParse({ ...metered, compactWindowOverride: "full" }).success).toBe(true);
+    expect(SessionCardSchema.safeParse({ ...metered, compactWindow: "huge" }).success).toBe(false);
+    // A card from an older desktop, or of a conversation it has not opened, has none of them.
+    expect(SessionCardSchema.safeParse(session).success).toBe(true);
   });
   it("the folder methods are control class and validate ids and names", () => {
     for (const name of ["folder.create", "folder.rename", "folder.move", "folder.delete"] as const) {
