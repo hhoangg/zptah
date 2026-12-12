@@ -1,7 +1,8 @@
 //! Spotting a shell command that runs `ardia` itself, which skips the gate (design spec section 1,
 //! decision 2). Claude's launch denies `Bash(ardia:*)`. A Mono's Codex run declines every approval
 //! request for such a command and stops the turn when Codex starts one without asking
-//! (`provider`, see [`codex_item_runs_ardia`]). Neither is airtight (a renamed copy of the binary
+//! (`provider`, see [`codex_item_runs_ardia`]); that stop is best effort, a short command may
+//! complete before the interrupt lands. Neither is airtight (a renamed copy of the binary
 //! is not recognised), so a command that does it is also flagged in the audit.
 use super::super::{AuditEntry, MonoBrowserStore};
 use crate::tool::ToolCall;
@@ -266,6 +267,10 @@ pub fn codex_item_runs_ardia(item: &Value) -> bool {
 /// What a Mono's Codex run is told when zptah declines or stops a shell call to `ardia`.
 pub const CODEX_REFUSAL: &str =
     "zptah blocked a shell command that runs `ardia`: use the browser tools instead.";
+
+/// What is shown when Codex started such a command but zptah has no turn to interrupt.
+pub const CODEX_UNSTOPPED: &str =
+    "A shell command that runs `ardia` started and zptah could not stop the turn: use the browser tools instead.";
 
 /// The audit row for such a call.
 pub fn entry(session_id: i64) -> AuditEntry {
