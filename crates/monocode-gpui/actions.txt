@@ -96,6 +96,8 @@ image_lightbox::ResetZoom
 image_lightbox::ZoomIn
 image_lightbox::ZoomOut
 markdown::LinkMenu
+mono_threads::NextThread
+mono_threads::PreviousThread
 popover_menu::Cancel
 popover_menu::CloseSubmenu
 popover_menu::Confirm
