@@ -245,6 +245,7 @@ fn brute_force(conn: &Connection, mono: &str) -> ThreadCounts {
         needs_input: n(&|t| t.status == ThreadStatus::NeedsInput),
         unread: n(&|t| t.unread),
         failed: n(&|t| t.status == ThreadStatus::Failed),
+        limited: n(&|t| t.status == ThreadStatus::Limit),
     }
 }
 
@@ -255,6 +256,7 @@ fn counts_match_a_brute_force_count() {
         ThreadStatus::Running,
         ThreadStatus::NeedsInput,
         ThreadStatus::Failed,
+        ThreadStatus::Limit,
         ThreadStatus::Done,
         ThreadStatus::Quiet,
     ];
@@ -459,6 +461,7 @@ fn a_hundred_thousand_threads_page_count_and_search_correctly_through_the_indexe
             needs_input: 10_000,
             unread: 2_000,
             failed: 10_000,
+            limited: 0,
         }
     );
     let mut cursor = None;
@@ -693,4 +696,150 @@ fn only_a_busy_or_locked_database_is_transient() {
     let constraint = sql::<()>(Err(failure(rusqlite::ffi::SQLITE_CONSTRAINT))).unwrap_err();
     assert!(is_transient_message(&busy));
     assert!(!is_transient_message(&constraint));
+}
+
+#[test]
+fn a_usage_limit_is_counted_apart_from_a_question() {
+    let c = conn();
+    for (id, status) in [
+        ("a", ThreadStatus::Limit),
+        ("b", ThreadStatus::NeedsInput),
+        ("c", ThreadStatus::Failed),
+    ] {
+        let mut t = thread("m", id, 1);
+        t.status = status;
+        insert(&c, &t).unwrap();
+    }
+    let counts = counts(&c, "m").unwrap();
+    assert_eq!(
+        (counts.limited, counts.needs_input, counts.failed),
+        (1, 1, 1)
+    );
+    assert_eq!(ThreadStatus::parse("limit"), Some(ThreadStatus::Limit));
+    assert_eq!(ThreadStatus::Limit.as_str(), "limit");
+}
+
+#[test]
+fn the_seed_of_a_report_names_its_author_and_run() {
+    let at = |ms: u64| format!("t{}", ms / 60_000);
+    let habit = RunInfo {
+        started_ms: 20 * 60_000,
+        finished_ms: 32 * 60_000,
+        schedule: Some("every 8h".into()),
+        run_number: None,
+    };
+    assert_eq!(
+        habit.describe(ThreadSource::Habit, at),
+        "Ran t20 (every 8h), took 12 min"
+    );
+    let workflow = RunInfo {
+        started_ms: 14 * 60_000,
+        finished_ms: 72 * 60_000,
+        schedule: None,
+        run_number: Some(14),
+    };
+    assert_eq!(
+        workflow.describe(ThreadSource::Workflow, at),
+        "Run #14 finished t72 (started t14)"
+    );
+    let quick = RunInfo {
+        started_ms: 0,
+        finished_ms: 5_000,
+        ..RunInfo::default()
+    };
+    assert_eq!(
+        quick.describe(ThreadSource::Heartbeat, at),
+        "Ran t0, took 5 s"
+    );
+
+    let mut row = thread("m", "r", 1);
+    row.source = ThreadSource::Habit;
+    row.author = "Habit \u{b7} Review PRs".into();
+    row.root_body = Some(
+        RootBody {
+            text: "Three PRs are open.".into(),
+            run: Some(habit),
+            cards: vec!["{\"id\":\"c\"}".into()],
+        }
+        .to_json(),
+    );
+    let (seed, cards) = row.seed().unwrap();
+    assert!(
+        seed.starts_with("[Report] Habit \u{b7} Review PRs \u{b7} Ran "),
+        "{seed}"
+    );
+    assert!(seed.contains("(every 8h), took 12 min"), "{seed}");
+    assert!(seed.ends_with("Three PRs are open."), "{seed}");
+    assert_eq!(cards, vec!["{\"id\":\"c\"}".to_string()]);
+}
+
+#[test]
+fn a_root_body_that_is_plain_text_is_the_report_itself() {
+    assert_eq!(
+        RootBody::parse("Just text"),
+        RootBody {
+            text: "Just text".into(),
+            ..RootBody::default()
+        }
+    );
+    let kept = RootBody {
+        text: "T".into(),
+        run: Some(RunInfo::default()),
+        cards: Vec::new(),
+    };
+    assert_eq!(RootBody::parse(&kept.to_json()), kept);
+    let mut row = thread("m", "p", 1);
+    row.author = "Heartbeat".into();
+    row.root_body = Some("Just text".into());
+    assert_eq!(row.seed().unwrap().0, "[Report] Heartbeat\n\nJust text");
+    row.root_body = None;
+    assert_eq!(row.seed(), None);
+}
+
+#[test]
+fn the_last_activity_of_a_mono_is_its_newest_thread() {
+    let c = conn();
+    assert_eq!(last_activity(&c, "m").unwrap(), 0);
+    insert(&c, &thread("m", "a", 5)).unwrap();
+    insert(&c, &thread("m", "b", 9)).unwrap();
+    insert(&c, &thread("other", "c", 99)).unwrap();
+    assert_eq!(last_activity(&c, "m").unwrap(), 9);
+}
+
+#[test]
+fn a_run_filling_its_thread_replaces_the_root_and_marks_it_unread() {
+    let c = conn();
+    let mut row = thread("m", "a", 5);
+    row.unread = false;
+    insert(&c, &row).unwrap();
+    let body = RootBody {
+        text: "Final report".into(),
+        ..RootBody::default()
+    };
+    assert!(set_root(&c, "a", &body.text, &body.to_json()).unwrap());
+    let stored = get(&c, "a").unwrap().unwrap();
+    assert_eq!(stored.root_excerpt, "Final report");
+    assert!(stored.unread);
+    assert_eq!(
+        RootBody::parse(stored.root_body.as_deref().unwrap()).text,
+        "Final report"
+    );
+    assert!(!set_root(&c, "missing", "x", "{}").unwrap());
+}
+
+#[test]
+fn held_posts_round_trip_through_the_saved_mono() {
+    let mut mono = crate::mono::Mono::default();
+    mono.held_posts.push(HeldPost {
+        thread: "t".into(),
+        role: "mono-card".into(),
+        text: "{}".into(),
+        source: ThreadSource::Habit,
+        author: "Habit \u{b7} Book".into(),
+    });
+    let back: crate::mono::Mono =
+        serde_json::from_str(&serde_json::to_string(&mono).unwrap()).unwrap();
+    assert_eq!(back.held_posts, mono.held_posts);
+    let none = serde_json::to_string(&crate::mono::Mono::default()).unwrap();
+    assert!(!none.contains("heldPosts"), "an empty list is not written");
 }

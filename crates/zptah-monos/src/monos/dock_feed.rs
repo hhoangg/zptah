@@ -65,18 +65,11 @@ impl Monos {
         }
     }
 
-    /// A report could not be posted into this Mono's chat (6.2.1 c). The dock's
-    /// failure counter hears of it here, whether or not the dock is on.
-    pub fn report_failed(&mut self, id: &str) {
-        self.failed_reports.insert(id.into());
-        self.observe_failed_reports();
-    }
-
     /// Tells the failure counters that `failed_reports` changed.
     pub(super) fn observe_failed_reports(&self) {
         self.failed_seen
             .borrow_mut()
-            .observe_reports(&self.failed_reports);
+            .observe_reports(&self.failed_report_seats());
     }
 
     /// The user looks at this Mono (opened its panel, or opened it in the main
@@ -171,14 +164,13 @@ impl Monos {
                 let threads_mono = mono.chat_type == ChatType::Threads;
                 let chat = self.single_chat(&mono.id).map(|c| c.read(cx));
                 let unread = summary.unread;
-                let views = self.views_of(&mono.id);
                 let working = if threads_mono {
                     summary.running > 0
                 } else {
                     chat.is_some_and(|c| c.responding())
                 };
                 let usage_limit = if threads_mono {
-                    views.iter().any(|(_, v)| v.read(cx).mono_usage_limited())
+                    summary.limited > 0
                 } else {
                     chat.is_some_and(|c| c.mono_usage_limited())
                 };
@@ -242,7 +234,7 @@ impl Monos {
             monos_enabled: self.prefs.monos,
             chief,
             monos,
-            failed_reports: self.failed_reports.clone(),
+            failed_reports: self.failed_report_seats(),
         }
     }
 }

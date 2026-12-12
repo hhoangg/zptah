@@ -51,6 +51,8 @@ pub(super) struct Fake {
     pub(super) reports_for: StdMutex<Vec<String>>,
     pub(super) working: StdMutex<bool>,
     pub(super) stops: StdMutex<Vec<(String, i64)>>,
+    /// Every stop and forget, in the order they were asked: "stop <mono> <session>", "forget <mono>".
+    pub(super) log: StdMutex<Vec<String>>,
     pub(super) uploads: StdMutex<bool>,
 }
 impl Default for Fake {
@@ -67,6 +69,7 @@ impl Default for Fake {
             reports_for: StdMutex::new(Vec::new()),
             working: StdMutex::new(false),
             stops: StdMutex::new(Vec::new()),
+            log: StdMutex::new(Vec::new()),
             uploads: StdMutex::new(true),
         }
     }
@@ -125,8 +128,15 @@ impl BrowserOps for Fake {
             .lock()
             .unwrap()
             .push((mono_id.to_owned(), conversation));
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("stop {mono_id} {conversation}"));
         // Stop ends the call in flight.
         *self.working.lock().unwrap() = false;
+    }
+    fn forget_browser(&self, mono_id: &str) {
+        self.log.lock().unwrap().push(format!("forget {mono_id}"));
     }
 }
 

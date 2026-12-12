@@ -103,6 +103,8 @@ pub enum ThreadStatus {
     Running,
     NeedsInput,
     Failed,
+    /// The thread's account hit its usage limit (not a question, not a failure).
+    Limit,
     Done,
     Quiet,
 }
@@ -112,6 +114,7 @@ impl ThreadStatus {
             Self::Running => "running",
             Self::NeedsInput => "needs_input",
             Self::Failed => "failed",
+            Self::Limit => "limit",
             Self::Done => "done",
             Self::Quiet => "quiet",
         }
@@ -121,6 +124,7 @@ impl ThreadStatus {
             "running" => Self::Running,
             "needs_input" => Self::NeedsInput,
             "failed" => Self::Failed,
+            "limit" => Self::Limit,
             "done" => Self::Done,
             "quiet" => Self::Quiet,
             _ => return None,
@@ -137,6 +141,38 @@ pub struct RunInfo {
     pub schedule: Option<String>,
     pub run_number: Option<u64>,
 }
+impl RunInfo {
+    /// The run as the channel and the seed row say it: `Ran 20:00 (every 8h), took 12 min` for a
+    /// habit or heartbeat, `Run #14 finished 15:12 (started 14:20)` for a workflow. `clock`
+    /// formats a time in ms.
+    pub fn describe(&self, source: ThreadSource, clock: impl Fn(u64) -> String) -> String {
+        if let (ThreadSource::Workflow, Some(number)) = (source, self.run_number) {
+            return format!(
+                "Run #{number} finished {} (started {})",
+                clock(self.finished_ms),
+                clock(self.started_ms)
+            );
+        }
+        let took = self.finished_ms.saturating_sub(self.started_ms);
+        let took = if took < 60_000 {
+            format!("{} s", took / 1000)
+        } else {
+            format!("{} min", took / 60_000)
+        };
+        match &self.schedule {
+            Some(schedule) => format!("Ran {} ({schedule}), took {took}", clock(self.started_ms)),
+            None => format!("Ran {}, took {took}", clock(self.started_ms)),
+        }
+    }
+    /// [`Self::describe`] with the local time zone.
+    pub fn describe_local(&self, source: ThreadSource) -> String {
+        self.describe(source, |ms| {
+            chrono::DateTime::from_timestamp_millis(ms as i64)
+                .map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string())
+                .unwrap_or_default()
+        })
+    }
+}
 
 /// The JSON kept in `root_body` of a report thread.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,6 +180,21 @@ pub struct RunInfo {
 pub struct RootBody {
     pub text: String,
     pub run: Option<RunInfo>,
+    /// The `mono-card` rows of the report (each the card's JSON), shown under the report.
+    pub cards: Vec<String>,
+}
+impl RootBody {
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_else(|_| self.text.clone())
+    }
+    /// Reads a stored `root_body`. A body that is not this JSON (an older row, a plain text) is
+    /// the report text itself.
+    pub fn parse(stored: &str) -> Self {
+        serde_json::from_str::<Self>(stored).unwrap_or_else(|_| Self {
+            text: stored.to_owned(),
+            ..Self::default()
+        })
+    }
 }
 
 /// One row of `mono_threads`.
@@ -193,6 +244,41 @@ impl MonoThread {
     }
 }
 
+impl MonoThread {
+    /// What the provider reads first when a report thread gets its session: the report with its
+    /// author and run info (6), and the report's cards.
+    pub fn seed(&self) -> Option<(String, Vec<String>)> {
+        let body = RootBody::parse(self.root_body.as_deref()?);
+        let head = match &body.run {
+            Some(run) => format!(
+                "[Report] {} \u{b7} {}",
+                self.author,
+                run.describe_local(self.source)
+            ),
+            None => format!("[Report] {}", self.author),
+        };
+        // Report text comes from other sessions: it never carries the header of a Chief command.
+        let clean = super::chief::neutralize_chief_header;
+        Some((
+            clean(&format!("{head}\n\n{}", body.text)),
+            body.cards.iter().map(|card| clean(card)).collect(),
+        ))
+    }
+}
+
+/// A quiet post (a card, a remote update result) waiting for the view of a Threads Mono's thread.
+/// It is saved with the Mono, so it survives a restart; `source` and `author` are those of the
+/// thread, to make its root again if the thread is gone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeldPost {
+    pub thread: String,
+    pub role: String,
+    pub text: String,
+    pub source: ThreadSource,
+    pub author: String,
+}
+
 pub fn excerpt(text: &str) -> String {
     text.chars().take(EXCERPT_CHARS).collect()
 }
@@ -222,6 +308,8 @@ pub struct ThreadCounts {
     pub needs_input: u64,
     pub unread: u64,
     pub failed: u64,
+    /// Threads stopped by a usage limit.
+    pub limited: u64,
 }
 
 const COLUMNS: &str = "id,mono_id,source,source_ref,author,root_excerpt,root_body,status,\
@@ -474,10 +562,29 @@ pub fn sessions_of(conn: &Connection, mono_id: &str) -> Result<Vec<i64>, String>
     sql(rows)
 }
 
+/// When the Mono's channel last moved (0 when it has no thread yet).
+pub fn last_activity(conn: &Connection, mono_id: &str) -> Result<u64, String> {
+    sql(conn.query_row(
+        "SELECT COALESCE(MAX(last_activity_at),0) FROM mono_threads WHERE mono_id=?1",
+        [mono_id],
+        |row| row.get::<_, i64>(0).map(|n| n.max(0) as u64),
+    ))
+}
+
 pub fn set_excerpt(conn: &Connection, id: &str, text: &str) -> Result<bool, String> {
     sql(conn.execute(
         "UPDATE mono_threads SET root_excerpt=?2 WHERE id=?1",
         params![id, excerpt(text)],
+    ))
+    .map(|n| n > 0)
+}
+
+/// Replaces the root body of a report thread (a run finished: its report fills the thread the
+/// run made for a card or a launch) and its excerpt, and marks it unread again.
+pub fn set_root(conn: &Connection, id: &str, text: &str, body: &str) -> Result<bool, String> {
+    sql(conn.execute(
+        "UPDATE mono_threads SET root_excerpt=?2, root_body=?3, unread=1 WHERE id=?1",
+        params![id, excerpt(text), body],
     ))
     .map(|n| n > 0)
 }
@@ -566,6 +673,7 @@ pub fn counts(conn: &Connection, mono_id: &str) -> Result<ThreadCounts, String> 
             Some(ThreadStatus::Running) => counts.running = n,
             Some(ThreadStatus::NeedsInput) => counts.needs_input = n,
             Some(ThreadStatus::Failed) => counts.failed = n,
+            Some(ThreadStatus::Limit) => counts.limited = n,
             _ => {}
         }
     }

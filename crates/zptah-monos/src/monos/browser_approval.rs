@@ -299,6 +299,24 @@ impl Monos {
         // Each thread of the Mono gets its own surface: the cards of its own conversation, the
         // Mono's notices and review, and its own "Working in Ardia" row (9.3).
         let cards = queue.pending();
+        // A habit or heartbeat run of a Threads Mono that asks for a card gets its thread now,
+        // so the card shows there while the run is still going (9.3).
+        if self
+            .roster
+            .get(mono_id)
+            .is_some_and(|m| m.chat_type == ChatType::Threads)
+        {
+            let mut seen = Vec::new();
+            for card in &cards {
+                if seen.contains(&card.session_id) || !self.running.contains_key(&card.session_id) {
+                    continue;
+                }
+                seen.push(card.session_id);
+                if let Some(thread) = self.run_home(card.session_id, cx) {
+                    self.open_thread(mono_id, super::threads::OpenThread::Thread(thread), cx);
+                }
+            }
+        }
         let notices = queue.notices();
         let views = self.views_of(mono_id);
         let known: Vec<i64> = views.iter().map(|(session, _)| *session).collect();
@@ -335,6 +353,8 @@ impl Monos {
                     .filter(|card| {
                         card.session_id == session
                             || (permanent == Some(session) && !known.contains(&card.session_id))
+                            // A habit or heartbeat run's card shows in the thread its report went to.
+                            || self.run_thread_session(card.session_id) == Some(session)
                     })
                     .cloned()
                     .collect(),

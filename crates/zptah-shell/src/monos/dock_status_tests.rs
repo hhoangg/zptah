@@ -171,7 +171,13 @@ fn opening_the_panel_from_the_tray_clears_all_four_failed_sources(cx: &mut TestA
                 error: Some("not sent".into()),
                 attachments: Vec::new(),
             });
-        m.failed_reports.insert(s.id.clone());
+        let key = m
+            .roster
+            .get(&s.id)
+            .and_then(|x| x.session_id)
+            .expect("the Mono has its session")
+            .to_string();
+        m.failed_reports.insert(key);
         cx.notify();
     });
     // (d) a failed launch.
@@ -308,7 +314,12 @@ fn a_report_that_fails_while_the_dock_is_off_shows_when_it_is_turned_on(cx: &mut
     let s = setup(cx);
     let dock = dock_on(&s, cx);
     s.manager.update(cx, |m, cx| {
-        m.report_failed(&s.id);
+        let session = m
+            .roster
+            .get(&s.id)
+            .and_then(|x| x.session_id)
+            .expect("the Mono has its session");
+        m.report_failed_thread(session);
         cx.notify();
     });
     cx.run_until_parked();
@@ -328,7 +339,12 @@ fn a_report_that_fails_while_the_dock_is_off_shows_when_it_is_turned_on(cx: &mut
     set(false, cx);
     s.manager.update(cx, |m, cx| {
         m.dismiss_error(cx);
-        m.report_failed(&s.id);
+        let session = m
+            .roster
+            .get(&s.id)
+            .and_then(|x| x.session_id)
+            .expect("the Mono has its session");
+        m.report_failed_thread(session);
         cx.notify();
     });
     cx.run_until_parked();

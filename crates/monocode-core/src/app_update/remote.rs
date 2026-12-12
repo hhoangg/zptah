@@ -160,6 +160,9 @@ pub struct Pending {
     /// The Mono whose chat gets the result, when a Mono asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat: Option<String>,
+    /// The thread of that Mono that asked (a Threads Mono), so the result lands there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
     pub requested_at: u64,
 }
 
@@ -254,6 +257,7 @@ mod tests {
             kind: "mono".into(),
             requester: "Ada".into(),
             chat: Some("mono-1".into()),
+            thread: None,
             requested_at: 5,
         }
     }

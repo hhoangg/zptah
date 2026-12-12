@@ -3467,6 +3467,8 @@ pub(crate) fn fake_run(s: &Setup, cx: &mut TestAppContext) -> i64 {
                 RunningHabit {
                     mono: s.id.clone(),
                     habit: "h1".into(),
+                    name: "Review PRs".into(),
+                    schedule: Some("every 8h".into()),
                     view,
                     started: monocode_core::time::now_ms(),
                     launched: monocode_core::time::now_ms(),
@@ -4661,8 +4663,8 @@ mod reset_flow {
         let posted = handle
             .update(cx, |_, _, cx| {
                 s.manager.update(cx, |m, cx| {
-                    assert!(!m.post_update_result("missing", "Updated to 1.0.0", cx));
-                    m.post_update_result(&s.id, "Updated to 1.0.0", cx)
+                    assert!(!m.post_update_result("missing", None, "Updated to 1.0.0", cx));
+                    m.post_update_result(&s.id, None, "Updated to 1.0.0", cx)
                 })
             })
             .unwrap();
