@@ -51,6 +51,16 @@ Set per Mono in its Browser settings:
   types, uploads or runs a flow.
 - **Act for me** (default): the Mono can also click, type, fill, press keys, select, check and hover
   for the task, upload files, and run and save flows. It asks first for risky steps (see below).
+- **Full auto** (off unless you pick it): everything Act for me does, and the Mono approves risky
+  steps itself: sending, posting, uploading, downloading and deleting run without a card, and every
+  step it approves is written to the audit log. These still ask every time: a payment, a card
+  number, anything on a banking or payment site, a change to a password, two-step verification or
+  recovery, a rule you wrote as `ask`, taking over your own open tab, sending a form again (reload,
+  back or forward onto a form's answer), saving a flow, a click or drag where zptah cannot tell what
+  is under the point, and any step a page seems to be steering (a suspected prompt injection, or
+  data read on another site). It still never types passwords or one-time codes. Choosing it shows a
+  warning: text on a page can trick a Mono, so use it only with an Ardia profile kept for this Mono,
+  without your personal or work accounts.
 
 There is no "ask before every action" level.
 
@@ -59,8 +69,8 @@ There is no "ask before every action" level.
 zptah reads the target again right before every step. If the element changed since the snapshot the
 Mono used, the step fails and the Mono takes a new snapshot. Then it decides:
 
-- Risky steps, such as payments, deleting data, sending or posting, account changes, sharing and
-  accepting terms, show an approval card in the Mono's conversation, in English or Vietnamese like
+- At Act for me, risky steps, such as payments, deleting data, sending or posting, account changes,
+  sharing and accepting terms, show an approval card in the Mono's conversation, in English or Vietnamese like
   the app. Buttons: Allow once, Allow in this conversation (not offered for payments or
   credentials) and Don't allow. A banking or payment site asks before its first read. Blocked sites
   are never opened, and when you set allowed sites the Mono stays inside them.
@@ -77,8 +87,9 @@ Mono used, the step fails and the Mono takes a new snapshot. Then it decides:
 
 ## Uploads
 
-`browser_upload` always asks, at every level and with no "allow in this conversation". The card
-shows the exact path and size of each file. Allowed files are inside the Mono's project or output
+At Act for me `browser_upload` always asks, with no "allow in this conversation", and the card
+shows the exact path and size of each file. At Full auto the level approves an upload itself. At
+every level the file checks below run first. Allowed files are inside the Mono's project or output
 folder, or a path you gave in the conversation. Dotfiles and dot folders, `~/.ssh`, `~/.aws`,
 `~/.gnupg`, keychains and the app's own folders are never uploaded. zptah uploads a private copy
 that it deletes when the conversation ends.
@@ -90,7 +101,7 @@ available on this system".
 ## Flows
 
 Flows are sequences Ardia records and replays. The Mono can list and read them (`flow_list`,
-`flow_show`) at any level. At the Act level it can run one (`flow_run`) and save the steps of its
+`flow_show`) at any level. At Act for me and Full auto it can run one (`flow_run`) and save the steps of its
 session as one (`flow_save`, which always asks). Before a run zptah reads the flow, classifies each
 step with the same risk rules, checks every address it names against your origin lists and includes
 the parameters in the check. A run that could change something asks once for the whole run, and the
