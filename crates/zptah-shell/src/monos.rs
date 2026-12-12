@@ -61,6 +61,8 @@ mod chief_ui_tests;
 #[cfg(test)]
 mod chief_web_tests;
 #[cfg(test)]
+mod clone_tests;
+#[cfg(test)]
 pub(crate) mod cloud_tests;
 #[cfg(test)]
 mod dock_panel_tests;

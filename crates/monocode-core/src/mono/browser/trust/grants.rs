@@ -313,6 +313,25 @@ impl MonoBrowserStore {
         serde_json::from_str(&text).ok()
     }
 
+    /// Copies the rules row of `from` to `to` as it is (lines, hash and confirmation time).
+    /// Secrets, grants and audit rows are not touched. No database or no row: nothing to copy.
+    pub fn copy_rules(&self, from: &str, to: &str) -> Result<(), String> {
+        Self::valid_id(from)?;
+        Self::valid_id(to)?;
+        let Some(conn) = self.open()? else {
+            return Ok(());
+        };
+        match conn.execute(
+            "INSERT OR REPLACE INTO mono_browser_rules(mono_id,lines,hash,confirmed_at) \
+             SELECT ?2, lines, hash, confirmed_at FROM mono_browser_rules WHERE mono_id=?1",
+            params![from, to],
+        ) {
+            Ok(_) => Ok(()),
+            Err(e) if e.to_string().contains("no such table") => Ok(()),
+            Err(_) => Err("Could not copy the browser rules.".into()),
+        }
+    }
+
     /// Stores the confirmed rule lines and their hash.
     pub fn confirm_rules(&self, mono_id: &str, lines: &[String]) -> Result<(), String> {
         Self::valid_id(mono_id)?;

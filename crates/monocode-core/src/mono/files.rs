@@ -129,16 +129,19 @@ fn resolve_file(dir: &Path, relative: &str) -> Result<PathBuf, String> {
         .strip_prefix("memory/")
         .and_then(|rest| rest.strip_suffix(".md"))
         .ok_or_else(|| format!("Not an agent file: {relative}"))?;
-    let valid = !name.is_empty()
+    if !valid_topic_name(name) {
+        return Err(format!("Not an agent file: {relative}"));
+    }
+    Ok(dir.join(MEMORY_DIR).join(format!("{name}.md")))
+}
+
+fn valid_topic_name(name: &str) -> bool {
+    !name.is_empty()
         && name.len() <= 80
         && !name.starts_with('.')
         && name
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '-' | '_'));
-    if !valid {
-        return Err(format!("Not an agent file: {relative}"));
-    }
-    Ok(dir.join(MEMORY_DIR).join(format!("{name}.md")))
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '-' | '_'))
 }
 
 fn topics(dir: &Path) -> Vec<String> {
@@ -291,6 +294,72 @@ pub fn read(
         hash: content_hash(text.as_deref().unwrap_or("")),
         text,
     })
+}
+
+/// What a clone takes from the source Mono's folder (spec 11.1).
+#[derive(Debug, Default)]
+pub struct CopiedFiles {
+    pub soul: Option<String>,
+    pub memory: String,
+    /// Every `memory/<name>.md` (the archive included), by name without `.md`.
+    pub topics: Vec<(String, String)>,
+    pub habits: Option<String>,
+}
+
+/// Reads the files a clone copies. The caller runs it as a job on the Mono's update queue.
+pub(crate) fn read_for_clone(root: &Path, mono: &str) -> Result<CopiedFiles, String> {
+    let loaded = load(root, mono, None)?;
+    let mut topics = Vec::new();
+    let mut names = loaded.topics;
+    names.push("archive".into());
+    for name in names {
+        // A note the app cannot address (an odd file name) is left out, not a reason to fail.
+        if !valid_topic_name(&name) {
+            continue;
+        }
+        let file = read(root, mono, None, &format!("{MEMORY_DIR}/{name}.md"))?;
+        if let Some(text) = file.text {
+            topics.push((name, text));
+        }
+    }
+    Ok(CopiedFiles {
+        soul: loaded.soul,
+        memory: loaded.memory,
+        topics,
+        habits: read(root, mono, None, HABITS_FILE)?.text,
+    })
+}
+
+/// Writes a new Mono's folder from `copied`, under `FILES_LOCK`. The folder must not exist.
+/// On any failure the folder this call created is removed again.
+pub(crate) fn write_new_mono(root: &Path, mono: &str, copied: &CopiedFiles) -> Result<(), String> {
+    if !valid_id(mono) {
+        return Err("Not a Mono id".into());
+    }
+    let _guard = FILES_LOCK.lock().map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
+    let dir = root.join(mono);
+    std::fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let written = (|| {
+        std::fs::create_dir_all(dir.join(MEMORY_DIR))
+            .map_err(|e| format!("{}: {e}", dir.display()))?;
+        if let Some(soul) = &copied.soul {
+            write_atomic(&dir.join(SOUL_FILE), soul)?;
+        }
+        write_atomic(&dir.join(MEMORY_FILE), &copied.memory)?;
+        for (name, text) in &copied.topics {
+            let path = resolve_file(&dir, &format!("{MEMORY_DIR}/{name}.md"))?;
+            write_atomic(&path, text)?;
+        }
+        if let Some(habits) = &copied.habits {
+            write_atomic(&dir.join(HABITS_FILE), habits)?;
+        }
+        Ok(())
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    written
 }
 
 /// Saves only over the text the editor opened, so the user never overwrites

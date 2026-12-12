@@ -60,7 +60,7 @@ fn prepare_heartbeat(
             .transpose()?
             .flatten();
         let activity = chat.as_ref().map_or(0, |s| s.updated_at);
-        if !heartbeat::due(mono.heartbeat_minutes, &state, activity, now) {
+        if !heartbeat::due(mono.heartbeat_scheduled_minutes(), &state, activity, now) {
             return Ok(None);
         }
         let rows = chat
@@ -1419,6 +1419,13 @@ impl Monos {
         })
         .detach();
     }
+    /// The ids of the Monos a heartbeat may look at now.
+    pub fn heartbeat_candidate_ids(&self, cx: &App) -> Vec<String> {
+        self.heartbeat_candidates(cx)
+            .into_iter()
+            .map(|c| c.mono.id)
+            .collect()
+    }
     /// Monos whose chat is idle with nothing queued; habits run first.
     fn heartbeat_candidates(&self, cx: &App) -> Vec<HeartbeatCandidate> {
         let mut skip: HashSet<i64> = self.roster.hidden_sessions.iter().copied().collect();
@@ -1429,7 +1436,9 @@ impl Monos {
         self.roster
             .monos
             .iter()
-            .filter(|m| m.heartbeat_minutes > 0 && m.session_id.is_some() && m.outbox.is_empty())
+            .filter(|m| {
+                m.heartbeat_scheduled_minutes() > 0 && m.session_id.is_some() && m.outbox.is_empty()
+            })
             .filter(|m| !self.chats.get(&m.id).is_some_and(|v| v.read(cx).busy))
             .filter(|m| !self.inflight.contains_key(&m.id))
             .map(|m| HeartbeatCandidate {
