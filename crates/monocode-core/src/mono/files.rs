@@ -9,6 +9,7 @@
 //! └── <mono id>/
 //!     ├── SOUL.md           who it is; edited by the user or at their request
 //!     ├── MEMORY.md         what it has learned; loads into every turn
+//!     ├── CHECKPOINT.md     its working state, rewritten before a compaction; see `checkpoint`
 //!     ├── habits.json       what it does on its own, on a schedule
 //!     ├── workflows.json    its workflows, as a pretty JSON list
 //!     ├── workflow-runs/    `<workflow id>.json`: the newest runs of each workflow
@@ -30,6 +31,7 @@ use sha2::{Digest, Sha256};
 const INDEX_FILE: &str = "index.json";
 const SOUL_FILE: &str = "SOUL.md";
 const MEMORY_FILE: &str = "MEMORY.md";
+pub const CHECKPOINT_FILE: &str = "CHECKPOINT.md";
 const MEMORY_DIR: &str = "memory";
 const HABITS_FILE: &str = "habits.json";
 pub const WORKFLOWS_FILE: &str = "workflows.json";
@@ -86,6 +88,9 @@ pub struct AgentFiles {
     pub memory: String,
     pub memory_hash: String,
     pub memory_path: String,
+    /// CHECKPOINT.md: the Mono's working state, empty until it writes one. Not memory.
+    #[serde(default)]
+    pub checkpoint: String,
     /// Topic notes under memory/, by name without `.md`; not the archive.
     pub topics: Vec<String>,
 }
@@ -108,6 +113,7 @@ fn resolve_file(dir: &Path, relative: &str) -> Result<PathBuf, String> {
     if [
         SOUL_FILE,
         MEMORY_FILE,
+        CHECKPOINT_FILE,
         HABITS_FILE,
         HEARTBEAT_FILE,
         WORKFLOWS_FILE,
@@ -266,6 +272,7 @@ pub fn load(root: &Path, mono: &str, legacy_project: Option<&str>) -> Result<Age
     let soul = read_optional(&dir.join(SOUL_FILE))?;
     let memory_path = dir.join(MEMORY_FILE);
     let memory = read_optional(&memory_path)?.unwrap_or_default();
+    let checkpoint = read_optional(&dir.join(CHECKPOINT_FILE))?.unwrap_or_default();
     Ok(AgentFiles {
         id: mono.to_string(),
         soul_hash: content_hash(soul.as_deref().unwrap_or("")),
@@ -273,6 +280,7 @@ pub fn load(root: &Path, mono: &str, legacy_project: Option<&str>) -> Result<Age
         memory_hash: content_hash(&memory),
         memory,
         memory_path: memory_path.to_string_lossy().into_owned(),
+        checkpoint,
         topics: topics(&dir),
         dir: dir.to_string_lossy().into_owned(),
     })

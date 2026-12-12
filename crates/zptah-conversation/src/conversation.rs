@@ -15,6 +15,7 @@ pub mod cloud_target;
 #[cfg(test)]
 mod cloud_target_tests;
 mod commands;
+mod compact_controls;
 pub mod composer_features;
 mod composer_shelf;
 mod edit_last_turn;
@@ -355,6 +356,8 @@ pub struct Conversation {
     preparing_worktree: bool,
     context: Option<monocode_core::context::Usage>,
     context_hovered: bool,
+    /// The context meter's popover (compact window, Compact now, New session with summary) is open.
+    context_open: bool,
     /// The submit button's morph between square and labelled pill.
     send_morph: std::cell::RefCell<crate::send_morph::Morph>,
     /// ⌘ (Ctrl elsewhere) as last seen, which flips Queue and Steer.
@@ -875,6 +878,7 @@ impl Conversation {
             preparing_worktree: false,
             context: None,
             context_hovered: false,
+            context_open: false,
             send_morph: Default::default(),
             send_alternate: false,
             menu: None,
@@ -1558,7 +1562,7 @@ impl Conversation {
             .try_global::<crate::prefs::Preferences>()
             .is_some_and(|p| !p.claude_hooks);
         settings.model = self.model.clone();
-        settings.environment.extend(self.app_environment.clone());
+        self.extend_launch_environment(&mut settings, Kind::from_id(&self.summary.provider), cx);
         if settings.remote_action.as_ref().is_none_or(|action| {
             (action["type"] == "send"
                 && action["draftBlockId"].is_null()
@@ -3693,18 +3697,9 @@ impl Conversation {
         } else {
             self.branch.clone()
         };
-        let ratio = self.context.and_then(|usage| usage.ratio());
-        let show_context = ratio.is_some() || draft;
-        let headline = ratio
-            .map(|r| format!("{:.0}% context used", r * 100.))
-            .unwrap_or_else(|| "No context used yet".into());
-        let detail = self.context.map(|usage| {
-            format!(
-                "{} / {} tokens",
-                monocode_core::context::format_tokens(usage.used),
-                monocode_core::context::format_tokens(usage.window.unwrap_or(0))
-            )
-        });
+        let show_context = self.context_meter_state(cx).is_some() || draft;
+        let context_meter =
+            show_context.then(|| self.context_meter_button("context-meter", 22., true, cx));
         div()
             .min_w_0()
             .flex()
@@ -3791,55 +3786,7 @@ impl Conversation {
                             )
                         },
                     )
-                    .when(show_context, |d| {
-                        d.child(
-                            div()
-                                .id("context-meter")
-                                .role(Role::Image)
-                                .aria_label(format!(
-                                    "{headline}{}",
-                                    detail
-                                        .as_ref()
-                                        .map(|s| format!(", {s}"))
-                                        .unwrap_or_default()
-                                ))
-                                .child(self.context_anchor.probe())
-                                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                                    this.context_hovered = *hovered;
-                                    cx.notify();
-                                }))
-                                .child(crate::context_meter::ring(ratio.unwrap_or(0.)))
-                                .when(self.context_hovered, |d| {
-                                    d.child(
-                                        popover(
-                                            "context-tooltip",
-                                            Anchor::Slot(self.context_anchor.clone()),
-                                        )
-                                        .side(Side::Top)
-                                        .align(Align::End)
-                                        .max_width(240.)
-                                        .padding(10.)
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .flex_col()
-                                                .text_size(px(12.))
-                                                .line_height(px(16.))
-                                                .text_color(content(1.))
-                                                .child(headline)
-                                                .when_some(detail, |d, detail| {
-                                                    d.child(
-                                                        div()
-                                                            .text_size(px(11.))
-                                                            .text_color(content(0.5))
-                                                            .child(detail),
-                                                    )
-                                                }),
-                                        ),
-                                    )
-                                }),
-                        )
-                    }),
+                    .children(context_meter),
             )
     }
 
@@ -5440,6 +5387,153 @@ mod menu_tests {
             .update(cx, |c, _, _| assert!(c.menu.is_none()))
             .unwrap();
         assert!(input_focused(window, cx));
+    }
+
+    fn claude_with_usage(view: &mut Conversation, used: u64, window: u64) {
+        view.summary.provider = "claude".into();
+        view.context = Some(monocode_core::context::Usage {
+            used,
+            window: Some(window),
+        });
+    }
+
+    #[gpui::test]
+    fn the_meter_counts_against_the_compact_window_and_the_choice_moves_it(
+        cx: &mut TestAppContext,
+    ) {
+        let window = conversation(cx);
+        window
+            .update(cx, |view, _, cx| {
+                claude_with_usage(view, 351_000, 1_000_000);
+                let meter = view.context_meter_state(cx).unwrap();
+                assert_eq!(
+                    (meter.used, meter.threshold, meter.max),
+                    (351_000, 400_000, 1_000_000)
+                );
+                assert_eq!(meter.detail(), "351K / 400K before compact · max 1M");
+                view.settings.compact_window = Some(monocode_core::context::CompactWindow::Full);
+                assert_eq!(view.context_meter_state(cx).unwrap().threshold, 1_000_000);
+                // Another harness keeps its own behaviour.
+                view.summary.provider = "codex".into();
+                view.settings.compact_window = None;
+                let meter = view.context_meter_state(cx).unwrap();
+                assert_eq!(meter.threshold, 1_000_000);
+                assert_eq!(meter.tick(), None);
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_claude_launch_names_the_compact_window_in_its_environment(cx: &mut TestAppContext) {
+        let window = conversation(cx);
+        window
+            .update(cx, |view, _, cx| {
+                let env = monocode_core::context::COMPACT_WINDOW_ENV;
+                let mut settings = view.settings.clone();
+                view.extend_launch_environment(&mut settings, Kind::Claude, cx);
+                assert_eq!(settings.environment[env], "400000");
+                view.settings.compact_window = Some(monocode_core::context::CompactWindow::Full);
+                let mut settings = view.settings.clone();
+                view.extend_launch_environment(&mut settings, Kind::Claude, cx);
+                assert_eq!(settings.environment[env], "1000000");
+                let mut settings = view.settings.clone();
+                view.extend_launch_environment(&mut settings, Kind::Codex, cx);
+                assert!(!settings.environment.contains_key(env));
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn compact_now_says_why_it_cannot_run(cx: &mut TestAppContext) {
+        let window = conversation(cx);
+        window
+            .update(cx, |view, _, _| {
+                view.summary.provider = "claude".into();
+                view.summary.provider_id = None;
+                assert_eq!(
+                    view.compact_unavailable(),
+                    Some("Send a message before compacting.")
+                );
+                view.summary.provider_id = Some("provider-session".into());
+                view.loaded = true;
+                view.busy = true;
+                assert_eq!(
+                    view.compact_unavailable(),
+                    Some("Wait for the current turn and queued messages.")
+                );
+                view.busy = false;
+                assert_eq!(view.compact_unavailable(), None);
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn the_meter_popover_hands_off_to_a_new_session_on_the_same_model(cx: &mut TestAppContext) {
+        let window = conversation(cx);
+        let picked = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let result = picked.clone();
+        let _subscription = window
+            .update(cx, |view, _, cx| {
+                let subscription = cx.subscribe(&cx.entity(), move |_, _, event: &Transfer, _| {
+                    *result.borrow_mut() = Some(event.clone())
+                });
+                claude_with_usage(view, 90_000, 1_000_000);
+                view.summary.has_messages = true;
+                view.summary.provider_id = Some("provider-session".into());
+                view.settings.compact_window =
+                    Some(monocode_core::context::CompactWindow::Standard);
+                view.model = Some("claude-review".into());
+                view.context_open = true;
+                view.transcript.update(cx, |transcript, cx| {
+                    transcript.patch(
+                        0,
+                        vec![
+                            monocode_core::transcript::Row {
+                                role: "user".into(),
+                                text: "Review the footer".into(),
+                                first: true,
+                                sent_at: None,
+                            },
+                            monocode_core::transcript::Row {
+                                role: "assistant".into(),
+                                text: "The footer is ready.".into(),
+                                first: true,
+                                sent_at: None,
+                            },
+                        ],
+                        cx,
+                    )
+                });
+                cx.notify();
+                subscription
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.refresh().unwrap();
+        let button = visual
+            .debug_bounds("new-session-with-summary")
+            .expect("the popover offers a new session with a summary");
+        assert!(visual.debug_bounds("compact-now").is_some());
+        assert!(visual.debug_bounds("context-threshold-tick").is_some());
+        visual.simulate_click(button.center(), Default::default());
+        visual.run_until_parked();
+        let transfer = picked.borrow();
+        let transfer = transfer.as_ref().expect("the click starts the handoff");
+        assert_eq!(
+            transfer.kind,
+            monocode_core::response::TransferKind::Handoff
+        );
+        assert_eq!(transfer.target.provider, "claude");
+        assert_eq!(transfer.target.model.as_deref(), Some("claude-review"));
+        assert_eq!(
+            transfer.settings.compact_window,
+            Some(monocode_core::context::CompactWindow::Standard)
+        );
+        assert_eq!(transfer.through.len(), 2);
+        window
+            .update(visual, |view, _, _| assert!(!view.context_open))
+            .unwrap();
     }
 }
 

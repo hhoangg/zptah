@@ -165,6 +165,8 @@ use gpui::{
     StyleRefinement, Subscription, Window, actions, canvas, div, prelude::*, px, rgb, rgba,
 };
 use monocode_core::{provider::Kind, store::Session};
+/// A session made for a transfer: its summary, its settings and the first prompt it opens with.
+pub(crate) type TransferWork = (Session, monocode_core::agent::Settings, Option<String>);
 use session_groups::local_reminder_label;
 use std::{
     collections::{HashMap, HashSet},
@@ -2213,18 +2215,23 @@ impl Shell {
         .detach();
         self.invalidate_chrome(cx);
     }
-    fn transfer_response(&mut self, transfer: Transfer, cx: &mut Context<Self>) {
+    /// Makes the session a transfer starts: the new chat on the target provider, its settings, and
+    /// the brief (a handoff) or the first prompt (a second opinion) it opens with. Nothing is shown yet.
+    pub(crate) fn transfer_work(
+        &self,
+        transfer: Transfer,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<Result<TransferWork, String>> {
         use monocode_core::{
             agent::{Handoff, Settings},
             response::{self, TransferKind},
         };
-        let navigation_revision = self.navigation_revision;
         let store = self.store.clone();
         let target_kind = Kind::from_id(&transfer.target.provider);
         let account = crate::accounts::get(cx)
             .map(|center| center.read(cx).selected(target_kind, &transfer.cwd))
             .unwrap_or_default();
-        let work = cx.background_executor().spawn(async move {
+        cx.background_executor().spawn(async move {
             let mut settings = Settings {
                 account,
                 revision: response::now_ms() * 1_000_000,
@@ -2233,6 +2240,8 @@ impl Shell {
                 model_settings: transfer.target.settings.clone(),
                 access: transfer.settings.access,
                 worktree_cwd: transfer.settings.worktree_cwd.clone(),
+                // The new session compacts where its parent did (only Claude Code reads it).
+                compact_window: transfer.settings.compact_window,
                 ..Settings::default()
             };
             let prompt = if transfer.kind == TransferKind::SecondOpinion {
@@ -2254,7 +2263,11 @@ impl Shell {
             locked(&store)?.title(summary.id, &summary.title)?;
             locked(&store)?.configure_agent(summary.id, &summary.provider, &settings)?;
             Ok::<_, String>((summary, settings, prompt))
-        });
+        })
+    }
+    fn transfer_response(&mut self, transfer: Transfer, cx: &mut Context<Self>) {
+        let navigation_revision = self.navigation_revision;
+        let work = self.transfer_work(transfer, cx);
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update_in(cx, |this, window, cx| match result {

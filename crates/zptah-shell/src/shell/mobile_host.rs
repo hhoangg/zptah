@@ -870,6 +870,7 @@ impl Shell {
                             Some(crate::conversation::MobileWaiting::Question) => Some("question"),
                             None => None,
                         },
+                        context: Some(view.mobile_context(cx)),
                     }
                 });
                 Some(CatalogEntry {
@@ -2685,6 +2686,7 @@ impl Shell {
             "mono.reset" => self.mobile_mono_reset(request, finish, cx),
             "session.start" => self.mobile_start(request, finish, cx),
             "conversation.send" => self.mobile_send(request, finish, cx),
+            "sessions.handoff" => self.mobile_handoff(request, finish, cx),
             "chief.proposal.send" | "chief.proposal.edit" | "chief.proposal.cancel" => {
                 self.mobile_chief_command(request, finish, cx)
             }
@@ -2917,6 +2919,16 @@ impl Shell {
                     _ => None,
                 };
                 let settings = model_settings(params);
+                // The 400K / 1M pick for this chat. Checked before anything changes, so a bad id applies nothing.
+                let compact_window = match params.get("compactWindow") {
+                    None | Some(Value::Null) => None,
+                    Some(value) => Some(
+                        value
+                            .as_str()
+                            .and_then(monocode_core::context::CompactWindow::from_id)
+                            .ok_or("Choose 400K or 1M for the compact window")?,
+                    ),
+                };
                 // Only an explicit pick (`switchAccount`) moves the account: the web
                 // resends its cached account with every change, and a stale one must
                 // not switch the chat back. The pick is checked against the provider
@@ -2937,6 +2949,9 @@ impl Shell {
                 view.update(cx, |v, cx| {
                     v.load(cx);
                     v.mobile_configure(model, &settings, access, cx);
+                    if let Some(choice) = compact_window {
+                        v.mobile_set_compact_window(choice, cx);
+                    }
                     let Some(profile) = account else {
                         return Ok(());
                     };
@@ -2951,6 +2966,9 @@ impl Shell {
                     v.mobile_switch_account(profile, cx)
                 })?;
                 self.update_usage_provider(cx);
+                if compact_window.is_some() {
+                    self.publish_mobile_catalog(cx);
+                }
                 if let (Some(AccessMode::FullAccess), Target::Mono(mono)) = (access, target) {
                     self.announce_mono_full_access(device, mono, cx);
                 }
@@ -3250,6 +3268,63 @@ impl Shell {
                     cx.notify();
                     json!({"sessionId": this.mobile_session_id(id)})
                 });
+                this.publish_mobile_catalog(cx);
+                finish(this, request, result);
+            });
+        })
+        .detach();
+    }
+
+    /// `sessions.handoff`: the desktop's "New session with summary" for a session this device may control. The new
+    /// chat runs on the same provider and model and carries the brief of everything said so far; it starts nothing
+    /// and takes no focus from the desktop. The reply names it, so the web can open it.
+    fn mobile_handoff(
+        &mut self,
+        request: Request,
+        finish: impl FnOnce(&mut Shell, Request, Result<Value, Failure>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let staged = (|| {
+            let conversation = string(&request.params, "conversationId").unwrap_or_default();
+            let id = match self.mobile_target(&conversation, &request.device, cx)? {
+                Target::Session(id) => id,
+                Target::Mono(_) | Target::Chief => {
+                    return Err(policy::Code::UnsupportedTarget.failure());
+                }
+            };
+            // A cloud session's new chat would have to start on its instance: not from a device yet.
+            if self.is_cloud(id) {
+                return Err(policy::Code::UnsupportedTarget.failure());
+            }
+            let view = self
+                .ensure_session(id, cx)
+                .ok_or("This conversation is still opening on desktop; try again")?;
+            view.update(cx, |v, cx| v.load(cx));
+            Ok::<_, Failure>(view.read(cx).mobile_handoff(cx)?)
+        })();
+        let transfer = match staged {
+            Ok(transfer) => transfer,
+            Err(error) => return finish(self, request, Err(error)),
+        };
+        let work = self.transfer_work(transfer, cx);
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                let result = result
+                    .map(|(summary, settings, _)| {
+                        let id = summary.id;
+                        this.add(summary, cx);
+                        if let Some(view) = this.sessions.get(&id) {
+                            view.update(cx, |v, cx| v.install_transfer(settings, None, cx));
+                        }
+                        this.order.retain(|s| *s != id);
+                        this.order.insert(0, id);
+                        this.invalidate_chrome(cx);
+                        this.persist(cx);
+                        cx.notify();
+                        json!({"sessionId": this.mobile_session_id(id)})
+                    })
+                    .map_err(Failure::from);
                 this.publish_mobile_catalog(cx);
                 finish(this, request, result);
             });
@@ -7607,6 +7682,89 @@ mod tests {
             shell.session_summaries.remove(&id);
             assert!(shell.mobile_session_command(&phone(), "session.resumeUsage", &params, window, cx).unwrap_err().error.contains("no longer available"));
         }).unwrap();
+    }
+
+    #[gpui::test]
+    fn a_compact_window_pick_is_kept_for_a_claude_chat_and_ignored_for_other_harnesses(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use monocode_core::context::CompactWindow;
+        let (window, codex, claude) = super::super::tests::window(cx);
+        window
+            .update(cx, |shell, window, cx| {
+                let pick = |shell: &mut Shell, id: i64, value: Value, window: &mut Window, cx: &mut Context<Shell>| {
+                    let params = json!({"conversationId": shell.mobile_session_id(id), "compactWindow": value});
+                    shell.mobile_session_command(&phone(), "session.configure", &params, window, cx)
+                };
+                pick(shell, claude, json!("full"), window, cx).unwrap();
+                let context = shell.sessions[&claude].read(cx).mobile_context(cx);
+                assert_eq!(shell.sessions[&claude].read(cx).settings.compact_window, Some(CompactWindow::Full));
+                assert_eq!(context.compact_window, Some(CompactWindow::Full));
+                assert_eq!(context.compact_window_override, Some(CompactWindow::Full));
+                // A bad id is refused and changes nothing.
+                assert!(pick(shell, claude, json!("huge"), window, cx).is_err());
+                assert!(pick(shell, claude, json!(7), window, cx).is_err());
+                assert_eq!(shell.sessions[&claude].read(cx).settings.compact_window, Some(CompactWindow::Full));
+                // Another harness compacts at its own window: nothing to pick, nothing reported.
+                pick(shell, codex, json!("full"), window, cx).unwrap();
+                let view = shell.sessions[&codex].read(cx);
+                assert_eq!(view.settings.compact_window, None);
+                let context = view.mobile_context(cx);
+                assert_eq!((context.compact_window, context.compact_window_override), (None, None));
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_handoff_for_a_device_briefs_a_new_session_on_the_same_provider(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (window, id, _) = super::super::tests::window(cx);
+        window
+            .update(cx, |shell, _, cx| {
+                shell.sessions[&id].update(cx, |v, cx| v.load(cx))
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let work = window
+            .update(cx, |shell, _, cx| {
+                shell.sessions[&id].update(cx, |v, _| {
+                    v.settings.compact_window = Some(monocode_core::context::CompactWindow::Full)
+                });
+                let transfer = shell.sessions[&id].read(cx).mobile_handoff(cx).unwrap();
+                assert_eq!(transfer.target.provider, "codex");
+                assert_eq!(transfer.cwd, "/work/another-project");
+                assert_eq!(transfer.through.len(), 1);
+                shell.transfer_work(transfer, cx)
+            })
+            .unwrap();
+        let (summary, settings, prompt) = cx.foreground_executor().block_test(work).unwrap();
+        assert_ne!(summary.id, id);
+        assert_eq!(summary.provider, "codex");
+        assert!(prompt.is_none());
+        assert_eq!(
+            settings.compact_window,
+            Some(monocode_core::context::CompactWindow::Full),
+            "the new session compacts where its parent did"
+        );
+        let handoff = settings.handoff.expect("the new session carries the brief");
+        assert_eq!(handoff.from, "codex");
+        assert!(
+            handoff.brief.contains("History loaded"),
+            "{}",
+            handoff.brief
+        );
+        // A running turn is refused.
+        window
+            .update(cx, |shell, _, cx| {
+                shell.sessions[&id].update(cx, |v, _| v.busy = true);
+                let refused = shell.sessions[&id].read(cx).mobile_handoff(cx);
+                let Err(error) = refused else {
+                    panic!("a running turn must refuse the handoff");
+                };
+                assert!(error.contains("Wait for the current turn"), "{error}");
+            })
+            .unwrap();
     }
 
     #[test]

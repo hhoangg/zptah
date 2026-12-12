@@ -106,6 +106,10 @@ pub struct Settings {
     /// "auto resume at usage limit reset" preference was on. The global switch
     /// never arms an opted-out session again; arming it by hand clears this.
     pub auto_resume_opt_out: bool,
+    /// Where Claude Code auto-compacts this session, when the user picked one for it. Unset: the
+    /// Mono's choice, else the app default (see [`Settings::compact_window`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compact_window: Option<crate::context::CompactWindow>,
     /// Isolated background text jobs; never persisted as conversation settings.
     #[serde(skip)]
     pub text_only: bool,
@@ -174,6 +178,31 @@ pub struct Settings {
 }
 
 impl Settings {
+    /// Where this session compacts: its own choice, else its Mono's, else `app_default`.
+    pub fn compact_window_or(
+        &self,
+        app_default: crate::context::CompactWindow,
+    ) -> crate::context::CompactWindow {
+        self.compact_window
+            .or_else(|| self.mono.as_ref().and_then(|mono| mono.mono.compact_window))
+            .unwrap_or(app_default)
+    }
+    /// Puts the compact window into the launch environment of a Claude session (other
+    /// harnesses keep their own behaviour). The environment is part of the parked process key, so
+    /// a changed choice starts a fresh process.
+    pub fn apply_compact_window(
+        &mut self,
+        kind: crate::provider::Kind,
+        app_default: crate::context::CompactWindow,
+    ) {
+        if kind == crate::provider::Kind::Claude {
+            let window = self.compact_window_or(app_default);
+            self.environment.insert(
+                crate::context::COMPACT_WINDOW_ENV.to_owned(),
+                window.env_value(),
+            );
+        }
+    }
     /// The folder a session with this configuration runs in: its worktree unless that is gone,
     /// else `cwd` (the session's own folder).
     pub fn execution_cwd<'a>(&'a self, cwd: &'a str) -> &'a str {
@@ -316,4 +345,77 @@ pub struct Question {
 pub struct Control {
     pub id: String,
     pub decision: Decision,
+}
+
+#[cfg(test)]
+mod compact_window_tests {
+    use super::*;
+    use crate::{
+        context::{CompactWindow, COMPACT_WINDOW_ENV},
+        provider::Kind,
+    };
+
+    fn mono_with(window: Option<CompactWindow>) -> MonoContext {
+        MonoContext {
+            mono: crate::mono::Mono {
+                compact_window: window,
+                ..Default::default()
+            },
+            root: std::path::PathBuf::new(),
+            executable: std::path::PathBuf::new(),
+            browser_database: None,
+            role: Role::Mono,
+        }
+    }
+
+    #[test]
+    fn the_session_beats_its_mono_and_the_mono_beats_the_app_default() {
+        let mut settings = Settings::default();
+        assert_eq!(
+            settings.compact_window_or(CompactWindow::Standard),
+            CompactWindow::Standard
+        );
+        assert_eq!(
+            settings.compact_window_or(CompactWindow::Full),
+            CompactWindow::Full
+        );
+        settings.mono = Some(mono_with(Some(CompactWindow::Full)));
+        assert_eq!(
+            settings.compact_window_or(CompactWindow::Standard),
+            CompactWindow::Full
+        );
+        settings.compact_window = Some(CompactWindow::Standard);
+        assert_eq!(
+            settings.compact_window_or(CompactWindow::Full),
+            CompactWindow::Standard
+        );
+    }
+
+    #[test]
+    fn only_a_claude_launch_gets_the_window_in_its_environment() {
+        let mut settings = Settings::default();
+        settings.apply_compact_window(Kind::Codex, CompactWindow::Standard);
+        assert!(!settings.environment.contains_key(COMPACT_WINDOW_ENV));
+        settings.apply_compact_window(Kind::Claude, CompactWindow::Standard);
+        assert_eq!(settings.environment[COMPACT_WINDOW_ENV], "400000");
+        settings.compact_window = Some(CompactWindow::Full);
+        settings.apply_compact_window(Kind::Claude, CompactWindow::Standard);
+        assert_eq!(settings.environment[COMPACT_WINDOW_ENV], "1000000");
+    }
+
+    #[test]
+    fn the_session_choice_is_saved_and_an_old_record_reads_as_unset() {
+        let settings = Settings {
+            compact_window: Some(CompactWindow::Full),
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["compact_window"], "full");
+        let back: Settings = serde_json::from_value(json).unwrap();
+        assert_eq!(back.compact_window, Some(CompactWindow::Full));
+        let unset = serde_json::to_value(Settings::default()).unwrap();
+        assert!(unset.get("compact_window").is_none());
+        let old: Settings = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(old.compact_window, None);
+    }
 }

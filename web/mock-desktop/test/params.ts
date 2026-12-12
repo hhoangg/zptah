@@ -23,6 +23,7 @@ export const SAMPLE_PARAMS: Record<MethodName, Record<string, unknown>> = {
   "session.rename": { conversationId: "sess-local-1", title: "Renamed example" },
   "session.archive": { conversationId: "sess-codespace-1", cloud: "keep" },
   "session.delete": { conversationId: "sess-local-1" },
+  "sessions.handoff": { conversationId: "sess-local-1" },
   "folder.create": { projectId: "proj-alpha", conversationIds: ["sess-local-files"], name: "Reports" },
   "folder.rename": { projectId: "proj-alpha", folderId: "folder-parser", name: "Parser" },
   "folder.move": { projectId: "proj-alpha", conversationId: "sess-local-files", folderId: "folder-parser" },

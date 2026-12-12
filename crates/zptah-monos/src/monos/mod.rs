@@ -331,6 +331,9 @@ pub struct Monos {
     #[cfg(any(test, feature = "test-support"))]
     pub dispatch_limit: Option<usize>,
     pub inflight: HashMap<String, Message>,
+    /// Per Mono, whether its chat was already asked for a checkpoint at this climb toward
+    /// compaction (memory only: a restart may ask once more).
+    checkpoint_triggers: HashMap<String, mono::checkpoint::Trigger>,
     /// Each chat's provider, model and account as last seen: a change retries the user's
     /// failed messages on the new route (see `route_observed`).
     pub routes: HashMap<String, crate::conversation::MonoRoute>,
@@ -851,6 +854,7 @@ impl Monos {
             #[cfg(any(test, feature = "test-support"))]
             dispatch_limit: None,
             inflight: HashMap::new(),
+            checkpoint_triggers: HashMap::new(),
             routes: HashMap::new(),
             peer: peer_primary::PeerPrimary::load(&store_for_peers),
             peer_push: peer_exec::PeerPushState::default(),
@@ -1819,9 +1823,35 @@ impl Monos {
             }
             self.check_completions(cx);
             self.reload_files(id, cx);
+            self.ask_for_checkpoint(id, cx);
         }
         self.dispatch(id, cx);
         self.changed(cx);
+    }
+    /// Queues one hidden turn asking the Mono to rewrite its CHECKPOINT.md when its chat first
+    /// reaches about 90% of the size where it is compacted (`checkpoint::Trigger`). Like any
+    /// internal message it waits in the outbox until the chat is idle.
+    fn ask_for_checkpoint(&mut self, id: &str, cx: &mut Context<Self>) {
+        // Monos only: the Chief and plain sessions have no checkpoint.
+        let Some(queued) = self
+            .roster
+            .get(id)
+            .map(|m| m.outbox.iter().any(|m| m.text.starts_with("[Checkpoint]")))
+        else {
+            return;
+        };
+        let Some(view) = self.chats.get(id) else {
+            return;
+        };
+        let meter = view.read(cx).mono_compact_meter(self.prefs.compact_window);
+        let due = self
+            .checkpoint_triggers
+            .entry(id.to_owned())
+            .or_default()
+            .observe(meter);
+        if due && !queued {
+            self.enqueue(id, mono::checkpoint::request(), Vec::new(), true, cx);
+        }
     }
     pub fn open(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self.prefs.monos || self.identity_for(id).is_none() {

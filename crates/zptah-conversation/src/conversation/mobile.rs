@@ -345,6 +345,64 @@ impl Conversation {
         cx.notify();
     }
 
+    /// The context meter and compact-window choice a paired web device shows next to this chat's composer.
+    pub fn mobile_context(&self, cx: &gpui::App) -> zptah_base::mobile_catalog::LiveContext {
+        zptah_base::mobile_catalog::LiveContext::new(
+            Kind::from_id(&self.summary.provider),
+            self.context,
+            self.settings.compact_window,
+            self.compact_window(cx),
+        )
+    }
+
+    /// The web's 400K / 1M pick for this chat alone. Only Claude Code compacts below the model's window, so
+    /// another harness keeps its own behaviour and the pick is ignored. It applies on the next turn.
+    pub fn mobile_set_compact_window(
+        &mut self,
+        choice: monocode_core::context::CompactWindow,
+        cx: &mut Context<Self>,
+    ) {
+        if Kind::from_id(&self.summary.provider) != Kind::Claude
+            || self.settings.compact_window == Some(choice)
+        {
+            return;
+        }
+        self.settings.compact_window = Some(choice);
+        self.save_settings(cx);
+        cx.emit(SessionChanged);
+        cx.notify();
+    }
+
+    /// The transfer behind a paired device's "New session with summary": the desktop's own handoff to this
+    /// provider and model, briefed from every loaded turn. Refused while a turn runs or the history is still loading.
+    pub fn mobile_handoff(&self, cx: &gpui::App) -> Result<Transfer, String> {
+        if self.busy || self.stopping || self.account_switching {
+            return Err("Wait for the current turn to finish before handing off".into());
+        }
+        if self.needs_history_restore() {
+            return Err("This conversation is still opening on desktop; try again".into());
+        }
+        let through = self.transcript.read(cx).history_rows().to_vec();
+        if through.is_empty() {
+            return Err("There is nothing to summarize yet".into());
+        }
+        Ok(Transfer {
+            kind: monocode_core::response::TransferKind::Handoff,
+            target: monocode_core::response::Target {
+                provider: self.summary.provider.clone(),
+                model: self.model.clone(),
+                effort: self.settings.effort.clone(),
+                settings: self.settings.model_settings.clone(),
+            },
+            from: self.summary.provider.clone(),
+            turn: Vec::new(),
+            through,
+            cwd: self.summary.cwd.clone(),
+            title: self.summary.title.clone(),
+            settings: self.settings.clone(),
+        })
+    }
+
     /// The current model id, as a picker would select it.
     pub fn mobile_model(&self) -> Option<&str> {
         self.model.as_deref().or(self.resolved_model.as_deref())

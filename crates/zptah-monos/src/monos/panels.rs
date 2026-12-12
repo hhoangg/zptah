@@ -1785,10 +1785,59 @@ impl Monos {
                     self.switch("mono-heartbeat",mono.heartbeat_minutes>0,false,|m,on|m.heartbeat_minutes=if on {heartbeat::DEFAULT_MINUTES} else {0},cx)))
                 .child(setting("After it has been quiet for",None,self.heartbeat_intervals(mono,cx))
                     .when(mono.heartbeat_minutes==0,|d|d.opacity(0.4)).border_t_1().border_color(content(0.04))))
+            .child(heading("Context",None))
+            .child(card().child(setting("Claude auto-compact window",Some("Where Claude Code compacts this Mono's conversation: near 400K tokens or only near the full 1M window. Default follows Settings > Advanced. It applies on the next turn."),self.compact_window_choices(mono,cx))))
             .child(heading("Conversation",None))
             .child(card().child(setting("Reset conversation",Some("Clear all messages and start fresh. Its soul, memory and habits stay."),
                 div().id("mono-reset").role(Role::Button).aria_label("Reset").flex().items_center().px_3().py_1p5().rounded_md().text_size(px(12.)).border_1().border_color(content(0.04)).text_color(rgb(0xff6467)).hover(|s|s.bg(rgb(0xfb2c36).opacity(0.1))).child("Reset")
                     .on_click(cx.listener(move |this,_,w,cx|this.request_reset(&reset,w,cx))).into_any_element())))
+            .into_any_element()
+    }
+    fn compact_window_choices(&self, mono: &Mono, cx: &mut Context<Self>) -> AnyElement {
+        use monocode_core::context::CompactWindow;
+        let current = mono.compact_window;
+        div()
+            .flex()
+            .gap_1()
+            .children(
+                [
+                    (None, "Default"),
+                    (Some(CompactWindow::Standard), "400K"),
+                    (Some(CompactWindow::Full), "1M"),
+                ]
+                .into_iter()
+                .map(|(choice, label)| {
+                    let selected = current == choice;
+                    div()
+                        .id((
+                            "mono-compact-window",
+                            choice.map_or(0, |c| c.tokens() as usize),
+                        ))
+                        .role(Role::Button)
+                        .aria_label(label)
+                        .aria_selected(selected)
+                        .px_2()
+                        .py_0p5()
+                        .rounded_md()
+                        .text_size(px(12.))
+                        .border_1()
+                        .border_color(content(if selected { 0.2 } else { 0.06 }))
+                        .when(selected, |d| d.bg(content(0.08)).text_color(content(1.)))
+                        .when(!selected, |d| {
+                            d.text_color(content(0.55)).hover(|s| s.bg(content(0.05)))
+                        })
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(id) = this.active.clone()
+                                && let Some(m) = this.roster.get_mut(&id)
+                            {
+                                m.compact_window = choice;
+                                this.save(cx);
+                                cx.notify();
+                            }
+                        }))
+                }),
+            )
             .into_any_element()
     }
     fn heartbeat_intervals(&self, mono: &Mono, cx: &mut Context<Self>) -> AnyElement {

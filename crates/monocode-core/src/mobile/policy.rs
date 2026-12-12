@@ -467,6 +467,9 @@ pub const METHODS: &[Entry] = &[
     app("session.rename", Class::Control),
     app("session.delete", Class::Control),
     app("session.archive", Class::Control),
+    // A new session that starts from this one's brief (the desktop's "New session with summary"), on the same
+    // provider and model. It creates a session and changes nothing in the source, so it is Control like a start.
+    app("sessions.handoff", Class::Control),
     app("folder.create", Class::Control),
     app("folder.rename", Class::Control),
     app("folder.move", Class::Control),
@@ -1441,6 +1444,49 @@ mod tests {
         }
         assert!(capabilities_with(&PolicyFlags::default(), false)
             .contains(&"mentionedFiles".to_owned()));
+    }
+
+    #[test]
+    fn a_handoff_and_a_compact_window_pick_are_control_and_a_read_only_device_is_refused() {
+        let handoff = entry("sessions.handoff").unwrap();
+        assert_eq!(
+            (handoff.class, handoff.transport),
+            (Class::Control, Transport::App)
+        );
+        assert!(APP_METHODS.contains(&"sessions.handoff"));
+        let params = json!({"conversationId": "s1"});
+        assert_eq!(classify("sessions.handoff", &params), Some(Access::Control));
+        // The compact window rides on `session.configure`, which stays Control.
+        let pick = json!({"conversationId": "s1", "compactWindow": "full"});
+        assert_eq!(classify("session.configure", &pick), Some(Access::Control));
+        for kind in [DeviceKind::Phone, DeviceKind::Web] {
+            let reader = ctx(kind, Permission::Read);
+            let control = ctx(kind, Permission::Control);
+            for (method, params) in [("sessions.handoff", &params), ("session.configure", &pick)] {
+                assert_eq!(
+                    call(&reader, method, params.clone(), &ON),
+                    Some(Code::ReadOnly),
+                    "{method}"
+                );
+                assert_eq!(
+                    call(&control, method, params.clone(), &ON),
+                    None,
+                    "{method}"
+                );
+            }
+            // A Mono the device did not select stays out of reach.
+            let mut narrowed = ctx(kind, Permission::Control);
+            narrowed.monos = Some(vec!["other".into()]);
+            assert_eq!(
+                call(
+                    &narrowed,
+                    "sessions.handoff",
+                    json!({"conversationId": "mono:m1"}),
+                    &ON
+                ),
+                Some(Code::NotSelected)
+            );
+        }
     }
 
     #[test]

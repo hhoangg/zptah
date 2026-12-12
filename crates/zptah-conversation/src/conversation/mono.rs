@@ -694,6 +694,18 @@ impl Conversation {
     pub fn mono_usage_limited(&self) -> bool {
         self.settings.usage_limit.is_some()
     }
+    /// How full this chat is against where its harness compacts it; `None` until the model's
+    /// window is known. `app_default` is the Settings choice, used when neither the chat nor its
+    /// Mono picked one.
+    pub fn mono_compact_meter(
+        &self,
+        app_default: monocode_core::context::CompactWindow,
+    ) -> Option<monocode_core::context::Meter> {
+        self.context?.meter(
+            Kind::from_id(&self.summary.provider),
+            self.settings.compact_window_or(app_default),
+        )
+    }
     /// How many turns have finished here, for the Agent Dock's failed signal (6.2.1 rule a).
     pub fn dock_turns_done(&self) -> u32 {
         u32::try_from(self.turns_done).unwrap_or(u32::MAX)
@@ -1707,70 +1719,7 @@ impl Conversation {
     /// How full the current thread of this Mono is, as a ring in the composer toolbar. A Mono is
     /// one long conversation; it rotates threads itself.
     fn mono_context_meter(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let ratio = self.context.and_then(|usage| usage.ratio());
-        let headline = ratio
-            .map(|r| format!("{:.0}% context used", r * 100.))
-            .unwrap_or_else(|| "No context used yet".into());
-        let detail = self.context.map(|usage| {
-            format!(
-                "{} / {} tokens",
-                monocode_core::context::format_tokens(usage.used),
-                monocode_core::context::format_tokens(usage.window.unwrap_or(0))
-            )
-        });
-        div()
-            .id("mono-context-meter")
-            .debug_selector(|| "mono-context-meter".into())
-            .role(Role::Image)
-            .aria_label(format!(
-                "{headline}{}",
-                detail
-                    .as_ref()
-                    .map(|s| format!(", {s}"))
-                    .unwrap_or_default()
-            ))
-            .flex_shrink_0()
-            .size(px(26.))
-            .rounded_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .hover(|s| s.bg(content(0.08)))
-            .child(self.context_anchor.probe())
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                this.context_hovered = *hovered;
-                cx.notify();
-            }))
-            .child(crate::context_meter::ring(ratio.unwrap_or(0.)))
-            .when(self.context_hovered, |d| {
-                d.child(
-                    popover(
-                        "mono-context-tooltip",
-                        Anchor::Slot(self.context_anchor.clone()),
-                    )
-                    .side(Side::Top)
-                    .align(Align::End)
-                    .max_width(240.)
-                    .padding(10.)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .text_size(px(12.))
-                            .line_height(px(16.))
-                            .text_color(content(1.))
-                            .child(headline)
-                            .when_some(detail, |d, detail| {
-                                d.child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(content(0.5))
-                                        .child(detail),
-                                )
-                            }),
-                    ),
-                )
-            })
+        self.context_meter_button("mono-context-meter", 26., false, cx)
             .into_any_element()
     }
 }
