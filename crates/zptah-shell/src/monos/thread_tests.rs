@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 const BOTH: [ChatType; 2] = [ChatType::Single, ChatType::Threads];
 
 /// A Mono of `chat_type` in a running app. A Threads Mono is made next to the setup's Single one.
-fn make(cx: &mut TestAppContext, chat_type: ChatType) -> (Setup, String) {
+pub(super) fn make(cx: &mut TestAppContext, chat_type: ChatType) -> (Setup, String) {
     let s = setup(cx);
     s.manager.update(cx, |m, _| {
         m.hold_new_chats = true;
@@ -61,7 +61,11 @@ fn make(cx: &mut TestAppContext, chat_type: ChatType) -> (Setup, String) {
     (s, id)
 }
 
-fn views(s: &Setup, mono: &str, cx: &mut TestAppContext) -> Vec<(i64, Entity<Conversation>)> {
+pub(super) fn views(
+    s: &Setup,
+    mono: &str,
+    cx: &mut TestAppContext,
+) -> Vec<(i64, Entity<Conversation>)> {
     cx.update(|cx| s.manager.read(cx).views_of(mono))
 }
 
@@ -70,14 +74,14 @@ fn launched(view: &Entity<Conversation>, cx: &mut TestAppContext) -> Vec<String>
 }
 
 /// What the Mono's composer does: a message from the main composer.
-fn submit(s: &Setup, mono: &str, text: &str, cx: &mut TestAppContext) {
+pub(super) fn submit(s: &Setup, mono: &str, text: &str, cx: &mut TestAppContext) {
     s.manager.update(cx, |m, cx| {
         m.submit_main(mono, text.into(), Vec::new(), cx);
     });
     cx.run_until_parked();
 }
 
-fn thread_id(s: &Setup, session: i64, cx: &mut TestAppContext) -> Option<String> {
+pub(super) fn thread_id(s: &Setup, session: i64, cx: &mut TestAppContext) -> Option<String> {
     cx.update(|cx| {
         s.manager
             .read(cx)
@@ -121,7 +125,7 @@ fn message_thread(s: &Setup, mono: &str, session: i64, cx: &mut TestAppContext) 
 }
 
 /// The turn took what was queued for it and ended well, as the provider's turn does.
-fn finish(
+pub(super) fn finish(
     s: &Setup,
     mono: &str,
     session: i64,
@@ -157,7 +161,12 @@ fn reply(view: &Entity<Conversation>, text: &str, cx: &mut TestAppContext) {
 }
 
 /// The permanent thread of a Single Mono, or the nth thread of a Threads Mono.
-fn nth(s: &Setup, mono: &str, n: usize, cx: &mut TestAppContext) -> (i64, Entity<Conversation>) {
+pub(super) fn nth(
+    s: &Setup,
+    mono: &str,
+    n: usize,
+    cx: &mut TestAppContext,
+) -> (i64, Entity<Conversation>) {
     views(s, mono, cx).remove(n)
 }
 
@@ -598,10 +607,10 @@ fn thread_sessions_are_known_to_is_mono_session_and_app_caller(cx: &mut TestAppC
         let opened = handle
             .update(cx, |_, w, cx| {
                 s.manager
-                    .update(cx, |m, cx| m.open_search_session(session, w, cx))
+                    .update(cx, |m, cx| m.open_search_session(session, None, w, cx))
             })
             .unwrap();
-        assert!(opened.is_some(), "{chat_type:?}");
+        assert!(opened.is_known(), "{chat_type:?}");
         assert_eq!(
             cx.update(|cx| s.manager.read(cx).active.clone()).as_deref(),
             Some(mono.as_str())
@@ -2366,6 +2375,7 @@ fn a_row_still_queued_or_being_written_is_never_missing_for_a_reader(cx: &mut Te
             mono: s.id.clone(),
             source: core_threads::ThreadSource::Habit,
             author: "Habit".into(),
+            recreate_if_lost: true,
         });
         ops.push(ThreadOp::SetSession {
             thread: row.id.clone(),
@@ -2739,4 +2749,497 @@ fn a_routed_message_marks_its_thread_unread_and_an_unopened_report_counts(cx: &m
             .map(|seat| seat.badge)
     });
     assert_eq!(badge, Some(Badge::Count(counts.unread as u32)));
+}
+
+fn root(text: &str) -> core_threads::RootBody {
+    core_threads::RootBody {
+        text: text.into(),
+        ..Default::default()
+    }
+}
+
+fn delete_row(s: &Setup, id: &str) {
+    let db = locked(&s.store).unwrap();
+    let conn = core_threads::open(&db).unwrap();
+    core_threads::delete(&conn, id).unwrap();
+}
+
+fn root_text(row: &MonoThread) -> String {
+    core_threads::RootBody::parse(row.root_body.as_deref().unwrap()).text
+}
+
+#[gpui::test]
+fn a_report_for_a_deleted_thread_without_a_session_makes_one_root_thread(cx: &mut TestAppContext) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    let thread = s.manager.update(cx, |m, cx| {
+        m.create_report_thread_for_test(
+            &mono,
+            core_threads::ThreadSource::Habit,
+            "Habit \u{b7} Review",
+            root("Draft"),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    delete_row(&s, &thread);
+    s.manager.update(cx, |m, cx| {
+        m.finish_run_root_for_test(&mono, &thread, root("Final report"), cx)
+    });
+    cx.run_until_parked();
+    let rows = report_rows(&s, &mono, core_threads::ThreadSource::Habit);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(root_text(&rows[0]), "Final report");
+    assert!(cx.update(|cx| {
+        s.manager
+            .read(cx)
+            .roster
+            .get(&mono)
+            .unwrap()
+            .held_posts
+            .is_empty()
+    }));
+}
+
+#[gpui::test]
+fn a_report_for_a_deleted_thread_with_a_session_makes_one_root_thread_through_its_held_post(
+    cx: &mut TestAppContext,
+) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    let thread = s.manager.update(cx, |m, cx| {
+        m.create_report_thread_for_test(
+            &mono,
+            core_threads::ThreadSource::Habit,
+            "Habit \u{b7} Review",
+            root("Draft"),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    // A reply gives the thread a session; then its view is let go.
+    s.manager.update(cx, |m, cx| {
+        m.enqueue_in(
+            &mono,
+            Some(thread.clone()),
+            mono::new_id(),
+            "What about it?".into(),
+            Vec::new(),
+            false,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let (session, view) = nth(&s, &mono, 0, cx);
+    finish(&s, &mono, session, &view, cx);
+    s.manager
+        .update(cx, |m, _| m.drop_thread_view_for_test(session));
+    delete_row(&s, &thread);
+    s.manager.update(cx, |m, cx| {
+        m.finish_run_root_for_test(&mono, &thread, root("Final report"), cx)
+    });
+    cx.run_until_parked();
+    let rows = report_rows(&s, &mono, core_threads::ThreadSource::Habit);
+    assert_eq!(rows.len(), 1, "one recovery path only: {rows:?}");
+    assert_eq!(root_text(&rows[0]), "Final report");
+}
+
+#[gpui::test]
+fn a_report_that_arrives_while_the_view_is_being_made_is_posted_exactly_once(
+    cx: &mut TestAppContext,
+) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    let thread = s.manager.update(cx, |m, cx| {
+        m.create_report_thread_for_test(
+            &mono,
+            core_threads::ThreadSource::Habit,
+            "Habit \u{b7} Review",
+            root("Draft"),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    // The reply starts making the session; the run's final report arrives before the view is
+    // ready (nothing is parked in between).
+    s.manager.update(cx, |m, cx| {
+        m.enqueue_in(
+            &mono,
+            Some(thread.clone()),
+            mono::new_id(),
+            "What about it?".into(),
+            Vec::new(),
+            false,
+            cx,
+        );
+        assert!(m.loading_chats.contains(&thread), "the view is loading");
+        m.finish_run_root_for_test(&mono, &thread, root("Final report text"), cx);
+    });
+    cx.run_until_parked();
+    let (session, view) = view_of_thread(&s, &mono, &thread, cx).expect("the view loaded");
+    for _ in 0..50 {
+        cx.run_until_parked();
+    }
+    let saved: String = locked(&s.store)
+        .unwrap()
+        .load(session)
+        .unwrap()
+        .rows
+        .iter()
+        .map(|r| r.text.clone())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let text = format!("{}\n{saved}", text_of(&view, cx));
+    assert_eq!(
+        text.matches("Final report text").count(),
+        1,
+        "the report is in the transcript once: {text}"
+    );
+    let rows = report_rows(&s, &mono, core_threads::ThreadSource::Habit);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(root_text(&rows[0]), "Final report text");
+    assert!(cx.update(|cx| {
+        s.manager
+            .read(cx)
+            .roster
+            .get(&mono)
+            .unwrap()
+            .held_posts
+            .is_empty()
+    }));
+}
+
+/// Inserts `count` rows of a Mono with activity 1..=count; `shape` sets the rest of a row.
+pub(super) fn seed_rows(
+    s: &Setup,
+    mono: &str,
+    count: u64,
+    shape: impl Fn(u64, &mut MonoThread),
+) -> Vec<MonoThread> {
+    let db = locked(&s.store).unwrap();
+    let conn = core_threads::open(&db).unwrap();
+    core_threads::ensure_schema(&conn).unwrap();
+    (1..=count)
+        .map(|n| {
+            let mut t = MonoThread::new(
+                mono,
+                core_threads::ThreadSource::You,
+                "You",
+                &format!("thread {n}"),
+                ThreadStatus::Done,
+                n,
+            );
+            t.id = format!("t{n:04}");
+            shape(n, &mut t);
+            core_threads::insert(&conn, &t).unwrap();
+            t
+        })
+        .collect()
+}
+
+fn loaded_ids(s: &Setup, mono: &str, cx: &mut TestAppContext) -> Vec<String> {
+    cx.update(|cx| {
+        s.manager
+            .read(cx)
+            .channel_rows(mono)
+            .into_iter()
+            .map(|t| t.id)
+            .collect()
+    })
+}
+
+#[gpui::test]
+fn the_channel_loads_pages_newest_first_and_shows_the_oldest_at_the_top(cx: &mut TestAppContext) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    seed_rows(&s, &mono, 250, |_, _| {});
+    s.manager.update(cx, |m, cx| m.load_first_page(&mono, cx));
+    cx.run_until_parked();
+    let ids = loaded_ids(&s, &mono, cx);
+    assert_eq!(ids.len(), 100);
+    assert_eq!(ids.first().unwrap(), "t0151", "the oldest loaded is on top");
+    assert_eq!(ids.last().unwrap(), "t0250", "the newest is at the bottom");
+    assert!(cx.update(|cx| s.manager.read(cx).channel_has_more(&mono)));
+    for _ in 0..2 {
+        s.manager.update(cx, |m, cx| m.load_older_page(&mono, cx));
+        cx.run_until_parked();
+    }
+    let ids = loaded_ids(&s, &mono, cx);
+    assert_eq!(ids.len(), 250);
+    let mut sorted = ids.clone();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(sorted, ids, "no duplicate or gap, oldest first");
+    assert!(!cx.update(|cx| s.manager.read(cx).channel_has_more(&mono)));
+}
+
+#[gpui::test]
+fn chip_from_and_search_combine_and_counts_come_from_the_cache(cx: &mut TestAppContext) {
+    use crate::monos::channel::{ChannelChip, ChannelFrom};
+    let (s, mono) = make(cx, ChatType::Threads);
+    seed_rows(&s, &mono, 250, |n, t| {
+        if n % 2 == 0 {
+            t.status = ThreadStatus::Running;
+        }
+        if n % 5 == 0 {
+            t.source = core_threads::ThreadSource::Habit;
+        }
+    });
+    s.manager.update(cx, |m, cx| {
+        m.load_thread_counts();
+        m.set_channel_chip(&mono, ChannelChip::Running, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(loaded_ids(&s, &mono, cx).len(), 100, "one page of 125");
+    // The counts are the cached ones: 125 running, though only a page is loaded.
+    assert_eq!(
+        cx.update(|cx| s.manager.read(cx).channel_counts(&mono).running),
+        125
+    );
+    s.manager.update(cx, |m, cx| {
+        m.set_channel_from(&mono, ChannelFrom::Habit, cx)
+    });
+    cx.run_until_parked();
+    let ids = loaded_ids(&s, &mono, cx);
+    // Running (even) and habit (multiple of 5): multiples of 10.
+    assert_eq!(ids.len(), 25);
+    assert!(
+        ids.iter()
+            .all(|id| id[1..].parse::<u64>().unwrap() % 10 == 0)
+    );
+    s.manager
+        .update(cx, |m, cx| m.set_channel_search(&mono, "thread 100", cx));
+    cx.run_until_parked();
+    let hits: Vec<String> = cx.update(|cx| {
+        s.manager
+            .read(cx)
+            .channel_hits(&mono)
+            .into_iter()
+            .map(|h| h.thread.id)
+            .collect()
+    });
+    assert_eq!(
+        hits,
+        vec!["t0100".to_owned()],
+        "search keeps the chip and From"
+    );
+    s.manager.update(cx, |m, cx| {
+        m.set_channel_search(&mono, "", cx);
+        m.set_channel_chip(&mono, ChannelChip::All, cx);
+        m.set_channel_from(&mono, ChannelFrom::All, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(loaded_ids(&s, &mono, cx).len(), 100);
+    assert_eq!(
+        cx.update(|cx| s.manager.read(cx).channel_filter(&mono)),
+        Default::default()
+    );
+}
+
+#[gpui::test]
+fn a_read_that_a_filter_change_overtook_is_discarded(cx: &mut TestAppContext) {
+    use crate::monos::channel::ChannelFrom;
+    let (s, mono) = make(cx, ChatType::Threads);
+    seed_rows(&s, &mono, 30, |n, t| {
+        if n % 2 == 0 {
+            t.source = core_threads::ThreadSource::Habit;
+        }
+    });
+    // Two changes before anything is parked: the read of the first finishes after the second.
+    s.manager.update(cx, |m, cx| {
+        m.set_channel_from(&mono, ChannelFrom::Habit, cx);
+        m.set_channel_from(&mono, ChannelFrom::You, cx);
+    });
+    cx.run_until_parked();
+    let rows = cx.update(|cx| s.manager.read(cx).channel_rows(&mono));
+    assert_eq!(rows.len(), 15);
+    assert!(
+        rows.iter()
+            .all(|t| t.source == core_threads::ThreadSource::You),
+        "the stale Habit page was not applied"
+    );
+}
+
+#[gpui::test]
+fn a_live_change_moves_the_thread_to_the_newest_end_and_a_new_thread_joins_it(
+    cx: &mut TestAppContext,
+) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    let all = idle_threads(&s, &mono, ChatType::Threads, cx);
+    s.manager.update(cx, |m, cx| m.save(cx));
+    cx.run_until_parked();
+    // Old, distinct activity times, so the move below is not a tie.
+    {
+        let db = locked(&s.store).unwrap();
+        let conn = core_threads::open(&db).unwrap();
+        for (n, (session, _)) in all.iter().enumerate() {
+            conn.execute(
+                "UPDATE mono_threads SET last_activity_at=?2 WHERE session_id=?1",
+                (session, n as i64 + 1),
+            )
+            .unwrap();
+        }
+    }
+    s.manager.update(cx, |m, cx| m.load_first_page(&mono, cx));
+    cx.run_until_parked();
+    let before = loaded_ids(&s, &mono, cx);
+    assert_eq!(before.len(), 2);
+    let (session, view) = all[0].clone();
+    let first = thread_id(&s, session, cx).unwrap();
+    assert_eq!(
+        before[0], first,
+        "the thread with the oldest activity is on top"
+    );
+    // A reply arrives in it: it moves to the bottom.
+    reply(&view, "an answer", cx);
+    s.manager.update(cx, |m, cx| m.thread_changed(session, cx));
+    cx.run_until_parked();
+    let after = loaded_ids(&s, &mono, cx);
+    assert_eq!(after.last(), Some(&first), "{after:?}");
+    let row = cx.update(|cx| s.manager.read(cx).channel_rows(&mono));
+    assert!(row.last().unwrap().reply_count >= 1);
+    // A new thread appears at the newest end without a reload.
+    submit(&s, &mono, "three", cx);
+    let after = loaded_ids(&s, &mono, cx);
+    assert_eq!(after.len(), 3, "{after:?}");
+    assert_ne!(after.last(), Some(&first));
+}
+
+#[gpui::test]
+fn thread_search_finds_roots_and_replies_with_the_row_of_the_reply(cx: &mut TestAppContext) {
+    use crate::monos::channel::ChannelChip;
+    let (s, mono) = make(cx, ChatType::Threads);
+    let mut sessions = Vec::new();
+    for text in ["a plan with a zebra crossing", "nothing here"] {
+        let mut db = locked(&s.store).unwrap();
+        let session = db.create("codex", &s.project).unwrap().id;
+        db.write_rows(
+            session,
+            0,
+            &[
+                monocode_core::transcript::Row {
+                    role: "user".into(),
+                    text: "hello".into(),
+                    first: true,
+                    sent_at: None,
+                },
+                monocode_core::transcript::Row {
+                    role: "assistant".into(),
+                    text: text.into(),
+                    first: true,
+                    sent_at: None,
+                },
+            ],
+        )
+        .unwrap();
+        sessions.push(session);
+    }
+    seed_rows(&s, &mono, 3, |n, t| {
+        match n {
+            1 => {
+                t.root_excerpt = "Deploy plan".into();
+                t.session_id = Some(sessions[0]);
+                t.status = ThreadStatus::Running;
+            }
+            2 => t.root_excerpt = "ZEBRA root post".into(),
+            _ => {
+                t.root_excerpt = "other".into();
+                t.session_id = Some(sessions[1]);
+            }
+        };
+    });
+    s.manager.update(cx, |m, cx| {
+        m.search_threads(&mono, "Zebra", None, cx);
+    });
+    cx.run_until_parked();
+    let hits = cx.update(|cx| s.manager.read(cx).channel_hits(&mono));
+    let mut by_id: Vec<(String, Option<usize>)> = hits
+        .iter()
+        .map(|h| (h.thread.id.clone(), h.excerpt.as_ref().map(|e| e.1)))
+        .collect();
+    by_id.sort();
+    assert_eq!(
+        by_id,
+        vec![("t0001".to_owned(), Some(1)), ("t0002".to_owned(), None)],
+        "the reply hit carries its row, the root hit none"
+    );
+    assert!(hits.iter().any(|h| {
+        h.excerpt
+            .as_ref()
+            .is_some_and(|(line, _)| line.contains("zebra"))
+    }));
+    // The chip narrows the hits.
+    s.manager.update(cx, |m, cx| {
+        m.set_channel_search(&mono, "zebra", cx);
+        m.set_channel_chip(&mono, ChannelChip::Running, cx);
+    });
+    cx.run_until_parked();
+    let hits = cx.update(|cx| s.manager.read(cx).channel_hits(&mono));
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].thread.id, "t0001");
+}
+
+#[gpui::test]
+fn walking_past_the_loaded_end_reads_the_older_page_and_routes_to_that_thread(
+    cx: &mut TestAppContext,
+) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    seed_rows(&s, &mono, 150, |_, _| {});
+    s.manager.update(cx, |m, cx| m.load_first_page(&mono, cx));
+    cx.run_until_parked();
+    // Inside the loaded list the neighbour is known at once.
+    let near = s
+        .manager
+        .update(cx, |m, cx| m.adjacent_thread(&mono, "t0100", 1, cx));
+    assert_eq!(near.as_deref(), Some("t0101"));
+    // The oldest loaded is t0051: walking up leaves the list, so the next page is read.
+    let none = s
+        .manager
+        .update(cx, |m, cx| m.adjacent_thread(&mono, "t0051", -1, cx));
+    assert_eq!(none, None);
+    cx.run_until_parked();
+    assert_eq!(loaded_ids(&s, &mono, cx).len(), 150);
+    // The channel consumes the pending route when it draws, so the page is already open.
+    assert_eq!(
+        cx.update(|cx| s.manager.read(cx).route.clone()),
+        Some(crate::monos::Route::Thread("t0050".to_owned())),
+        "the thread page of the older neighbour was asked for"
+    );
+    // The first thread has no older one.
+    let end = s
+        .manager
+        .update(cx, |m, cx| m.adjacent_thread(&mono, "t0001", -1, cx));
+    assert_eq!(end, None);
+    cx.run_until_parked();
+    assert_eq!(
+        s.manager
+            .update(cx, |m, _| m.take_pending_thread_route(&mono)),
+        None
+    );
+}
+
+#[gpui::test]
+fn a_global_search_hit_on_an_unloaded_thread_routes_to_its_page(cx: &mut TestAppContext) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    submit(&s, &mono, "one", cx);
+    let (session, view) = nth(&s, &mono, 0, cx);
+    finish(&s, &mono, session, &view, cx);
+    let thread = thread_id(&s, session, cx).unwrap();
+    s.manager.update(cx, |m, cx| m.save(cx));
+    cx.run_until_parked();
+    s.manager
+        .update(cx, |m, _| m.drop_thread_view_for_test(session));
+    let handle: gpui::AnyWindowHandle = s.window.into();
+    let opened = handle
+        .update(cx, |_, w, cx| {
+            s.manager
+                .update(cx, |m, cx| m.open_search_session(session, Some(7), w, cx))
+        })
+        .unwrap();
+    assert!(matches!(opened, crate::monos::SearchOpen::Routed));
+    assert_eq!(
+        cx.update(|cx| s.manager.read(cx).active.clone()).as_deref(),
+        Some(mono.as_str())
+    );
+    // The channel consumes the pending route when it draws, so the page is already open.
+    assert_eq!(
+        cx.update(|cx| s.manager.read(cx).route.clone()),
+        Some(crate::monos::Route::Thread(thread))
+    );
 }

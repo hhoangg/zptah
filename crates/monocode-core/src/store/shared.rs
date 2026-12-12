@@ -1868,7 +1868,13 @@ impl Store {
                         if cancel.load(Ordering::Acquire) {
                             return Ok((Vec::new(), false));
                         }
-                        hits.extend(crate::search::titles(&summaries, query));
+                        // A session with no message (a composer's hidden draft) has no title to find.
+                        let titled = summaries
+                            .iter()
+                            .filter(|s| !s.archived && s.has_messages)
+                            .cloned()
+                            .collect::<Vec<_>>();
+                        hits.extend(crate::search::titles(&titled, query));
                         return Ok((hits, truncated));
                     }
                     // A cancelled search interrupts the index connection too; any other

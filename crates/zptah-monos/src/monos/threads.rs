@@ -126,6 +126,11 @@ pub fn row_of_thread(
                     row.session_id = Some(*session);
                 }
             }
+            ThreadOp::SetUnread { thread: id, unread } if id == thread => {
+                if let Some(row) = row.as_mut() {
+                    row.unread = *unread;
+                }
+            }
             _ => {}
         }
     }
@@ -154,6 +159,15 @@ pub enum ThreadOp {
         mono: String,
         source: ThreadSource,
         author: String,
+        /// Report the root as lost (a new root thread) when the row is gone. False when the same
+        /// report is also held as posts for the thread: `thread_gone` owns the recovery then, so
+        /// the report is never made twice.
+        recreate_if_lost: bool,
+    },
+    /// A report thread with no session was opened: it is read.
+    SetUnread {
+        thread: String,
+        unread: bool,
     },
     /// The Mono was deleted: its rows go, and the sessions they owned when `delete_sessions`
     /// (a Single Mono's chat session stays saved and hidden).
@@ -171,6 +185,27 @@ pub struct NewThread {
     pub title: String,
 }
 
+/// What the user chose in a composer for the session a thread is about to get (provider, model,
+/// effort, access). It replaces the Mono's `chat_defaults` for that one session.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChatChoice {
+    pub harness: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub access: monocode_core::agent::AccessMode,
+}
+impl ChatChoice {
+    /// The choice as the defaults a new session starts from.
+    pub fn defaults(&self) -> monocode_core::mono::ChatDefaults {
+        monocode_core::mono::ChatDefaults {
+            harness: Some(self.harness.clone()),
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+            account: None,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct ThreadState {
     /// Session id to thread, for the loaded views.
@@ -184,6 +219,8 @@ pub struct ThreadState {
     pub subs: HashMap<i64, Vec<Subscription>>,
     /// Threads whose rows are not stored yet, by thread id.
     pub fresh: HashMap<String, NewThread>,
+    /// The composer choice of a thread whose session is not made yet, by thread id.
+    pub choices: HashMap<String, ChatChoice>,
     /// Threads open in a view (they stay loaded and count as seen).
     pub pinned: HashSet<i64>,
     /// The Mono of every thread session seen this run (kept after its view is unloaded).
@@ -198,6 +235,8 @@ pub struct ThreadState {
     pub thread_sessions: HashMap<String, i64>,
     /// A habit or heartbeat run's session to the thread its report went to (7).
     pub run_threads: HashMap<i64, (String, String)>,
+    /// Each Threads Mono's channel: filter, loaded pages and search hits (in memory only).
+    pub channels: HashMap<String, super::channel::ChannelState>,
     /// Sessions the index said belong to no thread.
     foreign: RefCell<HashSet<i64>>,
     /// Sessions the index said belong to a thread, so a list does not ask the store again.
@@ -547,6 +586,7 @@ impl Monos {
         live: LiveThread,
         row: Option<&MonoThread>,
         mono_seen: Option<usize>,
+        cx: &mut Context<Self>,
     ) {
         self.threads.owners.insert(session, live.mono.clone());
         if let (Some(thread), Some(row)) = (&live.thread, row) {
@@ -577,13 +617,18 @@ impl Monos {
             .and_then(|l| l.thread.clone())
             .is_some_and(|thread| self.threads.routed.remove(&thread).is_some());
         if routed {
-            self.thread_mark_unread(session);
+            self.thread_mark_unread(session, cx);
         }
     }
 
     /// A message was routed to the thread (7): it is unread until opened, whatever the Mono
     /// answers. A Single Mono keeps counting its unread replies as it always did.
-    pub(super) fn thread_routed(&mut self, mono: &str, thread: Option<&str>) {
+    pub(super) fn thread_routed(
+        &mut self,
+        mono: &str,
+        thread: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(thread) = thread else {
             return;
         };
@@ -597,7 +642,7 @@ impl Monos {
             .find(|(_, l)| l.thread.as_deref() == Some(thread))
             .map(|(session, _)| *session);
         match session {
-            Some(session) => self.thread_mark_unread(session),
+            Some(session) => self.thread_mark_unread(session, cx),
             None => {
                 self.threads
                     .routed
@@ -607,7 +652,7 @@ impl Monos {
     }
 
     /// Marks a loaded thread unread unless the user is looking at it.
-    fn thread_mark_unread(&mut self, session: i64) {
+    fn thread_mark_unread(&mut self, session: i64, cx: &mut Context<Self>) {
         let Some(live) = self.threads.live.get(&session).cloned() else {
             return;
         };
@@ -621,17 +666,32 @@ impl Monos {
         let mut meta = before;
         meta.unread = true;
         self.threads.meta.insert(session, meta);
-        let counts = self.threads.counts.entry(live.mono).or_default();
+        let counts = self.threads.counts.entry(live.mono.clone()).or_default();
         shift(counts, before.status, before.unread, false);
         shift(counts, meta.status, meta.unread, true);
+        let activity = Some(monocode_core::time::now_ms());
+        self.channel_live(&live, &meta, activity, cx);
         self.push_thread_op(ThreadOp::Live(LiveState {
             session,
             status: meta.status,
             unread: true,
             seen_rows: meta.seen_rows as u64,
             reply_count: meta.replies,
-            activity_at: Some(monocode_core::time::now_ms()),
+            activity_at: activity,
         }));
+    }
+
+    /// Tells the channel of the Mono about a live change of one of its threads.
+    fn channel_live(
+        &mut self,
+        live: &LiveThread,
+        meta: &ThreadMeta,
+        activity: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(thread) = &live.thread {
+            self.channel_apply_live(&live.mono, thread, meta, activity, cx);
+        }
     }
 
     /// Whether the user is looking at the thread now (a Single Mono is seen while it is the open
@@ -703,6 +763,7 @@ impl Monos {
         }
         let activity = (meta.status != before.status || meta.replies != before.replies)
             .then(monocode_core::time::now_ms);
+        self.channel_live(&live, &meta, activity, cx);
         self.push_thread_op(ThreadOp::Live(LiveState {
             session,
             status: meta.status,
@@ -732,6 +793,7 @@ impl Monos {
             let counts = self.threads.counts.entry(live.mono.clone()).or_default();
             shift(counts, before.status, before.unread, false);
             shift(counts, meta.status, meta.unread, true);
+            self.channel_live(&live, &meta, None, cx);
             self.push_thread_op(ThreadOp::Live(LiveState {
                 session,
                 status: meta.status,
@@ -748,8 +810,56 @@ impl Monos {
         }
     }
 
-    /// Keeps a thread loaded while a view shows it (and counts it as seen).
+    /// A report thread that has no session was opened: it is read, as a thread with a session is
+    /// when its view is shown. The row, the counts, the channel and the store follow.
+    pub(super) fn mark_report_seen(&mut self, mono: &str, thread: &str, cx: &mut Context<Self>) {
+        let Some(row) = self.thread_row_now(mono, thread) else {
+            return;
+        };
+        if row.session_id.is_some() || !row.unread {
+            return;
+        }
+        let counts = self.threads.counts.entry(mono.to_owned()).or_default();
+        shift(counts, row.status, true, false);
+        shift(counts, row.status, false, true);
+        let meta = ThreadMeta {
+            unread: false,
+            ..ThreadMeta::of_row(&row)
+        };
+        self.channel_apply_live(mono, thread, &meta, None, cx);
+        self.push_thread_op(ThreadOp::SetUnread {
+            thread: thread.to_owned(),
+            unread: false,
+        });
+        self.changed(cx);
+    }
+
+    /// Test support: a run finished and its report fills the thread it made.
     #[cfg(any(test, feature = "test-support"))]
+    pub fn finish_run_root_for_test(
+        &mut self,
+        mono: &str,
+        thread: &str,
+        body: RootBody,
+        cx: &mut Context<Self>,
+    ) {
+        self.finish_run_root(mono, thread, body, cx);
+    }
+
+    /// Test support: makes a root thread for a report.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn create_report_thread_for_test(
+        &mut self,
+        mono: &str,
+        source: ThreadSource,
+        author: &str,
+        body: RootBody,
+        cx: &mut Context<Self>,
+    ) -> String {
+        self.create_report_thread(mono, source, author, body, cx)
+    }
+
+    /// Keeps a thread loaded while a view shows it (and counts it as seen).
     pub fn pin_thread(&mut self, session: i64, cx: &mut Context<Self>) {
         self.threads.pinned.insert(session);
         self.thread_seen(session, cx);
@@ -831,6 +941,20 @@ impl Monos {
         text: &str,
         cx: &mut Context<Self>,
     ) -> String {
+        self.create_thread_with(mono, source, author, text, None, cx)
+    }
+
+    /// `create_thread` whose session starts with the composer's choice instead of the Mono's
+    /// defaults.
+    pub(super) fn create_thread_with(
+        &mut self,
+        mono: &str,
+        source: ThreadSource,
+        author: &str,
+        text: &str,
+        choice: Option<ChatChoice>,
+        cx: &mut Context<Self>,
+    ) -> String {
         let row = MonoThread::new(
             mono,
             source,
@@ -841,9 +965,13 @@ impl Monos {
         );
         let id = row.id.clone();
         let title: String = text.chars().take(TITLE_CHARS).collect();
+        self.channel_insert(&row, cx);
         self.threads
             .fresh
             .insert(id.clone(), NewThread { row, title });
+        if let Some(choice) = choice {
+            self.threads.choices.insert(id.clone(), choice);
+        }
         self.open_thread(mono, OpenThread::Thread(id.clone()), cx);
         id
     }
@@ -882,6 +1010,7 @@ impl Monos {
         );
         let counts = self.threads.counts.entry(mono.to_owned()).or_default();
         shift(counts, row.status, row.unread, true);
+        self.channel_insert(&row, cx);
         self.push_thread_op(ThreadOp::Insert(row));
         self.flush_thread_ops(cx);
         id
@@ -974,6 +1103,14 @@ impl Monos {
             .get(thread)
             .map(|(_, source, author)| (*source, author.clone()))
             .unwrap_or((ThreadSource::You, "You".into()));
+        let session = self
+            .session_of_thread(thread)
+            .or_else(|| self.threads.thread_sessions.get(thread).copied());
+        // A thread whose view is being made (its session is not attached yet) takes the report as
+        // posts too: the seed may already have been built from the old root.
+        let creating =
+            self.loading_chats.contains(thread) || self.threads.fresh.contains_key(thread);
+        let held = session.is_some() || creating;
         self.push_thread_op(ThreadOp::SetRoot {
             thread: thread.to_owned(),
             text: body.text.clone(),
@@ -981,11 +1118,16 @@ impl Monos {
             mono: mono.to_owned(),
             source,
             author,
+            recreate_if_lost: !held,
         });
-        let session = self
-            .session_of_thread(thread)
-            .or_else(|| self.threads.thread_sessions.get(thread).copied());
-        if let Some(session) = session {
+        if creating && session.is_none() {
+            self.hold_post(mono, thread, "assistant", body.text.clone(), cx);
+            for card in body.cards {
+                self.hold_post(mono, thread, "mono-card", card, cx);
+            }
+            self.thread_routed(mono, Some(thread), cx);
+            self.dispatch(mono, cx);
+        } else if let Some(session) = session {
             // The thread already has a session, loaded or not: the report is also a post into
             // it, so the transcript and the provider read it (a held post loads the view).
             self.hold_post(mono, thread, "assistant", body.text.clone(), cx);
@@ -993,13 +1135,13 @@ impl Monos {
                 self.hold_post(mono, thread, "mono-card", card, cx);
             }
             if self.session_of_thread(thread).is_some() {
-                self.thread_mark_unread(session);
+                self.thread_mark_unread(session, cx);
             } else {
-                self.thread_routed(mono, Some(thread));
+                self.thread_routed(mono, Some(thread), cx);
             }
             self.dispatch(mono, cx);
         } else {
-            self.thread_routed(mono, Some(thread));
+            self.thread_routed(mono, Some(thread), cx);
         }
         self.flush_thread_ops(cx);
     }
@@ -1025,7 +1167,7 @@ impl Monos {
             Target::Existing(thread) => {
                 let text = monocode_core::mono::chief::neutralize_chief_header(&text);
                 self.hold_post(mono, &thread, role, text, cx);
-                self.thread_routed(mono, Some(&thread));
+                self.thread_routed(mono, Some(&thread), cx);
                 self.dispatch(mono, cx);
             }
             Target::NewRoot { source, author } => {
@@ -1233,6 +1375,38 @@ impl Monos {
         taken
     }
 
+    /// Drops the held posts of `row`'s thread that its seed already carries (the report text and
+    /// cards of its root body), one post for each, so a report is posted exactly once.
+    pub(super) fn drop_seeded_posts(&mut self, mono: &str, row: &MonoThread) {
+        let Some(stored) = row.root_body.as_deref() else {
+            return;
+        };
+        let body = RootBody::parse(stored);
+        let clean = monocode_core::mono::chief::neutralize_chief_header;
+        let Some(m) = self.roster.get_mut(mono) else {
+            return;
+        };
+        let mut text_seeded = false;
+        let mut cards: Vec<String> = body.cards.iter().map(|c| clean(c)).collect();
+        let seed_text = clean(&body.text);
+        m.held_posts.retain(|post| {
+            if post.thread != row.id {
+                return true;
+            }
+            if post.role == "assistant" && !text_seeded && post.text == seed_text {
+                text_seeded = true;
+                return false;
+            }
+            if post.role == "mono-card"
+                && let Some(at) = cards.iter().position(|c| *c == post.text)
+            {
+                cards.remove(at);
+                return false;
+            }
+            true
+        });
+    }
+
     /// Puts back, in front, the posts a view did not take.
     pub(super) fn restore_held(
         &mut self,
@@ -1383,6 +1557,9 @@ fn apply_one(
         ThreadOp::SetSession { thread, session } => {
             store::set_session(conn, thread, Some(*session))?;
         }
+        ThreadOp::SetUnread { thread, unread } => {
+            store::set_unread(conn, thread, *unread)?;
+        }
         ThreadOp::SetRoot {
             thread,
             text,
@@ -1390,8 +1567,9 @@ fn apply_one(
             mono,
             source,
             author,
+            recreate_if_lost,
         } => {
-            if !store::set_root(conn, thread, text, body)? {
+            if !store::set_root(conn, thread, text, body)? && *recreate_if_lost {
                 applied
                     .lost_roots
                     .push((mono.clone(), *source, author.clone(), body.clone()));
@@ -1404,6 +1582,16 @@ fn apply_one(
         } => {
             let mut sessions = sessions.clone();
             sessions.extend(store::delete_mono_rows(conn, mono)?);
+            if *delete_sessions {
+                // The hidden sessions behind the Mono's composers go with it.
+                for key in super::channel_ui::SLOT_KEYS {
+                    let setting = super::channel_ui::draft_setting(mono, key);
+                    if let Ok(Some(saved)) = db.setting(&setting) {
+                        sessions.extend(saved.parse::<i64>().ok());
+                        let _ = db.delete_setting(&setting);
+                    }
+                }
+            }
             sessions.sort_unstable();
             sessions.dedup();
             if *delete_sessions {

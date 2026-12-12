@@ -34,6 +34,8 @@ pub enum Route {
     NewHabit,
     ImportHabit,
     HabitReview(String),
+    /// A Threads Mono's thread (spec 10.3).
+    Thread(String),
 }
 impl Route {
     pub(super) fn key(&self) -> String {
@@ -45,6 +47,7 @@ impl Route {
             Self::NewHabit => "new-habit".into(),
             Self::ImportHabit => "import-habit".into(),
             Self::HabitReview(id) => format!("habit-review:{id}"),
+            Self::Thread(id) => format!("thread:{id}"),
         }
     }
 }
@@ -1191,6 +1194,8 @@ impl Monos {
                         cloud_label,
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        // A session opened from the list did not come from a thread.
+                        this.thread_ui.back_to_thread = None;
                         this.route = Some(Route::Session(id));
                         cx.notify();
                     }))
@@ -1369,21 +1374,39 @@ impl Monos {
                     .flex()
                     .flex_col()
                     .child(
-                        self.page_header(&title, cx).child(
-                            icon_button(
-                                "mono-open-session",
-                                "Open session in workspace",
-                                "external-link",
-                            )
-                            .on_click(
-                                cx.listener(move |this, _, w, cx| this.open_workspace(id, w, cx)),
+                        self.page_header(&title, cx)
+                            .when_some(self.thread_ui.back_to_thread.clone(), |header, thread| {
+                                header.child(
+                                    button("mono-back-to-thread", "Back to thread")
+                                        .debug_selector(|| "mono-back-to-thread".into())
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.thread_ui.back_to_thread = None;
+                                            this.route = Some(Route::Thread(thread.clone()));
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                            .child(
+                                icon_button(
+                                    "mono-open-session",
+                                    "Open session in workspace",
+                                    "external-link",
+                                )
+                                .on_click(
+                                    cx.listener(move |this, _, w, cx| {
+                                        this.open_workspace(id, w, cx)
+                                    }),
+                                ),
                             ),
-                        ),
                     )
                     .when_some(view, |d, view| {
                         d.child(div().flex_1().min_h_0().child(view))
                     })
                     .into_any_element()
+            }
+            Route::Thread(id) => {
+                let page = self.thread_page_entity(&mono.id, &id, cx);
+                div().size_full().child(page).into_any_element()
             }
             Route::Document(id) => {
                 let Some(document) = self

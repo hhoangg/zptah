@@ -843,3 +843,141 @@ fn held_posts_round_trip_through_the_saved_mono() {
     let none = serde_json::to_string(&crate::mono::Mono::default()).unwrap();
     assert!(!none.contains("heldPosts"), "an empty list is not written");
 }
+
+fn reply(thread: &str, row: usize, rank: f64, text: &str) -> crate::search::index::ReplyRow {
+    crate::search::index::ReplyRow {
+        thread_id: thread.into(),
+        row_ix: row,
+        rank,
+        text: text.into(),
+    }
+}
+
+#[test]
+fn root_search_combines_with_the_chip_and_from_filters() {
+    let conn = conn();
+    let mut rows = Vec::new();
+    for (id, source, status, unread) in [
+        ("a", ThreadSource::You, ThreadStatus::Running, false),
+        ("b", ThreadSource::Habit, ThreadStatus::Running, true),
+        ("c", ThreadSource::You, ThreadStatus::Done, true),
+    ] {
+        let mut t = thread("m", id, 1);
+        t.root_excerpt = "Deploy the release".into();
+        t.source = source;
+        t.status = status;
+        t.unread = unread;
+        insert(&conn, &t).unwrap();
+        rows.push(t);
+    }
+    let ids = |filter: ThreadFilter, text: &str| -> Vec<String> {
+        let mut ids: Vec<String> = search_roots(&conn, "m", text, &filter, 50)
+            .unwrap()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(ids(ThreadFilter::default(), "RELEASE"), vec!["a", "b", "c"]);
+    let running = ThreadFilter {
+        status: Some(ThreadStatus::Running),
+        ..Default::default()
+    };
+    assert_eq!(ids(running.clone(), "release"), vec!["a", "b"]);
+    let both = ThreadFilter {
+        source: Some(ThreadSource::You),
+        ..running
+    };
+    assert_eq!(ids(both, "release"), vec!["a"]);
+    let unread = ThreadFilter {
+        unread_only: true,
+        source: Some(ThreadSource::You),
+        ..Default::default()
+    };
+    assert_eq!(ids(unread.clone(), "release"), vec!["c"]);
+    // A short text takes the LIKE path with the same predicates.
+    assert_eq!(ids(unread, "de"), vec!["c"]);
+    assert_eq!(rows.len(), 3);
+}
+
+#[test]
+fn merged_hits_rank_by_bm25_then_activity_page_without_gaps_and_carry_the_reply_row() {
+    let conn = conn();
+    // Four threads with equal activity times: the id breaks the tie.
+    for (id, at) in [("a", 5), ("b", 5), ("c", 5), ("d", 9)] {
+        let mut t = thread("m", id, at);
+        t.root_excerpt = format!("root of {id}");
+        insert(&conn, &t).unwrap();
+    }
+    let roots = vec![("a".to_owned(), -1.0), ("d".to_owned(), -1.0)];
+    let replies = vec![
+        reply("b", 7, -3.0, "a long text with the zebra inside it"),
+        reply("b", 2, -3.0, "an earlier zebra"),
+        reply("c", 4, -1.0, "zebra again"),
+        reply("a", 9, -0.5, "weaker zebra"),
+        reply("ghost", 1, -9.0, "thread was deleted"),
+    ];
+    let filter = ThreadFilter::default();
+    let page = |skip, limit| {
+        merge_hits(
+            &conn,
+            "m",
+            "zebra",
+            &filter,
+            roots.clone(),
+            replies.clone(),
+            skip,
+            limit,
+        )
+        .unwrap()
+    };
+    let all = page(0, 10);
+    let order: Vec<&str> = all.hits.iter().map(|h| h.thread.id.as_str()).collect();
+    // b is the best rank; a, c, d tie at -1 and go by activity (d is newest) then id.
+    assert_eq!(order, vec!["b", "d", "a", "c"], "{order:?}");
+    assert_eq!(all.next, None);
+    let b = &all.hits[0];
+    let (line, row) = b.excerpt.clone().unwrap();
+    assert_eq!(row, 2, "the lowest row among equal ranks");
+    assert!(line.contains("zebra"), "{line}");
+    assert!(all.hits[1].excerpt.is_none(), "d matched only by its root");
+    assert_eq!(all.hits[2].excerpt.as_ref().map(|e| e.1), Some(9));
+    // Paging by two walks the same list with no gap or duplicate.
+    let first = page(0, 2);
+    assert_eq!(first.next, Some(2));
+    let second = page(first.next.unwrap(), 2);
+    assert_eq!(second.next, None);
+    let walked: Vec<&str> = first
+        .hits
+        .iter()
+        .chain(&second.hits)
+        .map(|h| h.thread.id.as_str())
+        .collect();
+    assert_eq!(walked, order);
+    // The filter drops threads that do not pass it.
+    let mut c = get(&conn, "c").unwrap().unwrap();
+    c.status = ThreadStatus::Failed;
+    delete(&conn, "c").unwrap();
+    insert(&conn, &c).unwrap();
+    let failed = ThreadFilter {
+        status: Some(ThreadStatus::Failed),
+        ..Default::default()
+    };
+    let only = merge_hits(&conn, "m", "zebra", &failed, roots, replies, 0, 10).unwrap();
+    assert_eq!(only.hits.len(), 1);
+    assert_eq!(only.hits[0].thread.id, "c");
+}
+
+#[test]
+fn a_reply_excerpt_is_one_line_around_the_match() {
+    let long = format!("{}needle\n{}", "x".repeat(200), "y".repeat(300));
+    let line = reply_excerpt(&long, "NEEDLE");
+    assert!(line.contains("needle") && !line.contains('\n'));
+    assert!(
+        line.starts_with('\u{2026}') && line.ends_with('\u{2026}'),
+        "{line}"
+    );
+    assert!(line.chars().count() < 200);
+    assert_eq!(reply_excerpt("short needle", "needle"), "short needle");
+}

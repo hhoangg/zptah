@@ -23,7 +23,7 @@ impl Store {
     /// Changes whenever a session's saved transcript changes, without reading
     /// any block content: the edit time, the stored size, and for indexed
     /// Monos the number and last sequence of their blocks.
-    fn shared_fingerprints(&self) -> Result<HashMap<String, String>, String> {
+    pub(in crate::store) fn shared_fingerprints(&self) -> Result<HashMap<String, String>, String> {
         let mut monos: HashMap<String, (i64, i64)> = HashMap::new();
         if has_table(&self.conn, "mono_blocks")? {
             let mut query = sql(self.conn.prepare(
@@ -62,7 +62,10 @@ impl Store {
 
     /// One session's searchable messages, built exactly as the direct scan
     /// rejoins fragment rows and caps each message.
-    fn shared_index_messages(&self, id: i64) -> Result<(Vec<Message>, bool), String> {
+    pub(in crate::store) fn shared_index_messages(
+        &self,
+        id: i64,
+    ) -> Result<(Vec<Message>, bool), String> {
         #[cfg(test)]
         {
             LOADS.with(|loads| loads.set(loads.get() + 1));
@@ -127,6 +130,7 @@ impl Store {
                 let doc = Doc {
                     fingerprint,
                     capped,
+                    ..Doc::default()
                 };
                 index.replace(&original, &doc, &messages)?;
                 docs.insert(original.clone(), doc);

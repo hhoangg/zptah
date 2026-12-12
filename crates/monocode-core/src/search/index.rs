@@ -13,7 +13,7 @@ use std::{
 };
 
 /// Bump when the schema or the indexed text derivation changes.
-const VERSION: u64 = 2;
+const VERSION: u64 = 3;
 
 /// Stored in `user_version`. It folds in the crate version so that a change to
 /// the transcript projection or `searchable_text` in a new release rebuilds
@@ -39,11 +39,25 @@ pub struct Message {
 }
 
 /// What the cache knows about one session.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Doc {
     pub fingerprint: String,
     /// Some message exceeded the per-message cap when it was indexed.
     pub capped: bool,
+    /// The Mono and thread a thread session belongs to (14.4); `None` for any other session. A
+    /// replace without them keeps the ones already stored.
+    pub mono_id: Option<String>,
+    pub thread_id: Option<String>,
+}
+
+/// One reply of a thread that matches a thread search.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReplyRow {
+    pub thread_id: String,
+    pub row_ix: usize,
+    /// `bm25`: lower is a better match (0 for a text too short for the trigram index).
+    pub rank: f64,
+    pub text: String,
 }
 
 pub struct Index {
@@ -153,8 +167,11 @@ impl Index {
                  CREATE TABLE docs(
                      session_id TEXT PRIMARY KEY,
                      fingerprint TEXT NOT NULL,
-                     capped INTEGER NOT NULL
+                     capped INTEGER NOT NULL,
+                     mono_id TEXT,
+                     thread_id TEXT
                  );
+                 CREATE INDEX docs_mono_idx ON docs(mono_id) WHERE mono_id IS NOT NULL;
                  CREATE TABLE rows(
                      id INTEGER PRIMARY KEY,
                      session_id TEXT NOT NULL,
@@ -192,13 +209,15 @@ impl Index {
     pub fn docs(&self) -> Result<HashMap<String, Doc>, String> {
         let mut query = sql(self
             .conn
-            .prepare("SELECT session_id, fingerprint, capped FROM docs"))?;
+            .prepare("SELECT session_id, fingerprint, capped, mono_id, thread_id FROM docs"))?;
         let rows = sql(query.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 Doc {
                     fingerprint: row.get(1)?,
                     capped: row.get(2)?,
+                    mono_id: row.get(3)?,
+                    thread_id: row.get(4)?,
                 },
             ))
         }))?;
@@ -225,9 +244,16 @@ impl Index {
                 ]))?;
             }
             sql(self.conn.execute(
-                "INSERT INTO docs(session_id,fingerprint,capped) VALUES(?1,?2,?3)
-                 ON CONFLICT(session_id) DO UPDATE SET fingerprint=?2, capped=?3",
-                params![session_id, doc.fingerprint, doc.capped],
+                "INSERT INTO docs(session_id,fingerprint,capped,mono_id,thread_id) VALUES(?1,?2,?3,?4,?5)
+                 ON CONFLICT(session_id) DO UPDATE SET fingerprint=?2, capped=?3,
+                     mono_id=COALESCE(?4, mono_id), thread_id=COALESCE(?5, thread_id)",
+                params![
+                    session_id,
+                    doc.fingerprint,
+                    doc.capped,
+                    doc.mono_id,
+                    doc.thread_id
+                ],
             ))?;
             Ok(())
         })();
@@ -284,6 +310,59 @@ impl Index {
             list.sort_unstable();
         }
         Ok(out)
+    }
+
+    /// The replies of one Mono's threads that contain `query`, best match first (then the lowest
+    /// row), at most `cap`. Case-insensitive. Only the thread sessions indexed with a Mono and a
+    /// thread id are searched.
+    pub fn thread_hits(
+        &self,
+        mono_id: &str,
+        query: &str,
+        cap: usize,
+    ) -> Result<Vec<ReplyRow>, String> {
+        let folded = fold(query);
+        let cap = i64::try_from(cap).unwrap_or(i64::MAX);
+        let read = |row: &rusqlite::Row| {
+            Ok(ReplyRow {
+                thread_id: row.get(0)?,
+                row_ix: row.get::<_, i64>(1)?.max(0) as usize,
+                rank: row.get(2)?,
+                text: row.get(3)?,
+            })
+        };
+        let rows: Vec<ReplyRow> = if can_prefilter(query) {
+            let mut statement = sql(self.conn.prepare(
+                "SELECT d.thread_id, r.row_ix, bm25(rows_fts), r.text
+                 FROM rows_fts JOIN rows r ON r.id=rows_fts.rowid
+                 JOIN docs d ON d.session_id=r.session_id
+                 WHERE rows_fts MATCH ?1 AND d.mono_id=?2 AND d.thread_id IS NOT NULL
+                 ORDER BY bm25(rows_fts), r.row_ix, d.thread_id LIMIT ?3",
+            ))?;
+            let found = sql(statement.query_map(params![phrase(&folded), mono_id, cap], read))?;
+            sql(found.collect())?
+        } else {
+            let like = format!(
+                "%{}%",
+                folded
+                    .replace('\\', "\\\\")
+                    .replace('%', "\\%")
+                    .replace('_', "\\_")
+            );
+            let mut statement = sql(self.conn.prepare(
+                "SELECT d.thread_id, r.row_ix, 0.0, r.text
+                 FROM rows r JOIN docs d ON d.session_id=r.session_id
+                 WHERE d.mono_id=?1 AND d.thread_id IS NOT NULL AND r.folded LIKE ?2 ESCAPE '\\'
+                 ORDER BY r.row_ix, d.thread_id LIMIT ?3",
+            ))?;
+            let found = sql(statement.query_map(params![mono_id, like, cap], read))?;
+            sql(found.collect())?
+        };
+        // The trigram index is a prefilter: keep only the rows that really contain the text.
+        Ok(rows
+            .into_iter()
+            .filter(|row| fold(&row.text).contains(&folded))
+            .collect())
     }
 
     pub fn text(&self, id: i64) -> Result<String, String> {

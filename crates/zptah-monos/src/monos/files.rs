@@ -309,6 +309,7 @@ impl Monos {
         // opened on this thread).
         self.stop_deleted_sessions(id, &sessions);
         self.forget_threads(id);
+        self.forget_thread_ui(id);
         self.push_thread_op(threads::ThreadOp::DeleteMono {
             mono: id.to_owned(),
             sessions: if single { Vec::new() } else { sessions },

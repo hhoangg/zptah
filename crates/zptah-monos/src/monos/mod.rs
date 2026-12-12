@@ -7,6 +7,7 @@ pub mod browser_ardia;
 pub mod browser_ui;
 pub mod cards;
 mod changes;
+pub mod channel;
 pub mod chief;
 pub mod chief_commands;
 pub mod chief_desktops_ui;
@@ -51,10 +52,13 @@ mod peer_queue;
 pub mod reset;
 pub mod scheduler;
 mod search;
+pub use search::SearchOpen;
+pub mod channel_ui;
 pub mod settings_pages;
 pub mod shell_access;
 #[cfg(all(target_os = "macos", not(any(test, feature = "test-support"))))]
 mod status;
+pub mod thread_page;
 pub mod threads;
 pub mod today_bridge;
 #[cfg(test)]
@@ -280,6 +284,8 @@ pub struct Monos {
     contributions_loading: HashSet<String>,
     pub overview_reveal: Option<crate::project_tabs::TabReveal<OverviewTab>>,
     pub route: Option<Route>,
+    /// The Threads surface: its channels, thread page, drafts and pins.
+    pub thread_ui: channel_ui::ThreadUi,
     pub settings: Option<SettingsSection>,
     settings_focus: gpui::FocusHandle,
     pub fields: HashMap<String, Entity<Input>>,
@@ -838,6 +844,7 @@ impl Monos {
             contributions_loading: HashSet::new(),
             overview_reveal: None,
             route: None,
+            thread_ui: Default::default(),
             settings: None,
             settings_focus: cx.focus_handle(),
             fields: HashMap::new(),
@@ -1304,8 +1311,18 @@ impl Monos {
                 if hide {
                     this.save(cx);
                 }
+                let mut unhide = false;
                 for (mono, sessions) in applied.deleted {
                     this.stop_deleted_sessions(&mono, &sessions);
+                    // The deleted sessions (the composers' hidden drafts too) leave the hidden list.
+                    let before = this.roster.hidden_sessions.len();
+                    this.roster
+                        .hidden_sessions
+                        .retain(|session| !sessions.contains(session));
+                    unhide |= this.roster.hidden_sessions.len() != before;
+                }
+                if unhide {
+                    this.save(cx);
                 }
                 // A run's report whose thread was deleted meanwhile gets a new root.
                 for (mono, source, author, body) in applied.lost_roots {
@@ -1429,6 +1446,12 @@ impl Monos {
             threads::OpenThread::Single => None,
         };
         let ops = self.threads.ops.clone();
+        let choice = match &open {
+            threads::OpenThread::Thread(thread) => self.threads.choices.remove(thread),
+            threads::OpenThread::Single => None,
+        };
+        // A Threads Mono's new sessions start from its clone defaults when no composer chose.
+        let defaults = (!single).then(|| mono.chat_defaults.clone()).flatten();
         let work = cx.background_executor().spawn(async move {
             let mut db = locked(&store)?;
             let delivered_of = |db: &monocode_core::store::Store, session: i64| {
@@ -1497,7 +1520,16 @@ impl Monos {
                         || row.root_excerpt.chars().take(60).collect(),
                         |f| f.title.clone(),
                     );
-                    let (summary, settings) = Self::create_chat_session(&db, &prefs, &title, None)?;
+                    let (summary, mut settings) = Self::create_chat_session(
+                        &db,
+                        &prefs,
+                        &title,
+                        choice.as_ref().map(|c| c.defaults()).or(defaults.clone()).as_ref(),
+                    )?;
+                    if let Some(choice) = &choice {
+                        settings.access = choice.access;
+                        db.configure_agent(summary.id, &summary.provider, &settings)?;
+                    }
                     // A report thread's first reply: the report goes first, with its run info and
                     // its cards, so the provider reads it as context (6).
                     if let Some((seed, cards)) = row.seed() {
@@ -1571,6 +1603,14 @@ impl Monos {
         let session = summary.id;
         let id = id.to_string();
         let fresh = self.threads.fresh.remove(key);
+        // A session made now was seeded with the row as the load read it: a report that row
+        // already holds must not be posted again from the held posts.
+        if !single
+            && settings.is_some()
+            && let Some(row) = &row
+        {
+            self.drop_seeded_posts(&id, row);
+        }
         if single && !self.roster.hidden_sessions.contains(&session) {
             self.roster.hidden_sessions.push(session);
         }
@@ -1593,6 +1633,7 @@ impl Monos {
         if let Some(mut row) = row.clone().filter(|_| !single) {
             if fresh.is_some() {
                 row.session_id = Some(session);
+                self.channel_insert(&row, cx);
                 self.push_thread_op(threads::ThreadOp::Insert(row.clone()));
                 let counts = self.threads.counts.entry(id.clone()).or_default();
                 threads::shift(counts, row.status, row.unread, true);
@@ -1618,6 +1659,7 @@ impl Monos {
             },
             live_row.as_ref().filter(|_| fresh.is_none()),
             single.then_some(seen),
+            cx,
         );
         let context = self.thread_context(&id, session);
         let kind = Kind::parse(&summary.provider);
@@ -1970,7 +2012,7 @@ impl Monos {
             ),
         };
         let thread = self.route_event(to, event, &text, cx)?;
-        self.thread_routed(to, thread.as_deref());
+        self.thread_routed(to, thread.as_deref(), cx);
         let mono = self.roster.get_mut(to)?;
         mono.peer_inbox.push(mono::peers::PeerMessage {
             message_id: message_id.clone(),
@@ -2041,7 +2083,7 @@ impl Monos {
     ) -> Option<String> {
         let thread = self.route_event(id, event, &text, cx)?;
         if internal {
-            self.thread_routed(id, thread.as_deref());
+            self.thread_routed(id, thread.as_deref(), cx);
         }
         self.enqueue_in(id, thread, message_id, text, attachments, internal, cx)
     }
@@ -2377,6 +2419,9 @@ impl Monos {
             self.save_open_file(cx);
             self.pause_changes(cx);
             self.route = None;
+            // A thread page and its "Back to thread" belong to the Mono they were opened in.
+            self.thread_ui.page = None;
+            self.thread_ui.back_to_thread = None;
             self.details.update(cx, |details, cx| details.reset(cx));
             self.fields.retain(|k, _| k.starts_with("file:"));
             self.files = None;
@@ -2415,6 +2460,15 @@ impl Monos {
             self.picker = None;
             self.save(cx);
         }
+    }
+    /// Escape on the thread page of the Mono view closes it (10.3). The settings modal and the
+    /// other overlays take the key first (`dismiss_settings`).
+    pub fn dismiss_thread(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.settings.is_some() || self.open_thread_id().is_none() {
+            return false;
+        }
+        self.close_thread_page(cx);
+        true
     }
     pub fn dismiss_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.picker.take().is_some() || self.menu.take().is_some() {
@@ -3031,6 +3085,20 @@ impl gpui::Render for Monos {
             return div().into_any_element();
         };
         self.ensure_changes_summary(&mono, cx);
+        if self
+            .roster
+            .monos
+            .iter()
+            .any(|m| m.chat_type == ChatType::Threads)
+        {
+            let this = cx.entity();
+            cx.defer(move |cx| {
+                this.update(cx, |this, cx| {
+                    this.apply_pending_thread_route(cx);
+                    this.sync_shown_threads(cx);
+                })
+            });
+        }
         let bg = self
             .backgrounds
             .entry(mono.id.clone())
@@ -3078,7 +3146,14 @@ impl gpui::Render for Monos {
                             .map(|view| view.update(cx, |v, cx| v.mono_attention(window, cx))),
                     )
                     .map(|d| {
-                        if self.floating_shows(&mono.id, cx) {
+                        if mono.chat_type == ChatType::Threads {
+                            d.child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .child(self.channel_panel(&mono.id, cx)),
+                            )
+                        } else if self.floating_shows(&mono.id, cx) {
                             d.child(self.floating_placeholder(&mono, cx))
                         } else if let Some(chat) = self.chat() {
                             d.child(div().flex_1().min_h_0().child(chat))
