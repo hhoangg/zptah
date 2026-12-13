@@ -267,6 +267,8 @@ struct Shell {
     /// The first N follow attempts end without the exit marker.
     follow_drops: Mutex<usize>,
     fail_tag: Mutex<Option<(String, String)>>,
+    /// Runs inside a `phase:approve` call (a test holds the delivery in flight here).
+    approve_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// What the devcontainer lookup answers: `config`, `none` or `missing`.
     devcontainer: Mutex<String>,
     /// Makes the "outer sandbox" the local disk for archive scripts: HOME and the real folder
@@ -291,6 +293,7 @@ impl Shell {
             up_exit: Mutex::new("0".into()),
             follow_drops: Mutex::new(0),
             fail_tag: Mutex::new(None),
+            approve_hook: Mutex::new(None),
             devcontainer: Mutex::new("config".into()),
             local: Mutex::new(None),
         })
@@ -341,6 +344,12 @@ impl SandboxShell for Shell {
         };
         let tag = call.tag();
         self.calls.lock().unwrap().push(call);
+        if tag == "phase:approve" {
+            let hook = self.approve_hook.lock().unwrap().clone();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
         let failing = self.fail_tag.lock().unwrap().clone();
         if let Some((fail_tag, stderr)) = failing {
             if fail_tag == tag {
@@ -6124,5 +6133,181 @@ fn the_clone_phase_passes_the_cache_timeout() {
             super::docker_start::CREDENTIAL_CACHE_SECONDS
         )),
         "the clone phase has no CACHE_TIMEOUT"
+    );
+}
+
+/// A started sandbox session whose tunnel answers and whose last delivery is old.
+fn stale_credential_fx() -> (Fx, i64, super::backend::CloudRef) {
+    let (fx, id, name) = started();
+    *fx.host.connected.lock().unwrap() = true;
+    fx.store
+        .lock()
+        .unwrap()
+        .save_setting(&format!("sandbox-credential-at:{name}"), "1")
+        .unwrap();
+    fx.reset();
+    (fx, id, super::backend::CloudRef::sandbox(&name))
+}
+
+#[test]
+fn refreshing_the_credential_runs_no_ssh_after_a_user_stop_or_a_followed_stop() {
+    let (fx, id, cloud) = stale_credential_fx();
+    fx.svc.note_user_stopped(&cloud, true);
+    assert_eq!(fx.svc.refresh_sandbox_credential(id), Ok(false));
+    assert!(fx.shell.calls().is_empty());
+    fx.svc.note_user_stopped(&cloud, false);
+    // A stop in flight in this process (the flag is set before the backend call, and the
+    // accepted stop is followed from then on).
+    fx.svc
+        .note_stop_accepted(&cloud, super::stopping::Connection::NoneOpen);
+    assert_eq!(fx.svc.refresh_sandbox_credential(id), Ok(false));
+    assert!(fx.shell.calls().is_empty());
+    fx.svc.forget_stop(&cloud);
+    assert_eq!(fx.svc.refresh_sandbox_credential(id), Ok(true));
+}
+
+#[test]
+fn refreshing_the_credential_runs_no_ssh_unless_the_listing_says_running() {
+    for state in ["stopped", "stopping", "starting"] {
+        let (fx, id, _) = stale_credential_fx();
+        fx.sbx.set_state(&sandbox_id(&fx), state);
+        assert_eq!(fx.svc.refresh_sandbox_credential(id), Ok(false), "{state}");
+        assert!(fx.shell.calls().is_empty(), "{state}");
+    }
+}
+
+#[test]
+fn a_failed_credential_delivery_backs_off_for_a_minute() {
+    let (fx, id, _) = stale_credential_fx();
+    fx.shell.fail("phase:approve", "boom");
+    assert!(fx.svc.refresh_sandbox_credential(id).is_err());
+    assert_eq!(fx.shell.tags(), ["phase:approve"]);
+    // Within a minute: no ssh at all.
+    assert_eq!(fx.svc.refresh_sandbox_credential(id), Ok(false));
+    assert_eq!(fx.shell.tags(), ["phase:approve"]);
+    // After a minute it tries again.
+    for _ in 0..70 {
+        fx.svc.now();
+    }
+    assert!(fx.svc.refresh_sandbox_credential(id).is_err());
+    assert_eq!(fx.shell.tags(), ["phase:approve", "phase:approve"]);
+}
+
+#[test]
+fn a_second_credential_refresh_while_one_is_in_flight_runs_nothing() {
+    let (fx, id, _) = stale_credential_fx();
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let entered_tx = Mutex::new(entered_tx);
+    let release_rx = Mutex::new(release_rx);
+    *fx.shell.approve_hook.lock().unwrap() = Some(Arc::new(move || {
+        entered_tx.lock().unwrap().send(()).unwrap();
+        release_rx
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the first delivery was never released");
+    }));
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| fx.svc.refresh_sandbox_credential(id));
+        entered_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the first delivery never started");
+        assert_eq!(fx.svc.refresh_sandbox_credential(id), Ok(false));
+        assert_eq!(fx.shell.tags(), ["phase:approve"]);
+        release_tx.send(()).unwrap();
+        assert_eq!(first.join().unwrap(), Ok(true));
+    });
+    assert_eq!(fx.shell.tags(), ["phase:approve", "gitconfig"]);
+}
+
+#[test]
+fn a_failed_git_config_saves_no_mark_and_runs_again_on_the_next_refresh() {
+    let (fx, id, cloud) = stale_credential_fx();
+    let mark = format!("sandbox-git-config-v2:{}", cloud.name);
+    fx.shell.fail("gitconfig", "config boom");
+    let error = fx.svc.refresh_sandbox_credential(id).unwrap_err();
+    assert!(
+        error.starts_with("Could not update the sandbox's git config:"),
+        "{error}"
+    );
+    assert_eq!(fx.shell.tags(), ["phase:approve", "gitconfig"]);
+    assert!(fx.store.lock().unwrap().setting(&mark).unwrap().is_none());
+    // The next eligible refresh (old delivery again) runs the config script again.
+    *fx.shell.fail_tag.lock().unwrap() = None;
+    fx.store
+        .lock()
+        .unwrap()
+        .save_setting(&format!("sandbox-credential-at:{}", cloud.name), "1")
+        .unwrap();
+    fx.reset();
+    assert_eq!(fx.svc.refresh_sandbox_credential(id), Ok(true));
+    assert_eq!(fx.shell.tags(), ["phase:approve", "gitconfig"]);
+    assert!(fx.store.lock().unwrap().setting(&mark).unwrap().is_some());
+}
+
+#[test]
+fn a_connected_reconnect_words_a_git_config_failure_as_such() {
+    let (fx, id, _) = stale_credential_fx();
+    fx.shell.fail("gitconfig", "config boom");
+    let (result, lines) = fx.reconnect(id);
+    result.unwrap();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("Could not update the sandbox's git config:")),
+        "{lines:?}"
+    );
+    assert!(!lines
+        .iter()
+        .any(|l| l.contains("refresh the Git credential")));
+}
+
+#[test]
+fn a_fresh_credential_costs_no_sbx_call_on_a_refresh() {
+    let (fx, id, cloud) = stale_credential_fx();
+    fx.store
+        .lock()
+        .unwrap()
+        .save_setting(
+            &format!("sandbox-credential-at:{}", cloud.name),
+            &fx.svc.now().to_string(),
+        )
+        .unwrap();
+    fx.reset();
+    assert_eq!(fx.svc.refresh_sandbox_credential(id), Ok(false));
+    assert!(fx.sbx.calls().is_empty(), "{:?}", fx.sbx.calls());
+    assert!(fx.shell.calls().is_empty());
+}
+
+#[test]
+fn a_settled_still_running_verdict_does_not_block_the_refresh() {
+    let (fx, id, cloud) = stale_credential_fx();
+    fx.svc
+        .note_stop_accepted(&cloud, super::stopping::Connection::NoneOpen);
+    {
+        fx.svc
+            .stops
+            .lock()
+            .unwrap()
+            .settle_still_running(&cloud.key());
+    }
+    assert!(!fx.svc.stop_followed(&cloud));
+    assert_eq!(fx.svc.refresh_sandbox_credential(id), Ok(true));
+}
+
+#[test]
+fn an_explicit_reconnect_delivers_despite_a_user_stop_and_a_recent_failure() {
+    let (fx, id, cloud) = stale_credential_fx();
+    fx.shell.fail("phase:approve", "boom");
+    assert!(fx.svc.refresh_sandbox_credential(id).is_err());
+    *fx.shell.fail_tag.lock().unwrap() = None;
+    fx.svc.note_user_stopped(&cloud, true);
+    fx.reset();
+    let (result, lines) = fx.reconnect(id);
+    result.unwrap();
+    assert!(
+        fx.shell.tags().contains(&"phase:approve".to_string()),
+        "{lines:?}"
     );
 }

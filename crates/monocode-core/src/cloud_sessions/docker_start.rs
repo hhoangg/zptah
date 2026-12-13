@@ -106,16 +106,22 @@
 //! * The socket is reachable only by the outer sandbox user's uid: with
 //!   `updateRemoteUserUID` off and a different container uid, the container can not use it.
 //! * The Git credential cache keeps a token for [`CREDENTIAL_CACHE_SECONDS`] (20 days);
-//!   [`CloudSessions::deliver_git_credential`] puts it back (reconnect, and a send typed in
-//!   the session while its tunnel answers, see `CloudSessions::refresh_sandbox_credential`).
+//!   [`CloudSessions::deliver_git_credential`] puts it back (reconnect, and a prompt dispatched
+//!   to the session while its tunnel answers, see `CloudSessions::refresh_sandbox_credential`).
 //!   Every cache helper that can `store` carries the same `--timeout`, or git's default
 //!   900 s would replace the entry after any clone, fetch or push.
 //!
 //! Background code never runs ssh into a sandbox (that resumes and bills it): only
-//! `run_start` and `rebuild_start` (user actions) do, plus the credential refresh of a send
-//! (`CloudSessions::refresh_sandbox_credential`), which first needs the sandbox's live tunnel
-//! to answer, so it never wakes a stopped one. `inspect` is the only read they use
-//! before ssh.
+//! `run_start` and `rebuild_start` (user actions) do, plus the credential refresh
+//! (`CloudSessions::refresh_sandbox_credential`). That refresh runs when a prompt (any turn,
+//! a user's or an automated one such as a Mono workflow, an automatic resume or a follow-up) is
+//! dispatched to the Host of a session whose tunnel answers, so a turn is about to use the
+//! running sandbox anyway. It runs ssh only after the read-only listing says Running and no
+//! user or in-flight stop is recorded, so it does not resume a stopped sandbox, except in one
+//! window: a stop by TTL or an outside tool between the listing read and the ssh is not
+//! recorded anywhere. It is throttled
+//! (5 minutes), single-flight, and backs off for a minute after a failure. `inspect` is the
+//! only read they use before ssh.
 use super::backend::docker::{
     AccountResolver, DockerBackend, SandboxShell, ShellOutput, SHELL_ABORTED,
 };
