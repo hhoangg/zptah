@@ -9,7 +9,7 @@ required = ["original"]
 
 [args.target]
 type = "string"
-pattern = '(?:https?://)?[A-Za-z0-9][^\s\x00-\x1f/?#@]{0,252}(?:/[^\s\x00-\x1f?#]{0,300})?'
+pattern = '(?:https?://)?[A-Za-z0-9][^\s\x00-\x1f/?#@]*(?:/[^\s\x00-\x1f?#]*)?'
 description = "The page to look up, such as example.com/docs or https://example.com/. The address is sent to archive.org, so it has no query string, fragment or user name"
 
 [public]
