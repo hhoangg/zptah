@@ -1925,8 +1925,10 @@ impl Monos {
             };
             if let Some(profile) = wanted
                 && now.account != profile.id
+                && !view.update(cx, |v, cx| v.mono_pick_account(profile, cx))
             {
-                view.update(cx, |v, cx| v.mono_pick_account(profile, cx));
+                // Not ready to change account now: asked again at its next change.
+                return false;
             }
         }
         true
@@ -1972,6 +1974,16 @@ impl Monos {
         }
         let now = runs_on(view.read(cx));
         let resolved_effort = self.threads_effort(mono);
+        // The draft's account as a choice (an account pick): `None` when it is what a Mono that
+        // names none resolves to (the folder's choice, else the default account).
+        let resolved = crate::accounts::get(cx).map(|center| {
+            center
+                .read(cx)
+                .selected(Kind::from_id(&now.provider), &view.read(cx).summary.cwd)
+                .id
+        });
+        let pinned_account =
+            (resolved.as_deref() != Some(now.account.as_str())).then(|| now.account.clone());
         let Some(row) = self.roster.get_mut(mono) else {
             return;
         };
@@ -1987,9 +1999,11 @@ impl Monos {
                 next.harness = Some(now.provider.clone());
                 next.model = now.model.clone();
                 if moved {
-                    // The effort and account that belonged to the old harness.
+                    // The effort and account that belonged to the old harness. A model pick
+                    // is not an account choice: the draft's account may be stale, and pinning
+                    // it would freeze it for every new thread. The Mono resolves it again.
                     next.effort = now.effort.clone();
-                    next.account = Some(now.account.clone());
+                    next.account = None;
                 } else {
                     same_harness_pick = true;
                     next.effort = kept_effort.clone();
@@ -1998,15 +2012,7 @@ impl Monos {
             Choice::Effort => next.effort = now.effort.clone(),
             Choice::Access => next.access = Some(now.access),
             Choice::Account => {
-                // The draft following the account a Mono that names none resolves to is not a
-                // choice: the Mono keeps resolving it.
-                let resolved = crate::accounts::get(cx).map(|center| {
-                    center
-                        .read(cx)
-                        .selected(Kind::from_id(&now.provider), &view.read(cx).summary.cwd)
-                        .id
-                });
-                if before.account.is_some() || resolved.as_deref() != Some(now.account.as_str()) {
+                if before.account.is_some() || pinned_account.is_some() {
                     next.account = Some(now.account.clone());
                 }
             }

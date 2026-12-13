@@ -1775,3 +1775,49 @@ fn an_account_picked_in_the_channel_composer_is_the_monos_and_its_threads(cx: &m
     let (_, thread) = nth(&s, &mono, 0, cx);
     assert_eq!(account_of(&thread, cx), other);
 }
+
+#[gpui::test]
+fn a_model_picked_in_the_channel_composer_does_not_pin_a_stale_default_account(
+    cx: &mut TestAppContext,
+) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    let channel = draft(&s, &mono, Slot::MainChannel, cx);
+    assert_eq!(account_of(&channel, cx), "default");
+    // The folder's choice changes without the composer being told (it shows `default`).
+    let chosen = select_for_home(&s, "Home pick", cx);
+    assert!(defaults_of(&s, &mono, cx).is_none_or(|d| d.account.is_none()));
+    channel.update(cx, |v, cx| {
+        v.mono_config(Kind::Codex, Some("model-x".into()), Default::default(), cx)
+            .unwrap();
+    });
+    cx.run_until_parked();
+    let defaults = defaults_of(&s, &mono, cx).unwrap();
+    assert_eq!(defaults.model.as_deref(), Some("model-x"));
+    assert_eq!(defaults.account, None, "the stale account is not pinned");
+    send_from_channel(&s, &mono, "hello", cx);
+    let (_, thread) = nth(&s, &mono, 0, cx);
+    assert_eq!(account_of(&thread, cx), chosen);
+}
+
+#[gpui::test]
+fn the_channel_composer_follows_a_change_of_the_folders_account(cx: &mut TestAppContext) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    let channel = draft(&s, &mono, Slot::MainChannel, cx);
+    let other = add_codex(&s, "Other", cx);
+    s.window
+        .update(cx, |_, _, cx| {
+            crate::accounts::get(cx).unwrap().update(cx, |center, cx| {
+                center
+                    .book
+                    .select(Kind::Codex, &crate::monos::chief::home_dir(), &other)
+                    .unwrap();
+                cx.notify();
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(account_of(&channel, cx), other);
+    assert!(defaults_of(&s, &mono, cx).is_none_or(|d| d.account.is_none()));
+}

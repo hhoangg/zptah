@@ -2415,6 +2415,7 @@ impl TranscriptView {
                     .relative()
                     .top(px(rise))
                     .w_full()
+                    .debug_selector(|| "mono-pending-column".into())
                     .max_w(px(COLUMN))
                     .min_w_0()
                     .pl(px(56.))

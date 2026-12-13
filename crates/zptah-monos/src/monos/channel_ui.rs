@@ -846,6 +846,25 @@ impl Monos {
                 }
             }));
         }
+        // The account a Mono that names none resolves to follows the folder's choice and the
+        // default account: the channel composer shows the one a new thread will use.
+        if threads
+            && key.1.is_channel()
+            && let Some(center) = crate::accounts::get(cx)
+        {
+            let channel_key = key.clone();
+            subs.push(cx.observe(&center, move |this, _, cx| {
+                let Some(view) = this.thread_ui.drafts.get(&channel_key).cloned() else {
+                    return;
+                };
+                let defaults = this
+                    .roster
+                    .get(&channel_key.0)
+                    .and_then(|m| m.chat_defaults.clone())
+                    .unwrap_or_default();
+                this.apply_defaults_to_draft(&view, &defaults, cx);
+            }));
+        }
         self.thread_ui.draft_subs.insert(key.clone(), subs);
         self.thread_ui.drafts.insert(key, view);
         self.changed(cx);
