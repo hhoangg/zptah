@@ -1147,3 +1147,29 @@ fn the_context_block_carries_the_board_after_the_checkpoint() {
     assert!(with.find("</checkpoint>").unwrap() < with.find("<board>").unwrap());
     assert!(with.find("</board>").unwrap() < with.find("</monocode_context>").unwrap());
 }
+
+#[test]
+fn recall_search_is_an_app_action_for_monos_only() {
+    assert!(bridge::HELP.contains("recall.search {query,since?,project?,limit?}"));
+    assert!(api::validate(
+        "recall.search",
+        &serde_json::json!({"query": "deploy", "limit": 5, "since": "2026-01-01", "project": "/p"})
+    )
+    .is_ok());
+    assert!(api::validate(
+        "recall.search",
+        &serde_json::json!({"query": "x", "kinds": "user"})
+    )
+    .is_err());
+    assert!(api::validate("recall.search", &serde_json::json!({"query": 3})).is_err());
+    assert!(crate::app_access::validate_operator(
+        "recall.search",
+        &serde_json::json!({"query": "x"})
+    )
+    .is_err());
+    let rules = instructions(
+        &Roster::default().create(vec!["/p".into()]).clone(),
+        std::path::Path::new("/bin/app"),
+    );
+    assert!(rules.contains("recall.search"), "{rules}");
+}
