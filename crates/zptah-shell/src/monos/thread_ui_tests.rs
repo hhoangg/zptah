@@ -863,3 +863,47 @@ fn a_thread_page_with_replies_keeps_a_single_chats_gap_above_its_composer(cx: &m
     let gap = f32::from(composer.top() - name.bottom());
     assert!(gap >= crate::transcript::BOTTOM_INSET - 1., "gap {gap}");
 }
+
+#[gpui::test]
+fn hovering_a_post_with_replies_reveals_its_last_reply_and_chevron_without_a_paint_panic(
+    cx: &mut TestAppContext,
+) {
+    // The row's "Last reply" and chevron are hidden until the post is hovered. They used to be
+    // `display: none`, which prepaint (the hover state of the last mouse event) and paint (the hit
+    // test of the frame) can read differently: a child was painted that was never prepainted
+    // ("must call prepaint before paint"). Now they are invisible and take their place.
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    seed_rows(&s, &mono, 2, |n, t| {
+        if n == 1 {
+            t.reply_count = 3;
+            t.status = ThreadStatus::Running;
+        }
+    });
+    reload(&s, &mono, cx);
+    panel(&s, &mono, cx);
+    let visual = &mut VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    // Their selectors are inside the hidden wrappers: painted only when the wrapper is visible.
+    let revealed = |visual: &mut VisualTestContext| {
+        (
+            visual.debug_bounds("thread-row-last-reply").is_some(),
+            visual.debug_bounds("thread-row-chevron").is_some(),
+        )
+    };
+    visual.simulate_mouse_move(gpui::point(px(2.), px(2.)), None, Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert_eq!(revealed(visual), (false, false), "hidden at rest");
+    let row = bounds_of(visual, "thread-row-t0001");
+    visual.simulate_mouse_move(row.center(), None, Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    visual.run_until_parked();
+    assert_eq!(revealed(visual), (true, true), "shown while hovered");
+    visual.simulate_mouse_move(gpui::point(px(2.), px(2.)), None, Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    visual.run_until_parked();
+    assert_eq!(revealed(visual), (false, false), "hidden again");
+}
