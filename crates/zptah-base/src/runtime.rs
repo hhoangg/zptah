@@ -21,6 +21,7 @@ mod handoff;
 #[cfg(all(test, unix))]
 mod handoff_tests;
 mod persistence;
+mod prompt_steps;
 pub mod remote;
 mod visual_discovery;
 #[cfg(all(test, unix))]
@@ -883,72 +884,13 @@ fn run_turn_summarizing(
             });
             checkpoint = Some((cwd.to_owned(), id));
         }
-        let mut prompt =
-            provider::prepare_prompt(kind, &prompt, cwd, &settings.attachments, &settings.account)?;
-        if !raw_native_command && prompt.contains("@note:") {
-            let notes = locked(&store)?.notes()?;
-            for note in notes {
-                let token = format!("@note:{}", note.id);
-                if prompt
-                    .lines()
-                    .filter(|line| !line.trim_start().starts_with('>'))
-                    .flat_map(str::split_whitespace)
-                    .any(|word| word.trim_end_matches([',', '.', ';']) == token)
-                {
-                    prompt = format!(
-                        "Referenced note: {}\n<note>\n{}\n</note>\n\n{prompt}",
-                        note.title,
-                        monocode_core::response::limit(&note.body, 64_000)
-                    );
-                }
-            }
-        }
-        if !raw_native_command && settings.orchestrator {
-            prompt = format!(
-                "{}\n\nUser request:\n{prompt}",
-                monocode_core::orchestration::INSTRUCTIONS
-            );
-        }
-        if !raw_native_command && settings.operator_enabled {
-            let cli = std::env::current_exe().map_err(|e| e.to_string())?;
-            prompt = format!(
-                "You have zptah app access for this project. Use the CLI: {} app ACTION --json JSON. Supported actions: models.list {{}}, sessions.list {{}}, sessions.read {{sessionId}}, sessions.start {{prompt,harness?,model?,title?,draft?,reveal?,target?}} (target {{kind:\"codespace\"|\"sandbox\",instance?:\"new\"|\"<name>\"|{{session:<sessionId>}},...options}} runs a Claude session in a cloud instance of this project: a GitHub codespace or a Docker Sandbox; check both with cloud.status; instance defaults to \"new\"; options apply only to a new instance: codespace takes branch? and machine?, sandbox takes branch?, cpus?, memory? and ttl?; a name or {{session:<sessionId>}} reuses an existing instance: an existing sandbox returns a ready session at once (the project must already have a session on it) and the first send wakes it if it is stopped, while an existing codespace returns a pending start like a new one; creating or connecting can take minutes: on a timeout repeat the same call with --request-id <the requestId in the reply>), sessions.list/read also return target ({{kind:\"local\"}} or {{kind,instance,state}}) and, for cloud sessions, cloudState, sessions.send/draft {{sessionId,prompt}} (a send to a session on a stopped instance wakes it and asks you to retry in a minute with a new request ID), sessions.stop {{sessionId}}, sessions.pullEvidence {{sessionId,path?,taskId?}} (copies a cloud session's files from its codespace or sandbox .evidence/ folder to this machine and returns their paths; taskId also appends them as file:// URLs to that Today task's note), folders.list {{}}, folders.move {{sessionId,folderId?,newFolderName?}}, notes.list {{}}, notes.read {{id}}, notes.write {{id?,title,body}}, worktrees.list {{}}, cloud.list {{kind?}}, cloud.status {{kind?}} (without kind they cover the backends this project uses or has set up, and say how to enable one when there are none), cloud.create {{kind:\"codespace\",branch?,machine?,displayName?}}, cloud.stop {{sessionId | kind+instance}}, cloud.resume {{sessionId | kind+instance}}, terminals.list {{}} and terminals.read {{id,lines?}} (read-only: the terminals open in this project or your worktree, secrets masked; only a Mono opens or drives terminals). Scope is this thread's project. App credentials are in the environment; never print them. Respect the user’s request and selected access policy.\n\n{prompt}",
-                shlex_quote(&cli.to_string_lossy())
-            );
-        }
-        // A plain local session (no Operator, no Mono) can still read the project's terminals.
-        if !raw_native_command
-            && !settings.operator_enabled
-            && settings.mono.is_none()
-            && !summary.cwd.starts_with("remote://")
-        {
-            let cli = std::env::current_exe().map_err(|e| e.to_string())?;
-            prompt = format!(
-                "{}\n\n{prompt}",
-                terminals_read_preamble(&shlex_quote(&cli.to_string_lossy()))
-            );
-        }
-        if !raw_native_command
-            && settings.mono.is_none()
-            && let Some(task) = {
-                let guard = locked(&store)?;
-                // A failed lookup only skips the preamble; it must not fail the turn.
-                guard
-                    .today_session_task(summary.id)
-                    .and_then(|linked| linked.map(|id| guard.today_task(&id)).transpose())
-                    .unwrap_or_else(|problem| {
-                        eprintln!("Could not look up the linked Today task: {problem}");
-                        None
-                    })
-                    .flatten()
-            }
-        {
-            let cli = std::env::current_exe().map_err(|e| e.to_string())?;
-            prompt = format!(
-                "{}\n\n{prompt}",
-                today_task_preamble(&task.key, &task.title, &shlex_quote(&cli.to_string_lossy()))
-            );
-        }
+        let steps = prompt_steps::PromptSteps {
+            kind,
+            store: &store,
+            summary: &summary,
+            settings: &settings,
+            raw_native_command,
+        };
         // Every foreground session receives an independent visual capability.
         // This happens after configuration was persisted, and Settings' env is
         // transport-only, so credentials never enter saved conversation settings.
@@ -957,22 +899,19 @@ fn run_turn_summarizing(
         } else {
             None
         };
-        if let Some(visual_bridge) = &visual_bridge {
-            let executable = std::env::current_exe().map_err(|e| e.to_string())?;
-            settings
-                .environment
-                .extend(visual_bridge.environment(&executable));
-            visual_introduction = visual_discovery::Discovery::prepare(
-                &*locked(&store)?,
-                summary.id,
-                kind,
-                &settings.account.id,
-                provider_id.as_deref(),
-                &executable,
-            )?;
-            if let Some(discovery) = &visual_introduction {
-                prompt = discovery.prepend(prompt);
-            }
+        let visual_executable = if visual_bridge.is_some() {
+            Some(std::env::current_exe().map_err(|e| e.to_string())?)
+        } else {
+            None
+        };
+        let (prompt, introduction) = steps.apply(
+            &prompt,
+            provider_id.as_deref(),
+            visual_executable.as_deref(),
+        )?;
+        visual_introduction = introduction;
+        if let (Some(bridge), Some(executable)) = (&visual_bridge, &visual_executable) {
+            settings.environment.extend(bridge.environment(executable));
         }
         goal_run = provider::runs_goal(kind, provider_id.as_deref(), &settings);
         resumed = settings
@@ -996,7 +935,13 @@ fn run_turn_summarizing(
         let mut tool_rows = std::collections::HashMap::new();
         let streamed = std::cell::Cell::new(false);
         // The controls outlive the first attempt, so a retried turn is as answerable as the first.
-        let (relay, first_attempt) = control_relay::ControlRelay::start(controls);
+        // Only a turn that resumed a session can be retried, so only it needs a relay.
+        let (relay, first_attempt) = if resumed.is_some() {
+            let (relay, first) = control_relay::ControlRelay::start(controls);
+            (Some(relay), first)
+        } else {
+            (None, controls)
+        };
         let mut next_controls = Some(first_attempt);
         let mut retried = false;
         let result = loop {
@@ -1005,7 +950,13 @@ fn run_turn_summarizing(
                 provider::run_with_controls(
                     request.clone(),
                     cancel.clone(),
-                    Some(next_controls.take().unwrap_or_else(|| relay.next_attempt())),
+                    Some(next_controls.take().unwrap_or_else(|| {
+                        relay.as_ref().map_or_else(
+                            // Unreachable: a turn is retried only when it has a relay.
+                            || std::sync::mpsc::channel().1,
+                            control_relay::ControlRelay::next_attempt,
+                        )
+                    })),
                     |events| {
                         // Cancellation freezes the transcript, even while the native
                         // provider drains its interrupt acknowledgement.
@@ -1402,10 +1353,27 @@ fn run_turn_summarizing(
                 let mut told: Vec<Row> = transcript.rows[..start].to_vec();
                 told.push(transcript.rows[at].clone());
                 let brief = monocode_core::mono::compaction::brief(&told);
-                request.prompt = format!(
+                // The first attempt's prompt went through attachments, skills, mentions, notes and
+                // the preambles after its head: the fresh session's gets the same, and its own
+                // visual introduction (it is a new session that has not had one).
+                let head = format!(
                     "{fresh_intro}\n\n{brief}\n\n{}",
                     retry_body.as_deref().unwrap_or(&user_request)
                 );
+                let (rebuilt, introduction) = prompt_steps::PromptSteps {
+                    kind,
+                    store: &store,
+                    summary: &summary,
+                    settings: &request.settings,
+                    raw_native_command,
+                }
+                .apply(&head, None, visual_executable.as_deref())?;
+                request.prompt = rebuilt;
+                visual_introduction = introduction;
+                // The receipt holds what the fresh session was told, not what the lost one was.
+                if let Some((hash, _)) = &mut mono_fingerprint {
+                    *hash = monocode_core::mono::files::content_hash(&fresh_intro);
+                }
                 publish(
                     &tx,
                     &cancel,

@@ -265,16 +265,19 @@ fn mcp_confirmation(request: &Value) -> Option<(String, Value)> {
     Some((title, content.into()))
 }
 
-/// Whether a failed `thread/resume` says Codex has no such thread: the two errors it answers
-/// with (`thread not found: <id>` and `no rollout found for thread id <id>`). Any other error that
-/// merely mentions a thread (a tool, a config problem) is a real failure.
-// NOTE: "thread not found" is the string the repo fixtures use; "no rollout found for thread id"
-// is from memory of Codex and is not verified against the Codex source.
+/// Whether a failed `thread/resume` says Codex has no such thread. The strings are the ones in
+/// the Codex binary itself (found with `strings` on codex-darwin-arm64): `thread not found: `,
+/// `no rollout found for thread id ` and `no rollout found for conversation id `. A JSON-RPC error
+/// may carry a prefix before them, so they are matched anywhere in the message. Any other error
+/// that merely mentions a thread (a tool, a config problem) is a real failure.
 pub(super) fn recoverable_codex_resume(error: &str) -> bool {
-    let message = error.trim().to_lowercase();
-    message == "thread not found"
-        || message.starts_with("thread not found:")
-        || message.starts_with("no rollout found for thread id")
+    const LOST: [&str; 3] = [
+        "thread not found: ",
+        "no rollout found for thread id ",
+        "no rollout found for conversation id ",
+    ];
+    let message = error.to_lowercase();
+    LOST.iter().any(|lost| message.contains(lost))
 }
 
 pub(super) fn claude_session_id() -> String {
@@ -300,8 +303,12 @@ mod tests {
     fn only_the_errors_codex_gives_for_a_missing_thread_are_recoverable() {
         for lost in [
             "thread not found: 0190f3a2-7b1c-7d4e-9a3b-123456789abc",
-            "Thread not found",
             "no rollout found for thread id 0190f3a2-7b1c-7d4e-9a3b-123456789abc",
+            "no rollout found for conversation id 0190f3a2-7b1c-7d4e-9a3b-123456789abc",
+            "Thread not found: 0190f3a2-7b1c-7d4e-9a3b-123456789abc",
+            "thread/resume failed: no rollout found for thread id 0190f3a2-7b1c-7d4e-9a3b-123456789abc",
+            "Error: no rollout found for conversation id 0190f3a2-7b1c-7d4e-9a3b-123456789abc",
+            "RPC error -32600: thread not found: 0190f3a2-7b1c-7d4e-9a3b-123456789abc",
         ] {
             assert!(recoverable_codex_resume(lost), "{lost}");
         }

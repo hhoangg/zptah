@@ -290,6 +290,17 @@ struct LostRun {
 }
 
 fn lost_thread_run(name: &str, chat_type: ChatType) -> LostRun {
+    lost_thread_run_with(name, chat_type, "What next?", |_, _| {})
+}
+
+/// [`lost_thread_run`] with the user's prompt given and the project folder and settings open to
+/// the test (files to attach or mention, other settings).
+fn lost_thread_run_with(
+    name: &str,
+    chat_type: ChatType,
+    prompt: &str,
+    prepare: impl FnOnce(&std::path::Path, &mut Settings),
+) -> LostRun {
     let fixture = Fixture::new(name);
     let binary = lost_thread_provider(&fixture.0);
     let mut store = Store::open_monocode(&fixture.0.join("sessions.db")).unwrap();
@@ -298,11 +309,12 @@ fn lost_thread_run(name: &str, chat_type: ChatType) -> LostRun {
     let store: Database = Arc::new(Mutex::new(store));
     let (updates, receive) = async_channel::unbounded();
     let (_controls, control_rx) = std::sync::mpsc::channel();
-    let (mono, settings) = mono_settings(chat_type, &fixture.0);
+    let (mono, mut settings) = mono_settings(chat_type, &fixture.0);
+    prepare(&fixture.0, &mut settings);
     run_turn_summarizing(
         TurnInput {
             summary,
-            prompt: "What next?".into(),
+            prompt: prompt.into(),
             settings,
         },
         control_rx,
@@ -749,4 +761,246 @@ fn a_claude_retry_gets_its_rules_from_the_system_prompt_and_the_intro_once() {
         input.contains("Injected summary of the release plan."),
         "{input}"
     );
+}
+
+#[test]
+fn the_retry_keeps_the_attachments_and_mentioned_files_of_the_first_prompt() {
+    for chat_type in [ChatType::Single, ChatType::Threads] {
+        let run = lost_thread_run_with(
+            "retry-steps",
+            chat_type,
+            "What next? Read @notes.txt",
+            |dir, settings| {
+                std::fs::write(dir.join("notes.txt"), "mentioned").unwrap();
+                std::fs::write(dir.join("attached.txt"), "ATTACHED-BODY").unwrap();
+                settings.attachments = vec![dir.join("attached.txt")];
+            },
+        );
+        let methods: Vec<&str> = run
+            .calls
+            .iter()
+            .map(|call| call["method"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            methods,
+            ["thread/resume", "thread/start", "turn/start"],
+            "{chat_type:?}: the turn was retried"
+        );
+        // The provider logs the input as JSON; read the message text out of it.
+        let wire: serde_json::Value =
+            serde_json::from_str(run.calls[2]["input"].as_str().unwrap()).unwrap();
+        let input = wire[0]["text"].as_str().unwrap();
+        assert!(
+            input.contains("<attached_file>\nATTACHED-BODY\n</attached_file>"),
+            "{chat_type:?}: the retry lost the text attachment: {input}"
+        );
+        assert!(
+            input.contains("Referenced project file:") && input.contains("notes.txt"),
+            "{chat_type:?}: the retry lost the mentioned file: {input}"
+        );
+        assert!(
+            input.contains("Injected summary of the release plan."),
+            "{chat_type:?}: the retry still carries the summary: {input}"
+        );
+    }
+}
+
+#[test]
+fn the_receipt_of_a_retried_turn_holds_the_intro_the_fresh_session_got() {
+    let run = lost_thread_run("receipt-hash", ChatType::Threads);
+    let receipt: serde_json::Value = serde_json::from_str(
+        &locked(&run.store)
+            .unwrap()
+            .setting(&format!("mono-context:{}", run.session))
+            .unwrap()
+            .expect("the receipt is saved"),
+    )
+    .unwrap();
+    let root = run._fixture.0.clone();
+    let files = monocode_core::mono::load_files(&root, &run.mono).unwrap();
+    let emoji = monocode_core::mono::emoji::turn_block(
+        &monocode_core::mono::emoji::dir_for_root(&root),
+        &run.mono.emoji,
+    );
+    let intro = |in_system| {
+        monocode_core::mono::files::content_hash(&monocode_core::mono::context(
+            &run.mono,
+            &files,
+            std::path::Path::new("/bin/app"),
+            in_system,
+            emoji.as_deref(),
+        ))
+    };
+    // Codex holds the rules in the system prompt of the fresh thread, so that is what was sent.
+    assert_eq!(receipt["provider"], "fresh-thread");
+    assert_eq!(receipt["hash"], intro(true));
+    assert_ne!(
+        receipt["hash"],
+        intro(false),
+        "not the first attempt's message, which carried the rules"
+    );
+}
+
+/// Starts of the relay on the calling thread across one turn of a Mono or a plain session.
+fn relays_of_a_turn(name: &str, mono: bool, provider_id: Option<&str>) -> usize {
+    let fixture = Fixture::new(name);
+    let binary = lost_thread_provider(&fixture.0);
+    let mut store = Store::open_monocode(&fixture.0.join("sessions.db")).unwrap();
+    let mut summary = session_with_history(&mut store, fixture.0.to_str().unwrap(), "codex");
+    if provider_id.is_none() {
+        store.reset_provider_id(summary.id).unwrap();
+        summary.provider_id = None;
+    }
+    let store: Database = Arc::new(Mutex::new(store));
+    let (updates, _receive) = async_channel::unbounded();
+    let (_controls, control_rx) = std::sync::mpsc::channel();
+    let settings = if mono {
+        mono_settings(ChatType::Threads, &fixture.0).1
+    } else {
+        Settings::default()
+    };
+    control_relay::STARTED.with(|started| started.set(0));
+    run_turn_summarizing(
+        TurnInput {
+            summary,
+            prompt: "Hello".into(),
+            settings,
+        },
+        control_rx,
+        store,
+        Arc::new(AtomicBool::new(false)),
+        updates,
+        |_| Some(binary),
+        injected_summary,
+    );
+    control_relay::STARTED.with(|started| started.get())
+}
+
+#[test]
+fn only_a_mono_turn_that_resumes_a_session_gets_a_control_relay() {
+    assert_eq!(
+        relays_of_a_turn("relay-resumed", true, Some(OLD)),
+        1,
+        "a resumed Mono turn can be retried"
+    );
+    assert_eq!(
+        relays_of_a_turn("relay-new", true, None),
+        0,
+        "a Mono turn that starts a session cannot be retried"
+    );
+    assert_eq!(
+        relays_of_a_turn("relay-plain", false, Some(OLD)),
+        0,
+        "a plain session is never retried"
+    );
+}
+
+/// A Pi that has lost the session it is asked to resume (`--session`) and, in a new one, answers
+/// a prompt. It logs the launch arguments and the prompt it gets, next to itself.
+fn lost_pi_provider(dir: &std::path::Path) -> PathBuf {
+    let binary = dir.join("mock-pi");
+    std::fs::write(
+        &binary,
+        r#"#!/usr/bin/env python3
+import json, os, sys
+log = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'calls.jsonl')
+def send(value):
+    print(json.dumps(value), flush=True)
+def note(entry):
+    with open(log, 'a') as f:
+        f.write(json.dumps(entry) + '\n')
+resumed = '--session' in sys.argv
+note({'launch': sys.argv[1:]})
+for line in sys.stdin:
+    value = json.loads(line)
+    kind = value.get('type')
+    reply = {'type': 'response', 'id': value['id'], 'command': kind, 'success': True}
+    if kind == 'get_state':
+        if resumed:
+            reply.update(success=False, error='No conversation found with session ID: ' + sys.argv[sys.argv.index('--session') + 1])
+            send(reply)
+            break
+        reply['data'] = {'sessionId': 'fresh-pi'}
+    elif kind == 'get_commands':
+        reply['data'] = {'commands': []}
+    elif kind == 'prompt':
+        note({'prompt': value['message']})
+        send(reply)
+        send({'type': 'agent_start'})
+        send({'type': 'message_start', 'message': {'role': 'assistant'}})
+        send({'type': 'message_update', 'assistantMessageEvent': {'type': 'text_delta', 'delta': 'Fresh answer'}})
+        send({'type': 'agent_end'})
+        continue
+    elif kind == 'get_session_stats':
+        reply['data'] = {'contextUsage': {'tokens': 10, 'contextWindow': 1000}}
+        send(reply)
+        break
+    send(reply)
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+    binary
+}
+
+#[test]
+fn the_retry_of_a_turn_that_introduces_visuals_carries_the_intro_and_remembers_the_new_session() {
+    let fixture = Fixture::new("retry-visual");
+    let binary = lost_pi_provider(&fixture.0);
+    let mut store = Store::open_monocode(&fixture.0.join("sessions.db")).unwrap();
+    let summary = session_with_history(&mut store, fixture.0.to_str().unwrap(), "pi");
+    let session = summary.id;
+    let store: Database = Arc::new(Mutex::new(store));
+    let (updates, receive) = async_channel::unbounded();
+    let (_controls, control_rx) = std::sync::mpsc::channel();
+    let (_, settings) = mono_settings(ChatType::Threads, &fixture.0);
+    run_turn_summarizing(
+        TurnInput {
+            summary,
+            prompt: "What next?".into(),
+            settings,
+        },
+        control_rx,
+        store.clone(),
+        Arc::new(AtomicBool::new(false)),
+        updates,
+        |_| Some(binary.clone()),
+        injected_summary,
+    );
+    let last = std::iter::from_fn(|| receive.try_recv().ok())
+        .last()
+        .expect("a final update");
+    assert!(last.finished && last.status == "Ready", "{}", last.status);
+    let calls: Vec<serde_json::Value> = std::fs::read_to_string(fixture.0.join("calls.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let prompts: Vec<&str> = calls
+        .iter()
+        .filter_map(|call| call["prompt"].as_str())
+        .collect();
+    assert_eq!(
+        prompts.len(),
+        1,
+        "only the fresh session got a prompt: {calls:?}"
+    );
+    assert!(
+        prompts[0].contains("Optional native visuals are available"),
+        "the new session is told about visuals: {}",
+        prompts[0]
+    );
+    assert!(prompts[0].contains("What next?"), "{}", prompts[0]);
+    assert!(
+        prompts[0].contains("Injected summary of the release plan."),
+        "{}",
+        prompts[0]
+    );
+    // What the new session was told is what is remembered for it.
+    let receipt = locked(&store)
+        .unwrap()
+        .setting(&format!("visual-discovery:{session}:pi:default"))
+        .unwrap()
+        .expect("the introduction is remembered");
+    assert!(receipt.contains("fresh-pi"), "{receipt}");
 }

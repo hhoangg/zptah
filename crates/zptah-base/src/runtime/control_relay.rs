@@ -1,61 +1,95 @@
 //! Keeps the controls of one turn (approval and question answers, follow-ups) alive across the
 //! attempts of its provider run. A provider run takes its receiver and drops it when it ends, so
 //! a turn that is run a second time (a resume that failed, spec 6.2) would otherwise run without
-//! controls: every approval auto-denied and no follow-up accepted.
+//! controls: every approval auto-denied and no follow-up accepted. Only a turn that can be retried
+//! gets a relay; any other passes its controls to the provider as they are.
 use monocode_core::agent::Control;
 use std::sync::{
-    Arc, Mutex,
+    Arc, Condvar, Mutex,
     atomic::{AtomicBool, Ordering},
     mpsc::{self, Receiver, RecvTimeoutError, Sender},
 };
 use std::time::Duration;
 
-/// How long the relay waits for a control before it looks at its stop flag again.
-const POLL: Duration = Duration::from_millis(20);
+/// The longest the relay thread sleeps before it looks at its stop flag again. A control, a
+/// dropped sender and a new attempt wake it at once; this only bounds how long it outlives a turn
+/// whose sender is still held.
+const POLL: Duration = Duration::from_secs(1);
+
+#[cfg(test)]
+thread_local! {
+    /// How many relays this thread has started (a test reads it to see whether a turn made one).
+    pub(super) static STARTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+struct Attempt {
+    sender: Option<Sender<Control>>,
+    /// Counts the attempts, so a held control waits for the next one.
+    generation: u64,
+}
+
+struct Shared {
+    attempt: Mutex<Attempt>,
+    changed: Condvar,
+    stop: AtomicBool,
+}
 
 pub(super) struct ControlRelay {
-    current: Arc<Mutex<Option<Sender<Control>>>>,
-    stop: Arc<AtomicBool>,
+    shared: Arc<Shared>,
 }
 
 impl ControlRelay {
     /// Takes the turn's controls and returns the receiver of the first attempt.
     pub(super) fn start(controls: Receiver<Control>) -> (Self, Receiver<Control>) {
+        #[cfg(test)]
+        STARTED.with(|started| started.set(started.get() + 1));
         let (first, attempt) = mpsc::channel();
-        let current = Arc::new(Mutex::new(Some(first)));
-        let stop = Arc::new(AtomicBool::new(false));
+        let shared = Arc::new(Shared {
+            attempt: Mutex::new(Attempt {
+                sender: Some(first),
+                generation: 0,
+            }),
+            changed: Condvar::new(),
+            stop: AtomicBool::new(false),
+        });
         let relay = Self {
-            current: current.clone(),
-            stop: stop.clone(),
+            shared: shared.clone(),
         };
         std::thread::spawn(move || {
-            // A control the current attempt could not take (it has ended): kept for the next.
-            let mut held: Option<Control> = None;
-            while !stop.load(Ordering::Relaxed) {
-                let control = match held.take() {
-                    Some(control) => control,
-                    None => match controls.recv_timeout(POLL) {
-                        Ok(control) => control,
-                        Err(RecvTimeoutError::Timeout) => continue,
-                        Err(RecvTimeoutError::Disconnected) => {
-                            // The sender went away: the attempt sees it, as it would without a relay.
-                            if let Ok(mut current) = current.lock() {
-                                *current = None;
-                            }
-                            return;
+            while !shared.stop.load(Ordering::Relaxed) {
+                let mut control = match controls.recv_timeout(POLL) {
+                    Ok(control) => control,
+                    Err(RecvTimeoutError::Timeout) => continue,
+                    Err(RecvTimeoutError::Disconnected) => {
+                        // The sender went away: the attempt sees it, as it would without a relay.
+                        if let Ok(mut attempt) = shared.attempt.lock() {
+                            attempt.sender = None;
                         }
-                    },
+                        return;
+                    }
                 };
-                let Ok(guard) = current.lock() else {
+                let Ok(mut attempt) = shared.attempt.lock() else {
                     return;
                 };
-                let Some(tx) = guard.as_ref() else {
-                    return;
-                };
-                if let Err(mpsc::SendError(control)) = tx.send(control) {
-                    held = Some(control);
-                    drop(guard);
-                    std::thread::sleep(Duration::from_millis(5));
+                loop {
+                    let Some(tx) = attempt.sender.as_ref() else {
+                        return;
+                    };
+                    let Err(mpsc::SendError(refused)) = tx.send(control) else {
+                        break;
+                    };
+                    // The current attempt has ended: hold the control until the next one starts.
+                    control = refused;
+                    let seen = attempt.generation;
+                    attempt = match shared.changed.wait_timeout_while(attempt, POLL, |attempt| {
+                        attempt.generation == seen && !shared.stop.load(Ordering::Relaxed)
+                    }) {
+                        Ok((attempt, _)) => attempt,
+                        Err(_) => return,
+                    };
+                    if shared.stop.load(Ordering::Relaxed) {
+                        return;
+                    }
                 }
             }
         });
@@ -67,8 +101,10 @@ impl ControlRelay {
     /// receiver that is alive when the attempt ends can be lost, as without a relay.
     pub(super) fn next_attempt(&self) -> Receiver<Control> {
         let (tx, rx) = mpsc::channel();
-        if let Ok(mut current) = self.current.lock() {
-            *current = Some(tx);
+        if let Ok(mut attempt) = self.shared.attempt.lock() {
+            attempt.sender = Some(tx);
+            attempt.generation += 1;
+            self.shared.changed.notify_all();
         }
         rx
     }
@@ -76,6 +112,53 @@ impl ControlRelay {
 
 impl Drop for ControlRelay {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.shared.stop.store(true, Ordering::Relaxed);
+        self.shared.changed.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Long enough to never decide a test; a broken relay fails instead of hanging.
+    const PATIENCE: Duration = Duration::from_secs(30);
+
+    fn control(id: &str) -> Control {
+        Control {
+            id: id.into(),
+            decision: monocode_core::agent::Decision::Allow,
+        }
+    }
+
+    #[test]
+    fn a_control_reaches_the_first_attempt() {
+        let (send, receive) = mpsc::channel();
+        let (_relay, first) = ControlRelay::start(receive);
+        send.send(control("a")).unwrap();
+        assert_eq!(first.recv_timeout(PATIENCE).unwrap().id, "a");
+    }
+
+    #[test]
+    fn a_control_the_ended_attempt_refused_goes_to_the_next_attempt() {
+        let (send, receive) = mpsc::channel();
+        let (relay, first) = ControlRelay::start(receive);
+        drop(first);
+        send.send(control("late")).unwrap();
+        let second = relay.next_attempt();
+        assert_eq!(second.recv_timeout(PATIENCE).unwrap().id, "late");
+        send.send(control("after")).unwrap();
+        assert_eq!(second.recv_timeout(PATIENCE).unwrap().id, "after");
+    }
+
+    #[test]
+    fn a_dropped_sender_disconnects_the_attempt() {
+        let (send, receive) = mpsc::channel();
+        let (_relay, first) = ControlRelay::start(receive);
+        drop(send);
+        assert!(matches!(
+            first.recv_timeout(PATIENCE),
+            Err(RecvTimeoutError::Disconnected)
+        ));
     }
 }
