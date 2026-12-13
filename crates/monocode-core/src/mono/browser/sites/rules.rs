@@ -146,28 +146,57 @@ impl SiteRules {
         self.options = options;
     }
 
-    /// Sets one default; an empty value (or the adapter's own) clears it.
+    /// Sets one default of the global rules; an empty value (or the adapter's own) clears it.
     pub fn set_option(&mut self, adapter: &Adapter, name: &str, value: &str) -> Result<(), String> {
+        self.set_option_over(&SiteRules::default(), adapter, name, value)
+    }
+
+    /// Sets one default of a set that falls back to `base` (a Mono's rules over the global ones).
+    /// No saved value means "follow `base`", so a value is cleared only when it is empty or says
+    /// what `base` already says: the saved value of `base`, else the adapter's own default. A
+    /// Mono can therefore set the adapter's own default over a different global one.
+    pub fn set_option_over(
+        &mut self,
+        base: &SiteRules,
+        adapter: &Adapter,
+        name: &str,
+        value: &str,
+    ) -> Result<(), String> {
         let value = value.trim();
-        let own = adapter
-            .options()
-            .into_iter()
-            .find(|o| o.name == name)
-            .map(|o| o.default);
-        if value.is_empty() || own.as_deref() == Some(value) {
-            if let Some(set) = self.options.get_mut(&adapter.command) {
-                set.remove(name);
-                if set.is_empty() {
-                    self.options.remove(&adapter.command);
+        let inherited = base
+            .options
+            .get(&adapter.command)
+            .and_then(|set| set.get(name))
+            .cloned()
+            .or_else(|| {
+                adapter
+                    .options()
+                    .into_iter()
+                    .find(|o| o.name == name)
+                    .map(|o| o.default)
+            });
+        // Empty, or what `base` says already (as checked, so "07" is "7"): no setting.
+        let checked = if value.is_empty() {
+            None
+        } else {
+            Some(adapter.check_option(name, value)?)
+        };
+        match checked {
+            Some(checked) if inherited.as_deref() != Some(checked.as_str()) => {
+                self.options
+                    .entry(adapter.command.clone())
+                    .or_default()
+                    .insert(name.to_owned(), checked);
+            }
+            _ => {
+                if let Some(set) = self.options.get_mut(&adapter.command) {
+                    set.remove(name);
+                    if set.is_empty() {
+                        self.options.remove(&adapter.command);
+                    }
                 }
             }
-            return Ok(());
         }
-        let checked = adapter.check_option(name, value)?;
-        self.options
-            .entry(adapter.command.clone())
-            .or_default()
-            .insert(name.to_owned(), checked);
         Ok(())
     }
 

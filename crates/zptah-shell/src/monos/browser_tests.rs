@@ -9,8 +9,8 @@ use crate::settings::{Section, SettingsView};
 use gpui::{TestAppContext, VisualTestContext};
 use monocode_core::mono::browser::ardia::controller::{IDLE_SETTING_KEY, LiveInfo};
 use monocode_core::mono::browser::ardia::{ArdiaProfile, Owner, Readiness, Report};
-use monocode_core::mono::browser::sites::SiteRules;
 use monocode_core::mono::browser::sites::rules::{self, HealthState, ToolStatus, YtDlp};
+use monocode_core::mono::browser::sites::{Registry, SiteRules};
 use monocode_core::mono::browser::{self, BrowserLevel, MonoBrowser, MonoBrowserStore};
 use std::sync::{Arc, Mutex as StdMutex};
 
@@ -1107,6 +1107,83 @@ fn a_default_equal_to_the_global_one_is_dropped_and_a_reset_refills_the_field(
 }
 
 #[gpui::test]
+fn a_mono_can_override_a_global_default_back_to_the_adapters_own(cx: &mut TestAppContext) {
+    let _reset = ResetGlobal;
+    let mut page = open(cx);
+    page.open_sites();
+    page.manager(|m, cx| m.browser_sites_set_option(SiteScope::Global, "hn.top", "limit", "7", cx));
+    page.tap_site("mono-sites-options-hn.top");
+    let key = format!("site-option:{}:hn.top:limit", page.s.id);
+    let shown = |page: &Page| {
+        page.s
+            .manager
+            .read_with(&page.visual, |m, cx| m.value(&key, cx))
+    };
+    let adapter_default = Registry::bundled()
+        .get("hn.top")
+        .unwrap()
+        .options()
+        .into_iter()
+        .find(|o| o.name == "limit")
+        .unwrap()
+        .default;
+    assert_ne!(adapter_default, "7");
+    page.manager(|m, cx| {
+        m.browser_sites_set_option(SiteScope::Mono, "hn.top", "limit", &adapter_default, cx)
+    });
+    assert_eq!(
+        page.site().options["hn.top"]["limit"],
+        adapter_default,
+        "the adapter's own default is kept as this Mono's choice"
+    );
+    let mono = page.site();
+    assert_eq!(
+        mono.option(&rules::global_rules(), "hn.top", "limit"),
+        Some(adapter_default.as_str()),
+        "the Mono reads with its own value, not the global 7"
+    );
+    assert_eq!(
+        mono.exceptions(&rules::global_rules(), &Registry::bundled())
+            .options,
+        [("hn.top".to_owned(), "limit".to_owned())]
+    );
+    assert_eq!(shown(&page), adapter_default);
+    assert!(
+        page.on(leak(format!("mono-sites-option-reset-{key}"))),
+        "the row offers Reset to global"
+    );
+}
+
+#[gpui::test]
+fn a_global_default_change_refreshes_the_option_field_of_a_mono_that_follows_it(
+    cx: &mut TestAppContext,
+) {
+    let _reset = ResetGlobal;
+    let mut page = open(cx);
+    page.open_sites();
+    page.tap_site("mono-sites-options-hn.top");
+    let key = format!("site-option:{}:hn.top:limit", page.s.id);
+    let shown = |page: &Page| {
+        page.s
+            .manager
+            .read_with(&page.visual, |m, cx| m.value(&key, cx))
+    };
+    page.manager(|m, cx| m.browser_sites_set_option(SiteScope::Global, "hn.top", "limit", "7", cx));
+    assert_eq!(
+        shown(&page),
+        "7",
+        "the field follows the new global default"
+    );
+    page.manager(|m, cx| m.browser_sites_set_option(SiteScope::Global, "hn.top", "limit", "6", cx));
+    assert_eq!(shown(&page), "6");
+    // A Mono that chose its own value keeps showing it.
+    page.manager(|m, cx| m.browser_sites_set_option(SiteScope::Mono, "hn.top", "limit", "9", cx));
+    page.manager(|m, cx| m.browser_sites_set_option(SiteScope::Global, "hn.top", "limit", "5", cx));
+    assert_eq!(shown(&page), "9");
+    assert_eq!(page.site().options["hn.top"]["limit"], "9");
+}
+
+#[gpui::test]
 fn check_runs_site_check_and_the_health_shows_ok_changed_or_not_checked(cx: &mut TestAppContext) {
     let _reset = ResetGlobal;
     let mut page = open(cx);
@@ -1190,8 +1267,12 @@ fn the_page_says_when_the_browser_is_off_and_a_remote_change_keeps_the_site_choi
 
 // ---- Settings > Browser > Site adapters (all Monos) ----
 
-/// The app's Settings window on a window tall enough to show the whole page without scrolling,
-/// with the Site adapters page drawing through the test's Monos manager.
+/// The app's Settings window (an ordinary height, [`GLOBAL_HEIGHT`]) with the Site adapters page
+/// drawing through the test's Monos manager. [`Global::tap`] scrolls the target row into view, so
+/// the list can grow with every adapter.
+/// The height of the Settings window of these tests, in pixels.
+const GLOBAL_HEIGHT: f32 = 1000.;
+
 struct Global {
     s: Setup,
     visual: VisualTestContext,
@@ -1216,7 +1297,7 @@ fn open_global(cx: &mut TestAppContext, start: Section) -> Global {
             gpui::WindowOptions {
                 window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(
                     gpui::point(gpui::px(0.), gpui::px(0.)),
-                    gpui::size(gpui::px(1200.), gpui::px(20000.)),
+                    gpui::size(gpui::px(1200.), gpui::px(GLOBAL_HEIGHT)),
                 ))),
                 ..Default::default()
             },
@@ -1252,7 +1333,30 @@ impl Global {
     fn on(&mut self, selector: &'static str) -> bool {
         self.visual.debug_bounds(selector).is_some()
     }
+    /// Scrolls the page with the mouse wheel until `selector` is well inside the window.
+    fn scroll_to(&mut self, selector: &'static str) {
+        use gpui::{ScrollDelta, ScrollWheelEvent, point, px};
+        let height = px(GLOBAL_HEIGHT);
+        for _ in 0..400 {
+            self.visual.refresh().unwrap();
+            let Some(target) = self.visual.debug_bounds(selector) else {
+                break;
+            };
+            let y = target.center().y;
+            if y > px(120.) && y < height - px(60.) {
+                break;
+            }
+            let dy = if y > height / 2. { -300. } else { 300. };
+            self.visual.simulate_event(ScrollWheelEvent {
+                position: point(px(700.), height / 2.),
+                delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+                ..Default::default()
+            });
+            self.visual.run_until_parked();
+        }
+    }
     fn tap(&mut self, selector: &'static str) {
+        self.scroll_to(selector);
         click(&mut self.visual, selector);
         self.visual.run_until_parked();
         self.visual.refresh().unwrap();
