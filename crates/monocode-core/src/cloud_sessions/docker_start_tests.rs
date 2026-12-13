@@ -2068,6 +2068,10 @@ mod scripts {
                 ("GIT_HOST", "github.com"),
                 ("REPO_PATH", "octo/widgets.git"),
                 ("SOCKET", "/run/monoptah-git/sock"),
+                (
+                    "CACHE_TIMEOUT",
+                    &super::super::docker_start::CREDENTIAL_CACHE_SECONDS.to_string(),
+                ),
             ],
             GIT_CONFIG_SCRIPT,
         );
@@ -2103,7 +2107,13 @@ mod scripts {
             config.contains("[credential \"https://github.com/octo/widgets.git\"]"),
             "{config}"
         );
-        assert!(config.contains("helper = cache --socket=/run/monoptah-git/sock"));
+        let seconds = super::super::docker_start::CREDENTIAL_CACHE_SECONDS;
+        assert!(
+            config.contains(&format!(
+                "helper = cache --socket=/run/monoptah-git/sock --timeout={seconds}"
+            )),
+            "{config}"
+        );
         assert!(config.contains("useHttpPath = true"));
         // Nothing secret is involved at all.
         assert!(!config.contains("password") && !config.contains("token"));
@@ -2161,6 +2171,75 @@ mod scripts {
             ),
             "MONOPTAH_DEVCONTAINER=missing"
         );
+    }
+
+    #[test]
+    fn every_cache_helper_that_can_store_carries_the_timeout() {
+        // git's default of 900 s would replace the long entry after any clone, fetch or push.
+        for (name, script) in [
+            ("provision", PROVISION_SCRIPT),
+            ("git config", GIT_CONFIG_SCRIPT),
+        ] {
+            for line in script.lines().filter(|l| l.contains("helper=cache")) {
+                assert!(line.contains("--timeout=$CACHE_TIMEOUT"), "{name}: {line}");
+            }
+        }
+        assert!(GIT_CONFIG_SCRIPT.contains("cache --socket=$SOCKET --timeout=$CACHE_TIMEOUT"));
+        // Both scripts fall back to the const's value.
+        let fallback = format!(
+            "CACHE_TIMEOUT={}",
+            super::super::docker_start::CREDENTIAL_CACHE_SECONDS
+        );
+        assert!(PROVISION_SCRIPT.contains(&fallback));
+        assert!(GIT_CONFIG_SCRIPT.contains(&fallback));
+        assert!(
+            PROVISION_SCRIPT
+                .lines()
+                .filter(|l| l.contains("credential.helper=cache"))
+                .count()
+                >= 3
+        );
+    }
+
+    #[test]
+    fn the_credential_cache_timeout_fits_gits_poll_limit() {
+        // git computes poll(..., 1000 * seconds) in an int.
+        const { assert!(super::super::docker_start::CREDENTIAL_CACHE_SECONDS < 2_147_483) };
+    }
+
+    #[test]
+    fn the_git_script_falls_back_to_a_default_timeout_when_none_is_given() {
+        let outer = Outer::new();
+        let git_dir: PathBuf = outer.home.path().join("gitconfig");
+        let script = with_vars(
+            &[
+                ("WANT_CRED", "1"),
+                ("CLONE_URL", "https://github.com/octo/widgets.git"),
+                ("GIT_HOST", "github.com"),
+                ("REPO_PATH", "octo/widgets.git"),
+                ("SOCKET", "/run/monoptah-git/sock"),
+                ("CACHE_TIMEOUT", ""),
+            ],
+            GIT_CONFIG_SCRIPT,
+        );
+        let mut child = Command::new("sh")
+            .arg("-s")
+            .env("HOME", outer.home.path())
+            .env("GIT_CONFIG_GLOBAL", &git_dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(script.as_bytes())
+            .unwrap();
+        assert!(child.wait_with_output().unwrap().status.success());
+        let config = std::fs::read_to_string(&git_dir).unwrap();
+        assert!(config.contains("--timeout=1728000"), "{config}");
     }
 
     #[test]
@@ -3253,13 +3332,111 @@ fn a_reconnect_of_a_connected_sandbox_only_refreshes_the_git_credential_when_it_
     *fx.host.connected.lock().unwrap() = true;
     fx.reset();
     fx.reconnect(id).0.unwrap();
-    // Nothing is restarted or paired; only the expiring credential cache is refreshed.
-    assert_eq!(fx.shell.tags(), ["phase:approve"]);
+    // Nothing is restarted or paired; the credential is delivered and the git config
+    // script runs once (it carries the cache timeout).
+    assert_eq!(fx.shell.tags(), ["phase:approve", "gitconfig"]);
     assert!(fx.shell.call("phase:approve").stdin.contains(GIT_TOKEN));
     assert!(fx.host.log.lock().unwrap().is_empty());
     // A fresh delivery is not repeated.
     fx.reset();
     fx.reconnect(id).0.unwrap();
+    assert!(fx.shell.calls().is_empty());
+    // An old delivery (fake clock) is repeated.
+    let name = fx
+        .store
+        .lock()
+        .unwrap()
+        .remote_session(id)
+        .unwrap()
+        .unwrap()
+        .project
+        .cloud()
+        .unwrap()
+        .name;
+    fx.store
+        .lock()
+        .unwrap()
+        .save_setting(&format!("sandbox-credential-at:{name}"), "1")
+        .unwrap();
+    fx.reset();
+    fx.reconnect(id).0.unwrap();
+    assert_eq!(fx.shell.tags(), ["phase:approve"]);
+}
+
+#[test]
+fn refreshing_the_credential_for_a_send_never_wakes_a_sandbox() {
+    let (fx, id, _) = started();
+    let name = fx
+        .store
+        .lock()
+        .unwrap()
+        .remote_session(id)
+        .unwrap()
+        .unwrap()
+        .project
+        .cloud()
+        .unwrap()
+        .name;
+    let key = format!("sandbox-credential-at:{name}");
+    let stamp = || {
+        fx.store
+            .lock()
+            .unwrap()
+            .setting(&key)
+            .unwrap()
+            .and_then(|t| t.parse::<u64>().ok())
+    };
+    fx.store.lock().unwrap().save_setting(&key, "1").unwrap();
+
+    // The tunnel does not answer: no ssh at all.
+    *fx.host.connected.lock().unwrap() = false;
+    fx.reset();
+    assert_eq!(fx.svc.refresh_sandbox_credential(id), Ok(false));
+    assert!(fx.shell.calls().is_empty());
+    // Not a sandbox session (unknown id): nothing.
+    *fx.host.connected.lock().unwrap() = true;
+    assert_eq!(fx.svc.refresh_sandbox_credential(id + 1000), Ok(false));
+    assert!(fx.shell.calls().is_empty());
+
+    // Connected and stale: one approve, then the git config script once (it carries the
+    // cache timeout), and the time is saved.
+    assert_eq!(fx.svc.refresh_sandbox_credential(id), Ok(true));
+    let tags = fx.shell.tags();
+    assert_eq!(tags.len(), 2, "{tags:?}");
+    assert_eq!(tags[0], "phase:approve");
+    let config_call = &fx.shell.calls()[1];
+    assert!(
+        config_call.stdin.contains(&format!(
+            "CACHE_TIMEOUT='{}'",
+            super::docker_start::CREDENTIAL_CACHE_SECONDS
+        )),
+        "{}",
+        config_call
+            .stdin
+            .lines()
+            .take(12)
+            .collect::<Vec<_>>()
+            .join("\n")
+            .replace(GIT_TOKEN, "x")
+    );
+    assert!(fx.shell.call("phase:approve").stdin.contains(GIT_TOKEN));
+    assert!(stamp().unwrap() > 1);
+    // Fresh now: no second delivery.
+    fx.reset();
+    assert_eq!(fx.svc.refresh_sandbox_credential(id), Ok(false));
+    assert!(fx.shell.calls().is_empty());
+    // Stale again: the credential goes out again, the config script does not rerun.
+    fx.store.lock().unwrap().save_setting(&key, "1").unwrap();
+    assert_eq!(fx.svc.refresh_sandbox_credential(id), Ok(true));
+    assert_eq!(fx.shell.tags(), ["phase:approve"]);
+    fx.reset();
+
+    // No credential configured: nothing, even when stale.
+    let mut config = config();
+    config.credential_id = None;
+    super::docker_config::save(&fx.store.lock().unwrap(), "/Users/me/widgets", &config).unwrap();
+    fx.store.lock().unwrap().save_setting(&key, "1").unwrap();
+    assert_eq!(fx.svc.refresh_sandbox_credential(id), Ok(false));
     assert!(fx.shell.calls().is_empty());
 }
 
@@ -5904,4 +6081,48 @@ fn a_start_that_binds_to_the_sandbox_clears_what_was_said_about_its_last_stop() 
     assert_eq!(fx.svc.stops.lock().unwrap().followed(), 1);
     fx.run(session.id).0.unwrap();
     assert_eq!(fx.svc.stops.lock().unwrap().followed(), 0);
+}
+
+#[test]
+fn refreshing_the_credential_of_a_codespace_session_runs_nothing() {
+    let (fx, id, _) = started();
+    *fx.host.connected.lock().unwrap() = true;
+    {
+        let store = fx.store.lock().unwrap();
+        let remote = store.remote_session(id).unwrap().unwrap();
+        let mut projects = store.remote_projects().unwrap();
+        let project = projects.get_mut(&remote.project.key).unwrap();
+        project.sandbox = None;
+        project.codespace = Some("cs-1".into());
+        store
+            .save_setting(
+                "remote-projects.v2",
+                &serde_json::to_string(&projects).unwrap(),
+            )
+            .unwrap();
+        assert!(!store
+            .remote_session(id)
+            .unwrap()
+            .unwrap()
+            .project
+            .cloud()
+            .is_some_and(|c| c.kind == CloudBackendKind::DockerSandbox));
+    }
+    fx.reset();
+    assert_eq!(fx.svc.refresh_sandbox_credential(id), Ok(false));
+    assert!(fx.shell.calls().is_empty());
+}
+
+#[test]
+fn the_clone_phase_passes_the_cache_timeout() {
+    let (fx, _, _) = started();
+    let call = fx.shell.call("phase:clone");
+    let text = format!("{}\n{}", call.remote, call.stdin);
+    assert!(
+        text.contains(&format!(
+            "CACHE_TIMEOUT='{}'",
+            super::docker_start::CREDENTIAL_CACHE_SECONDS
+        )),
+        "the clone phase has no CACHE_TIMEOUT"
+    );
 }

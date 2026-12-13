@@ -7,7 +7,8 @@
 //! a click on a file link in its transcript (the app reconnects, then reads the file), or a send /
 //! `cloud.resume` through the app API (a Mono included, via `CloudApi::wake`). It
 //! BLOCKS for minutes, so callers use a worker thread, never the UI thread. Background polling
-//! and listings never reach it.
+//! and listings never reach it. The one other ssh is [`CloudSessions::refresh_sandbox_credential`],
+//! called only from a send and only after the live tunnel answered, so it never wakes a sandbox.
 //!
 //! It never creates a sandbox. It inspects the state first (read-only), then re-runs the
 //! idempotent parts of the start flow that a stop or resume can lose, in this order:
@@ -16,8 +17,8 @@
 //!    sandbox (no devcontainer, [`SandboxMode::Plain`]) has no container: steps 1 and 3 to
 //!    the relay are skipped, the Host runs in the outer sandbox and the tunnel goes straight
 //!    to it.
-//! 2. The Git credential back into the in-memory cache (it expires and dies with a daemon
-//!    restart), when the project config names one.
+//! 2. The Git credential back into the in-memory cache (it dies with a daemon restart),
+//!    when the project config names one.
 //! 3. The container's git config for the exact repo URL.
 //! 4. The Host bootstrap WITH the Claude prelude (stdin only), then the relay (Container
 //!    mode only).
@@ -40,9 +41,15 @@ use crate::cloud_sessions::startup::STILL_STARTING;
 use crate::cloud_sessions::CloudBackend;
 use crate::cloud_sessions::{CloudState, OpenRequest};
 
-/// How old the last Git credential delivery may be before an already-connected reconnect
-/// repeats it (the cache itself keeps a token for 24 hours).
-const CREDENTIAL_REFRESH_MS: u64 = 12 * 60 * 60 * 1000;
+/// How old the last Git credential delivery may be before an already-connected reconnect or a
+/// send repeats it. The delivery is a stdin-only `git credential approve` that restarts a dead
+/// cache daemon and refreshes the entry: the self-heal for a daemon that died or an entry git
+/// erased (a 401 makes git send `erase`).
+const CREDENTIAL_REDELIVER_MS: u64 = 5 * 60 * 1000;
+
+/// Setting (per sandbox) that says the git config script ran with the cache timeout. Bump the
+/// version when the script's result changes.
+const GIT_CONFIG_DONE: &str = "sandbox-git-config-v2";
 
 fn credential_key(name: &str) -> String {
     format!("sandbox-credential-at:{name}")
@@ -162,6 +169,155 @@ impl CloudSessions {
     /// instance that is not connected keeps them for the next time, and nothing is woken.
     pub fn flush_host_queue(&self, cloud: &CloudRef) {
         let _ = crate::store::flush_host_queue(&self.store, cloud, &*self.host);
+    }
+
+    /// Delivers the Git credential again when `config` has one and the last delivery for
+    /// sandbox `name` is older than [`CREDENTIAL_REDELIVER_MS`], then records the time. The
+    /// first delivery per sandbox also runs the git config script once, so a sandbox set up
+    /// before the cache timeout existed gets the helper rewritten ([`GIT_CONFIG_DONE`]).
+    /// Returns whether it delivered; `Ok(false)` as well when another delivery for the same
+    /// sandbox is running. Runs ssh (stdin-only), so callers must have confirmed the sandbox
+    /// is running.
+    fn redeliver_credential_if_stale(
+        &self,
+        name: &str,
+        target: &SandboxTarget,
+        config: &DockerProjectConfig,
+        abort: &dyn Fn() -> bool,
+    ) -> Result<bool, String> {
+        if config.credential_id.is_none() {
+            return Ok(false);
+        }
+        let _flight = {
+            let mut set = self
+                .credential_refreshing
+                .lock()
+                .map_err(|_| "Credential state is unavailable".to_string())?;
+            if !set.insert(name.to_string()) {
+                return Ok(false);
+            }
+            InFlight {
+                set: &self.credential_refreshing,
+                name: name.to_string(),
+            }
+        };
+        let key = credential_key(name);
+        let last = self
+            .store()
+            .ok()
+            .and_then(|store| store.setting(&key).ok().flatten())
+            .and_then(|text| text.parse::<u64>().ok())
+            .unwrap_or(0);
+        if self.now().saturating_sub(last) < CREDENTIAL_REDELIVER_MS {
+            return Ok(false);
+        }
+        self.deliver_git_credential(&target.id, config, abort)?;
+        if let Ok(store) = self.store() {
+            let _ = store.save_setting(&key, &self.now().to_string());
+        }
+        self.ensure_git_config(name, target, config, abort)?;
+        Ok(true)
+    }
+
+    /// Runs the idempotent git config script in the sandbox once (see [`GIT_CONFIG_DONE`]);
+    /// the mark is saved only when it succeeded.
+    fn ensure_git_config(
+        &self,
+        name: &str,
+        target: &SandboxTarget,
+        config: &DockerProjectConfig,
+        abort: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
+        let key = format!("{GIT_CONFIG_DONE}:{name}");
+        let done = self
+            .store()
+            .ok()
+            .and_then(|store| store.setting(&key).ok().flatten())
+            .is_some();
+        if done {
+            return Ok(());
+        }
+        let deps = self.sandbox_deps()?;
+        let config = config.validated()?;
+        let script = git_config_script(&config, target)?;
+        let remote = target.exec_in_container(&["sh", "-l", "-s"]);
+        let out = deps
+            .shell
+            .run_as(
+                config.docker_account.as_deref(),
+                &target.id,
+                &remote,
+                &script,
+                &mut |_| {},
+                abort,
+                SHORT,
+            )
+            .map_err(|e| Scrub(vec![]).apply(&e))?;
+        if !out.success {
+            return Err(failure_text(
+                &out,
+                &Scrub(vec![]),
+                "Configuring the environment",
+            ));
+        }
+        if let Ok(store) = self.store() {
+            let _ = store.save_setting(&key, "1");
+        }
+        Ok(())
+    }
+
+    /// Puts the Git credential of a Docker sandbox session back into its cache, for a send
+    /// typed in the session (an explicit act). It never wakes anything: it returns `Ok(false)`
+    /// without any ssh when the session is not a Docker sandbox, no credential is configured,
+    /// the machine does not answer `environment.describe` through its live tunnel (a stopped
+    /// or disconnected sandbox), or the last delivery is newer than [`CREDENTIAL_REDELIVER_MS`].
+    /// `Ok(true)` means it delivered. BLOCKS on the ssh, so use a worker thread.
+    pub fn refresh_sandbox_credential(&self, session_id: i64) -> Result<bool, String> {
+        let deps = self.sandbox_deps()?;
+        let (session, config) = {
+            let store = self.store()?;
+            let Some(session) = store.remote_session(session_id)? else {
+                return Ok(false);
+            };
+            let config = match &session.project.local_project {
+                Some(local) => super::super::docker_config::load(&store, local)?,
+                None => None,
+            };
+            (session, config)
+        };
+        let Some(cloud) = session
+            .project
+            .cloud()
+            .filter(|c| c.kind == CloudBackendKind::DockerSandbox)
+        else {
+            return Ok(false);
+        };
+        let Some(mut config) = config.filter(|c| c.credential_id.is_some()) else {
+            return Ok(false);
+        };
+        let Some(machine) = self.host.machines()?.into_iter().find(|m| {
+            m.environment_id == session.project.environment_id
+                && m.sandbox.as_ref().is_some_and(|s| s.name == cloud.name)
+        }) else {
+            return Ok(false);
+        };
+        let Some(mut target) = machine.sandbox.clone() else {
+            return Ok(false);
+        };
+        if self
+            .host
+            .request(&machine.id, "environment.describe", serde_json::json!({}))
+            .is_err()
+        {
+            return Ok(false);
+        }
+        target.docker_account = deps
+            .backend
+            .try_account_of(&cloud.name)?
+            .or_else(|| target.docker_account.clone());
+        crate::remote::validate_sandbox_target(&target)?;
+        config.docker_account = target.docker_account.clone();
+        self.redeliver_credential_if_stale(&cloud.name, &target, &config, &|| false)
     }
 
     fn reconnect_sandbox_inner(
@@ -285,36 +441,19 @@ impl CloudSessions {
         // config is used from here on only to run things in THIS sandbox.
         config.docker_account = target.docker_account.clone();
         // A live tunnel needs the container and the Host left alone (this uses the tunnel
-        // only, never ssh). The Git credential cache is the one thing that expires on its
-        // own, so a delivery older than [`CREDENTIAL_REFRESH_MS`] is repeated: it is cheap,
-        // stdin-only, and the sandbox is running anyway.
+        // only, never ssh). The Git credential cache can lose its entry (daemon died, entry
+        // erased), so a delivery older than [`CREDENTIAL_REDELIVER_MS`] is repeated: it is
+        // cheap, stdin-only, and the sandbox is running anyway.
         if self
             .host
             .request(&machine.id, "environment.describe", serde_json::json!({}))
             .is_ok()
         {
             progress("The sandbox is already connected");
-            let key = credential_key(&name);
-            let last = self
-                .store()
-                .ok()
-                .and_then(|store| store.setting(&key).ok().flatten())
-                .and_then(|text| text.parse::<u64>().ok())
-                .unwrap_or(0);
-            if config.credential_id.is_some()
-                && self.now().saturating_sub(last) >= CREDENTIAL_REFRESH_MS
+            let halted = || cancel.load(Ordering::Relaxed);
+            if let Err(error) = self.redeliver_credential_if_stale(&name, &target, &config, &halted)
             {
-                let halted = || cancel.load(Ordering::Relaxed);
-                match self.deliver_git_credential(&target.id, &config, &halted) {
-                    Ok(()) => {
-                        if let Ok(store) = self.store() {
-                            let _ = store.save_setting(&key, &self.now().to_string());
-                        }
-                    }
-                    Err(error) => {
-                        progress(&format!("Could not refresh the Git credential: {error}"))
-                    }
-                }
+                progress(&format!("Could not refresh the Git credential: {error}"));
             }
             return Ok(());
         }
@@ -404,6 +543,11 @@ impl CloudSessions {
             }
             if have_config {
                 self.sandbox_configure_step(&mut run)?;
+                if config.credential_id.is_some() {
+                    if let Ok(store) = self.store() {
+                        let _ = store.save_setting(&format!("{GIT_CONFIG_DONE}:{name}"), "1");
+                    }
+                }
             }
             self.sandbox_connect_step(&mut run, &name, auth.as_ref())?;
             let (_, container) = self.container_target(&run)?;

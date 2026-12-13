@@ -62,7 +62,7 @@
 //! * Credentials: the Git payload goes to a `git-credential-cache` daemon whose socket is
 //!   `$HOME/.monoptah/git/sock` in the outer sandbox, bind-mounted into the container at
 //!   [`CONTAINER_GIT_DIR`]. The container's global git config names that socket for the exact
-//!   repo URL only. The daemon keeps the token in memory (24 h), nothing is written to disk.
+//!   repo URL only. The daemon keeps the token in memory (up to 20 days), nothing is written to disk.
 //! * `gh` (GitHub only): the configure step installs `~/.local/bin/gh`, a marked POSIX sh
 //!   wrapper that the Host bootstrap puts first on `PATH`. On every call it asks the cache
 //!   (`git credential-cache get`, bound to this repo's host and path) for the token and sets
@@ -105,11 +105,16 @@
 //! * The Claude installer runs with the token exported.
 //! * The socket is reachable only by the outer sandbox user's uid: with
 //!   `updateRemoteUserUID` off and a different container uid, the container can not use it.
-//! * The Git credential cache keeps a token for [`CREDENTIAL_CACHE_SECONDS`] (24 h);
-//!   [`CloudSessions::deliver_git_credential`] puts it back (reconnect).
+//! * The Git credential cache keeps a token for [`CREDENTIAL_CACHE_SECONDS`] (20 days);
+//!   [`CloudSessions::deliver_git_credential`] puts it back (reconnect, and a send typed in
+//!   the session while its tunnel answers, see `CloudSessions::refresh_sandbox_credential`).
+//!   Every cache helper that can `store` carries the same `--timeout`, or git's default
+//!   900 s would replace the entry after any clone, fetch or push.
 //!
 //! Background code never runs ssh into a sandbox (that resumes and bills it): only
-//! `run_start` and `rebuild_start` (user actions) do. `inspect` is the only read they use
+//! `run_start` and `rebuild_start` (user actions) do, plus the credential refresh of a send
+//! (`CloudSessions::refresh_sandbox_credential`), which first needs the sandbox's live tunnel
+//! to answer, so it never wakes a stopped one. `inspect` is the only read they use
 //! before ssh.
 use super::backend::docker::{
     AccountResolver, DockerBackend, SandboxShell, ShellOutput, SHELL_ABORTED,
@@ -484,10 +489,48 @@ pub(super) fn with_vars(vars: &[(&str, &str)], script: &str) -> String {
     out
 }
 
-/// How long the in-memory Git credential cache keeps a token (the sandbox's own 24 h cap):
-/// after that, git inside the container asks again and fails, so a long-lived session needs
-/// [`CloudSessions::deliver_git_credential`] again (a reconnect does that).
-pub const CREDENTIAL_CACHE_SECONDS: u32 = 24 * 60 * 60;
+/// How long the in-memory Git credential cache keeps a token: 20 days, so it outlives the
+/// sandbox (the owner's token does not expire). git's cache daemon computes
+/// `poll(..., 1000 * seconds)` into an int, so this must stay below about 24.8 days
+/// (2_147_483 s). The app also re-delivers the credential on reconnects and sends, which
+/// restarts a dead daemon.
+pub const CREDENTIAL_CACHE_SECONDS: u32 = 20 * 24 * 60 * 60;
+
+/// The git config script (see `docker_git_config.sh`) with its variables for `target`.
+/// Shared by the configure step and the credential refresh of a connected sandbox.
+fn git_config_script(
+    config: &DockerProjectConfig,
+    target: &SandboxTarget,
+) -> Result<String, String> {
+    let clone_url = git_credentials::clone_url(&config.repo_url)?;
+    // The host and the `path=` of the credential payload (see `GitCredentials::summary_for`),
+    // so the gh wrapper asks the cache for exactly the entry that was approved.
+    let (platform, repo_path) = git_credentials::payload_path(&config.repo_url)?;
+    // Without a container the script runs in the outer sandbox and finds the cache
+    // socket itself (empty SOCKET).
+    let socket = match target.mode {
+        SandboxMode::Container => format!("{CONTAINER_GIT_DIR}/sock"),
+        SandboxMode::Plain => String::new(),
+    };
+    Ok(with_vars(
+        &[
+            (
+                "WANT_CRED",
+                if config.credential_id.is_some() {
+                    "1"
+                } else {
+                    "0"
+                },
+            ),
+            ("CLONE_URL", &clone_url),
+            ("GIT_HOST", platform.host()),
+            ("REPO_PATH", &repo_path),
+            ("SOCKET", &socket),
+            ("CACHE_TIMEOUT", &CREDENTIAL_CACHE_SECONDS.to_string()),
+        ],
+        GIT_CONFIG_SCRIPT,
+    ))
+}
 
 /// The remote command that feeds a `git credential approve` payload (on stdin) to the
 /// cache daemon. The script is non-secret text in argv; the payload never is.
@@ -1241,7 +1284,7 @@ impl CloudSessions {
     }
 
     /// Puts the Git credential of `config` into the sandbox's in-memory cache again (it
-    /// expires after [`CREDENTIAL_CACHE_SECONDS`] and does not survive a daemon restart).
+    /// expires after [`CREDENTIAL_CACHE_SECONDS`], is erased by a rejected push and does not survive a daemon restart).
     /// A no-op for a public repo. Any ssh resumes a stopped sandbox, so only call this for
     /// a user action such as a reconnect; B2b's reconnect uses it.
     pub fn deliver_git_credential(
@@ -1375,6 +1418,7 @@ impl CloudSessions {
                     ("BASE_REF", &start.config.base_ref),
                     ("BRANCH", &branch),
                     ("DEVCONTAINER", if devcontainer { "1" } else { "0" }),
+                    ("CACHE_TIMEOUT", &CREDENTIAL_CACHE_SECONDS.to_string()),
                 ],
                 PROVISION_SCRIPT,
             )
@@ -1852,33 +1896,7 @@ impl CloudSessions {
             .sandbox_start
             .clone()
             .ok_or("Missing sandbox data.")?;
-        let clone_url = git_credentials::clone_url(&start.config.repo_url)?;
-        // The host and the `path=` of the credential payload (see `GitCredentials::summary_for`),
-        // so the gh wrapper asks the cache for exactly the entry that was approved.
-        let (platform, repo_path) = git_credentials::payload_path(&start.config.repo_url)?;
-        // Without a container the script runs in the outer sandbox and finds the cache
-        // socket itself (empty SOCKET).
-        let socket = match target.mode {
-            SandboxMode::Container => format!("{CONTAINER_GIT_DIR}/sock"),
-            SandboxMode::Plain => String::new(),
-        };
-        let script = with_vars(
-            &[
-                (
-                    "WANT_CRED",
-                    if start.config.credential_id.is_some() {
-                        "1"
-                    } else {
-                        "0"
-                    },
-                ),
-                ("CLONE_URL", &clone_url),
-                ("GIT_HOST", platform.host()),
-                ("REPO_PATH", &repo_path),
-                ("SOCKET", &socket),
-            ],
-            GIT_CONFIG_SCRIPT,
-        );
+        let script = git_config_script(&start.config, &target)?;
         let remote = target.exec_in_container(&["sh", "-l", "-s"]);
         self.sandbox_exec(
             run,

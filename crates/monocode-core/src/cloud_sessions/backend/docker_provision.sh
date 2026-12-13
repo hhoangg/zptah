@@ -6,6 +6,8 @@ set -eu
 # arrives on stdin in the `approve` phase only and is kept in memory by
 # git-credential-cache, never written to disk.
 umask 077
+# Same default as the const CREDENTIAL_CACHE_SECONDS (20 days).
+[ -n "${CACHE_TIMEOUT:-}" ] || CACHE_TIMEOUT=1728000
 # A template or image sandbox may log in as a user whose HOME is not exported (no assumption of
 # root or `agent`): take it from the passwd entry of the current uid.
 if [ -z "${HOME:-}" ]; then
@@ -74,7 +76,7 @@ clone)
     # Only our own half-finished clone is ever removed, never a workspace.
     rm -rf "$WS.partial"
     if [ -S "$SOCK" ]; then
-      git -c credential.helper= -c "credential.helper=cache --socket=$SOCK" \
+      git -c credential.helper= -c "credential.helper=cache --socket=$SOCK --timeout=$CACHE_TIMEOUT" \
         -c credential.useHttpPath=true clone --quiet "$REPO_URL" "$WS.partial"
     else
       git clone --quiet "$REPO_URL" "$WS.partial"
@@ -95,7 +97,7 @@ clone)
     # The workspace may be an older clone that never saw the push: fetch the branch first.
     echo "[monoptah] checking out $BRANCH"
     if [ -S "$SOCK" ]; then
-      git -c credential.helper= -c "credential.helper=cache --socket=$SOCK" \
+      git -c credential.helper= -c "credential.helper=cache --socket=$SOCK --timeout=$CACHE_TIMEOUT" \
         -c credential.useHttpPath=true fetch --quiet origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH" || true
     else
       git fetch --quiet origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH" || true
