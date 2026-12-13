@@ -111,17 +111,29 @@
 //!   Every cache helper that can `store` carries the same `--timeout`, or git's default
 //!   900 s would replace the entry after any clone, fetch or push.
 //!
-//! Background code never runs ssh into a sandbox (that resumes and bills it): only
-//! `run_start` and `rebuild_start` (user actions) do, plus the credential refresh
-//! (`CloudSessions::refresh_sandbox_credential`). That refresh runs when a prompt (any turn,
-//! a user's or an automated one such as a Mono workflow, an automatic resume or a follow-up) is
-//! dispatched to the Host of a session whose tunnel answers, so a turn is about to use the
-//! running sandbox anyway. It runs ssh only after the read-only listing says Running and no
-//! user or in-flight stop is recorded, so it does not resume a stopped sandbox, except in one
-//! window: a stop by TTL or an outside tool between the listing read and the ssh is not
-//! recorded anywhere. It is throttled
-//! (5 minutes), single-flight, and backs off for a minute after a failure. `inspect` is the
-//! only read they use before ssh.
+//! Background code never wakes a sandbox with ssh (any ssh resumes and bills it). Every ssh
+//! path and its guard:
+//!
+//! * `run_start` and `rebuild_start`: user actions.
+//! * An explicit reconnect or wake (the Reconnect button, a send typed in the session, a click
+//!   on a file link in its transcript, the archive or convert flow, a Mono or `cloud.resume`
+//!   through the app API): the user brings the sandbox back on purpose. It always delivers the
+//!   credential (no stop re-check, no back-off) and forgets the followed stop.
+//! * The connect-only automatic reconnect (after a network loss): it reads the listing first
+//!   and goes ahead only when the sandbox is already Running, and it leaves the followed stop
+//!   alone. When the tunnel still answers it only re-delivers the Git credential, honoring a
+//!   recorded user or in-flight stop and the back-off. When the tunnel does not answer it runs
+//!   the full ssh Host bootstrap, guarded only by that listing (no stop re-check, no back-off).
+//! * The credential refresh (`CloudSessions::refresh_sandbox_credential`), run when a prompt
+//!   (any turn, a user's or an automated one such as a Mono workflow, an automatic resume or
+//!   a follow-up) is dispatched to the Host of a session whose tunnel answers, so a turn is
+//!   about to use the running sandbox anyway. It runs ssh only after the read-only listing
+//!   says Running and no user or in-flight stop is recorded. It is throttled (5 minutes),
+//!   single-flight, and backs off for a minute after a failed delivery, a failed listing or
+//!   describe, or a sandbox that is not Running (a recorded stop refuses without backing off).
+//!
+//! One window is left: a stop by TTL or an outside tool between the listing read and the ssh
+//! is not recorded anywhere. `inspect` is the only read these paths use before ssh.
 use super::backend::docker::{
     AccountResolver, DockerBackend, SandboxShell, ShellOutput, SHELL_ABORTED,
 };

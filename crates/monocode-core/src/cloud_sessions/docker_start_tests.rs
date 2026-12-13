@@ -504,6 +504,8 @@ struct FakeHost {
     environment: Mutex<Option<String>>,
     /// Whether the live tunnel answers `environment.describe`.
     connected: Mutex<bool>,
+    /// Runs when `environment.describe` is asked (a test records a stop here).
+    on_describe: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// `sessions.delete` answers `SANDBOX_NOT_CONNECTED`.
     delete_offline: Mutex<bool>,
     /// Each Host upgrade asked for: (machine id, prelude, secret in it).
@@ -562,6 +564,10 @@ impl Host for FakeHost {
     }
     fn request(&self, machine_id: &str, method: &str, params: Value) -> Result<Value, String> {
         if method == "environment.describe" {
+            let hook = self.on_describe.lock().unwrap().clone();
+            if let Some(hook) = hook {
+                hook();
+            }
             return if *self.connected.lock().unwrap() {
                 Ok(json!({}))
             } else {
@@ -3406,6 +3412,10 @@ fn refreshing_the_credential_for_a_send_never_wakes_a_sandbox() {
     *fx.host.connected.lock().unwrap() = true;
     assert_eq!(fx.svc.refresh_sandbox_credential(id + 1000), Ok(false));
     assert!(fx.shell.calls().is_empty());
+    // The unanswered describe started the back-off: let it pass.
+    for _ in 0..70 {
+        fx.svc.now();
+    }
 
     // Connected and stale: one approve, then the git config script once (it carries the
     // cache timeout), and the time is saved.
@@ -6310,4 +6320,64 @@ fn an_explicit_reconnect_delivers_despite_a_user_stop_and_a_recent_failure() {
         fx.shell.tags().contains(&"phase:approve".to_string()),
         "{lines:?}"
     );
+}
+
+#[test]
+fn a_connect_only_reconnect_honors_a_recorded_stop_but_an_explicit_one_delivers() {
+    let (fx, id, cloud) = stale_credential_fx();
+    let connect_only = || {
+        fx.svc
+            .reconnect_sandbox_connect_only(id, &mut |_| {}, &AtomicBool::new(false))
+            .unwrap()
+    };
+    fx.svc.note_user_stopped(&cloud, true);
+    connect_only();
+    assert!(fx.shell.calls().is_empty(), "{:?}", fx.shell.tags());
+    // A followed stop alone (no user flag) refuses too, and stays followed.
+    fx.svc.note_user_stopped(&cloud, false);
+    fx.svc
+        .note_stop_accepted(&cloud, super::stopping::Connection::NoneOpen);
+    connect_only();
+    assert!(fx.shell.calls().is_empty(), "{:?}", fx.shell.tags());
+    assert_eq!(fx.svc.stops.lock().unwrap().followed(), 1);
+    fx.svc.note_user_stopped(&cloud, true);
+    // The explicit reconnect still delivers.
+    fx.reconnect(id).0.unwrap();
+    assert!(fx.shell.tags().contains(&"phase:approve".to_string()));
+}
+
+#[test]
+fn a_stop_recorded_after_the_listing_and_describe_is_caught_before_the_ssh() {
+    let (fx, id, cloud) = stale_credential_fx();
+    let store = fx.store.clone();
+    let target = cloud.clone();
+    *fx.host.on_describe.lock().unwrap() = Some(Arc::new(move || {
+        super::auto_reconnect::set_user_stopped(&store.lock().unwrap(), &target).unwrap();
+    }));
+    assert_eq!(fx.svc.refresh_sandbox_credential(id), Ok(false));
+    assert!(fx.shell.calls().is_empty(), "{:?}", fx.shell.tags());
+}
+
+#[test]
+fn a_failing_listing_or_a_stopped_sandbox_backs_off_the_sbx_calls() {
+    // A listing that fails.
+    let (fx, id, _) = stale_credential_fx();
+    fx.sbx.remove(&sandbox_id_of(&fx.sbx));
+    assert_eq!(fx.svc.refresh_sandbox_credential(id), Ok(false));
+    fx.reset();
+    assert_eq!(fx.svc.refresh_sandbox_credential(id), Ok(false));
+    assert!(fx.sbx.calls().is_empty(), "{:?}", fx.sbx.calls());
+    // A sandbox that is cleanly stopped.
+    let (fx, id, _) = stale_credential_fx();
+    fx.sbx.set_state(&sandbox_id(&fx), "stopped");
+    assert_eq!(fx.svc.refresh_sandbox_credential(id), Ok(false));
+    fx.reset();
+    assert_eq!(fx.svc.refresh_sandbox_credential(id), Ok(false));
+    assert!(fx.sbx.calls().is_empty(), "{:?}", fx.sbx.calls());
+    // After a minute it looks again.
+    for _ in 0..70 {
+        fx.svc.now();
+    }
+    assert_eq!(fx.svc.refresh_sandbox_credential(id), Ok(false));
+    assert!(!fx.sbx.calls().is_empty());
 }

@@ -235,8 +235,9 @@ impl CloudSessions {
         if self.now().saturating_sub(last) < CREDENTIAL_REDELIVER_MS {
             return Ok(Redelivery::Skipped);
         }
-        // Only the background refresh backs off and honors a recorded stop: an explicit
-        // Reconnect (which clears the user stop only after it returns) always delivers.
+        // Only background callers (the turn-dispatch refresh and the connect-only automatic
+        // reconnect) back off and honor a recorded stop. An explicit Reconnect or Mono wake
+        // (`resume`) clears the user stop only after it returns, so it always delivers.
         if background {
             if self.credential_backing_off(name) {
                 return Ok(Redelivery::Skipped);
@@ -247,9 +248,7 @@ impl CloudSessions {
             }
         }
         if let Err(error) = self.deliver_git_credential(&target.id, config, abort) {
-            if let Ok(mut map) = self.credential_failed_at.lock() {
-                map.insert(name.to_string(), self.now());
-            }
+            self.note_credential_failure(name);
             return Err(error);
         }
         if let Ok(mut map) = self.credential_failed_at.lock() {
@@ -261,6 +260,13 @@ impl CloudSessions {
         match self.ensure_git_config(name, target, config, abort) {
             Ok(()) => Ok(Redelivery::Delivered),
             Err(error) => Ok(Redelivery::GitConfigFailed(error)),
+        }
+    }
+
+    /// Starts the back-off of `name`: a failed delivery, listing or describe.
+    fn note_credential_failure(&self, name: &str) {
+        if let Ok(mut map) = self.credential_failed_at.lock() {
+            map.insert(name.to_string(), self.now());
         }
     }
 
@@ -399,11 +405,16 @@ impl CloudSessions {
             return Ok(false);
         }
         // Read-only listing: a sandbox that is not Running is left alone.
+        // Every refusal from here on starts the back-off too (a failing listing, a sandbox
+        // that is not Running, a tunnel that does not answer), so a stale credential does not
+        // cost an `sbx` call on every send.
         let Ok(raw) = deps.backend.state(&cloud.name) else {
+            self.note_credential_failure(&cloud.name);
             return Ok(false);
         };
         // A deleted state maps to Unavailable, so this covers it.
         if deps.backend.display_state(&raw) != CloudState::Available {
+            self.note_credential_failure(&cloud.name);
             return Ok(false);
         }
         if self
@@ -411,6 +422,7 @@ impl CloudSessions {
             .request(&machine.id, "environment.describe", serde_json::json!({}))
             .is_err()
         {
+            self.note_credential_failure(&cloud.name);
             return Ok(false);
         }
         match self.redeliver_credential_if_stale(&cloud.name, &target, &config, &|| false, true)? {
@@ -492,9 +504,14 @@ impl CloudSessions {
             }
             CloudState::Starting | CloudState::Stopped => {}
         }
-        // The reconnect really goes ahead, so the user is bringing it back on purpose: what was
-        // said about its last Stop is history. (A refused or duplicate reconnect leaves it.)
-        self.forget_stop(&cloud);
+        // An explicit reconnect really goes ahead, so the user is bringing it back on purpose:
+        // what was said about its last Stop is history. (A refused or duplicate reconnect
+        // leaves it.) The connect-only automatic reconnect is no user action: it leaves the
+        // followed stop alone (and the stop re-check of the credential delivery reads it). The
+        // cached state is dropped either way, because the connection changes what is shown.
+        if resume {
+            self.forget_stop(&cloud);
+        }
         self.invalidate_ref(&cloud);
 
         let machine = self
@@ -551,7 +568,7 @@ impl CloudSessions {
         {
             progress("The sandbox is already connected");
             let halted = || cancel.load(Ordering::Relaxed);
-            match self.redeliver_credential_if_stale(&name, &target, &config, &halted, false) {
+            match self.redeliver_credential_if_stale(&name, &target, &config, &halted, !resume) {
                 Ok(Redelivery::GitConfigFailed(error)) => {
                     progress(&git_config_failure(&error));
                 }
