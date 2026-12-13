@@ -202,6 +202,7 @@ fn the_prompt_and_help_describe_each_delivery_and_habit_reporting() {
         memory: String::new(),
         memory_hash: String::new(),
         memory_path: String::new(),
+        checkpoint: String::new(),
         topics: Vec::new(),
     };
     let context = context(&mono, &files, std::path::Path::new("/bin/app"), false, None);
@@ -256,6 +257,7 @@ fn the_prompt_and_help_describe_workflows() {
         memory: String::new(),
         memory_hash: String::new(),
         memory_path: String::new(),
+        checkpoint: String::new(),
         topics: Vec::new(),
     };
     let context = context(&mono, &files, std::path::Path::new("/bin/app"), false, None);
@@ -362,6 +364,7 @@ fn context_shows_how_to_delegate_without_running_help() {
         memory: String::new(),
         memory_hash: String::new(),
         memory_path: String::new(),
+        checkpoint: String::new(),
         topics: Vec::new(),
     };
     let executable = std::path::Path::new("/Applications/zptah.app/monocode");
@@ -588,6 +591,7 @@ fn rules_live_in_instructions_and_the_context_only_repeats_them_when_not_in_syst
         memory: String::new(),
         memory_hash: String::new(),
         memory_path: String::new(),
+        checkpoint: String::new(),
         topics: Vec::new(),
     };
     let path = std::path::Path::new("/bin/app");
@@ -1005,4 +1009,63 @@ fn the_rules_and_help_say_when_to_answer_a_session_and_when_to_ask() {
     ] {
         assert!(needs_input::RULE.contains(needle), "rule lacks {needle}");
     }
+}
+
+#[test]
+fn the_checkpoint_tools_are_app_actions_with_their_own_inputs() {
+    for name in ["checkpoint.read", "checkpoint.write"] {
+        assert!(
+            bridge::HELP.contains(&format!("{name} {{")),
+            "help lacks {name}"
+        );
+    }
+    assert!(api::validate("checkpoint.read", &serde_json::json!({})).is_ok());
+    assert!(api::validate("checkpoint.read", &serde_json::json!({"text":"x"})).is_err());
+    assert!(api::validate(
+        "checkpoint.write",
+        &serde_json::json!({"text":"## Next step"})
+    )
+    .is_ok());
+    assert!(api::validate("checkpoint.write", &serde_json::json!({"text":7})).is_err());
+    assert!(api::validate("checkpoint.write", &serde_json::json!({"body":"x"})).is_err());
+    // An Operator session (no Mono) cannot reach either one.
+    for name in ["checkpoint.read", "checkpoint.write"] {
+        assert!(
+            crate::app_access::validate_operator(name, &serde_json::json!({"text":"x"})).is_err(),
+            "{name} must need a Mono"
+        );
+    }
+}
+
+#[test]
+fn the_context_block_carries_the_checkpoint_only_when_there_is_one() {
+    let mut roster = Roster::default();
+    let mono = roster.create(vec!["/p".into()]).clone();
+    let mut files = files::AgentFiles {
+        id: mono.id.clone(),
+        dir: String::new(),
+        soul: None,
+        soul_hash: String::new(),
+        memory: "- 2026-01-01 · likes tea".into(),
+        memory_hash: String::new(),
+        memory_path: String::new(),
+        checkpoint: String::new(),
+        topics: Vec::new(),
+    };
+    let exe = std::path::Path::new("/bin/app");
+    let without = context(&mono, &files, exe, true, None);
+    assert!(!without.contains("<checkpoint>"));
+    files.checkpoint = "  \n".into();
+    assert_eq!(context(&mono, &files, exe, true, None), without);
+    files.checkpoint = "## Next step\nmerge #12\n".into();
+    let with = context(&mono, &files, exe, true, None);
+    assert!(with.contains("<checkpoint>"), "{with}");
+    assert!(with.contains("merge #12"));
+    // After the memory, inside the block.
+    assert!(with.find("</memory>").unwrap() < with.find("<checkpoint>").unwrap());
+    assert!(with.find("</checkpoint>").unwrap() < with.find("</monocode_context>").unwrap());
+    // Memory's own text is untouched by the checkpoint.
+    assert!(with.contains("likes tea"));
+    // The same file gives the same block, so the hash-gated re-send stays quiet on normal turns.
+    assert_eq!(with, context(&mono, &files, exe, true, None));
 }

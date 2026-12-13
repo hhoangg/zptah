@@ -464,6 +464,11 @@ impl Monos {
         if call.action.starts_with("terminals.") && (habit_run || heartbeat) {
             return Err("A habit run or heartbeat cannot use terminals".into());
         }
+        // The checkpoint is the state of this Mono's own conversation: a habit run or
+        // heartbeat reads untrusted text and must not rewrite what the chat will trust.
+        if call.action == "checkpoint.write" && (habit_run || heartbeat) {
+            return Err("A habit run or heartbeat cannot write the checkpoint".into());
+        }
         // Restarting the app is only ever the user's request, made in the Mono's own chat.
         if call.action == "app.update" && (habit_run || heartbeat) {
             return Err("A habit run or heartbeat cannot update the app".into());
@@ -1763,11 +1768,11 @@ impl Monos {
                     }
                 }
             }
-            "soul.read" | "soul.update" | "memory.read" | "memory.search" | "memory.add"
-            | "memory.replace" | "memory.remove" | "habits.list" | "habits.add"
-            | "habits.export" | "habits.import" | "habits.update" | "habits.run"
-            | "habits.remove" | "notes.list" | "notes.read" | "notes.write" | "worktrees.list"
-            | "worktrees.create" => {
+            "soul.read" | "soul.update" | "checkpoint.read" | "checkpoint.write"
+            | "memory.read" | "memory.search" | "memory.add" | "memory.replace"
+            | "memory.remove" | "habits.list" | "habits.add" | "habits.export"
+            | "habits.import" | "habits.update" | "habits.run" | "habits.remove" | "notes.list"
+            | "notes.read" | "notes.write" | "worktrees.list" | "worktrees.create" => {
                 let caller = call.session;
                 let request = call.request_id.clone();
                 let projects = mono.projects.clone();
@@ -1775,6 +1780,8 @@ impl Monos {
                     let value=match action.as_str(){
                         "soul.read"=>json!(files::read(&root,&target,None,"SOUL.md")?),
                         "soul.update"=>{let body=input.get("text").and_then(Value::as_str).filter(|t|t.len()<=128*1024).ok_or("Provide text")?;let expected=text(&input,"expectedHash",128)?;json!({"hash":files::save(&root,&target,None,"SOUL.md",body,Some(&expected))?})},
+                        "checkpoint.read"=>json!(monocode_core::mono::checkpoint::read(&root,&target)?),
+                        "checkpoint.write"=>{let body=input.get("text").and_then(Value::as_str).ok_or("Provide text")?;json!({"hash":monocode_core::mono::checkpoint::write(&root,&target,body)?})},
                         "memory.read"=>json!(memory::read(&root,&target,input.get("topic").and_then(Value::as_str))?),
                         "memory.search"=>json!(memory::search(&root,&target,&text(&input,"query",4000)?,input.get("since").and_then(Value::as_str))?),
                         "memory.add"|"memory.replace"|"memory.remove"=>{let entry=if action=="memory.remove"{None}else{Some(memory::entry(&text(&input,"fact",4000)?,&memory::date(),input.get("until").and_then(Value::as_str))?)};let find=input.get("find").and_then(Value::as_str).unwrap_or_default();let hash=memory::edit(&root,&target,input.get("topic").and_then(Value::as_str),|old|if action=="memory.add"{Ok(memory::add(old,entry.as_deref().unwrap()))}else{memory::replace(old,find,entry.as_deref(),&memory::date())})?;json!({"hash":hash})},
