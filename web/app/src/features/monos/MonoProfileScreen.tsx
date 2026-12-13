@@ -22,6 +22,8 @@ import { useMonoProfile, type MonoProfile } from "./profile";
 import { ResetMonoDialog, useCanResetMono } from "./ResetMonoDialog";
 
 const DOCUMENTS_SHOWN = 5;
+const MIND_LABELS = { soul: "Soul", memory: "Memory", playbook: "Playbook" } as const;
+const MIND_ICONS = { soul: "sparkle", memory: "note", playbook: "list" } as const;
 
 export function MonoProfileScreen({ desktopId, monoId }: { desktopId: string; monoId: string }) {
   const catalog = useCatalog().data;
@@ -76,11 +78,22 @@ export function MonoProfileScreen({ desktopId, monoId }: { desktopId: string; mo
       {catalog?.monoFiles === false ? null : (
         <Group title="Mind">
           <ul>
-            {(["soul", "memory"] as const).map((file) => (
+            {(["soul", "memory", "playbook"] as const).map((file) => (
               <li key={file}>
-                <Link to="/d/$desktopId/monos/$monoId/profile/file/$name" params={{ desktopId, monoId, name: file }} search={{ mind: file }} className="flex min-h-12 items-center gap-3 rounded-row px-2 hover:bg-selection">
-                  <Icon name={file === "soul" ? "sparkle" : "note"} size={18} />
-                  <span className="min-w-0 flex-1 truncate text-row">{file === "soul" ? "Soul" : "Memory"}</span>
+                <Link
+                  to="/d/$desktopId/monos/$monoId/profile/file/$name"
+                  params={{ desktopId, monoId, name: file }}
+                  search={{ mind: file }}
+                  className="flex min-h-12 items-center gap-3 rounded-row px-2 hover:bg-selection"
+                  data-testid={`mono-mind-${file}`}
+                >
+                  <Icon name={MIND_ICONS[file]} size={18} />
+                  <span className="min-w-0 flex-1 truncate text-row">{MIND_LABELS[file]}</span>
+                  {file === "playbook" && profile && profile.nightlyCheck !== null ? (
+                    <span className="text-meta text-muted-text" data-testid="mono-nightly-check">
+                      Nightly check {profile.nightlyCheck ? "on" : "off"}
+                    </span>
+                  ) : null}
                   <Icon name="chevronRight" size={16} className="text-muted-text" />
                 </Link>
               </li>

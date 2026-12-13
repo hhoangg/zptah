@@ -1,0 +1,48 @@
+# Mono playbook and nightly check
+
+P2 of [`docs/design/long-context-memory.md`](../design/long-context-memory.md). Code:
+`crates/monocode-core/src/mono/playbook.rs`, the desktop page `crates/zptah-monos/src/monos/playbook_ui.rs`.
+
+## Playbook
+
+The playbook is the process a Mono owns, in the user's words. For example "watch zptah PRs": what to watch, the steps,
+what done means, where to look and when to ask the user. It is `PLAYBOOK.md` in the Mono's folder in the app data
+(never in a repo), next to `SOUL.md`.
+
+- **The user writes it.** Desktop: Mono settings > Playbook, an editor that saves when it loses focus (the same editor
+  as Soul). PWA: Mono profile > Mind > Playbook, read only, like Soul and Memory (`mono.file` with `file: "playbook"`).
+  `mono.saveFile` stays denied for web devices.
+- **The Mono reads it.** It comes back in every turn as a `<playbook>` block of the Mono's context (at most 12 KB; the
+  rest is read with `playbook.read`), habit runs included.
+- **The Mono cannot write it.** There is no app action that writes it, and the block tells the Mono to propose
+  changes as a diff in its reply instead.
+
+## Nightly check
+
+An opt-in habit with the fixed id `nightly-check`, **off by default**. The switch is on the Playbook page. Turning it on
+adds the habit (daily at 02:00; the user can move it in Habits), and turning it off removes it. The PWA profile shows
+whether it is on.
+
+Each run:
+
+- reviews the board (items waiting for the user, overdue checks, stalled items);
+- checks the PRs on the board or in the playbook (CI, reviews, conflicts, merged or closed while still open);
+- looks at sessions (failed, goal not met, waiting for an answer);
+- looks at costs: `usage.recent` (the tokens the providers reported for the Mono's chat and the sessions it started)
+  and `cloud.list` (workspaces still running with no active session);
+- compares all of this with the playbook (skipped steps, references that no longer exist).
+
+It writes one short report with only what needs the user. A quiet run replies `NOTHING_TO_REPORT`, so nothing reaches
+the chat.
+
+**It changes nothing.** A run of the `nightly-check` habit is held at Observe at the app's gate, whatever the Mono's
+autonomy, so every action that changes something is refused. Reads and the Mono's own notes still work. This holds
+even if its instructions are edited.
+
+## `usage.recent`
+
+`usage.recent {hours?}` (1 to 168, default 24) is a read. It sums the `turnMetrics` the providers reported on each
+transcript turn that started in the window, for the Mono's chat and every session it started:
+`{hours, sessions: [{sessionId, title, role, turns, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens}],
+total, note}`, heaviest first. Habit runs and turns without a report are not counted. There are no money amounts,
+because prices depend on the account.

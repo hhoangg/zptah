@@ -56,6 +56,9 @@ Some of these ideas (event-sourced entries, confidence marks, recall output desi
 ## P2: autonomy, playbooks, actions, audit
 
 Autonomy levels and the audit trail are implemented; see [`docs/native/mono-autonomy.md`](../native/mono-autonomy.md).
+Playbooks and the nightly check are implemented; see [`docs/native/mono-playbook.md`](../native/mono-playbook.md). One
+playbook per Mono (the process it owns) rather than one per habit, and the nightly check also reviews PRs, sessions and
+token use, held at Observe at the gate.
 The trail is its own append-only table (`mono_actions_log`); approvals reuse the browser approval queue rather than a
 separate `approvals` table.
 

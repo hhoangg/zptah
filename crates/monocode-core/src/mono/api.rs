@@ -31,7 +31,8 @@ pub fn is_format_char(c: char) -> bool {
 pub fn validate(action: &str, input: &Value) -> Result<(), String> {
     let cloud_fields;
     let fields=match action{
-        "models.list"|"soul.read"|"checkpoint.read"|"habits.list"|"projects.list"=>"",
+        "models.list"|"soul.read"|"checkpoint.read"|"playbook.read"|"habits.list"|"projects.list"=>"",
+        "usage.recent"=>"hours",
         "accounts.list"=>"provider",
         "sessions.list"|"folders.list"|"worktrees.list"=>"project",
         "sessions.read"=>"sessionId project before limit maxChars",
@@ -132,7 +133,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         {
             return Err(format!("{key} must be true or false"));
         }
-        if ["limit", "offset", "maxChars", "number", "lines"].contains(&key.as_str())
+        if ["limit", "offset", "maxChars", "number", "lines", "hours"].contains(&key.as_str())
             && value.as_u64().is_none()
         {
             return Err(format!("{key} must be a non-negative integer"));
@@ -170,6 +171,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "maxChars",
             "number",
             "lines",
+            "hours",
             "id",
             "sessionId",
             "session",
@@ -687,6 +689,12 @@ mod tests {
             "runId must be text"
         );
         assert!(ok("workflows.runs", json!({"id": "wf-1", "limit": 3})).is_ok());
+        assert!(ok("usage.recent", json!({"hours": 24})).is_ok());
+        assert!(ok("usage.recent", json!({})).is_ok());
+        assert_eq!(
+            ok("usage.recent", json!({"hours": "24"})).unwrap_err(),
+            "hours must be a non-negative integer"
+        );
         for bad in [json!("3"), json!(-1), json!(1.5)] {
             assert_eq!(
                 ok("workflows.runs", json!({"id": "wf-1", "limit": bad})).unwrap_err(),

@@ -204,6 +204,8 @@ fn the_prompt_and_help_describe_each_delivery_and_habit_reporting() {
         memory_path: String::new(),
         checkpoint: String::new(),
         board: String::new(),
+        playbook: String::new(),
+        playbook_hash: String::new(),
         topics: Vec::new(),
     };
     let context = context(&mono, &files, std::path::Path::new("/bin/app"), false, None);
@@ -260,6 +262,8 @@ fn the_prompt_and_help_describe_workflows() {
         memory_path: String::new(),
         checkpoint: String::new(),
         board: String::new(),
+        playbook: String::new(),
+        playbook_hash: String::new(),
         topics: Vec::new(),
     };
     let context = context(&mono, &files, std::path::Path::new("/bin/app"), false, None);
@@ -368,6 +372,8 @@ fn context_shows_how_to_delegate_without_running_help() {
         memory_path: String::new(),
         checkpoint: String::new(),
         board: String::new(),
+        playbook: String::new(),
+        playbook_hash: String::new(),
         topics: Vec::new(),
     };
     let executable = std::path::Path::new("/Applications/zptah.app/monocode");
@@ -596,6 +602,8 @@ fn rules_live_in_instructions_and_the_context_only_repeats_them_when_not_in_syst
         memory_path: String::new(),
         checkpoint: String::new(),
         board: String::new(),
+        playbook: String::new(),
+        playbook_hash: String::new(),
         topics: Vec::new(),
     };
     let path = std::path::Path::new("/bin/app");
@@ -1055,6 +1063,8 @@ fn the_context_block_carries_the_checkpoint_only_when_there_is_one() {
         memory_path: String::new(),
         checkpoint: String::new(),
         board: String::new(),
+        playbook: String::new(),
+        playbook_hash: String::new(),
         topics: Vec::new(),
     };
     let exe = std::path::Path::new("/bin/app");
@@ -1126,6 +1136,8 @@ fn the_context_block_carries_the_board_after_the_checkpoint() {
         memory_path: String::new(),
         checkpoint: "## Next step\nship".into(),
         board: String::new(),
+        playbook: String::new(),
+        playbook_hash: String::new(),
         topics: Vec::new(),
     };
     let exe = std::path::Path::new("/bin/app");

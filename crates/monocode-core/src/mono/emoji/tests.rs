@@ -515,6 +515,8 @@ fn mono_context_carries_the_block_after_memory() {
         memory_path: String::new(),
         checkpoint: String::new(),
         board: String::new(),
+        playbook: String::new(),
+        playbook_hash: String::new(),
         topics: Vec::new(),
     };
     let exe = Path::new("/bin/app");

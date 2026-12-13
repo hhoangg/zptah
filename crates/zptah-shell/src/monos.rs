@@ -95,6 +95,8 @@ mod peer_start_tests;
 #[cfg(test)]
 mod peer_tests;
 #[cfg(test)]
+mod playbook_tests;
+#[cfg(test)]
 pub(crate) mod tests;
 #[cfg(test)]
 pub(crate) use floating::tests as floating_tests;

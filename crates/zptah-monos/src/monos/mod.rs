@@ -52,6 +52,7 @@ pub mod peer_machines;
 pub mod peer_overview;
 pub mod peer_primary;
 mod peer_queue;
+mod playbook_ui;
 pub mod reset;
 pub mod scheduler;
 mod search;

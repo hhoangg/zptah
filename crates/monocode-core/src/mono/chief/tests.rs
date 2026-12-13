@@ -1014,6 +1014,8 @@ fn chief_files() -> files::AgentFiles {
         memory_path: String::new(),
         checkpoint: String::new(),
         board: String::new(),
+        playbook: String::new(),
+        playbook_hash: String::new(),
         topics: Vec::new(),
     }
 }

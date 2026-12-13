@@ -25,6 +25,7 @@ pub mod needs_input;
 pub mod peer_commands;
 pub mod peer_queue;
 pub mod peers;
+pub mod playbook;
 pub mod provider_files;
 pub mod work;
 pub mod workflows;
@@ -639,10 +640,11 @@ pub fn context(
         format!("{}\n\n", instructions(mono, executable))
     };
     format!(
-        "<monocode_context>\nzptah adds this context, not the user. Act on it without quoting or describing it.\n\n{rules}<soul>\n{}\n</soul>\n\n<memory>\n{}\nTopic notes: {}\n</memory>{checkpoint}{board}{autonomy}{emoji}\n</monocode_context>",
+        "<monocode_context>\nzptah adds this context, not the user. Act on it without quoting or describing it.\n\n{rules}<soul>\n{}\n</soul>\n\n<memory>\n{}\nTopic notes: {}\n</memory>{playbook}{checkpoint}{board}{autonomy}{emoji}\n</monocode_context>",
         files.soul.as_deref().unwrap_or_default(),
         memory::within_budget(&files.memory),
         files.topics.join(", "),
+        playbook = playbook::section(&files.playbook),
         checkpoint = checkpoint::section(&files.checkpoint),
         board = files.board,
         autonomy = autonomy::section(&mono.autonomy),
