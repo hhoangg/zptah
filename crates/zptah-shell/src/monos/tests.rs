@@ -555,6 +555,64 @@ fn settings_color_popover_follows_its_mascot_when_the_window_resizes(cx: &mut Te
 }
 
 #[gpui::test]
+fn the_memory_page_shows_marks_and_uses_and_the_user_decides_the_cleanup(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let old = "- 2020-01-02 · ? Never recalled";
+    let fresh = format!("- {} · ? Fresh fact · why it is new", mono::memory::date());
+    let text = format!("{old}\n{fresh}\n");
+    mono::files::save(&s.root, &s.id, None, "MEMORY.md", &text, None).unwrap();
+    mono::memory::facts::count_uses(&s.root, &s.id, &[fresh.as_str()], "2026-12-01").unwrap();
+    let id = s.id.clone();
+    s.window
+        .update(cx, |_, _, cx| {
+            s.manager.update(cx, |m, cx| {
+                m.settings = Some(SettingsSection::Memory);
+                m.reload_files(&id, cx);
+            })
+        })
+        .unwrap();
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    // Both facts carry the unverified mark; the old unrecalled one is proposed, not removed.
+    assert!(visual.debug_bounds("mono-memory-mark-0").is_some());
+    assert!(visual.debug_bounds("mono-memory-mark-1").is_some());
+    assert!(visual.debug_bounds("mono-memory-cleanup-0").is_some());
+    assert!(visual.debug_bounds("mono-memory-cleanup-1").is_none());
+    visual.update(|_, cx| {
+        assert_eq!(
+            mono::memory::facts::uses_of(&s.manager.read(cx).memory_uses, &fresh),
+            1
+        );
+    });
+    let read = |root: &std::path::Path, path: &str| {
+        mono::files::read(root, &s.id, None, path)
+            .unwrap()
+            .text
+            .unwrap_or_default()
+    };
+    assert_eq!(read(&s.root, "MEMORY.md"), text);
+
+    // The user archives the proposal: it leaves memory for the archive, nothing is deleted.
+    let archive = visual.debug_bounds("mono-memory-archive-0").unwrap();
+    visual.simulate_click(archive.center(), Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert_eq!(read(&s.root, "MEMORY.md"), format!("{fresh}\n"));
+    assert!(read(&s.root, "memory/archive.md").contains("Never recalled · archived "));
+    assert!(visual.debug_bounds("mono-memory-cleanup").is_none());
+
+    // Confirming marks the fact ✔ and keeps its date and reason.
+    let confirm = visual.debug_bounds("mono-memory-confirm-0").unwrap();
+    visual.simulate_click(confirm.center(), Default::default());
+    visual.run_until_parked();
+    assert_eq!(
+        read(&s.root, "MEMORY.md"),
+        format!("{}\n", fresh.replace("· ? Fresh", "· ✔ Fresh"))
+    );
+}
+
+#[gpui::test]
 fn memory_editor_saves_with_enter_and_stays_open_for_the_next_fact(cx: &mut TestAppContext) {
     let s = setup(cx);
     cx.update(input::bind);

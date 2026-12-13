@@ -248,6 +248,8 @@ pub struct Monos {
     memory_edit: Option<String>,
     pub memory_adding: bool,
     memory_pending: HashSet<String>,
+    /// How often each fact of the open Mono's memory was recalled (`memory::facts`).
+    pub memory_uses: mono::memory::facts::Uses,
     board: board_ui::BoardUi,
     field_blurs: HashSet<gpui::EntityId>,
     file_versions: HashMap<String, (String, String)>,
@@ -820,6 +822,7 @@ impl Monos {
             memory_edit: None,
             memory_adding: false,
             memory_pending: HashSet::new(),
+            memory_uses: Default::default(),
             board: board_ui::BoardUi::default(),
             field_blurs: HashSet::new(),
             file_versions: HashMap::new(),
@@ -1982,7 +1985,7 @@ impl Monos {
         window.focus(&self.settings_focus, cx);
         self.changed(cx);
     }
-    fn reload_files(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub fn reload_files(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.active.as_deref() != Some(id) {
             return;
         }
@@ -1997,6 +2000,7 @@ impl Monos {
             Ok::<_, String>((
                 mono::load_files(&root, &mono)?,
                 habits::load(&root, &mono.id)?,
+                mono::memory::facts::load_uses(&root, &mono.id),
             ))
         });
         cx.spawn(async move |this, cx| {
@@ -2004,8 +2008,9 @@ impl Monos {
             let _ = this.update(cx, |this, cx| {
                 if this.active.as_deref() == Some(&id) && this.file_load_revision == revision {
                     match result {
-                        Ok((files, habits)) => {
+                        Ok((files, habits, uses)) => {
                             this.files = Some(files);
+                            this.memory_uses = uses;
                             this.habits = habits;
                             // The app's own workflows.* actions save through here too.
                             if this.workflows_requested() {

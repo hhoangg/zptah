@@ -65,7 +65,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "artifacts.list"=>"kind limit offset","artifacts.read"=>"id","artifacts.write"=>"id kind title body summary",
         "soul.update"=>"text expectedHash","checkpoint.write"=>"text","memory.read"=>"topic","memory.search"=>"query since",
         "recall.search"=>crate::search::recall::FIELDS,
-        "memory.add"=>"fact topic until","memory.replace"=>"find fact topic until","memory.remove"=>"find topic",
+        "memory.add"=>"fact topic until why how type source confidence","memory.replace"=>"find fact topic until why how type source confidence","memory.remove"=>"find topic","memory.review"=>"",
         "habits.add"=>"name instructions schedule","habits.update"=>"id name instructions schedule enabled","habits.run"|"habits.remove"|"habits.export"=>"id","habits.import"=>"yaml",
         "monos.list"=>"","monos.send"=>"mono message notifyOnReply",
         "chat.card"=>"type repo number note sessionId options name instructions schedule",

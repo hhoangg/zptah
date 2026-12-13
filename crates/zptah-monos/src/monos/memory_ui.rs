@@ -1,5 +1,8 @@
 use super::*;
-use mono::memory;
+use mono::memory::{
+    self,
+    facts::{self, Candidate, Confidence, Reason},
+};
 
 impl Monos {
     pub(super) fn memory_page(
@@ -10,6 +13,20 @@ impl Monos {
     ) -> AnyElement {
         let files = self.files.clone();
         let mut rows = Vec::new();
+        let cleanup = files
+            .as_ref()
+            .map(|files| {
+                facts::candidates(
+                    "MEMORY.md",
+                    &files.memory,
+                    &self.memory_uses,
+                    &memory::date(),
+                )
+            })
+            .unwrap_or_default();
+        if !cleanup.is_empty() {
+            rows.push(self.memory_cleanup(&cleanup, cx));
+        }
         if self.memory_adding {
             rows.push(self.memory_editor(mono, None, window, cx));
         }
@@ -254,7 +271,26 @@ impl Monos {
                 continue;
             }
             let struck = line.contains("~~");
-            let fact = memory::fact(line);
+            let parsed = facts::parse(line);
+            let fact = parsed.text.clone();
+            let confidence = parsed.confidence;
+            let uses = facts::uses_of(&self.memory_uses, line);
+            let details = [
+                parsed.why.as_ref().map(|why| format!("Why: {why}")),
+                parsed
+                    .how
+                    .as_ref()
+                    .map(|how| format!("How to apply: {how}")),
+                parsed
+                    .source
+                    .as_ref()
+                    .map(|source| format!("Source: {source}")),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+            let confirm = line.to_string();
             let date = line
                 .trim_start_matches("- ")
                 .trim_start_matches("~~")
@@ -285,6 +321,9 @@ impl Monos {
                             .px_2()
                             .py_2()
                             .child(Self::memory_icon(struck))
+                            .when_some(confidence, |d, confidence| {
+                                d.child(Self::memory_mark(index, confidence))
+                            })
                             .child(
                                 div()
                                     .flex_1()
@@ -298,13 +337,30 @@ impl Monos {
                                             .when(struck, |d| d.line_through())
                                             .child(fact),
                                     )
-                                    .when_some(date, |d, date| {
+                                    .when(!details.is_empty(), |d| {
+                                        d.child(
+                                            div()
+                                                .truncate()
+                                                .text_size(px(11.))
+                                                .line_height(px(16.))
+                                                .text_color(content(0.55))
+                                                .child(details),
+                                        )
+                                    })
+                                    .when(date.is_some() || uses > 0, |d| {
+                                        let used = (uses > 0).then(|| format!("used {uses}×"));
                                         d.child(
                                             div()
                                                 .text_size(px(11.))
                                                 .line_height(px(16.))
                                                 .text_color(content(0.4))
-                                                .child(date),
+                                                .child(
+                                                    [date, used]
+                                                        .into_iter()
+                                                        .flatten()
+                                                        .collect::<Vec<_>>()
+                                                        .join(" · "),
+                                                ),
                                         )
                                     }),
                             )
@@ -334,6 +390,21 @@ impl Monos {
                             .pr_2()
                             .opacity(0.)
                             .group_hover("memory-fact", |s| s.opacity(1.))
+                            .when(!struck && confidence != Some(Confidence::Confirmed), |d| {
+                                d.child(
+                                    icon_button(
+                                        "mono-memory-confirm",
+                                        "Confirm memory fact",
+                                        "check",
+                                    )
+                                    .debug_selector(move || format!("mono-memory-confirm-{index}"))
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.confirm_memory_fact(&confirm, cx)
+                                        },
+                                    )),
+                                )
+                            })
                             .when(!struck, |d| {
                                 d.child(
                                     icon_button(
@@ -428,7 +499,7 @@ impl Monos {
                 } else {
                     Ok(memory::add(
                         memory,
-                        &memory::entry(&content, &memory::date(), None)?,
+                        &facts::user_entry(&content, &memory::date())?,
                     ))
                 }
             })
@@ -483,6 +554,120 @@ impl Monos {
                 })
                 .map(|_| ())
             },
+            cx,
+        );
+    }
+    fn memory_mark(index: usize, confidence: Confidence) -> AnyElement {
+        let (tone, label) = match confidence {
+            Confidence::Confirmed => (rgb(0x00c950), "Confirmed by you"),
+            Confidence::Unverified => (rgb(0x99a1af), "Unverified: written by the Mono"),
+            Confidence::Disputed => (rgb(0xffb900), "Disputed"),
+        };
+        div()
+            .id(("mono-memory-mark", index))
+            .debug_selector(move || format!("mono-memory-mark-{index}"))
+            .aria_label(label)
+            .flex_shrink_0()
+            .w(px(14.))
+            .text_size(px(12.))
+            .text_color(gpui::Hsla::from(tone).opacity(0.9))
+            .child(confidence.mark())
+            .into_any_element()
+    }
+    /// The Mono proposes, the user decides: stale or superseded facts are listed here and
+    /// leave memory only when the user archives them.
+    fn memory_cleanup(&mut self, found: &[Candidate], cx: &mut Context<Self>) -> AnyElement {
+        let rows = found.iter().enumerate().map(|(index, candidate)| {
+            let (archive, keep) = (candidate.line.clone(), candidate.line.clone());
+            let keepable = matches!(candidate.reason, Reason::Disputed | Reason::Unused);
+            div()
+                .id(("mono-memory-cleanup", index))
+                .debug_selector(move || format!("mono-memory-cleanup-{index}"))
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1p5()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(12.))
+                        .line_height(px(18.))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_color(content(0.8))
+                                .child(candidate.fact.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .line_height(px(16.))
+                                .text_color(content(0.45))
+                                .child(candidate.reason.label()),
+                        ),
+                )
+                .when(keepable, |d| {
+                    d.child(
+                        icon_button("mono-memory-keep", "Keep and confirm", "check")
+                            .debug_selector(move || format!("mono-memory-keep-{index}"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.confirm_memory_fact(&keep, cx)
+                            })),
+                    )
+                })
+                .child(
+                    icon_button("mono-memory-archive", "Move to the archive", "archive")
+                        .debug_selector(move || format!("mono-memory-archive-{index}"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.archive_memory_fact(&archive, cx)
+                        })),
+                )
+        });
+        div()
+            .id("mono-memory-cleanup")
+            .debug_selector(|| "mono-memory-cleanup".into())
+            .mb_2()
+            .rounded_md()
+            .bg(content(0.04))
+            .py_1()
+            .child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_size(px(11.))
+                    .line_height(px(16.))
+                    .text_color(content(0.5))
+                    .child(format!("Suggested cleanup · {}", found.len())),
+            )
+            .children(rows)
+            .into_any_element()
+    }
+    fn confirm_memory_fact(&mut self, line: &str, cx: &mut Context<Self>) {
+        let Some(id) = self.active.clone() else {
+            return;
+        };
+        let (root, target, line) = (self.root.clone(), id.clone(), line.to_string());
+        self.file_work(
+            id,
+            move || {
+                memory::edit(&root, &target, None, |text| {
+                    facts::set_confidence(text, &line, Confidence::Confirmed)
+                })
+                .map(|_| ())
+            },
+            cx,
+        );
+    }
+    fn archive_memory_fact(&mut self, line: &str, cx: &mut Context<Self>) {
+        let Some(id) = self.active.clone() else {
+            return;
+        };
+        let (root, target, line) = (self.root.clone(), id.clone(), line.to_string());
+        self.file_work(
+            id,
+            move || memory::archive(&root, &target, None, &line, "archived").map(|_| ()),
             cx,
         );
     }
