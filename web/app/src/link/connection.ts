@@ -31,6 +31,7 @@ import { fingerprint } from "./fingerprint.ts";
 import { DeviceKeyError, getDeviceKeyPair } from "./keys.ts";
 import type { KeyPair } from "./noise.ts";
 import { commitPin, inspectPin, type PinCheck, type PinInspection } from "./pins.ts";
+import { RequestGuard } from "./requestGuard.ts";
 import { RelayConnectError, openRelay, type RelayConnection } from "./relay.ts";
 import {
   LinkRequestError,
@@ -232,6 +233,8 @@ export class LinkConnection {
   #nextWatchId = 1;
   readonly #watches = new Map<number, WatchSlot>();
   readonly #resyncListeners = new Set<() => void>();
+  /** Dedupe, cache, limit and busy backoff of the cheap reads (requestGuard.ts). Reads the live session on every send. */
+  readonly #guard = new RequestGuard((method, params, options) => this.#sendRaw(method, params, options));
 
   constructor(desktopId: string, deps: LinkConnectionDeps = {}) {
     this.desktopId = desktopId;
@@ -281,6 +284,13 @@ export class LinkConnection {
   request<M extends MethodName>(method: M, params?: ParamsOf<M>, options?: RequestOptions): Promise<ResultOf<M>>;
   request(method: string, params?: unknown, options?: RequestOptions): Promise<unknown>;
   request(method: string, params: unknown = {}, options: RequestOptions = {}): Promise<unknown> {
+    if (!this.#session || this.status !== "ready" || !this.#session.ready) {
+      return Promise.reject(new LinkRequestError("The desktop link is not ready", "not_ready"));
+    }
+    return this.#guard.request(method, params, options);
+  }
+
+  #sendRaw(method: string, params: unknown, options: RequestOptions): Promise<unknown> {
     const session = this.#session;
     if (!session || this.status !== "ready" || !session.ready) {
       return Promise.reject(new LinkRequestError("The desktop link is not ready", "not_ready"));
@@ -651,12 +661,14 @@ export class LinkConnection {
     for (const id of this.#watches.keys()) this.#openWatch(id);
     if (this.#needsResync) {
       this.#needsResync = false;
+      this.#guard.clear();
       for (const listener of [...this.#resyncListeners]) listener();
     }
   }
 
   #onEnd(gen: number, reason: LinkEndReason, detail: LinkEndDetail): void {
     if (gen !== this.#gen) return;
+    this.#guard.clear();
     this.#clearReadyTimer();
     this.#dropWatchHandles();
     this.#session = null;
