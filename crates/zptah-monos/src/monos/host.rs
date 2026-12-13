@@ -1104,6 +1104,11 @@ impl Monos {
             self.app_call_ready(call, mono, window, cx);
             return;
         }
+        // A call the app would refuse anyway is refused with its own reason, and never asks.
+        if let Some(reason) = self.refused_before_asking(&call, cx) {
+            self.finish_call(call, Err(reason), cx);
+            return;
+        }
         let caller = if self.running.contains_key(&call.session) {
             Caller::Unattended
         } else {
@@ -1114,6 +1119,23 @@ impl Monos {
             Decision::Refuse(reason) => self.finish_call(call, Err(reason), cx),
             Decision::Ask(ask) => self.autonomy_ask(call, mono, ask, intent, cx),
         }
+    }
+    /// The refusals of `app_call_ready` that do not depend on when the call runs (the Chief's
+    /// chat, a session the Mono may not manage): checked before a card opens, and again when the
+    /// approved call runs.
+    fn refused_before_asking(&self, call: &Call, cx: &App) -> Option<String> {
+        if !call.action.starts_with("sessions.") {
+            return None;
+        }
+        let target = id(&call.input, "sessionId").ok()?;
+        if self.is_chief_session(target) {
+            return Some(super::chief::CHIEF_CHAT_REFUSED.into());
+        }
+        let manages = call.action == "sessions.delete"
+            || (call.action == "sessions.archive"
+                && matches!(call.input["cloud"].as_str(), Some("stop" | "delete")));
+        (manages && self.unmanaged_session(target, call.session, cx))
+            .then(|| "Only other regular project sessions can be managed here".into())
     }
     /// Opens the approval card of a call that asks and answers the call at once: nothing runs
     /// until the owner approves. The card waits on its own thread (the queue blocks); its answer
