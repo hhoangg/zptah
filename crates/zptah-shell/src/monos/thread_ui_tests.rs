@@ -907,3 +907,60 @@ fn hovering_a_post_with_replies_reveals_its_last_reply_and_chevron_without_a_pai
     visual.run_until_parked();
     assert_eq!(revealed(visual), (false, false), "hidden again");
 }
+
+#[gpui::test]
+fn a_post_with_replies_keeps_its_summary_row_while_another_thread_is_open(cx: &mut TestAppContext) {
+    use super::thread_tests::{finish, nth, submit, thread_id};
+    // Two real threads: the first got two replies and was let go (idle threads unload), the
+    // second is the one the page shows. The first one's row comes from the store, not from a
+    // live view, and still reads "2 replies" with its status.
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    submit(&s, &mono, "one", cx);
+    submit(&s, &mono, "two", cx);
+    let (with_replies, view_a) = nth(&s, &mono, 0, cx);
+    let (other, view_b) = nth(&s, &mono, 1, cx);
+    finish(&s, &mono, with_replies, &view_a, cx);
+    finish(&s, &mono, other, &view_b, cx);
+    for text in ["first answer", "second answer"] {
+        view_a
+            .update(cx, |v, cx| v.mono_post("assistant", text.into(), cx))
+            .unwrap();
+        cx.run_until_parked();
+    }
+    s.manager
+        .update(cx, |m, cx| m.thread_changed(with_replies, cx));
+    cx.run_until_parked();
+    let first = thread_id(&s, with_replies, cx).unwrap();
+    let second = thread_id(&s, other, cx).unwrap();
+    s.manager.update(cx, |m, cx| m.save(cx));
+    cx.run_until_parked();
+    s.manager.update(cx, |m, _| {
+        m.keep_idle_threads = false;
+        m.drop_thread_view_for_test(with_replies);
+    });
+    reload(&s, &mono, cx);
+    panel(&s, &mono, cx);
+    let visual = &mut VisualTestContext::from_window(s.window.into(), cx);
+    cx_motion(visual);
+    visual.run_until_parked();
+    s.manager
+        .update(visual, |m, cx| m.show_thread(&second, None, cx));
+    visual.run_until_parked();
+    let row = |id: &str| -> &'static str { Box::leak(format!("thread-row-{id}").into_boxed_str()) };
+    assert!(
+        visual.debug_bounds(row(&first)).is_some(),
+        "the summary row of the thread with replies is drawn while another thread is open"
+    );
+    assert!(
+        visual.debug_bounds("thread-status-Done").is_some(),
+        "with its status chip"
+    );
+    let stored = s
+        .manager
+        .read_with(visual, |m, _| m.channel_rows(&mono))
+        .into_iter()
+        .find(|t| t.id == first)
+        .unwrap();
+    assert_eq!(stored.reply_count, 2);
+}

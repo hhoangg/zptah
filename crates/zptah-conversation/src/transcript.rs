@@ -156,6 +156,45 @@ pub enum MonoResponseAction {
     /// account list.
     SwitchAccount,
 }
+/// The channel's post header for a user's message on a thread page: a 36 px initials tile, the
+/// name and the time, with the text under the name (the caller indents the text by
+/// `THREAD_POST_INDENT`).
+fn user_post_header(at: Option<u64>) -> gpui::Div {
+    div()
+        .debug_selector(|| "thread-user-post-name".into())
+        .ml(px(-THREAD_POST_INDENT))
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .child(
+            div()
+                .size(px(36.))
+                .flex_shrink_0()
+                .rounded(px(8.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(rgb(0x4a5568))
+                .text_size(px(12.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child("Y"),
+        )
+        .child(
+            div()
+                .flex()
+                .items_baseline()
+                .gap(px(8.))
+                .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("You"))
+                .when_some(at, |d, at| {
+                    d.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(content(0.4))
+                            .child(monocode_core::response::local_clock(at)),
+                    )
+                }),
+        )
+}
 impl gpui::EventEmitter<MonoResponseAction> for TranscriptView {}
 
 fn work_title(model: Option<&str>, elapsed_ms: Option<u64>, live: bool) -> String {
@@ -2401,6 +2440,9 @@ impl TranscriptView {
         let attachments = attachments::Attachment::from_paths(&message.attachments);
         let attachment_body = (!attachments.is_empty())
             .then(|| self.attachment_row(&attachments, &format!("pending-{}", message.id), cx));
+        // On a thread page a queued or failed message reads like the sent ones: the channel's
+        // post (avatar tile, name, time), not the chat's right-aligned bubble.
+        let post = self.thread_posts;
         div()
             .id(SharedString::from(format!("mono-pending-{}", message.id)))
             .debug_selector(|| "mono-pending-message".into())
@@ -2418,44 +2460,49 @@ impl TranscriptView {
                     .debug_selector(|| "mono-pending-column".into())
                     .max_w(px(COLUMN))
                     .min_w_0()
-                    .pl(px(56.))
+                    .pl(px(if post { COLUMN_PAD } else { 56. }))
                     .pr(px(COLUMN_PAD))
                     .pt_1()
                     .pb(px(if stacked { 0. } else { 20. }))
                     .flex()
                     .flex_col()
-                    .items_end()
+                    .when(!post, |d| d.items_end())
                     .text_size(px(14.))
                     .line_height(px(20.))
                     .child(
                         div()
                             .relative()
-                            .max_w(px(576.))
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .px_3()
-                            .py_2()
-                            .child(
-                                canvas(
-                                    |_, _, _| {},
-                                    move |bounds, _, window, _| {
-                                        let radius = if bounds.size.height <= px(37.) {
-                                            f32::from(bounds.size.height) * 0.5
-                                        } else {
-                                            12.
-                                        };
-                                        window.paint_quad(
-                                            gpui::fill(bounds, user_bubble_fill())
-                                                .corner_radii(px(radius)),
-                                        );
-                                    },
+                            .when(post, |d| {
+                                d.w_full()
+                                    .pl(px(THREAD_POST_INDENT))
+                                    .child(user_post_header(message.sent_at))
+                            })
+                            .when(!post, |d| d.max_w(px(576.)).px_3().py_2())
+                            .when(!post, |d| {
+                                d.child(
+                                    canvas(
+                                        |_, _, _| {},
+                                        move |bounds, _, window, _| {
+                                            let radius = if bounds.size.height <= px(37.) {
+                                                f32::from(bounds.size.height) * 0.5
+                                            } else {
+                                                12.
+                                            };
+                                            window.paint_quad(
+                                                gpui::fill(bounds, user_bubble_fill())
+                                                    .corner_radii(px(radius)),
+                                            );
+                                        },
+                                    )
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .size_full(),
                                 )
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .size_full(),
-                            )
+                            })
                             .children(attachment_body.map(|body| {
                                 div()
                                     .when(!message.text.is_empty(), |d| d.mb_2())
@@ -2475,7 +2522,8 @@ impl TranscriptView {
                                 .gap_2()
                                 .max_w_full()
                                 .min_w_0()
-                                .px_3()
+                                .when(post, |d| d.pl(px(THREAD_POST_INDENT)).pr_3())
+                                .when(!post, |d| d.px_3())
                                 .pt_1()
                                 .text_size(px(12.))
                                 .line_height(px(16.))
@@ -6177,53 +6225,7 @@ impl TranscriptView {
                             })
                             .when(post, |d| d.pl(px(THREAD_POST_INDENT)))
                             .when(post && first, |d| {
-                                // The channel's post header: a 36 px initials tile, the name
-                                // and the time, with the text under the name.
-                                let at = self.source[message_start].sent_at;
-                                d.child(
-                                    div()
-                                        .debug_selector(|| "thread-user-post-name".into())
-                                        .ml(px(-THREAD_POST_INDENT))
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(10.))
-                                        .child(
-                                            div()
-                                                .size(px(36.))
-                                                .flex_shrink_0()
-                                                .rounded(px(8.))
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .bg(rgb(0x4a5568))
-                                                .text_size(px(12.))
-                                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                .child("Y"),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_baseline()
-                                                .gap(px(8.))
-                                                .child(
-                                                    div()
-                                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                        .child("You"),
-                                                )
-                                                .when_some(at, |d, at| {
-                                                    d.child(
-                                                        div()
-                                                            .text_size(px(12.))
-                                                            .text_color(content(0.4))
-                                                            .child(
-                                                                monocode_core::response::local_clock(
-                                                                    at,
-                                                                ),
-                                                            ),
-                                                    )
-                                                }),
-                                        ),
-                                )
+                                d.child(user_post_header(self.source[message_start].sent_at))
                             })
                             .when(!post, |d| {
                                 d.child(
@@ -7570,6 +7572,82 @@ mod scroll_tests {
         assert!(
             f32::from(name.left()) < 100.,
             "left aligned, not right-aligned: {name:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn a_thread_page_draws_queued_and_failed_messages_as_posts_too(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let window = cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(900.), px(700.)),
+                    ))),
+                    ..Default::default()
+                },
+                |_, cx| cx.new(|_| TranscriptView::new()),
+            )
+            .unwrap()
+        });
+        // (bubbles painted, the "You" headers' left edge, the "Not sent" line is drawn)
+        let draw = |thread: bool, cx: &mut TestAppContext| {
+            window
+                .update(cx, |view, _, cx| {
+                    *view = TranscriptView::new();
+                    view.mono_mode("cat", 0xe86b5f, "MonoCat");
+                    view.set_hide_first_prompt(thread, cx);
+                    // Only the root and its answer are sent: "hello" below is unsent.
+                    view.patch(0, vec![row("user", "root"), row("assistant", "Answer")], cx);
+                    view.set_pending(
+                        vec![PendingMessage {
+                            id: "q".into(),
+                            text: "hello".into(),
+                            error: Some("offline".into()),
+                            sent_at: Some(1_700_000_000_000),
+                            attachments: Vec::new(),
+                        }],
+                        cx,
+                    );
+                    settle(view, cx);
+                })
+                .unwrap();
+            for _ in 0..2 {
+                window.update(cx, |_, _, cx| cx.notify()).unwrap();
+                cx.refresh().unwrap();
+                cx.run_until_parked();
+            }
+            let bubbles = window
+                .update(cx, |_, window, _| {
+                    window
+                        .painted_quads()
+                        .into_iter()
+                        .filter(|quad| quad.background == user_bubble_fill().into())
+                        .count()
+                })
+                .unwrap();
+            let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+            (
+                bubbles,
+                visual.debug_bounds("thread-user-post-name"),
+                visual.debug_bounds("mono-pending-failed"),
+            )
+        };
+        let (bubbles, name, _) = draw(false, cx);
+        assert!(bubbles > 0, "a Mono chat keeps the queued bubble");
+        assert!(name.is_none(), "and has no post header");
+        let (bubbles, name, failed) = draw(true, cx);
+        assert_eq!(bubbles, 0, "a thread page draws no bubble for unsent text");
+        let name = name.expect("the unsent message is a post with a name");
+        assert!(
+            f32::from(name.left()) < 100.,
+            "left aligned, not right-aligned: {name:?}"
+        );
+        let failed = failed.expect("the delivery line stays");
+        assert!(
+            f32::from(failed.left()) < 120.,
+            "under the post, not at the right edge: {failed:?}"
         );
     }
 
