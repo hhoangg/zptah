@@ -25,7 +25,7 @@ impl Conversation {
     }
 
     /// Why Compact is unavailable right now (the tooltip), or `None` when it can start: the
-    /// thread has a session with something in it, is idle and has no pending question.
+    /// thread has a provider session with something in it, is idle and has no pending question.
     pub fn compact_thread_blocked(&self) -> Option<&'static str> {
         if self.mono_ui.compacting {
             Some("Compacting this thread…")
@@ -37,6 +37,10 @@ impl Conversation {
             Some("Answer the question first")
         } else if !self.summary.has_messages {
             Some("Nothing to compact yet")
+        } else if self.summary.provider_id.is_none() {
+            // 6.1: Compact needs a provider session; a thread that has none starts a fresh one
+            // from its transcript on its next turn anyway.
+            Some("No provider session to compact yet")
         } else {
             None
         }
@@ -319,6 +323,17 @@ mod tests {
                 Some("Nothing to compact yet")
             );
             chat.summary.has_messages = true;
+            chat.summary.provider_id = None;
+            assert_eq!(
+                chat.compact_thread_blocked(),
+                Some("No provider session to compact yet")
+            );
+            chat.compact_thread_with(
+                |_| panic!("a thread without a session is never summarized"),
+                cx,
+            );
+            assert!(!chat.compacting());
+            chat.summary.provider_id = Some(OLD.into());
             chat.loaded = false;
             assert_eq!(chat.compact_thread_blocked(), Some("The thread is loading"));
         });

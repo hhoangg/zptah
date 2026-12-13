@@ -265,19 +265,16 @@ fn mcp_confirmation(request: &Value) -> Option<(String, Value)> {
     Some((title, content.into()))
 }
 
+/// Whether a failed `thread/resume` says Codex has no such thread: the two errors it answers
+/// with (`thread not found: <id>` and `no rollout found for thread id <id>`). Any other error that
+/// merely mentions a thread (a tool, a config problem) is a real failure.
+// NOTE: "thread not found" is the string the repo fixtures use; "no rollout found for thread id"
+// is from memory of Codex and is not verified against the Codex source.
 pub(super) fn recoverable_codex_resume(error: &str) -> bool {
-    let message = error.to_lowercase();
-    message.contains("thread")
-        && [
-            "not found",
-            "unknown thread",
-            "no such thread",
-            "does not exist",
-            "missing thread",
-            "thread id",
-        ]
-        .iter()
-        .any(|part| message.contains(part))
+    let message = error.trim().to_lowercase();
+    message == "thread not found"
+        || message.starts_with("thread not found:")
+        || message.starts_with("no rollout found for thread id")
 }
 
 pub(super) fn claude_session_id() -> String {
@@ -293,4 +290,30 @@ pub(super) fn claude_session_id() -> String {
         &hex[16..20],
         &hex[20..]
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::recoverable_codex_resume;
+
+    #[test]
+    fn only_the_errors_codex_gives_for_a_missing_thread_are_recoverable() {
+        for lost in [
+            "thread not found: 0190f3a2-7b1c-7d4e-9a3b-123456789abc",
+            "Thread not found",
+            "no rollout found for thread id 0190f3a2-7b1c-7d4e-9a3b-123456789abc",
+        ] {
+            assert!(recoverable_codex_resume(lost), "{lost}");
+        }
+        for other in [
+            "The thread limit was reached",
+            "file not found: notes.md while reading the thread",
+            "thread id is invalid",
+            "model does not exist for this thread",
+            "unknown thread settings",
+            "rate limit reached",
+        ] {
+            assert!(!recoverable_codex_resume(other), "{other}");
+        }
+    }
 }

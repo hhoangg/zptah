@@ -49,6 +49,16 @@ pub struct ReplyPassError {
 }
 
 impl IndexFailure {
+    /// The failure of `persisted_session_id`: a session that is gone is this thread's, anything
+    /// else (the main store could not answer) is the store's.
+    fn of_session(error: String) -> Self {
+        if error == super::shared::SESSION_GONE {
+            Self::Thread(error)
+        } else {
+            Self::Store(error)
+        }
+    }
+
     fn into_message(self) -> String {
         match self {
             Self::Thread(message) | Self::Store(message) | Self::Index(message) => message,
@@ -101,7 +111,7 @@ impl Store {
         THREAD_INDEX_OPS.with(|ops| ops.set(ops.get() + 1));
         let persisted = self
             .persisted_session_id(session)
-            .map_err(IndexFailure::Thread)?;
+            .map_err(IndexFailure::of_session)?;
         // A session that is gone fails above; an error of the main store here is not about this
         // thread, so it ends the pass.
         let fingerprint = self
@@ -194,10 +204,15 @@ impl Store {
                 // pass; an error of the index would hit every thread, so it does.
                 let known = match self.persisted_session_id(*session) {
                     Ok(persisted) => index.doc(&persisted).map_err(fail(done))?,
-                    Err(error) => {
-                        eprintln!("mono threads: cannot index the replies of {thread}: {error}");
-                        continue;
-                    }
+                    Err(error) => match IndexFailure::of_session(error) {
+                        IndexFailure::Thread(error) => {
+                            eprintln!(
+                                "mono threads: cannot index the replies of {thread}: {error}"
+                            );
+                            continue;
+                        }
+                        other => return Err(fail(done)(other.into_message())),
+                    },
                 };
                 match self.index_thread_with(&index, mono_id, thread, *session, known.as_ref()) {
                     Ok(true) => done += 1,

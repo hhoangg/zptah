@@ -60,6 +60,14 @@ pub fn last_marker(rows: &[Row]) -> Option<Marker> {
         })
 }
 
+/// Whether `row` is a compaction marker card (see [`card`]).
+pub fn is_marker(row: &Row) -> bool {
+    row.role == "mono-card"
+        && serde_json::from_str::<Value>(&row.text)
+            .ok()
+            .is_some_and(|v| matches!(v["type"].as_str(), Some(COMPACTED | CONTINUED)))
+}
+
 /// One message of the transcript: who spoke, and what.
 fn messages(rows: &[Row]) -> Vec<(&'static str, String)> {
     let mut out: Vec<(&'static str, String)> = Vec::new();

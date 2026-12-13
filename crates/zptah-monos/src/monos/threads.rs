@@ -1256,7 +1256,6 @@ impl Monos {
         self.session_of_thread(&self.threads.run_threads.get(&run)?.1)
     }
 
-    /// The session of a thread whose view is loaded.
     /// Why Compact is unavailable for this thread (the tooltip), or `None` when it can start
     /// (6.1): it needs a session whose view is loaded, idle and with no pending question.
     pub fn compact_thread_blocked(&self, thread: &str, cx: &App) -> Option<&'static str> {
@@ -1284,6 +1283,7 @@ impl Monos {
         view.update(cx, |view, cx| view.compact_thread(cx));
     }
 
+    /// The session of a thread whose view is loaded.
     pub fn session_of_thread(&self, thread: &str) -> Option<i64> {
         self.threads
             .live

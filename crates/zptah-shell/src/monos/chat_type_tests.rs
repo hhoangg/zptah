@@ -165,6 +165,7 @@ fn the_compact_icon_summarizes_an_idle_thread_and_the_next_turn_starts_from_the_
     let view = cx.update(|cx| s.manager.read(cx).chats.get(&session).unwrap().clone());
     view.update(cx, |view, _| {
         view.summary.has_messages = true;
+        view.summary.provider_id = Some("22222222-2222-4222-8222-222222222222".into());
         view.test_summarizer(std::sync::Arc::new(|_| ("Ship it on Friday.".into(), true)));
     });
     s.manager

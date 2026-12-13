@@ -534,6 +534,38 @@ fn the_reply_pass_stops_at_an_error_of_the_main_store_instead_of_failing_every_t
 }
 
 #[test]
+fn the_reply_pass_stops_when_the_main_store_cannot_name_the_session_of_a_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut store, conn) = thread_store(dir.path());
+    // A remote session (negative id) whose record cannot be read: the store failed, not the thread.
+    let mut remote = MonoThread::new(
+        "m",
+        ThreadSource::You,
+        "You",
+        "plain",
+        ThreadStatus::Done,
+        1,
+    );
+    remote.id = "remote".into();
+    remote.session_id = Some(-7);
+    threads::insert(&conn, &remote).unwrap();
+    add_thread(&mut store, &conn, "m", "ok", "plain", &["a zebra here"], 2);
+    store
+        .save_setting("remote-sessions.v1", "not json")
+        .unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let error = store
+        .refresh_thread_replies(&conn, "m", &cancel)
+        .expect_err("a store that cannot answer ends the pass");
+    assert!(
+        error.message.contains("Cannot read remote sessions"),
+        "{}",
+        error.message
+    );
+    assert_eq!(error.indexed, 0, "the thread after it was not tried");
+}
+
+#[test]
 fn the_reply_pass_stops_when_the_index_cannot_be_written() {
     let dir = tempfile::tempdir().unwrap();
     let (mut store, conn) = thread_store(dir.path());

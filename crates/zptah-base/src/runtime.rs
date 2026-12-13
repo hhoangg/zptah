@@ -14,6 +14,7 @@ mod cloud_location_tests;
 #[cfg(all(test, unix))]
 mod continue_tests;
 pub(crate) mod contributions;
+mod control_relay;
 #[cfg(all(test, unix))]
 mod follow_up_tests;
 mod handoff;
@@ -95,15 +96,32 @@ fn idle_update(start: usize) -> Update {
 }
 /// Whether the provider has deleted the session `id` of this harness (spec 6.2). Only Claude
 /// Code's files can be told apart; Codex and the others answer `false` and rely on the resume
-/// error (see `resume_lost`).
+/// error (see `resume_lost`). Claude Code keeps its sessions in the config directory the turn
+/// runs it with: the account's own folder, else the `CLAUDE_CONFIG_DIR` of the session's
+/// environment (a Mono can set one), else the CLI login's.
 fn provider_session_gone(
     harness: &str,
     account: &monocode_core::accounts::Profile,
+    environment: &std::collections::HashMap<String, String>,
     cwd: &str,
     id: &str,
 ) -> bool {
-    Kind::parse(harness) == Some(Kind::Claude)
-        && account.home(Kind::Claude).is_ok_and(|home| {
+    if Kind::parse(harness) != Some(Kind::Claude) {
+        return false;
+    }
+    let configured = account
+        .directory(Kind::Claude)
+        .ok()
+        .flatten()
+        .is_none()
+        .then(|| environment.get("CLAUDE_CONFIG_DIR"))
+        .flatten()
+        .filter(|dir| !dir.is_empty())
+        .map(std::path::PathBuf::from);
+    configured
+        .map(Ok)
+        .unwrap_or_else(|| account.home(Kind::Claude))
+        .is_ok_and(|home| {
             monocode_core::provider_cleanup::claude_session_gone(
                 &home,
                 std::path::Path::new(cwd),
@@ -116,7 +134,7 @@ fn provider_session_gone(
 /// the point with a "Continued in a new context" row, written to the store and appended to
 /// `transcript`. The turn then starts a fresh provider session whose intro carries the summary.
 /// `covered` is how many rows the summary reads: all of them before a turn, the rows before the
-/// prompt when a turn already wrote its own. Returns the index of the row.
+/// prompt when a turn already wrote its own. Returns the index of the card.
 fn continue_in_new_context(
     store: &Database,
     summary: &Session,
@@ -134,7 +152,10 @@ fn continue_in_new_context(
     }
     let at = transcript.rows.len();
     transcript.begin("mono-card");
-    transcript.rows[at].text = compaction::card(compaction::CONTINUED, &text, at + 1);
+    // Rows after the ones summarized (the prompt of a turn already written) stay live: the
+    // summary does not cover them.
+    let upto = if covered >= at { at + 1 } else { covered };
+    transcript.rows[at].text = compaction::card(compaction::CONTINUED, &text, upto);
     let mut db = locked(store)?;
     if let Some(problem) =
         monocode_core::mono::provider_files::rotate(&db, summary.id, &summary.provider, gone)?
@@ -255,6 +276,18 @@ pub fn run_turn(
     );
 }
 
+/// What makes the summary of a thread whose provider session is gone: the provider, working
+/// directory, model, account and rows in; the summary and whether the provider made it out
+/// (`monocode_core::mono::compaction::summarize`).
+type Summarize = fn(
+    Kind,
+    &std::path::Path,
+    Option<String>,
+    &monocode_core::accounts::Profile,
+    &[Row],
+    Arc<AtomicBool>,
+) -> (String, bool);
+
 fn run_turn_using(
     input: TurnInput,
     controls: std::sync::mpsc::Receiver<Control>,
@@ -262,6 +295,27 @@ fn run_turn_using(
     cancel: Arc<AtomicBool>,
     tx: async_channel::Sender<Update>,
     resolve_binary: impl FnOnce(Kind) -> Option<std::path::PathBuf>,
+) {
+    run_turn_summarizing(
+        input,
+        controls,
+        store,
+        cancel,
+        tx,
+        resolve_binary,
+        monocode_core::mono::compaction::summarize,
+    );
+}
+
+/// [`run_turn_using`] with the summary maker given (a test never calls a real provider).
+fn run_turn_summarizing(
+    input: TurnInput,
+    controls: std::sync::mpsc::Receiver<Control>,
+    store: Database,
+    cancel: Arc<AtomicBool>,
+    tx: async_channel::Sender<Update>,
+    resolve_binary: impl FnOnce(Kind) -> Option<std::path::PathBuf>,
+    summarize: Summarize,
 ) {
     let TurnInput {
         summary,
@@ -313,6 +367,8 @@ fn run_turn_using(
     // What a fresh session of this Mono is told first (its rules included), when the turn
     // resumes one: a lost resume retries with it (6.2).
     let mut fresh_intro = String::new();
+    // The part of a Mono turn's prompt that follows the intro and the brief.
+    let mut retry_body: Option<String> = None;
     let result = (|| {
         if let Some(reason) = locked(&store)?.edit_recovery_reason(summary.id)? {
             return Err(reason);
@@ -333,60 +389,75 @@ fn run_turn_using(
         history_loaded = true;
         turn_start = transcript.rows.len();
         // Spec 6.2: a Mono thread whose provider session is gone (Claude Code deletes old ones)
-        // continues in a fresh one that starts from a summary of our own transcript.
+        // continues in a fresh one that starts from a summary of our own transcript. A Stop
+        // during this changes nothing here and the turn goes on to write the user's message
+        // (then stops), so the message is delivered and never lost or sent again.
         if settings.mono.is_some()
+            && !cancel.load(Ordering::Relaxed)
             && let Some(gone) = provider_id
                 .as_deref()
                 .filter(|id| {
-                    provider_session_gone(&summary.provider, &settings.account, &summary.cwd, id)
+                    provider_session_gone(
+                        &summary.provider,
+                        &settings.account,
+                        &settings.environment,
+                        &summary.cwd,
+                        id,
+                    )
                 })
                 .map(str::to_owned)
         {
-            publish(
-                &tx,
-                &cancel,
-                Update {
-                    status: "Continuing in a new context…".into(),
-                    ..idle_update(transcript.rows.len())
-                },
-            )?;
-            if cancel.load(Ordering::Relaxed) {
-                return Err("Stopped".into());
+            let status = Update {
+                status: "Continuing in a new context…".into(),
+                ..idle_update(transcript.rows.len())
+            };
+            if let Err(error) = publish(&tx, &cancel, status)
+                && !cancel.load(Ordering::Relaxed)
+            {
+                return Err(error);
             }
             let covered = transcript.rows.len();
-            let at = continue_in_new_context(
-                &store,
-                &summary,
-                &mut transcript,
-                covered,
-                &gone,
-                &cancel,
-                |rows| {
-                    monocode_core::mono::compaction::summarize(
-                        Kind::from_id(&summary.provider),
-                        std::path::Path::new(&summary.cwd),
-                        settings.model.clone(),
-                        &settings.account,
-                        rows,
-                        cancel.clone(),
-                    )
-                },
-            )?;
-            if cancel.load(Ordering::Relaxed) {
-                return Err("Stopped".into());
-            }
-            provider_id = None;
-            turn_start = transcript.rows.len();
-            publish(
-                &tx,
-                &cancel,
-                Update {
+            let continued = if cancel.load(Ordering::Relaxed) {
+                None
+            } else {
+                match continue_in_new_context(
+                    &store,
+                    &summary,
+                    &mut transcript,
+                    covered,
+                    &gone,
+                    &cancel,
+                    |rows| {
+                        summarize(
+                            Kind::from_id(&summary.provider),
+                            std::path::Path::new(&summary.cwd),
+                            settings.model.clone(),
+                            &settings.account,
+                            rows,
+                            cancel.clone(),
+                        )
+                    },
+                ) {
+                    Ok(at) => Some(at),
+                    Err(error) if error == "Stopped" => None,
+                    Err(error) => return Err(error),
+                }
+            };
+            if let Some(at) = continued {
+                provider_id = None;
+                turn_start = transcript.rows.len();
+                let shown = Update {
                     start: at,
                     rows: transcript.rows[at..].to_vec(),
                     status: "Connecting…".into(),
                     ..idle_update(at)
-                },
-            )?;
+                };
+                if let Err(error) = publish(&tx, &cancel, shown)
+                    && !cancel.load(Ordering::Relaxed)
+                {
+                    return Err(error);
+                }
+            }
         }
         settings.operator_enabled |= settings.operator;
         let mut persisted = settings.clone();
@@ -727,15 +798,26 @@ fn run_turn_using(
                 ),
             };
             if provider_id.is_some() {
+                // Exactly what a first turn of a fresh session of this provider carries: the
+                // rules go where that provider takes them (Claude gets them with every process).
+                let fresh_in_system = monocode_core::mono::rules_in_system(
+                    kind,
+                    false,
+                    held_rules.as_deref(),
+                    &rules,
+                );
                 fresh_intro = match chief {
-                    Some(chief) => {
-                        monocode_core::mono::chief::context(chief, &files, false, emoji.as_deref())
-                    }
+                    Some(chief) => monocode_core::mono::chief::context(
+                        chief,
+                        &files,
+                        fresh_in_system,
+                        emoji.as_deref(),
+                    ),
                     None => monocode_core::mono::context(
                         &mono.mono,
                         &files,
                         &mono.executable,
-                        false,
+                        fresh_in_system,
                         emoji.as_deref(),
                     ),
                 };
@@ -762,7 +844,10 @@ fn run_turn_using(
             };
             // Outside the hashed context, so the clock never resends it.
             let now = chrono::Local::now().format("%A %-d %B %Y, %H:%M");
-            format!("{intro}\n\n{brief}\n\n<local_time>{now}</local_time>\n{prompt}")
+            let body = format!("<local_time>{now}</local_time>\n{prompt}");
+            // A retry in a fresh session swaps the intro and the brief for its own and keeps this.
+            retry_body = Some(body.clone());
+            format!("{intro}\n\n{brief}\n\n{body}")
         } else if let Some(handoff) = &settings.handoff {
             monocode_core::response::wrap_handoff_prompt(&handoff.from, &handoff.brief, &prompt)
         } else if provider_id.is_none() && turn_start > 0 {
@@ -910,7 +995,9 @@ fn run_turn_using(
         };
         let mut tool_rows = std::collections::HashMap::new();
         let streamed = std::cell::Cell::new(false);
-        let mut controls = Some(controls);
+        // The controls outlive the first attempt, so a retried turn is as answerable as the first.
+        let (relay, first_attempt) = control_relay::ControlRelay::start(controls);
+        let mut next_controls = Some(first_attempt);
         let mut retried = false;
         let result = loop {
             // The running-work list attributes the provider and its tools to this session.
@@ -918,7 +1005,7 @@ fn run_turn_using(
                 provider::run_with_controls(
                     request.clone(),
                     cancel.clone(),
-                    controls.take(),
+                    Some(next_controls.take().unwrap_or_else(|| relay.next_attempt())),
                     |events| {
                         // Cancellation freezes the transcript, even while the native
                         // provider drains its interrupt acknowledgement.
@@ -1276,7 +1363,9 @@ fn run_turn_using(
                         ..idle_update(transcript.rows.len())
                     },
                 )?;
-                // The empty "working" row of the failed attempt gives its place to the card.
+                // The empty "working" row of the failed attempt gives its place to the card. The
+                // card sits after the prompt, like any card a turn posts; the turn's receipt stays
+                // keyed after the prompt, and the view puts it on the answer after the card.
                 if transcript.rows.len() > start + 1
                     && transcript
                         .rows
@@ -1293,7 +1382,7 @@ fn run_turn_using(
                     &old,
                     &cancel,
                     |rows| {
-                        monocode_core::mono::compaction::summarize(
+                        summarize(
                             kind,
                             std::path::Path::new(&summary.cwd),
                             request.settings.model.clone(),
@@ -1308,8 +1397,15 @@ fn run_turn_using(
                 }
                 provider_id = None;
                 request.provider_id = None;
-                let brief = monocode_core::mono::compaction::brief(&transcript.rows[..=at]);
-                request.prompt = format!("{fresh_intro}\n\n{brief}\n\n{}", request.prompt);
+                // What the fresh session is told: the summary of the rows before the prompt (the
+                // prompt is part of the message itself).
+                let mut told: Vec<Row> = transcript.rows[..start].to_vec();
+                told.push(transcript.rows[at].clone());
+                let brief = monocode_core::mono::compaction::brief(&told);
+                request.prompt = format!(
+                    "{fresh_intro}\n\n{brief}\n\n{}",
+                    retry_body.as_deref().unwrap_or(&user_request)
+                );
                 publish(
                     &tx,
                     &cancel,
