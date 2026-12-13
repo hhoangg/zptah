@@ -1128,6 +1128,8 @@ fn a_mono_can_override_a_global_default_back_to_the_adapters_own(cx: &mut TestAp
         .unwrap()
         .default;
     assert_ne!(adapter_default, "7");
+    // The user types the adapter's default into the field and saves.
+    page.type_into(&key, &adapter_default);
     page.manager(|m, cx| {
         m.browser_sites_set_option(SiteScope::Mono, "hn.top", "limit", &adapter_default, cx)
     });
