@@ -6,18 +6,19 @@
 //! (run it off the main thread), and [`Roster::add_clone`] appends the result.
 
 use super::browser::MonoBrowserStore;
-use super::{chief, files, habits, update_queue, ChatDefaults, Mono, Roster};
+use super::{chief, files, habits, update_queue, ChatDefaults, ChatType, Mono, Roster};
 use std::path::Path;
 use std::sync::mpsc::Receiver;
 
 /// The Mono a clone of `source_id` starts as. Nothing is written and nothing is added to the
 /// roster. `chat_defaults` are the source's current chat settings (the UI knows them); `None`
-/// keeps the ones the source itself was given.
+/// keeps the ones the source itself was given. `chat_type` is the current "Chat type for new Monos".
 pub fn prepare(
     roster: &Roster,
     source_id: &str,
     name: &str,
     chat_defaults: Option<ChatDefaults>,
+    chat_type: ChatType,
 ) -> Result<Mono, String> {
     if source_id == chief::FILES_ID {
         return Err("The Chief cannot be cloned".into());
@@ -28,7 +29,7 @@ pub fn prepare(
         name: name.into(),
         mascot,
         color,
-        chat_type: roster.new_chat_type(),
+        chat_type,
         projects: source.projects.clone(),
         show_started_sessions_in_sidebar: source.show_started_sessions_in_sidebar,
         use_sidebar_folders: source.use_sidebar_folders,
@@ -151,7 +152,7 @@ impl Roster {
         name: &str,
         chat_defaults: Option<ChatDefaults>,
     ) -> Result<&Mono, String> {
-        let clone = prepare(self, source_id, name, chat_defaults)?;
+        let clone = prepare(self, source_id, name, chat_defaults, ChatType::Single)?;
         copy_files(root, browser, source_id, &clone)?;
         Ok(self.add_clone(clone))
     }

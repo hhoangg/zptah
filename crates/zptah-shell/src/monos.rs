@@ -47,6 +47,8 @@ mod browser_approval_tests;
 #[cfg(test)]
 mod browser_tests;
 #[cfg(test)]
+mod chat_type_tests;
+#[cfg(test)]
 mod chief_claude_tests;
 #[cfg(test)]
 mod chief_command_tests;

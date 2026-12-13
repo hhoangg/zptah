@@ -265,19 +265,19 @@ fn mcp_confirmation(request: &Value) -> Option<(String, Value)> {
     Some((title, content.into()))
 }
 
+/// Whether a failed `thread/resume` says Codex has no such thread. The strings are the ones in
+/// the Codex binary itself (found with `strings` on codex-darwin-arm64): `thread not found: `,
+/// `no rollout found for thread id ` and `no rollout found for conversation id `. A JSON-RPC error
+/// may carry a prefix before them, so they are matched anywhere in the message. Any other error
+/// that merely mentions a thread (a tool, a config problem) is a real failure.
 pub(super) fn recoverable_codex_resume(error: &str) -> bool {
+    const LOST: [&str; 3] = [
+        "thread not found: ",
+        "no rollout found for thread id ",
+        "no rollout found for conversation id ",
+    ];
     let message = error.to_lowercase();
-    message.contains("thread")
-        && [
-            "not found",
-            "unknown thread",
-            "no such thread",
-            "does not exist",
-            "missing thread",
-            "thread id",
-        ]
-        .iter()
-        .any(|part| message.contains(part))
+    LOST.iter().any(|lost| message.contains(lost))
 }
 
 pub(super) fn claude_session_id() -> String {
@@ -293,4 +293,34 @@ pub(super) fn claude_session_id() -> String {
         &hex[16..20],
         &hex[20..]
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::recoverable_codex_resume;
+
+    #[test]
+    fn only_the_errors_codex_gives_for_a_missing_thread_are_recoverable() {
+        for lost in [
+            "thread not found: 0190f3a2-7b1c-7d4e-9a3b-123456789abc",
+            "no rollout found for thread id 0190f3a2-7b1c-7d4e-9a3b-123456789abc",
+            "no rollout found for conversation id 0190f3a2-7b1c-7d4e-9a3b-123456789abc",
+            "Thread not found: 0190f3a2-7b1c-7d4e-9a3b-123456789abc",
+            "thread/resume failed: no rollout found for thread id 0190f3a2-7b1c-7d4e-9a3b-123456789abc",
+            "Error: no rollout found for conversation id 0190f3a2-7b1c-7d4e-9a3b-123456789abc",
+            "RPC error -32600: thread not found: 0190f3a2-7b1c-7d4e-9a3b-123456789abc",
+        ] {
+            assert!(recoverable_codex_resume(lost), "{lost}");
+        }
+        for other in [
+            "The thread limit was reached",
+            "file not found: notes.md while reading the thread",
+            "thread id is invalid",
+            "model does not exist for this thread",
+            "unknown thread settings",
+            "rate limit reached",
+        ] {
+            assert!(!recoverable_codex_resume(other), "{other}");
+        }
+    }
 }

@@ -1658,6 +1658,17 @@ impl Shell {
         ));
         this.observations.push(cx.subscribe(
             &monos,
+            |_, _, _: &crate::monos::ShowMonosSettings, cx| {
+                cx.spawn(async move |this, cx| {
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.open_settings(crate::settings::Section::Monos, window, cx)
+                    });
+                })
+                .detach();
+            },
+        ));
+        this.observations.push(cx.subscribe(
+            &monos,
             |_, _, _: &crate::monos::ShowEmojiLibrary, cx| {
                 cx.spawn(async move |this, cx| {
                     let _ =

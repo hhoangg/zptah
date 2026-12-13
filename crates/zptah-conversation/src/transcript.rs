@@ -3930,7 +3930,12 @@ impl TranscriptView {
                     || self.source[..at]
                         .iter()
                         .rev()
-                        .find(|row| row.role != monocode_core::transcript::attachments::ROLE)
+                        // A "continued in a new context" card between a prompt and its answer
+                        // does not take the answer's place: the receipt line still heads it.
+                        .find(|row| {
+                            row.role != monocode_core::transcript::attachments::ROLE
+                                && !monocode_core::mono::compaction::is_marker(row)
+                        })
                         .is_some_and(Row::is_prompt)
                     // A run on a later day, such as a habit report, signs
                     // again under its own day.
@@ -7941,6 +7946,43 @@ mod scroll_tests {
                 "a steer has provenance but no separate run duration"
             );
             assert!(view.turns[&3].metrics.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn the_receipt_line_of_a_retried_turn_heads_the_answer_after_the_continued_card(
+        cx: &mut TestAppContext,
+    ) {
+        let view = cx.new(|_| TranscriptView::new());
+        view.update(cx, |view, cx| {
+            view.streaming(true, cx);
+            let card = monocode_core::mono::compaction::card(
+                monocode_core::mono::compaction::CONTINUED,
+                "Earlier summary",
+                0,
+            );
+            view.patch(
+                0,
+                vec![
+                    row("user", "Prompt"),
+                    row("mono-card", &card),
+                    row("assistant", "Fresh answer"),
+                ],
+                cx,
+            );
+            // The card sits at the receipt's key (after the prompt); the line goes on the answer.
+            let line = view
+                .rows
+                .iter()
+                .position(|r| matches!(r.body, Body::WorkLine { turn: 1, .. }))
+                .expect("the turn has its receipt line");
+            let card_at = view
+                .rows
+                .iter()
+                .position(|r| matches!(r.body, Body::MonoCard(_)))
+                .expect("the card is shown");
+            assert!(card_at < line, "the line is not on the card");
+            assert_eq!(view.rows[line + 1].key.0, 2, "it heads the answer row");
         });
     }
 

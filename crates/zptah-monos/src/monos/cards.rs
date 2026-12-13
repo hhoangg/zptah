@@ -19,6 +19,48 @@ fn line_card(id: impl Into<ElementId>) -> Stateful<Div> {
         .line_height(px(20.))
         .hover(|s| s.border_color(content(0.2)).bg(content(0.05)))
 }
+/// The mark a thread leaves where its provider context was replaced (Compact thread, 6.1, or a
+/// provider session that was gone, 6.2): a quiet line with the summary under it.
+fn context_note(value: &Value) -> AnyElement {
+    let title = value["title"]
+        .as_str()
+        .unwrap_or("Thread compacted")
+        .to_owned();
+    let summary = value["summary"]
+        .as_str()
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    div()
+        .id("mono-context-note")
+        .debug_selector(|| "mono-context-note".into())
+        .max_w(px(480.))
+        .flex()
+        .flex_col()
+        .gap_1()
+        .py_1p5()
+        .border_t_1()
+        .border_color(content(0.08))
+        .child(
+            div()
+                .text_size(px(11.))
+                .line_height(px(16.))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(content(0.5))
+                .child(title),
+        )
+        .when(!summary.is_empty(), |d| {
+            d.child(
+                div()
+                    .text_size(px(12.))
+                    .line_height(px(17.))
+                    .text_color(content(0.4))
+                    .line_clamp(3)
+                    .child(summary),
+            )
+        })
+        .into_any_element()
+}
 /// Suggested replies, one line card each. Picking one sends it; once any
 /// reply follows, the picked one is checked and the rest step back.
 fn choices(
@@ -254,6 +296,7 @@ pub(crate) fn render(
     match kind {
         "document" => return artifact(value, cx),
         "choices" => return choices(value, chosen, cx),
+        "compacted" | "continued" => return context_note(value),
         "session" => {
             let id = value["sessionId"].as_i64().unwrap_or_default();
             let view = value["state"]

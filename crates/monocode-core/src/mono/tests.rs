@@ -954,6 +954,42 @@ fn a_monos_rules_name_the_chief_only_while_it_is_on() {
     );
 }
 #[test]
+fn only_a_threads_mono_is_told_that_other_threads_run_at_the_same_time() {
+    let single = instructions(&Mono::default(), std::path::Path::new("/bin/app"));
+    assert!(
+        !single.contains(THREADS_RULE),
+        "a Single Mono's rules stay as they were"
+    );
+    let threads = instructions(
+        &Mono {
+            chat_type: ChatType::Threads,
+            ..Default::default()
+        },
+        std::path::Path::new("/bin/app"),
+    );
+    assert!(threads.starts_with(&single[..single.len() / 2]));
+    assert!(threads.contains(THREADS_RULE));
+    assert!(
+        THREADS_RULE.contains("Other threads of yours may run at the same time")
+            && THREADS_RULE.contains("only through the app tool")
+    );
+}
+
+#[test]
+fn a_new_mono_takes_the_chat_type_it_is_created_with_and_create_makes_a_single_one() {
+    let mut roster = Roster::default();
+    assert_eq!(roster.create(Vec::new()).chat_type, ChatType::Single);
+    let threads = roster.create_with(Vec::new(), ChatType::Threads).id.clone();
+    assert_eq!(roster.get(&threads).unwrap().chat_type, ChatType::Threads);
+    // Cloning takes the setting too, not the source's type.
+    let clone = clone::prepare(&roster, &threads, "Copy", None, ChatType::Single).unwrap();
+    assert_eq!(clone.chat_type, ChatType::Single);
+    let first = roster.monos[0].id.clone();
+    let clone = clone::prepare(&roster, &first, "Copy", None, ChatType::Threads).unwrap();
+    assert_eq!(clone.chat_type, ChatType::Threads);
+}
+
+#[test]
 fn the_help_and_the_rules_guide_monos_to_give_delegated_work_a_goal() {
     let rules = instructions(&Mono::default(), std::path::Path::new("/bin/app"));
     // The rules: a goal for multi-step work, none for quick lookups, Claude only, bounded.

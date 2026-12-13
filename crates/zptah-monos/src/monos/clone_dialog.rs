@@ -9,9 +9,13 @@ pub const COPIED: &str = "Copied: soul and memory, habits, heartbeat setting, br
 pub const NOT_COPIED: &str = "Not copied: conversation and threads, sub-sessions, documents, hotkey, browser secrets, grants and audit.";
 pub const NOTE: &str =
     "Habits and the heartbeat start paused, so the two Monos do not run the same work twice.";
-/// The chat type line. Settings > Monos has no "Chat type for new Monos" choice yet, so it is
-/// plain text with no link to it (PR 5 adds the setting and the link).
-pub const CHAT_TYPE: &str = "Chat type: Single";
+/// The chat type line: the clone takes the "Chat type for new Monos" setting (spec 10.8).
+pub fn chat_type_line(chat_type: ChatType) -> &'static str {
+    match chat_type {
+        ChatType::Single => "Chat type: Single",
+        ChatType::Threads => "Chat type: Threads",
+    }
+}
 
 pub fn title(name: &str) -> String {
     format!("Clone {name}")
@@ -116,7 +120,13 @@ impl Monos {
         let (source, name) = (dialog.mono.clone(), dialog.name.clone());
         let defaults = self.live_chat_defaults(&source, cx);
         let defaults_missing = defaults.is_none();
-        let prepared = mono_clone::prepare(&self.roster, &source, &typed, defaults);
+        let prepared = mono_clone::prepare(
+            &self.roster,
+            &source,
+            &typed,
+            defaults,
+            self.prefs.mono_new_chat_type,
+        );
         let clone = match prepared {
             Ok(clone) => clone,
             Err(error) => {
@@ -276,7 +286,33 @@ impl Monos {
                                         .text_size(px(13.))
                                         .child(dialog.input.clone()),
                                 )
-                                .child(line("mono-clone-chat-type", CHAT_TYPE, 0.7))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .gap_x_1()
+                                        .child(line(
+                                            "mono-clone-chat-type",
+                                            chat_type_line(self.prefs.mono_new_chat_type),
+                                            0.7,
+                                        ))
+                                        .child(
+                                            div()
+                                                .id("mono-clone-chat-type-link")
+                                                .debug_selector(|| {
+                                                    "mono-clone-chat-type-link".into()
+                                                })
+                                                .cursor_pointer()
+                                                .text_size(px(12.))
+                                                .line_height(px(17.))
+                                                .text_color(accent_color())
+                                                .child("Change in Settings > Monos")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.close_clone(window, cx);
+                                                    cx.emit(ShowMonosSettings);
+                                                })),
+                                        ),
+                                )
                                 .child(line("mono-clone-copied", COPIED, 0.55))
                                 .child(line("mono-clone-not-copied", NOT_COPIED, 0.55))
                                 .child(line("mono-clone-note", NOTE, 0.7))

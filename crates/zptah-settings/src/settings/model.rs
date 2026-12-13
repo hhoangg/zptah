@@ -91,6 +91,12 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "mono rail compact collapsed icons top divider project picker",
     ),
     (
+        "mono-new-chat-type",
+        Section::Monos,
+        "Chat type for new Monos",
+        "mono chat type single threads channel new create clone",
+    ),
+    (
         "mono-list",
         Section::Monos,
         "Your monos",

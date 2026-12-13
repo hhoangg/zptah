@@ -190,7 +190,7 @@ fn every_copied_field_equals_the_source_and_every_other_field_is_default() {
     assert_eq!(roster.get(&id).unwrap().session_id, Some(9));
     assert_eq!(roster.get(&id).unwrap().launches.len(), 1);
     // Without live chat settings the source's own defaults are kept.
-    let again = prepare(&roster, &id, "x", None).unwrap();
+    let again = prepare(&roster, &id, "x", None, ChatType::Single).unwrap();
     assert_eq!(again.chat_defaults, source.chat_defaults);
 }
 
@@ -304,7 +304,7 @@ fn a_write_queued_before_the_clone_is_copied_and_one_queued_after_is_not() {
     let mut roster = Roster::default();
     let id = busy_source(&mut roster);
     seed_files(&root, &id);
-    let clone = prepare(&roster, &id, "Copy", None).unwrap();
+    let clone = prepare(&roster, &id, "Copy", None, ChatType::Single).unwrap();
     let (started_tx, started_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel::<()>();
     // Everything is queued from this one thread, in this order: gate, write, clone read, write.
@@ -378,9 +378,9 @@ fn the_chief_unknown_monos_and_empty_names_are_refused() {
         "The Chief cannot be cloned"
     );
     assert!(copy_files(temp.path(), None, chief::FILES_ID, &Mono::default()).is_err());
-    assert!(prepare(&roster, "nope", "Copy", None).is_err());
+    assert!(prepare(&roster, "nope", "Copy", None, ChatType::Single).is_err());
     for name in ["", "   "] {
-        assert!(prepare(&roster, &id, name, None).is_err());
+        assert!(prepare(&roster, &id, name, None, ChatType::Single).is_err());
     }
     assert_eq!(roster.monos.len(), 2);
 }
@@ -391,7 +391,7 @@ fn the_name_is_trimmed_to_forty_characters() {
     let id = busy_source(&mut roster);
     let long = "x".repeat(60);
     assert_eq!(
-        prepare(&roster, &id, &long, None)
+        prepare(&roster, &id, &long, None, ChatType::Single)
             .unwrap()
             .name
             .chars()
@@ -477,7 +477,7 @@ fn a_clone_of_a_mono_without_heartbeat_stays_off_and_not_paused() {
     let mut roster = Roster::default();
     let id = busy_source(&mut roster);
     roster.get_mut(&id).unwrap().heartbeat_minutes = 0;
-    let copy = prepare(&roster, &id, "Copy", None).unwrap();
+    let copy = prepare(&roster, &id, "Copy", None, ChatType::Single).unwrap();
     assert_eq!(copy.heartbeat_minutes, 0);
     assert!(!copy.heartbeat_paused);
 }
@@ -568,7 +568,7 @@ fn discard_removes_the_folder_and_the_rules_row() {
     let id = busy_source(&mut roster);
     seed_files(temp.path(), &id);
     store.confirm_rules(&id, &["ask: x".to_string()]).unwrap();
-    let clone = prepare(&roster, &id, "Copy", None).unwrap();
+    let clone = prepare(&roster, &id, "Copy", None, ChatType::Single).unwrap();
     copy_files(temp.path(), Some(&store), &id, &clone).unwrap();
     assert!(temp.path().join(&clone.id).is_dir());
     assert!(store.confirmed_rules(&clone.id).is_some());
@@ -582,7 +582,7 @@ fn discard_removes_the_folder_and_the_rules_row() {
 fn add_clone_picks_the_look_at_add_time() {
     let mut roster = Roster::default();
     let id = busy_source(&mut roster);
-    let clone = prepare(&roster, &id, "Copy", None).unwrap();
+    let clone = prepare(&roster, &id, "Copy", None, ChatType::Single).unwrap();
     roster.create(vec![]);
     let (mascot, color) = roster.fresh_look();
     assert_ne!(clone.mascot, mascot, "the prepared look is already taken");

@@ -23,6 +23,7 @@ pub(crate) mod git_actions;
 mod history;
 #[cfg(test)]
 pub(crate) use history::previews_sent;
+mod compact;
 mod mobile;
 mod mobile_commands;
 mod mobile_pending_send;

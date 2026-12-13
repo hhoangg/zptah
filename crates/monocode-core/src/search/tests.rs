@@ -509,6 +509,63 @@ fn the_reply_pass_stops_at_an_error_of_the_index_instead_of_failing_every_thread
 }
 
 #[test]
+fn the_reply_pass_stops_at_an_error_of_the_main_store_instead_of_failing_every_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut store, conn) = thread_store(dir.path());
+    add_thread(&mut store, &conn, "m", "a", "plain", &["a zebra here"], 1);
+    add_thread(&mut store, &conn, "m", "b", "plain", &["a zebra here"], 2);
+    // The index is fine, but the transcripts of the main store cannot be read.
+    rusqlite::Connection::open(dir.path().join("threads.db"))
+        .unwrap()
+        .execute_batch("DROP TABLE native_rows;")
+        .unwrap();
+    let before = crate::store::thread_index_ops();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let error = store
+        .refresh_thread_replies(&conn, "m", &cancel)
+        .expect_err("an error of the main store ends the pass");
+    assert_eq!(error.indexed, 0);
+    assert!(error.message.contains("native_rows"), "{}", error.message);
+    assert_eq!(
+        crate::store::thread_index_ops() - before,
+        1,
+        "the second thread was not tried: the error is not about one thread"
+    );
+}
+
+#[test]
+fn the_reply_pass_stops_when_the_main_store_cannot_name_the_session_of_a_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut store, conn) = thread_store(dir.path());
+    // A remote session (negative id) whose record cannot be read: the store failed, not the thread.
+    let mut remote = MonoThread::new(
+        "m",
+        ThreadSource::You,
+        "You",
+        "plain",
+        ThreadStatus::Done,
+        1,
+    );
+    remote.id = "remote".into();
+    remote.session_id = Some(-7);
+    threads::insert(&conn, &remote).unwrap();
+    add_thread(&mut store, &conn, "m", "ok", "plain", &["a zebra here"], 2);
+    store
+        .save_setting("remote-sessions.v1", "not json")
+        .unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let error = store
+        .refresh_thread_replies(&conn, "m", &cancel)
+        .expect_err("a store that cannot answer ends the pass");
+    assert!(
+        error.message.contains("Cannot read remote sessions"),
+        "{}",
+        error.message
+    );
+    assert_eq!(error.indexed, 0, "the thread after it was not tried");
+}
+
+#[test]
 fn the_reply_pass_stops_when_the_index_cannot_be_written() {
     let dir = tempfile::tempdir().unwrap();
     let (mut store, conn) = thread_store(dir.path());
@@ -579,6 +636,87 @@ fn the_global_search_keeps_the_reply_docs_of_threads() {
     index.retain(&std::collections::HashSet::new()).unwrap();
     let left: Vec<String> = index.docs().unwrap().into_keys().collect();
     assert_eq!(left, vec!["thread-session".to_owned()]);
+}
+
+fn doc_sessions(dir: &std::path::Path) -> Vec<String> {
+    let index =
+        index::Index::open(&dir.join("threads.db"), Arc::new(AtomicBool::new(false))).unwrap();
+    let mut left: Vec<String> = index.docs().unwrap().into_keys().collect();
+    left.sort();
+    left
+}
+
+#[test]
+fn the_reply_pass_drops_the_docs_of_threads_that_have_no_row_any_more() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut store, conn) = thread_store(dir.path());
+    let kept = add_thread(&mut store, &conn, "m", "a", "plain", &["a zebra here"], 1);
+    let gone = add_thread(&mut store, &conn, "m", "b", "plain", &["a zebra there"], 2);
+    let other = add_thread(&mut store, &conn, "n", "c", "plain", &["a zebra too"], 3);
+    assert_eq!(pass(&store, &conn, "m") + pass(&store, &conn, "n"), 3);
+    threads::delete(&conn, "b").unwrap();
+    threads::delete(&conn, "c").unwrap();
+    // Only the pass of the Mono that lost the thread looks at that Mono's docs.
+    assert_eq!(pass(&store, &conn, "m"), 0);
+    let mut want = vec![kept.to_string(), other.to_string()];
+    want.sort();
+    assert_eq!(doc_sessions(dir.path()), want);
+    assert!(!want.contains(&gone.to_string()));
+}
+
+#[test]
+fn replies_of_a_mono_that_is_not_in_the_roster_are_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut store, conn) = thread_store(dir.path());
+    let kept = add_thread(&mut store, &conn, "m", "a", "plain", &["a zebra here"], 1);
+    add_thread(
+        &mut store,
+        &conn,
+        "dead",
+        "b",
+        "plain",
+        &["a zebra there"],
+        2,
+    );
+    add_thread(&mut store, &conn, "dead", "c", "plain", &["a zebra too"], 3);
+    assert_eq!(pass(&store, &conn, "m") + pass(&store, &conn, "dead"), 3);
+    assert_eq!(
+        store.drop_replies_of_unknown_monos(&["m".to_owned()]),
+        Ok(2)
+    );
+    assert_eq!(doc_sessions(dir.path()), vec![kept.to_string()]);
+    assert_eq!(
+        store.drop_replies_of_unknown_monos(&["m".to_owned()]),
+        Ok(0)
+    );
+}
+
+#[test]
+fn forgetting_a_threads_replies_removes_its_doc_and_rows_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut store, conn) = thread_store(dir.path());
+    let keep = add_thread(&mut store, &conn, "m", "a", "plain", &["a zebra here"], 1);
+    let drop = add_thread(&mut store, &conn, "m", "b", "plain", &["a zebra there"], 2);
+    assert_eq!(pass(&store, &conn, "m"), 2);
+    store.forget_thread_replies(&[drop.to_string()]).unwrap();
+    assert_eq!(doc_sessions(dir.path()), vec![keep.to_string()]);
+    let found = page(
+        &store,
+        &conn,
+        "m",
+        "zebra",
+        &ThreadFilter::default(),
+        None,
+        10,
+    );
+    assert_eq!(
+        ids(&found),
+        vec!["a"],
+        "the reply rows of the deleted thread are gone"
+    );
+    store
+        .forget_thread_replies(&["unknown".to_owned()])
+        .unwrap();
 }
 
 #[test]

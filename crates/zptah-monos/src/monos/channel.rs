@@ -173,6 +173,7 @@ impl Monos {
     /// this work. A running search is refreshed when it indexed something.
     pub fn index_thread_replies(&mut self, mono: &str, cx: &mut Context<Self>) {
         let (store, owner) = (self.store.clone(), mono.to_owned());
+        let known: Vec<String> = self.roster.monos.iter().map(|m| m.id.clone()).collect();
         // How many threads the pass indexed, and the error that ended it (if any): threads
         // indexed before an error still change what a search finds.
         let work = cx.background_executor().spawn(async move {
@@ -185,6 +186,12 @@ impl Monos {
                 Err(error) => (0, Some(error)),
                 Ok((_, None)) => (0, None),
                 Ok((conn, Some(reader))) => {
+                    // Docs of a Mono that is gone cannot be reached through any pass of a Mono.
+                    if let Err(error) = reader.drop_replies_of_unknown_monos(&known) {
+                        eprintln!(
+                            "mono threads: cannot drop the replies of deleted Monos: {error}"
+                        );
+                    }
                     match reader.refresh_thread_replies(
                         &conn,
                         &owner,
@@ -477,8 +484,12 @@ impl Monos {
             store::page(&conn, &owner, &filter, after.as_ref())
         });
         let mono = mono.to_owned();
+        #[cfg(any(test, feature = "test-support"))]
+        let gate = self.thread_ui.gates.page.take();
         cx.spawn(async move |this, cx| {
             let result = work.await;
+            #[cfg(any(test, feature = "test-support"))]
+            super::channel_ui::pass_gate(gate).await;
             let _ = this.update(cx, |this, cx| this.page_read(&mono, generation, result, cx));
         })
         .detach();
@@ -896,6 +907,34 @@ impl Monos {
                 .as_ref()
                 .is_some_and(|(at, d, s)| at == current && *d == delta && *s == surface)
         })
+    }
+
+    /// Some walk of a panel on `surface` that shows `current` waits for a page (whatever its
+    /// direction).
+    pub fn walk_pending_at(&self, mono: &str, current: &str, surface: Surface) -> bool {
+        self.threads.channels.get(mono).is_some_and(|state| {
+            state
+                .walk
+                .as_ref()
+                .is_some_and(|(at, _, s)| at == current && *s == surface)
+        })
+    }
+
+    /// Test hook: the next page read of the channel ends only when the returned handle releases it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn hold_page_read_for_test(&mut self) -> super::channel_ui::ReadRelease {
+        let (release, gate) = async_channel::bounded(1);
+        self.thread_ui.gates.page = Some(gate);
+        super::channel_ui::ReadRelease::new(release)
+    }
+
+    /// Test hook: the next read of the thread that needs input (a dock click) ends only when the
+    /// returned handle releases it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn hold_needs_input_read_for_test(&mut self) -> super::channel_ui::ReadRelease {
+        let (release, gate) = async_channel::bounded(1);
+        self.thread_ui.gates.needs_input = Some(gate);
+        super::channel_ui::ReadRelease::new(release)
     }
 
     /// A page arrived: finish the walk that waited for it.
