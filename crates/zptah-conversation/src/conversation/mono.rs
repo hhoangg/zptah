@@ -887,6 +887,19 @@ impl Conversation {
             controls: Vec::new(),
         }];
     }
+    /// Whether the transcript holds the conversation's rows: false while its history is still
+    /// being read (a view just loaded) or was let go. Its rows are then empty, not "no replies".
+    pub fn mono_history_ready(&self) -> bool {
+        self.history_ready()
+    }
+    /// Lets the history go, as a view that was just loaded has none before its read ends.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn mono_drop_history_for_test(&mut self, cx: &mut Context<Self>) {
+        self.transcript.update(cx, |view, _| {
+            *view = crate::transcript::TranscriptView::new()
+        });
+        self.history_unloaded = true;
+    }
     /// Makes the conversation look like it is preparing a provider handoff.
     #[cfg(any(test, feature = "test-support"))]
     pub fn hold_handoff_for_test(&mut self) {

@@ -784,21 +784,31 @@ impl Monos {
         let seen = self.thread_seen_now(session, &live);
         let single = self.roster.get(&live.mono).map(|m| m.chat_type) == Some(ChatType::Single);
         let view = view.read(cx);
+        // A view whose history is not read yet (just loaded, or let go) has no rows: that says
+        // nothing about its replies, so what was known stays.
+        let ready = view.mono_history_ready();
         let rows = view.mono_rows(cx);
         let row_count = rows.len();
-        let replies = rows.iter().filter(|r| is_reply(r)).count() as u64;
+        let counted = rows.iter().filter(|r| is_reply(r)).count() as u64;
         let state = view.mono_status();
         let needs_input = view.needs_approval();
         let limited = view.mono_usage_limited();
         let before = self.threads.meta.get(&session).copied().unwrap_or_default();
+        let replies = if ready {
+            counted
+        } else {
+            counted.max(before.replies)
+        };
         let mut meta = before;
         if let Some(failed) = turn_failed {
             meta.failed = failed;
         }
         if seen {
-            meta.seen_rows = row_count;
+            if ready {
+                meta.seen_rows = row_count;
+            }
             meta.unread = false;
-        } else {
+        } else if ready {
             // Sticky: a routed message or a report marks it unread before any reply exists.
             meta.unread = before.unread || rows.iter().skip(meta.seen_rows).any(is_reply);
         }
@@ -847,10 +857,13 @@ impl Monos {
         let Some(view) = self.chats.get(&session).cloned() else {
             return;
         };
+        let ready = view.read(cx).mono_history_ready();
         let count = view.read(cx).mono_rows(cx).len();
         let before = self.threads.meta.get(&session).copied().unwrap_or_default();
         let mut meta = before;
-        meta.seen_rows = count;
+        if ready {
+            meta.seen_rows = count;
+        }
         meta.unread = false;
         if meta != before {
             self.threads.meta.insert(session, meta);
@@ -862,13 +875,14 @@ impl Monos {
                 session,
                 status: meta.status,
                 unread: false,
-                seen_rows: count as u64,
+                seen_rows: meta.seen_rows as u64,
                 reply_count: meta.replies,
                 activity_at: None,
             }));
         }
         if let Some(mono) = self.roster.get_mut(&live.mono)
             && mono.chat_type == ChatType::Single
+            && ready
         {
             mono.seen_rows = count;
         }
