@@ -1,0 +1,26 @@
+schema = 1
+command = "hn.front"
+version = "1.0.0"
+summary = "The Hacker News front page as ranked on the site (rank, title, points)"
+origins = ["news.ycombinator.com"]
+login = "none"
+channel = ["browser"]
+required = ["rank", "title"]
+
+[limit]
+default = 30
+max = 30
+
+[browser]
+open = "https://news.ycombinator.com/news"
+read = "snapshot"
+pattern = '(?m)^[ \t]*- StaticText "(?P<rank>\d{1,3})\."\n(?:[ \t]*- link "upvote" \[ref=e\d+\]\n)?[ \t]*- link "(?P<title>[^"\n]+)" \[ref=e\d+\]\n(?:[^\n]*\n){0,6}?[ \t]*- StaticText "(?P<score>\d+) points?"'
+
+[fields]
+rank = "int"
+title = "string"
+score = "int"
+
+[check]
+min_count = 3
+required = ["rank", "title"]

@@ -15,6 +15,9 @@ use gpui::{Div, Stateful};
 use monocode_core::mono::browser::ardia;
 use monocode_core::mono::browser::ardia::{ArdiaProfile, Readiness, Report};
 use monocode_core::mono::browser::copy;
+#[cfg(not(any(test, feature = "test-support")))]
+use monocode_core::mono::browser::sites::rules;
+use monocode_core::mono::browser::sites::rules::{ToolStatus, YtDlp};
 use monocode_core::mono::browser::{self, AuditEntry, BrowserLevel, MonoBrowser, MonoBrowserStore};
 use std::sync::Arc;
 
@@ -152,6 +155,17 @@ pub trait BrowserOps: Send + Sync {
     fn stop_browser(&self, mono_id: &str, conversation: i64);
     /// A deleted Mono's browser server stops and its conversations end. Non-blocking.
     fn forget_browser(&self, mono_id: &str);
+    /// Whether `yt-dlp` is installed (runs `yt-dlp --version`: call it off the UI thread).
+    fn site_tools(&self) -> ToolStatus {
+        ToolStatus {
+            ytdlp: YtDlp::Missing,
+        }
+    }
+    /// Runs the check of a bundled site adapter on its public channel and records its health
+    /// (a network read: call it off the UI thread).
+    fn site_check(&self, _command: &str) -> Result<(), String> {
+        Err("Checks are not available here.".into())
+    }
 }
 #[cfg(not(any(test, feature = "test-support")))]
 struct RealOps;
@@ -190,6 +204,12 @@ impl BrowserOps for RealOps {
     }
     fn uploads_available(&self) -> bool {
         monocode_core::mono::browser::uploads_available()
+    }
+    fn site_tools(&self) -> ToolStatus {
+        rules::local_tool_status()
+    }
+    fn site_check(&self, command: &str) -> Result<(), String> {
+        rules::check_bundled(command).map(|_| ())
     }
 }
 
@@ -246,6 +266,7 @@ fn default_ops() -> Arc<dyn BrowserOps> {
 pub struct BrowserUi {
     pub(super) ops: Arc<dyn BrowserOps>,
     pub ardia: super::browser_ardia::ArdiaUi,
+    pub sites: super::browser_sites::SitesUi,
     pub(super) audit: Vec<AuditEntry>,
     pub(super) select: Option<Choices<String>>,
     pub(super) profile_anchor: AnchorSlot,
@@ -261,6 +282,7 @@ impl BrowserUi {
         Self {
             ops: default_ops(),
             ardia: Default::default(),
+            sites: Default::default(),
             audit: Vec::new(),
             select: None,
             profile_anchor: AnchorSlot::default(),
@@ -336,6 +358,8 @@ impl Monos {
             .unwrap_or_default();
         self.browser_ardia_load_idle(cx);
         self.browser_ardia_refresh(cx);
+        self.browser_sites_load();
+        self.browser_sites_refresh(cx);
         cx.notify();
     }
 

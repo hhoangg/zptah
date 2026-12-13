@@ -1,0 +1,17 @@
+[
+  {
+    "number": 42,
+    "title": "Crash when parsing empty input",
+    "state": "open",
+    "author": "octo-dev",
+    "labels": [
+      "bug",
+      "good first issue"
+    ],
+    "comments": 3,
+    "created": "2026-11-30T10:00:00Z",
+    "updated": "2026-12-01T09:30:00Z",
+    "url": "https://github.com/demo-org/parser/issues/42",
+    "body": "Steps:\n1. Run `parse \"\"`\n2. See the panic"
+  }
+]

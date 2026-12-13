@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title type="html">ArXiv Query: search_query=all:parser</title>
+  <id>http://arxiv.org/api/fake</id>
+  <entry>
+    <id>http://arxiv.org/abs/2612.00001v1</id>
+    <updated>2026-12-02T10:00:00Z</updated>
+    <published>2026-12-01T10:00:00Z</published>
+    <title>Fast Incremental Parsing
+      for Large Files</title>
+    <summary>  We present a parser that
+  reuses work &amp; scales.
+</summary>
+    <author><name>Ada Example</name></author>
+    <author><name>Bob Sample</name></author>
+    <link href="http://arxiv.org/abs/2612.00001v1" rel="alternate" type="text/html"/>
+    <link title="pdf" href="http://arxiv.org/pdf/2612.00001v1" rel="related" type="application/pdf"/>
+    <category term="cs.PL" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.SE" scheme="http://arxiv.org/schemas/atom"/>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2612.00002v2</id>
+    <updated>2026-12-03T10:00:00Z</updated>
+    <published>2026-11-28T09:00:00Z</published>
+    <title>Grammar Inference with Small Models</title>
+    <summary>Short abstract.</summary>
+    <author><name>Cy Placeholder</name></author>
+    <link href="http://arxiv.org/abs/2612.00002v2" rel="alternate" type="text/html"/>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2612.00003v1</id>
+    <updated>2026-12-04T10:00:00Z</updated>
+    <published>2026-12-04T10:00:00Z</published>
+    <title>A Note on Parser Combinators</title>
+    <summary>Another short abstract.</summary>
+    <author><name>Dee Fictional</name></author>
+    <link href="http://arxiv.org/abs/2612.00003v1" rel="alternate" type="text/html"/>
+    <category term="cs.PL" scheme="http://arxiv.org/schemas/atom"/>
+  </entry>
+</feed>

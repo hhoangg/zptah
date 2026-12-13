@@ -81,6 +81,7 @@ pub(super) const APP_METHODS: &[&str] = &[
     "session.rename",
     "session.delete",
     "session.archive",
+    "sessions.handoff",
     "folder.create",
     "folder.rename",
     "folder.move",
@@ -228,6 +229,92 @@ fn reply_wait(method: &str) -> Duration {
     }
 }
 const MAX_PENDING: usize = 16;
+/// Reads (every method [`is_write`] refuses) may hold this many of the [`MAX_PENDING`] slots together, so the rest
+/// stay free for the user's own actions: a burst of cheap reads must never make `conversation.send` busy.
+const MAX_PENDING_READS: usize = 12;
+/// Reads one device may have in flight, so a single tab cannot fill [`MAX_PENDING_READS`].
+const MAX_READS_PER_DEVICE: usize = 8;
+/// Whether a call is a user action: it only counts against [`MAX_PENDING`], never against the read budget.
+///
+/// Derived from the permission table, so a method added there can never be forgotten here: every app method whose class
+/// is not `Read` (or `UnsupportedWeb`) is a write. Two exceptions follow the call, not the table: `accounts.usage` is a
+/// poll (a read) until it carries `refresh: true`, the user's own Refresh. `visual.dispatch` is a `Read` in the table
+/// (it runs in the device's own sandbox and changes nothing on the desktop), so it is a read here too.
+fn is_write(method: &str, params: &Value) -> bool {
+    let Some(entry) = policy::entry(method) else {
+        return false;
+    };
+    match entry.class {
+        policy::Class::Read | policy::Class::UnsupportedWeb => false,
+        policy::Class::Param if method == "accounts.usage" => params["refresh"] == true,
+        policy::Class::Param
+        | policy::Class::Control
+        | policy::Class::Terminal
+        | policy::Class::Denied => true,
+    }
+}
+
+/// One slot of [`MAX_PENDING`], held while a call waits for the app. Released on drop, so a call whose task is aborted
+/// (a tab closed, the link dropped) frees it like one that finished.
+struct PendingSlot(Arc<AtomicUsize>);
+
+impl PendingSlot {
+    fn take(pending: &Arc<AtomicUsize>) -> Option<Self> {
+        if pending.fetch_add(1, Ordering::SeqCst) >= MAX_PENDING {
+            pending.fetch_sub(1, Ordering::SeqCst);
+            return None;
+        }
+        Some(Self(pending.clone()))
+    }
+}
+
+impl Drop for PendingSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// One read in flight: counts against the read budget and its device's cap until dropped.
+struct ReadSlot {
+    total: Arc<AtomicUsize>,
+    devices: Arc<Mutex<HashMap<String, usize>>>,
+    device: String,
+}
+
+impl ReadSlot {
+    fn take(
+        total: &Arc<AtomicUsize>,
+        devices: &Arc<Mutex<HashMap<String, usize>>>,
+        device: &str,
+    ) -> Option<Self> {
+        let mut map = devices.lock().unwrap_or_else(|e| e.into_inner());
+        if map.get(device).copied().unwrap_or(0) >= MAX_READS_PER_DEVICE
+            || total.load(Ordering::SeqCst) >= MAX_PENDING_READS
+        {
+            return None;
+        }
+        *map.entry(device.to_string()).or_insert(0) += 1;
+        total.fetch_add(1, Ordering::SeqCst);
+        Some(Self {
+            total: total.clone(),
+            devices: devices.clone(),
+            device: device.to_string(),
+        })
+    }
+}
+
+impl Drop for ReadSlot {
+    fn drop(&mut self) {
+        let mut map = self.devices.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(count) = map.get_mut(&self.device) {
+            *count -= 1;
+            if *count == 0 {
+                map.remove(&self.device);
+            }
+        }
+        self.total.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 const MAX_WATCHES_PER_DEVICE: usize = 4;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -574,6 +661,9 @@ pub struct MobileHost {
     /// Only read to migrate an identity an earlier version saved in the keychain.
     keychain: Arc<dyn IdentityKeychain>,
     pending: Arc<AtomicUsize>,
+    /// Reads in flight, all devices, and per device (see [`ReadSlot`]).
+    reads: Arc<AtomicUsize>,
+    device_reads: Arc<Mutex<HashMap<String, usize>>>,
     shut_down: Arc<AtomicBool>,
     /// The web link's client task, status and pending grants.
     web: super::web_link::WebLink,
@@ -596,10 +686,24 @@ enum Locked {
     /// `mono.reset` of a web device: forwarded to the app once the server has
     /// accepted its passkey ticket (checked with no lock held).
     MonoReset(Box<Device>),
-    /// `mono.browserUpdate` of a web device that carries a passkey ticket:
+    /// `mono.browserUpdate` (a raise) or `session.configure` (Full access on a
+    /// Mono's chat) of a web device that carries a passkey ticket:
     /// forwarded once the server accepted it (checked with no lock held), with
     /// [`crate::mono::browser::web_setup::TICKET_VERIFIED`] set.
     MonoBrowser(Box<Device>),
+}
+
+/// The Mono a raise ticket is spent on: `monoId` of a browser update, or the
+/// id in `conversationId: mono:<id>` of a Full access `session.configure`.
+fn ticket_mono(params: &Value) -> &str {
+    params["monoId"]
+        .as_str()
+        .or_else(|| {
+            params["conversationId"]
+                .as_str()
+                .and_then(|id| id.strip_prefix("mono:"))
+        })
+        .unwrap_or_default()
 }
 
 /// Says whether the server accepted a selection ticket: `(server device id,
@@ -727,6 +831,8 @@ impl MobileHost {
             identity_load: Arc::default(),
             keychain,
             pending: Arc::default(),
+            reads: Arc::default(),
+            device_reads: Arc::default(),
             shut_down: Arc::default(),
             web: super::web_link::WebLink::default(),
             selection: Arc::new(SelectionState::new()),
@@ -1280,9 +1386,10 @@ impl MobileHost {
         if !params.is_object() {
             return Err("Invalid mobile parameters".into());
         }
-        // Only the host says a browser setup ticket was verified: a device's
-        // own copy of the flag is dropped before anything reads the call.
-        if method == "mono.browserUpdate" {
+        // Only the host says a passkey ticket was verified (a browser raise,
+        // Full access on a Mono's chat): a device's own copy of the flag is
+        // dropped before anything reads the call.
+        if matches!(method, "mono.browserUpdate" | "session.configure") {
             if let Some(map) = params.as_object_mut() {
                 map.remove(crate::mono::browser::web_setup::TICKET_VERIFIED);
             }
@@ -1415,10 +1522,15 @@ impl MobileHost {
                     // with no lock held.
                     break 'locked Locked::MonoReset(Box::new(device));
                 }
-                "mono.browserUpdate" if params.get("ticket").is_some() => {
-                    // A ticket is only ever spent while the desktop allows
-                    // browser setup from the web, and only by a web device.
-                    if via != DeviceKind::Web || !policy::flags().remote_browser_setup {
+                "mono.browserUpdate" | "session.configure" if params.get("ticket").is_some() => {
+                    // A ticket is only ever spent by a web device: a raise of a
+                    // Mono's browser, or Full access on a Mono's own chat.
+                    let mono_full_access = method == "session.configure"
+                        && policy::classify(method, &params)
+                            == Some(policy::Access::MonoFullAccess);
+                    if via != DeviceKind::Web
+                        || (method == "session.configure" && !mono_full_access)
+                    {
                         let denial = policy::Denial::new(policy::Code::Disabled);
                         mark_denied(audited, &denial);
                         return Err(denial.into());
@@ -1497,10 +1609,18 @@ impl MobileHost {
             None
         };
         let counted = prepare_slot.is_none();
-        if counted && self.pending.fetch_add(1, Ordering::SeqCst) >= MAX_PENDING {
-            self.pending.fetch_sub(1, Ordering::SeqCst);
-            return Err(busy());
-        }
+        // A read also needs a place in the read budget; released when this call ends, on every path.
+        let _read_slot = if counted && !is_write(method, &params) {
+            Some(ReadSlot::take(&self.reads, &self.device_reads, &device.id).ok_or_else(busy)?)
+        } else {
+            None
+        };
+        // Released when this call ends, on every path, including when its task is aborted while it awaits the reply.
+        let pending_slot = if counted {
+            Some(PendingSlot::take(&self.pending).ok_or_else(busy)?)
+        } else {
+            None
+        };
         let (reply, receive) = oneshot::channel();
         let sent = self
             .events
@@ -1521,9 +1641,7 @@ impl MobileHost {
         } else {
             Err(Failure::from("Desktop is unavailable"))
         };
-        if counted {
-            self.pending.fetch_sub(1, Ordering::SeqCst);
-        }
+        drop(pending_slot);
         // The app wrote its own audit line for the calls it audits, and only a reply proves it
         // got this one: a request that was never delivered, or whose reply channel was dropped,
         // leaves the host's line as the only record.
@@ -2040,9 +2158,10 @@ impl MobileHost {
     }
 
     /// The passkey gate of a web `mono.browserUpdate` that raises a Mono's
-    /// browser settings: the same rules as [`Self::verify_mono_reset`], with a
-    /// ticket of its own kind (a reset ticket is never accepted here). The
-    /// desktop's toggle is read again after the server answered.
+    /// browser settings, or of a `session.configure` that sets a Mono's chat to
+    /// Full access: the same rules as [`Self::verify_mono_reset`], with a
+    /// ticket of its own kind bound to the Mono (a reset ticket is never
+    /// accepted here). No desktop opt-in is read: the passkey is the gate.
     async fn verify_mono_browser(
         &self,
         device: &Device,
@@ -2050,12 +2169,7 @@ impl MobileHost {
         method: &str,
         params: &Value,
     ) -> Result<DeviceContext, Failure> {
-        let named: String = params["monoId"]
-            .as_str()
-            .unwrap_or_default()
-            .chars()
-            .take(64)
-            .collect();
+        let named: String = ticket_mono(params).chars().take(64).collect();
         let refuse = |detail: &str| {
             audit_device(
                 audit::Lifecycle::MonoBrowserTicketRefused,
@@ -2069,7 +2183,7 @@ impl MobileHost {
             .filter(|ticket| !ticket.is_empty() && ticket.len() <= 4096)
             .ok_or_else(|| refuse("no ticket"))?
             .to_owned();
-        let mono_id = params["monoId"].as_str().unwrap_or_default().to_owned();
+        let mono_id = ticket_mono(params).to_owned();
         let server_id = device
             .server_device_id
             .clone()
@@ -2082,9 +2196,6 @@ impl MobileHost {
         .unwrap_or(TicketCheck::Unreachable);
         if !check.accepted() {
             return Err(refuse(check.reason()));
-        }
-        if !policy::flags().remote_browser_setup {
-            return Err(policy::Code::Disabled.failure());
         }
         let inner = self.inner.lock().map_err(unavailable)?;
         check_enabled(&inner, DeviceKind::Web)?;
@@ -4916,28 +5027,9 @@ mod tests {
         json!({"version":VERSION,"id":"b","method":"mono.browserUpdate","params":params})
     }
 
-    /// Sets "Allow browser setup from the web" for one test and puts the
-    /// earlier toggles back when dropped.
-    struct BrowserSetup(policy::PolicyFlags);
-    impl BrowserSetup {
-        fn set(on: bool) -> Self {
-            let before = policy::flags();
-            policy::set_flags(policy::PolicyFlags {
-                remote_browser_setup: on,
-                ..before
-            });
-            Self(before)
-        }
-    }
-    impl Drop for BrowserSetup {
-        fn drop(&mut self) {
-            policy::set_flags(self.0);
-        }
-    }
-
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
-    async fn a_web_browser_raise_needs_the_toggle_and_an_accepted_browser_ticket() {
+    async fn a_web_browser_raise_needs_an_accepted_browser_ticket_and_no_desktop_opt_in() {
         let _serial = policy::TEST_SETTINGS_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -4963,17 +5055,6 @@ mod tests {
         host.set_mono_reset_ticket_verifier(|_, _, _| panic!("not a reset"));
         let raise = json!({"monoId": "m1", "enabled": true, "ticket": "fake-ticket"});
 
-        // The toggle is off: the ticket is not even spent.
-        let toggle = BrowserSetup::set(false);
-        let failure = host
-            .handle_web("web-control", browser_call(raise.clone()))
-            .await
-            .unwrap_err();
-        assert_eq!(failure.code.as_deref(), Some("disabled"));
-        assert!(seen.lock().unwrap().is_empty());
-        drop(toggle);
-
-        let _toggle = BrowserSetup::set(true);
         // A read-only device never gets as far as the ticket.
         let failure = host
             .handle_web("web-read", browser_call(raise.clone()))
@@ -5064,7 +5145,7 @@ mod tests {
 
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
-    async fn a_browser_ticket_accepted_while_the_toggle_goes_off_changes_nothing() {
+    async fn full_access_on_a_mono_chat_needs_a_web_passkey_ticket_for_that_mono() {
         let _serial = policy::TEST_SETTINGS_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -5073,25 +5154,61 @@ mod tests {
         let mut control = web_row("wc", "web-control");
         control.permission = Permission::Control;
         host.add_device_for_test(control);
-        let _toggle = BrowserSetup::set(true);
-        // The server accepts (and spends) the ticket, and the user turns the switch off at the
-        // computer while that call is on its way.
-        host.set_mono_browser_ticket_verifier(|_, _, _| {
-            policy::set_flags(policy::PolicyFlags {
-                remote_browser_setup: false,
-                ..policy::flags()
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        {
+            let seen = seen.clone();
+            host.set_mono_browser_ticket_verifier(move |_, _, mono| {
+                seen.lock().unwrap().push(mono);
+                TicketCheck::Accepted
             });
-            TicketCheck::Accepted
-        });
+        }
+        let configure = |params: Value| json!({"version":VERSION,"id":"c","method":"session.configure","params":params});
+        // Full access on a session (not a Mono's chat): refused, the ticket is not spent.
         let failure = host
             .handle_web(
                 "web-control",
-                browser_call(json!({"monoId": "m1", "enabled": true, "ticket": "t"})),
+                configure(json!({"conversationId": "s1", "runtimeMode": "full-access",
+                    "confirmFullAccess": true, "ticket": "t"})),
             )
             .await
             .unwrap_err();
-        assert_eq!(failure.code.as_deref(), Some("disabled"));
+        assert_eq!(failure.code.as_deref(), Some("forbidden"));
+        // A device's own `ticketVerified` is dropped: no ticket, no Full access.
+        let failure = host
+            .handle_web(
+                "web-control",
+                configure(
+                    json!({"conversationId": "mono:m1", "runtimeMode": "full-access",
+                    "confirmFullAccess": true, "ticketVerified": true}),
+                ),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(failure.code.as_deref(), Some("fresh_required"));
+        assert!(seen.lock().unwrap().is_empty());
         assert!(events.try_recv().is_err(), "nothing reached the app");
+        // The ticket is checked for the Mono the chat belongs to, and the app gets the call
+        // verified, without the ticket.
+        let answering = tokio::spawn(async move {
+            let Ok(Event::Request(request)) = events.recv().await else {
+                panic!("expected a request");
+            };
+            assert_eq!(request.method, "session.configure");
+            assert_eq!(request.params["ticketVerified"], true);
+            assert!(request.params.get("ticket").is_none());
+            request.reply(Ok(Value::Null));
+        });
+        host.handle_web(
+            "web-control",
+            configure(
+                json!({"conversationId": "mono:m1", "runtimeMode": "full-access",
+                "confirmFullAccess": true, "ticket": "t"}),
+            ),
+        )
+        .await
+        .unwrap();
+        answering.await.unwrap();
+        assert_eq!(*seen.lock().unwrap(), ["m1"]);
         std::fs::remove_dir_all(host.path.parent().unwrap()).unwrap();
     }
 
@@ -5164,6 +5281,212 @@ mod tests {
             .unwrap();
         answering.await.unwrap();
         std::fs::remove_dir_all(host.path.parent().unwrap()).unwrap();
+    }
+
+    /// Pairs a host with two web devices that may control, and answers every request the app would get.
+    fn read_budget_host() -> MobileHost {
+        let (host, events, _phone) = paired();
+        host.set_flags_for_test(true, true);
+        for (id, fingerprint) in [("wa", "web-a"), ("wb", "web-b")] {
+            let mut row = web_row(id, fingerprint);
+            row.permission = Permission::Control;
+            host.add_device_for_test(row);
+        }
+        tokio::spawn(async move {
+            while let Ok(Event::Request(request)) = events.recv().await {
+                request.reply(Ok(Value::Null));
+            }
+        });
+        host
+    }
+
+    fn web_call(method: &str) -> Value {
+        json!({"version":VERSION,"id":"x","method":method,"params":{}})
+    }
+
+    #[tokio::test]
+    async fn a_full_read_budget_still_admits_a_write() {
+        let host = read_budget_host();
+        let held: Vec<ReadSlot> = (0..MAX_PENDING_READS)
+            .map(|i| ReadSlot::take(&host.reads, &host.device_reads, &format!("d{i}")).unwrap())
+            .collect();
+        host.pending.store(MAX_PENDING_READS, Ordering::SeqCst);
+        let failure = host
+            .handle_web("web-a", web_call("models.list"))
+            .await
+            .unwrap_err();
+        assert_eq!(failure.code.as_deref(), Some("busy"));
+        for method in [
+            "conversation.send",
+            "session.answerQuestion",
+            "session.cancel",
+            "session.resumeUsage",
+            "session.rename",
+        ] {
+            assert!(
+                host.handle_web("web-a", web_call(method)).await.is_ok(),
+                "{method}"
+            );
+        }
+        assert_eq!(host.pending.load(Ordering::SeqCst), MAX_PENDING_READS);
+        drop(held);
+        assert_eq!(host.reads.load(Ordering::SeqCst), 0);
+        assert!(host.device_reads.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn one_device_cannot_fill_the_read_budget() {
+        let host = read_budget_host();
+        let held: Vec<ReadSlot> = (0..MAX_READS_PER_DEVICE)
+            .map(|_| ReadSlot::take(&host.reads, &host.device_reads, "wa").unwrap())
+            .collect();
+        let failure = host
+            .handle_web("web-a", web_call("mono.emoji"))
+            .await
+            .unwrap_err();
+        assert_eq!(failure.code.as_deref(), Some("busy"));
+        assert!(host
+            .handle_web("web-b", web_call("mono.emoji"))
+            .await
+            .is_ok());
+        assert!(host
+            .handle_web("web-a", web_call("conversation.send"))
+            .await
+            .is_ok());
+        drop(held);
+        assert!(host
+            .handle_web("web-a", web_call("mono.emoji"))
+            .await
+            .is_ok());
+        assert_eq!(host.reads.load(Ordering::SeqCst), 0);
+        assert_eq!(host.pending.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn the_total_cap_refuses_a_write_too() {
+        let host = read_budget_host();
+        host.pending.store(MAX_PENDING, Ordering::SeqCst);
+        let failure = host
+            .handle_web("web-a", web_call("conversation.send"))
+            .await
+            .unwrap_err();
+        assert_eq!(failure.code.as_deref(), Some("busy"));
+        assert_eq!(host.pending.load(Ordering::SeqCst), MAX_PENDING);
+        assert_eq!(host.reads.load(Ordering::SeqCst), 0);
+    }
+
+    /// The write set follows the permission table: every app method that is not a read is a user action.
+    #[test]
+    fn every_non_read_app_method_is_a_write() {
+        for method in APP_METHODS {
+            let entry = policy::entry(method).expect("every app method has a class");
+            let table_write = !matches!(
+                entry.class,
+                policy::Class::Read | policy::Class::UnsupportedWeb | policy::Class::Param
+            );
+            assert_eq!(
+                is_write(method, &json!({})),
+                table_write || matches!(*method, "session.start" | "project.gitAction"),
+                "{method}"
+            );
+        }
+        for method in [
+            "folder.create",
+            "folder.rename",
+            "folder.move",
+            "folder.delete",
+            "chief.proposal.edit",
+            "chief.update",
+            "cloud.moveToCloud",
+            "cloud.moveToLocal",
+            "cloud.cancelMove",
+            "desktop.update",
+            "cloudSettings.update",
+            "cloudSettings.removePlan",
+            "cloudSettings.removeAccount",
+            "mono.browserSettings",
+            "mono.answerBrowserApproval",
+        ] {
+            assert!(is_write(method, &json!({})), "{method}");
+        }
+        // Reads, `visual.dispatch` included: it runs in the device's own sandbox and changes nothing on the desktop.
+        for method in [
+            "visual.dispatch",
+            "conversation.read",
+            "mono.emoji",
+            "mono.browserApprovals",
+            "accounts.usage",
+        ] {
+            assert!(!is_write(method, &json!({})), "{method}");
+        }
+        // A usage poll is a read; the user's Refresh is not.
+        assert!(is_write("accounts.usage", &json!({"refresh": true})));
+        assert!(!is_write("accounts.usage", &json!({"refresh": false})));
+    }
+
+    #[tokio::test]
+    async fn a_full_read_budget_still_admits_the_other_user_actions() {
+        let host = read_budget_host();
+        let held: Vec<ReadSlot> = (0..MAX_PENDING_READS)
+            .map(|i| ReadSlot::take(&host.reads, &host.device_reads, &format!("d{i}")).unwrap())
+            .collect();
+        for method in [
+            "folder.create",
+            "folder.rename",
+            "folder.move",
+            "folder.delete",
+            "chief.proposal.edit",
+            "chief.update",
+        ] {
+            assert!(
+                host.handle_web("web-a", web_call(method)).await.is_ok(),
+                "{method}"
+            );
+        }
+        drop(held);
+    }
+
+    /// A tab that closes, or a link that drops, aborts the task awaiting the app. The slot it held must come back.
+    #[tokio::test]
+    async fn an_aborted_call_frees_its_pending_slot() {
+        let (host, events, _phone) = paired();
+        host.set_flags_for_test(true, true);
+        let mut row = web_row("wa", "web-a");
+        row.permission = Permission::Control;
+        host.add_device_for_test(row);
+        for method in ["conversation.send", "models.list"] {
+            for _ in 0..MAX_PENDING * 2 {
+                let mut call = Box::pin(host.handle_web("web-a", web_call(method)));
+                let waiting = std::future::poll_fn(|cx| {
+                    std::task::Poll::Ready(
+                        std::future::Future::poll(call.as_mut(), cx).is_pending(),
+                    )
+                })
+                .await;
+                assert!(waiting, "{method} should be waiting for the app");
+                assert_eq!(host.pending.load(Ordering::SeqCst), 1);
+                // The request reached the app, which never answers; keep it so the reply channel stays open.
+                let Ok(Event::Request(request)) = events.recv().await else {
+                    panic!("expected a request");
+                };
+                assert_eq!(request.method, method);
+                drop(call);
+                assert_eq!(host.pending.load(Ordering::SeqCst), 0, "{method}");
+                assert_eq!(host.reads.load(Ordering::SeqCst), 0, "{method}");
+                drop(request);
+            }
+        }
+        // The desktop still answers: nothing leaked.
+        let answering = tokio::spawn(async move {
+            while let Ok(Event::Request(request)) = events.recv().await {
+                request.reply(Ok(Value::Null));
+            }
+        });
+        assert!(host
+            .handle_web("web-a", web_call("models.list"))
+            .await
+            .is_ok());
+        answering.abort();
     }
 
     /// Every refusal the host words reaches a web device with its stable code,

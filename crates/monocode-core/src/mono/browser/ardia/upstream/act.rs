@@ -39,14 +39,15 @@ use super::*;
 use crate::mono::browser::ardia::runner::literal_value;
 use crate::mono::browser::copy::{ActionDesc, CardFacts};
 use crate::mono::browser::risk::decide::Decision;
-use crate::mono::browser::risk::signals::{is_checkout_path, registrable_domain_of, site_category};
+use crate::mono::browser::risk::signals::{registrable_domain_of, resubmit_risk, site_category};
 use crate::mono::browser::risk::Category;
 use crate::mono::browser::trust::approval::{
     offers_conversation, NoticeKind, Outcome, Request, UserAnswer,
 };
 use crate::mono::browser::trust::audit::{typed_summary, AuditDecision, DecisionAudit};
 use crate::mono::browser::trust::{
-    Action as TrustAction, Answer, BrowserLevel, Config as TrustConfig, Evaluation, Tier,
+    Action as TrustAction, Answer, BrowserLevel, Config as TrustConfig, Evaluation, HandAction,
+    Tier,
 };
 use std::collections::BTreeSet;
 use std::time::Instant;
@@ -342,8 +343,6 @@ impl ArdiaUpstream {
     /// Stop: the open cards of the conversation are withdrawn and one row says so.
     pub(super) fn stopped_by_user(&self, conversation: i64) {
         self.end_run_cards(conversation);
-        // A Stop ends every "always allow in this session" the user gave (spec section 5.1).
-        self.with_trust(conversation, |state, _| state.clear_session_grants());
         let url = self.conv(conversation, |c| c.page.clone());
         self.write_row(DecisionAudit {
             ts_ms: crate::time::now_ms(),
@@ -882,8 +881,8 @@ impl ArdiaUpstream {
         // passes (acts, uploads, flows, tabs, the Mono's own approval request).
         // The Mono's own approval request is judged `Tier::Always` by the tier table, but at Full
         // auto the level has always answered it (the level explanation says so): phase 1 keeps
-        // that. An upload card is answered at Full auto too (`answers_itself`); every other
-        // always-ask card (flow save, tab takeover) is never answered.
+        // that. An upload card and a flow save are answered at Full auto too (`answers_itself`);
+        // the other always-ask card (tab takeover) is never answered.
         let tier = if tool == APPROVAL_TOOL {
             Tier::Act
         } else {
@@ -906,7 +905,6 @@ impl ArdiaUpstream {
             facts,
             screenshot: None,
             offer_conversation: offers_conversation(&categories, ev.tier == Tier::Always),
-            offer_session: None,
         };
         // All the cards of one call share one wait (`approval_timeout`): a call that shows
         // several must still end before the harness gives up.
@@ -941,7 +939,6 @@ impl ArdiaUpstream {
             }
             Outcome::Answered(UserAnswer::AllowOnce) => Ok((Answer::AllowedOnce, card)),
             Outcome::Answered(UserAnswer::AllowConversation) => Ok((Answer::AllowedTask, card)),
-            Outcome::Answered(UserAnswer::AllowSession) => Ok((Answer::AllowedSession, card)),
             Outcome::Answered(UserAnswer::Deny) => Err((
                 "Denied by the user. Do not do this action, and do not try another way to do it."
                     .into(),
@@ -1800,17 +1797,45 @@ impl ArdiaUpstream {
             return Err(NO_ACT.into());
         };
         let user_tab = self.is_user_tab(id, &tab);
-        // This card is built by hand, not by the classifier, so the site is looked at here: a form
-        // sent again on a banking or payment site, or on a checkout page, can repeat a payment.
-        // Those categories are the ones Full auto never answers (see `full_auto_asks`).
+        // This card is built by hand, not by the classifier, so the target is looked at here: a
+        // form sent again on a banking or payment site, or on a checkout, order, booking,
+        // purchase or account-security page, can repeat a payment or a security change. Those
+        // categories are the ones Full auto never answers (see `full_auto_asks`); any other
+        // resubmission is answered at Full auto and still asks at Act.
+        // The user's browser rules for the target (an `ask` rule keeps it asking at Full auto, a
+        // `block` rule refuses it) and a suspected injection in this run are added too.
+        // The rules see the act as what it is: a navigation that sends (and posts) the form
+        // again, with the target's own risk, so `send`, `post`, `navigate to` and category rules
+        // (`block: payment on …`) apply to it.
         let mut categories: BTreeSet<Category> = [Category::Unclear].into_iter().collect();
-        if site_category(&target).is_some() {
-            categories.insert(Category::SensitiveSite);
-            categories.insert(Category::Payment);
+        categories.extend(resubmit_risk(&target));
+        let signals = self
+            .with_trust(id, |state, cfg| {
+                state.hand_card_signals(
+                    &cfg.rules,
+                    &target,
+                    "",
+                    &HandAction::resend(categories.clone()),
+                )
+            })
+            .unwrap_or_default();
+        let summary = format!("{command} {}", audit_url(&target));
+        if let Some(line) = &signals.blocked {
+            let reason = format!("blocked by your browser rules: {line}");
+            self.row(
+                id,
+                tool,
+                &target,
+                &summary,
+                user_tab,
+                None,
+                AuditDecision::Blocked,
+                &reason,
+                None,
+            );
+            return Err(format!("Not allowed: {reason}."));
         }
-        if is_checkout_path(&target) {
-            categories.insert(Category::Payment);
-        }
+        categories.extend(signals.categories.iter().copied());
         let ev = Evaluation {
             decision: Decision::Ask(categories.iter().copied().collect()),
             tier: Tier::Act,
@@ -1831,7 +1856,7 @@ impl ArdiaUpstream {
         );
         facts.url = target.clone();
         facts.site_kind = site_category(&target);
-        let summary = format!("{command} {}", audit_url(&target));
+        facts.rule = signals.rule.clone();
         match self.ask_card(&act, id, tool, facts, &ev) {
             Ok((answer, card)) => {
                 self.row(

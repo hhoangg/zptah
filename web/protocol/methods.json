@@ -367,6 +367,11 @@
       "transport": "app"
     },
     {
+      "name": "sessions.handoff",
+      "class": "control",
+      "transport": "app"
+    },
+    {
       "name": "sessions.list",
       "class": "read",
       "transport": "host"

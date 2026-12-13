@@ -95,7 +95,6 @@ fn card_request(session: i64) -> Request {
         ),
         screenshot: None,
         offer_conversation: false,
-        offer_session: None,
     }
 }
 

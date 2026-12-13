@@ -40,6 +40,8 @@ export interface ModelControlsProps {
   /** Shows "Saving…" and "Saved" beside the pills while a change of a running session goes to the desktop. */
   showStatus?: boolean;
   className?: string;
+  /** Offers Full access in the access menu (a Mono's own chat): see `AccessPicker.onFullAccess`. */
+  onFullAccess?: (() => void) | undefined;
 }
 
 export function ModelControls({
@@ -55,6 +57,7 @@ export function ModelControls({
   onError,
   showStatus = false,
   className,
+  onFullAccess,
 }: ModelControlsProps) {
   const catalog = useModelCatalog({ conversationId, projectId });
   const [draft, setDraft] = useState<ModelSelection | null>(null);
@@ -109,6 +112,7 @@ export function ModelControls({
           disabled={disabled}
           busy={busy}
           side={side}
+          {...(onFullAccess ? { onFullAccess } : {})}
         />
       ) : null}
       {showStatus && conversationId ? (

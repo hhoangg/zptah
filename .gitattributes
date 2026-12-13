@@ -10,3 +10,6 @@ crates/monocode-core/src/mono/workflows/fixtures/** text eol=lf
 
 # Golden layouts shared by the Rust diagram test and the web tests are compared as text.
 web/app/src/features/diagram/fixtures/** text eol=lf
+# Site adapters are hashed byte for byte against sites/manifest.json: keep LF everywhere.
+crates/monocode-core/src/mono/browser/sites/adapters/** text eol=lf
+crates/monocode-core/src/mono/browser/sites/fixtures/** text eol=lf

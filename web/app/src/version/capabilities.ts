@@ -24,6 +24,7 @@ export const FEATURES: Readonly<Record<KnownCapability, string>> = {
   visualControls: "Controls in visuals",
   workflows: "Workflows",
   hostHealth: "The desktop's health",
+  monoFullAccess: "Full access for a Mono from the web",
 };
 
 export type { KnownCapability };
