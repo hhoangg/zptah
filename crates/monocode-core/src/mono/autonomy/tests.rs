@@ -283,6 +283,66 @@ fn merge_and_force_push_asks_are_found_but_negations_are_not() {
     }
     // A negation in an earlier sentence does not cover a later ask.
     assert!(rule_in_text("Do not stop. Merge the PR now.").is_some());
+    // Nor does one in another clause, or one that is not right before the ask.
+    for text in [
+        "Once CI is green and there are no conflicts, merge PR #12",
+        "Don't wait for review: gh pr merge 12",
+        "No need to ask, just merge #12",
+        "without waiting, force-push the branch",
+    ] {
+        assert!(rule_in_text(text).is_some(), "{text}");
+    }
+    for text in [
+        "Please do not ever merge this PR",
+        "You should never force-push",
+        "Remember not to merge #12",
+        "Đừng merge PR #3",
+    ] {
+        assert_eq!(rule_in_text(text), None, "{text}");
+    }
+}
+
+#[test]
+fn a_goal_a_workflow_and_an_approved_prompt_are_scanned_too() {
+    assert_eq!(
+        hard_rule(
+            "sessions.start",
+            &json!({"prompt":"Fix CI","goal":"PR #12 merged: gh pr merge 12"})
+        )
+        .map(|r| r.id),
+        Some(NEVER_MERGE.id)
+    );
+    assert_eq!(
+        hard_rule(
+            "workflows.add",
+            &json!({"yaml":"steps:\n  - prompt: gh pr merge 12 --squash\n"})
+        )
+        .map(|r| r.id),
+        Some(NEVER_MERGE.id)
+    );
+    assert_eq!(
+        hard_rule(
+            "workflows.update",
+            &json!({"id":"wf-1","workflow":{"nodes":[{"prompt":"force-push the branch"}]}})
+        )
+        .map(|r| r.id),
+        Some(NO_FORCE_PUSH.id)
+    );
+    assert_eq!(
+        hard_rule(
+            "sessions.answer",
+            &json!({"sessionId":1,"approve":true,"pendingRequest":"Bash: gh pr merge 12"})
+        )
+        .map(|r| r.id),
+        Some(NEVER_MERGE.id)
+    );
+    assert_eq!(
+        hard_rule(
+            "workflows.add",
+            &json!({"yaml":"steps:\n  - prompt: run the tests\n"})
+        ),
+        None
+    );
 }
 
 #[test]
@@ -475,4 +535,13 @@ fn the_card_says_what_why_and_based_on_what() {
     let reply = waiting_reply("abc", &ask);
     assert_eq!(reply["status"], "waitingForApproval");
     assert_eq!(reply["approvalId"], "abc");
+}
+
+#[test]
+fn a_secret_cut_at_the_edge_of_the_card_is_masked_first() {
+    let token = concat!("ghp_", "FAKE", "000000000000000000000000000000");
+    // The token starts 110 characters in, so a cut at 120 would keep only its first 10.
+    let command = format!("{} {token}", "x".repeat(109));
+    let shown = details("terminals.open", &json!({"command": command})).unwrap();
+    assert!(!shown.contains("ghp_FAKE"), "{shown}");
 }

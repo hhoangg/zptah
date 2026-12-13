@@ -42,8 +42,10 @@ They hold at every level and no setting relaxes them:
 - Never widen its own access.
 
 Where the app can see the action it asks first, even at Act: deleting a session, a cloud workspace, a habit, a
-workflow or a Today note; adding a project; a session prompt, terminal input or Mono message that asks to merge a pull
-request or to force-push (a negated mention such as "do not merge" does not count). Payments and credentials are
+workflow or a Today note; adding a project; a session prompt or goal, terminal input, Mono message or workflow
+definition that asks to merge a pull request or to force-push; and `sessions.answer` approving a session's permission
+prompt (or answering its question) that does. Only a negation right before the ask, in the same clause, counts ("do
+not merge" does not ask; "no conflicts, merge PR #3" does). Payments and credentials are
 enforced by the browser gate at every browser level. At Observe these actions are refused like any change. All six
 rules are in the Mono's context.
 
@@ -54,7 +56,8 @@ to do, the class and level or the hard rule, the task category, `intent.why` and
 the call (secrets masked). The model cannot answer it. It is answered in the Mono's chat or, with Settings > Web app
 > remote approvals on, from the PWA. A habit run or heartbeat cannot wait for an owner: an action that would ask is
 refused there and the run reports it instead. An owner command relayed by the Chief was approved on its own card and
-is not asked again.
+is not asked again. A Mono has at most 8 autonomy cards open at once; a call beyond that is refused until the owner
+answers one.
 
 ## Intent
 

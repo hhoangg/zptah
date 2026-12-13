@@ -346,3 +346,33 @@ fn the_action_log_records_what_why_and_who_approved_and_the_page_filters_it(
     assert!(visual.debug_bounds(row(refused.seq)).is_some());
     assert!(visual.debug_bounds(row(done_seq)).is_none());
 }
+
+#[gpui::test]
+fn a_mono_cannot_pile_up_approval_cards(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    cx.executor().allow_parking();
+    set(&s, cx, |a| a.level = Level::Propose);
+    let queue = approval::queue_for(&s.id);
+    for index in 0..autonomy::MAX_OPEN_CARDS {
+        let reply = call(&s, &format!("pile-{index}"), "habits.add", habit(), cx)
+            .try_recv()
+            .unwrap()
+            .unwrap();
+        let card = reply["approvalId"].as_str().unwrap().to_owned();
+        wait_for(cx, |_| queue.pending().iter().any(|c| c.id == card));
+    }
+    let error = call(&s, "pile-over", "habits.add", habit(), cx)
+        .try_recv()
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(error, autonomy::TOO_MANY_CARDS);
+    // Answering one makes room again.
+    let first = queue.pending()[0].id.clone();
+    assert!(queue.answer(&first, UserAnswer::Deny));
+    wait_for(cx, |_| queue.pending().len() < autonomy::MAX_OPEN_CARDS);
+    let reply = call(&s, "pile-room", "habits.add", habit(), cx)
+        .try_recv()
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply["status"], "waitingForApproval");
+}
