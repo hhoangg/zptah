@@ -437,6 +437,13 @@ impl CloudApi {
     ) -> Result<(), String> {
         self.cloud.reconnect_sandbox(session_id, progress, cancel)
     }
+    /// For a send typed in a sandbox session: re-delivers its Git credential when the live
+    /// tunnel answers and the last delivery is stale (see
+    /// [`CloudSessions::refresh_sandbox_credential`]). Never wakes a sandbox. `Ok(true)` =
+    /// delivered. BLOCKS on ssh, so call it from a worker thread.
+    pub fn refresh_git_credential(&self, session_id: i64) -> Result<bool, String> {
+        self.cloud.refresh_sandbox_credential(session_id)
+    }
     /// The process-wide service (it owns the state cache). `install` replaces it.
     pub fn shared(store: &Database) -> Result<Arc<Self>, String> {
         let mut shared = SHARED.lock().map_err(|_| "Cloud service unavailable")?;
