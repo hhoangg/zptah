@@ -12,8 +12,15 @@ required = ["name"]
 default = 20
 max = 30
 
+[args.account]
+type = "string"
+pattern = '[0-9]{1,2}'
+required = false
+default = "0"
+description = "Which signed-in Google account: 0 is the first one in the browser, 1 the second (the number in mail.google.com/mail/u/N/). Default 0"
+
 [browser]
-open = "https://mail.google.com/mail/u/0/#inbox"
+open = "https://mail.google.com/mail/u/{account}/#inbox"
 read = "snapshot"
 pattern = '(?m)^[ \t]*- link "(?P<name>Inbox|Starred|Snoozed|Important|Sent|Drafts|Scheduled|All Mail|Spam|Trash|Chats)(?: (?P<count>[\d,]+)(?: unread)?)?" \[ref=e\d+\]'
 

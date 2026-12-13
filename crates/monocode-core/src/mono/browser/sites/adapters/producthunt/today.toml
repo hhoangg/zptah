@@ -4,6 +4,7 @@ version = "1.0.0"
 summary = "Today's top Product Hunt launches from the home page (rank, name, tagline, votes)"
 origins = ["www.producthunt.com"]
 login = "none"
+default_enabled = false
 channel = ["browser"]
 required = ["name", "votes"]
 

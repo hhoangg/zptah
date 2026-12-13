@@ -4,6 +4,7 @@ version = "1.0.0"
 summary = "Indeed job search (title, company, location, salary)"
 origins = ["www.indeed.com"]
 login = "none"
+default_enabled = false
 channel = ["browser"]
 required = ["title", "company"]
 

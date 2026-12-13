@@ -215,7 +215,7 @@ and read its accessibility snapshot, using only the existing `open` and `snapsho
 | `github.trending` | `github.com/trending` (name, description, stars today) | `since`: daily, weekly or monthly |
 | `hn.front` | `news.ycombinator.com/news`, ranked as on the site (rank, title, points) | none |
 | `youtube.search` | `www.youtube.com/results` (title, channel, views) | `query` |
-| `gmail.search`, `gmail.labels`, `gmail.thread` | `mail.google.com` search results (one row per thread), the system labels, one thread | `query`, `thread` |
+| `gmail.search`, `gmail.labels`, `gmail.thread` | `mail.google.com` search results (one row per thread), the system labels, one thread | `query`, `thread`, `account` (default `0`) |
 | `youtube.feed`, `youtube.history`, `youtube.watch_later`, `youtube.subscriptions`, `youtube.playlist`, `youtube.channel` | `www.youtube.com` the home feed, watch history, Watch later, the user's subscriptions, a playlist, a channel's videos | `id`, `handle` |
 | `medium.feed`, `medium.tag`, `medium.search`, `medium.user` | `medium.com` the home feed, a tag, search, a writer's profile | `tag`, `query`, `username` |
 | `substack.feed` | `substack.com` the home feed | none |
@@ -244,6 +244,23 @@ YouTube account's history, Reddit's saved posts). Their adapters say `login = "r
   show an approval card, and the flow classifier must find no risk in them;
 - answer `login_required` on the site's signed-out wall and `waf` on a consent, captcha or
   "unusual activity" page, and `changed` when the page has another shape.
+
+**Every browser-only read runs in the user's Ardia tab, with their cookies, whatever it declares.**
+A read that declares `login = "none"` but uses the browser channel only (a YouTube playlist, a
+Medium page) can still open a page the user's account can see, such as one of their own private or
+unlisted playlists. So the loader refuses an adapter that declares `login = "none"`, is
+browser-only and ships on, when a login read uses one of its origins (youtube.com, medium.com);
+those ship off like the login ones, as do Indeed and Product Hunt. Review any new browser-channel
+adapter as a session read.
+
+**Gmail puts untrusted text in front of the agent.** `gmail.search` and `gmail.thread` return mail
+subjects and bodies, the classic prompt-injection channel: anyone can email the user. Like every
+`site_read` result, the envelope reaches the model inside the gate's `untrusted-content` fence, is
+scanned for injection patterns and is never treated as an instruction, but turning Gmail on still
+exposes that text, and the settings row says so. All three Gmail reads take an `account` argument
+(the `N` of `mail.google.com/mail/u/N/`, default `0`, the first signed-in account); a user whose
+mail is not the first account sets it per call or as the adapter's default under Options, instead of
+silently reading the wrong mailbox.
 
 Each adapter's regex runs over the snapshot text. The snapshot shapes in the fixtures are written
 from Ardia's snapshot format, but they are not yet measured against a real Ardia on these sites.

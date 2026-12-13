@@ -17,8 +17,15 @@ type = "string"
 pattern = '[^\x00-\x1f]{1,200}'
 description = "Gmail search query, for example in:inbox or from:alice newer_than:7d"
 
+[args.account]
+type = "string"
+pattern = '[0-9]{1,2}'
+required = false
+default = "0"
+description = "Which signed-in Google account: 0 is the first one in the browser, 1 the second (the number in mail.google.com/mail/u/N/). Default 0"
+
 [browser]
-open = "https://mail.google.com/mail/u/0/#search/{query}"
+open = "https://mail.google.com/mail/u/{account}/#search/{query}"
 read = "snapshot"
 pattern = '(?m)^[ \t]*- row "(?:(?P<unread>unread), )?(?P<summary>[^"\n]{3,})" \[ref=e\d+\]'
 

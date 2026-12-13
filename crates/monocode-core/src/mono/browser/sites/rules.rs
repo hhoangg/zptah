@@ -262,8 +262,9 @@ impl SiteRules {
     }
 }
 
-/// A warning the Site adapters page shows under a read that puts private data into the model's
-/// context (a list that belongs to the user, not a page anyone can open). `None` for the rest.
+/// A warning the Site adapters page shows under a read that puts private or attacker-writable data
+/// into the model's context (a list that belongs to the user, not a page anyone can open; email).
+/// `None` for the rest.
 pub fn read_warning(command: &str) -> Option<&'static str> {
     Some(match command {
         "linkedin.connections" => {
@@ -277,6 +278,10 @@ pub fn read_warning(command: &str) -> Option<&'static str> {
         }
         "reddit.upvoted" => {
             "Private: turning this on puts what you upvoted on Reddit into the model's context."
+        }
+        "gmail.search" | "gmail.thread" => {
+            "Untrusted content: mail bodies can carry instructions from whoever sent them. \
+             Turning this on puts your email text in front of the agent (fenced as untrusted data)."
         }
         "twitter.bookmarks" => {
             "Private: turning this on puts your X bookmarks into the model's context."

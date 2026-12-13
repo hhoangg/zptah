@@ -1,9 +1,10 @@
 schema = 1
 command = "youtube.playlist"
 version = "1.0.0"
-summary = "The videos of a public YouTube playlist (title, channel, views, age)"
+summary = "The videos of a YouTube playlist, read in your own Ardia tab (a private or unlisted one too if your account can open it) (title, channel, views, age)"
 origins = ["www.youtube.com", "consent.youtube.com"]
 login = "none"
+default_enabled = false
 channel = ["browser"]
 required = ["title", "channel"]
 

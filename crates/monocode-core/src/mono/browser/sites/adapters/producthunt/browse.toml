@@ -4,6 +4,7 @@ version = "1.0.0"
 summary = "Best Product Hunt products of one category (name, tagline, reviews)"
 origins = ["www.producthunt.com"]
 login = "none"
+default_enabled = false
 channel = ["browser"]
 required = ["name", "tagline"]
 

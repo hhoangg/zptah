@@ -4,6 +4,7 @@ version = "1.0.0"
 summary = "The latest videos of a YouTube channel (title, views, age), from its Videos tab"
 origins = ["www.youtube.com", "consent.youtube.com"]
 login = "none"
+default_enabled = false
 channel = ["browser"]
 required = ["title"]
 

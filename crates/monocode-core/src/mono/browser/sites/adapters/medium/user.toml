@@ -4,6 +4,7 @@ version = "1.0.0"
 summary = "The latest Medium articles of one author (title, date, read time)"
 origins = ["medium.com"]
 login = "none"
+default_enabled = false
 channel = ["browser"]
 required = ["title"]
 

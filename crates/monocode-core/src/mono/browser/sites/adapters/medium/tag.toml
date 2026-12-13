@@ -4,6 +4,7 @@ version = "1.0.0"
 summary = "Medium articles of a tag, as listed on medium.com/tag/<tag> (title, author, date, read time)"
 origins = ["medium.com"]
 login = "none"
+default_enabled = false
 channel = ["browser"]
 required = ["title"]
 

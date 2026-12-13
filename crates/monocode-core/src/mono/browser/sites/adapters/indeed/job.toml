@@ -4,6 +4,7 @@ version = "1.0.0"
 summary = "One Indeed job post by job key: title, company, location, salary and the start of the description"
 origins = ["www.indeed.com"]
 login = "none"
+default_enabled = false
 channel = ["browser"]
 required = ["title", "company"]
 

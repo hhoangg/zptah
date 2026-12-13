@@ -17,8 +17,15 @@ type = "string"
 pattern = '[A-Za-z0-9]{10,60}'
 description = "Thread id from the Gmail address (the part after #inbox/ or #all/)"
 
+[args.account]
+type = "string"
+pattern = '[0-9]{1,2}'
+required = false
+default = "0"
+description = "Which signed-in Google account: 0 is the first one in the browser, 1 the second (the number in mail.google.com/mail/u/N/). Default 0"
+
 [browser]
-open = "https://mail.google.com/mail/u/0/#all/{thread}"
+open = "https://mail.google.com/mail/u/{account}/#all/{thread}"
 read = "snapshot"
 pattern = '(?m)(?:^[ \t]*- heading "(?P<subject>[^"\n]+)" \[level=2\]\n(?:[ \t]*- (?:StaticText|link|button|generic|img|paragraph|text|time|group|listitem|list|cell|gridcell)[^\n]*\n){0,6}?)?^[ \t]*- heading "(?P<from>[^"\n]+)" \[level=3\]\n(?:[ \t]*- (?:StaticText|link|button|generic|img|paragraph|text|time|group|listitem|list|cell|gridcell)[^\n]*\n){0,6}?[ \t]*- StaticText "(?P<date>[^"\n]*\d{1,2}:\d{2}[^"\n]*)"\n(?:[ \t]*- (?:StaticText|link|button|generic|img|paragraph|text|time|group|listitem|list|cell|gridcell)[^\n]*\n){0,6}?[ \t]*- StaticText "(?P<body>[^"\n]{20,})"'
 
