@@ -54,7 +54,9 @@ export function linkQueryOptions<M extends MethodName>(desktopId: string, method
   return queryOptions<ResultOf<M>, LinkRequestError, ResultOf<M>, QueryKey>({
     ...LINK_QUERY_DEFAULTS,
     queryKey: linkKey(desktopId, method, params),
-    queryFn: ({ signal }) => (extras.connection ?? getLinkConnection(desktopId)).request(method, params, { signal }),
+    // A refetch of a query that already has data (invalidate, refresh) skips the read guard's cache.
+    queryFn: ({ signal, client, queryKey }) =>
+      (extras.connection ?? getLinkConnection(desktopId)).request(method, params, { signal, fresh: client.getQueryData(queryKey) !== undefined }),
   });
 }
 

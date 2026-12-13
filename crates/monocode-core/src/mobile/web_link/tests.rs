@@ -926,11 +926,20 @@ fn more_than_16_pending_requests_host_wide_are_refused_and_64_per_connection() {
         channel: (n / per) as u16,
     };
     rt.block_on(async {
-        // Reads run concurrently, so they pile up at the app like QUIC streams.
-        for n in 0..17u64 {
+        // One device may hold 8 reads (MAX_READS_PER_DEVICE), so the reads
+        // take 8 of the 16 host-wide slots. Writes only count against the 16,
+        // so 8 writes (one per session, as a session runs its writes one at a
+        // time) fill the rest and the 17th call is the one refused. Reads run
+        // concurrently, so they pile up at the app like QUIC streams.
+        for n in 0..8u64 {
             let peer = s.env.peer.fingerprint();
             let envelope = call(n, &format!("u{n}"), "accounts.usage");
             s.requests.deliver(session(n, 4), peer, envelope);
+        }
+        for n in 8..17u64 {
+            let peer = s.env.peer.fingerprint();
+            let envelope = call(n, &format!("w{n}"), "conversation.send");
+            s.requests.deliver(session(n, 1), peer, envelope);
         }
         let refused = s.reply().await;
         assert_eq!(refused["ok"], false);
