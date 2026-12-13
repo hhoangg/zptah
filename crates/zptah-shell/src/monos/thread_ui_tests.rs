@@ -863,3 +863,31 @@ fn a_thread_page_with_replies_keeps_a_single_chats_gap_above_its_composer(cx: &m
     let gap = f32::from(composer.top() - name.bottom());
     assert!(gap >= crate::transcript::BOTTOM_INSET - 1., "gap {gap}");
 }
+
+#[gpui::test]
+fn hovering_a_post_with_replies_reveals_its_thread_row_without_a_paint_panic(
+    cx: &mut TestAppContext,
+) {
+    // The row's "Last reply" and chevron are `display: none` until the post is hovered. Prepaint
+    // reads the hover state of the last mouse event and paint the hit test of the frame, so
+    // the two disagreed and a child was painted that was never prepainted ("must call prepaint
+    // before paint").
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    seed_rows(&s, &mono, 2, |n, t| {
+        if n == 1 {
+            t.reply_count = 3;
+            t.status = ThreadStatus::Running;
+        }
+    });
+    reload(&s, &mono, cx);
+    panel(&s, &mono, cx);
+    let visual = &mut VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    let row = bounds_of(visual, "thread-row-t0001");
+    visual.simulate_mouse_move(row.center(), None, Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("thread-row-t0001").is_some());
+}
