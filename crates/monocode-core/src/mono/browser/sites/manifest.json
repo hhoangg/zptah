@@ -1,7 +1,7 @@
 {
   "adapters": {
     "archive.search": "sha256:cdef130209870514207e591151030b8fdd79e28968aa2a06d80304c50684adeb",
-    "archive.wayback": "sha256:f506f557b87d395a10f4566b9af05be00a6710b4cbd410d6d0e62f558659ac2e",
+    "archive.wayback": "sha256:12b8446d2296559b9dc93389f9b0028b6aa8de3310b48a717a6de31541129306",
     "arxiv.search": "sha256:e8ec758c128d941a6b85a61d89e582cb2ca3356ac3986ad5cbdfe96a7b96be57",
     "bluesky.profile": "sha256:764af9f8027cb2f175e11a7df9b9869bb4becf1e997f3ac3350c96925c67b6b6",
     "bluesky.search": "sha256:746f4a7a70b81803a8855d9880c249cd9c0ec011a387020d6c1f21636032c277",
