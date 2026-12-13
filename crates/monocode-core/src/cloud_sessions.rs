@@ -847,6 +847,9 @@ pub struct CloudSessions {
     reconnecting: Mutex<std::collections::HashSet<String>>,
     /// Sandboxes with a credential re-delivery in flight, by name (never two at once).
     credential_refreshing: Mutex<std::collections::HashSet<String>>,
+    /// When the last credential delivery of a sandbox failed (ms), by name: no retry for a
+    /// minute.
+    credential_failed_at: Mutex<HashMap<String, u64>>,
     /// What became of the Stops this process asked for, see [`stopping`].
     stops: Mutex<stopping::StopWatches>,
     /// Loaded cloud workspaces overviews by project, see [`workspaces`].
@@ -886,6 +889,7 @@ impl CloudSessions {
             follower_retry: Duration::from_secs(2),
             reconnecting: Mutex::new(Default::default()),
             credential_refreshing: Mutex::new(Default::default()),
+            credential_failed_at: Mutex::new(HashMap::new()),
             stops: Mutex::new(Default::default()),
             workspace_views: Mutex::new(HashMap::new()),
             kit_seams: claude_setup::KitSeams::system(),
