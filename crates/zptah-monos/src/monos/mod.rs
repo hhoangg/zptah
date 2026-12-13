@@ -8,6 +8,7 @@ pub mod browser_sites;
 pub mod browser_ui;
 pub mod cards;
 mod changes;
+mod checkpoint_flow;
 pub mod chief;
 pub mod chief_commands;
 pub mod chief_desktops_ui;
@@ -90,6 +91,9 @@ use std::{
 };
 pub struct Changed;
 pub struct TabOpened(pub String);
+/// The user asked, in a Mono's chat, for a new session that carries a summary of it. The shell
+/// creates the session (the same path as a response's Handoff).
+pub struct TransferRequested(pub zptah_base::response_actions::Transfer);
 pub struct ShowDetails(pub String);
 /// A workflow run page asked to open a session the run used (its id).
 pub struct OpenWorkflowSession(pub i64);
@@ -331,6 +335,29 @@ pub struct Monos {
     #[cfg(any(test, feature = "test-support"))]
     pub dispatch_limit: Option<usize>,
     pub inflight: HashMap<String, Message>,
+    /// Per Mono, whether its chat was already asked for a checkpoint at this climb toward
+    /// compaction (memory only: a restart may ask once more).
+    checkpoint_triggers: HashMap<String, mono::checkpoint::Trigger>,
+    /// Per Mono, the hash of CHECKPOINT.md when the Mono was last asked to rewrite it. If the
+    /// conversation is compacted and the hash is still the same, the app saves a mechanical
+    /// brief (`checkpoint::with_fallback`).
+    checkpoint_asks: HashMap<String, String>,
+    /// Per Mono, the hash of CHECKPOINT.md as last seen when nothing asked for a rewrite (the
+    /// first look, or the last compaction): if the chat is compacted and the file still has it,
+    /// the Mono did not write a checkpoint since and the app saves its own.
+    checkpoint_seen: HashMap<String, String>,
+    /// Per Mono, how many finished compactions its chat showed at the last look.
+    compactions_seen: HashMap<String, usize>,
+    /// Monos whose Compact now is under way, and which step it is at.
+    compacts: HashMap<String, checkpoint_flow::CompactPhase>,
+    /// Per Mono, which Compact now run is under way (its token). The 60 s timer of an earlier
+    /// run does nothing to a later one.
+    compact_runs: HashMap<String, u64>,
+    /// The token the next Compact now run gets.
+    compact_run_seq: u64,
+    /// Monos whose Compact now found the chat busy once the wait was over: the compaction
+    /// starts when the chat is idle.
+    compact_deferred: HashSet<String>,
     /// Each chat's provider, model and account as last seen: a change retries the user's
     /// failed messages on the new route (see `route_observed`).
     pub routes: HashMap<String, crate::conversation::MonoRoute>,
@@ -366,6 +393,7 @@ pub struct Monos {
 }
 impl EventEmitter<Changed> for Monos {}
 impl EventEmitter<TabOpened> for Monos {}
+impl EventEmitter<TransferRequested> for Monos {}
 impl EventEmitter<ShowDetails> for Monos {}
 impl EventEmitter<OpenWorkflowSession> for Monos {}
 impl EventEmitter<OpenWorkflowTerminal> for Monos {}
@@ -851,6 +879,14 @@ impl Monos {
             #[cfg(any(test, feature = "test-support"))]
             dispatch_limit: None,
             inflight: HashMap::new(),
+            checkpoint_triggers: HashMap::new(),
+            checkpoint_asks: HashMap::new(),
+            checkpoint_seen: HashMap::new(),
+            compactions_seen: HashMap::new(),
+            compacts: HashMap::new(),
+            compact_runs: HashMap::new(),
+            compact_run_seq: 0,
+            compact_deferred: HashSet::new(),
             routes: HashMap::new(),
             peer: peer_primary::PeerPrimary::load(&store_for_peers),
             peer_push: peer_exec::PeerPushState::default(),
@@ -1332,6 +1368,19 @@ impl Monos {
                 // the library finished loading first; otherwise the library's `Changed`
                 // follows it.
                 this.push_emoji(&id, &view, cx);
+                let source = id.clone();
+                this.observations.push(cx.subscribe(
+                    &view,
+                    move |this, _, _: &crate::conversation::CompactRequested, cx| {
+                        let _ = this.request_compact(&source, cx);
+                    },
+                ));
+                this.observations.push(cx.subscribe(
+                    &view,
+                    |_, _, transfer: &zptah_base::response_actions::Transfer, cx| {
+                        cx.emit(TransferRequested(transfer.clone()));
+                    },
+                ));
                 let source = id.clone();
                 this.observations.push(cx.subscribe(
                     &view,
@@ -1819,8 +1868,14 @@ impl Monos {
             }
             self.check_completions(cx);
             self.reload_files(id, cx);
+            self.ask_for_checkpoint(id, cx);
         }
         self.dispatch(id, cx);
+        if finished {
+            // After `dispatch`, which drops the delivered checkpoint request from the outbox.
+            self.compact_finished(id, cx);
+            self.run_pending_compact(id, false, cx);
+        }
         self.changed(cx);
     }
     pub fn open(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
