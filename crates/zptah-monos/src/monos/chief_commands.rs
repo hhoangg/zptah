@@ -530,7 +530,7 @@ impl Monos {
             notes.push("sessionBusy");
         }
         if let Some(mono_id) = proposal.route.local_mono()
-            && self.chats.get(mono_id).is_some_and(|c| c.read(cx).busy)
+            && self.single_chat(mono_id).is_some_and(|c| c.read(cx).busy)
         {
             notes.push("monoBusy");
         }
@@ -1037,10 +1037,16 @@ impl Monos {
 
     // ---- Following a proposal afterwards ----
 
-    /// The proposal whose relay message is the turn this Mono is running now, if any. Its
-    /// turn is the owner's command, not the owner's own, so it sends no notification.
-    pub(super) fn chief_relay_of(&self, mono_id: &str) -> Option<String> {
-        let message = self.inflight.get(mono_id)?;
+    /// The proposal whose relay message is the turn a thread of this Mono is running now, if any.
+    /// Its turn is the owner's command, not the owner's own, so it sends no notification.
+    pub(super) fn chief_relay_of_session(&self, mono_id: &str, session: i64) -> Option<String> {
+        self.chief_relay_for(mono_id, self.inflight.get(&session)?)
+    }
+    fn chief_relay_for(
+        &self,
+        mono_id: &str,
+        message: &monocode_core::mono::Message,
+    ) -> Option<String> {
         self.all_proposals()
             .find(|p| {
                 p.outbox_id.as_deref() == Some(message.id.as_str())

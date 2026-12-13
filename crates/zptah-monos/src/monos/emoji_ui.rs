@@ -175,7 +175,7 @@ impl Monos {
         for id in touched {
             if id == CHIEF_ID {
                 self.configure_chief_chat(cx);
-            } else if self.chats.contains_key(&id) {
+            } else if !self.views_of(&id).is_empty() {
                 self.configure_chat_with(&id, false, cx);
             }
         }
@@ -214,12 +214,15 @@ impl Monos {
     /// The conversations that show this Mono's emoji: its chat, and the transcripts of the habit
     /// runs of this Mono that are open.
     pub fn emoji_views(&self, id: &str) -> Vec<Entity<Conversation>> {
-        let chat = if id == CHIEF_ID {
-            self.chief_chat.as_ref()
+        let chats: Vec<Entity<Conversation>> = if id == CHIEF_ID {
+            self.chief_chat.iter().cloned().collect()
         } else {
-            self.chats.get(id)
+            self.views_of(id)
+                .into_iter()
+                .map(|(_, view)| view)
+                .collect()
         };
-        chat.cloned()
+        chats
             .into_iter()
             .chain(
                 self.running

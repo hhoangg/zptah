@@ -295,6 +295,62 @@ mod tests {
     }
 
     #[test]
+    fn the_desktop_merge_keeps_the_chat_type() {
+        let mut roster = Roster::default();
+        let desktop = Mono {
+            id: "m".into(),
+            ..Default::default()
+        };
+        roster.merge_desktop(vec![desktop.clone()]).unwrap();
+        assert_eq!(roster.get("m").unwrap().chat_type, ChatType::Single);
+        roster.get_mut("m").unwrap().chat_type = ChatType::Threads;
+        // The desktop preference never carries the type: it must not reset the native value.
+        roster.merge_desktop(vec![desktop]).unwrap();
+        assert_eq!(roster.get("m").unwrap().chat_type, ChatType::Threads);
+    }
+
+    #[test]
+    fn the_desktop_merge_keeps_the_paused_heartbeat_and_chat_defaults() {
+        let mut roster = Roster::default();
+        let desktop = Mono {
+            id: "m".into(),
+            ..Default::default()
+        };
+        roster.merge_desktop(vec![desktop.clone()]).unwrap();
+        let defaults = ChatDefaults {
+            model: Some("m1".into()),
+            ..Default::default()
+        };
+        let native = roster.get_mut("m").unwrap();
+        native.heartbeat_paused = true;
+        native.chat_defaults = Some(defaults.clone());
+        // The desktop preference never carries them: it must not reset the native values.
+        roster.merge_desktop(vec![desktop]).unwrap();
+        assert!(roster.get("m").unwrap().heartbeat_paused);
+        assert_eq!(roster.get("m").unwrap().chat_defaults, Some(defaults));
+    }
+
+    #[test]
+    fn a_threads_mono_stays_threads_without_a_desktop_source() {
+        let mut roster = Roster {
+            monos: vec![Mono {
+                id: "m".into(),
+                chat_type: ChatType::Threads,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(roster.desktop_source.is_none());
+        roster
+            .merge_desktop(vec![Mono {
+                id: "m".into(),
+                ..Default::default()
+            }])
+            .unwrap();
+        assert_eq!(roster.get("m").unwrap().chat_type, ChatType::Threads);
+    }
+
+    #[test]
     fn the_desktop_merge_keeps_the_chief_and_its_proposals() {
         let mut roster = Roster {
             chief: Some(chief::Chief {

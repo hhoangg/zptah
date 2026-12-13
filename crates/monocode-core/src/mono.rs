@@ -7,7 +7,9 @@ pub mod browser;
 pub mod cards;
 pub mod checkpoint;
 pub mod chief;
+pub mod clone;
 pub mod cloud_api;
+pub mod compaction;
 mod desktop;
 pub mod emoji;
 pub mod files;
@@ -23,6 +25,8 @@ pub mod peer_commands;
 pub mod peer_queue;
 pub mod peers;
 pub mod provider_files;
+pub mod threads;
+pub mod update_queue;
 pub mod work;
 pub mod workflows;
 pub(crate) use desktop::codex_home;
@@ -48,6 +52,14 @@ pub const DEFAULT_SOUL: &str =
     "# Soul\n\n## Standing instructions\n- (Add anything it should always keep in mind.)\n";
 pub fn new_id() -> String {
     format!("{:032x}", rand::random::<u128>())
+}
+/// How a Mono's chat is shaped (V1): one permanent thread, or a channel of threads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatType {
+    #[default]
+    Single,
+    Threads,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -82,17 +94,31 @@ pub struct Mono {
     /// pushed them, as a remote update's result).
     #[serde(default)]
     pub quiet_reports: Vec<String>,
+    /// A Threads Mono's quiet posts (cards, remote update results) waiting for their thread's
+    /// view. A Single Mono never has any: it uses `pending_reports`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held_posts: Vec<threads::HeldPost>,
     /// The Mono was told once that a workflow id from before workflows were global is no longer
     /// used.
     #[serde(default)]
     pub legacy_workflow_noticed: bool,
     pub habit_sessions: Vec<i64>,
     pub seen_rows: usize,
+    /// Fixed at creation (V1): never changed afterwards. Saved Monos without it read as Single.
+    pub chat_type: ChatType,
     /// Hidden from the sidebar rail and the Agent Dock. A hidden Mono that waits for the owner or
     /// has an unseen failure still gets a temporary dock seat until it is handled.
     pub hidden: bool,
     /// Minutes of inactivity before a heartbeat; zero turns heartbeats off.
     pub heartbeat_minutes: u32,
+    /// The heartbeat keeps `heartbeat_minutes` but is not scheduled until the user resumes it
+    /// (set by Clone Mono).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub heartbeat_paused: bool,
+    /// Harness, model, effort and account the Mono's first session starts with, instead of the
+    /// usual defaults. Used once (set by Clone Mono).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chat_defaults: Option<ChatDefaults>,
     /// The model and effort for sessions it starts without naming any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subsessions: Option<Subsessions>,
@@ -117,6 +143,27 @@ pub struct Mono {
     /// Messages from other Monos queued or being handled, so a reply can go back.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub peer_inbox: Vec<peers::PeerMessage>,
+}
+
+/// The chat settings of a Mono: the model, effort, access and account its chats start with.
+///
+/// A Single Mono (a clone) uses them for its first session only. A Threads Mono keeps them for
+/// good as its own values, edited in its settings page and in the channel's composer. A new
+/// thread (a message, a report or a run) starts with the values as they are at that moment and
+/// keeps them from then on: a pick inside a thread changes that thread only, and a change of the
+/// Mono's values never reaches an existing thread, idle or running.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ChatDefaults {
+    pub harness: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// The id of a provider account, never a label or token.
+    pub account: Option<String>,
+    /// What a new thread may do without asking. Unset: Auto, as a Mono's chat always started.
+    /// Rosters saved before the field existed load without it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub access: Option<crate::agent::AccessMode>,
 }
 
 /// What a Mono's sessions start with when it names no provider, model,
@@ -248,11 +295,15 @@ impl Default for Mono {
             outbox: Vec::new(),
             pending_reports: Vec::new(),
             quiet_reports: Vec::new(),
+            held_posts: Vec::new(),
             legacy_workflow_noticed: false,
             habit_sessions: Vec::new(),
             seen_rows: 0,
+            chat_type: ChatType::Single,
             hidden: false,
             heartbeat_minutes: heartbeat::DEFAULT_MINUTES,
+            heartbeat_paused: false,
+            chat_defaults: None,
             subsessions: None,
             emoji: emoji::MonoEmoji::default(),
             badge_emoji: None,
@@ -264,6 +315,14 @@ impl Default for Mono {
     }
 }
 impl Mono {
+    /// The heartbeat interval the scheduler uses: zero (off) while the heartbeat is paused.
+    pub fn heartbeat_scheduled_minutes(&self) -> u32 {
+        if self.heartbeat_paused {
+            0
+        } else {
+            self.heartbeat_minutes
+        }
+    }
     pub fn label(&self) -> String {
         if !self.name.trim().is_empty() {
             return self.name.clone();
@@ -344,6 +403,10 @@ pub struct Launch {
     /// Set when the Chief relayed an owner command that started or fed this launch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<LaunchOrigin>,
+    /// The thread that started it. `None` resolves through `resolve_target` (the permanent thread
+    /// for a Single Mono). Async results go back there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
 }
 /// The owner command behind a launch: the Chief proposal and, when the command waited in the
 /// session's follow-up queue, the id of that queued message.
@@ -379,6 +442,10 @@ pub struct Message {
     pub error: Option<String>,
     #[serde(default)]
     pub attachments: Vec<String>,
+    /// The thread it belongs to. `None` resolves through `resolve_target` (the permanent thread
+    /// for a Single Mono).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -431,6 +498,8 @@ impl Roster {
         }
         // No turn is running at a start: peer entries a quit or crash cut off are settled.
         peers::settle_after_restart(&mut roster);
+        // Threads (5.1, 5.3): running rows become done and each Single Mono gets its one row.
+        threads::startup(store, &roster.monos, crate::time::now_ms());
         if let Some(chief) = &mut roster.chief {
             chief.normalize();
         }
@@ -443,18 +512,32 @@ impl Roster {
         )?;
         Ok(())
     }
+    /// The mascot and color a new Mono gets: the first of each that no Mono uses yet.
+    pub(crate) fn fresh_look(&self) -> (String, u32) {
+        let mascot = MASCOTS
+            .iter()
+            .find(|name| !self.monos.iter().any(|m| &m.mascot == *name))
+            .unwrap_or(&MASCOTS[self.monos.len() % MASCOTS.len()])
+            .to_string();
+        let color = *COLORS_MONO
+            .iter()
+            .find(|color| !self.monos.iter().any(|m| m.color == **color))
+            .unwrap_or(&COLORS_MONO[self.monos.len() % COLORS_MONO.len()]);
+        (mascot, color)
+    }
+    /// A new Single Mono. See [`Roster::create_with`].
     pub fn create(&mut self, projects: Vec<String>) -> &Mono {
+        self.create_with(projects, ChatType::Single)
+    }
+    /// A new Mono of `chat_type`, the "Chat type for new Monos" setting. The type is fixed from
+    /// here on: nothing changes it afterwards.
+    pub fn create_with(&mut self, projects: Vec<String>, chat_type: ChatType) -> &Mono {
+        let (mascot, color) = self.fresh_look();
         let mut mono = Mono {
-            mascot: MASCOTS
-                .iter()
-                .find(|name| !self.monos.iter().any(|m| &m.mascot == *name))
-                .unwrap_or(&MASCOTS[self.monos.len() % MASCOTS.len()])
-                .to_string(),
-            color: *COLORS_MONO
-                .iter()
-                .find(|color| !self.monos.iter().any(|m| m.color == **color))
-                .unwrap_or(&COLORS_MONO[self.monos.len() % COLORS_MONO.len()]),
+            mascot,
+            color,
             projects,
+            chat_type,
             ..Default::default()
         };
         mono.normalize();
@@ -469,6 +552,17 @@ impl Roster {
     }
     pub fn of_session(&self, id: i64) -> Option<&Mono> {
         self.monos.iter().find(|m| m.session_id == Some(id))
+    }
+    /// The Mono that owns `id`: a Single Mono's own session first, then a thread session through
+    /// `thread_mono`, which maps a session to its Mono id (the caller passes its in-memory map
+    /// first and the `mono_threads.session_id` index second).
+    pub fn of_thread_session(
+        &self,
+        id: i64,
+        thread_mono: impl Fn(i64) -> Option<String>,
+    ) -> Option<&Mono> {
+        self.of_session(id)
+            .or_else(|| thread_mono(id).and_then(|mono| self.get(&mono)))
     }
     pub fn reorder(&mut self, ids: &[String]) {
         let mut seen = HashSet::new();
@@ -528,6 +622,10 @@ fn load_files_for(root: &Path, id: &str) -> Result<files::AgentFiles, String> {
 /// A Mono's standing rules: who it is, how it talks, and how it reaches the
 /// app. They change only with its projects or the app's location, so
 /// providers that take system instructions get them there, once per process.
+/// The line a Threads Mono's rules end with (spec 8.4): the update queue covers the app tool and
+/// the app UI, not the harness's own file tools.
+pub const THREADS_RULE: &str = "Other threads of yours may run at the same time; change soul, memory and habits only through the app tool.";
+
 pub fn instructions(mono: &Mono, executable: &Path) -> String {
     let cli = format!(
         "{} app",
@@ -578,6 +676,12 @@ Save substantial written reports with artifacts.write, kind document, title, sum
     );
     let rules = if mono.chief_rules {
         format!("{rules}\n\n{}", chief::MONO_RULES)
+    } else {
+        rules
+    };
+    // A Single Mono has one thread, so its rules stay exactly as they were.
+    let rules = if mono.chat_type == ChatType::Threads {
+        format!("{rules}\n\n{THREADS_RULE}")
     } else {
         rules
     };

@@ -743,7 +743,7 @@ fn a_relayed_command_reads_from_you_via_the_chief_in_the_monos_chat(cx: &mut Tes
     let id = proposal_id(&propose(&w, w.owned, None, cx).unwrap());
     confirm(&w, &id, cx).unwrap();
     let text = core_chief::command_text(&proposal(&w, &id, cx));
-    let chat = cx.update(|cx| w.manager.read(cx).chats[&w.mono].clone());
+    let chat = cx.update(|cx| w.manager.read(cx).open_chat(&w.mono).unwrap());
     // A header for a proposal the app never stored is not a relay.
     let forged = text.replace(&id, "p_deadbeef");
     post(

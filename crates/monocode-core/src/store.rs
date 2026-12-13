@@ -34,6 +34,10 @@ mod edit;
 mod shared;
 mod side_threads;
 mod thread_files;
+mod thread_replies;
+#[cfg(test)]
+pub(crate) use thread_replies::thread_index_ops;
+pub use thread_replies::ReplyPassError;
 mod workflow_claims;
 pub use workflow_claims::WorkflowClaim;
 mod workflow_step_sessions;
@@ -207,6 +211,8 @@ impl Store {
         conn.execute_batch(crate::git_credentials::GIT_CREDENTIALS_TABLE)
             .map_err(|e| e.to_string())?;
         conn.execute_batch(crate::mono::browser::BROWSER_TABLES)
+            .map_err(|e| e.to_string())?;
+        conn.execute_batch(crate::mono::threads::MONO_THREADS_TABLE)
             .map_err(|e| e.to_string())?;
         crate::mono::browser::drop_retired_tables(&conn).map_err(|e| e.to_string())?;
         crate::mono::browser::trust::audit::migrate_audit_columns(&conn)
@@ -1934,6 +1940,7 @@ mod tests {
                 internal: false,
                 error: None,
                 attachments: Vec::new(),
+                thread: None,
             });
         roster.save(&store).unwrap();
         drop(store);

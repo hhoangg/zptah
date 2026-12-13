@@ -37,16 +37,24 @@ impl CompactPhase {
 const REQUEST: &str = "[Checkpoint]";
 
 impl Monos {
+    /// The session of a Single Mono's permanent thread (`None` for a Threads Mono).
+    pub(super) fn single_session(&self, id: &str) -> Option<i64> {
+        let mono = self.roster.get(id)?;
+        (mono.chat_type == ChatType::Single)
+            .then_some(mono.session_id)
+            .flatten()
+    }
     /// Queues one hidden turn asking the Mono to rewrite its CHECKPOINT.md when its chat first
     /// reaches about 90% of the size where it is compacted (`checkpoint::Trigger`). Like any
     /// internal message it waits in the outbox until the chat is idle. When the chat is later
     /// compacted and the Mono never wrote the checkpoint, the app writes one from its own data.
     pub(super) fn ask_for_checkpoint(&mut self, id: &str, cx: &mut Context<Self>) {
-        // Monos only: the Chief and plain sessions have no checkpoint.
+        // Single Monos only: the Chief and plain sessions have no checkpoint, and a Threads Mono
+        // has no chat of its own to carry one (each of its threads is compacted on its own).
         if self.roster.get(id).is_none() {
             return;
         }
-        let Some(view) = self.chats.get(id) else {
+        let Some(view) = self.single_chat(id) else {
             return;
         };
         let view = view.read(cx);
@@ -204,6 +212,13 @@ impl Monos {
     /// the Mono did not write the file, the app writes its own first. Errors say why it cannot
     /// run.
     pub fn request_compact(&mut self, id: &str, cx: &mut Context<Self>) -> Result<(), String> {
+        if self
+            .roster
+            .get(id)
+            .is_some_and(|m| m.chat_type == ChatType::Threads)
+        {
+            return Err("Compact a thread of this Mono from its thread page".into());
+        }
         // A paired device may ask for a chat that is not open here yet.
         let Some(view) = self.pane_chat(id, cx) else {
             return Err("This Mono's chat is not open on the desktop".into());
@@ -245,7 +260,7 @@ impl Monos {
                 self.compact_deferred.remove(id);
             }
         }
-        if let Some(view) = self.chats.get(id) {
+        if let Some(view) = self.single_chat(id) {
             view.update(cx, |view, cx| {
                 view.set_compact_phase(phase.map(CompactPhase::label), cx)
             });
@@ -274,7 +289,7 @@ impl Monos {
         if self.compacts.get(id) != Some(&CompactPhase::Checkpoint) {
             return;
         }
-        let Some(view) = self.chats.get(id).cloned() else {
+        let Some(view) = self.single_chat(id).cloned() else {
             self.set_compact_phase(id, None, cx);
             return;
         };
@@ -300,7 +315,7 @@ impl Monos {
     /// user turn queued ahead of it), keeps the step at `Compacting…` and does it as soon as the
     /// chat is idle (`compact_finished`): the chat refuses to compact while it is busy.
     fn start_compaction(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(view) = self.chats.get(id).cloned() else {
+        let Some(view) = self.single_chat(id).cloned() else {
             return self.set_compact_phase(id, None, cx);
         };
         if view.read(cx).busy {
@@ -318,7 +333,7 @@ impl Monos {
     /// held Compact now back ended and the compaction starts.
     pub(super) fn compact_finished(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.compacts.get(id) == Some(&CompactPhase::Compacting)
-            && self.chats.get(id).is_some_and(|v| !v.read(cx).busy)
+            && self.single_chat(id).is_some_and(|v| !v.read(cx).busy)
         {
             if self.compact_deferred.contains(id) {
                 self.start_compaction(id, cx);

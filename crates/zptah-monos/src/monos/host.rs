@@ -1,5 +1,6 @@
 //! Capability-checked app actions used by Mono provider subprocesses.
 use super::*;
+use monocode_core::mono::threads::RootBody;
 use monocode_core::mono::workflows::cli::{LEGACY_ID_ERROR, MonoCaller, handle_value};
 use monocode_core::mono::{
     Document, Launch,
@@ -154,6 +155,11 @@ pub(super) fn annotate_waiting(row: &mut Value, pending: Option<&Value>) {
             pending.cloned().unwrap_or(Value::Null),
         );
     }
+}
+/// What a workflow's report to a Mono says about its run (7): the workflow's name and the run.
+pub struct WorkflowReport {
+    pub name: String,
+    pub run: monocode_core::mono::threads::RunInfo,
 }
 /// One completion report: a turn's group, or a single "each" launch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -432,14 +438,42 @@ impl Monos {
         });
         cx.notify();
     }
+    /// The thread a launch made by `caller` belongs to, so its results go back there (7). Only a
+    /// Threads Mono's launches carry one: a Single Mono's resolve to the permanent thread.
+    pub fn launch_thread(
+        &mut self,
+        mono_id: &str,
+        caller: i64,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        if self.roster.get(mono_id)?.chat_type != ChatType::Threads {
+            return None;
+        }
+        self.thread_of_session(caller)
+            .filter(|live| live.mono == mono_id)
+            .and_then(|live| live.thread)
+            // A habit or heartbeat run asking for a home gets it now, once.
+            .or_else(|| {
+                self.running
+                    .get(&caller)
+                    .is_some_and(|r| r.mono == mono_id)
+                    .then(|| self.run_home(caller, cx))
+                    .flatten()
+                    .or_else(|| {
+                        self.threads
+                            .run_threads
+                            .get(&caller)
+                            .map(|(_, thread)| thread.clone())
+                    })
+            })
+    }
     fn app_caller(&self, call: &Call) -> Result<Mono, String> {
         // `chief.*` belongs to the Chief's own chat, which never reaches this function.
         if mono::chief::is_action(&call.action) {
             return Err(super::chief::NOT_A_CHIEF.into());
         }
         let mono = self
-            .roster
-            .of_session(call.session)
+            .mono_of_session(call.session)
             .or_else(|| {
                 self.running
                     .get(&call.session)
@@ -774,23 +808,47 @@ impl Monos {
     /// Puts the summary of a run in the Mono's chat, with a card for each session the run started
     /// (`cards` is the session id and title of each). A Mono that was deleted has no chat to report
     /// to. The Workflows entity calls this for `reportTo` and for the Mono that started the run.
-    pub(crate) fn workflow_post(
+    /// A Single Mono posts it into its permanent thread; a Threads Mono gets a new root thread
+    /// `Workflow . <name>` with the run info (7).
+    pub fn workflow_post(
         &mut self,
         mono_id: &str,
         text: String,
         cards: Vec<(i64, String)>,
+        report: WorkflowReport,
         cx: &mut Context<Self>,
     ) {
+        let Some(chat_type) = self.roster.get(mono_id).map(|m| m.chat_type) else {
+            return;
+        };
+        let cards: Vec<String> = cards
+            .into_iter()
+            .map(|(session, title)| {
+                json!({"id": mono::new_id(), "type": "session", "sessionId": session, "title": title, "state": "Saved"})
+                    .to_string()
+            })
+            .collect();
+        if chat_type == ChatType::Threads {
+            let body = RootBody {
+                text,
+                run: Some(report.run),
+                cards,
+            };
+            self.route_report(
+                mono_id,
+                RouteEvent::Workflow { name: report.name },
+                body,
+                cx,
+            );
+            self.save(cx);
+            return;
+        }
         let Some(mono) = self.roster.get_mut(mono_id) else {
             return;
         };
         mono.pending_reports.push(text);
-        mono.pending_reports.extend(cards.into_iter().map(|(session, title)| {
-            format!(
-                "mono-card:{}",
-                json!({"id": mono::new_id(), "type": "session", "sessionId": session, "title": title, "state": "Saved"})
-            )
-        }));
+        mono.pending_reports
+            .extend(cards.into_iter().map(|card| format!("mono-card:{card}")));
         self.ensure_chat(mono_id, cx);
         self.save(cx);
         self.dispatch(mono_id, cx);
@@ -810,26 +868,58 @@ impl Monos {
             return;
         };
         entry.legacy_workflow_noticed = true;
-        entry.quiet_reports.push(format!(
+        let text = format!(
             "{LEGACY_ID_ERROR}. Workflows are now shared by every Mono, and the old per-Mono ones are no longer used."
-        ));
-        self.ensure_chat(&mono.id, cx);
-        self.save(cx);
-        self.dispatch(&mono.id, cx);
+        );
+        // Told in the thread that asked (a Threads Mono), else in its permanent chat.
+        let thread = self.launch_thread(&mono.id, call.session, cx);
+        self.post_quiet(&mono.id, thread, text, cx);
     }
 
     /// Puts the result of a remote update in the Mono's chat. It waits in the Mono's pending
     /// reports until the chat can take it, so it also works right after a launch. False when
     /// the Mono is gone.
-    pub fn post_update_result(&mut self, mono: &str, text: &str, cx: &mut Context<Self>) -> bool {
-        let Some(entry) = self.roster.get_mut(mono) else {
+    /// `thread` is the thread of a Threads Mono that asked for the update: the result lands there,
+    /// else in a new root post (7).
+    pub fn post_update_result(
+        &mut self,
+        mono: &str,
+        thread: Option<&str>,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.roster.get(mono).is_none() {
             return false;
+        }
+        self.post_quiet(mono, thread.map(str::to_owned), text.to_owned(), cx);
+        true
+    }
+    /// A quiet post (no turn) in the chat of a Mono: a Single Mono's permanent thread takes it
+    /// through `quiet_reports`; a Threads Mono's goes to the thread given, else a new root post.
+    fn post_quiet(
+        &mut self,
+        mono: &str,
+        thread: Option<String>,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.post_to_thread(
+            mono,
+            RouteEvent::Remote { thread },
+            "assistant",
+            text.clone(),
+            cx,
+        ) {
+            self.save(cx);
+            return;
+        }
+        let Some(entry) = self.roster.get_mut(mono) else {
+            return;
         };
-        entry.quiet_reports.push(text.to_owned());
+        entry.quiet_reports.push(text);
         self.ensure_chat(mono, cx);
         self.save(cx);
         self.dispatch(mono, cx);
-        true
     }
     pub(super) fn call_work(
         &mut self,
@@ -847,7 +937,7 @@ impl Monos {
                     match effect {
                         Effect::None => (),
                         Effect::Card(value) => {
-                            this.hold_card(call.session, &mono_id, value);
+                            this.hold_card(call.session, &mono_id, value, cx);
                             this.save(cx);
                         }
                         Effect::CloudDeleted(cloud, ids) => {
@@ -950,6 +1040,7 @@ impl Monos {
                 proposal_id: proposal.to_owned(),
                 follow_up_id: None,
             });
+        let thread = self.launch_thread(mono_id, caller, cx);
         if let Some(mono) = self.roster.get_mut(mono_id) {
             mono.launches.push(Launch {
                 session_id: id,
@@ -964,6 +1055,7 @@ impl Monos {
                 dismissed: false,
                 visible,
                 origin: launch_origin,
+                thread,
             });
         }
         self.note_run_session(caller, id, true);
@@ -1093,7 +1185,7 @@ impl Monos {
             // Never another Mono's chat, nor this one's own: a send or a stop there would drive
             // a Mono from outside its own queue.
             if matches!(action.as_str(), "sessions.send" | "sessions.stop")
-                && self.roster.of_session(target).is_some()
+                && self.mono_of_session(target).is_some()
             {
                 self.finish_call(call, Err(super::chief::MONO_CHAT_REFUSED.into()), cx);
                 return;
@@ -1175,8 +1267,7 @@ impl Monos {
         let hidden = self.roster.hidden_sessions.clone();
         let run_chat = self.run_chat(call.session, &mono.id);
         let source = self
-            .chats
-            .get(&mono.id)
+            .single_chat(&mono.id)
             .or_else(|| self.running.get(&call.session).map(|r| &r.view))
             .cloned();
         let result = match action.as_str() {
@@ -1409,6 +1500,7 @@ impl Monos {
                                 }
                             });
                             if flag(&input, "notifyOnComplete", false) {
+                                let launch_thread = self.launch_thread(&mono.id, call.session, cx);
                                 if let Some(m) = self.roster.get_mut(&mono.id) {
                                     let origin = source.map(|v| v.read(cx).mono_turn).unwrap_or(0);
                                     let (origin_turn, each) =
@@ -1422,6 +1514,7 @@ impl Monos {
                                         launch.origin_turn = origin_turn;
                                         launch.each = each;
                                         launch.origin = launch_origin.clone();
+                                        launch.thread = launch_thread;
                                     } else {
                                         let summary = &view.read(cx).summary;
                                         let cwd =
@@ -1439,6 +1532,7 @@ impl Monos {
                                             dismissed: false,
                                             visible: false,
                                             origin: launch_origin.clone(),
+                                            thread: launch_thread,
                                         });
                                     }
                                 }
@@ -1707,7 +1801,7 @@ impl Monos {
                     );
                     return;
                 }
-                self.hold_card(call.session, &mono.id, card.clone());
+                self.hold_card(call.session, &mono.id, card.clone(), cx);
                 self.save(cx);
                 Ok(card)
             }
@@ -1761,7 +1855,7 @@ impl Monos {
                             }
                             self.documents.remove(&id);
                             self.html_documents.remove(&id);
-                            self.hold_card(call.session,&mono.id,json!({"id":mono::new_id(),"type":"document","documentId":id,"title":document.title,"summary":document.summary}));
+                            self.hold_card(call.session,&mono.id,json!({"id":mono::new_id(),"type":"document","documentId":id,"title":document.title,"summary":document.summary}), cx);
                             self.save(cx);
                             Ok(json!(document))
                         }
@@ -1779,7 +1873,7 @@ impl Monos {
                 self.call_work(call,target.clone(),move|store|{
                     let value=match action.as_str(){
                         "soul.read"=>json!(files::read(&root,&target,None,"SOUL.md")?),
-                        "soul.update"=>{let body=input.get("text").and_then(Value::as_str).filter(|t|t.len()<=128*1024).ok_or("Provide text")?;let expected=text(&input,"expectedHash",128)?;json!({"hash":files::save(&root,&target,None,"SOUL.md",body,Some(&expected))?})},
+                        "soul.update"=>{let body=input.get("text").and_then(Value::as_str).filter(|t|t.len()<=128*1024).ok_or("Provide text")?;let expected=text(&input,"expectedHash",128)?;json!({"hash":files::save(&root,&target,None,"SOUL.md",body,Some(&expected)).map_err(|e|if e==files::CONFLICT{"conflict: soul changed by another thread, read it again".to_string()}else{e})?})},
                         "checkpoint.read"=>json!(monocode_core::mono::checkpoint::read(&root,&target)?),
                         "checkpoint.write"=>{let body=input.get("text").and_then(Value::as_str).ok_or("Provide text")?;json!({"hash":monocode_core::mono::checkpoint::write(&root,&target,body)?})},
                         "memory.read"=>json!(memory::read(&root,&target,input.get("topic").and_then(Value::as_str))?),
@@ -1959,15 +2053,27 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.set_enabled
         let target = mono::peers::resolve(&self.roster, &sender.id, &wanted)?.clone();
         // Only the Mono's own chat turn can be one that a peer message started; a habit run or
         // heartbeat starts a fresh exchange.
-        let inflight = (sender.session_id == Some(session))
-            .then(|| self.inflight.get(&sender.id).map(|m| m.id.as_str()))
-            .flatten();
+        let inflight = self
+            .thread_of_session(session)
+            .filter(|live| live.mono == sender.id)
+            .and_then(|_| self.inflight.get(&session))
+            .map(|m| m.id.as_str());
         let depth = mono::peers::current_depth(sender, inflight);
         let recent = self.peer_sends.entry(sender.id.clone()).or_default();
         let depth = mono::peers::admit(depth, recent, now_ms())?;
         let text = mono::peers::request_text(sender, &message, notify);
+        // The reply comes back to the thread that sent the message (7).
+        let reply_thread = self.launch_thread(&sender.id, session, cx);
         let message_id = self
-            .enqueue_peer(&sender.id, &target.id, text, depth, notify, cx)
+            .enqueue_peer(
+                &sender.id,
+                &target.id,
+                text,
+                depth,
+                notify,
+                PeerRoute::New { reply_thread },
+                cx,
+            )
             .ok_or("That Mono is gone")?;
         Ok(json!({
             "sent": true,
@@ -2356,10 +2462,10 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.set_enabled
         caller: Option<i64>,
         cx: &App,
     ) -> Option<String> {
-        self.chats
-            .get(mono)
+        self.single_chat(mono)
             .or_else(|| caller.and_then(|c| self.running.get(&c)).map(|r| &r.view))
             .map(|v| v.read(cx).summary.provider.clone())
+            .or_else(|| Some(self.threads_choice(mono)?.0.id().to_owned()))
             .or_else(|| {
                 let session = self.roster.get(mono)?.session_id?;
                 locked(&self.store)
@@ -2407,6 +2513,13 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.set_enabled
             })
             .collect()
     }
+    /// How many completion reports of the thread whose session is `session` are being composed.
+    pub fn completion_work_of(&self, session: i64) -> usize {
+        self.completion_work
+            .iter()
+            .filter(|(owner, _)| *owner == session)
+            .count()
+    }
     pub fn check_completions(&mut self, cx: &mut Context<Self>) {
         self.chief_sync_follow_ups(cx);
         let views = self.owner.mono_session_views(cx).unwrap_or_default();
@@ -2436,7 +2549,15 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.set_enabled
                 })
             };
             for (batch, sessions) in ready_batches(&mono.launches, source_busy, stopped, held) {
-                if !self.completion_work.contains(&(mono.id.clone(), batch)) {
+                // Per thread: the session that started the work (the high bits of its turn) and
+                // the thread it reports to.
+                let launch = mono
+                    .launches
+                    .iter()
+                    .find(|l| sessions.iter().any(|(id, _)| *id == l.session_id));
+                let owner = launch.map_or(0, |l| (l.origin_turn >> 32) as i64);
+                let thread = launch.and_then(|l| l.thread.clone());
+                if !self.completion_work.contains(&(owner, batch)) {
                     let from_chief: Vec<i64> = mono
                         .launches
                         .iter()
@@ -2445,12 +2566,12 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.set_enabled
                         })
                         .map(|l| l.session_id)
                         .collect();
-                    ready.push((mono.id.clone(), batch, sessions, from_chief));
+                    ready.push((mono.id.clone(), owner, thread, batch, sessions, from_chief));
                 }
             }
         }
-        for (id, batch, sessions, from_chief) in ready {
-            self.completion_work.insert((id.clone(), batch));
+        for (id, owner, thread, batch, sessions, from_chief) in ready {
+            self.completion_work.insert((owner, batch));
             let store = self.store.clone();
             let book = crate::accounts::get(cx).map(|center| center.read(cx).book.clone());
             let ids = sessions.iter().map(|(id, _)| *id).collect::<Vec<_>>();
@@ -2463,13 +2584,32 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.set_enabled
             cx.spawn(async move |this, cx| {
                 let results = work.await;
                 let _ = this.update(cx, |this, cx| {
-                    this.completion_work.remove(&(id.clone(), batch));
+                    this.completion_work.remove(&(owner, batch));
                     if let Some(mono) = this.roster.get_mut(&id) {
                         finish_batch(&mut mono.launches, batch);
                     }
-                    // Always the Mono's chat: a habit run's sessions report there too.
-                    this.enqueue(
+                    // Work a habit or heartbeat run started reports to the thread of that run,
+                    // also while the run is still going, never to a new root of its own.
+                    let thread = thread.or_else(|| {
+                        this.running
+                            .get(&owner)
+                            .is_some_and(|r| r.mono == id)
+                            .then(|| this.run_home(owner, cx))
+                            .flatten()
+                            .or_else(|| {
+                                this.threads
+                                    .run_threads
+                                    .get(&owner)
+                                    .map(|(_, thread)| thread.clone())
+                            })
+                    });
+                    // The thread that started the work: a Single Mono's permanent thread, a
+                    // Threads Mono's launching thread, else a new root thread (7). A habit
+                    // run's sessions report there too.
+                    this.enqueue_event(
                         &id,
+                        RouteEvent::Completion { thread },
+                        mono::new_id(),
                         completion_message_for(batch, &results, &from_chief),
                         Vec::new(),
                         true,

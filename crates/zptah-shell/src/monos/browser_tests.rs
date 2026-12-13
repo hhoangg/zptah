@@ -60,6 +60,8 @@ pub(super) struct Fake {
     pub(super) reports_for: StdMutex<Vec<String>>,
     pub(super) working: StdMutex<bool>,
     pub(super) stops: StdMutex<Vec<(String, i64)>>,
+    /// Every stop and forget, in the order they were asked: "stop <mono> <session>", "forget <mono>".
+    pub(super) log: StdMutex<Vec<String>>,
     pub(super) uploads: StdMutex<bool>,
     pub(super) tools: StdMutex<ToolStatus>,
     pub(super) checked: StdMutex<Vec<String>>,
@@ -78,6 +80,7 @@ impl Default for Fake {
             reports_for: StdMutex::new(Vec::new()),
             working: StdMutex::new(false),
             stops: StdMutex::new(Vec::new()),
+            log: StdMutex::new(Vec::new()),
             uploads: StdMutex::new(true),
             tools: StdMutex::new(ToolStatus {
                 ytdlp: YtDlp::Missing,
@@ -152,8 +155,15 @@ impl BrowserOps for Fake {
             .lock()
             .unwrap()
             .push((mono_id.to_owned(), conversation));
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("stop {mono_id} {conversation}"));
         // Stop ends the call in flight.
         *self.working.lock().unwrap() = false;
+    }
+    fn forget_browser(&self, mono_id: &str) {
+        self.log.lock().unwrap().push(format!("forget {mono_id}"));
     }
 }
 
@@ -934,8 +944,15 @@ impl Page {
     }
 }
 
-/// The global rules are shared by the process: a test puts them back.
-struct ResetGlobal;
+/// The global rules are shared by the process: a test holds this lock while it uses them (so
+/// the site tests do not see each other's choices) and puts them back.
+struct ResetGlobal(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+impl ResetGlobal {
+    fn new() -> Self {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        Self(LOCK.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
 impl Drop for ResetGlobal {
     fn drop(&mut self) {
         rules::set_global_rules(SiteRules::default());
@@ -946,7 +963,7 @@ impl Drop for ResetGlobal {
 fn the_site_adapters_page_lists_the_switch_the_channels_and_the_bundled_adapters(
     cx: &mut TestAppContext,
 ) {
-    let _reset = ResetGlobal;
+    let _reset = ResetGlobal::new();
     let mut page = open(cx);
     page.open_sites();
     assert!(page.on("mono-sites-page"));
@@ -986,7 +1003,7 @@ fn the_site_adapters_page_lists_the_switch_the_channels_and_the_bundled_adapters
 
 #[gpui::test]
 fn the_structured_site_reads_switch_is_per_mono_and_on_by_default(cx: &mut TestAppContext) {
-    let _reset = ResetGlobal;
+    let _reset = ResetGlobal::new();
     let mut page = open(cx);
     page.open_sites();
     assert!(!page.site().reads_off);
@@ -1000,7 +1017,7 @@ fn the_structured_site_reads_switch_is_per_mono_and_on_by_default(cx: &mut TestA
 fn a_monos_switch_is_an_exception_that_shows_and_resets_to_the_global_choice(
     cx: &mut TestAppContext,
 ) {
-    let _reset = ResetGlobal;
+    let _reset = ResetGlobal::new();
     let mut page = open(cx);
     page.open_sites();
     page.tap_site("mono-sites-adapter-hn.top");
@@ -1027,7 +1044,7 @@ fn a_monos_switch_is_an_exception_that_shows_and_resets_to_the_global_choice(
 
 #[gpui::test]
 fn a_mono_follows_the_global_choice_and_keeps_only_what_differs_from_it(cx: &mut TestAppContext) {
-    let _reset = ResetGlobal;
+    let _reset = ResetGlobal::new();
     let mut page = open(cx);
     page.open_sites();
     page.manager(|m, cx| m.browser_sites_set_adapter(SiteScope::Global, "arxiv.search", false, cx));
@@ -1075,7 +1092,7 @@ fn a_mono_follows_the_global_choice_and_keeps_only_what_differs_from_it(cx: &mut
 fn a_default_equal_to_the_global_one_is_dropped_and_a_reset_refills_the_field(
     cx: &mut TestAppContext,
 ) {
-    let _reset = ResetGlobal;
+    let _reset = ResetGlobal::new();
     let mut page = open(cx);
     page.open_sites();
     page.manager(|m, cx| m.browser_sites_set_option(SiteScope::Global, "hn.top", "limit", "7", cx));
@@ -1108,7 +1125,7 @@ fn a_default_equal_to_the_global_one_is_dropped_and_a_reset_refills_the_field(
 
 #[gpui::test]
 fn a_mono_can_override_a_global_default_back_to_the_adapters_own(cx: &mut TestAppContext) {
-    let _reset = ResetGlobal;
+    let _reset = ResetGlobal::new();
     let mut page = open(cx);
     page.open_sites();
     page.manager(|m, cx| m.browser_sites_set_option(SiteScope::Global, "hn.top", "limit", "7", cx));
@@ -1160,7 +1177,7 @@ fn a_mono_can_override_a_global_default_back_to_the_adapters_own(cx: &mut TestAp
 fn a_global_default_change_refreshes_the_option_field_of_a_mono_that_follows_it(
     cx: &mut TestAppContext,
 ) {
-    let _reset = ResetGlobal;
+    let _reset = ResetGlobal::new();
     let mut page = open(cx);
     page.open_sites();
     page.tap_site("mono-sites-options-hn.top");
@@ -1187,7 +1204,7 @@ fn a_global_default_change_refreshes_the_option_field_of_a_mono_that_follows_it(
 
 #[gpui::test]
 fn check_runs_site_check_and_the_health_shows_ok_changed_or_not_checked(cx: &mut TestAppContext) {
-    let _reset = ResetGlobal;
+    let _reset = ResetGlobal::new();
     let mut page = open(cx);
     page.open_sites();
     assert!(rules::health_of("hn.top").is_none());
@@ -1211,7 +1228,7 @@ fn check_runs_site_check_and_the_health_shows_ok_changed_or_not_checked(cx: &mut
 
 #[gpui::test]
 fn the_public_channels_show_the_installed_tools_and_the_pinned_yt_dlp(cx: &mut TestAppContext) {
-    let _reset = ResetGlobal;
+    let _reset = ResetGlobal::new();
     let ops = Fake::default();
     *ops.tools.lock().unwrap() = ToolStatus {
         ytdlp: YtDlp::Other("2020.01.01".into()),
@@ -1225,7 +1242,7 @@ fn the_public_channels_show_the_installed_tools_and_the_pinned_yt_dlp(cx: &mut T
 
 #[gpui::test]
 fn adapter_defaults_are_saved_checked_and_refused_when_wrong(cx: &mut TestAppContext) {
-    let _reset = ResetGlobal;
+    let _reset = ResetGlobal::new();
     let mut page = open(cx);
     page.open_sites();
     page.tap_site("mono-sites-options-youtube.transcript");
@@ -1252,7 +1269,7 @@ fn adapter_defaults_are_saved_checked_and_refused_when_wrong(cx: &mut TestAppCon
 fn the_page_says_when_the_browser_is_off_and_a_remote_change_keeps_the_site_choices(
     cx: &mut TestAppContext,
 ) {
-    let _reset = ResetGlobal;
+    let _reset = ResetGlobal::new();
     let mut page = open(cx);
     page.open_sites();
     assert!(page.on("mono-sites-browser-off"));
@@ -1355,7 +1372,7 @@ impl Global {
 fn the_site_adapters_page_of_settings_lists_every_channel_and_adapter_for_all_monos(
     cx: &mut TestAppContext,
 ) {
-    let _reset = ResetGlobal;
+    let _reset = ResetGlobal::new();
     let mut page = open_global(cx, Section::General);
     assert!(!page.on("global-sites-page"));
     // The rail lists it under Browser (`settings::model` and the shell's rail test); selecting it
@@ -1400,7 +1417,7 @@ fn the_site_adapters_page_of_settings_lists_every_channel_and_adapter_for_all_mo
 fn the_global_switches_are_saved_for_this_computer_and_live_for_every_mono(
     cx: &mut TestAppContext,
 ) {
-    let _reset = ResetGlobal;
+    let _reset = ResetGlobal::new();
     let mut page = open_global(cx, Section::SiteAdapters);
     page.tap("global-sites-adapter-hn.top");
     assert_eq!(rules::global_rules().adapters.get("hn.top"), Some(&false));
@@ -1434,7 +1451,7 @@ fn the_global_switches_are_saved_for_this_computer_and_live_for_every_mono(
 
 #[gpui::test]
 fn the_global_page_checks_adapters_shows_health_and_saves_defaults(cx: &mut TestAppContext) {
-    let _reset = ResetGlobal;
+    let _reset = ResetGlobal::new();
     let mut page = open_global(cx, Section::SiteAdapters);
     assert!(rules::health_of("hn.top").is_none());
     page.tap("global-sites-check-hn.top");

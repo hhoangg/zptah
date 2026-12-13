@@ -100,7 +100,7 @@ pub(super) fn set_busy(w: &World, session: i64, busy: bool, cx: &mut TestAppCont
 pub(super) fn open_mono_chat(w: &World, cx: &mut TestAppContext) -> Entity<Conversation> {
     w.manager.update(cx, |m, cx| m.ensure_chat("mono-one", cx));
     cx.run_until_parked();
-    let chat = cx.update(|cx| w.manager.read(cx).chats["mono-one"].clone());
+    let chat = cx.update(|cx| w.manager.read(cx).open_chat("mono-one").unwrap());
     chat.update(cx, |v, _| {
         v.busy = true;
         v.test_hold_launches();
@@ -734,9 +734,10 @@ pub(super) fn end_relay(w: &World, outbox_id: &str, reply: &str, cx: &mut TestAp
         v.mono_post("assistant", reply.into(), cx).unwrap();
     });
     w.manager.update(cx, |m, cx| {
-        m.inflight.insert(
-            "mono-one".into(),
+        m.set_inflight_for_test(
+            "mono-one",
             Message {
+                thread: None,
                 id: outbox_id.into(),
                 text: "relay".into(),
                 sent_at: None,
@@ -868,6 +869,7 @@ fn a_command_queued_at_a_mono_whose_message_is_gone_is_interrupted_on_load(
         gone.id = "p_gone".into();
         gone.outbox_id = Some("gone".into());
         roster.monos[0].outbox.push(Message {
+            thread: None,
             id: "kept".into(),
             text: "x".into(),
             sent_at: None,

@@ -826,7 +826,14 @@ impl Monos {
         // The Monos' rules carry the Chief section only while it is on.
         if self.chief_rules_applied != self.chief_enabled() {
             self.chief_rules_applied = self.chief_enabled();
-            let open: Vec<String> = self.chats.keys().cloned().collect();
+            let mut open: Vec<String> = self
+                .threads
+                .live
+                .values()
+                .map(|live| live.mono.clone())
+                .collect();
+            open.sort();
+            open.dedup();
             for id in open {
                 self.configure_chat_with(&id, false, cx);
             }
@@ -1076,6 +1083,7 @@ impl Monos {
             internal: false,
             error: None,
             attachments: Vec::new(),
+            thread: None,
         };
         if view.update(cx, |view, cx| view.mono_dispatch(&message, cx)) {
             Ok(())
@@ -1237,7 +1245,7 @@ impl Monos {
             .monos
             .iter()
             .map(|mono| {
-                let chat = self.chats.get(&mono.id).map(|c| c.read(cx));
+                let chat = self.single_chat(&mono.id).map(|c| c.read(cx));
                 MonoFact {
                     id: mono.id.clone(),
                     name: mono.label(),

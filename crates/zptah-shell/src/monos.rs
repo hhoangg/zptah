@@ -47,6 +47,8 @@ mod browser_approval_tests;
 #[cfg(test)]
 mod browser_tests;
 #[cfg(test)]
+mod chat_type_tests;
+#[cfg(test)]
 mod chief_claude_tests;
 #[cfg(test)]
 mod chief_command_tests;
@@ -60,6 +62,8 @@ mod chief_tests;
 mod chief_ui_tests;
 #[cfg(test)]
 mod chief_web_tests;
+#[cfg(test)]
+mod clone_tests;
 #[cfg(test)]
 pub(crate) mod cloud_tests;
 #[cfg(test)]
@@ -94,6 +98,16 @@ mod peer_start_tests;
 mod peer_tests;
 #[cfg(test)]
 pub(crate) mod tests;
+#[cfg(test)]
+mod thread_choice_tests;
+#[cfg(test)]
+mod thread_fix_tests;
+#[cfg(test)]
+mod thread_review_tests;
+#[cfg(test)]
+mod thread_tests;
+#[cfg(test)]
+mod thread_ui_tests;
 #[cfg(test)]
 pub(crate) use floating::tests as floating_tests;
 #[cfg(test)]

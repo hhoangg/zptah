@@ -50,11 +50,7 @@ impl Monos {
             .iter()
             .filter(|v| mono.launches.iter().any(|l| l.session_id == v.id))
             .collect();
-        let state = self
-            .chats
-            .get(&mono.id)
-            .map(|chat| chat.read(cx).mono_status().to_string())
-            .unwrap_or_else(|| "idle".into());
+        let state = self.mono_summary(&mono, cx).state.to_string();
         let busy: Vec<_> = mine.iter().filter(|v| v.busy).collect();
         let state = match state.as_str() {
             "idle" if !busy.is_empty() => "working",
@@ -174,6 +170,7 @@ impl Monos {
                 "updatedAt": d.updated_at.max(d.created_at),
             })).collect::<Vec<_>>(),
             "heartbeatMinutes": mono.heartbeat_minutes,
+            "heartbeatPaused": mono.heartbeat_paused,
             "heartbeatIntervals": heartbeat::INTERVALS,
             "acceptPeerMessages": mono.accept_peer_messages,
             "browser": browser::status::remote_status(mono.browser.as_ref(), &audit),
@@ -276,6 +273,7 @@ impl Monos {
     /// A new Mono from the phone's drawer, with the roster's next mascot and
     /// colour and no projects yet, its chat ready to talk to.
     pub fn mobile_create(&mut self, cx: &mut Context<Self>) -> Result<Value, String> {
+        // Always Single: the phone has no Threads surface (spec 15).
         let id = self.roster.create(Vec::new()).id.clone();
         self.save(cx);
         self.ensure_chat(&id, cx);
@@ -293,8 +291,11 @@ impl Monos {
         delete_files: Option<bool>,
         cx: &mut Context<Self>,
     ) -> gpui::Task<Result<Value, String>> {
-        if self.roster.get(id).is_none() {
+        let Some(mono) = self.roster.get(id) else {
             return gpui::Task::ready(Err("Mono is no longer available".into()));
+        };
+        if mono.chat_type != ChatType::Single {
+            return gpui::Task::ready(Err(super::reset::NO_RESET.into()));
         }
         if self.resetting(id) {
             return gpui::Task::ready(Err("This Mono is already being reset".into()));
@@ -433,6 +434,8 @@ impl Monos {
         // Last, so an update refused above (a mascot, a colour, a model) leaves them as they were.
         if let Some(minutes) = heartbeat {
             mono.heartbeat_minutes = minutes;
+            // Choosing a setting on the phone is choosing to run it.
+            mono.heartbeat_paused = false;
         }
         if let Some(on) = peer_messages {
             mono.accept_peer_messages = on;

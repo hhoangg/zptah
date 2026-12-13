@@ -319,7 +319,9 @@ pub(super) fn chat_transcript(
     visual: &mut VisualTestContext,
 ) -> gpui::Entity<crate::transcript::TranscriptView> {
     use monocode_core::transcript::Row;
-    let chat = s.manager.read_with(visual, |m, _| m.chats[&s.id].clone());
+    let chat = s
+        .manager
+        .read_with(visual, |m, _| m.open_chat(&s.id).unwrap().clone());
     // A Mono chat shows its transcript once the session has messages.
     chat.update(visual, |c, cx| {
         c.summary.has_messages = true;
@@ -412,7 +414,12 @@ fn a_pack_id_the_library_does_not_have_is_ignored(cx: &mut TestAppContext) {
 
 pub(super) fn rebuilds(s: &Setup, visual: &VisualTestContext) -> usize {
     s.manager.read_with(visual, |m, cx| {
-        m.chats[&s.id].read(cx).transcript.read(cx).emoji_rebuilds
+        m.open_chat(&s.id)
+            .unwrap()
+            .read(cx)
+            .transcript
+            .read(cx)
+            .emoji_rebuilds
     })
 }
 
@@ -492,7 +499,7 @@ fn a_mono_made_with_its_settings_open_records_its_model_when_the_chat_opens(
     let (s, visual) = open(cx);
     visual.run_until_parked();
     let kind = s.manager.read_with(&visual, |m, cx| {
-        Kind::from_id(&m.chats[&s.id].read(cx).summary.provider)
+        Kind::from_id(&m.open_chat(&s.id).unwrap().read(cx).summary.provider)
     });
     let remembered =
         store(&s, &visual).read_with(&visual, |store, _| store.last_model().map(|m| m.kind));

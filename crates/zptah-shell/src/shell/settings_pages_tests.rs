@@ -164,3 +164,35 @@ fn the_dock_seats_button_scrolls_to_the_monos_list(cx: &mut TestAppContext) {
         Some("mono-list".to_owned())
     );
 }
+
+#[gpui::test]
+fn settings_monos_offers_the_chat_type_for_new_monos_with_single_by_default(
+    cx: &mut TestAppContext,
+) {
+    use monocode_core::mono::ChatType;
+    let window = window(Section::Monos, Vec::new(), cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    assert!(
+        visual
+            .debug_bounds("settings-row-mono-new-chat-type")
+            .is_some()
+    );
+    let chat_type = |visual: &mut VisualTestContext| {
+        window
+            .update(visual, |view, _, _| view.preferences().mono_new_chat_type)
+            .unwrap()
+    };
+    assert_eq!(chat_type(visual), ChatType::Single);
+    let trigger = visual
+        .debug_bounds("settings-select-mono-new-chat-type")
+        .unwrap();
+    visual.simulate_click(trigger.center(), Default::default());
+    visual.run_until_parked();
+    let threads = visual
+        .debug_bounds("settings-option-mono-new-chat-type-1")
+        .unwrap();
+    visual.simulate_click(threads.center(), Default::default());
+    visual.run_until_parked();
+    assert_eq!(chat_type(visual), ChatType::Threads);
+}

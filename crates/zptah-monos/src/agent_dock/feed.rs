@@ -67,6 +67,11 @@ impl Failures {
         self.current = failed_now.clone();
     }
 
+    /// A newer failure of a seat that already shows one (another thread of the same Mono).
+    pub(crate) fn bump(&mut self, id: &str) {
+        *self.counters.entry(id.to_owned()).or_insert(0) += 1;
+    }
+
     fn facts(&self, id: &str, seat: &SeatSnapshot) -> FailureFacts {
         FailureFacts {
             report_failed: self.current.contains(id),

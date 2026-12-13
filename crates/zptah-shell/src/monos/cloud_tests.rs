@@ -1307,6 +1307,7 @@ fn a_cloud_sub_agent_row_shows_the_cloud_badge_and_a_local_one_does_not(cx: &mut
     crate::monos::tests::edit_mono(&s, cx, |m| {
         for (id, harness) in [(cloud, "claude"), (local, "claude")] {
             m.launches.push(monocode_core::mono::Launch {
+                thread: None,
                 session_id: id,
                 cwd: s.project.clone(),
                 title: format!("launch {id}"),

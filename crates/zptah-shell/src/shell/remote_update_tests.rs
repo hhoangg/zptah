@@ -300,6 +300,7 @@ fn the_next_launch_records_what_became_of_the_request(cx: &mut TestAppContext) {
                     kind: "mono".into(),
                     requester: "Ada".into(),
                     chat: None,
+                    thread: None,
                     requested_at: 1,
                 };
                 pending.save(&locked(&shell.store).unwrap()).unwrap();
@@ -346,6 +347,7 @@ fn a_failure_only_clears_its_own_record(cx: &mut TestAppContext) {
         kind: "mono".into(),
         requester: "Bo".into(),
         chat: Some("second".into()),
+        thread: None,
         requested_at: 7,
     };
     window
@@ -405,6 +407,7 @@ fn every_result_is_pushed_to_control_devices_and_a_failure_shows_in_the_status(
                     kind: "mono".into(),
                     requester: "Ada".into(),
                     chat: Some("chat-2".into()),
+                    thread: None,
                     requested_at: 1,
                 };
                 pending.save(&locked(&shell.store).unwrap()).unwrap();

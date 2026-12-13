@@ -240,6 +240,7 @@ impl Store {
                     each: false,
                     visible: false,
                     origin: None,
+                    thread: None,
                 });
             }
         }

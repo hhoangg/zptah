@@ -96,6 +96,8 @@ fn command(binding: &KeyBinding) -> Option<&'static str> {
         "workspace::ZoomOut" | "image_lightbox::ZoomOut" => "View: Zoom Out",
         "workspace::ResetZoom" | "image_lightbox::ResetZoom" => "View: Reset Zoom",
         "workspace::Reload" => "View: Reload",
+        "mono_threads::NextThread" => "Mono: Next thread",
+        "mono_threads::PreviousThread" => "Mono: Previous thread",
         "composer::Undo" => "Text: Undo",
         "composer::Redo" => "Text: Redo",
         _ => return None,

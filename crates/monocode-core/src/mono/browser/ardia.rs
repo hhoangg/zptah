@@ -54,6 +54,8 @@ mod site_rules_tests;
 #[cfg(test)]
 mod site_tests;
 #[cfg(test)]
+mod tab_open_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(all(test, unix))]
 mod unix_tests;

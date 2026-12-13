@@ -2,7 +2,7 @@
 //! must not decode every saved transcript per keystroke, and the desktop schema
 //! must never be altered, so searchable message text lives in a separate file
 //! that is rebuilt whenever its version is unknown.
-use rusqlite::{params, Connection, OpenFlags};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -13,7 +13,7 @@ use std::{
 };
 
 /// Bump when the schema or the indexed text derivation changes.
-const VERSION: u64 = 2;
+const VERSION: u64 = 3;
 
 /// Stored in `user_version`. It folds in the crate version so that a change to
 /// the transcript projection or `searchable_text` in a new release rebuilds
@@ -39,15 +39,19 @@ pub struct Message {
 }
 
 /// What the cache knows about one session.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Doc {
     pub fingerprint: String,
     /// Some message exceeded the per-message cap when it was indexed.
     pub capped: bool,
+    /// The Mono and thread a thread session belongs to (14.4); `None` for any other session. A
+    /// replace without them keeps the ones already stored.
+    pub mono_id: Option<String>,
+    pub thread_id: Option<String>,
 }
 
 pub struct Index {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 fn sql<T>(result: rusqlite::Result<T>) -> Result<T, String> {
@@ -64,13 +68,13 @@ pub fn path_for(database: &Path) -> Option<PathBuf> {
 }
 
 /// A quoted FTS5 phrase; embedded quotes are doubled.
-fn phrase(folded: &str) -> String {
+pub(crate) fn phrase(folded: &str) -> String {
     format!("\"{}\"", folded.replace('"', "\"\""))
 }
 
 /// The text the FTS column holds and queries are matched against: Rust's own
 /// lowercasing, the same fold the literal check applies.
-fn fold(text: &str) -> String {
+pub(crate) fn fold(text: &str) -> String {
     text.to_lowercase()
 }
 
@@ -153,8 +157,11 @@ impl Index {
                  CREATE TABLE docs(
                      session_id TEXT PRIMARY KEY,
                      fingerprint TEXT NOT NULL,
-                     capped INTEGER NOT NULL
+                     capped INTEGER NOT NULL,
+                     mono_id TEXT,
+                     thread_id TEXT
                  );
+                 CREATE INDEX docs_mono_idx ON docs(mono_id) WHERE mono_id IS NOT NULL;
                  CREATE TABLE rows(
                      id INTEGER PRIMARY KEY,
                      session_id TEXT NOT NULL,
@@ -188,17 +195,38 @@ impl Index {
         }
     }
 
+    /// The stored doc of one session.
+    pub fn doc(&self, session_id: &str) -> Result<Option<Doc>, String> {
+        sql(self
+            .conn
+            .query_row(
+                "SELECT fingerprint, capped, mono_id, thread_id FROM docs WHERE session_id=?1",
+                [session_id],
+                |row| {
+                    Ok(Doc {
+                        fingerprint: row.get(0)?,
+                        capped: row.get(1)?,
+                        mono_id: row.get(2)?,
+                        thread_id: row.get(3)?,
+                    })
+                },
+            )
+            .optional())
+    }
+
     /// The indexed sessions and their fingerprints.
     pub fn docs(&self) -> Result<HashMap<String, Doc>, String> {
         let mut query = sql(self
             .conn
-            .prepare("SELECT session_id, fingerprint, capped FROM docs"))?;
+            .prepare("SELECT session_id, fingerprint, capped, mono_id, thread_id FROM docs"))?;
         let rows = sql(query.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 Doc {
                     fingerprint: row.get(1)?,
                     capped: row.get(2)?,
+                    mono_id: row.get(3)?,
+                    thread_id: row.get(4)?,
                 },
             ))
         }))?;
@@ -225,9 +253,16 @@ impl Index {
                 ]))?;
             }
             sql(self.conn.execute(
-                "INSERT INTO docs(session_id,fingerprint,capped) VALUES(?1,?2,?3)
-                 ON CONFLICT(session_id) DO UPDATE SET fingerprint=?2, capped=?3",
-                params![session_id, doc.fingerprint, doc.capped],
+                "INSERT INTO docs(session_id,fingerprint,capped,mono_id,thread_id) VALUES(?1,?2,?3,?4,?5)
+                 ON CONFLICT(session_id) DO UPDATE SET fingerprint=?2, capped=?3,
+                     mono_id=COALESCE(?4, mono_id), thread_id=COALESCE(?5, thread_id)",
+                params![
+                    session_id,
+                    doc.fingerprint,
+                    doc.capped,
+                    doc.mono_id,
+                    doc.thread_id
+                ],
             ))?;
             Ok(())
         })();
@@ -240,17 +275,31 @@ impl Index {
         }
     }
 
-    /// Drop every session not in `keep`.
+    /// Drop every session not in `keep`, except the replies of a Mono thread: they are indexed
+    /// by the thread pass, not by the global search, which would otherwise delete them. Those
+    /// are removed with their thread (`remove`) and, for any that was missed, by the thread pass
+    /// (`thread_docs`).
     pub fn retain(&self, keep: &HashSet<String>) -> Result<(), String> {
-        for stale in self.docs()?.into_keys().filter(|id| !keep.contains(id)) {
+        let stale: Vec<String> = self
+            .docs()?
+            .into_iter()
+            .filter(|(id, doc)| !keep.contains(id) && doc.thread_id.is_none())
+            .map(|(id, _)| id)
+            .collect();
+        self.remove(&stale)
+    }
+
+    /// Drop these sessions: their messages and their docs, each in its own transaction.
+    pub fn remove(&self, sessions: &[String]) -> Result<(), String> {
+        for stale in sessions {
             sql(self.conn.execute_batch("BEGIN IMMEDIATE"))?;
             let result = (|| {
                 sql(self
                     .conn
-                    .execute("DELETE FROM rows WHERE session_id=?1", [&stale]))?;
+                    .execute("DELETE FROM rows WHERE session_id=?1", [stale]))?;
                 sql(self
                     .conn
-                    .execute("DELETE FROM docs WHERE session_id=?1", [&stale]))?;
+                    .execute("DELETE FROM docs WHERE session_id=?1", [stale]))?;
                 Ok::<_, String>(())
             })();
             match result {
@@ -262,6 +311,24 @@ impl Index {
             }
         }
         Ok(())
+    }
+
+    /// The Monos that have indexed thread replies, with their `(session id)` docs.
+    pub fn thread_doc_owners(&self) -> Result<Vec<(String, String)>, String> {
+        let mut query = sql(self.conn.prepare(
+            "SELECT mono_id, session_id FROM docs WHERE mono_id IS NOT NULL AND thread_id IS NOT NULL",
+        ))?;
+        let rows = sql(query.query_map([], |row| Ok((row.get(0)?, row.get(1)?))))?;
+        sql(rows.collect())
+    }
+
+    /// The indexed replies of the threads of one Mono, as `(session id, thread id)`.
+    pub fn thread_docs(&self, mono_id: &str) -> Result<Vec<(String, String)>, String> {
+        let mut query = sql(self.conn.prepare(
+            "SELECT session_id, thread_id FROM docs WHERE mono_id=?1 AND thread_id IS NOT NULL",
+        ))?;
+        let rows = sql(query.query_map([mono_id], |row| Ok((row.get(0)?, row.get(1)?))))?;
+        sql(rows.collect())
     }
 
     /// Ids of the messages whose folded text contains the folded query, as

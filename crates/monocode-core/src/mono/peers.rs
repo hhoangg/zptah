@@ -36,6 +36,14 @@ pub struct PeerMessage {
     pub depth: u8,
     /// Send this turn's reply back to `from`.
     pub notify_on_reply: bool,
+    /// The sender's thread the reply goes back to. `None` resolves through `resolve_target` (the
+    /// permanent thread for a Single sender).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_thread: Option<String>,
+    /// The root thread created for this message in the target. `None` resolves through
+    /// `resolve_target` (the permanent thread for a Single target).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_thread: Option<String>,
 }
 
 /// `monos.list`: every other Mono, its assigned projects and whether it takes peer messages.
@@ -169,7 +177,8 @@ pub enum Outcome {
 }
 
 /// A turn of `mono` that handled outbox message `sent` ended. Drops its peer entry and returns the
-/// reply to deliver, as (sender id, text, depth of the reply). A failed turn keeps the entry when
+/// reply to deliver, as (sender id, text, depth of the reply, the sender's thread the reply goes
+/// back to). A failed turn keeps the entry when
 /// the message is queued again under `requeued`, so its retry still replies.
 pub fn turn_finished(
     roster: &mut Roster,
@@ -178,7 +187,7 @@ pub fn turn_finished(
     requeued: Option<&str>,
     reply: &str,
     outcome: Outcome,
-) -> Option<(String, String, u8)> {
+) -> Option<(String, String, u8, Option<String>)> {
     let target = roster.get_mut(mono)?;
     let index = target
         .peer_inbox
@@ -199,6 +208,7 @@ pub fn turn_finished(
         entry.from,
         reply_text(&target, reply, outcome),
         entry.depth.saturating_add(1),
+        entry.reply_thread,
     ))
 }
 
@@ -245,6 +255,8 @@ pub fn settle_after_restart(roster: &mut Roster) {
             from: target,
             depth: entry.depth.saturating_add(1),
             notify_on_reply: false,
+            reply_thread: None,
+            target_thread: None,
         });
         sender.outbox.push(super::Message {
             id,
@@ -253,6 +265,7 @@ pub fn settle_after_restart(roster: &mut Roster) {
             internal: true,
             error: None,
             attachments: Vec::new(),
+            thread: entry.reply_thread,
         });
     }
 }
@@ -363,6 +376,8 @@ mod tests {
             from: "a".into(),
             depth: 2,
             notify_on_reply: true,
+            reply_thread: None,
+            target_thread: None,
         });
         assert_eq!(current_depth(&mono, Some("m")), 2);
         assert_eq!(current_depth(&mono, Some("user-typed")), 0);
@@ -389,8 +404,10 @@ mod tests {
             from: "a".into(),
             depth: 1,
             notify_on_reply: true,
+            reply_thread: Some("sender-thread".into()),
+            target_thread: None,
         });
-        let (to, text, depth) = turn_finished(
+        let (to, text, depth, thread) = turn_finished(
             &mut r,
             "b",
             "m",
@@ -400,6 +417,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!((to.as_str(), depth), ("a", 2));
+        assert_eq!(
+            thread.as_deref(),
+            Some("sender-thread"),
+            "the reply goes to the sender's thread"
+        );
         assert!(text.starts_with(REPLY_HEADER) && text.contains("From: MonoXiaoyue"));
         assert!(text.ends_with("All 12 tests pass"));
         assert!(r.get("b").unwrap().peer_inbox.is_empty());
@@ -415,16 +437,20 @@ mod tests {
             from: "a".into(),
             depth: 1,
             notify_on_reply: true,
+            reply_thread: None,
+            target_thread: None,
         });
         b.peer_inbox.push(PeerMessage {
             message_id: "quiet".into(),
             from: "a".into(),
             depth: 1,
             notify_on_reply: false,
+            reply_thread: None,
+            target_thread: None,
         });
         assert!(turn_finished(&mut r, "b", "m", Some("m2"), "", Outcome::Failed).is_none());
         assert_eq!(r.get("b").unwrap().peer_inbox[0].message_id, "m2");
-        let (_, text, _) = turn_finished(&mut r, "b", "m2", None, "", Outcome::Stopped).unwrap();
+        let (_, text, _, _) = turn_finished(&mut r, "b", "m2", None, "", Outcome::Stopped).unwrap();
         assert!(text.contains("The user stopped"));
         assert!(turn_finished(&mut r, "b", "quiet", None, "x", Outcome::Replied).is_none());
         assert!(r.get("b").unwrap().peer_inbox.is_empty());
@@ -438,6 +464,8 @@ mod tests {
             from: from.into(),
             depth: 1,
             notify_on_reply: notify,
+            reply_thread: None,
+            target_thread: None,
         };
         {
             let b = r.get_mut("b").unwrap();
@@ -455,6 +483,7 @@ mod tests {
                 internal: true,
                 error: None,
                 attachments: Vec::new(),
+                thread: None,
             });
         }
         settle_after_restart(&mut r);
@@ -495,6 +524,8 @@ mod tests {
                 from: "a".into(),
                 depth: 1,
                 notify_on_reply: true,
+                reply_thread: None,
+                target_thread: None,
             });
         }
         mono.outbox.push(super::super::Message {
@@ -504,6 +535,7 @@ mod tests {
             internal: true,
             error: None,
             attachments: Vec::new(),
+            thread: None,
         });
         forget_discarded(&mut mono, Some("running"));
         let left: Vec<_> = mono

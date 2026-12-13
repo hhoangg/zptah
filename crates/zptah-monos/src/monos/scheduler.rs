@@ -3,6 +3,7 @@ use super::workflows_ui::view::{needs_review_badge, notice_line};
 use super::*;
 use monocode_core::mono::habits::{Run, Schedule};
 use monocode_core::mono::heartbeat;
+use monocode_core::mono::threads::{RootBody, RunInfo};
 use monocode_core::time::now_ms;
 
 enum Claimed {
@@ -59,8 +60,14 @@ fn prepare_heartbeat(
             .map(|id| db.mono_session(id))
             .transpose()?
             .flatten();
-        let activity = chat.as_ref().map_or(0, |s| s.updated_at);
-        if !heartbeat::due(mono.heartbeat_minutes, &state, activity, now) {
+        let mut activity = chat.as_ref().map_or(0, |s| s.updated_at);
+        // A Threads Mono's activity is its channel's.
+        if mono.chat_type == ChatType::Threads
+            && let Some(conn) = monocode_core::mono::threads::open(&db)
+        {
+            activity = monocode_core::mono::threads::last_activity(&conn, &mono.id)?;
+        }
+        if !heartbeat::due(mono.heartbeat_scheduled_minutes(), &state, activity, now) {
             return Ok(None);
         }
         let rows = chat
@@ -1419,6 +1426,13 @@ impl Monos {
         })
         .detach();
     }
+    /// The ids of the Monos a heartbeat may look at now.
+    pub fn heartbeat_candidate_ids(&self, cx: &App) -> Vec<String> {
+        self.heartbeat_candidates(cx)
+            .into_iter()
+            .map(|c| c.mono.id)
+            .collect()
+    }
     /// Monos whose chat is idle with nothing queued; habits run first.
     fn heartbeat_candidates(&self, cx: &App) -> Vec<HeartbeatCandidate> {
         let mut skip: HashSet<i64> = self.roster.hidden_sessions.iter().copied().collect();
@@ -1429,9 +1443,15 @@ impl Monos {
         self.roster
             .monos
             .iter()
-            .filter(|m| m.heartbeat_minutes > 0 && m.session_id.is_some() && m.outbox.is_empty())
-            .filter(|m| !self.chats.get(&m.id).is_some_and(|v| v.read(cx).busy))
-            .filter(|m| !self.inflight.contains_key(&m.id))
+            .filter(|m| {
+                // A Threads Mono has no main chat session: its heartbeat runs in a hidden run
+                // session of its own all the same.
+                m.heartbeat_scheduled_minutes() > 0
+                    && (m.session_id.is_some() || m.chat_type == ChatType::Threads)
+                    && m.outbox.is_empty()
+            })
+            .filter(|m| !self.mono_busy(&m.id, cx))
+            .filter(|m| self.mono_inflight(&m.id).is_none())
             .map(|m| HeartbeatCandidate {
                 mono: m.clone(),
                 skip: skip.clone(),
@@ -1643,13 +1663,15 @@ impl Monos {
     }
     fn start_habit(&mut self, id: &str, habit: Habit, cx: &mut Context<Self>) {
         let text = habit_prompt(&habit.name, &habit.instructions);
-        self.start_run(id, habit.id, habit.name, text, false, cx);
+        let schedule = Some(habit.schedule.label());
+        self.start_run(id, habit.id, habit.name, schedule, text, false, cx);
     }
     pub fn start_heartbeat(&mut self, id: &str, text: String, cx: &mut Context<Self>) {
         self.start_run(
             id,
             heartbeat::RUN_ID.into(),
             "Heartbeat".into(),
+            None,
             text,
             true,
             cx,
@@ -1657,11 +1679,13 @@ impl Monos {
     }
     /// Habits and heartbeats run alike: a hidden side session that reports
     /// back into the Mono's chat only when it has something to say.
+    #[allow(clippy::too_many_arguments)]
     fn start_run(
         &mut self,
         id: &str,
         run_id: String,
         name: String,
+        schedule: Option<String>,
         text: String,
         triage: bool,
         cx: &mut Context<Self>,
@@ -1671,18 +1695,37 @@ impl Monos {
             return;
         };
         self.ensure_chat(id, cx);
-        let mut inherited = self
-            .chats
-            .get(id)
-            .map(|v| v.read(cx).settings.clone())
-            .unwrap_or_default();
-        let provider = self
-            .chats
-            .get(id)
-            .map(|v| v.read(cx).summary.provider.clone())
-            .unwrap_or_else(|| "codex".into());
+        // A Single Mono's run takes after its permanent chat. A Threads Mono owns its model,
+        // effort, access and account in its chat defaults: a run starts from those, never from
+        // a loaded thread's own picks.
+        let (mut inherited, provider) = if let Some((kind, model)) = self.threads_choice(id) {
+            let mut settings = monocode_core::agent::Settings {
+                model,
+                effort: self.threads_effort(id),
+                access: self.threads_access(id),
+                ..Default::default()
+            };
+            let project = self.threads_project(id);
+            if let Some(profile) = self.threads_profile(id, kind, &project, cx) {
+                settings.account = profile;
+            }
+            (settings, kind.id().to_string())
+        } else {
+            let template = self.single_chat(id).cloned();
+            let settings = template
+                .as_ref()
+                .map(|v| v.read(cx).settings.clone())
+                .unwrap_or_default();
+            let provider = template
+                .as_ref()
+                .map(|v| v.read(cx).summary.provider.clone())
+                .or_else(|| mono.chat_defaults.as_ref().and_then(|d| d.harness.clone()))
+                .unwrap_or_else(|| "codex".into());
+            (settings, provider)
+        };
         let store = self.store.clone();
         let target = id.to_string();
+        let run_name = name.clone();
         let work = cx.background_executor().spawn(async move {
             let db = locked(&store)?;
             let cwd = std::env::var("HOME").unwrap_or_else(|_| ".".into());
@@ -1695,7 +1738,12 @@ impl Monos {
                 // The catalog is cached for a few minutes; a miss keeps the Mono's model.
                 let models = Kind::parse(&provider)
                     .and_then(|kind| {
-                        monocode_core::catalog::models_for(kind, &inherited.account).ok()
+                        // Never starts a provider CLI in tests: the cache only.
+                        if cfg!(any(test, feature = "test-support")) {
+                            monocode_core::catalog::cached_models_for(kind, &inherited.account)
+                        } else {
+                            monocode_core::catalog::models_for(kind, &inherited.account).ok()
+                        }
                     })
                     .unwrap_or_default();
                 if let Some((model, effort)) =
@@ -1734,7 +1782,13 @@ impl Monos {
                         settings.mono = None;
                         settings.environment.clear();
                         let mono_id = mono.id.clone();
+                        #[cfg(any(test, feature = "test-support"))]
+                        let hold = this.hold_new_chats;
                         view.update(cx, |v, cx| {
+                            #[cfg(any(test, feature = "test-support"))]
+                            if hold {
+                                v.test_hold_launches();
+                            }
                             v.install_transfer(settings, None, cx);
                             v.configure_mono(mono, root, env, cx);
                         });
@@ -1749,6 +1803,8 @@ impl Monos {
                             RunningHabit {
                                 mono: target.clone(),
                                 habit: run_id,
+                                name: run_name,
+                                schedule,
                                 view: view.clone(),
                                 started: now_ms(),
                                 launched: now_ms(),
@@ -1773,6 +1829,7 @@ impl Monos {
                             internal: true,
                             error: None,
                             attachments: Vec::new(),
+                            thread: None,
                         };
                         view.update(cx, |v, cx| v.mono_dispatch(&message, cx));
                     }
@@ -1872,7 +1929,12 @@ impl Monos {
                 },
                 cx,
             );
-            if ok && report.is_none() && run.cards.is_empty() && run.created.is_empty() {
+            if ok
+                && report.is_none()
+                && run.cards.is_empty()
+                && run.created.is_empty()
+                && !self.threads.run_threads.contains_key(&session)
+            {
                 self.discard_quiet_heartbeat(&run.mono, session, cx);
             }
         } else {
@@ -1897,19 +1959,80 @@ impl Monos {
             remaining,
             &stuck,
         ) {
-            if let Some(m) = self.roster.get_mut(&run.mono) {
-                m.pending_reports.push(if beat {
-                    post
-                } else {
-                    format!("**Habit report**\n\n{post}")
-                });
-                for card in &run.cards {
-                    m.pending_reports.push(format!("mono-card:{card}"));
+            // A Threads Mono gets a root thread named by the source, with the run info: the
+            // one the run already made for a card or a launch, else a new one now (7). The
+            // sessions the run started report there too.
+            let event = if beat {
+                RouteEvent::Heartbeat
+            } else {
+                RouteEvent::Habit {
+                    name: run.name.clone(),
                 }
+            };
+            let body = RootBody {
+                text: post.clone(),
+                run: Some(RunInfo {
+                    started_ms: at,
+                    finished_ms: now_ms(),
+                    schedule: run.schedule.clone(),
+                    run_number: None,
+                }),
+                cards: run.cards.iter().map(|card| card.to_string()).collect(),
+            };
+            let made = self
+                .threads
+                .run_threads
+                .get(&session)
+                .map(|(_, thread)| thread.clone());
+            let routed = match made {
+                Some(thread) => {
+                    self.finish_run_root(&run.mono, &thread, body, cx);
+                    Some(thread)
+                }
+                None => self.route_report(&run.mono, event, body, cx),
+            };
+            if let Some(thread) = routed {
+                self.threads
+                    .run_threads
+                    .insert(session, (run.mono.clone(), thread.clone()));
+                if let Some(m) = self.roster.get_mut(&run.mono) {
+                    for launch in m
+                        .launches
+                        .iter_mut()
+                        .filter(|l| l.each && (l.origin_turn >> 32) as i64 == session)
+                    {
+                        launch.thread = Some(thread.clone());
+                    }
+                }
+                self.save(cx);
+            } else {
+                if let Some(m) = self.roster.get_mut(&run.mono) {
+                    m.pending_reports.push(if beat {
+                        post
+                    } else {
+                        format!("**Habit report**\n\n{post}")
+                    });
+                    for card in &run.cards {
+                        m.pending_reports.push(format!("mono-card:{card}"));
+                    }
+                }
+                self.ensure_chat(&run.mono, cx);
+                self.save(cx);
+                self.dispatch(&run.mono, cx);
             }
-            self.ensure_chat(&run.mono, cx);
-            self.save(cx);
-            self.dispatch(&run.mono, cx);
+        } else if let Some((mono, thread)) = self.threads.run_threads.get(&session).cloned() {
+            // The run made its thread for a card or a launch and has nothing to report.
+            let body = RootBody {
+                text: "Nothing to report.".into(),
+                run: Some(RunInfo {
+                    started_ms: at,
+                    finished_ms: now_ms(),
+                    schedule: run.schedule.clone(),
+                    run_number: None,
+                }),
+                cards: Vec::new(),
+            };
+            self.finish_run_root(&mono, &thread, body, cx);
         }
         self.changed(cx);
     }
@@ -1986,6 +2109,66 @@ mod tests {
             heartbeat::load(&root, &beat.mono.id).unwrap().last_run_at,
             t + 2 * heartbeat::IDLE_MS + 31 * min
         );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_threads_mono_heartbeat_needs_no_main_session_and_follows_its_channel() {
+        use monocode_core::mono::threads as core_threads;
+        let dir = std::env::temp_dir().join(format!("mono-heartbeat-{}", mono::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let project = dir.to_string_lossy().to_string();
+        let store: Database = std::sync::Arc::new(std::sync::Mutex::new(
+            monocode_core::store::Store::open(&dir.join("native.sqlite")).unwrap(),
+        ));
+        let root = dir.join("monos");
+        let left = {
+            let mut db = locked(&store).unwrap();
+            let left = db.create("codex", &project).unwrap();
+            db.title(left.id, "Hermes effort").unwrap();
+            let mut t = monocode_core::transcript::Transcript::default();
+            t.begin("user");
+            t.append("lets do option B");
+            t.begin("assistant");
+            t.append("Plan ready. Want me to start?");
+            db.write_rows(left.id, 0, &t.rows).unwrap();
+            left.id
+        };
+        let beat = HeartbeatCandidate {
+            mono: Mono {
+                chat_type: ChatType::Threads,
+                session_id: None,
+                projects: vec![project.clone()],
+                ..Default::default()
+            },
+            skip: HashSet::new(),
+        };
+        let no_inbox: fn(&Database, &Mono) -> Vec<monocode_core::inbox::Item> = |_, _| Vec::new();
+        let t = now_ms();
+        let prepare = |at| prepare_heartbeat(&store, &root, &beat, at, no_inbox).unwrap();
+        assert_eq!(prepare(t), None, "the first sight only seeds the cursor");
+        // A thread of the channel moved a moment ago: the Mono is not left alone.
+        {
+            let db = locked(&store).unwrap();
+            let conn = core_threads::open(&db).unwrap();
+            core_threads::ensure_schema(&conn).unwrap();
+            let at = t + 2 * heartbeat::IDLE_MS - 1_000;
+            let row = core_threads::MonoThread::new(
+                &beat.mono.id,
+                core_threads::ThreadSource::You,
+                "You",
+                "Release tonight?",
+                core_threads::ThreadStatus::Done,
+                at,
+            );
+            core_threads::insert(&conn, &row).unwrap();
+        }
+        assert_eq!(prepare(t + 2 * heartbeat::IDLE_MS), None);
+        // Left alone for the interval, it wakes for the session someone left (no main session
+        // is needed for that).
+        let text =
+            prepare(t + 3 * heartbeat::IDLE_MS).expect("a left session is worth a heartbeat");
+        assert!(text.contains(&format!("\"Hermes effort\" (sessionId {left})")));
         std::fs::remove_dir_all(dir).ok();
     }
 

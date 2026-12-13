@@ -1299,8 +1299,7 @@ impl Shell {
         {
             let monos = monos.read(cx);
             let owner = monos
-                .roster
-                .of_session(session)
+                .mono_of_session(session)
                 .or_else(|| {
                     monos
                         .roster
@@ -6237,11 +6236,36 @@ mod tests {
                 })
                 .unwrap()
         };
+        // A paused heartbeat (a clone starts so) resumes when the phone sets it.
+        window
+            .update(cx, |shell, _, cx| {
+                shell.monos.clone().unwrap().update(cx, |m, _| {
+                    m.roster.get_mut(&id).unwrap().heartbeat_paused = true
+                })
+            })
+            .unwrap();
         assert_eq!(
             update(json!({"heartbeatMinutes": 60}), cx),
             Some(Ok(Value::Null))
         );
         assert_eq!(read(&window, cx).0, 60);
+        let paused = window
+            .update(cx, |shell, _, cx| {
+                shell
+                    .monos
+                    .clone()
+                    .unwrap()
+                    .read(cx)
+                    .roster
+                    .get(&id)
+                    .unwrap()
+                    .heartbeat_paused
+            })
+            .unwrap();
+        assert!(
+            !paused,
+            "setting the heartbeat from the phone clears the pause"
+        );
         assert_eq!(
             update(json!({"heartbeatMinutes": 0}), cx),
             Some(Ok(Value::Null))
@@ -6630,7 +6654,7 @@ mod tests {
         let (window, _, _) = super::super::tests::window(cx);
         let (id, _) = new_mono(&window, cx);
         // Everything before the executor runs, while the checkpoint turn is still ahead.
-        window
+        let work = window
             .update(cx, |shell, window, cx| {
                 let mut calls = 0;
                 let mut run = |shell: &mut Shell,
@@ -6675,20 +6699,22 @@ mod tests {
                     run(shell, window, cx, &web(None, None), "compact"),
                     Some(Err(_))
                 ));
-                // The Mono's card tells the phone which step it is at.
-                let work = shell.mobile_catalog_work(cx);
-                let (catalog, _, _) = cx
-                    .foreground_executor()
-                    .block_test(work)
-                    .expect("the catalog builds");
-                let card = catalog["monos"]
-                    .as_array()
-                    .and_then(|monos| monos.iter().find(|m| m["id"] == id.as_str()))
-                    .cloned()
-                    .unwrap_or_default();
-                assert_eq!(card["compactPhase"], "checkpoint");
+                // The Mono's card tells the phone which step it is at. The work is made here and
+                // awaited outside the update: blocking inside it would run a pending task of the
+                // app (a chat refresh) while the app is borrowed.
+                shell.mobile_catalog_work(cx)
             })
             .unwrap();
+        let (catalog, _, _) = cx
+            .foreground_executor()
+            .block_test(work)
+            .expect("the catalog builds");
+        let card = catalog["monos"]
+            .as_array()
+            .and_then(|monos| monos.iter().find(|m| m["id"] == id.as_str()))
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(card["compactPhase"], "checkpoint");
     }
 
     #[gpui::test]

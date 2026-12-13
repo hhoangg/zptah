@@ -53,6 +53,53 @@ pub fn is_uuid(id: &str) -> bool {
         })
 }
 
+/// Whether Claude Code has deleted the session `id` from `home` (`cleanupPeriodDays`): its
+/// `projects` folder reads fine, holds at least one `.jsonl` transcript somewhere (so Claude
+/// Code still keeps sessions where this looks) and none of them is `<id>.jsonl`. Anything
+/// uncertain (no folder, not readable, no transcript at all, not a canonical id) answers
+/// `false`, so a resume is still tried.
+pub fn claude_session_gone(home: &Path, cwd: &Path, id: &str) -> bool {
+    if !is_uuid(id) {
+        return false;
+    }
+    // Claude Code keeps a session under the folder named after its working directory; look
+    // there first and scan every project only when it is not found.
+    let slug: String = cwd
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let file = format!("{id}.jsonl");
+    let projects = home.join("projects");
+    if projects.join(slug).join(&file).exists() {
+        return false;
+    }
+    let mut any = false;
+    match scan_transcripts(&projects, &file, 3, &mut any) {
+        Some(found) => !found && any,
+        None => false,
+    }
+}
+
+/// Looks for a file named `name` under `dir` (at most `depth` levels down) and notes in `any`
+/// whether any `.jsonl` file exists. `None` when a folder cannot be read.
+fn scan_transcripts(dir: &Path, name: &str, depth: usize, any: &mut bool) -> Option<bool> {
+    for entry in std::fs::read_dir(dir).ok()? {
+        let path = entry.ok()?.path();
+        if path.is_dir() {
+            if depth > 1 && scan_transcripts(&path, name, depth - 1, any)? {
+                return Some(true);
+            }
+        } else if path.extension().is_some_and(|ext| ext == "jsonl") {
+            if path.file_name().is_some_and(|n| n == name) {
+                return Some(true);
+            }
+            *any = true;
+        }
+    }
+    Some(false)
+}
+
 /// The CLI that owns on-disk files for this session, if it ever reached it.
 /// Decides whether the delete dialog offers to remove them.
 pub fn files_kind(session: &Session) -> Option<Kind> {
@@ -678,6 +725,59 @@ mod tests {
             pinned: false,
             work_item: None,
         }
+    }
+
+    #[test]
+    fn a_claude_session_is_gone_only_when_the_projects_folder_reads_and_lacks_it() {
+        let fixture = Fixture::new();
+        let home = fixture.home();
+        let gone = id(1);
+        assert!(
+            !claude_session_gone(&home, std::path::Path::new("/work/app"), &gone),
+            "no projects folder is unknown"
+        );
+        std::fs::create_dir_all(home.join("projects")).unwrap();
+        assert!(
+            !claude_session_gone(&home, std::path::Path::new("/work/app"), &gone),
+            "no project folder is unknown"
+        );
+        let project = home.join("projects").join("-Users-me-app");
+        std::fs::create_dir_all(&project).unwrap();
+        assert!(
+            !claude_session_gone(&home, std::path::Path::new("/work/app"), &gone),
+            "a projects folder with no transcript at all is unknown, not gone"
+        );
+        fixture.file(&project.join(format!("{}.txt", id(9))));
+        assert!(
+            !claude_session_gone(&home, std::path::Path::new("/work/app"), &gone),
+            "files that are not transcripts say nothing"
+        );
+        fixture.file(&project.join(format!("{}.jsonl", id(8))));
+        assert!(claude_session_gone(
+            &home,
+            std::path::Path::new("/work/app"),
+            &gone
+        ));
+        fixture.file(&project.join(format!("{gone}.jsonl")));
+        assert!(!claude_session_gone(
+            &home,
+            std::path::Path::new("/work/app"),
+            &gone
+        ));
+        assert!(
+            !claude_session_gone(&home, std::path::Path::new("/work/app"), "../memory"),
+            "not an id is never gone"
+        );
+        // The folder named after the working directory answers first, whatever else is there.
+        let other = id(2);
+        let own = home.join("projects").join("-work-app");
+        std::fs::create_dir_all(&own).unwrap();
+        fixture.file(&own.join(format!("{other}.jsonl")));
+        assert!(!claude_session_gone(
+            &home,
+            std::path::Path::new("/work/app"),
+            &other
+        ));
     }
 
     #[test]

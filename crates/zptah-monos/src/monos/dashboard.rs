@@ -393,8 +393,7 @@ impl Monos {
             .filter(|v| mono.launches.iter().any(|l| l.session_id == v.id))
             .collect();
         let state = self
-            .chats
-            .get(&mono.id)
+            .single_chat(&mono.id)
             .map(|chat| chat.read(cx).mono_status())
             .unwrap_or("idle");
         let busy: Vec<_> = mine.iter().filter(|v| v.busy).collect();

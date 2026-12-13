@@ -434,6 +434,17 @@ impl Completion {
     }
     /// A skill or provider command already named `/{name}`, which wins over
     /// MonoCode's own command of the same name.
+    /// Test support: the user has a skill called `name`.
+    #[cfg(test)]
+    pub(crate) fn add_user_skill_for_test(&mut self, name: &str) {
+        self.skills.push(DiscoveredSkill {
+            name: name.into(),
+            description: "The user's own command".into(),
+            path: format!("/skills/{name}/SKILL.md"),
+            scope: "project".into(),
+            source: "claude".into(),
+        });
+    }
     pub(crate) fn has_user_command(&self, name: &str) -> bool {
         self.skills
             .iter()

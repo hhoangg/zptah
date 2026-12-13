@@ -252,6 +252,10 @@ fn codex_error(error: &Value, fallback: &str) -> String {
     }
 }
 
+/// What a Mono turn fails with when Codex has lost the thread it should resume (spec 6.2).
+pub const MONO_CODEX_RESUME_LOST: &str =
+    "The saved Mono Codex context could not be resumed. Retry to keep its saved context.";
+
 /// GUI apps may not inherit the login shell PATH. Try the same common user and
 /// system install locations as harness.rs, plus Claude's versioned native install.
 /// An explicit override wins and errors at launch rather than silently falling back.
@@ -663,7 +667,7 @@ impl Protocol {
                         && lifecycle::recoverable_codex_resume(&message)
                     {
                         if self.request.settings.mono.is_some() {
-                            return Err("The saved Mono Codex context could not be resumed. Retry to keep its saved context.".into());
+                            return Err(MONO_CODEX_RESUME_LOST.into());
                         }
                         self.request.provider_id = None;
                         return self.frame(json!({"id":1,"result":{}}), stdin);

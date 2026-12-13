@@ -8,6 +8,7 @@ pub mod browser_sites;
 pub mod browser_ui;
 pub mod cards;
 mod changes;
+pub mod channel;
 mod checkpoint_flow;
 pub mod chief;
 pub mod chief_commands;
@@ -35,6 +36,7 @@ pub mod host;
 pub mod hotkeys;
 #[allow(unused_imports)]
 pub(crate) use zptah_widgets::{color_picker, html};
+pub mod clone_dialog;
 mod memory_ui;
 mod mobile;
 mod mobile_browser;
@@ -52,10 +54,14 @@ mod peer_queue;
 pub mod reset;
 pub mod scheduler;
 mod search;
+pub use search::SearchOpen;
+pub mod channel_ui;
 pub mod settings_pages;
 pub mod shell_access;
 #[cfg(all(target_os = "macos", not(any(test, feature = "test-support"))))]
 mod status;
+pub mod thread_page;
+pub mod threads;
 pub mod today_bridge;
 #[cfg(test)]
 mod transcript_card_tests;
@@ -76,9 +82,10 @@ use gpui::{
 use monocode_core::{
     agent::{AccessMode, Settings},
     mono::{
-        self, Message, Mono, Roster,
+        self, ChatType, Message, Mono, Roster,
         files::AgentFiles,
         habits::{self, Habit},
+        threads::RouteEvent,
     },
     provider::Kind,
     store::Session,
@@ -109,6 +116,8 @@ pub struct OpenInboxSettings;
 pub struct NeedEventSources;
 /// The Mono's emoji settings asked for the shared library: Settings > Monos > Emoji.
 pub struct ShowEmojiLibrary;
+/// A link asked for Settings > Monos (the "Chat type for new Monos" choice).
+pub struct ShowMonosSettings;
 /// The Browser tab saved a new path for npx (empty is automatic): the shell keeps it in the
 /// preferences.
 pub struct NodePathChanged(pub String);
@@ -123,7 +132,7 @@ pub struct AgentDockMoved {
 }
 /// A Mono's chat has opened, so a paired phone can follow it.
 pub struct ChatOpened;
-pub use host::{CLOUD_ACCOUNT_NEEDS_TOKEN, workflow_account_check};
+pub use host::{CLOUD_ACCOUNT_NEEDS_TOKEN, WorkflowReport, workflow_account_check};
 pub use notifications::{
     NotificationChanged, NotificationFinished, NotificationPosted, NotificationWaiting,
 };
@@ -143,6 +152,10 @@ pub struct OverviewChrome {
 pub struct RunningHabit {
     pub mono: String,
     pub habit: String,
+    /// The habit's name, or "Heartbeat": the report thread is named by it (7).
+    pub name: String,
+    /// The habit's schedule as the run info says it.
+    pub schedule: Option<String>,
     pub view: Entity<Conversation>,
     pub started: u64,
     pub launched: u64,
@@ -163,6 +176,37 @@ struct HotkeyState {
     pref: Option<Option<String>>,
     ids: Vec<String>,
 }
+/// How a message between Monos is routed (7).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum PeerRoute {
+    /// A new message: the sender's thread is where its reply goes back to.
+    New { reply_thread: Option<String> },
+    /// The reply to a message, going to the thread of the one that sent it.
+    Reply { thread: Option<String> },
+}
+/// The accessibility label of a Mono's sidebar row. A Single Mono's is what it always was; the
+/// failed and limit wording is only for a Threads Mono, whose thread states are more than one.
+pub(crate) fn rail_label(
+    label: &str,
+    state: &str,
+    unread: usize,
+    attention: &str,
+    threads_mono: bool,
+) -> String {
+    if threads_mono && (attention == "limit" || attention == "failed") {
+        format!("{label}, {state}, {attention}")
+    } else if unread == 0 {
+        format!("{label}, {state}")
+    } else {
+        format!(
+            "{label}, {state}, {unread} new {}",
+            if unread == 1 { "reply" } else { "replies" }
+        )
+    }
+}
+
+/// What the phone is told when it sends to a Threads Mono (15).
+pub const OPEN_ON_DESKTOP: &str = "Open this Mono on the desktop";
 pub struct Monos {
     #[cfg(all(target_os = "macos", not(any(test, feature = "test-support"))))]
     status: Option<status::Status>,
@@ -181,12 +225,17 @@ pub struct Monos {
     pub prefs: crate::prefs::Preferences,
     pub roster: Roster,
     pub active: Option<String>,
-    pub chats: HashMap<String, Entity<Conversation>>,
+    /// The loaded thread views by session id. A Single Mono's is its permanent thread's; a Threads
+    /// Mono's are loaded on demand (spec 5.2, 14.6). `single_chat` and `open_chat` find a Mono's.
+    pub chats: HashMap<i64, Entity<Conversation>>,
+    /// The per-thread state: live map, status and unread, counts and the writes they queue.
+    pub threads: threads::ThreadState,
     bridge: Option<mono::bridge::Server>,
     observations: Vec<Subscription>,
     _bridge_task: Option<gpui::Task<()>>,
     _clock: Option<gpui::Task<()>>,
     writes: Option<gpui::Task<()>>,
+    /// Chats being loaded: a Single Mono's id, or a thread's id.
     pub loading_chats: HashSet<String>,
     /// The Chief's hidden chat, once it exists and is open.
     pub chief_chat: Option<Entity<Conversation>>,
@@ -219,6 +268,7 @@ pub struct Monos {
     /// The roster could not be loaded, so `roster` is empty by default, not by choice.
     pub roster_failed: bool,
     pub reset: Option<reset::ResetDialog>,
+    pub clone_dialog: Option<clone_dialog::CloneDialog>,
     /// Monos a paired phone is resetting; there is no dialog to mark them busy.
     pub phone_resets: HashSet<String>,
     pub cleanup: reset::CleanupRunner,
@@ -241,6 +291,8 @@ pub struct Monos {
     contributions_loading: HashSet<String>,
     pub overview_reveal: Option<crate::project_tabs::TabReveal<OverviewTab>>,
     pub route: Option<Route>,
+    /// The Threads surface: its channels, thread page, drafts and pins.
+    pub thread_ui: channel_ui::ThreadUi,
     pub settings: Option<SettingsSection>,
     settings_focus: gpui::FocusHandle,
     pub fields: HashMap<String, Entity<Input>>,
@@ -293,7 +345,9 @@ pub struct Monos {
     hidden_open: bool,
     pub running: HashMap<i64, RunningHabit>,
     pub active_run: Option<i64>,
-    completion_work: HashSet<(String, host::Batch)>,
+    /// Completion reports being composed, per thread: the session of the thread that started the
+    /// work (the caller bits of `origin_turn`) and the batch.
+    completion_work: HashSet<(i64, host::Batch)>,
     /// The questions and prompts of launched sessions the Mono was told of, and when each began.
     input_watch: mono::needs_input::Tracker,
     /// The open background dialog, centred in the window it opened in.
@@ -334,7 +388,14 @@ pub struct Monos {
     dispatch_calls: usize,
     #[cfg(any(test, feature = "test-support"))]
     pub dispatch_limit: Option<usize>,
-    pub inflight: HashMap<String, Message>,
+    /// Test support: every thread view made from now on records its sends and starts no provider.
+    #[cfg(any(test, feature = "test-support"))]
+    pub hold_new_chats: bool,
+    /// Test support: an idle thread of a Threads Mono keeps its view (a test that reads it later).
+    #[cfg(any(test, feature = "test-support"))]
+    pub keep_idle_threads: bool,
+    /// The message each running thread is sending, by session id.
+    pub inflight: HashMap<i64, Message>,
     /// Per Mono, whether its chat was already asked for a checkpoint at this climb toward
     /// compaction (memory only: a restart may ask once more).
     checkpoint_triggers: HashMap<String, mono::checkpoint::Trigger>,
@@ -360,7 +421,7 @@ pub struct Monos {
     compact_deferred: HashSet<String>,
     /// Each chat's provider, model and account as last seen: a change retries the user's
     /// failed messages on the new route (see `route_observed`).
-    pub routes: HashMap<String, crate::conversation::MonoRoute>,
+    pub routes: HashMap<i64, crate::conversation::MonoRoute>,
     /// This desktop as a primary: its links to the owner's other desktops.
     pub peer: peer_primary::PeerPrimary,
     /// What this desktop, as an executor, has pushed to its peers (memory only).
@@ -401,6 +462,7 @@ impl EventEmitter<AskMonoForWorkflow> for Monos {}
 impl EventEmitter<OpenInboxSettings> for Monos {}
 impl EventEmitter<NeedEventSources> for Monos {}
 impl EventEmitter<ShowEmojiLibrary> for Monos {}
+impl EventEmitter<ShowMonosSettings> for Monos {}
 impl EventEmitter<NodePathChanged> for Monos {}
 impl EventEmitter<AgentDockToggled> for Monos {}
 impl EventEmitter<AgentDockMoved> for Monos {}
@@ -773,6 +835,7 @@ impl Monos {
             roster,
             active: None,
             chats: HashMap::new(),
+            threads: threads::ThreadState::default(),
             bridge,
             observations: Vec::new(),
             _bridge_task: None,
@@ -796,6 +859,7 @@ impl Monos {
             roster_failed: roster_error.is_some(),
             error: roster_error,
             reset: None,
+            clone_dialog: None,
             phone_resets: HashSet::new(),
             emoji_exists: Default::default(),
             cleanup: reset::default_cleanup(),
@@ -812,6 +876,7 @@ impl Monos {
             contributions_loading: HashSet::new(),
             overview_reveal: None,
             route: None,
+            thread_ui: Default::default(),
             settings: None,
             settings_focus: cx.focus_handle(),
             fields: HashMap::new(),
@@ -878,6 +943,10 @@ impl Monos {
             dispatch_calls: 0,
             #[cfg(any(test, feature = "test-support"))]
             dispatch_limit: None,
+            #[cfg(any(test, feature = "test-support"))]
+            hold_new_chats: false,
+            #[cfg(any(test, feature = "test-support"))]
+            keep_idle_threads: false,
             inflight: HashMap::new(),
             checkpoint_triggers: HashMap::new(),
             checkpoint_asks: HashMap::new(),
@@ -904,6 +973,9 @@ impl Monos {
             wf: Default::default(),
             today: Default::default(),
         };
+        this.load_thread_counts();
+        this.load_reply_picks(cx);
+        this.prefill_thread_sessions(cx);
         this.watch_emoji_library(cx);
         this.sweep_asks(cx);
         this.browser_sites_load();
@@ -950,7 +1022,7 @@ impl Monos {
     pub fn is_mono_session(&self, id: i64) -> bool {
         self.is_chief_session(id)
             || self.roster.hidden_sessions.contains(&id)
-            || self.roster.of_session(id).is_some()
+            || self.thread_of_session(id).is_some()
             || self
                 .roster
                 .monos
@@ -1104,7 +1176,7 @@ impl Monos {
     }
     /// A Mono's chat when it is open, without opening it.
     pub fn open_chat(&self, id: &str) -> Option<Entity<Conversation>> {
-        self.chats.get(id).cloned()
+        self.single_chat(id).cloned()
     }
     /// A Mono's chat for a paired phone, opening it in the background when
     /// it is not open yet.
@@ -1118,7 +1190,7 @@ impl Monos {
     /// A Mono's chat for a split pane, loading it when it is not open yet.
     pub fn pane_chat(&mut self, id: &str, cx: &mut Context<Self>) -> Option<Entity<Conversation>> {
         self.ensure_chat(id, cx);
-        self.chats.get(id).cloned()
+        self.single_chat(id).cloned()
     }
     /// A phone's message to a Mono, queued as one typed in its chat.
     pub fn mobile_send(
@@ -1128,8 +1200,12 @@ impl Monos {
         attachments: Vec<String>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        if self.roster.get(id).is_none() {
+        let Some(mono) = self.roster.get(id) else {
             return Err("Mono is no longer available".into());
+        };
+        // A Threads Mono has no chat the phone can write to (15).
+        if mono.chat_type == ChatType::Threads {
+            return Err(OPEN_ON_DESKTOP.into());
         }
         // The phone has no Retry button: a message it sends behind one that failed is the
         // user going on, so the failed ones are tried again first, in order. Left failed, they
@@ -1159,9 +1235,18 @@ impl Monos {
     /// a message that failed on the old route, such as an account its organization refused, is
     /// tried again on the new one instead of silently holding back what the user sends next.
     pub fn route_observed(&mut self, id: &str, cx: &mut Context<Self>) {
+        for (session, _) in self.views_of(id) {
+            self.route_observed_in(id, session, cx);
+        }
+    }
+    fn route_observed_in(&mut self, id: &str, session: i64, cx: &mut Context<Self>) {
         // A chat still loading has not applied its saved model and account: that is no route to
         // compare against, and the load itself must not look like a change.
-        let Some(route) = self.chats.get(id).and_then(|v| v.read(cx).mono_route()) else {
+        let Some(route) = self
+            .chats
+            .get(&session)
+            .and_then(|v| v.read(cx).mono_route())
+        else {
             return;
         };
         // A turn that just failed reaches the outbox only here or in `dispatch`: read it first,
@@ -1169,9 +1254,16 @@ impl Monos {
         let failed = self.apply_failures(id, cx);
         let changed = self
             .routes
-            .insert(id.to_owned(), route.clone())
+            .insert(session, route.clone())
             .is_some_and(|before| before != route);
-        if (changed && self.retry_held(id)) || failed {
+        // A Threads thread keeps its failed message until the user clicks Retry: picking another
+        // account there only changes the route.
+        let threads = self
+            .roster
+            .get(id)
+            .is_some_and(|m| m.chat_type == ChatType::Threads);
+        let retried = changed && !threads && self.retry_held(id);
+        if retried || failed {
             self.save(cx);
             self.configure_chat(id, cx);
         }
@@ -1219,26 +1311,98 @@ impl Monos {
             })
             .collect::<Vec<_>>();
         self.browser_approval_sync(cx);
+        let ops = self.threads.ops.clone();
         let previous = self.writes.take();
         self.writes = Some(cx.spawn(async move |this, cx| {
             if let Some(previous) = previous {
                 previous.await;
             }
             let work = cx.background_executor().spawn(async move {
-                let db = locked(&store)?;
-                roster.save(&db)
-            });
-            let result = work.await;
-            let _ = written.send(result.clone()).await;
-            let _ = this.update(cx, |this, cx| match result {
-                Err(error) => {
-                    this.error = Some(error);
-                    cx.notify();
+                // Taken only now, after the writes before this one: a save that failed put its ops
+                // back in front, so nothing a later save wrote can overtake them.
+                // The queue is emptied with the store locked, so a reader of a row that is still
+                // queued finds it there or in the database (`row_of_thread`).
+                let (mut db, mut taken) = match threads::lock_and_take(&store, &ops) {
+                    Ok(taken) => taken,
+                    Err(e) => return (Err(e), threads::Applied::default()),
+                };
+                if let Err(e) = roster.save(&db) {
+                    threads::requeue(&ops, taken);
+                    return (Err(e), threads::Applied::default());
                 }
-                Ok(()) => {
-                    for (id, messages) in queued {
-                        this.persisted_messages.extend(messages);
-                        this.dispatch(&id, cx);
+                // The permanent row of each Single Mono follows `Mono.session_id` (5.1).
+                if let Err(e) = monocode_core::mono::threads::sync_singles(
+                    &db,
+                    &roster.monos,
+                    monocode_core::time::now_ms(),
+                ) {
+                    eprintln!("mono threads: cannot sync the single rows: {e}");
+                }
+                // The thread rows follow, in the order they were queued (5.1). What is not applied
+                // goes back to the queue for the next save.
+                let applied = threads::apply_ops(&mut db, &mut taken);
+                threads::requeue(&ops, taken);
+                // The cache of replies has its own file: its docs go with the store unlocked.
+                let reader = if applied.forgotten.is_empty() {
+                    None
+                } else {
+                    db.search_reader().unwrap_or(None)
+                };
+                drop(db);
+                if let Some(reader) = reader
+                    && let Err(error) = reader.forget_thread_replies(&applied.forgotten)
+                {
+                    eprintln!("mono threads: cannot drop the indexed replies: {error}");
+                }
+                (Ok(()), applied)
+            });
+            let (result, applied) = work.await;
+            let _ = written.send(result.clone()).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(error) = &applied.error {
+                    eprintln!("mono threads: cannot write the thread rows: {error}");
+                }
+                // A session the delete could not remove stays hidden (5.4).
+                let mut hide = false;
+                for session in applied.undeleted {
+                    if !this.roster.hidden_sessions.contains(&session) {
+                        this.roster.hidden_sessions.push(session);
+                        hide = true;
+                    }
+                }
+                if hide {
+                    this.save(cx);
+                }
+                let mut unhide = false;
+                for (mono, sessions) in applied.deleted {
+                    this.stop_deleted_sessions(&mono, &sessions);
+                    // The deleted sessions (the composers' hidden drafts too) leave the hidden list.
+                    let before = this.roster.hidden_sessions.len();
+                    this.roster
+                        .hidden_sessions
+                        .retain(|session| !sessions.contains(session));
+                    unhide |= this.roster.hidden_sessions.len() != before;
+                }
+                if unhide {
+                    this.save(cx);
+                }
+                // A run's report whose thread was deleted meanwhile gets a new root.
+                for (mono, source, author, body) in applied.lost_roots {
+                    if this.roster.get(&mono).is_some() {
+                        let body = monocode_core::mono::threads::RootBody::parse(&body);
+                        this.create_report_thread(&mono, source, &author, body, cx);
+                    }
+                }
+                match result {
+                    Err(error) => {
+                        this.error = Some(error);
+                        cx.notify();
+                    }
+                    Ok(()) => {
+                        for (id, messages) in queued {
+                            this.persisted_messages.extend(messages);
+                            this.dispatch(&id, cx);
+                        }
                     }
                 }
             });
@@ -1247,270 +1411,635 @@ impl Monos {
         outcome
     }
     pub fn ensure_chat(&mut self, id: &str, cx: &mut Context<Self>) {
-        // A reset is deleting the conversation this would open; it makes the
-        // fresh chat itself, and a failed one opens the kept chat again.
-        if self.resetting(id)
-            || self.chats.contains_key(id)
-            || !self.loading_chats.insert(id.into())
+        // A Threads Mono has no main chat: its threads open when they have work or are shown.
+        if self
+            .roster
+            .get(id)
+            .is_none_or(|m| m.chat_type != ChatType::Single)
         {
             return;
         }
+        self.open_thread(id, threads::OpenThread::Single, cx);
+    }
+    /// Loads a thread of a Threads Mono (or makes its session, for a report nobody answered).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn ensure_thread(&mut self, mono: &str, thread: &str, cx: &mut Context<Self>) {
+        self.open_thread(mono, threads::OpenThread::Thread(thread.into()), cx);
+    }
+    /// A session for a chat of a Mono: Auto access and low effort, as a Mono's chat always had,
+    /// unless `defaults` name others.
+    fn create_chat_session(
+        db: &monocode_core::store::Store,
+        prefs: &crate::prefs::Preferences,
+        title: &str,
+        defaults: Option<&monocode_core::mono::ChatDefaults>,
+    ) -> Result<(Session, Settings), String> {
+        let home = std::env::var("HOME")
+            .or_else(|_| std::env::var("USERPROFILE"))
+            .unwrap_or_else(|_| ".".into());
+        // A clone starts from its source's chat settings, once (spec 11.1).
+        let chosen = defaults.cloned().unwrap_or_default();
+        let harness = chosen.harness.as_deref().and_then(Kind::parse);
+        let provider = harness
+            .or_else(|| prefs.default_provider.as_deref().and_then(Kind::parse))
+            .unwrap_or(Kind::Codex);
+        // A model and effort belong to the harness they were picked for.
+        let same_harness = harness == Some(provider);
+        // Always a chat: the app drives this session, whatever the surface preference.
+        let mut summary = db.create(provider.id(), &home)?;
+        summary.title = title.to_owned();
+        db.title(summary.id, &summary.title)?;
+        // A Mono's chat is conversation: it answers quickly at low effort
+        // and hands heavy work to background sessions. Only new chats get
+        // this; existing Monos keep whatever effort they already have.
+        let settings = Settings {
+            // A Threads Mono's own access (a clone of a Single Mono has none: Auto as ever).
+            access: chosen.access.unwrap_or(AccessMode::Auto),
+            model: chosen
+                .model
+                .clone()
+                .filter(|_| same_harness)
+                .or_else(|| prefs.default_models.get(provider.id()).cloned()),
+            effort: chosen
+                .effort
+                .clone()
+                .filter(|_| same_harness)
+                .or(Some("low".into())),
+            ..Default::default()
+        };
+        db.configure_agent(summary.id, provider.id(), &settings)?;
+        Ok((summary, settings))
+    }
+    /// Opens one thread's view: a Single Mono's permanent thread (made on first use exactly as
+    /// the Mono chat always was) or a thread of a Threads Mono, loaded from its row or created
+    /// with its session (spec 5.2, 6, 14.6).
+    pub(super) fn open_thread(
+        &mut self,
+        id: &str,
+        open: threads::OpenThread,
+        cx: &mut Context<Self>,
+    ) {
+        let key = match &open {
+            threads::OpenThread::Single => id.to_owned(),
+            threads::OpenThread::Thread(thread) => thread.clone(),
+        };
+        let loaded = match &open {
+            threads::OpenThread::Single => self.single_chat(id).is_some(),
+            threads::OpenThread::Thread(thread) => self
+                .threads
+                .live
+                .values()
+                .any(|l| l.thread.as_deref() == Some(thread.as_str())),
+        };
+        // The composer's choice is used by this call or by no call: it never waits in the map
+        // after an early return (the thread is loaded, loading, or its Mono is gone).
+        let choice = match &open {
+            threads::OpenThread::Thread(thread) => self
+                .threads
+                .choices
+                .remove(thread)
+                .or_else(|| self.reply_pick(thread)),
+            threads::OpenThread::Single => None,
+        };
+        // A reset is deleting the conversation this would open; it makes the
+        // fresh chat itself, and a failed one opens the kept chat again.
+        if self.resetting(id) || loaded || !self.loading_chats.insert(key.clone()) {
+            return;
+        }
         let Some(mono) = self.roster.get(id).cloned() else {
+            self.loading_chats.remove(&key);
             return;
         };
         let store = self.store.clone();
         let prefs = self.prefs.clone();
         let id = id.to_string();
         let expected = mono.session_id;
+        let single = matches!(open, threads::OpenThread::Single);
+        let fresh = match &open {
+            threads::OpenThread::Thread(thread) => self.threads.fresh.get(thread).cloned(),
+            threads::OpenThread::Single => None,
+        };
+        let ops = self.threads.ops.clone();
+        // A Threads Mono's new sessions start from its clone defaults when no composer chose.
+        let mut defaults = (!single).then(|| mono.chat_defaults.clone()).flatten();
+        // A model the account withdrew is not started: the session runs the catalog's default
+        // (the stored choices are left as they are).
+        let mut choice = choice;
+        if let Some(c) = choice.as_mut() {
+            self.resolve_choice_model(
+                Some(&c.harness),
+                &mut c.model,
+                &mut c.effort,
+                c.account.as_deref(),
+                cx,
+            );
+        }
+        if let Some(d) = defaults.as_mut() {
+            let (harness, account) = (d.harness.clone(), d.account.clone());
+            self.resolve_choice_model(
+                harness.as_deref(),
+                &mut d.model,
+                &mut d.effort,
+                account.as_deref(),
+                cx,
+            );
+        }
         let work = cx.background_executor().spawn(async move {
-            let db = locked(&store)?;
-            if let Some(missing) = &mono.unavailable_session {
-                return Err(format!("This Mono's saved conversation ({missing}) is unavailable. Its identity and history have been preserved."));
-            }
-            if let Some(session) = mono.session_id {
-                let summary = db.mono_session(session)?
-                    .ok_or("This Mono's saved conversation is unavailable. Reset its conversation explicitly to start a new one.")?;
-                let delivered = mono
-                    .outbox
+            let mut db = locked(&store)?;
+            let delivered_of = |db: &monocode_core::store::Store, session: i64| {
+                mono.outbox
                     .iter()
                     .filter(|q| {
-                        db.setting(&format!("mono-delivered:{}:{}", summary.id, q.id))
+                        db.setting(&format!("mono-delivered:{session}:{}", q.id))
                             .ok()
                             .flatten()
                             .is_some()
                     })
                     .map(|q| q.id.clone())
-                    .collect::<Vec<_>>();
-                return Ok::<_, String>((summary, None, delivered));
-            }
-            let home = std::env::var("HOME")
-                .or_else(|_| std::env::var("USERPROFILE"))
-                .unwrap_or_else(|_| ".".into());
-            let provider = prefs
-                .default_provider
-                .as_deref()
-                .and_then(Kind::parse)
-                .unwrap_or(Kind::Codex);
-            // Always a chat: the app drives this session, whatever the surface preference.
-            let mut summary = db.create(provider.id(), &home)?;
-            summary.title = mono.label();
-            db.title(summary.id, &summary.title)?;
-            // A Mono's chat is conversation: it answers quickly at low effort
-            // and hands heavy work to background sessions. Only new chats get
-            // this; existing Monos keep whatever effort they already have.
-            let settings = Settings {
-                access: AccessMode::Auto,
-                model: prefs.default_models.get(provider.id()).cloned(),
-                effort: Some("low".into()),
-                ..Default::default()
+                    .collect::<Vec<_>>()
             };
-            db.configure_agent(summary.id, provider.id(), &settings)?;
-            Ok((summary, Some(settings), Vec::new()))
+            let row_of = |db: &monocode_core::store::Store, session: i64| {
+                monocode_core::mono::threads::open(db)
+                    .and_then(|conn| monocode_core::mono::threads::by_session(&conn, session).ok())
+                    .flatten()
+            };
+            match open {
+                threads::OpenThread::Single => {
+                    if let Some(missing) = &mono.unavailable_session {
+                        return Err(format!("This Mono's saved conversation ({missing}) is unavailable. Its identity and history have been preserved."));
+                    }
+                    if let Some(session) = mono.session_id {
+                        let summary = db.mono_session(session)?
+                            .ok_or("This Mono's saved conversation is unavailable. Reset its conversation explicitly to start a new one.")?;
+                        let delivered = delivered_of(&db, summary.id);
+                        let row = row_of(&db, summary.id);
+                        return Ok::<_, String>(threads::Loaded {
+                            summary,
+                            settings: None,
+                            account: None,
+                            delivered,
+                            row,
+                        });
+                    }
+                    let (summary, settings) = Self::create_chat_session(&db, &prefs, &mono.label(), mono.chat_defaults.as_ref())?;
+                    Ok(threads::Loaded {
+                        summary,
+                        settings: Some(settings),
+                        account: None,
+                        delivered: Vec::new(),
+                        row: None,
+                    })
+                }
+                threads::OpenThread::Thread(thread) => {
+                    let row = match &fresh {
+                        Some(fresh) => fresh.row.clone(),
+                        None => threads::row_of_thread(&db, &ops, &thread)
+                            .ok_or(threads::THREAD_GONE)?,
+                    };
+                    if fresh.is_none()
+                        && let Some(session) = row.session_id
+                    {
+                        let summary = db
+                            .mono_session(session)?
+                            .ok_or("This thread's saved conversation is unavailable.")?;
+                        let delivered = delivered_of(&db, summary.id);
+                        return Ok(threads::Loaded {
+                            summary,
+                            settings: None,
+                            account: None,
+                            delivered,
+                            row: Some(row),
+                        });
+                    }
+                    let title = fresh.as_ref().map_or_else(
+                        || row.root_excerpt.chars().take(60).collect(),
+                        |f| f.title.clone(),
+                    );
+                    // A new thread starts with what its composer shows, else with the Mono's own
+                    // values as they are now, and keeps them from then on.
+                    let (summary, settings) = Self::create_chat_session(
+                        &db,
+                        &prefs,
+                        &title,
+                        choice.as_ref().map(|c| c.defaults()).or(defaults.clone()).as_ref(),
+                    )?;
+                    // A report thread's first reply: the report goes first, with its run info and
+                    // its cards, so the provider reads it as context (6).
+                    if let Some((seed, cards)) = row.seed() {
+                        let mut posted = monocode_core::transcript::Transcript::default();
+                        posted.begin("mono-system");
+                        posted.append(&seed);
+                        for card in cards {
+                            posted.begin("mono-card");
+                            posted.append(&card);
+                        }
+                        db.write_rows(summary.id, 0, &posted.rows)?;
+                    }
+                    Ok(threads::Loaded {
+                        summary,
+                        settings: Some(settings),
+                        // The composer's account, else the Mono's own.
+                        account: choice
+                            .as_ref()
+                            .and_then(|c| c.account.clone())
+                            .or_else(|| defaults.as_ref().and_then(|d| d.account.clone())),
+                        delivered: Vec::new(),
+                        row: Some(row),
+                    })
+                }
+            }
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
-                this.loading_chats.remove(&id);
+                this.loading_chats.remove(&key);
                 // A reset started while this read the conversation it is
                 // deleting: that one is not opened. Whoever resets opens the
                 // fresh one, or the kept one if the reset fails.
-                if expected.is_some()
+                if single
+                    && expected.is_some()
                     && (this.resetting(&id)
                         || this.roster.get(&id).map(|m| m.session_id) != Some(expected))
                 {
                     this.ensure_chat(&id, cx);
                     return;
                 }
-                let (summary, settings, delivered) = match result {
+                let loaded = match result {
                     Ok(value) => value,
                     Err(e) => {
+                        this.threads.fresh.remove(&key);
+                        if !single && e == threads::THREAD_GONE {
+                            // 7: its messages go to a new root thread (Threads) or the permanent
+                            // thread (Single) instead of failing on every dispatch.
+                            this.thread_gone(&id, &key, cx);
+                            return;
+                        }
                         this.error = Some(e);
                         this.changed(cx);
                         return;
                     }
                 };
-                if !this.roster.hidden_sessions.contains(&summary.id) {
-                    this.roster.hidden_sessions.push(summary.id);
-                }
-                let Some(mono) = this.roster.get_mut(&id) else {
-                    return;
-                };
-                mono.session_id = Some(summary.id);
-                mono.outbox.retain(|q| !delivered.contains(&q.id));
-                let mut mono = mono.clone();
-                mono.chief_rules = this.chief_enabled();
-                let view = cx.new(|cx| Conversation::new(summary, this.store.clone(), cx));
-                let root = this.root.clone();
-                let env = this
-                    .bridge
-                    .as_ref()
-                    .map(|b| b.environment(view.read(cx).summary.id))
-                    .unwrap_or_default();
-                view.update(cx, |view, cx| {
-                    view.configure_mono(mono, root, env, cx);
-                    if let Some(mut settings) = settings {
-                        // A new chat was saved without an account. Keep the one
-                        // Conversation::new chose (the project's choice, else the
-                        // provider's default account): install_transfer marks the
-                        // chat loaded, so load() would never apply it.
-                        if settings.account.id == monocode_core::accounts::DEFAULT {
-                            settings.account = view.settings.account.clone();
-                        }
-                        let config = view.settings.mono.take();
-                        let env = std::mem::take(&mut view.settings.environment);
-                        view.install_transfer(settings, None, cx);
-                        view.settings.mono = config;
-                        view.settings.environment = env;
-                    }
-                    view.load(cx);
-                });
-                // Pushed after `configure_mono`, so the chat draws emoji right away when
-                // the library finished loading first; otherwise the library's `Changed`
-                // follows it.
-                this.push_emoji(&id, &view, cx);
-                let source = id.clone();
-                this.observations.push(cx.subscribe(
-                    &view,
-                    move |this, _, _: &crate::conversation::CompactRequested, cx| {
-                        let _ = this.request_compact(&source, cx);
-                    },
-                ));
-                this.observations.push(cx.subscribe(
-                    &view,
-                    |_, _, transfer: &zptah_base::response_actions::Transfer, cx| {
-                        cx.emit(TransferRequested(transfer.clone()));
-                    },
-                ));
-                let source = id.clone();
-                this.observations.push(cx.subscribe(
-                    &view,
-                    move |this, _, event: &MonoSubmitted, cx| {
-                        this.enqueue(
-                            &source,
-                            event.text.clone(),
-                            event
-                                .attachments
-                                .iter()
-                                .map(|p| p.to_string_lossy().to_string())
-                                .collect(),
-                            false,
-                            cx,
-                        );
-                    },
-                ));
-                let source = id.clone();
-                this.observations.push(cx.subscribe(
-                    &view,
-                    move |this, _, _: &SessionChanged, cx| {
-                        this.chat_changed(&source, cx);
-                    },
-                ));
-                let source = id.clone();
-                this.observations.push(cx.subscribe(
-                    &view,
-                    move |this, _, resumed: &crate::conversation::UsageResumed, cx| {
-                        let automatic = resumed.automatic;
-                        let empty = this.roster.get(&source).is_none_or(|m| m.outbox.is_empty());
-                        if empty {
-                            this.enqueue(
-                                &source,
-                                "Continue from where you left off.".into(),
-                                Vec::new(),
-                                // Resumed by the app at the reset: not words the user wrote.
-                                automatic,
-                                cx,
-                            );
-                        } else {
-                            if let Some(mono) = this.roster.get_mut(&source) {
-                                for message in &mut mono.outbox {
-                                    message.error = None;
-                                }
-                            }
-                            this.save(cx);
-                            this.configure_chat(&source, cx);
-                        }
-                    },
-                ));
-                let source = id.clone();
-                this.observations
-                    .push(cx.observe(&view, move |this, _, cx| {
-                        if this.active.as_ref() == Some(&source) {
-                            cx.notify();
-                        }
-                        this.route_observed(&source, cx);
-                        this.dispatch(&source, cx);
-                    }));
-                let source = id.clone();
-                this.observations.push(cx.subscribe(
-                    &view,
-                    move |this, _, event: &crate::conversation::MonoQueueChanged, cx| {
-                        this.queue_changed(&source, &event.id, event.remove, cx)
-                    },
-                ));
-                let transcript = view.read(cx).transcript.clone();
-                let source = id.clone();
-                this.observations.push(cx.subscribe(
-                    &transcript,
-                    move |this, _, event: &crate::transcript::MonoResponseAction, cx| match event {
-                        crate::transcript::MonoResponseAction::Queue { id, remove } => {
-                            this.queue_changed(&source, id, *remove, cx)
-                        }
-                        crate::transcript::MonoResponseAction::Activity(turn) => {
-                            this.activity_turn = Some(*turn);
-                            this.show_overview(cx);
-                            this.wf_leave_page();
-                            this.route = None;
-                            this.overview_tab = OverviewTab::Activity;
-                            cx.notify();
-                        }
-                    },
-                ));
-                let source = id.clone();
-                this.observations.push(cx.subscribe(
-                    &transcript,
-                    move |this, _, event: &cards::CardAction, cx| {
-                        this.card_action(&source, &event.0, cx)
-                    },
-                ));
-                this.browser_approval_attach(&id, &view, cx);
-                this.chats.insert(id.clone(), view);
-                this.browser_approval_refresh(&id, true, cx);
-                // Settings may have opened before this chat existed: remember its model now.
-                if this.settings.is_some() && this.active.as_deref() == Some(&id) {
-                    this.note_settings_model(cx);
-                }
-                cx.emit(ChatOpened);
-                this.chief_sync_cards(cx);
-                if let Some(handle) = this.parent_window {
-                    let owner = cx.weak_entity();
-                    let id = id.clone();
-                    cx.defer(move |cx| {
-                        let _ = handle.update(cx, |_, window, cx| {
-                            let _ = owner.update(cx, |this, cx| {
-                                if this.active.as_deref() == Some(&id)
-                                    && this.settings_focus.is_focused(window)
-                                {
-                                    this.focus_active(window, cx);
-                                }
-                            });
-                        });
-                    });
-                }
-                this.save(cx);
-                this.dispatch(&id, cx);
+                this.finish_open_thread(&id, &key, single, loaded, cx);
             });
         })
         .detach();
     }
+    fn finish_open_thread(
+        &mut self,
+        id: &str,
+        key: &str,
+        single: bool,
+        loaded: threads::Loaded,
+        cx: &mut Context<Self>,
+    ) {
+        let threads::Loaded {
+            summary,
+            settings,
+            account,
+            delivered,
+            row,
+        } = loaded;
+        let session = summary.id;
+        let id = id.to_string();
+        let fresh = self.threads.fresh.remove(key);
+        // A session made now was seeded with the row as the load read it: a report that row
+        // already holds must not be posted again from the held posts.
+        if !single
+            && settings.is_some()
+            && let Some(row) = &row
+        {
+            self.drop_seeded_posts(&id, row);
+        }
+        if single && !self.roster.hidden_sessions.contains(&session) {
+            self.roster.hidden_sessions.push(session);
+        }
+        let Some(mono) = self.roster.get_mut(&id) else {
+            return;
+        };
+        if single {
+            mono.session_id = Some(session);
+        }
+        mono.outbox.retain(|q| !delivered.contains(&q.id));
+        // The clone's chat settings are used for its first session only.
+        let account_choice = if single {
+            (settings.is_some())
+                .then(|| mono.chat_defaults.take())
+                .flatten()
+                .and_then(|d| d.account)
+        } else {
+            // A thread's session starts on the account its composer or its Mono chose.
+            account
+        };
+        let seen = mono.seen_rows;
+        let thread_id = row.as_ref().map(|r| r.id.clone());
+        // A new thread stores its row with its session, and a report that got its session now
+        // points its row at it (5.1). Both go through the ordered writer.
+        if let Some(mut row) = row.clone().filter(|_| !single) {
+            if fresh.is_some() {
+                row.session_id = Some(session);
+                self.channel_insert(&row, cx);
+                self.push_thread_op(threads::ThreadOp::Insert(row.clone()));
+                let counts = self.threads.counts.entry(id.clone()).or_default();
+                threads::shift(counts, row.status, row.unread, true);
+                self.threads
+                    .meta
+                    .insert(session, threads::ThreadMeta::of_row(&row));
+            } else if row.session_id.is_none() {
+                self.push_thread_op(threads::ThreadOp::SetSession {
+                    thread: row.id.clone(),
+                    session,
+                });
+                // The session is made: the pick of its reply composer is not kept any more.
+                self.forget_reply_pick(&row.id, cx);
+            }
+        }
+        let mut live_row = row.clone();
+        if let Some(row) = live_row.as_mut() {
+            row.session_id = Some(session);
+        }
+        self.thread_attach(
+            session,
+            threads::LiveThread {
+                mono: id.clone(),
+                thread: thread_id.clone(),
+            },
+            live_row.as_ref().filter(|_| fresh.is_none()),
+            single.then_some(seen),
+            cx,
+        );
+        let context = self.thread_context(&id, session);
+        let kind = Kind::parse(&summary.provider);
+        let saved_store = self.store.clone();
+        let view = cx.new(|cx| Conversation::new(summary, self.store.clone(), cx));
+        // The account a clone's source used, when this machine still has it.
+        let account_profile = account_choice.and_then(|id| {
+            let center = crate::accounts::get(cx)?.read(cx);
+            (!single && id == monocode_core::accounts::DEFAULT || center.book.exists(kind?, &id))
+                .then(|| center.profile(&id))
+        });
+        let root = self.root.clone();
+        let env = self
+            .bridge
+            .as_ref()
+            .map(|b| b.environment(view.read(cx).summary.id))
+            .unwrap_or_default();
+        #[cfg(any(test, feature = "test-support"))]
+        let hold = self.hold_new_chats;
+        view.update(cx, |view, cx| {
+            #[cfg(any(test, feature = "test-support"))]
+            if hold {
+                view.test_hold_launches_running();
+            }
+            if let Some(mono) = context {
+                view.configure_mono(mono, root, env, cx);
+            }
+            // A Threads Mono's thread picks its account in its composer (the model picker).
+            view.set_account_row(!single, cx);
+            if let Some(mut settings) = settings {
+                // A new chat was saved without an account. Keep the one
+                // Conversation::new chose (the project's choice, else the
+                // provider's default account): install_transfer marks the
+                // chat loaded, so load() would never apply it.
+                if settings.account.id == monocode_core::accounts::DEFAULT {
+                    settings.account = view.settings.account.clone();
+                }
+                if let Some(profile) = account_profile {
+                    settings.account = profile;
+                    // `install_transfer` does not save: keep the clone's account.
+                    let (id, provider) = (view.summary.id, view.summary.provider.clone());
+                    if let Ok(db) = locked(&saved_store) {
+                        let _ = db.configure_agent(id, &provider, &settings);
+                    }
+                }
+                let config = view.settings.mono.take();
+                let env = std::mem::take(&mut view.settings.environment);
+                view.install_transfer(settings, None, cx);
+                view.settings.mono = config;
+                view.settings.environment = env;
+            }
+            view.load(cx);
+        });
+        // Pushed after `configure_mono`, so the chat draws emoji right away when
+        // the library finished loading first; otherwise the library's `Changed`
+        // follows it.
+        self.push_emoji(&id, &view, cx);
+        let mut subs = Vec::new();
+        let source = id.clone();
+        subs.push(
+            cx.subscribe(&view, move |this, _, event: &MonoSubmitted, cx| {
+                this.thread_submitted(session, &source, event, cx);
+            }),
+        );
+        subs.push(cx.subscribe(&view, move |this, _, _: &SessionChanged, cx| {
+            this.thread_changed(session, cx);
+        }));
+        let source = id.clone();
+        subs.push(cx.subscribe(
+            &view,
+            move |this, _, _: &crate::conversation::CompactRequested, cx| {
+                if single {
+                    // A Single Mono saves its checkpoint first, then compacts.
+                    let _ = this.request_compact(&source, cx);
+                } else if let Some(thread) = this
+                    .threads
+                    .live
+                    .get(&session)
+                    .and_then(|live| live.thread.clone())
+                {
+                    // A thread of a Threads Mono is compacted on its own (6.1).
+                    this.compact_thread(&thread, cx);
+                }
+            },
+        ));
+        subs.push(cx.subscribe(
+            &view,
+            |_, _, transfer: &zptah_base::response_actions::Transfer, cx| {
+                cx.emit(TransferRequested(transfer.clone()));
+            },
+        ));
+        let source = id.clone();
+        subs.push(cx.subscribe(
+            &view,
+            move |this, _, resumed: &crate::conversation::UsageResumed, cx| {
+                let automatic = resumed.automatic;
+                let thread = this
+                    .threads
+                    .live
+                    .get(&session)
+                    .and_then(|l| l.thread.clone());
+                let empty = this.roster.get(&source).is_none_or(|m| {
+                    !m.outbox
+                        .iter()
+                        .any(|q| threads::belongs(m, thread.as_deref(), q))
+                });
+                if empty {
+                    this.enqueue_in(
+                        &source,
+                        thread.filter(|_| this.is_threads(&source)),
+                        mono::new_id(),
+                        "Continue from where you left off.".into(),
+                        Vec::new(),
+                        // Resumed by the app at the reset: not words the user wrote.
+                        automatic,
+                        cx,
+                    );
+                } else {
+                    if let Some(mono) = this.roster.get_mut(&source) {
+                        // Only this thread's messages: another thread's failure waits for its own Retry.
+                        let own: Vec<bool> = mono
+                            .outbox
+                            .iter()
+                            .map(|q| threads::belongs(mono, thread.as_deref(), q))
+                            .collect();
+                        for (message, own) in mono.outbox.iter_mut().zip(own) {
+                            if own {
+                                message.error = None;
+                            }
+                        }
+                    }
+                    this.save(cx);
+                    this.configure_chat(&source, cx);
+                }
+            },
+        ));
+        let source = id.clone();
+        subs.push(cx.observe(&view, move |this, _, cx| {
+            if this.active.as_ref() == Some(&source) {
+                cx.notify();
+            }
+            this.route_observed_in(&source, session, cx);
+            this.dispatch_thread(&source, session, cx);
+        }));
+        let source = id.clone();
+        subs.push(cx.subscribe(
+            &view,
+            move |this, _, event: &crate::conversation::MonoQueueChanged, cx| {
+                this.queue_changed(&source, &event.id, event.remove, cx)
+            },
+        ));
+        let transcript = view.read(cx).transcript.clone();
+        let source = id.clone();
+        subs.push(cx.subscribe(
+            &transcript,
+            move |this, _, event: &crate::transcript::MonoResponseAction, cx| match event {
+                crate::transcript::MonoResponseAction::Queue { id, remove } => {
+                    this.queue_changed(&source, id, *remove, cx)
+                }
+                crate::transcript::MonoResponseAction::Activity(turn) => {
+                    this.activity_turn = Some(*turn);
+                    this.show_overview(cx);
+                    this.wf_leave_page();
+                    this.route = None;
+                    this.overview_tab = OverviewTab::Activity;
+                    cx.notify();
+                }
+                // The conversation opens its account list itself.
+                crate::transcript::MonoResponseAction::SwitchAccount => {}
+            },
+        ));
+        let source = id.clone();
+        subs.push(cx.subscribe(
+            &transcript,
+            move |this, _, event: &cards::CardAction, cx| {
+                this.card_action_in(&source, Some(session), &event.0, cx)
+            },
+        ));
+        subs.extend(self.browser_approval_attach(&id, session, &view, cx));
+        self.threads.subs.insert(session, subs);
+        self.chats.insert(session, view);
+        self.browser_approval_refresh(&id, true, cx);
+        // Settings may have opened before this chat existed: remember its model now.
+        if single && self.settings.is_some() && self.active.as_deref() == Some(&id) {
+            self.note_settings_model(cx);
+        }
+        cx.emit(ChatOpened);
+        self.chief_sync_cards(cx);
+        if let Some(handle) = self.parent_window {
+            let owner = cx.weak_entity();
+            let id = id.clone();
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    let _ = owner.update(cx, |this, cx| {
+                        if this.active.as_deref() == Some(&id)
+                            && this.settings_focus.is_focused(window)
+                        {
+                            this.focus_active(window, cx);
+                        }
+                    });
+                });
+            });
+        }
+        self.save(cx);
+        self.dispatch(&id, cx);
+    }
+    /// The Mono as a thread's chat sees it: the same Mono, with only the thread's own messages
+    /// in its queue and the Chief's rules when they apply.
+    fn thread_context(&self, id: &str, session: i64) -> Option<Mono> {
+        let live = self.threads.live.get(&session)?;
+        let mut mono = self.roster.get(id)?.clone();
+        mono.chief_rules = self.chief_enabled();
+        let thread = live.thread.clone();
+        let snapshot = mono.clone();
+        mono.outbox
+            .retain(|m| threads::belongs(&snapshot, thread.as_deref(), m));
+        Some(mono)
+    }
+    fn is_threads(&self, id: &str) -> bool {
+        self.roster
+            .get(id)
+            .is_some_and(|m| m.chat_type == ChatType::Threads)
+    }
+    /// A message typed in a thread's composer.
+    fn thread_submitted(
+        &mut self,
+        session: i64,
+        mono: &str,
+        event: &MonoSubmitted,
+        cx: &mut Context<Self>,
+    ) {
+        let thread = self
+            .threads
+            .live
+            .get(&session)
+            .and_then(|l| l.thread.clone())
+            .filter(|_| self.is_threads(mono));
+        let attachments = event
+            .attachments
+            .iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect();
+        self.enqueue_in(
+            mono,
+            thread,
+            mono::new_id(),
+            event.text.clone(),
+            attachments,
+            false,
+            cx,
+        );
+    }
+    /// A message from a Threads Mono's main composer: it starts a new thread (6).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn submit_main(
+        &mut self,
+        mono: &str,
+        text: String,
+        attachments: Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        self.enqueue(mono, text, attachments, false, cx)
+    }
     /// Retry clears a queued message's error; discard drops it.
     pub fn queue_changed(&mut self, source: &str, id: &str, remove: bool, cx: &mut Context<Self>) {
-        if let Some(mono) = self.roster.get_mut(source) {
-            if remove {
-                mono.outbox.retain(|m| m.id != id);
-                let inflight = self.inflight.get(source).map(|m| m.id.as_str());
-                mono::peers::forget_discarded(mono, inflight);
-            } else if let Some(message) = mono.outbox.iter_mut().find(|m| m.id == id) {
-                message.error = None;
+        if self.roster.get(source).is_some() {
+            let inflight = self.mono_inflight(source).map(|m| m.id.clone());
+            if let Some(mono) = self.roster.get_mut(source) {
+                if remove {
+                    mono.outbox.retain(|m| m.id != id);
+                    mono::peers::forget_discarded(mono, inflight.as_deref());
+                } else if let Some(message) = mono.outbox.iter_mut().find(|m| m.id == id) {
+                    message.error = None;
+                }
             }
         }
         if remove {
@@ -1533,10 +2062,11 @@ impl Monos {
                 let _ = owner.mono_track_sessions(launches, cx);
             });
         }
-        if let (Some(mut mono), Some(view)) =
-            (self.roster.get(id).cloned(), self.chats.get(id).cloned())
-        {
-            mono.chief_rules = self.chief_enabled();
+        // Every loaded thread of the Mono gets the Mono, with its own messages in the queue.
+        for (session, view) in self.views_of(id) {
+            let Some(mono) = self.thread_context(id, session) else {
+                continue;
+            };
             let env = self
                 .bridge
                 .as_ref()
@@ -1559,6 +2089,19 @@ impl Monos {
         outcome: mono::peers::Outcome,
         cx: &mut Context<Self>,
     ) {
+        let view = self.single_chat(id).cloned();
+        self.peer_turn_finished_in(id, view, sent, requeued, outcome, cx);
+    }
+    /// [`Self::peer_turn_finished`] for the thread whose view ran the turn.
+    fn peer_turn_finished_in(
+        &mut self,
+        id: &str,
+        view: Option<Entity<Conversation>>,
+        sent: &str,
+        requeued: Option<&str>,
+        outcome: mono::peers::Outcome,
+        cx: &mut Context<Self>,
+    ) {
         // Most turns were not started by a peer message: nothing to route, nothing to compute.
         let is_peer = self
             .roster
@@ -1567,20 +2110,19 @@ impl Monos {
         if !is_peer {
             return;
         }
-        let reply = self
-            .chats
-            .get(id)
+        let reply = view
             .map(|v| monocode_core::response::final_reply(v.read(cx).mono_rows(cx)))
             .unwrap_or_default();
         let routed =
             mono::peers::turn_finished(&mut self.roster, id, sent, requeued, &reply, outcome);
-        if let Some((to, text, depth)) = routed {
-            self.enqueue_peer(id, &to, text, depth, false, cx);
+        if let Some((to, text, depth, thread)) = routed {
+            self.enqueue_peer(id, &to, text, depth, false, PeerRoute::Reply { thread }, cx);
         } else {
             self.save(cx);
         }
     }
     /// Queues a message from another Mono in `to`'s chat and remembers it for the reply.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn enqueue_peer(
         &mut self,
         from: &str,
@@ -1588,15 +2130,40 @@ impl Monos {
         text: String,
         depth: u8,
         notify_on_reply: bool,
+        route: PeerRoute,
         cx: &mut Context<Self>,
     ) -> Option<String> {
-        let mono = self.roster.get_mut(to)?;
+        self.roster.get(to)?;
         let message_id = mono::new_id();
+        // Where it lands: a Single Mono's permanent thread; for a Threads Mono a new root thread
+        // named after the sender, or the sender's own thread for a reply (7).
+        let (event, reply_thread) = match route {
+            PeerRoute::New { reply_thread } => (
+                RouteEvent::Peer {
+                    sender_name: self
+                        .roster
+                        .get(from)
+                        .map_or_else(|| "Mono".into(), |m| m.label()),
+                },
+                reply_thread,
+            ),
+            PeerRoute::Reply { thread } => (
+                RouteEvent::PeerReply {
+                    reply_thread: thread,
+                },
+                None,
+            ),
+        };
+        let thread = self.route_event(to, event, &text, cx)?;
+        self.thread_routed(to, thread.as_deref(), cx);
+        let mono = self.roster.get_mut(to)?;
         mono.peer_inbox.push(mono::peers::PeerMessage {
             message_id: message_id.clone(),
             from: from.to_owned(),
             depth,
             notify_on_reply,
+            reply_thread,
+            target_thread: thread.clone(),
         });
         mono.outbox.push(Message {
             id: message_id.clone(),
@@ -1605,6 +2172,7 @@ impl Monos {
             internal: true,
             error: None,
             attachments: Vec::new(),
+            thread,
         });
         self.save(cx);
         self.configure_chat(to, cx);
@@ -1633,33 +2201,71 @@ impl Monos {
         internal: bool,
         cx: &mut Context<Self>,
     ) -> Option<String> {
-        if let Some(mono) = self.roster.get_mut(id) {
-            mono.outbox.push(Message {
-                id: message_id.clone(),
-                text,
-                sent_at: Some(monocode_core::time::now_ms()),
-                internal,
-                error: None,
-                attachments,
-            });
-            self.save(cx);
-            self.configure_chat(id, cx);
-            self.dispatch(id, cx);
-            return Some(message_id);
-        }
-        None
+        let event = if internal {
+            RouteEvent::Completion { thread: None }
+        } else {
+            RouteEvent::UserMain
+        };
+        // The message carries no thread: a Single Mono's goes to its permanent thread; a Threads
+        // Mono's starts a new one (6, 7).
+        self.enqueue_event(id, event, message_id, text, attachments, internal, cx)
     }
-    /// Moves the failures the chat has recorded into the outbox (each failed message keeps its
-    /// error and holds the later ones back). They are taken from the chat, so applying them
-    /// here and again in `dispatch` never doubles them. Whether the outbox changed; the caller
-    /// saves.
+    /// Queues a message for the thread `event` resolves to (7): the permanent thread for a Single
+    /// Mono, the section 7 target for a Threads Mono. A routed internal message marks its thread
+    /// unread.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn enqueue_event(
+        &mut self,
+        id: &str,
+        event: RouteEvent,
+        message_id: String,
+        text: String,
+        attachments: Vec<String>,
+        internal: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let thread = self.route_event(id, event, &text, cx)?;
+        if internal {
+            self.thread_routed(id, thread.as_deref(), cx);
+        }
+        self.enqueue_in(id, thread, message_id, text, attachments, internal, cx)
+    }
+    /// Queues a message for one thread of the Mono (`None`: a Single Mono's permanent thread).
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_in(
+        &mut self,
+        id: &str,
+        thread: Option<String>,
+        message_id: String,
+        text: String,
+        attachments: Vec<String>,
+        internal: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let mono = self.roster.get_mut(id)?;
+        mono.outbox.push(Message {
+            id: message_id.clone(),
+            text,
+            sent_at: Some(monocode_core::time::now_ms()),
+            internal,
+            error: None,
+            attachments,
+            thread,
+        });
+        self.save(cx);
+        self.configure_chat(id, cx);
+        self.dispatch(id, cx);
+        Some(message_id)
+    }
+    /// Moves the failures the chats have recorded into the outbox (each failed message keeps its
+    /// error and holds the later ones of its thread back). They are taken from the chat, so
+    /// applying them here and again in `dispatch` never doubles them. Whether the outbox
+    /// changed; the caller saves.
     fn apply_failures(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
-        let failures = self
-            .chats
-            .get(id)
-            .cloned()
-            .map(|view| view.update(cx, |view, _| view.mono_take_failures()))
-            .unwrap_or_default();
+        let mut failures = Vec::new();
+        for (_, view) in self.views_of(id) {
+            failures.extend(view.update(cx, |view, _| view.mono_take_failures()));
+        }
         let mut changed = false;
         let mut refused = Vec::new();
         if let Some(mono) = self.roster.get_mut(id) {
@@ -1680,10 +2286,22 @@ impl Monos {
         }
         changed
     }
+    /// Sends what waits in each of the Mono's threads, loading the threads that have work.
     pub fn dispatch(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.ensure_threads_for_outbox(id, cx);
+        for (session, _) in self.views_of(id) {
+            self.dispatch_thread(id, session, cx);
+        }
+    }
+    /// `dispatch` for one thread: its own `next_message`, `inflight` and busy state (6).
+    pub fn dispatch_thread(&mut self, id: &str, session: i64, cx: &mut Context<Self>) {
+        let Some(live) = self.threads.live.get(&session).cloned() else {
+            return;
+        };
+        let thread = live.thread.clone();
         let delivered = self
             .chats
-            .get(id)
+            .get(&session)
             .map(|v| v.read(cx).mono_delivered().clone())
             .unwrap_or_default();
         let mut changed = false;
@@ -1703,12 +2321,17 @@ impl Monos {
         if self.resetting(id) {
             return;
         }
-
-        if let Some(view) = self
-            .chats
+        // Reports are posted into a Single Mono's permanent thread (7); a Threads Mono turns
+        // them into threads of their own, which never use these lists.
+        let permanent = self
+            .roster
             .get(id)
-            .cloned()
-            .filter(|v| !self.failed_reports.contains(id) && v.read(cx).ready_for_external(cx))
+            .is_some_and(|m| m.chat_type == ChatType::Single && m.session_id == Some(session));
+        if permanent
+            && let Some(view) =
+                self.chats.get(&session).cloned().filter(|v| {
+                    !self.reports_blocked(id, session) && v.read(cx).ready_for_external(cx)
+                })
         {
             let quiet = self
                 .roster
@@ -1739,7 +2362,7 @@ impl Monos {
             if !reports.is_empty() {
                 let mut failed = Vec::new();
                 for report in reports {
-                    if self.failed_reports.contains(id) {
+                    if self.reports_blocked(id, session) {
                         failed.push(report);
                         continue;
                     }
@@ -1758,7 +2381,7 @@ impl Monos {
                     });
                     if let Err(error) = view.update(cx, |v, cx| v.mono_post(role, text, cx)) {
                         self.error = Some(error);
-                        self.report_failed(id);
+                        self.report_failed_thread(session);
                         failed.push(report);
                     } else if let Some(body) = body {
                         let session = view.read(cx).summary.id;
@@ -1771,7 +2394,29 @@ impl Monos {
                 self.save(cx);
             }
         }
-        let Some(view) = self.chats.get(id).cloned() else {
+        // A Threads Mono's cards and quiet results wait for their thread to be idle.
+        if let Some(thread) = thread.as_deref()
+            && !permanent
+            && self.has_held(thread)
+            && let Some(view) = self
+                .chats
+                .get(&session)
+                .cloned()
+                .filter(|v| v.read(cx).ready_for_external(cx))
+        {
+            let mut kept = Vec::new();
+            for post in self.take_held(thread) {
+                if view
+                    .update(cx, |v, cx| v.mono_post(&post.role, post.text.clone(), cx))
+                    .is_err()
+                {
+                    kept.push(post);
+                }
+            }
+            self.restore_held(id, kept);
+            self.save(cx);
+        }
+        let Some(view) = self.chats.get(&session).cloned() else {
             return;
         };
         let busy = view.read(cx).busy;
@@ -1785,65 +2430,88 @@ impl Monos {
                 );
             }
         }
-        let Some(message) = self.next_message(id, busy) else {
+        let Some(message) = self.next_thread_message(id, thread.as_deref(), busy) else {
             return;
         };
         if view.update(cx, |v, cx| v.mono_dispatch(&message, cx)) && !busy {
-            self.inflight.insert(id.into(), message);
+            self.inflight.insert(session, message);
+            // The next turn starts: the last one's failure no longer shows.
+            if let Some(meta) = self.threads.meta.get_mut(&session) {
+                meta.failed = false;
+            }
+            self.thread_observe(session, None, cx);
+            self.flush_thread_ops(cx);
         }
     }
-    /// The message `dispatch` sends next.
+    /// The message `dispatch` sends next for a thread (`None`: a Single Mono's permanent one).
     pub fn next_message(&self, id: &str, busy: bool) -> Option<Message> {
+        let thread = self.single_thread_id(id);
+        self.next_thread_message(id, thread.as_deref(), busy)
+    }
+    pub fn next_thread_message(
+        &self,
+        id: &str,
+        thread: Option<&str>,
+        busy: bool,
+    ) -> Option<Message> {
         self.roster
             .get(id)
             .and_then(|m| {
                 // A failed report waits for Retry or Discard without holding
                 // back the user's messages; a failed user message still does.
                 m.outbox.iter().find(|message| {
-                    (!busy || !message.internal) && !(message.internal && message.error.is_some())
+                    threads::belongs(m, thread, message)
+                        && (!busy || !message.internal)
+                        && !(message.internal && message.error.is_some())
                 })
             })
             .cloned()
             .filter(|m| m.error.is_none() && self.persisted_messages.contains(&m.id))
     }
+    /// A Mono's chats changed (every loaded thread of it is looked at).
     pub fn chat_changed(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(view) = self.chats.get(id) else {
+        for (session, _) in self.views_of(id) {
+            self.thread_changed(session, cx);
+        }
+    }
+    /// One thread's view changed: its turn ended or its rows moved (6).
+    pub fn thread_changed(&mut self, session: i64, cx: &mut Context<Self>) {
+        let Some(live) = self.threads.live.get(&session).cloned() else {
             return;
         };
+        let id = live.mono.as_str();
+        let Some(view) = self.chats.get(&session) else {
+            return;
+        };
+        let thread_view = view.clone();
         // The Mono's turn on a command the owner confirmed in the Chief is not the owner's own
         // turn: nothing notifies about it.
-        let relay = self.chief_relay_of(id);
+        let relay = self.chief_relay_of_session(id, session);
         let view = view.read(cx);
-        let row_count = view.mono_rows(cx).len();
         let finished = !view.busy;
-        let completion =
-            (finished && self.inflight.contains_key(id) && relay.is_none()).then(|| {
-                NotificationFinished {
-                    summary: view.summary.clone(),
-                    body: view.notification_reply_text(cx),
-                    habit: false,
-                    was_cancelled: view.notification_was_cancelled(),
-                }
+        let completion = (finished && self.inflight.contains_key(&session) && relay.is_none())
+            .then(|| NotificationFinished {
+                summary: view.summary.clone(),
+                body: view.notification_reply_text(cx),
+                habit: false,
+                was_cancelled: view.notification_was_cancelled(),
             });
         cx.emit(NotificationChanged);
         if let Some(completion) = completion {
             cx.emit(completion);
         }
-        if self.active.as_deref() == Some(id)
-            && let Some(mono) = self.roster.get_mut(id)
-        {
-            mono.seen_rows = row_count;
-        }
+        let mut turn_failed = None;
         if finished {
-            if let Some(mut sent) = self.inflight.remove(id) {
-                let (ok, status) = self.chats[id].read(cx).external_outcome(cx);
+            if let Some(mut sent) = self.inflight.remove(&session) {
+                let (ok, status) = thread_view.read(cx).external_outcome(cx);
                 let sent_id = sent.id.clone();
                 let stopped = status.starts_with("Stopped");
                 let mut requeued = None;
                 if let Some(proposal) = &relay {
-                    let reply = self.chats[id].read(cx).chief_final_reply(cx);
+                    let reply = thread_view.read(cx).chief_final_reply(cx);
                     self.chief_relay_ended(proposal, ok, &status, &reply, cx);
                 }
+                turn_failed = Some(!ok && !stopped);
                 if !ok && !stopped {
                     if let Some(mono) = self.roster.get_mut(id) {
                         if let Some(queued) = mono.outbox.iter_mut().find(|m| m.id == sent.id) {
@@ -1864,17 +2532,30 @@ impl Monos {
                     (false, true) => mono::peers::Outcome::Stopped,
                     (false, false) => mono::peers::Outcome::Failed,
                 };
-                self.peer_turn_finished(id, &sent_id, requeued.as_deref(), outcome, cx);
+                self.peer_turn_finished_in(
+                    id,
+                    Some(thread_view.clone()),
+                    &sent_id,
+                    requeued.as_deref(),
+                    outcome,
+                    cx,
+                );
             }
             self.check_completions(cx);
             self.reload_files(id, cx);
             self.ask_for_checkpoint(id, cx);
         }
-        self.dispatch(id, cx);
+        self.thread_observe(session, turn_failed, cx);
+        self.dispatch_thread(id, session, cx);
+        self.flush_thread_ops(cx);
         if finished {
-            // After `dispatch`, which drops the delivered checkpoint request from the outbox.
-            self.compact_finished(id, cx);
-            self.run_pending_compact(id, false, cx);
+            // After `dispatch_thread`, which drops the delivered checkpoint request from the
+            // outbox. Only a Single Mono's permanent thread has a checkpoint and Compact now.
+            if self.single_session(id) == Some(session) {
+                self.compact_finished(id, cx);
+                self.run_pending_compact(id, false, cx);
+            }
+            self.unload_if_idle(session, cx);
         }
         self.changed(cx);
     }
@@ -1888,6 +2569,9 @@ impl Monos {
             self.save_open_file(cx);
             self.pause_changes(cx);
             self.route = None;
+            // A thread page and its "Back to thread" belong to the Mono they were opened in.
+            self.thread_ui.page = None;
+            self.thread_ui.back_to_thread = None;
             self.details.update(cx, |details, cx| details.reset(cx));
             self.fields.retain(|k, _| k.starts_with("file:"));
             self.files = None;
@@ -1902,11 +2586,8 @@ impl Monos {
         self.reload_files(id, cx);
         cx.emit(TabOpened(id.into()));
         self.focus_active(window, cx);
-        if let Some(view) = self.chats.get(id) {
-            let count = view.read(cx).mono_rows(cx).len();
-            if let Some(mono) = self.roster.get_mut(id) {
-                mono.seen_rows = count;
-            }
+        if let Some(session) = self.single_chat(id).map(|v| v.read(cx).summary.id) {
+            self.thread_seen(session, cx);
         }
         self.save(cx);
     }
@@ -1929,6 +2610,15 @@ impl Monos {
             self.picker = None;
             self.save(cx);
         }
+    }
+    /// Escape on the thread page of the Mono view closes it (10.3). The settings modal and the
+    /// other overlays take the key first (`dismiss_settings`).
+    pub fn dismiss_thread(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.settings.is_some() || self.open_thread_id().is_none() {
+            return false;
+        }
+        self.close_thread_page(cx);
+        true
     }
     pub fn dismiss_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.picker.take().is_some() || self.menu.take().is_some() {
@@ -1970,9 +2660,23 @@ impl Monos {
         true
     }
     pub fn create(&mut self, projects: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let id = self.roster.create(projects).id.clone();
+        self.create_typed(projects, self.prefs.mono_new_chat_type, window, cx);
+    }
+    /// `create` with the Mono's chat type, fixed from now on (V1).
+    pub fn create_typed(
+        &mut self,
+        projects: Vec<String>,
+        chat_type: ChatType,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.roster.create_with(projects, chat_type).id.clone();
+        self.show_new(&id, window, cx);
+    }
+    /// A Mono just added to the roster: save, open it on its General settings.
+    fn show_new(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.save(cx);
-        self.open(&id, window, cx);
+        self.open(id, window, cx);
         self.settings = Some(SettingsSection::General);
         self.note_settings_model(cx);
         window.focus(&self.settings_focus, cx);
@@ -2130,38 +2834,18 @@ impl Monos {
             })
             .children(roster.into_iter().enumerate().map(|(index, mono)| {
                 let active = self.active.as_deref() == Some(&mono.id);
-                let state = self
-                    .chats
-                    .get(&mono.id)
-                    .map(|v| v.read(cx).mono_status())
-                    .unwrap_or("idle");
-                let unread = self
-                    .chats
-                    .get(&mono.id)
-                    .map(|v| {
-                        v.read(cx)
-                            .mono_rows(cx)
-                            .iter()
-                            .skip(mono.seen_rows)
-                            .filter(|r| {
-                                r.role == "assistant" && r.first && !r.text.trim().is_empty()
-                            })
-                            .count()
-                    })
-                    .unwrap_or(0);
-                // Like MonoRailSection, an open Mono has already been seen.
-                // Activity belongs on the mascot, rather than an idle dot at
-                // the end of every row.
-                let unread = if active { 0 } else { unread };
-                let label = if unread == 0 {
-                    format!("{}, {state}", mono.label())
-                } else {
-                    format!(
-                        "{}, {state}, {unread} new {}",
-                        mono.label(),
-                        if unread == 1 { "reply" } else { "replies" }
-                    )
-                };
+                // One summary for both chat types (V3): a Single Mono's is its permanent
+                // thread's, with today's numbers; a Threads Mono's comes from its counts.
+                // Like MonoRailSection, an open Single Mono has already been seen. Activity
+                // belongs on the mascot, rather than an idle dot at the end of every row.
+                let summary = self.mono_summary(&mono, cx);
+                let (state, unread) = (summary.state, summary.unread);
+                let threads_mono = mono.chat_type == ChatType::Threads;
+                let (running, needs_input) = (summary.running, summary.needs_input > 0);
+                // One marker by priority waiting > failed > limit > unread (10.5): a thread
+                // stopped by a usage limit is not a question.
+                let attention = summary.attention;
+                let label = rail_label(&mono.label(), state, unread, attention, threads_mono);
                 let id = mono.id.clone();
                 let options = id.clone();
                 let context = id.clone();
@@ -2228,45 +2912,97 @@ impl Monos {
                                 .child(mono.label()),
                         )
                     })
-                    .when(unread > 0 && !compact, |d| {
+                    .when(threads_mono && !compact && running > 0, |d| {
                         d.child(
                             div()
-                                .absolute()
-                                .right_1()
-                                .top(px(4.))
-                                .size(px(24.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .group_hover("mono-rail-row", |s| s.invisible())
-                                .child(
-                                    div()
-                                        .debug_selector({
-                                            let id = mono.id.clone();
-                                            move || format!("mono-rail-unread-{id}")
-                                        })
-                                        .when(!original, |d| d.size(px(6.)))
-                                        .when(original, |d| {
-                                            d.h(px(16.))
-                                                .min_w(px(16.))
-                                                .px_1()
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .text_size(px(10.))
-                                                .font_weight(gpui::FontWeight::MEDIUM)
-                                                .text_color(rgb(0xffffff))
-                                                .child(if unread > 99 {
-                                                    "99+".into()
-                                                } else {
-                                                    unread.to_string()
-                                                })
-                                        })
-                                        .rounded_full()
-                                        .bg(accent_color()),
-                                ),
+                                .debug_selector({
+                                    let id = mono.id.clone();
+                                    move || format!("mono-rail-running-{id}")
+                                })
+                                .flex_shrink_0()
+                                .text_size(px(11.))
+                                .text_color(rgb(mono.color))
+                                .child(format!("{running} running")),
                         )
                     })
+                    .when(threads_mono && !compact && needs_input, |d| {
+                        d.child(
+                            div()
+                                .debug_selector({
+                                    let id = mono.id.clone();
+                                    move || format!("mono-rail-needs-input-{id}")
+                                })
+                                .flex_shrink_0()
+                                .size(px(8.))
+                                .rounded_full()
+                                .bg(accent_color()),
+                        )
+                    })
+                    .when(
+                        threads_mono && !compact && (attention == "failed" || attention == "limit"),
+                        |d| {
+                            d.child(
+                                div()
+                                    .debug_selector({
+                                        let id = mono.id.clone();
+                                        move || format!("mono-rail-{attention}-{id}")
+                                    })
+                                    .flex_shrink_0()
+                                    .size(px(8.))
+                                    .rounded_full()
+                                    .bg(if attention == "failed" {
+                                        danger_color()
+                                    } else {
+                                        warning_color()
+                                    }),
+                            )
+                        },
+                    )
+                    .when(
+                        unread > 0
+                            && !compact
+                            && !(threads_mono
+                                && matches!(attention, "waiting" | "failed" | "limit")),
+                        |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .right_1()
+                                    .top(px(4.))
+                                    .size(px(24.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .group_hover("mono-rail-row", |s| s.invisible())
+                                    .child(
+                                        div()
+                                            .debug_selector({
+                                                let id = mono.id.clone();
+                                                move || format!("mono-rail-unread-{id}")
+                                            })
+                                            .when(!original, |d| d.size(px(6.)))
+                                            .when(original, |d| {
+                                                d.h(px(16.))
+                                                    .min_w(px(16.))
+                                                    .px_1()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .text_size(px(10.))
+                                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                                    .text_color(rgb(0xffffff))
+                                                    .child(if unread > 99 {
+                                                        "99+".into()
+                                                    } else {
+                                                        unread.to_string()
+                                                    })
+                                            })
+                                            .rounded_full()
+                                            .bg(accent_color()),
+                                    ),
+                            )
+                        },
+                    )
                     .when(!compact, |d| {
                         d.child(
                             div()
@@ -2318,6 +3054,7 @@ impl Monos {
             .when(self.current().is_none(), |d| {
                 d.children(self.options_surface(cx))
                     .children(self.background_modal())
+                    .children(self.clone_modal(None, cx))
             })
             .into_any_element()
     }
@@ -2494,6 +3231,20 @@ impl gpui::Render for Monos {
             return div().into_any_element();
         };
         self.ensure_changes_summary(&mono, cx);
+        if self
+            .roster
+            .monos
+            .iter()
+            .any(|m| m.chat_type == ChatType::Threads)
+        {
+            let this = cx.entity();
+            cx.defer(move |cx| {
+                this.update(cx, |this, cx| {
+                    this.apply_pending_thread_route(cx);
+                    this.sync_shown_threads(cx);
+                })
+            });
+        }
         let bg = self
             .backgrounds
             .entry(mono.id.clone())
@@ -2541,7 +3292,14 @@ impl gpui::Render for Monos {
                             .map(|view| view.update(cx, |v, cx| v.mono_attention(window, cx))),
                     )
                     .map(|d| {
-                        if self.floating_shows(&mono.id, cx) {
+                        if mono.chat_type == ChatType::Threads {
+                            d.child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .child(self.channel_panel(&mono.id, cx)),
+                            )
+                        } else if self.floating_shows(&mono.id, cx) {
                             d.child(self.floating_placeholder(&mono, cx))
                         } else if let Some(chat) = self.chat() {
                             d.child(div().flex_1().min_h_0().child(chat))
@@ -2553,6 +3311,7 @@ impl gpui::Render for Monos {
             )
             .children(self.settings_modal(&mono, window, cx))
             .children(self.reset_modal(window, cx))
+            .children(self.clone_modal(Some(window), cx))
             .children(self.emoji_select_popover(cx))
             .children(self.browser_select_popover(cx))
             .children(self.picker_surface(cx))
@@ -2589,4 +3348,36 @@ pub fn report_error(status_and_text: &str) -> String {
         .find(|line| !line.is_empty())
         .unwrap_or_default()
         .to_string()
+}
+
+#[cfg(test)]
+mod rail_label_tests {
+    use super::rail_label;
+
+    #[test]
+    fn a_single_monos_label_never_names_a_limit_or_failure() {
+        assert_eq!(rail_label("Mira", "idle", 0, "limit", false), "Mira, idle");
+        assert_eq!(rail_label("Mira", "idle", 0, "failed", false), "Mira, idle");
+        assert_eq!(
+            rail_label("Mira", "idle", 2, "failed", false),
+            "Mira, idle, 2 new replies"
+        );
+        assert_eq!(
+            rail_label("Mira", "idle", 1, "unread", false),
+            "Mira, idle, 1 new reply"
+        );
+    }
+
+    #[test]
+    fn a_threads_monos_label_names_a_limit_or_failure() {
+        assert_eq!(
+            rail_label("Mira", "idle", 0, "limit", true),
+            "Mira, idle, limit"
+        );
+        assert_eq!(
+            rail_label("Mira", "idle", 3, "failed", true),
+            "Mira, idle, failed"
+        );
+        assert_eq!(rail_label("Mira", "idle", 0, "", true), "Mira, idle");
+    }
 }

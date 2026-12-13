@@ -49,7 +49,7 @@ pub(super) fn launched(
 ) -> (i64, Receiver<Control>) {
     // The reports queue in the Mono's chat without starting a provider.
     s.manager.update(cx, |m, cx| {
-        m.chats[&s.id].update(cx, |chat, _| {
+        m.open_chat(&s.id).unwrap().update(cx, |chat, _| {
             chat.settings.usage_limit = Some(Default::default());
         });
     });
@@ -269,7 +269,7 @@ fn only_sessions_this_mono_started_and_only_from_its_chat(cx: &mut TestAppContex
     let (id, controls) = launched(&s, "start", cx);
     ask(&s, id, question("q"), cx);
     s.manager.update(cx, |m, cx| {
-        m.chats[&s.id].update(cx, |chat, _| {
+        m.open_chat(&s.id).unwrap().update(cx, |chat, _| {
             chat.settings.usage_limit = Some(Default::default());
         });
         m.start_heartbeat(&s.id, "Check for follow-ups".into(), cx);

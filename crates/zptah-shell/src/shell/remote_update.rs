@@ -260,7 +260,7 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             let checked = work.await;
             let current = backend.current();
-            let decided = this.update(cx, |_, cx| -> Result<Reply, String> {
+            let decided = this.update(cx, |shell, cx| -> Result<Reply, String> {
                 match request.mode {
                     Mode::Check => {
                         let state = cx.default_global::<State>();
@@ -311,6 +311,15 @@ impl Shell {
                             requester: origin.name().into(),
                             chat: match &origin {
                                 Origin::Mono { id, .. } => Some(id.clone()),
+                                Origin::Device { .. } => None,
+                            },
+                            // The thread of a Threads Mono that asked: the result lands there.
+                            thread: match &origin {
+                                Origin::Mono { session, .. } => shell
+                                    .monos
+                                    .as_ref()
+                                    .and_then(|monos| monos.read(cx).thread_of_session(*session))
+                                    .and_then(|live| live.thread),
                                 Origin::Device { .. } => None,
                             },
                             requested_at: monocode_core::time::now_ms(),
@@ -459,7 +468,7 @@ impl Shell {
         let text = outcome.message(pending);
         if let (Some(chat), Some(monos)) = (&pending.chat, self.monos.clone()) {
             monos.update(cx, |monos: &mut Monos, cx| {
-                monos.post_update_result(chat, &text, cx)
+                monos.post_update_result(chat, pending.thread.as_deref(), &text, cx)
             });
         }
         self.remote_update_notice(&text, cx);

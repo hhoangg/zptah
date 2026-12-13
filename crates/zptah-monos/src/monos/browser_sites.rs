@@ -165,7 +165,11 @@ impl Monos {
         let text = locked(&self.store)
             .ok()
             .and_then(|s| s.setting(GLOBAL_KEY).ok().flatten());
-        rules::set_global_rules(text.map(|t| SiteRules::parse(&t)).unwrap_or_default());
+        // Nothing saved: the rules are still the defaults, so there is nothing to load (and a
+        // Mono made while tests share the process must not reset what another one set).
+        if let Some(text) = text {
+            rules::set_global_rules(SiteRules::parse(&text));
+        }
     }
 
     /// The rules a page edits: the global ones, or this Mono's.

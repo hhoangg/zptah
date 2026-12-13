@@ -146,6 +146,7 @@ fn roster_with_launches() -> Roster {
             each: false,
             visible: false,
             origin: None,
+            thread: None,
         }],
         ..Default::default()
     });

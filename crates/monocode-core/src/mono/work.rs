@@ -395,6 +395,7 @@ mod tests {
             each: false,
             visible,
             origin: None,
+            thread: None,
         };
         let mut mono = super::super::Mono::default();
         mono.launches.push(launch(true));

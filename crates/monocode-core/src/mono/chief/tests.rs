@@ -16,6 +16,7 @@ fn launch(session_id: i64, dismissed: bool, completed: bool) -> Launch {
         each: false,
         visible: false,
         origin: None,
+        thread: None,
     }
 }
 

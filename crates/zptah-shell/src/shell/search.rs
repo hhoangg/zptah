@@ -339,13 +339,18 @@ impl Shell {
             self.open(id, window, cx);
             return;
         }
-        if let Some(monos) = &self.monos
-            && let Some(view) = monos.update(cx, |m, cx| m.open_search_session(id, window, cx))
-        {
-            if let Some((row, query)) = jump {
-                view.update(cx, |v, cx| v.reveal_search(row, query, cx));
+        if let Some(monos) = &self.monos {
+            let row = jump.as_ref().map(|(row, _)| *row);
+            let opened = monos.update(cx, |m, cx| m.open_search_session(id, row, window, cx));
+            if opened.is_known() {
+                // An unloaded thread opens through its page, which scrolls to the row.
+                if let Some(view) = opened.view()
+                    && let Some((row, query)) = jump
+                {
+                    view.update(cx, |v, cx| v.reveal_search(row, query, cx));
+                }
+                return;
             }
-            return;
         }
         let store = self.store.clone();
         let revision = self.navigation_revision;

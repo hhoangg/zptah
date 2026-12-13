@@ -140,6 +140,9 @@ pub(super) fn has_table(conn: &Connection, table: &str) -> Result<bool, String> 
         |r| r.get(0),
     ))
 }
+/// What `persisted_session_id` says for a session the shared store does not know any more: the
+/// only error of it that is about the session, not about the store.
+pub(super) const SESSION_GONE: &str = "Session no longer exists";
 /// Clock slack between a prompt's send time and its run's start.
 const START_SLACK_MS: u64 = 1_000;
 /// A prompt's run start. No run starts before its prompt was sent: an earlier
@@ -481,7 +484,7 @@ impl Store {
                 .borrow()
                 .get(&id)
                 .cloned()
-                .ok_or_else(|| "Session no longer exists".into())
+                .ok_or_else(|| SESSION_GONE.into())
         } else {
             Ok(id.to_string())
         }
@@ -1868,7 +1871,14 @@ impl Store {
                         if cancel.load(Ordering::Acquire) {
                             return Ok((Vec::new(), false));
                         }
-                        hits.extend(crate::search::titles(&summaries, query));
+                        // Only a composer's hidden draft (hidden, no message) has no title to find.
+                        let hidden = self.shared_sidebar_hidden()?;
+                        let titled = summaries
+                            .iter()
+                            .filter(|s| s.has_messages || !hidden.contains(&s.id))
+                            .cloned()
+                            .collect::<Vec<_>>();
+                        hits.extend(crate::search::titles(&titled, query));
                         return Ok((hits, truncated));
                     }
                     // A cancelled search interrupts the index connection too; any other

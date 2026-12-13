@@ -13,12 +13,14 @@ fn fake_run(s: &Setup, habit: &str, cx: &mut TestAppContext) -> i64 {
         .id;
     cx.update(|cx| {
         s.manager.update(cx, |m, _| {
-            let view = m.chats.get(&s.id).unwrap().clone();
+            let view = m.open_chat(&s.id).unwrap();
             m.running.insert(
                 run,
                 RunningHabit {
                     mono: s.id.clone(),
                     habit: habit.into(),
+                    name: habit.into(),
+                    schedule: None,
                     view,
                     started: now_ms(),
                     launched: now_ms(),
@@ -73,7 +75,7 @@ fn habit_of(s: &Setup, id: &str) -> Habit {
 /// Stops a started run before it reaches a provider.
 fn no_provider(s: &Setup, cx: &mut TestAppContext) {
     s.manager.update(cx, |m, cx| {
-        m.chats[&s.id].update(cx, |chat, _| {
+        m.open_chat(&s.id).unwrap().update(cx, |chat, _| {
             chat.settings.usage_limit = Some(Default::default());
         })
     });

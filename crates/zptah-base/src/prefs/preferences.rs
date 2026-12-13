@@ -4,6 +4,14 @@ use monocode_core::{cloud_sessions::kit_prefs::CloudKitPrefs, provider::Kind};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+/// A value that is not `single` or `threads` reads as Single instead of failing the whole blob.
+fn read_chat_type<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<monocode_core::mono::ChatType, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -112,6 +120,14 @@ pub struct Preferences {
     pub monos: bool,
     pub rail_monos_pinned: bool,
     pub mono_menu_bar_icon: bool,
+    /// The chat type a Mono created or cloned from now on gets (spec 10.8). Existing Monos keep
+    /// theirs.
+    #[serde(
+        rename = "monos.newChatType",
+        deserialize_with = "read_chat_type",
+        default
+    )]
+    pub mono_new_chat_type: monocode_core::mono::ChatType,
     // Agent Dock (spec section 12): the dock fields sit flat in the saved blob.
     #[serde(flatten)]
     pub dock: super::dock::DockPrefs,
@@ -210,6 +226,7 @@ impl Default for Preferences {
             monos: true,
             rail_monos_pinned: false,
             mono_menu_bar_icon: true,
+            mono_new_chat_type: monocode_core::mono::ChatType::Single,
             dock: Default::default(),
             show_archived: false,
             keybindings: HashMap::new(),
@@ -335,6 +352,26 @@ mod tests {
         let saved = serde_json::to_string(&prefs).unwrap();
         let loaded: Preferences = serde_json::from_str(&saved).unwrap();
         assert!(loaded.auto_resume_usage_limit);
+    }
+
+    #[test]
+    fn the_chat_type_for_new_monos_defaults_to_single_and_survives_bad_values() {
+        use monocode_core::mono::ChatType;
+        assert_eq!(Preferences::default().mono_new_chat_type, ChatType::Single);
+        let old: Preferences = serde_json::from_str(r#"{"sounds":false}"#).unwrap();
+        assert_eq!(old.mono_new_chat_type, ChatType::Single);
+        let bad: Preferences =
+            serde_json::from_str(r#"{"sounds":false,"monos.newChatType":"loud"}"#).unwrap();
+        assert!(!bad.sounds);
+        assert_eq!(bad.mono_new_chat_type, ChatType::Single);
+        let prefs = Preferences {
+            mono_new_chat_type: ChatType::Threads,
+            ..Default::default()
+        };
+        let saved = serde_json::to_value(&prefs).unwrap();
+        assert_eq!(saved["monos.newChatType"], "threads");
+        let back: Preferences = serde_json::from_value(saved).unwrap();
+        assert_eq!(back.mono_new_chat_type, ChatType::Threads);
     }
 
     #[test]

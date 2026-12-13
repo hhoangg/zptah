@@ -19,6 +19,48 @@ fn line_card(id: impl Into<ElementId>) -> Stateful<Div> {
         .line_height(px(20.))
         .hover(|s| s.border_color(content(0.2)).bg(content(0.05)))
 }
+/// The mark a thread leaves where its provider context was replaced (Compact thread, 6.1, or a
+/// provider session that was gone, 6.2): a quiet line with the summary under it.
+fn context_note(value: &Value) -> AnyElement {
+    let title = value["title"]
+        .as_str()
+        .unwrap_or("Thread compacted")
+        .to_owned();
+    let summary = value["summary"]
+        .as_str()
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    div()
+        .id("mono-context-note")
+        .debug_selector(|| "mono-context-note".into())
+        .max_w(px(480.))
+        .flex()
+        .flex_col()
+        .gap_1()
+        .py_1p5()
+        .border_t_1()
+        .border_color(content(0.08))
+        .child(
+            div()
+                .text_size(px(11.))
+                .line_height(px(16.))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(content(0.5))
+                .child(title),
+        )
+        .when(!summary.is_empty(), |d| {
+            d.child(
+                div()
+                    .text_size(px(12.))
+                    .line_height(px(17.))
+                    .text_color(content(0.4))
+                    .line_clamp(3)
+                    .child(summary),
+            )
+        })
+        .into_any_element()
+}
 /// Suggested replies, one line card each. Picking one sends it; once any
 /// reply follows, the picked one is checked and the rest step back.
 fn choices(
@@ -254,6 +296,7 @@ pub(crate) fn render(
     match kind {
         "document" => return artifact(value, cx),
         "choices" => return choices(value, chosen, cx),
+        "compacted" | "continued" => return context_note(value),
         "session" => {
             let id = value["sessionId"].as_i64().unwrap_or_default();
             let view = value["state"]
@@ -539,15 +582,47 @@ impl Monos {
         }
     }
 
-    pub(super) fn hold_card(&mut self, session: i64, mono: &str, value: Value) {
+    /// A card the Mono made: a habit run keeps it for its report; a Single Mono posts it through
+    /// its pending reports; a Threads Mono's goes to the thread that made it (7).
+    pub(super) fn hold_card(
+        &mut self,
+        session: i64,
+        mono: &str,
+        value: Value,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(run) = self.running.get_mut(&session) {
             run.cards.push(value);
-        } else if let Some(mono) = self.roster.get_mut(mono) {
+            return;
+        }
+        let thread = self.launch_thread(mono, session, cx);
+        if self.post_to_thread(
+            mono,
+            RouteEvent::Card { thread },
+            "mono-card",
+            value.to_string(),
+            cx,
+        ) {
+            return;
+        }
+        if let Some(mono) = self.roster.get_mut(mono) {
             mono.pending_reports.push(format!("mono-card:{value}"));
         }
     }
 
     pub fn card_action(&mut self, mono: &str, value: &Value, cx: &mut Context<Self>) {
+        self.card_action_in(mono, None, value, cx);
+    }
+
+    /// A card was clicked in the thread whose conversation is `session`: a choice is answered
+    /// into the thread that holds the card (7).
+    pub fn card_action_in(
+        &mut self,
+        mono: &str,
+        session: Option<i64>,
+        value: &Value,
+        cx: &mut Context<Self>,
+    ) {
         if value["type"] != "choice" {
             self.active = Some(mono.into());
             // The card brings the Mono up in the main window: it counts as seen (6.2.1).
@@ -562,11 +637,26 @@ impl Monos {
         match value["type"].as_str().unwrap_or_default() {
             "choice" => {
                 if let Some(text) = value["text"].as_str() {
-                    self.enqueue(mono, text.into(), Vec::new(), false, cx);
+                    let thread = session.and_then(|s| self.launch_thread(mono, s, cx));
+                    self.enqueue_event(
+                        mono,
+                        RouteEvent::Card { thread },
+                        mono::new_id(),
+                        text.into(),
+                        Vec::new(),
+                        false,
+                        cx,
+                    );
                 }
             }
             "session" => {
                 if let Some(id) = value["sessionId"].as_i64() {
+                    // A session opened from a thread offers "Back to thread".
+                    self.thread_ui.back_to_thread = match &self.route {
+                        Some(Route::Thread(thread)) => Some(thread.clone()),
+                        Some(Route::Session(_)) => self.thread_ui.back_to_thread.clone(),
+                        _ => None,
+                    };
                     self.route = Some(Route::Session(id));
                     self.show_overview(cx);
                     self.overview_tab = OverviewTab::Sessions;

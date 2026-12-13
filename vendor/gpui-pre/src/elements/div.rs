@@ -1852,6 +1852,11 @@ impl Div {
 /// bounds of the children after the layout phase is complete.
 pub struct DivFrameState {
     child_layout_ids: SmallVec<[LayoutId; 2]>,
+    /// Whether prepaint went on to prepaint the children. Paint follows what prepaint did rather
+    /// than computing the style again: a hover style that sets `display` can differ between the
+    /// two (prepaint reads the hover state of the last mouse event, paint the hit test of this
+    /// frame), and painting a child that was not prepainted panics.
+    children_prepainted: bool,
 }
 
 /// Interactivity state displayed an manipulated in the inspector.
@@ -1957,7 +1962,13 @@ impl Element for Div {
             )
         });
 
-        (layout_id, DivFrameState { child_layout_ids })
+        (
+            layout_id,
+            DivFrameState {
+                child_layout_ids,
+                children_prepainted: false,
+            },
+        )
     }
 
     #[cfg_attr(feature = "stacker", stacksafe::stacksafe)]
@@ -2026,8 +2037,10 @@ impl Element for Div {
             |style, scroll_offset, hitbox, window, cx| {
                 // skip children
                 if style.display == Display::None {
+                    request_layout.children_prepainted = false;
                     return hitbox;
                 }
+                request_layout.children_prepainted = true;
 
                 window.with_image_cache(image_cache, |window| {
                     window.with_element_offset(scroll_offset, |window| {
@@ -2061,7 +2074,7 @@ impl Element for Div {
         global_id: Option<&GlobalElementId>,
         inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
+        request_layout: &mut Self::RequestLayoutState,
         hitbox: &mut Option<Hitbox>,
         window: &mut Window,
         cx: &mut App,
@@ -2070,6 +2083,7 @@ impl Element for Div {
             .image_cache
             .as_mut()
             .map(|provider| provider.provide(window, cx));
+        let children_prepainted = request_layout.children_prepainted;
 
         window.with_image_cache(image_cache, |window| {
             self.interactivity.paint(
@@ -2079,9 +2093,9 @@ impl Element for Div {
                 hitbox.as_ref(),
                 window,
                 cx,
-                |style, window, cx| {
-                    // skip children
-                    if style.display == Display::None {
+                |_style, window, cx| {
+                    // skip children: the ones prepaint skipped, not what the style says now
+                    if !children_prepainted {
                         return;
                     }
 

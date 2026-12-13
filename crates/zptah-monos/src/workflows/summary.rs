@@ -4,7 +4,9 @@
 //! of the Mono named in `reportTo` and the chat of the Mono that started the run; the same Mono
 //! twice is told once.
 use super::{Workflows, runner::Summary};
+use crate::monos::WorkflowReport;
 use gpui::Context;
+use monocode_core::mono::threads::RunInfo;
 use monocode_core::mono::workflows::model::{CallerKind, WorkflowRun};
 
 /// The Monos whose chats get the summary of `run`, in order and without repeats: `reportTo.mono`,
@@ -59,8 +61,19 @@ impl Workflows {
             .collect();
         for mono in summary_monos(&run) {
             let (text, cards) = (text.clone(), cards.clone());
+            let report = WorkflowReport {
+                name: run.definition.name.clone(),
+                run: RunInfo {
+                    started_ms: run.started_at,
+                    finished_ms: run.ended_at.unwrap_or_else(monocode_core::time::now_ms),
+                    schedule: None,
+                    run_number: run.number,
+                },
+            };
             if let Some(monos) = self.monos.upgrade() {
-                monos.update(cx, |monos, cx| monos.workflow_post(&mono, text, cards, cx));
+                monos.update(cx, |monos, cx| {
+                    monos.workflow_post(&mono, text, cards, report, cx)
+                });
             }
         }
     }

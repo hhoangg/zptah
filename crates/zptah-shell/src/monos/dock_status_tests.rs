@@ -39,7 +39,7 @@ fn seat(dock: &Entity<AgentDock>, id: &str, cx: &mut TestAppContext) -> (DockSta
 /// The Mono's own chat finishes a turn with `status`.
 fn finish_turn(s: &Setup, status: &str, cx: &mut TestAppContext) {
     s.manager.update(cx, |m, cx| {
-        m.chats[&s.id].update(cx, |chat, cx| {
+        m.open_chat(&s.id).unwrap().update(cx, |chat, cx| {
             chat.finish_for_test(status);
             cx.notify();
         });
@@ -52,7 +52,9 @@ fn finish_turn(s: &Setup, status: &str, cx: &mut TestAppContext) {
 fn launch(s: &Setup, cx: &mut TestAppContext) -> (i64, std::sync::mpsc::Receiver<Control>) {
     let started = launched(s, "start", cx);
     s.manager.update(cx, |m, cx| {
-        m.chats[&s.id].update(cx, |chat, _| chat.settings.usage_limit = None);
+        m.open_chat(&s.id)
+            .unwrap()
+            .update(cx, |chat, _| chat.settings.usage_limit = None);
         cx.notify();
     });
     started
@@ -124,7 +126,7 @@ fn an_approval_in_the_monos_own_chat_sets_waiting(cx: &mut TestAppContext) {
     let s = setup(cx);
     let dock = dock_on(&s, cx);
     s.manager.update(cx, |m, cx| {
-        m.chats[&s.id].update(cx, |chat, cx| {
+        m.open_chat(&s.id).unwrap().update(cx, |chat, cx| {
             chat.push_question(question("q1"), cx);
             cx.notify();
         });
@@ -139,7 +141,7 @@ fn waiting_outranks_failed(cx: &mut TestAppContext) {
     let dock = dock_on(&s, cx);
     finish_turn(&s, "boom", cx);
     s.manager.update(cx, |m, cx| {
-        m.chats[&s.id].update(cx, |chat, cx| {
+        m.open_chat(&s.id).unwrap().update(cx, |chat, cx| {
             chat.push_question(question("q1"), cx);
             cx.notify();
         });
@@ -161,6 +163,7 @@ fn opening_the_panel_from_the_tray_clears_all_four_failed_sources(cx: &mut TestA
             .unwrap()
             .outbox
             .push(monocode_core::mono::Message {
+                thread: None,
                 id: "m1".into(),
                 text: "Hello".into(),
                 internal: false,
@@ -168,7 +171,13 @@ fn opening_the_panel_from_the_tray_clears_all_four_failed_sources(cx: &mut TestA
                 error: Some("not sent".into()),
                 attachments: Vec::new(),
             });
-        m.failed_reports.insert(s.id.clone());
+        let key = m
+            .roster
+            .get(&s.id)
+            .and_then(|x| x.session_id)
+            .expect("the Mono has its session")
+            .to_string();
+        m.failed_reports.insert(key);
         cx.notify();
     });
     // (d) a failed launch.
@@ -266,7 +275,7 @@ fn a_hidden_mono_shows_a_temporary_seat_only_while_it_needs_the_owner(cx: &mut T
     assert!(!has_seat(cx), "seen: the temporary seat goes");
     // A question gives it a seat until answered.
     let provider = s.manager.update(cx, |m, cx| {
-        m.chats[&s.id].update(cx, |chat, cx| {
+        m.open_chat(&s.id).unwrap().update(cx, |chat, cx| {
             let provider = chat.mono_test_listen();
             chat.push_question(question("q1"), cx);
             cx.notify();
@@ -277,7 +286,7 @@ fn a_hidden_mono_shows_a_temporary_seat_only_while_it_needs_the_owner(cx: &mut T
     assert_eq!(seat(&dock, &s.id, cx).0, DockState::Waiting);
     // Answering it takes the seat away.
     s.manager.update(cx, |m, cx| {
-        m.chats[&s.id].update(cx, |chat, cx| {
+        m.open_chat(&s.id).unwrap().update(cx, |chat, cx| {
             chat.answer_question("q1", Some(vec![vec!["Rebase".into()]]), cx)
                 .unwrap();
         });
@@ -305,7 +314,12 @@ fn a_report_that_fails_while_the_dock_is_off_shows_when_it_is_turned_on(cx: &mut
     let s = setup(cx);
     let dock = dock_on(&s, cx);
     s.manager.update(cx, |m, cx| {
-        m.report_failed(&s.id);
+        let session = m
+            .roster
+            .get(&s.id)
+            .and_then(|x| x.session_id)
+            .expect("the Mono has its session");
+        m.report_failed_thread(session);
         cx.notify();
     });
     cx.run_until_parked();
@@ -325,7 +339,12 @@ fn a_report_that_fails_while_the_dock_is_off_shows_when_it_is_turned_on(cx: &mut
     set(false, cx);
     s.manager.update(cx, |m, cx| {
         m.dismiss_error(cx);
-        m.report_failed(&s.id);
+        let session = m
+            .roster
+            .get(&s.id)
+            .and_then(|x| x.session_id)
+            .expect("the Mono has its session");
+        m.report_failed_thread(session);
         cx.notify();
     });
     cx.run_until_parked();

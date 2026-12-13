@@ -63,9 +63,17 @@ impl Monos {
             let Some((title, pending)) = find(&w) else {
                 continue;
             };
-            // Always the Mono's chat, as completion reports: its own turn, never grouped.
-            self.enqueue(
+            // The thread that started the session (the permanent thread for a Single Mono), as
+            // completion reports: its own turn, never grouped (7).
+            let thread = self
+                .roster
+                .get(&w.mono)
+                .and_then(|m| m.launches.iter().find(|l| l.session_id == w.session))
+                .and_then(|l| l.thread.clone());
+            self.enqueue_event(
                 &w.mono,
+                RouteEvent::NeedsInput { thread },
+                mono::new_id(),
                 needs_input::message(w.session, &title, &pending),
                 Vec::new(),
                 true,

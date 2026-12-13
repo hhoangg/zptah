@@ -3,6 +3,15 @@ use super::*;
 use gpui::{App, EntityInputHandler};
 use monocode_core::mono::{Message, Mono};
 use std::path::PathBuf;
+/// The stop flag of a running Compact summary: set when the thread's view goes away (the thread is
+/// closed or its Mono is deleted), so the provider call does not outlive it.
+#[derive(Default)]
+pub(super) struct CompactCancel(pub(super) Arc<AtomicBool>);
+impl Drop for CompactCancel {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
 #[derive(Default)]
 pub(super) struct ChatState {
     pub(super) pending: Vec<Message>,
@@ -14,9 +23,76 @@ pub(super) struct ChatState {
     pub(super) models: Option<(Entity<ModelList>, Vec<Subscription>)>,
     /// The setting pills' anchors, by `ComposerMenu::Setting` index.
     pub(super) setting_anchors: Vec<AnchorSlot>,
+    /// Drawn as the body of a thread page (spec 10.3): the first user row is the root post the
+    /// page draws itself, there is no greeting, and the composer is the page's own widget.
+    pub(super) thread_page: bool,
+    /// The hidden draft session behind a composer that has no thread (the channel's or a
+    /// report's reply box): nothing is ever sent to it, so a slash command is refused.
+    pub(super) draft: bool,
+    /// The model picker offers this conversation's account first (a Threads Mono's thread and
+    /// channel composers), and a failed message with an account error offers Switch account.
+    pub(super) account_row: bool,
+    /// Opens the account list when the transcript's Switch account is clicked.
+    pub(super) switch_account_sub: Option<Subscription>,
+    /// Re-reads whether there is another account to switch to when the accounts change.
+    pub(super) accounts_sub: Option<Subscription>,
+    /// Compact thread (6.1): the summary is being made.
+    pub(super) compacting: bool,
+    pub(super) compact_cancel: CompactCancel,
+    /// Why the last Compact did nothing, shown in the thread until the next one starts.
+    pub(super) compact_notice: Option<String>,
+    /// Tests make the summary themselves instead of calling a provider.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) summarizer: Option<super::compact::Summarizer>,
+}
+/// The Permissions menu of a Mono's chat for `provider`, with `current` checked. `busy` adds the
+/// note that a change applies to the next turn. A Threads Mono's settings page draws it without
+/// a conversation.
+pub fn mono_access_menu(
+    provider: Kind,
+    current: monocode_core::agent::AccessMode,
+    busy: bool,
+) -> Vec<MenuItem> {
+    let mut items = vec![
+        MenuAction::new("access:read-only", "Read-only")
+            .icon("square-lock")
+            .description("Inspect without changing files.")
+            .checked(current == AccessMode::ReadOnly)
+            .into(),
+    ];
+    items.extend(ACCESS_MODES.iter().map(|(id, label, hint, glyph)| {
+                let hint = match (provider,*id) {
+                    (Kind::Cursor,"supervised") => "Confirm commands using Cursor's permission policy; Cursor may accept edits automatically.",
+                    (Kind::Pi | Kind::Omp,_) => "Tool confirmations follow this provider's configured extensions.",
+                    _ => *hint,
+                };
+                let action = MenuAction::new(format!("access:{id}"), *label)
+                    .icon(glyph)
+                    .description(hint)
+                    .checked(current.id() == *id);
+                MenuItem::from(if *id == "full-access" {
+                    action.icon_color(tint(AMBER_400, 0.9))
+                } else {
+                    action
+                })
+            }));
+    if busy {
+        items.push(MenuItem::Note("Changes apply to the next turn.".into()));
+    }
+    items
 }
 /// The emoji the Add menu offers where the system has no character palette to open.
 const QUICK_EMOJI: [&str; 8] = ["👍", "❤️", "🙂", "🎉", "👀", "✨", "🙏", "🚀"];
+/// The Mono's greeting before its first message: its avatar, name and a line about its projects.
+/// Shared by the Mono chat and an empty channel.
+pub fn mono_greeting(mono: &Mono, status: &str) -> AnyElement {
+    let name = mono.label();
+    div().flex().flex_col().items_center().justify_center().px_6().py_12()
+                .child(crate::avatar::avatar(&mono.mascot, mono.color, status, 56., false))
+                .child(div().mt(px(-8.)).h(px(32.)).px(px(14.)).flex().items_center().rounded_full().border_1().border_color(content(0.14)).bg(content(0.06)).text_size(px(13.)).font_weight(gpui::FontWeight::SEMIBOLD).child(name))
+                .child(div().mt_3().max_w(px(384.)).text_center().text_size(px(13.)).line_height(px(21.)).text_color(content(0.5)).child(if mono.projects.is_empty(){"Add the projects I should work on in my settings, or just ask me something.".into()}else{format!("I can see every session, note and folder in {}. Ask what’s going on, or hand me work.",mono.projects.iter().map(|p|std::path::Path::new(p).file_name().unwrap_or_default().to_string_lossy()).collect::<Vec<_>>().join(", "))}))
+        .into_any_element()
+}
 pub struct Submitted {
     pub text: String,
     pub attachments: Vec<PathBuf>,
@@ -197,6 +273,12 @@ impl Conversation {
     #[cfg(any(test, feature = "test-support"))]
     pub fn test_hold_launches(&mut self) {
         self.hold_launches = true;
+    }
+    /// `test_hold_launches`, and a recorded send leaves the chat busy like a real turn.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn test_hold_launches_running(&mut self) {
+        self.hold_launches = true;
+        self.hold_running = true;
     }
     #[cfg(any(test, feature = "test-support"))]
     pub fn test_launched(&self) -> Vec<String> {
@@ -571,8 +653,12 @@ impl Conversation {
                 attachments: m.attachments.iter().map(PathBuf::from).collect(),
             })
             .collect();
-        self.transcript
-            .update(cx, |t, cx| t.set_pending(pending, cx));
+        // Switch account needs another account to switch to (the picker row's rule).
+        let switch = self.mono_ui.account_row && self.mono_account_rows(cx).len() >= 2;
+        self.transcript.update(cx, |t, cx| {
+            t.set_switch_account(switch, cx);
+            t.set_pending(pending, cx)
+        });
     }
     pub fn mono_dispatch(&mut self, message: &Message, cx: &mut Context<Self>) -> bool {
         if self.mono_ui.delivered.contains(&message.id) || (self.busy && message.internal) {
@@ -726,6 +812,17 @@ impl Conversation {
     pub fn mono_model(&self) -> Option<String> {
         self.model.clone()
     }
+    /// The model the composer shows: the one set, else the one it resolves to.
+    pub fn mono_shown_model(&self) -> Option<String> {
+        self.model
+            .clone()
+            .or_else(|| self.model_info().map(|m| m.id.clone()))
+    }
+    /// Test support: the models the composer offers (the catalog is not read in tests).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_catalog_for_test(&mut self, models: Vec<monocode_core::catalog::Model>) {
+        self.catalog = models;
+    }
     pub fn branch_name(&self) -> Option<&str> {
         self.branch.as_deref()
     }
@@ -744,6 +841,32 @@ impl Conversation {
     /// No turn is running, and none that was stopped is still finishing its writes.
     pub fn mono_settled(&self) -> bool {
         !self.busy && !self.stopping
+    }
+    /// Sets the effort of this conversation for its next turn. Unlike the composer's pick it
+    /// leaves the app's remembered effort alone.
+    pub fn mono_apply_effort(&mut self, effort: &str, cx: &mut Context<Self>) {
+        self.settings
+            .model_settings
+            .retain(|key, _| !is_effort_key(key));
+        self.settings.effort = (!effort.is_empty()).then(|| effort.to_owned());
+        self.save_settings(cx);
+        cx.notify();
+    }
+    /// Sets the access of this conversation for its next turn. Unlike the composer's pick it
+    /// leaves the app's remembered access alone.
+    pub fn mono_apply_access(
+        &mut self,
+        mode: monocode_core::agent::AccessMode,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings.access = mode;
+        self.save_settings(cx);
+        cx.emit(ChoiceChanged(Choice::Access));
+        cx.notify();
+    }
+    /// An account switch is still moving the conversation to its new account.
+    pub fn mono_account_switching(&self) -> bool {
+        self.account_switching
     }
     /// Gives the conversation a Codex model whose reasoning efforts its settings can pick.
     #[cfg(any(test, feature = "test-support"))]
@@ -843,40 +966,92 @@ impl Conversation {
         Ok(())
     }
     pub fn mono_access_options(&self) -> Vec<MenuItem> {
-        let provider = Kind::from_id(&self.summary.provider);
-        let mut items = vec![
-            MenuAction::new("access:read-only", "Read-only")
-                .icon("square-lock")
-                .description("Inspect without changing files.")
-                .checked(self.settings.access == AccessMode::ReadOnly)
-                .into(),
-        ];
-        items.extend(ACCESS_MODES.iter().map(|(id, label, hint, glyph)| {
-                    let hint = match (provider,*id) {
-                        (Kind::Cursor,"supervised") => "Confirm commands using Cursor's permission policy; Cursor may accept edits automatically.",
-                        (Kind::Pi | Kind::Omp,_) => "Tool confirmations follow this provider's configured extensions.",
-                        _ => *hint,
-                    };
-                    let action = MenuAction::new(format!("access:{id}"), *label)
-                        .icon(glyph)
-                        .description(hint)
-                        .checked(self.settings.access.id() == *id);
-                    MenuItem::from(if *id == "full-access" {
-                        action.icon_color(tint(AMBER_400, 0.9))
-                    } else {
-                        action
-                    })
-                }));
-        if self.busy {
-            items.push(MenuItem::Note("Changes apply to the next turn.".into()));
-        }
-        items
+        mono_access_menu(
+            Kind::from_id(&self.summary.provider),
+            self.settings.access,
+            self.busy,
+        )
     }
     pub fn mono_access(&mut self, mode: monocode_core::agent::AccessMode, cx: &mut Context<Self>) {
         self.settings.access = mode;
         super::remember_access(mode, cx);
         self.save_settings(cx);
+        cx.emit(ChoiceChanged(Choice::Access));
         cx.notify();
+    }
+    /// Turns on the account row of the model picker and the Switch account action of a failed
+    /// message: for the thread and channel composers of a Threads Mono.
+    pub fn set_account_row(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.mono_ui.account_row != on {
+            self.mono_ui.account_row = on;
+            if on && self.mono_ui.accounts_sub.is_none() {
+                self.mono_ui.accounts_sub = crate::accounts::get(cx)
+                    .map(|center| cx.observe(&center, |this, _, cx| this.sync_mono_pending(cx)));
+            }
+            self.sync_mono_pending(cx);
+            cx.notify();
+        }
+    }
+    /// The first row of the model picker: the account this conversation runs on, with the
+    /// accounts of its provider to pick from. Empty unless `set_account_row` is on and the
+    /// provider has accounts to choose from.
+    pub(super) fn account_row_items(&self, cx: &App) -> Vec<MenuItem> {
+        let rows = self.mono_account_rows(cx);
+        if !self.mono_ui.account_row || rows.len() < 2 {
+            return Vec::new();
+        }
+        let label = self.mono_account_label(cx).unwrap_or_default();
+        let ready = self.mono_account_ready();
+        vec![
+            MenuAction::new("thread-account", "Account")
+                .value(label)
+                .disabled(!ready)
+                .submenu(
+                    rows.into_iter()
+                        .map(|(id, label, current)| {
+                            MenuAction::new(format!("thread-account:{id}"), label).checked(current)
+                        })
+                        .collect(),
+                )
+                .into(),
+        ]
+    }
+    /// Opens the account list over the model pill, as Switch account of a failed message does.
+    pub(super) fn open_thread_accounts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mono_ui.account_row
+            && self
+                .menu
+                .as_ref()
+                .is_none_or(|m| m.kind != ComposerMenu::ThreadAccount)
+        {
+            self.toggle_menu(ComposerMenu::ThreadAccount, window, cx);
+        }
+    }
+    /// Test support: the account row and its submenu rows of the model picker.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn account_row_for_test(&self, cx: &App) -> Vec<String> {
+        self.account_row_items(cx)
+            .into_iter()
+            .filter_map(|item| match item {
+                MenuItem::Action(a) => Some(
+                    std::iter::once(format!("{}={}", a.id, a.value.clone().unwrap_or_default()))
+                        .chain(a.submenu.iter().map(|s| s.id.to_string()))
+                        .collect::<Vec<_>>(),
+                ),
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    }
+    /// Test support: picks `id` in the composer menu as a click on its row would.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn choose_menu_for_test(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.menu_choice(id, cx);
+    }
+    /// Test support: whether the thread's account list is open.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn thread_accounts_open(&self) -> bool {
+        self.menu_is(ComposerMenu::ThreadAccount)
     }
     pub fn mono_delivered(&self) -> &std::collections::HashSet<String> {
         &self.mono_ui.delivered
@@ -1047,20 +1222,48 @@ impl Conversation {
         cx.notify();
         Ok(())
     }
+    /// Draws this conversation as the body of a thread page (spec 10.3) or as a plain Mono chat.
+    pub fn set_thread_page(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.mono_ui.thread_page == on {
+            return;
+        }
+        self.mono_ui.thread_page = on;
+        self.transcript
+            .update(cx, |t, cx| t.set_hide_first_prompt(on, cx));
+        cx.notify();
+    }
+    /// Scrolls the transcript to transcript row `row` (a search hit). False until it is loaded.
+    pub fn mono_scroll_to_row(&mut self, row: usize, cx: &mut Context<Self>) -> bool {
+        self.transcript
+            .update(cx, |t, cx| t.scroll_to_source_row(row, cx))
+    }
+    /// Whether this conversation is drawn as a thread page body.
+    pub fn is_thread_page(&self) -> bool {
+        self.mono_ui.thread_page
+    }
     pub(super) fn render_mono(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // Switch account of a failed message opens the account list over the model pill.
+        if self.mono_ui.switch_account_sub.is_none() {
+            self.mono_ui.switch_account_sub = Some(cx.subscribe_in(
+                &self.transcript,
+                window,
+                |this, _, event: &crate::transcript::MonoResponseAction, window, cx| {
+                    if matches!(event, crate::transcript::MonoResponseAction::SwitchAccount) {
+                        this.open_thread_accounts(window, cx);
+                    }
+                },
+            ));
+        }
         let mono = self.settings.mono.as_ref().unwrap().mono.clone();
         let status = self.mono_status();
-        let name = mono.label();
+        let thread_page = self.mono_ui.thread_page;
         // MonoHeader's greeting: it shows only before the first message.
-        let body = if !self.summary.has_messages {
-            let greeting = div().flex().flex_col().items_center().justify_center().px_6().py_12()
-                .child(crate::avatar::avatar(&mono.mascot, mono.color, status, 56., false))
-                .child(div().mt(px(-8.)).h(px(32.)).px(px(14.)).flex().items_center().rounded_full().border_1().border_color(content(0.14)).bg(content(0.06)).text_size(px(13.)).font_weight(gpui::FontWeight::SEMIBOLD).child(name))
-                .child(div().mt_3().max_w(px(384.)).text_center().text_size(px(13.)).line_height(px(21.)).text_color(content(0.5)).child(if mono.projects.is_empty(){"Add the projects I should work on in my settings, or just ask me something.".into()}else{format!("I can see every session, note and folder in {}. Ask what’s going on, or hand me work.",mono.projects.iter().map(|p|std::path::Path::new(p).file_name().unwrap_or_default().to_string_lossy()).collect::<Vec<_>>().join(", "))}));
+        let body = if !self.summary.has_messages && !thread_page {
+            let greeting = mono_greeting(&mono, status);
             div()
                 .flex_1()
                 .flex()
@@ -1090,16 +1293,7 @@ impl Conversation {
             .min_w_0()
             .flex()
             .flex_col()
-            .when_some(self.menu.as_ref(), |d, menu| {
-                d.child(
-                    menu_popover(&menu.menu, Anchor::Slot(self.anchor(menu.kind).clone()), cx)
-                        .side(Side::Top)
-                        .when(menu.kind == ComposerMenu::Account, |p| {
-                            p.width(250.).max_height(260.)
-                        }),
-                )
-            })
-            .children(self.model_list_popover(cx))
+            .children(self.mono_popovers(cx))
             .child(body)
             .child(
                 div()
@@ -1217,19 +1411,13 @@ impl Conversation {
                     )
                     .children(self.usage_notice(true, cx))
                     .children(self.auth_notice(cx))
+                    .children(self.compact_notice_row())
                     // The Mono's browser cards (and its "Working in Ardia" rows) sit above the
                     // composer, as in a plain chat: a Mono chat does not use `composer()`.
                     .child(self.browser_shelf(cx))
                     .child(self.approval_shelf(window, cx))
-                    .child({
-                        let composer = div()
-                            .debug_selector(|| "mono-composer-wrap".into())
-                            .child(self.mono_composer_box(window, cx))
-                            .into_any_element();
-                        let focus = self.input.focus_handle(cx);
-                        let card = self.questions.front().map(|(card, _)| card);
-                        self.question_overlay
-                            .wrap(composer, card, &focus, window, cx)
+                    .when(!thread_page, |d| {
+                        d.child(self.mono_composer_wrap(window, cx))
                     }),
             )
             .into_any_element()
@@ -1308,6 +1496,26 @@ impl Conversation {
         window.focus(&list.read(cx).search_focus(cx), cx);
         self.mono_ui.models = Some((list, events));
         cx.notify();
+    }
+    /// The open composer menu and the model list, as popovers over their pills. A Mono chat
+    /// draws them itself; a `MonoComposer` over a session that is not drawn as a chat (a draft)
+    /// must draw them too, or the pills open nothing.
+    pub(super) fn mono_popovers(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let menu = self.menu.as_ref().map(|menu| {
+            menu_popover(&menu.menu, Anchor::Slot(self.anchor(menu.kind).clone()), cx)
+                .side(Side::Top)
+                .when(
+                    matches!(
+                        menu.kind,
+                        ComposerMenu::Account | ComposerMenu::ThreadAccount
+                    ),
+                    |p| p.width(250.).max_height(260.),
+                )
+                .into_any_element()
+        });
+        menu.into_iter()
+            .chain(self.model_list_popover(cx))
+            .collect()
     }
     pub(super) fn model_list_popover(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (list, _) = self.mono_ui.models.as_ref()?;
@@ -1397,9 +1605,29 @@ impl Conversation {
         }
         ("Model setting", items, 210., MenuStyle::Explorer)
     }
+    /// The composer box wrapped with the question overlay, as the Mono chat and every
+    /// `MonoComposer` embed it.
+    pub(super) fn mono_composer_wrap(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let composer = div()
+            .debug_selector(|| "mono-composer-wrap".into())
+            .child(self.mono_composer_box(window, cx))
+            .into_any_element();
+        let focus = self.input.focus_handle(cx);
+        let card = self.questions.front().map(|(card, _)| card);
+        self.question_overlay
+            .wrap(composer, card, &focus, window, cx)
+    }
     /// The session composer's box: the field, then a toolbar with the model
     /// picker, its settings, access and send.
-    fn mono_composer_box(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn mono_composer_box(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let radius = COMPOSER_RADIUS;
         let has_value = self.input.read(cx).has_message_text() || !self.attachments.is_empty();
         // As the session composer: setting pills only with controls beside

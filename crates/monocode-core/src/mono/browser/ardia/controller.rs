@@ -242,6 +242,17 @@ impl Drop for CallGuard {
     }
 }
 
+/// Held while a thread opens a tab ([`Controller::keep_focus`] plus `tabs open`). Threads of one
+/// Mono open tabs at the same time, and two overlapping opens would each remember the other's
+/// Ardia window as the application to hand focus back to.
+pub(super) static TAB_OPEN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Runs `work` (a tab open) with the process-wide `TAB_OPEN` lock held.
+pub(super) fn tab_open_serialized<T>(work: impl FnOnce() -> T) -> T {
+    let _open = TAB_OPEN.lock().unwrap_or_else(|e| e.into_inner());
+    work()
+}
+
 impl Controller {
     pub fn new(
         runner: Arc<dyn Runner>,

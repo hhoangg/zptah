@@ -257,11 +257,20 @@ pub fn read(root: &Path, id: &str, topic_name: Option<&str>) -> Result<files::Ag
         .unwrap_or_else(|| "MEMORY.md".into());
     files::read(root, id, None, &path)
 }
+/// Read-modify-write of one memory file, run as one job in the Mono's update queue.
 pub fn edit(
     root: &Path,
     id: &str,
     topic_name: Option<&str>,
-    change: impl Fn(&str) -> Result<String, String>,
+    change: impl Fn(&str) -> Result<String, String> + Sync,
+) -> Result<String, String> {
+    super::update_queue::run(id, || edit_now(root, id, topic_name, &change))?
+}
+fn edit_now(
+    root: &Path,
+    id: &str,
+    topic_name: Option<&str>,
+    change: &impl Fn(&str) -> Result<String, String>,
 ) -> Result<String, String> {
     let path = topic_name
         .map(|t| topic(t).map(|t| format!("memory/{t}.md")))

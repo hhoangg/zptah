@@ -191,7 +191,7 @@ impl Monos {
         if id == CHIEF_ID {
             self.chief_chat().cloned().filter(|_| self.chief_enabled())
         } else {
-            self.chats.get(id).cloned()
+            self.single_chat(id).cloned()
         }
     }
     /// The identity the panel shows for `id`: the Chief's stand-in record, or a Mono.
