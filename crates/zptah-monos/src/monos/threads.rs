@@ -1908,13 +1908,24 @@ impl Monos {
         {
             view.update(cx, |v, cx| v.mono_apply_access(access, cx));
         }
-        if let Some(id) = defaults.account.as_deref()
-            && now.account != id
-            && let Some(center) = crate::accounts::get(cx)
-        {
+        if let Some(center) = crate::accounts::get(cx) {
             let kind = Kind::from_id(&now.provider);
-            if id == monocode_core::accounts::DEFAULT || center.read(cx).book.exists(kind, id) {
-                let profile = center.read(cx).profile(id);
+            // A Mono that names no account runs its threads on the one a new session of a
+            // Single Mono gets (the one chosen for the folder, else the default one), as a
+            // thread resolves it when it is made. The draft shows that, not what it resolved
+            // when it was made.
+            let wanted = match defaults.account.as_deref() {
+                Some(id) => (id == monocode_core::accounts::DEFAULT
+                    || center.read(cx).book.exists(kind, id))
+                .then(|| center.read(cx).profile(id)),
+                None => {
+                    let cwd = view.read(cx).summary.cwd.clone();
+                    Some(center.read(cx).selected(kind, &cwd))
+                }
+            };
+            if let Some(profile) = wanted
+                && now.account != profile.id
+            {
                 view.update(cx, |v, cx| v.mono_pick_account(profile, cx));
             }
         }
@@ -1986,7 +1997,19 @@ impl Monos {
             }
             Choice::Effort => next.effort = now.effort.clone(),
             Choice::Access => next.access = Some(now.access),
-            Choice::Account => next.account = Some(now.account.clone()),
+            Choice::Account => {
+                // The draft following the account a Mono that names none resolves to is not a
+                // choice: the Mono keeps resolving it.
+                let resolved = crate::accounts::get(cx).map(|center| {
+                    center
+                        .read(cx)
+                        .selected(Kind::from_id(&now.provider), &view.read(cx).summary.cwd)
+                        .id
+                });
+                if before.account.is_some() || resolved.as_deref() != Some(now.account.as_str()) {
+                    next.account = Some(now.account.clone());
+                }
+            }
         }
         let changed = next != before;
         if changed {

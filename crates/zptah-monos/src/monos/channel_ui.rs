@@ -478,7 +478,7 @@ pub(super) fn post_element(ix: usize, post: Post) -> AnyElement {
         .py(px(8.))
         .rounded(px(8.))
         .cursor_pointer()
-        .when(post.selected, |d| d.bg(hex(0x262b35)))
+        .when(post.selected, |d| d.bg(content(0.12)))
         .when(!post.selected, |d| d.hover(|s| s.bg(content(0.05))))
         .child(post_avatar(row, post.mascot, post.color))
         .child(body)
@@ -831,10 +831,11 @@ impl Monos {
                     let defaults = this
                         .roster
                         .get(&reply_key.0)
-                        .and_then(|m| m.chat_defaults.clone());
+                        .and_then(|m| m.chat_defaults.clone())
+                        .unwrap_or_default();
                     // Only a draft that took the values is done: one that was not settled yet
                     // is asked again at its next change.
-                    if defaults.is_none_or(|d| this.apply_defaults_to_draft(&view, &d, cx)) {
+                    if this.apply_defaults_to_draft(&view, &defaults, cx) {
                         done.set(true);
                     }
                 }
@@ -950,10 +951,11 @@ impl Monos {
                 .filter(|_| same_harness)
                 .or_else(|| draft.effort.clone()),
             access: own.access.unwrap_or(draft.access),
-            account: own
-                .account
-                .filter(|_| same_harness)
-                .or_else(|| Some(draft.account.clone())),
+            // Only an account that was chosen (in the settings or the composer, which writes it
+            // to the Mono). The composer's own account is the one it resolved when it was made,
+            // possibly before the accounts were read: a thread must resolve it as a Single
+            // Mono's chat does, when it is created.
+            account: own.account.filter(|_| same_harness),
         }
     }
 

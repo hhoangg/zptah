@@ -2464,10 +2464,16 @@ impl TranscriptView {
                     )
                     .when_some(message.error.clone(), |d, error| {
                         d.child(
+                            // Kept inside the column (the column aligns its items to the end,
+                            // so a row wider than it would overflow to the left): the error
+                            // wraps and the buttons keep their size.
                             div()
+                                .debug_selector(|| "mono-pending-failed".into())
                                 .flex()
                                 .items_center()
                                 .gap_2()
+                                .max_w_full()
+                                .min_w_0()
                                 .px_3()
                                 .pt_1()
                                 .text_size(px(12.))
@@ -2480,6 +2486,7 @@ impl TranscriptView {
                                             message.id
                                         )))
                                         .role(Role::Alert)
+                                        .min_w_0()
                                         .child(format!("Not sent · {error}")),
                                 )
                                 .child(
@@ -2488,6 +2495,7 @@ impl TranscriptView {
                                             "mono-pending-retry-{retry}"
                                         )))
                                         .role(Role::Button)
+                                        .flex_shrink_0()
                                         .rounded(px(4.))
                                         .px_1()
                                         .py(px(2.))
@@ -2509,6 +2517,7 @@ impl TranscriptView {
                                             )))
                                             .debug_selector(|| "mono-pending-switch-account".into())
                                             .role(Role::Button)
+                                            .flex_shrink_0()
                                             .rounded(px(4.))
                                             .px_1()
                                             .py(px(2.))
@@ -2526,6 +2535,7 @@ impl TranscriptView {
                                             "mono-pending-discard-{discard}"
                                         )))
                                         .role(Role::Button)
+                                        .flex_shrink_0()
                                         .rounded(px(4.))
                                         .px_1()
                                         .py(px(2.))

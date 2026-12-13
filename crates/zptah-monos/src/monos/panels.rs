@@ -51,6 +51,9 @@ impl Route {
         }
     }
 }
+/// The height of the settings model picker. Fixed, so that switching to a provider with more or
+/// fewer models does not resize the popover and make it jump to another side of its anchor.
+const MODEL_PICKER_HEIGHT: f32 = 442.;
 pub struct OpenPicker {
     pub(super) menu: Entity<Menu>,
     pub(super) anchor: Anchor,
@@ -2210,6 +2213,7 @@ impl Monos {
                 cx,
             )
             .width(400.)
+            .height(MODEL_PICKER_HEIGHT)
         });
         let closed = cx.subscribe(&menu, |this, _, _: &MenuEvent, cx| {
             this.picker = None;
@@ -2416,7 +2420,11 @@ impl Monos {
             MenuItem::Separator,
             MenuItem::Custom(list.into(), focus),
         ];
-        let menu = cx.new(|cx| Menu::new("Model", items, window, cx).width(400.));
+        let menu = cx.new(|cx| {
+            Menu::new("Model", items, window, cx)
+                .width(400.)
+                .height(MODEL_PICKER_HEIGHT)
+        });
         let closed = cx.subscribe(&menu, |this, _, event: &MenuEvent, cx| {
             if let MenuEvent::Picked(id, _) = event
                 && id == "subsessions:inherit"

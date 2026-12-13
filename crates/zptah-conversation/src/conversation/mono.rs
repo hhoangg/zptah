@@ -1281,20 +1281,7 @@ impl Conversation {
             .min_w_0()
             .flex()
             .flex_col()
-            .when_some(self.menu.as_ref(), |d, menu| {
-                d.child(
-                    menu_popover(&menu.menu, Anchor::Slot(self.anchor(menu.kind).clone()), cx)
-                        .side(Side::Top)
-                        .when(
-                            matches!(
-                                menu.kind,
-                                ComposerMenu::Account | ComposerMenu::ThreadAccount
-                            ),
-                            |p| p.width(250.).max_height(260.),
-                        ),
-                )
-            })
-            .children(self.model_list_popover(cx))
+            .children(self.mono_popovers(cx))
             .child(body)
             .child(
                 div()
@@ -1497,6 +1484,26 @@ impl Conversation {
         window.focus(&list.read(cx).search_focus(cx), cx);
         self.mono_ui.models = Some((list, events));
         cx.notify();
+    }
+    /// The open composer menu and the model list, as popovers over their pills. A Mono chat
+    /// draws them itself; a `MonoComposer` over a session that is not drawn as a chat (a draft)
+    /// must draw them too, or the pills open nothing.
+    pub(super) fn mono_popovers(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let menu = self.menu.as_ref().map(|menu| {
+            menu_popover(&menu.menu, Anchor::Slot(self.anchor(menu.kind).clone()), cx)
+                .side(Side::Top)
+                .when(
+                    matches!(
+                        menu.kind,
+                        ComposerMenu::Account | ComposerMenu::ThreadAccount
+                    ),
+                    |p| p.width(250.).max_height(260.),
+                )
+                .into_any_element()
+        });
+        menu.into_iter()
+            .chain(self.model_list_popover(cx))
+            .collect()
     }
     pub(super) fn model_list_popover(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (list, _) = self.mono_ui.models.as_ref()?;

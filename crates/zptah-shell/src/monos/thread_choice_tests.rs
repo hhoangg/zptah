@@ -1675,3 +1675,103 @@ fn a_shown_replys_pick_and_composer_ignore_the_monos_changes(cx: &mut TestAppCon
     assert_eq!(own(&reply, cx), picked, "A's composer is unchanged");
     assert_eq!(pick_of(&s, &thread, cx), stored, "A's pick is unchanged");
 }
+
+// ---- a thread resolves its account as a Single Mono's chat does ----
+
+/// The channel composer of the Mono, as the user sees it, sent as a message.
+fn send_from_channel(s: &Setup, mono: &str, text: &str, cx: &mut TestAppContext) {
+    let channel = draft(s, mono, Slot::MainChannel, cx);
+    let submitted = channel.read_with(cx, |v, _| MonoDraftSubmitted {
+        text: text.into(),
+        attachments: Vec::new(),
+        harness: v.summary.provider.clone(),
+        model: v.mono_model(),
+        effort: v.settings.effort.clone(),
+        access: v.settings.access,
+        account: v.settings.account.id.clone(),
+    });
+    s.manager
+        .update(cx, |m, cx| m.submit_draft(mono, submitted, cx));
+    cx.run_until_parked();
+}
+
+/// Makes `label` the Codex account chosen for the folder new sessions start in.
+fn select_for_home(s: &Setup, label: &'static str, cx: &mut TestAppContext) -> String {
+    let id = add_codex(s, label, cx);
+    s.window
+        .update(cx, |_, _, cx| {
+            crate::accounts::get(cx).unwrap().update(cx, |center, _| {
+                center
+                    .book
+                    .select(Kind::Codex, &crate::monos::chief::home_dir(), &id)
+                    .unwrap()
+            })
+        })
+        .unwrap();
+    id
+}
+
+#[gpui::test]
+fn a_thread_started_from_the_channel_gets_the_account_a_single_chat_would_when_none_is_named(
+    cx: &mut TestAppContext,
+) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    // The channel composer was made (and showed the default account) before the account was
+    // chosen for the folder, as when it is made before the accounts are read.
+    let channel = draft(&s, &mono, Slot::MainChannel, cx);
+    assert_eq!(account_of(&channel, cx), "default");
+    let chosen = select_for_home(&s, "Home pick", cx);
+    assert!(defaults_of(&s, &mono, cx).and_then(|d| d.account).is_none());
+    send_from_channel(&s, &mono, "hello", cx);
+    let (_, thread) = nth(&s, &mono, 0, cx);
+    assert_eq!(
+        account_of(&thread, cx),
+        chosen,
+        "the stale composer account is not carried into the thread"
+    );
+}
+
+#[gpui::test]
+fn the_channel_composer_follows_the_account_a_mono_that_names_none_resolves_to(
+    cx: &mut TestAppContext,
+) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    let channel = draft(&s, &mono, Slot::MainChannel, cx);
+    let chosen = select_for_home(&s, "Home pick", cx);
+    // Any change of the Mono's values moves its composer to them.
+    s.manager.update(cx, |m, cx| {
+        m.set_threads_defaults(&mono, |d| d.access = Some(AccessMode::ReadOnly), cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(account_of(&channel, cx), chosen);
+    assert!(
+        defaults_of(&s, &mono, cx).and_then(|d| d.account).is_none(),
+        "following is not a choice: the Mono still names no account"
+    );
+}
+
+#[gpui::test]
+fn an_account_picked_in_the_channel_composer_is_the_monos_and_its_threads(cx: &mut TestAppContext) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    let other = add_codex(&s, "Other", cx);
+    let channel = draft(&s, &mono, Slot::MainChannel, cx);
+    channel.update(cx, |v, cx| {
+        v.mono_pick_account(
+            crate::accounts::get(cx).unwrap().read(cx).profile(&other),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        defaults_of(&s, &mono, cx)
+            .and_then(|d| d.account)
+            .as_deref(),
+        Some(other.as_str())
+    );
+    send_from_channel(&s, &mono, "hello", cx);
+    let (_, thread) = nth(&s, &mono, 0, cx);
+    assert_eq!(account_of(&thread, cx), other);
+}
