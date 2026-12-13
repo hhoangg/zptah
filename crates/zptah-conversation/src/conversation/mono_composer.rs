@@ -134,9 +134,17 @@ impl MonoComposer {
 impl Render for MonoComposer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_placeholder(cx);
-        self.conversation.update(cx, |conversation, cx| {
+        // A draft is never drawn as a chat, so its menus (model, effort, access, account) are
+        // drawn here. A thread's session is drawn as a chat that already draws its own.
+        let popovers = if self.mode == MonoComposerMode::Thread {
+            Vec::new()
+        } else {
+            self.conversation.update(cx, |c, cx| c.mono_popovers(cx))
+        };
+        let composer = self.conversation.update(cx, |conversation, cx| {
             conversation.mono_composer_wrap(window, cx)
-        })
+        });
+        div().children(popovers).child(composer)
     }
 }
 
@@ -291,6 +299,35 @@ mod tests {
         visual.run_until_parked();
         assert_eq!(events.borrow().len(), 1);
         assert_eq!(events.borrow()[0].text, "/commit");
+    }
+
+    #[gpui::test]
+    fn the_pills_of_a_draft_composer_open_their_menus(cx: &mut TestAppContext) {
+        for mode in [MonoComposerMode::Draft, MonoComposerMode::ThreadDraft] {
+            for (pill, row) in [
+                ("mono-model", "menu-action-model"),
+                ("composer-add", "menu-action-upload"),
+            ] {
+                let (window, _) = composer(cx, mode);
+                let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+                visual.refresh().unwrap();
+                let bounds = visual.debug_bounds(pill).unwrap();
+                visual.simulate_click(bounds.center(), Default::default());
+                visual.run_until_parked();
+                visual.refresh().unwrap();
+                window
+                    .update(visual, |view, _, cx| {
+                        let open = view.conversation.read(cx).mono_menus_open();
+                        assert!(open.1, "{mode:?}: the {pill} menu is open");
+                    })
+                    .unwrap();
+                // The composer draws the popover itself: its rows are on screen.
+                assert!(
+                    visual.debug_bounds(row).is_some(),
+                    "{mode:?}: the {pill} menu is drawn"
+                );
+            }
+        }
     }
 
     #[gpui::test]

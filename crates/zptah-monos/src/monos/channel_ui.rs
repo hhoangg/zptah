@@ -478,7 +478,7 @@ pub(super) fn post_element(ix: usize, post: Post) -> AnyElement {
         .py(px(8.))
         .rounded(px(8.))
         .cursor_pointer()
-        .when(post.selected, |d| d.bg(hex(0x262b35)))
+        .when(post.selected, |d| d.bg(content(0.12)))
         .when(!post.selected, |d| d.hover(|s| s.bg(content(0.05))))
         .child(post_avatar(row, post.mascot, post.color))
         .child(body)
@@ -831,17 +831,71 @@ impl Monos {
                     let defaults = this
                         .roster
                         .get(&reply_key.0)
-                        .and_then(|m| m.chat_defaults.clone());
+                        .and_then(|m| m.chat_defaults.clone())
+                        .unwrap_or_default();
                     // Only a draft that took the values is done: one that was not settled yet
                     // is asked again at its next change.
-                    if defaults.is_none_or(|d| this.apply_defaults_to_draft(&view, &d, cx)) {
+                    if this.apply_defaults_to_draft(&view, &defaults, cx) {
                         done.set(true);
                     }
+                }
+                // The catalog may load after the draft: a stored model it then shows to be
+                // withdrawn is replaced on the draft by the one new threads will run.
+                if reply_key.1.is_channel()
+                    && let Some(d) = this
+                        .roster
+                        .get(&reply_key.0)
+                        .and_then(|m| m.chat_defaults.clone())
+                    && let (Some(kind), Some(stored)) = (
+                        d.harness.as_deref().and_then(Kind::parse),
+                        d.model.as_deref(),
+                    )
+                    && view.read(cx).mono_model().as_deref() == Some(stored)
+                    && this
+                        .threads_model_fallback(kind, stored, None, d.account.as_deref(), cx)
+                        .is_some()
+                {
+                    this.apply_defaults_to_draft(&view, &d, cx);
                 }
                 if this.thread_ui.reply_pending.contains(&reply_key)
                     && this.apply_reply_target(&reply_key, &view, cx)
                 {
                     this.thread_ui.reply_pending.remove(&reply_key);
+                }
+            }));
+        }
+        // The account a Mono that names none resolves to follows the folder's choice and the
+        // default account: the channel composer shows the one a new thread will use.
+        if threads
+            && key.1.is_channel()
+            && let Some(center) = crate::accounts::get(cx)
+        {
+            let channel_key = key.clone();
+            // The account the Mono resolves to as of the last look: the book notifies for much
+            // else (usage refreshes, edits), and only a change of this one moves the draft.
+            let last: std::rc::Rc<std::cell::RefCell<Option<String>>> = Default::default();
+            subs.push(cx.observe(&center, move |this, center, cx| {
+                let Some(view) = this.thread_ui.drafts.get(&channel_key).cloned() else {
+                    return;
+                };
+                let resolved = {
+                    let view = view.read(cx);
+                    center
+                        .read(cx)
+                        .selected(Kind::from_id(&view.summary.provider), &view.summary.cwd)
+                        .id
+                };
+                if last.borrow().as_ref() == Some(&resolved) {
+                    return;
+                }
+                let defaults = this
+                    .roster
+                    .get(&channel_key.0)
+                    .and_then(|m| m.chat_defaults.clone())
+                    .unwrap_or_default();
+                // Remembered only once the draft took it: one that could not is asked again.
+                if this.apply_defaults_to_draft(&view, &defaults, cx) {
+                    *last.borrow_mut() = Some(resolved);
                 }
             }));
         }
@@ -950,10 +1004,11 @@ impl Monos {
                 .filter(|_| same_harness)
                 .or_else(|| draft.effort.clone()),
             access: own.access.unwrap_or(draft.access),
-            account: own
-                .account
-                .filter(|_| same_harness)
-                .or_else(|| Some(draft.account.clone())),
+            // Only an account that was chosen (in the settings or the composer, which writes it
+            // to the Mono). The composer's own account is the one it resolved when it was made,
+            // possibly before the accounts were read: a thread must resolve it as a Single
+            // Mono's chat does, when it is created.
+            account: own.account.filter(|_| same_harness),
         }
     }
 

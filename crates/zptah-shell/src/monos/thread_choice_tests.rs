@@ -1675,3 +1675,344 @@ fn a_shown_replys_pick_and_composer_ignore_the_monos_changes(cx: &mut TestAppCon
     assert_eq!(own(&reply, cx), picked, "A's composer is unchanged");
     assert_eq!(pick_of(&s, &thread, cx), stored, "A's pick is unchanged");
 }
+
+// ---- a thread resolves its account as a Single Mono's chat does ----
+
+/// The channel composer of the Mono, as the user sees it, sent as a message.
+fn send_from_channel(s: &Setup, mono: &str, text: &str, cx: &mut TestAppContext) {
+    let channel = draft(s, mono, Slot::MainChannel, cx);
+    let submitted = channel.read_with(cx, |v, _| MonoDraftSubmitted {
+        text: text.into(),
+        attachments: Vec::new(),
+        harness: v.summary.provider.clone(),
+        model: v.mono_model(),
+        effort: v.settings.effort.clone(),
+        access: v.settings.access,
+        account: v.settings.account.id.clone(),
+    });
+    s.manager
+        .update(cx, |m, cx| m.submit_draft(mono, submitted, cx));
+    cx.run_until_parked();
+}
+
+/// Makes `label` the Codex account chosen for the folder new sessions start in.
+fn select_for_home(s: &Setup, label: &'static str, cx: &mut TestAppContext) -> String {
+    let id = add_codex(s, label, cx);
+    s.window
+        .update(cx, |_, _, cx| {
+            crate::accounts::get(cx).unwrap().update(cx, |center, _| {
+                center
+                    .book
+                    .select(Kind::Codex, &crate::monos::chief::home_dir(), &id)
+                    .unwrap()
+            })
+        })
+        .unwrap();
+    id
+}
+
+#[gpui::test]
+fn a_thread_started_from_the_channel_gets_the_account_a_single_chat_would_when_none_is_named(
+    cx: &mut TestAppContext,
+) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    // The channel composer was made (and showed the default account) before the account was
+    // chosen for the folder, as when it is made before the accounts are read.
+    let channel = draft(&s, &mono, Slot::MainChannel, cx);
+    assert_eq!(account_of(&channel, cx), "default");
+    let chosen = select_for_home(&s, "Home pick", cx);
+    assert!(defaults_of(&s, &mono, cx).and_then(|d| d.account).is_none());
+    send_from_channel(&s, &mono, "hello", cx);
+    let (_, thread) = nth(&s, &mono, 0, cx);
+    assert_eq!(
+        account_of(&thread, cx),
+        chosen,
+        "the stale composer account is not carried into the thread"
+    );
+}
+
+#[gpui::test]
+fn the_channel_composer_follows_the_account_a_mono_that_names_none_resolves_to(
+    cx: &mut TestAppContext,
+) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    let channel = draft(&s, &mono, Slot::MainChannel, cx);
+    let chosen = select_for_home(&s, "Home pick", cx);
+    // Any change of the Mono's values moves its composer to them.
+    s.manager.update(cx, |m, cx| {
+        m.set_threads_defaults(&mono, |d| d.access = Some(AccessMode::ReadOnly), cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(account_of(&channel, cx), chosen);
+    assert!(
+        defaults_of(&s, &mono, cx).and_then(|d| d.account).is_none(),
+        "following is not a choice: the Mono still names no account"
+    );
+}
+
+#[gpui::test]
+fn an_account_picked_in_the_channel_composer_is_the_monos_and_its_threads(cx: &mut TestAppContext) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    let other = add_codex(&s, "Other", cx);
+    let channel = draft(&s, &mono, Slot::MainChannel, cx);
+    channel.update(cx, |v, cx| {
+        v.mono_pick_account(
+            crate::accounts::get(cx).unwrap().read(cx).profile(&other),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        defaults_of(&s, &mono, cx)
+            .and_then(|d| d.account)
+            .as_deref(),
+        Some(other.as_str())
+    );
+    send_from_channel(&s, &mono, "hello", cx);
+    let (_, thread) = nth(&s, &mono, 0, cx);
+    assert_eq!(account_of(&thread, cx), other);
+}
+
+#[gpui::test]
+fn a_model_picked_in_the_channel_composer_does_not_pin_a_stale_default_account(
+    cx: &mut TestAppContext,
+) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    let channel = draft(&s, &mono, Slot::MainChannel, cx);
+    assert_eq!(account_of(&channel, cx), "default");
+    // The folder's choice changes without the composer being told (it shows `default`).
+    let chosen = select_for_home(&s, "Home pick", cx);
+    assert!(defaults_of(&s, &mono, cx).is_none_or(|d| d.account.is_none()));
+    channel.update(cx, |v, cx| {
+        v.mono_config(Kind::Codex, Some("model-x".into()), Default::default(), cx)
+            .unwrap();
+    });
+    cx.run_until_parked();
+    let defaults = defaults_of(&s, &mono, cx).unwrap();
+    assert_eq!(defaults.model.as_deref(), Some("model-x"));
+    assert_eq!(defaults.account, None, "the stale account is not pinned");
+    send_from_channel(&s, &mono, "hello", cx);
+    let (_, thread) = nth(&s, &mono, 0, cx);
+    assert_eq!(account_of(&thread, cx), chosen);
+}
+
+#[gpui::test]
+fn the_channel_composer_follows_a_change_of_the_folders_account(cx: &mut TestAppContext) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    let channel = draft(&s, &mono, Slot::MainChannel, cx);
+    let other = add_codex(&s, "Other", cx);
+    s.window
+        .update(cx, |_, _, cx| {
+            crate::accounts::get(cx).unwrap().update(cx, |center, cx| {
+                center
+                    .book
+                    .select(Kind::Codex, &crate::monos::chief::home_dir(), &other)
+                    .unwrap();
+                cx.notify();
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(account_of(&channel, cx), other);
+    assert!(defaults_of(&s, &mono, cx).is_none_or(|d| d.account.is_none()));
+}
+
+/// A Codex catalog without the stored `gpt-6.2-sol`; `with_default` names one explicit default.
+fn seed_withdrawn_catalog(account: &str, with_default: bool, cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let profile = crate::accounts::get(cx).unwrap().read(cx).profile(account);
+        let model = |id: &str, default: bool| monocode_core::catalog::Model {
+            id: id.into(),
+            name: id.into(),
+            alias_target: None,
+            efforts: vec!["low".into(), "medium".into()],
+            default_effort: Some("medium".into()),
+            fast: false,
+            thinking: false,
+            default,
+            tiers: Vec::new(),
+            controls: Vec::new(),
+        };
+        monocode_core::catalog::seed_cached(
+            Kind::Codex,
+            &profile,
+            vec![
+                model("gpt-6-luna", with_default),
+                model("gpt-5.6-luna", false),
+            ],
+        );
+    });
+}
+
+/// What a Threads Mono with the stored `gpt-6.2-sol` shows and starts: (settings label, notice,
+/// stored model, channel composer model, new thread's model and effort).
+type Shown = (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    (Option<String>, Option<String>),
+);
+
+fn run_with_stored_sol(s: &Setup, mono: &str, cx: &mut TestAppContext) -> Shown {
+    let channel = draft(s, mono, Slot::MainChannel, cx);
+    let visual = &mut open_settings(s, mono, cx);
+    let label = s
+        .manager
+        .read_with(visual, |m, cx| m.mono_model_label(cx))
+        .to_string();
+    let notice = s
+        .manager
+        .read_with(visual, |m, cx| m.threads_model_notice(mono, cx));
+    let stored = defaults_of(s, mono, visual).and_then(|d| d.model);
+    // The composer follows once the catalog is seen (any change of the draft).
+    s.manager.update(visual, |m, cx| {
+        m.set_threads_defaults(mono, |d| d.access = Some(AccessMode::Auto), cx)
+    });
+    visual.run_until_parked();
+    let shown = channel.read_with(visual, |v, _| v.mono_model());
+    submit(s, mono, "hello", visual);
+    let (_, thread) = nth(s, mono, 0, visual);
+    let ran = thread.read_with(visual, |v, _| (v.mono_model(), v.settings.effort.clone()));
+    (label, notice, stored, shown, ran)
+}
+
+fn set_stored_sol(s: &Setup, mono: &str, account: &str, cx: &mut TestAppContext) {
+    set_mono(
+        s,
+        mono,
+        values("gpt-6.2-sol", "high", AccessMode::Auto, account),
+        cx,
+    );
+}
+
+#[gpui::test]
+fn a_withdrawn_stored_model_is_replaced_by_the_catalogs_explicit_default_for_new_threads(
+    cx: &mut TestAppContext,
+) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    let b = add_codex(&s, "B", cx);
+    seed_withdrawn_catalog(&b, true, cx);
+    set_stored_sol(&s, &mono, &b, cx);
+    let (label, notice, stored, shown, (ran_model, ran_effort)) =
+        run_with_stored_sol(&s, &mono, cx);
+    assert_eq!(label, "gpt-6-luna");
+    assert_eq!(
+        notice.as_deref(),
+        Some("GPT-6.2-Sol unavailable, using gpt-6-luna")
+    );
+    assert_eq!(
+        stored.as_deref(),
+        Some("gpt-6.2-sol"),
+        "nothing is rewritten"
+    );
+    assert_eq!(
+        shown.as_deref(),
+        Some("gpt-6-luna"),
+        "the composer shows it"
+    );
+    assert_eq!(ran_model.as_deref(), Some("gpt-6-luna"));
+    // `high` is not an effort of the new model: its own default is used.
+    assert_eq!(ran_effort.as_deref(), Some("medium"));
+    // Still the stored one after all of it.
+    assert_eq!(
+        defaults_of(&s, &mono, cx).and_then(|d| d.model).as_deref(),
+        Some("gpt-6.2-sol")
+    );
+}
+
+#[gpui::test]
+fn a_hidden_model_is_not_withdrawn(cx: &mut TestAppContext) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    let b = add_codex(&s, "B", cx);
+    seed_withdrawn_catalog(&b, true, cx);
+    cx.update(|cx| {
+        let profile = crate::accounts::get(cx).unwrap().read(cx).profile(&b);
+        monocode_core::catalog::seed_hidden(Kind::Codex, &profile, vec!["gpt-6.2-sol".into()]);
+    });
+    set_stored_sol(&s, &mono, &b, cx);
+    let (label, notice, _, shown, (ran_model, ran_effort)) = run_with_stored_sol(&s, &mono, cx);
+    assert_ne!(label, "gpt-6-luna");
+    assert_eq!(notice, None);
+    assert_eq!(shown.as_deref(), Some("gpt-6.2-sol"));
+    assert_eq!(ran_model.as_deref(), Some("gpt-6.2-sol"));
+    assert_eq!(ran_effort.as_deref(), Some("high"));
+}
+
+#[gpui::test]
+fn a_catalog_without_an_explicit_default_replaces_nothing(cx: &mut TestAppContext) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    let b = add_codex(&s, "B", cx);
+    seed_withdrawn_catalog(&b, false, cx);
+    set_stored_sol(&s, &mono, &b, cx);
+    let (label, notice, _, shown, (ran_model, _)) = run_with_stored_sol(&s, &mono, cx);
+    assert_ne!(label, "gpt-6-luna");
+    assert_eq!(notice, None);
+    assert_eq!(shown.as_deref(), Some("gpt-6.2-sol"));
+    assert_eq!(ran_model.as_deref(), Some("gpt-6.2-sol"));
+}
+
+#[gpui::test]
+fn an_account_without_a_loaded_catalog_replaces_nothing(cx: &mut TestAppContext) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    let b = add_codex(&s, "B", cx);
+    set_stored_sol(&s, &mono, &b, cx);
+    let (_, notice, _, shown, (ran_model, _)) = run_with_stored_sol(&s, &mono, cx);
+    assert_eq!(notice, None);
+    assert_eq!(shown.as_deref(), Some("gpt-6.2-sol"));
+    assert_eq!(ran_model.as_deref(), Some("gpt-6.2-sol"));
+}
+
+#[gpui::test]
+fn the_channel_composer_ignores_a_notify_that_changes_no_account_and_follows_one_that_does(
+    cx: &mut TestAppContext,
+) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    let channel = draft(&s, &mono, Slot::MainChannel, cx);
+    let other = add_codex(&s, "Other", cx);
+    let notify = |s: &Setup, cx: &mut TestAppContext| {
+        s.window
+            .update(cx, |_, _, cx| {
+                crate::accounts::get(cx)
+                    .unwrap()
+                    .update(cx, |_, cx| cx.notify())
+            })
+            .unwrap();
+        cx.run_until_parked();
+    };
+    // A first look settles the draft on the account the Mono resolves to.
+    notify(&s, cx);
+    channel.update(cx, |v, _| v.settings.effort = Some("high".into()));
+    // Another notification (a usage refresh) does not touch the draft.
+    notify(&s, cx);
+    assert_eq!(
+        channel
+            .read_with(cx, |v, _| v.settings.effort.clone())
+            .as_deref(),
+        Some("high")
+    );
+    // The account the Mono resolves to changes: the draft takes the Mono's values again.
+    s.window
+        .update(cx, |_, _, cx| {
+            crate::accounts::get(cx).unwrap().update(cx, |center, cx| {
+                center
+                    .book
+                    .select(Kind::Codex, &crate::monos::chief::home_dir(), &other)
+                    .unwrap();
+                cx.notify();
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(account_of(&channel, cx), other);
+}

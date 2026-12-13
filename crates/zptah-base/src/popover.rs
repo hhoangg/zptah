@@ -1112,6 +1112,9 @@ pub struct Menu {
     items: Vec<MenuItem>,
     style: MenuStyle,
     width: f32,
+    /// A fixed card height, so a custom view that grows and shrinks (a model list) does not
+    /// move the popover. The custom rows fill it and scroll inside it.
+    height: Option<f32>,
     row_metrics: Option<(f32, f32)>,
     search_navigation: bool,
     /// Set while the menu shows a search page: Escape picks this id (the owner swaps the
@@ -1171,6 +1174,7 @@ impl Menu {
             items,
             style: MenuStyle::Explorer,
             width: MENU_WIDTH,
+            height: None,
             row_metrics: None,
             search_navigation: false,
             back: None,
@@ -1187,6 +1191,12 @@ impl Menu {
     }
     pub fn width(mut self, width: f32) -> Self {
         self.width = width;
+        self
+    }
+    /// Fixes the card's height: its custom rows fill it instead of sizing it, so the popover
+    /// keeps its place when their content changes.
+    pub fn height(mut self, height: f32) -> Self {
+        self.height = Some(height);
         self
     }
     /// Override row and icon sizes for menus whose source uses taller rows.
@@ -1807,6 +1817,11 @@ impl Render for Menu {
             .iter()
             .enumerate()
             .map(|(ix, item)| match item {
+                MenuItem::Custom(view, _) if self.height.is_some() => div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(view.clone())
+                    .into_any_element(),
                 MenuItem::Custom(view, _) => {
                     div().flex_shrink_0().child(view.clone()).into_any_element()
                 }
@@ -1999,6 +2014,7 @@ impl Render for Menu {
                 }
             }))
             .min_h_0()
+            .when(self.height.is_some(), |d| d.flex_1())
             .flex()
             .flex_col()
             .map(|d| {
@@ -2083,6 +2099,7 @@ pub fn menu_popover(menu: &Entity<Menu>, anchor: Anchor, cx: &App) -> Popover {
             }
         })
         .when(m.style == MenuStyle::Filter, |p| p.max_height(480.))
+        .when_some(m.height, |p, height| p.height(height))
         .padding(m.style.padding())
         .track(m.surface.clone())
         .ignore(m.sub_region.clone())
@@ -2281,6 +2298,61 @@ mod tests {
             assert_eq!(entrance_offset(side, 0.), from);
             assert_eq!(entrance_offset(side, 1.), Point::default());
         }
+    }
+
+    struct Filler(f32);
+    impl Render for Filler {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().overflow_hidden().child(
+                div()
+                    .debug_selector(|| "filler-content".into())
+                    .h(px(self.0)),
+            )
+        }
+    }
+    struct HeightHost {
+        menu: Entity<Menu>,
+    }
+    impl Render for HeightHost {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                menu_popover(&self.menu, Anchor::Point(point(px(300.), px(300.))), cx)
+                    .without_animation(),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_menu_with_a_height_keeps_it_whatever_its_custom_rows_hold(cx: &mut gpui::TestAppContext) {
+        let mut heights = Vec::new();
+        for content in [40., 900.] {
+            let window = cx.update(|cx| {
+                cx.open_window(Default::default(), |window, cx| {
+                    let view = cx.new(|_| Filler(content));
+                    let focus = cx.focus_handle();
+                    let menu = cx.new(|cx| {
+                        Menu::new(
+                            "Model",
+                            vec![MenuItem::Custom(view.into(), focus)],
+                            window,
+                            cx,
+                        )
+                        .width(200.)
+                        .height(250.)
+                    });
+                    cx.new(|_| HeightHost { menu })
+                })
+                .unwrap()
+            });
+            let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+            visual.run_until_parked();
+            let card = window
+                .read_with(visual, |host, cx| host.menu.read(cx).surface_region())
+                .unwrap();
+            heights.push(card.get().expect("the menu is drawn").size.height);
+        }
+        assert_eq!(heights[0], heights[1], "{heights:?}");
+        assert!(heights[0] >= px(240.), "{heights:?}");
     }
 
     struct MotionHost {

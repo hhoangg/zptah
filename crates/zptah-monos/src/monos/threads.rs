@@ -215,6 +215,13 @@ impl ChatChoice {
     }
 }
 
+/// The model that stands in for a withdrawn one, and the effort to run it with.
+pub struct ModelFallback {
+    pub id: String,
+    pub name: String,
+    pub effort: Option<String>,
+}
+
 #[derive(Default)]
 pub struct ThreadState {
     /// The catalog lookup of the settings page that was started last, so it runs once.
@@ -1826,6 +1833,59 @@ impl Monos {
             .or_else(|| self.prefs.default_models.get(kind.id()).cloned());
         Some((kind, model))
     }
+    /// The model a new thread of a Threads Mono runs instead of the stored `model`, when the
+    /// account's loaded catalog (hidden models counted) no longer has it and names a default; its
+    /// effort is the stored one if the new model has it, else the model's own default. `None`
+    /// when the model is listed or hidden, or the catalog is empty, failed or has no default.
+    pub(super) fn threads_model_fallback(
+        &self,
+        kind: Kind,
+        model: &str,
+        effort: Option<&str>,
+        account: Option<&str>,
+        cx: &App,
+    ) -> Option<ModelFallback> {
+        let center = crate::accounts::get(cx)?.read(cx);
+        let profile = match account {
+            Some(id) if id == monocode_core::accounts::DEFAULT || center.book.exists(kind, id) => {
+                center.profile(id)
+            }
+            _ => center.selected(kind, &super::chief::home_dir()),
+        };
+        let found = monocode_core::catalog::unlisted_fallback(kind, &profile, model)?;
+        let effort = match effort {
+            Some(effort)
+                if found.efforts.is_empty() || found.efforts.iter().any(|e| e == effort) =>
+            {
+                Some(effort.to_owned())
+            }
+            _ => found.default_effort.clone(),
+        };
+        Some(ModelFallback {
+            id: found.id,
+            name: found.name,
+            effort,
+        })
+    }
+    /// A choice's model and effort, as the session it starts runs them (see
+    /// `threads_model_fallback`).
+    pub(super) fn resolve_choice_model(
+        &self,
+        harness: Option<&str>,
+        model: &mut Option<String>,
+        effort: &mut Option<String>,
+        account: Option<&str>,
+        cx: &App,
+    ) {
+        if let Some(kind) = harness.and_then(Kind::parse)
+            && let Some(stored) = model.as_deref()
+            && let Some(fallback) =
+                self.threads_model_fallback(kind, stored, effort.as_deref(), account, cx)
+        {
+            *model = Some(fallback.id);
+            *effort = fallback.effort;
+        }
+    }
     /// The effort a new thread of a Threads Mono starts with (a Mono's chat is low effort unless
     /// its settings say otherwise).
     pub fn threads_effort(&self, mono: &str) -> Option<String> {
@@ -1885,6 +1945,16 @@ impl Monos {
         if !now.settled || now.restoring {
             return false;
         }
+        // A model the account withdrew shows as the one its threads will run.
+        let mut resolved = defaults.clone();
+        self.resolve_choice_model(
+            defaults.harness.as_deref(),
+            &mut resolved.model,
+            &mut resolved.effort,
+            defaults.account.as_deref(),
+            cx,
+        );
+        let defaults = &resolved;
         if let Some(kind) = defaults.harness.as_deref().and_then(Kind::parse)
             && (now.provider != kind.id()
                 || (defaults.model.is_some() && now.model != defaults.model))
@@ -1908,14 +1978,27 @@ impl Monos {
         {
             view.update(cx, |v, cx| v.mono_apply_access(access, cx));
         }
-        if let Some(id) = defaults.account.as_deref()
-            && now.account != id
-            && let Some(center) = crate::accounts::get(cx)
-        {
+        if let Some(center) = crate::accounts::get(cx) {
             let kind = Kind::from_id(&now.provider);
-            if id == monocode_core::accounts::DEFAULT || center.read(cx).book.exists(kind, id) {
-                let profile = center.read(cx).profile(id);
-                view.update(cx, |v, cx| v.mono_pick_account(profile, cx));
+            // A Mono that names no account runs its threads on the one a new session of a
+            // Single Mono gets (the one chosen for the folder, else the default one), as a
+            // thread resolves it when it is made. The draft shows that, not what it resolved
+            // when it was made.
+            let wanted = match defaults.account.as_deref() {
+                Some(id) => (id == monocode_core::accounts::DEFAULT
+                    || center.read(cx).book.exists(kind, id))
+                .then(|| center.read(cx).profile(id)),
+                None => {
+                    let cwd = view.read(cx).summary.cwd.clone();
+                    Some(center.read(cx).selected(kind, &cwd))
+                }
+            };
+            if let Some(profile) = wanted
+                && now.account != profile.id
+                && !view.update(cx, |v, cx| v.mono_pick_account(profile, cx))
+            {
+                // Not ready to change account now: asked again at its next change.
+                return false;
             }
         }
         true
@@ -1961,6 +2044,34 @@ impl Monos {
         }
         let now = runs_on(view.read(cx));
         let resolved_effort = self.threads_effort(mono);
+        // The draft's account as a choice (an account pick): `None` when it is what a Mono that
+        // names none resolves to (the folder's choice, else the default account).
+        let resolved = crate::accounts::get(cx).map(|center| {
+            center
+                .read(cx)
+                .selected(Kind::from_id(&now.provider), &view.read(cx).summary.cwd)
+                .id
+        });
+        let pinned_account =
+            (resolved.as_deref() != Some(now.account.as_str())).then(|| now.account.clone());
+        let stored = self
+            .roster
+            .get(mono)
+            .and_then(|m| m.chat_defaults.clone())
+            .unwrap_or_default();
+        let standing_in = what == Choice::Model
+            && stored.model.as_deref().is_some_and(|model| {
+                stored.harness.as_deref() == Some(now.provider.as_str())
+                    && self
+                        .threads_model_fallback(
+                            Kind::from_id(&now.provider),
+                            model,
+                            None,
+                            stored.account.as_deref(),
+                            cx,
+                        )
+                        .is_some_and(|f| Some(f.id) == now.model)
+            });
         let Some(row) = self.roster.get_mut(mono) else {
             return;
         };
@@ -1972,13 +2083,19 @@ impl Monos {
         let mut next = before.clone();
         match what {
             Choice::Model => {
+                // The draft showing the stand-in of a withdrawn stored model is not a pick.
+                if standing_in {
+                    return;
+                }
                 let moved = next.harness.as_deref() != Some(now.provider.as_str());
                 next.harness = Some(now.provider.clone());
                 next.model = now.model.clone();
                 if moved {
-                    // The effort and account that belonged to the old harness.
+                    // The effort and account that belonged to the old harness. A model pick
+                    // is not an account choice: the draft's account may be stale, and pinning
+                    // it would freeze it for every new thread. The Mono resolves it again.
                     next.effort = now.effort.clone();
-                    next.account = Some(now.account.clone());
+                    next.account = None;
                 } else {
                     same_harness_pick = true;
                     next.effort = kept_effort.clone();
@@ -1986,7 +2103,11 @@ impl Monos {
             }
             Choice::Effort => next.effort = now.effort.clone(),
             Choice::Access => next.access = Some(now.access),
-            Choice::Account => next.account = Some(now.account.clone()),
+            Choice::Account => {
+                if before.account.is_some() || pinned_account.is_some() {
+                    next.account = Some(now.account.clone());
+                }
+            }
         }
         let changed = next != before;
         if changed {

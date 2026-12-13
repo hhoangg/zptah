@@ -3184,3 +3184,36 @@ fn a_failed_message_offers_switch_account_only_for_an_account_error_in_a_thread(
         "a chat that does not pick its account per conversation"
     );
 }
+
+#[gpui::test]
+fn a_failed_message_with_a_long_error_wraps_inside_the_column(cx: &mut TestAppContext) {
+    let window = chat(cx);
+    window
+        .update(cx, |view, _, cx| {
+            view.set_pending(
+                vec![PendingMessage {
+                    id: "failed".into(),
+                    text: "Hello".into(),
+                    error: Some(
+                        "The 'gpt-6.2-sol' model is not supported when using Codex with a \
+                         ChatGPT account. Choose another model or sign in with an API key."
+                            .into(),
+                    ),
+                    sent_at: None,
+                    attachments: Vec::new(),
+                }],
+                cx,
+            );
+        })
+        .unwrap();
+    render(window, cx);
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    // The column's content box: inside its left padding (56 px) and right padding.
+    let column = visual.debug_bounds("mono-pending-column").unwrap();
+    let failed = visual.debug_bounds("mono-pending-failed").unwrap();
+    assert!(
+        failed.left() >= column.left() + px(56.) && failed.right() <= column.right(),
+        "the failed row {failed:?} stays inside the column {column:?} and its padding"
+    );
+    assert!(failed.size.height > px(20.), "the error wraps: {failed:?}");
+}

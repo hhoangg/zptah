@@ -52,6 +52,9 @@ impl Route {
         }
     }
 }
+/// The height of the settings model picker. Fixed, so that switching to a provider with more or
+/// fewer models does not resize the popover and make it jump to another side of its anchor.
+const MODEL_PICKER_HEIGHT: f32 = 442.;
 pub struct OpenPicker {
     pub(super) menu: Entity<Menu>,
     pub(super) anchor: Anchor,
@@ -1658,6 +1661,7 @@ impl Monos {
         // its own values (what its new threads start with), loaded thread or not.
         let chat = self.chat();
         let model = self.mono_model_label(cx);
+        let model_note = self.threads_model_notice(&mono.id, cx);
         let provider = self
             .threads_choice(&mono.id)
             .map(|(kind, _)| kind.id().to_owned())
@@ -1727,7 +1731,7 @@ impl Monos {
                         .into_any_element())))
             .child(heading("Model", None))
             .child(card()
-                .child(setting("Model",Some("What it thinks and replies with."),
+                .child(setting("Model",Some(model_note.as_deref().unwrap_or("What it thinks and replies with.")),
                     div().id("mono-settings-model").debug_selector(||"mono-settings-model".into()).role(Role::Button).aria_label(format!("Choose model, {model}"))
                         .h(px(28.)).px_1p5().mx(px(-6.)).rounded_md().flex().items_center().gap_2()
                         .text_size(px(12.)).text_color(content(0.85)).hover(|s|s.bg(content(0.06)))
@@ -2125,11 +2129,49 @@ impl Monos {
         })
         .detach();
     }
+    /// The model a Threads Mono's new threads run: its stored one, unless the account's loaded
+    /// catalog withdrew it and names a default (see `threads_model_fallback`). The stored choice
+    /// is not rewritten.
+    pub(super) fn threads_usable_model(
+        &self,
+        mono: &str,
+        kind: Kind,
+        model: Option<String>,
+        cx: &App,
+    ) -> Option<String> {
+        let account = self
+            .roster
+            .get(mono)
+            .and_then(|m| m.chat_defaults.as_ref()?.account.clone());
+        match model
+            .as_deref()
+            .and_then(|id| self.threads_model_fallback(kind, id, None, account.as_deref(), cx))
+        {
+            Some(fallback) => Some(fallback.id),
+            None => model,
+        }
+    }
+    /// What the Model row of a Threads Mono's settings says when its stored model is withdrawn.
+    pub fn threads_model_notice(&self, mono: &str, cx: &App) -> Option<String> {
+        let (kind, model) = self.threads_choice(mono)?;
+        let stored = model?;
+        let account = self
+            .roster
+            .get(mono)
+            .and_then(|m| m.chat_defaults.as_ref()?.account.clone());
+        let fallback = self.threads_model_fallback(kind, &stored, None, account.as_deref(), cx)?;
+        Some(format!(
+            "{} unavailable, using {}",
+            crate::pickers::cached_model_name(kind, Some(&stored)),
+            fallback.name
+        ))
+    }
     /// The model the Mono's settings show.
     pub fn mono_model_label(&self, cx: &App) -> SharedString {
         if let Some(id) = self.active.as_deref()
             && let Some((kind, model)) = self.threads_choice(id)
         {
+            let model = self.threads_usable_model(id, kind, model, cx);
             return model
                 .map(|model| crate::pickers::cached_model_name(kind, Some(&model)))
                 .unwrap_or_else(|| "Default model".into());
@@ -2145,6 +2187,7 @@ impl Monos {
         let Some((kind, model)) = self.threads_choice(mono) else {
             return Vec::new();
         };
+        let model = self.threads_usable_model(mono, kind, model, cx);
         let project = self.threads_project(mono);
         let Some(profile) = self.threads_profile(mono, kind, &project, cx) else {
             return Vec::new();
@@ -2231,6 +2274,7 @@ impl Monos {
             let Some(account) = self.threads_profile(&id, kind, &project, cx) else {
                 return;
             };
+            let model = self.threads_usable_model(&id, kind, model, cx);
             (kind, model, project, account)
         } else {
             let Some(chat) = self.chat() else {
@@ -2275,6 +2319,7 @@ impl Monos {
                 cx,
             )
             .width(400.)
+            .height(MODEL_PICKER_HEIGHT)
         });
         let closed = cx.subscribe(&menu, |this, _, _: &MenuEvent, cx| {
             this.picker = None;
@@ -2481,7 +2526,11 @@ impl Monos {
             MenuItem::Separator,
             MenuItem::Custom(list.into(), focus),
         ];
-        let menu = cx.new(|cx| Menu::new("Model", items, window, cx).width(400.));
+        let menu = cx.new(|cx| {
+            Menu::new("Model", items, window, cx)
+                .width(400.)
+                .height(MODEL_PICKER_HEIGHT)
+        });
         let closed = cx.subscribe(&menu, |this, _, event: &MenuEvent, cx| {
             if let MenuEvent::Picked(id, _) = event
                 && id == "subsessions:inherit"
