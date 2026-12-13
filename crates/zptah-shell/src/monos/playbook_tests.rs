@@ -68,7 +68,7 @@ fn a_nightly_check_run_reads_and_reports_but_changes_nothing(cx: &mut TestAppCon
         })
     });
     let draft = json!({"project": s.project, "prompt": "Fix the flaky test", "draft": true});
-    // The Mono acts on its own (Act, the default), but the nightly run is held at Observe.
+    // The Mono acts on its own (Act, the default), but the nightly run only reads.
     let error = super::tests::call_from(
         &s,
         run,
@@ -80,7 +80,7 @@ fn a_nightly_check_run_reads_and_reports_but_changes_nothing(cx: &mut TestAppCon
     .try_recv()
     .unwrap()
     .unwrap_err();
-    assert!(error.contains("Observe"), "{error}");
+    assert_eq!(error, playbook::NIGHTLY_REFUSED);
     assert!(launches_of(&s, cx).is_empty());
     for (action, input) in [
         ("board.list", json!({})),
