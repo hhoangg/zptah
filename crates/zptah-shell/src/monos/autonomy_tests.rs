@@ -261,7 +261,7 @@ fn log_rows(s: &Setup) -> Vec<monocode_core::mono::action_log::Entry> {
 }
 
 #[gpui::test]
-fn the_action_log_records_what_why_and_who_approved_and_the_tab_filters_it(
+fn the_action_log_records_what_why_and_who_approved_and_the_page_filters_it(
     cx: &mut TestAppContext,
 ) {
     use monocode_core::mono::action_log::{Approver, Outcome};
@@ -330,19 +330,11 @@ fn the_action_log_records_what_why_and_who_approved_and_the_tab_filters_it(
         .unwrap()
         .seq;
 
-    // The Action log tab shows both and filters by outcome.
-    s.window
-        .update(cx, |_, _, cx| {
-            s.manager.update(cx, |m, cx| {
-                m.settings = None;
-                cx.notify();
-            })
-        })
-        .unwrap();
+    // Settings > Action log shows both and filters by outcome.
     cx.update(|cx| cx.set_reduce_motion(true));
     let mut visual = VisualTestContext::from_window(s.window.into(), cx);
     visual.run_until_parked();
-    click(&mut visual, "mono-overview-Log");
+    click(&mut visual, "mono-settings-Action log");
     visual.run_until_parked();
     visual.refresh().unwrap();
     let row = |seq: i64| Box::leak(format!("mono-action-{seq}").into_boxed_str()) as &'static str;

@@ -86,7 +86,7 @@ Every app action of a Mono that changes something writes rows to the Mono's acti
   written off the UI thread and never blocks or fails the action; a read-only store drops it.
 - No secrets: every text is masked with the terminal-output redaction (vendor tokens, private keys, `password=...`)
   and clipped before it is written.
-- Desktop: the Mono panel's "Action log" tab, filtered by class and outcome, newest first, with "Show older".
+- Desktop: the Mono's Settings > Action log page, filtered by class and outcome, newest first, with "Show older".
 - PWA: the Mono's profile > Action log (`mono.actionLog`, a read for any device whose selection holds the Mono),
   filtered by class and outcome.
 

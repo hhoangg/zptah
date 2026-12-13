@@ -49,6 +49,7 @@ export const SAMPLE_PARAMS: Record<MethodName, Record<string, unknown>> = {
   "mono.document": { documentId: "doc-1" },
   "mono.profile": { monoId: "mono-example" },
   "mono.file": { monoId: "mono-example", file: "soul" },
+  "mono.actionLog": { monoId: "mono-example" },
   "mono.board": { monoId: "mono-example" },
   "mono.boardUpdate": { monoId: "mono-example", id: "t0000000001", action: "done" },
   "mono.create": {},

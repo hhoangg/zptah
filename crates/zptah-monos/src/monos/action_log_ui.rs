@@ -1,4 +1,4 @@
-//! The "Action log" tab: the Mono's audit trail (`mono::action_log`). Every action of the Mono
+//! Settings > Action log: the Mono's audit trail (`mono::action_log`). Every action of the Mono
 //! that changes something, newest first: what it did, why and based on what, the autonomy level
 //! it ran at, and who approved it and when. The user filters it by class and outcome; nothing
 //! here can change or remove a row (the store refuses both).
@@ -170,10 +170,12 @@ impl Monos {
         div()
             .id("mono-action-log-page")
             .debug_selector(|| "mono-action-log-page".into())
-            .size_full()
+            .flex_1()
+            .min_h_0()
             .min_w_0()
             .flex()
             .flex_col()
+            .child(Self::settings_page_header("Action log"))
             .child(
                 div()
                     .flex_shrink_0()
