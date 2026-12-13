@@ -15,6 +15,7 @@ import {
   type ChiefMachine,
   type ChiefProposal,
   type CloudField,
+  type CompactWindow,
   type DesktopErrorCode,
   type MethodName,
   type ResultOf,
@@ -92,6 +93,10 @@ interface SessionRecord {
   approvals: Approval[];
   /** The usage limit the conversation waits on (a test sets it); resumed through `session.resumeUsage`. */
   usageLimit?: UsageLimit | null;
+  /** The context meter of an open conversation: only a session that has one reports it and the compact window. */
+  context?: { used: number; window: number };
+  /** The conversation's own compact window pick (`session.configure`); none means the default, 400K. */
+  compactWindow?: CompactWindow;
   /** Text of a `conversation.send` that woke the instance and waits for it. */
   pendingSend: string | null;
   script: (() => void)[];
@@ -296,7 +301,8 @@ export class MockWorld {
     this.#instance("codespace", "fake-codespace-two", "Fake codespace two", "starting", "Provisioning", 0.18);
     this.#instance("sandbox", "fake-sandbox-two", "Fake sandbox two", "stopping", "stopping", 0.05, at - 7_200_000, "takingLong");
 
-    this.#addSession({ id: "sess-local-1", projectId: "proj-alpha", title: "Fix the example parser", target: { kind: "local" } });
+    const parser = this.#addSession({ id: "sess-local-1", projectId: "proj-alpha", title: "Fix the example parser", target: { kind: "local" } });
+    parser.context = { used: 351_000, window: 1_000_000 };
     const approval = this.#addSession({ id: "sess-local-approval", projectId: "proj-alpha", title: "Run the example checks", target: { kind: "local" }, busy: true });
     approval.waiting = "approval";
     approval.approvals = [{ requestId: "41", label: "Run example command", detail: "example-cli --check (fake detail)" }];
@@ -478,6 +484,7 @@ export class MockWorld {
       updatedAt: s.updatedAt,
       busy: s.busy,
       ...(s.waiting ? { waiting: s.waiting } : {}),
+      ...(s.context ? this.#contextFields(s, s.context) : {}),
       ...(this.capabilities.cloud
         ? {
             target: { kind: s.target.kind, ...(s.target.instance ? { instance: s.target.instance } : {}), ...(s.cloudState ? { state: s.cloudState } : {}) },
@@ -486,6 +493,31 @@ export class MockWorld {
           }
         : {}),
     };
+  }
+
+  /** The meter fields of a card: Claude Code compacts at the picked window, never above the model's. */
+  #contextFields(s: SessionRecord, context: { used: number; window: number }): Partial<SessionCard> {
+    const effective = s.compactWindow ?? "standard";
+    return {
+      contextUsed: context.used,
+      contextWindow: context.window,
+      contextThreshold: effective === "standard" ? Math.min(400_000, context.window) : context.window,
+      compactWindow: effective,
+      compactWindowOverride: s.compactWindow ?? null,
+    };
+  }
+
+  /** `sessions.handoff`: a new, empty conversation of the same project, provider and model, as the desktop makes it. */
+  handoff(conversationId: string): { sessionId: string } {
+    const source = this.session(conversationId);
+    if (isMonoConversation(source.id) || source.target.kind !== "local") throw new FixtureError("Not available for this session", "unsupported_target");
+    if (source.busy) throw new FixtureError("Wait for the current turn to finish before handing off");
+    const id = `sess-new-${this.#nextSession++}`;
+    const next = this.#addSession({ id, projectId: source.projectId, title: source.title, target: { kind: "local" } });
+    next.harness = source.harness;
+    next.model = source.model;
+    next.turns = [];
+    return { sessionId: id };
   }
 
   // --- Folders (the desktop's Groups: a new folder goes first; a folder left empty goes) ---
@@ -1262,7 +1294,10 @@ export const FIXTURE_HANDLERS: { [M in MethodName]: HandlerOf<M> } = {
     },
   }),
 
-  "session.configure": (p) => ACK(p.conversationId),
+  "session.configure": (p, { world }) => {
+    if (p.compactWindow) world.session(p.conversationId).compactWindow = p.compactWindow;
+    return ACK(p.conversationId);
+  },
   "session.start": (p, { world }) => world.startSession(p),
   "session.resumeUsage": (p, { world }) => {
     world.resumeUsage(p.conversationId, p.wake);
@@ -1295,6 +1330,7 @@ export const FIXTURE_HANDLERS: { [M in MethodName]: HandlerOf<M> } = {
     if (world.session(p.conversationId).target.kind !== "local") throw new FixtureError("Delete cloud sessions on the desktop", "unsupported_target");
     return ACK(p.conversationId);
   },
+  "sessions.handoff": (p, { world }) => world.handoff(p.conversationId),
 
   "folder.create": (p, ctx) => {
     folderProject(ctx, p.projectId);

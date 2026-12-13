@@ -1,0 +1,42 @@
+{
+  "hits": [
+    {
+      "objectID": "41000001",
+      "title": "Show HN: A tiny Rust parser",
+      "url": "https://example.org/parser",
+      "author": "ada",
+      "points": 312,
+      "num_comments": 87,
+      "created_at": "2026-12-11T08:00:00Z",
+      "_tags": [
+        "story"
+      ]
+    },
+    {
+      "objectID": "41000002",
+      "title": "Ask HN: What are you reading this winter?",
+      "url": null,
+      "author": "bob",
+      "points": 95,
+      "num_comments": 240,
+      "created_at": "2026-12-11T07:00:00Z",
+      "_tags": [
+        "story"
+      ]
+    },
+    {
+      "objectID": "41000003",
+      "title": "Notes on incremental compilation",
+      "url": "https://blog.example.net/posts/incremental",
+      "author": "cy",
+      "points": 48,
+      "num_comments": 12,
+      "created_at": "2026-12-10T22:15:00Z",
+      "_tags": [
+        "story"
+      ]
+    }
+  ],
+  "nbHits": 3,
+  "page": 0
+}

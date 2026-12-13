@@ -58,6 +58,9 @@ pub(crate) fn session(
     if let Some(waiting) = live.and_then(|live| live.waiting) {
         value["waiting"] = json!(waiting);
     }
+    if let Some(context) = live.and_then(|live| live.context) {
+        context.annotate(&mut value);
+    }
     value
 }
 
@@ -125,6 +128,7 @@ mod tests {
             metadata: Default::default(),
             busy: false,
             waiting: None,
+            context: None,
         };
         let mut opening = session(
             &summary,
@@ -171,6 +175,51 @@ mod tests {
         assert_eq!(changed["runtimeMode"], "full-access");
         assert_eq!(changed["waiting"], "approval");
         assert_eq!(changed["busy"], true);
+    }
+
+    #[test]
+    fn a_live_claude_card_carries_the_context_meter_and_a_cold_one_does_not() {
+        use monocode_core::context::{CompactWindow, Usage};
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let summary = store.create("claude", "/project").unwrap();
+        let saved = MobileSessionMetadata::default();
+        let cold = session(&summary, "s", "p", &metadata(&saved, None), None, "main");
+        for key in [
+            "contextUsed",
+            "contextWindow",
+            "contextThreshold",
+            "compactWindow",
+        ] {
+            assert!(cold.get(key).is_none(), "{key}");
+        }
+        let live = LiveSession {
+            loaded: true,
+            metadata: saved.clone(),
+            busy: false,
+            waiting: None,
+            context: Some(zptah_base::mobile_catalog::LiveContext::new(
+                Kind::Claude,
+                Some(Usage {
+                    used: 351_000,
+                    window: Some(1_000_000),
+                }),
+                None,
+                CompactWindow::Standard,
+            )),
+        };
+        let card = session(
+            &summary,
+            "s",
+            "p",
+            &metadata(&saved, Some(&live)),
+            Some(&live),
+            "main",
+        );
+        assert_eq!(card["contextUsed"], 351_000);
+        assert_eq!(card["contextWindow"], 1_000_000);
+        assert_eq!(card["contextThreshold"], 400_000);
+        assert_eq!(card["compactWindow"], "standard");
+        assert!(card["compactWindowOverride"].is_null());
     }
 
     #[test]

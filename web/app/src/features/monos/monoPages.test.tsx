@@ -472,9 +472,9 @@ describe("edit (F-78)", () => {
       expect(called("session.configure")).toHaveLength(1);
     });
 
-    it("offers no Full access, and says it is set on the computer", async () => {
+    it("offers no Full access on a desktop without monoFullAccess, and says it is set on the computer", async () => {
       const user = userEvent.setup();
-      mount(`/monos/${MONO}/profile/edit`);
+      mount(`/monos/${MONO}/profile/edit`, { capabilities: KNOWN_CAPABILITIES.filter((name) => name !== "monoFullAccess") });
       await user.click(await screen.findByRole("button", { name: "Access: Supervised" }));
       const menu = await screen.findByRole("menu");
       expect(within(menu).getAllByRole("menuitemradio")).toHaveLength(3);

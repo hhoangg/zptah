@@ -216,3 +216,56 @@ describe("Use the browser in New Mono", () => {
     expect(within(dialog).queryByRole("checkbox", { name: "Use the browser" })).toBeNull();
   });
 });
+
+describe("Full access for a Mono from the web", () => {
+  let configures: Array<Record<string, unknown>>;
+  beforeEach(() => {
+    configures = [];
+    const configure = handlers["session.configure"]!;
+    handlers["session.configure"] = ((p: Record<string, unknown>, c: never) => {
+      configures.push(p);
+      return configure(p as never, c);
+    }) as never;
+  });
+
+  it("is offered with no desktop setting, warns, asks for the passkey, then sends it for this Mono only", async () => {
+    const user = userEvent.setup();
+    mount();
+    await user.click(await screen.findByRole("button", { name: /^Access: / }));
+    const menu = await screen.findByRole("menu");
+    expect(within(menu).queryByText("Full access can be set on the computer.")).toBeNull();
+    await user.click(within(menu).getByRole("menuitemradio", { name: /Full access/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Turn on Full access?" });
+    expect(within(dialog).getByText(/prompt injection/)).toBeInTheDocument();
+    // Nothing is asked or sent before the warning is confirmed.
+    expect(api.requestMonoBrowserTicket).not.toHaveBeenCalled();
+    expect(configures).toHaveLength(0);
+    await user.click(within(dialog).getByRole("button", { name: "Turn on Full access" }));
+    await waitFor(() => expect(configures).toHaveLength(1));
+    expect(api.requestMonoBrowserTicket).toHaveBeenCalledWith(DESKTOP_ID, "device-1", MONO);
+    expect(configures[0]).toEqual({ conversationId: `mono:${MONO}`, runtimeMode: "full-access", confirmFullAccess: true, ticket: "ticket-1" });
+  });
+
+  it("sends nothing when the passkey is cancelled", async () => {
+    api.requestMonoBrowserTicket.mockRejectedValue(new ReauthCancelledError());
+    const user = userEvent.setup();
+    mount();
+    await user.click(await screen.findByRole("button", { name: /^Access: / }));
+    await user.click(within(await screen.findByRole("menu")).getByRole("menuitemradio", { name: /Full access/ }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Turn on Full access" }));
+    expect(await screen.findByText(/Passkey confirmation was cancelled/)).toBeInTheDocument();
+    expect(configures).toHaveLength(0);
+  });
+
+  it("lets the browser be turned on and Full auto chosen without a desktop setting", async () => {
+    const user = userEvent.setup();
+    mount();
+    const section = await screen.findByTestId("mono-browser-setup");
+    expect(within(section).queryByText(SETUP_OFF_NOTE)).toBeNull();
+    expect(within(section).getByRole("switch", { name: "Use the browser" })).toBeEnabled();
+    expect(within(section).getByRole("radio", { name: /Full auto/ })).toBeEnabled();
+    await user.click(within(section).getByRole("switch", { name: "Use the browser" }));
+    await waitFor(() => expect(updates).toHaveLength(1));
+    expect(updates[0]).toEqual({ monoId: MONO, enabled: true, ticket: "ticket-1" });
+  });
+});

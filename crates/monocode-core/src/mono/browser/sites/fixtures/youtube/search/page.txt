@@ -1,0 +1,14 @@
+- main
+  - heading "Building a parser in an afternoon" [level=3]
+    - link "Building a parser in an afternoon" [ref=e40]
+  - link "Demo Channel" [ref=e41]
+  - StaticText "120K views"
+  - StaticText "1 week ago"
+  - heading "Parsers explained" [level=3]
+    - link "Parsers explained" [ref=e50]
+  - link "Sample Tutorials" [ref=e51]
+  - StaticText "1.2M views"
+  - heading "Live coding: a lexer" [level=3]
+    - link "Live coding: a lexer" [ref=e60]
+  - link "Placeholder Streams" [ref=e61]
+  - StaticText "3,400 views"

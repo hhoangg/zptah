@@ -1,0 +1,25 @@
+{
+  "number": 7,
+  "title": "Add a streaming mode",
+  "state": "closed",
+  "draft": false,
+  "merged": true,
+  "user": {
+    "login": "ada"
+  },
+  "base": {
+    "ref": "main"
+  },
+  "head": {
+    "ref": "feat/stream"
+  },
+  "labels": [],
+  "additions": 120,
+  "deletions": 30,
+  "changed_files": 5,
+  "comments": 2,
+  "created_at": "2026-11-20T12:00:00Z",
+  "merged_at": "2026-11-22T08:00:00Z",
+  "html_url": "https://github.com/demo-org/parser/pull/7",
+  "body": "Adds a streaming parser."
+}

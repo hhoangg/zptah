@@ -845,7 +845,6 @@ fn card_request(mono: &str, session: i64) -> approval::Request {
         facts,
         screenshot: None,
         offer_conversation: true,
-        offer_session: None,
     }
 }
 

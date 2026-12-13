@@ -13,9 +13,18 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-/// How many searches got as far as the store (tests count the ones a newer keystroke skipped).
+/// How many searches of each Mono got as far as the store (tests count the ones a newer keystroke
+/// skipped). Counted per Mono so tests running side by side do not see each other's searches.
 #[cfg(any(test, feature = "test-support"))]
-pub static SEARCH_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static SEARCH_RUNS: std::sync::Mutex<std::collections::BTreeMap<String, usize>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// The searches of the Mono that reached the store so far.
+#[cfg(any(test, feature = "test-support"))]
+pub fn search_runs(mono: &str) -> usize {
+    let runs = SEARCH_RUNS.lock().unwrap_or_else(|e| e.into_inner());
+    runs.get(mono).copied().unwrap_or(0)
+}
 
 /// The status chips above the channel (one active).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -589,7 +598,10 @@ impl Monos {
                 return Ok(None);
             }
             #[cfg(any(test, feature = "test-support"))]
-            SEARCH_RUNS.fetch_add(1, Ordering::SeqCst);
+            {
+                let mut runs = SEARCH_RUNS.lock().unwrap_or_else(|e| e.into_inner());
+                *runs.entry(owner.clone()).or_default() += 1;
+            }
             let conn = connection(&store)?;
             // One query over the reply cache and the thread index: it indexes nothing (the
             // cache is kept up to date on writes and by a background pass). It runs on its own

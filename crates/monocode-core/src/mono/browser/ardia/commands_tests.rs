@@ -254,6 +254,9 @@ fn every_row_has_one_handler_and_every_handler_has_one_row() {
         ReadTool::Scroll,
         ReadTool::FlowList,
         ReadTool::FlowShow,
+        ReadTool::SiteList,
+        ReadTool::SiteRead,
+        ReadTool::SiteCheck,
     ];
     for tool in all {
         match tool {
@@ -270,7 +273,10 @@ fn every_row_has_one_handler_and_every_handler_has_one_row() {
             | ReadTool::Errors
             | ReadTool::Scroll
             | ReadTool::FlowList
-            | ReadTool::FlowShow => {}
+            | ReadTool::FlowShow
+            | ReadTool::SiteList
+            | ReadTool::SiteRead
+            | ReadTool::SiteCheck => {}
         }
         assert_eq!(count(Handler::Read(tool)), 1, "{tool:?}");
     }
@@ -373,6 +379,9 @@ fn the_level_table_holds_for_every_row_and_level() {
             // Full auto answers an upload itself after the file checks; Act always asks.
             "browser_upload" => [Deny, AlwaysAsk, Risk],
             t if OLD_READ.contains(&t) => [Run, Run, Run],
+            // The structured site reads: read-only adapters, refused (never carded) when the flow
+            // classifier finds anything.
+            "site_list" | "site_read" | "site_check" => [Run, Run, Run],
             t if OLD_ACT.contains(&t) || POINTER.contains(&t) => [Deny, Risk, Risk],
             t => panic!("no expectation for {t}"),
         }

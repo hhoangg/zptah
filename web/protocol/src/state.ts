@@ -26,7 +26,7 @@ export const KNOWN_CAPABILITIES = [
   "monoReset",
   /** The desktop answers `mono.browserSettings` and accepts a lowering `mono.browserUpdate`: Control devices. */
   "monoBrowser",
-  /** The desktop's "Allow browser setup from the web" is on: a Control device may raise (with a passkey ticket). */
+  /** A Control device may raise a Mono's browser (on, profile, higher level, sites), each time with a passkey ticket. */
   "monoBrowserSetup",
   /** The desktop answers `visual.dispatch`: the controls of an inline visual (tabs, slider, button...) work on the web. */
   "visualControls",
@@ -34,6 +34,8 @@ export const KNOWN_CAPABILITIES = [
   "workflows",
   /** The desktop answers `host.health`: its CPU, memory and the heavy processes of its sessions. */
   "hostHealth",
+  /** A Control web device may set a Mono's own chat to Full access: warning confirmed and a passkey ticket each time. */
+  "monoFullAccess",
 ] as const;
 export type KnownCapability = (typeof KNOWN_CAPABILITIES)[number];
 
