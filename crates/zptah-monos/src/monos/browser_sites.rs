@@ -229,7 +229,12 @@ impl Monos {
                     locked(&self.store).and_then(|s| s.save_setting(GLOBAL_KEY, &text))
                 });
             match saved {
-                Ok(()) => rules::set_global_rules(next),
+                Ok(()) => {
+                    rules::set_global_rules(next);
+                    // A Mono that follows the global default shows the new one: its option
+                    // fields are made again from the effective values.
+                    self.drop_mono_option_fields();
+                }
                 Err(error) => self.browser_ui.sites.panes[scope.slot()].error = Some(error),
             }
             cx.notify();
@@ -296,7 +301,28 @@ impl Monos {
         };
         let name = name.to_owned();
         let value = value.to_owned();
-        self.browser_sites_edit(scope, cx, move |r| r.set_option(&adapter, &name, &value));
+        // A Mono's value is compared with the effective global one (the global saved value, else
+        // the adapter's own default): no saved value there means "follow the global setting".
+        let base = self.site_base(scope);
+        let mono_cleared = scope == SiteScope::Mono && value.trim().is_empty();
+        if mono_cleared {
+            // An emptied field follows the global setting again: show that value.
+            let key = self.site_option_field(scope, command, &name);
+            self.fields.remove(&key);
+        }
+        self.browser_sites_edit(scope, cx, move |r| {
+            r.set_option_over(&base, &adapter, &name, &value)
+        });
+    }
+
+    /// Drops the cached option inputs of every Mono (the global page's own stay), so the next
+    /// render makes them again from the effective values.
+    fn drop_mono_option_fields(&mut self) {
+        let global = self.site_option_field(SiteScope::Global, "", "");
+        let global = global.trim_end_matches(':').to_owned();
+        self.fields.retain(|key, _| {
+            !key.starts_with("site-option:") || key.starts_with(&format!("{global}:"))
+        });
     }
 
     /// A Mono's "Reset to global": puts the global choice back for one value, or for all of them.

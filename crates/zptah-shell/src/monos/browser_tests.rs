@@ -9,8 +9,8 @@ use crate::settings::{Section, SettingsView};
 use gpui::{TestAppContext, VisualTestContext};
 use monocode_core::mono::browser::ardia::controller::{IDLE_SETTING_KEY, LiveInfo};
 use monocode_core::mono::browser::ardia::{ArdiaProfile, Owner, Readiness, Report};
-use monocode_core::mono::browser::sites::SiteRules;
 use monocode_core::mono::browser::sites::rules::{self, HealthState, ToolStatus, YtDlp};
+use monocode_core::mono::browser::sites::{Registry, SiteRules};
 use monocode_core::mono::browser::{self, BrowserLevel, MonoBrowser, MonoBrowserStore};
 use std::sync::{Arc, Mutex as StdMutex};
 
@@ -1104,6 +1104,83 @@ fn a_default_equal_to_the_global_one_is_dropped_and_a_reset_refills_the_field(
         "the field shows the global default again"
     );
     assert_eq!(rules::global_rules().options["hn.top"]["limit"], "7");
+}
+
+#[gpui::test]
+fn a_mono_can_override_a_global_default_back_to_the_adapters_own(cx: &mut TestAppContext) {
+    let _reset = ResetGlobal;
+    let mut page = open(cx);
+    page.open_sites();
+    page.manager(|m, cx| m.browser_sites_set_option(SiteScope::Global, "hn.top", "limit", "7", cx));
+    page.tap_site("mono-sites-options-hn.top");
+    let key = format!("site-option:{}:hn.top:limit", page.s.id);
+    let shown = |page: &Page| {
+        page.s
+            .manager
+            .read_with(&page.visual, |m, cx| m.value(&key, cx))
+    };
+    let adapter_default = Registry::bundled()
+        .get("hn.top")
+        .unwrap()
+        .options()
+        .into_iter()
+        .find(|o| o.name == "limit")
+        .unwrap()
+        .default;
+    assert_ne!(adapter_default, "7");
+    page.manager(|m, cx| {
+        m.browser_sites_set_option(SiteScope::Mono, "hn.top", "limit", &adapter_default, cx)
+    });
+    assert_eq!(
+        page.site().options["hn.top"]["limit"],
+        adapter_default,
+        "the adapter's own default is kept as this Mono's choice"
+    );
+    let mono = page.site();
+    assert_eq!(
+        mono.option(&rules::global_rules(), "hn.top", "limit"),
+        Some(adapter_default.as_str()),
+        "the Mono reads with its own value, not the global 7"
+    );
+    assert_eq!(
+        mono.exceptions(&rules::global_rules(), &Registry::bundled())
+            .options,
+        [("hn.top".to_owned(), "limit".to_owned())]
+    );
+    assert_eq!(shown(&page), adapter_default);
+    assert!(
+        page.on(leak(format!("mono-sites-option-reset-{key}"))),
+        "the row offers Reset to global"
+    );
+}
+
+#[gpui::test]
+fn a_global_default_change_refreshes_the_option_field_of_a_mono_that_follows_it(
+    cx: &mut TestAppContext,
+) {
+    let _reset = ResetGlobal;
+    let mut page = open(cx);
+    page.open_sites();
+    page.tap_site("mono-sites-options-hn.top");
+    let key = format!("site-option:{}:hn.top:limit", page.s.id);
+    let shown = |page: &Page| {
+        page.s
+            .manager
+            .read_with(&page.visual, |m, cx| m.value(&key, cx))
+    };
+    page.manager(|m, cx| m.browser_sites_set_option(SiteScope::Global, "hn.top", "limit", "7", cx));
+    assert_eq!(
+        shown(&page),
+        "7",
+        "the field follows the new global default"
+    );
+    page.manager(|m, cx| m.browser_sites_set_option(SiteScope::Global, "hn.top", "limit", "6", cx));
+    assert_eq!(shown(&page), "6");
+    // A Mono that chose its own value keeps showing it.
+    page.manager(|m, cx| m.browser_sites_set_option(SiteScope::Mono, "hn.top", "limit", "9", cx));
+    page.manager(|m, cx| m.browser_sites_set_option(SiteScope::Global, "hn.top", "limit", "5", cx));
+    assert_eq!(shown(&page), "9");
+    assert_eq!(page.site().options["hn.top"]["limit"], "9");
 }
 
 #[gpui::test]
