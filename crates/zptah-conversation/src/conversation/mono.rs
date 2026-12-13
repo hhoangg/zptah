@@ -1241,9 +1241,16 @@ impl Conversation {
             return;
         }
         self.mono_ui.thread_page = on;
-        self.transcript
-            .update(cx, |t, cx| t.set_hide_first_prompt(on, cx));
+        if !on {
+            self.set_thread_root_hidden(false, cx);
+        }
         cx.notify();
+    }
+    /// Whether the transcript skips its first user row because the thread page draws that root
+    /// post itself. Off, the first prompt is the usual user bubble.
+    pub fn set_thread_root_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
+        self.transcript
+            .update(cx, |t, cx| t.set_hide_first_prompt(hidden, cx));
     }
     /// Scrolls the transcript to transcript row `row` (a search hit). False until it is loaded.
     pub fn mono_scroll_to_row(&mut self, row: usize, cx: &mut Context<Self>) -> bool {

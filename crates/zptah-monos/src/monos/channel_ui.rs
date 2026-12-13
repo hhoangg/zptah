@@ -18,6 +18,8 @@ actions!(mono_threads, [NextThread, PreviousThread]);
 pub const KEY_CONTEXT: &str = "MonoThreads";
 /// The widest the channel and its composer grow in the column.
 const COLUMN: f32 = 880.;
+/// Right inset of the main filter bar: the 24px Mono settings gear sits 10px from the edge.
+const FILTER_BAR_GEAR_CLEARANCE: f32 = 44.;
 /// The space between the last post (or reply) and the composer below it: what a Single Mono
 /// chat keeps under its last row (the transcript's bottom inset, owner's request; the mockup's
 /// 20 px is smaller).
@@ -262,38 +264,30 @@ pub fn post_body(row: &MonoThread) -> String {
     }
 }
 
-fn initials(name: &str) -> String {
-    name.split_whitespace()
-        .take(2)
-        .filter_map(|word| word.chars().next())
-        .flat_map(char::to_uppercase)
-        .collect()
+/// The icon that says where a thread came from. A Mono has one human, so no avatar.
+fn source_icon(source: ThreadSource) -> &'static str {
+    match source {
+        ThreadSource::Single | ThreadSource::You => "message-square",
+        ThreadSource::Habit => "refresh-cw",
+        ThreadSource::Heartbeat => "clock",
+        ThreadSource::Workflow => "git-branch",
+        ThreadSource::Mono => "bot",
+    }
 }
 
-fn post_avatar(row: &MonoThread, mascot: &str, color: u32) -> AnyElement {
-    let tile = div()
-        .size(px(36.))
+/// A small badge with the thread's origin icon.
+fn source_badge(row: &MonoThread) -> AnyElement {
+    div()
+        .debug_selector(|| "post-source-badge".into())
+        .size(px(24.))
         .flex_shrink_0()
-        .rounded(px(8.))
+        .rounded(px(6.))
+        .bg(content(0.06))
         .flex()
         .items_center()
-        .justify_center();
-    match row.source {
-        ThreadSource::Mono => tile
-            .bg(hex(0x2f3a33))
-            .child(avatar::avatar(mascot, color, "idle", 28., true))
-            .into_any_element(),
-        ThreadSource::Habit | ThreadSource::Heartbeat | ThreadSource::Workflow => tile
-            .bg(hex(0x2b3346))
-            .child(icon("clock", 16.).text_color(content(0.8)))
-            .into_any_element(),
-        _ => tile
-            .bg(hex(0x4a5568))
-            .text_size(px(12.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(initials(&row.author))
-            .into_any_element(),
-    }
+        .justify_center()
+        .child(icon(source_icon(row.source), 14.))
+        .into_any_element()
 }
 
 /// The excerpt line of a reply match, the match highlighted.
@@ -358,21 +352,11 @@ fn thread_row(post: &Post, group: SharedString) -> gpui::Stateful<gpui::Div> {
             move || format!("thread-row-{id}")
         })
         .mt(px(6.))
-        .px(px(6.))
         .py(px(4.))
         .flex()
         .items_center()
         .gap(px(8.))
-        .rounded(px(7.))
-        .border_1()
-        .border_color(gpui::transparent_black())
         .cursor_pointer()
-        .group_hover(group.clone(), |s| {
-            s.w_full()
-                .max_w(px(620.))
-                .bg(hex(0x1c1d1f))
-                .border_color(hex(0x3a3c40))
-        })
         .when(row.unread, |d| {
             d.child(
                 div()
@@ -451,24 +435,31 @@ pub(super) fn post_element(ix: usize, post: Post) -> AnyElement {
         .child(
             div()
                 .flex()
-                .items_baseline()
+                .items_center()
+                .gap(px(10.))
+                .child(source_badge(row))
                 .child(
                     div()
-                        .font_weight(FontWeight::BOLD)
-                        .text_size(px(14.5))
-                        .child(row.author.clone()),
-                )
-                .child(
-                    div()
-                        .ml(px(8.))
-                        .text_size(px(12.))
-                        .text_color(content(0.45))
-                        .child(clock(row.created_at)),
+                        .flex()
+                        .items_baseline()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::BOLD)
+                                .text_size(px(14.5))
+                                .child(row.author.clone()),
+                        )
+                        .child(
+                            div()
+                                .ml(px(8.))
+                                .text_size(px(12.))
+                                .text_color(content(0.45))
+                                .child(clock(row.created_at)),
+                        ),
                 ),
         )
         .child(
             div()
-                .mt(px(1.))
+                .mt(px(4.))
                 .text_size(px(14.5))
                 .line_height(px(21.))
                 .line_clamp(if post.thread_row { 8 } else { 40 })
@@ -484,14 +475,13 @@ pub(super) fn post_element(ix: usize, post: Post) -> AnyElement {
         .debug_selector(move || selector.clone())
         .group(group)
         .flex()
-        .gap(px(10.))
+        .flex_col()
         .px(px(14.))
         .py(px(8.))
         .rounded(px(8.))
         .cursor_pointer()
         .when(post.selected, |d| d.bg(content(0.12)))
         .when(!post.selected, |d| d.hover(|s| s.bg(content(0.05))))
-        .child(post_avatar(row, post.mascot, post.color))
         .child(body)
         .when_some(post.open, |d, open| {
             d.on_click(move |_, window, cx| open(&id, scroll, window, cx))
@@ -1746,44 +1736,50 @@ impl ChannelPanel {
         cx.notify();
     }
 
-    fn chip_view(
-        &self,
-        chip: ChannelChip,
-        label: &'static str,
-        count: Option<u64>,
-        active: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let selector = format!("channel-chip-{}", label.to_lowercase().replace(' ', "-"));
-        let tint = match chip {
-            ChannelChip::Running => 0xf2c94c,
-            ChannelChip::NeedsInput => 0xff8fb1,
-            _ => 0x7fa8ff,
+    /// The status chips as one segmented control (the style of the theme switch in Settings).
+    fn chip_segments(&self, active: ChannelChip, cx: &mut Context<Self>) -> AnyElement {
+        let ids = |chip: ChannelChip| match chip {
+            ChannelChip::All => "all",
+            ChannelChip::Running => "running",
+            ChannelChip::NeedsInput => "needs-input",
+            ChannelChip::Unread => "unread",
         };
-        div()
-            .id(SharedString::from(selector.clone()))
-            .debug_selector(move || selector.clone())
-            .role(Role::Button)
-            .aria_label(label)
-            .flex()
-            .items_center()
-            .px(px(10.))
-            .py(px(4.))
-            .rounded(px(12.))
-            .text_size(px(12.))
-            .cursor_pointer()
-            .bg(if active { hex(0x353a44) } else { hex(0x2a2b2d) })
-            .text_color(if active { hex(0xffffff) } else { hex(0xaaaaaa) })
-            .child(label)
-            .when_some(count, |d, n| {
-                d.child(div().ml(px(4.)).text_color(hex(tint)).child(n.to_string()))
+        let chips = self.chips(cx);
+        let texts: Vec<(&'static str, String)> = chips
+            .iter()
+            .map(|&(chip, label, count)| {
+                let text = match count {
+                    Some(n) => format!("{label} {n}"),
+                    None => label.to_owned(),
+                };
+                (ids(chip), text)
             })
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .collect();
+        let options: Vec<(&'static str, &str)> = texts
+            .iter()
+            .map(|(id, text)| (*id, text.as_str()))
+            .collect();
+        let value = ids(active);
+        zptah_base::segmented::segmented(
+            "channel",
+            "chip",
+            "Thread status",
+            value,
+            &options,
+            cx,
+            |this: &mut Self, option, cx| {
+                let chip = match option {
+                    "running" => ChannelChip::Running,
+                    "needs-input" => ChannelChip::NeedsInput,
+                    "unread" => ChannelChip::Unread,
+                    _ => ChannelChip::All,
+                };
                 let mono = this.mono.clone();
                 this.owner
                     .update(cx, |owner, cx| owner.set_channel_chip(&mono, chip, cx));
-            }))
-            .into_any_element()
+            },
+        )
+        .into_any_element()
     }
 
     fn origin_trigger(&self, from: ChannelFrom, cx: &mut Context<Self>) -> AnyElement {
@@ -1812,11 +1808,7 @@ impl ChannelPanel {
 
     fn filter_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let filter = self.owner.read(cx).channel_filter(&self.mono);
-        let chips: Vec<AnyElement> = self
-            .chips(cx)
-            .into_iter()
-            .map(|(chip, label, count)| self.chip_view(chip, label, count, filter.chip == chip, cx))
-            .collect();
+        let chips = self.chip_segments(filter.chip, cx);
         let from = self.origin_trigger(filter.from, cx);
         if self.slot.surface() == Surface::Floating {
             return self.filter_button(chips, from, &filter, cx);
@@ -1828,7 +1820,9 @@ impl ChannelPanel {
             .w_full()
             .flex()
             .justify_center()
-            .px(px(16.))
+            .pl(px(16.))
+            // The Mono settings gear is drawn over the top-right corner: keep clear of it.
+            .pr(px(FILTER_BAR_GEAR_CLEARANCE))
             .pt(px(10.))
             .pb(px(4.))
             .child(
@@ -1838,7 +1832,7 @@ impl ChannelPanel {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .children(chips)
+                    .child(chips)
                     .child(from)
                     .when_some(self.search.clone(), |d, input| {
                         d.child(
@@ -1846,6 +1840,8 @@ impl ChannelPanel {
                                 .debug_selector(|| "channel-search".into())
                                 .ml_auto()
                                 .w(px(200.))
+                                .min_w(px(96.))
+                                .flex_shrink(1.)
                                 .px(px(10.))
                                 .py(px(3.))
                                 .rounded(px(7.))
@@ -1862,7 +1858,7 @@ impl ChannelPanel {
     /// The floating panel's small filter button: chips and From in a popover, no search box.
     fn filter_button(
         &mut self,
-        chips: Vec<AnyElement>,
+        chips: AnyElement,
         from: AnyElement,
         filter: &channel::ChannelFilter,
         cx: &mut Context<Self>,
@@ -1894,7 +1890,7 @@ impl ChannelPanel {
                         Anchor::Slot(self.filter_anchor.clone()),
                     )
                     .padding(8.)
-                    .width(260.)
+                    .width(440.)
                     .on_dismiss({
                         let panel = cx.entity().downgrade();
                         move |_, cx| {
@@ -1910,7 +1906,7 @@ impl ChannelPanel {
                             .flex()
                             .flex_wrap()
                             .gap(px(6.))
-                            .children(chips)
+                            .child(chips)
                             .child(from),
                     ),
                 )

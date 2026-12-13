@@ -105,8 +105,18 @@ fn a_threads_mono_renders_the_channel_and_the_filter_bar(cx: &mut TestAppContext
     assert!(visual.debug_bounds("mono-channel").is_some());
     assert!(visual.debug_bounds("channel-filter-bar").is_some());
     assert!(visual.debug_bounds("channel-search").is_some());
-    assert!(visual.debug_bounds("channel-chip-all-threads").is_some());
+    assert!(visual.debug_bounds("channel-chip-all").is_some());
     assert!(visual.debug_bounds("channel-post-t0003").is_some());
+    // A row shows where the thread came from as a badge, not the user's avatar.
+    assert!(visual.debug_bounds("post-source-badge").is_some());
+    // The search box stays clear of the Mono settings gear drawn over the corner.
+    if let Some(gear) = visual.debug_bounds("mono-settings") {
+        let search = bounds_of(visual, "channel-search");
+        assert!(
+            search.right() <= gear.left(),
+            "{search:?} overlaps {gear:?}"
+        );
+    }
 }
 
 #[gpui::test]
@@ -850,17 +860,32 @@ fn a_thread_page_with_replies_keeps_a_single_chats_gap_above_its_composer(cx: &m
         .update(visual, |m, cx| m.show_thread(&thread, None, cx));
     visual.run_until_parked();
     visual.run_until_parked();
-    let name = bounds_of(visual, "thread-user-post-name");
     let page = bounds_of(visual, "mono-thread-page");
     let composer = bounds_of(visual, "thread-composer");
-    // The reply is a left-aligned post, not a right-aligned bubble.
+    // The reply is a right-aligned bubble, like a Single Mono chat.
+    let bubble = s
+        .window
+        .update(visual, |_, w, _| {
+            let scale = w.scale_factor();
+            w.painted_quads()
+                .into_iter()
+                .filter(|q| q.background == crate::theme::user_bubble_fill().into())
+                .map(|q| {
+                    (
+                        q.bounds.origin.x.0 / scale,
+                        (q.bounds.origin.y.0 + q.bounds.size.height.0) / scale,
+                    )
+                })
+                .next_back()
+        })
+        .unwrap()
+        .expect("the user reply is drawn as a bubble");
     assert!(
-        name.left() < page.center().x,
-        "the user reply is left aligned: {name:?}"
+        bubble.0 > f32::from(page.center().x),
+        "the user reply is right aligned: {bubble:?}"
     );
-    // Its text sits under the name, so the space down to the composer is at least a Single
-    // chat's bottom inset.
-    let gap = f32::from(composer.top() - name.bottom());
+    // The space from the bubble down to the composer is at least a Single chat's bottom inset.
+    let gap = f32::from(composer.top()) - bubble.1;
     assert!(gap >= crate::transcript::BOTTOM_INSET - 1., "gap {gap}");
 }
 

@@ -108,7 +108,13 @@ impl PanelStack {
         } else {
             Pose::SHOWN
         };
-        if reduced {
+        // One thread page replaced by another is a content swap, not a page change: nothing
+        // slides.
+        let thread_swap = matches!(
+            (&self.route, &route),
+            (Some(Route::Thread(a)), Some(Route::Thread(b))) if a != b
+        );
+        if reduced || thread_swap {
             self.base = Motion::still(base);
             self.layers = route
                 .iter()
@@ -248,6 +254,21 @@ mod tests {
         assert!(frame.pages[0].interactive);
         assert_eq!(frame.pages[1].route, Route::Document("a".into()));
         assert!(!frame.pages[1].interactive);
+    }
+
+    #[test]
+    fn switching_from_one_thread_page_to_another_swaps_without_a_slide() {
+        let mut stack = PanelStack::default();
+        let now = Instant::now();
+        stack.sync("mono", Some(Route::Thread("a".into())), now, true);
+        stack.sync("mono", Some(Route::Thread("b".into())), now, false);
+        let frame = stack.frame(now);
+        assert!(!frame.animating);
+        assert_eq!(frame.base, Pose::COVERED);
+        assert_eq!(frame.pages.len(), 1);
+        assert_eq!(frame.pages[0].route, Route::Thread("b".into()));
+        assert_eq!(frame.pages[0].pose, Pose::SHOWN);
+        assert!(frame.pages[0].interactive);
     }
 
     #[test]

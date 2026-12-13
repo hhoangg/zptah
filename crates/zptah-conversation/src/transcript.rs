@@ -156,45 +156,6 @@ pub enum MonoResponseAction {
     /// account list.
     SwitchAccount,
 }
-/// The channel's post header for a user's message on a thread page: a 36 px initials tile, the
-/// name and the time, with the text under the name (the caller indents the text by
-/// `THREAD_POST_INDENT`).
-fn user_post_header(at: Option<u64>) -> gpui::Div {
-    div()
-        .debug_selector(|| "thread-user-post-name".into())
-        .ml(px(-THREAD_POST_INDENT))
-        .flex()
-        .items_center()
-        .gap(px(10.))
-        .child(
-            div()
-                .size(px(36.))
-                .flex_shrink_0()
-                .rounded(px(8.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(rgb(0x4a5568))
-                .text_size(px(12.))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child("Y"),
-        )
-        .child(
-            div()
-                .flex()
-                .items_baseline()
-                .gap(px(8.))
-                .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("You"))
-                .when_some(at, |d, at| {
-                    d.child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(content(0.4))
-                            .child(monocode_core::response::local_clock(at)),
-                    )
-                }),
-        )
-}
 impl gpui::EventEmitter<MonoResponseAction> for TranscriptView {}
 
 fn work_title(model: Option<&str>, elapsed_ms: Option<u64>, live: bool) -> String {
@@ -338,8 +299,6 @@ const PROMPT_TEXT_SIZE: Pixels = px(14.);
 const PROMPT_BUBBLE_MAX: Pixels = px(576.);
 /// Horizontal padding on both sides together.
 const PROMPT_PAD_X: Pixels = px(24.);
-/// A thread page's user post: its text starts under the name, past the 36 px avatar and 10 px gap.
-const THREAD_POST_INDENT: f32 = 46.;
 /// Text width that leaves room for "Show less" on a blank last chunk.
 const PROMPT_DISCLOSURE_MIN: Pixels = px(72.);
 /// `.turn-actions-hover`'s 120ms opacity transition, in seconds.
@@ -899,9 +858,6 @@ pub struct TranscriptView {
     streaming: bool,
     perf_scroll: perf_scroll::PerfScroll,
     chat_layout: bool,
-    /// A thread page: user turns are Slack-style posts (a "You" header, left aligned, no
-    /// bubble) instead of the chat's right-aligned bubble. Set with `hide_first_prompt`.
-    thread_posts: bool,
     /// A message that failed on an account error offers Switch account next to Retry.
     switch_account: bool,
     anchor_prompts: bool,
@@ -1111,15 +1067,14 @@ impl TranscriptView {
     pub fn set_hide_first_prompt(&mut self, hide: bool, cx: &mut Context<Self>) {
         if self.hide_first_prompt != hide {
             self.hide_first_prompt = hide;
-            self.thread_posts = hide;
             self.measurements.clear();
             self.list.remeasure();
             cx.notify();
         }
     }
-    /// Whether user turns are right-aligned bubbles (the chat layout, except on a thread page).
+    /// Whether user turns are right-aligned bubbles (the chat layout).
     fn bubbles(&self) -> bool {
-        self.chat_layout && !self.thread_posts
+        self.chat_layout
     }
     /// Whether row `ix` is the first user row of a thread page.
     fn hides_row(&self, ix: usize) -> bool {
@@ -2440,9 +2395,6 @@ impl TranscriptView {
         let attachments = attachments::Attachment::from_paths(&message.attachments);
         let attachment_body = (!attachments.is_empty())
             .then(|| self.attachment_row(&attachments, &format!("pending-{}", message.id), cx));
-        // On a thread page a queued or failed message reads like the sent ones: the channel's
-        // post (avatar tile, name, time), not the chat's right-aligned bubble.
-        let post = self.thread_posts;
         div()
             .id(SharedString::from(format!("mono-pending-{}", message.id)))
             .debug_selector(|| "mono-pending-message".into())
@@ -2460,13 +2412,13 @@ impl TranscriptView {
                     .debug_selector(|| "mono-pending-column".into())
                     .max_w(px(COLUMN))
                     .min_w_0()
-                    .pl(px(if post { COLUMN_PAD } else { 56. }))
+                    .pl(px(56.))
                     .pr(px(COLUMN_PAD))
                     .pt_1()
                     .pb(px(if stacked { 0. } else { 20. }))
                     .flex()
                     .flex_col()
-                    .when(!post, |d| d.items_end())
+                    .items_end()
                     .text_size(px(14.))
                     .line_height(px(20.))
                     .child(
@@ -2475,34 +2427,29 @@ impl TranscriptView {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .when(post, |d| {
-                                d.w_full()
-                                    .pl(px(THREAD_POST_INDENT))
-                                    .child(user_post_header(message.sent_at))
-                            })
-                            .when(!post, |d| d.max_w(px(576.)).px_3().py_2())
-                            .when(!post, |d| {
-                                d.child(
-                                    canvas(
-                                        |_, _, _| {},
-                                        move |bounds, _, window, _| {
-                                            let radius = if bounds.size.height <= px(37.) {
-                                                f32::from(bounds.size.height) * 0.5
-                                            } else {
-                                                12.
-                                            };
-                                            window.paint_quad(
-                                                gpui::fill(bounds, user_bubble_fill())
-                                                    .corner_radii(px(radius)),
-                                            );
-                                        },
-                                    )
-                                    .absolute()
-                                    .top_0()
-                                    .left_0()
-                                    .size_full(),
+                            .max_w(px(576.))
+                            .px_3()
+                            .py_2()
+                            .child(
+                                canvas(
+                                    |_, _, _| {},
+                                    move |bounds, _, window, _| {
+                                        let radius = if bounds.size.height <= px(37.) {
+                                            f32::from(bounds.size.height) * 0.5
+                                        } else {
+                                            12.
+                                        };
+                                        window.paint_quad(
+                                            gpui::fill(bounds, user_bubble_fill())
+                                                .corner_radii(px(radius)),
+                                        );
+                                    },
                                 )
-                            })
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .size_full(),
+                            )
                             .children(attachment_body.map(|body| {
                                 div()
                                     .when(!message.text.is_empty(), |d| d.mb_2())
@@ -2522,8 +2469,7 @@ impl TranscriptView {
                                 .gap_2()
                                 .max_w_full()
                                 .min_w_0()
-                                .when(post, |d| d.pl(px(THREAD_POST_INDENT)).pr_3())
-                                .when(!post, |d| d.px_3())
+                                .px_3()
                                 .pt_1()
                                 .text_size(px(12.))
                                 .line_height(px(16.))
@@ -3042,7 +2988,6 @@ impl TranscriptView {
             streaming: false,
             perf_scroll: Default::default(),
             chat_layout: true,
-            thread_posts: false,
             switch_account: false,
             anchor_prompts: true,
             hide_first_prompt: false,
@@ -6193,7 +6138,6 @@ impl TranscriptView {
                     && (!first
                         || self.clamped_prompts.contains(&message_start)
                         || self.prompt_lines(&text, window) > 4);
-                let post = user && self.thread_posts;
                 let bubble = div()
                     // Under photos the bubble shrinks to its text, so nothing
                     // stretches it to the column. A long message (seen with a
@@ -6212,57 +6156,48 @@ impl TranscriptView {
                     } else {
                         content(1.)
                     })
-                    .when(user && (!bare || post), |d| {
+                    .when(user && !bare, |d| {
                         // AgentTranscript.tsx: text-sm (14px / 20px), px-3 py-2.
                         // Measurement shapes this font at the same size.
                         d.font(gpui::font(crate::fonts::UI))
                             .text_size(PROMPT_TEXT_SIZE)
                             .line_height(px(20.))
-                            .when(!post, |d| {
-                                d.px(PROMPT_PAD_X * 0.5)
-                                    .pt(px(if first { 8. } else { 0. }))
-                                    .pb(px(if last { 8. } else { 0. }))
-                            })
-                            .when(post, |d| d.pl(px(THREAD_POST_INDENT)))
-                            .when(post && first, |d| {
-                                d.child(user_post_header(self.source[message_start].sent_at))
-                            })
-                            .when(!post, |d| {
-                                d.child(
-                                    canvas(
-                                        |_, _, _| {},
-                                        move |bounds, _, window, cx| {
-                                            // Match React's measured single-line bubble, including
-                                            // when a window resize makes the same text wrap.
-                                            let radius =
-                                                if first && last && bounds.size.height <= px(37.) {
-                                                    f32::from(bounds.size.height) * 0.5
-                                                } else {
-                                                    12.
-                                                };
-                                            let corners = gpui::Corners {
-                                                top_left: px(if first { radius } else { 0. }),
-                                                top_right: px(if first { radius } else { 0. }),
-                                                bottom_left: px(if last { radius } else { 0. }),
-                                                bottom_right: px(if last { radius } else { 0. }),
+                            .px(PROMPT_PAD_X * 0.5)
+                            .pt(px(if first { 8. } else { 0. }))
+                            .pb(px(if last { 8. } else { 0. }))
+                            .child(
+                                canvas(
+                                    |_, _, _| {},
+                                    move |bounds, _, window, cx| {
+                                        // Match React's measured single-line bubble, including
+                                        // when a window resize makes the same text wrap.
+                                        let radius =
+                                            if first && last && bounds.size.height <= px(37.) {
+                                                f32::from(bounds.size.height) * 0.5
+                                            } else {
+                                                12.
                                             };
-                                            window.paint_quad(
-                                                gpui::fill(bounds, user_bubble_fill())
-                                                    .corner_radii(corners),
-                                            );
-                                            if let Some(burst) =
-                                                burst.filter(burst::Burst::behind_text)
-                                            {
-                                                burst.paint(bounds, corners, now, window, cx);
-                                            }
-                                        },
-                                    )
-                                    .absolute()
-                                    .top_0()
-                                    .left_0()
-                                    .size_full(),
+                                        let corners = gpui::Corners {
+                                            top_left: px(if first { radius } else { 0. }),
+                                            top_right: px(if first { radius } else { 0. }),
+                                            bottom_left: px(if last { radius } else { 0. }),
+                                            bottom_right: px(if last { radius } else { 0. }),
+                                        };
+                                        window.paint_quad(
+                                            gpui::fill(bounds, user_bubble_fill())
+                                                .corner_radii(corners),
+                                        );
+                                        if let Some(burst) = burst.filter(burst::Burst::behind_text)
+                                        {
+                                            burst.paint(bounds, corners, now, window, cx);
+                                        }
+                                    },
                                 )
-                            })
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .size_full(),
+                            )
                     })
                     .children(
                         attachment_body
@@ -6742,17 +6677,9 @@ impl TranscriptView {
             column - px(2. * COLUMN_PAD)
         };
         let text = SharedString::from(text.trim_end().to_owned());
-        measurements::shape_prompt(
-            text,
-            Some(if self.thread_posts {
-                bubble - px(THREAD_POST_INDENT)
-            } else {
-                bubble - PROMPT_PAD_X
-            }),
-            window,
-        )
-        .map(|line| line.wrap_boundaries.len() + 1)
-        .sum()
+        measurements::shape_prompt(text, Some(bubble - PROMPT_PAD_X), window)
+            .map(|line| line.wrap_boundaries.len() + 1)
+            .sum()
     }
     /// How far phase `group`'s tile has morphed into its chevron, eased:
     /// 0 is the tile, 1 the chevron.
@@ -7510,9 +7437,7 @@ mod scroll_tests {
     }
 
     #[gpui::test]
-    fn a_thread_page_draws_user_turns_as_left_posts_and_a_mono_chat_keeps_its_bubble(
-        cx: &mut TestAppContext,
-    ) {
+    fn a_thread_page_draws_user_turns_as_the_same_bubbles_as_a_mono_chat(cx: &mut TestAppContext) {
         cx.update(|cx| cx.set_reduce_motion(true));
         let window = cx.update(|cx| {
             cx.open_window(
@@ -7527,7 +7452,7 @@ mod scroll_tests {
             )
             .unwrap()
         });
-        // (bubbles painted, left and right of the "You" header when there is one)
+        // How many user bubbles are painted.
         let draw = |thread: bool, cx: &mut TestAppContext| {
             window
                 .update(cx, |view, _, cx| {
@@ -7551,7 +7476,7 @@ mod scroll_tests {
                 cx.refresh().unwrap();
                 cx.run_until_parked();
             }
-            let bubbles = window
+            window
                 .update(cx, |_, window, _| {
                     window
                         .painted_quads()
@@ -7559,24 +7484,16 @@ mod scroll_tests {
                         .filter(|quad| quad.background == user_bubble_fill().into())
                         .count()
                 })
-                .unwrap();
-            let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-            (bubbles, visual.debug_bounds("thread-user-post-name"))
+                .unwrap()
         };
-        let (bubbles, name) = draw(false, cx);
+        let bubbles = draw(false, cx);
         assert!(bubbles > 0, "a Mono chat keeps the user bubble");
-        assert!(name.is_none(), "and has no post header");
-        let (bubbles, name) = draw(true, cx);
-        assert_eq!(bubbles, 0, "a thread page draws no bubble");
-        let name = name.expect("the reply is a post with a name");
-        assert!(
-            f32::from(name.left()) < 100.,
-            "left aligned, not right-aligned: {name:?}"
-        );
+        let bubbles = draw(true, cx);
+        assert!(bubbles > 0, "a thread page draws the user bubble too");
     }
 
     #[gpui::test]
-    fn a_thread_page_draws_queued_and_failed_messages_as_posts_too(cx: &mut TestAppContext) {
+    fn a_thread_page_draws_queued_and_failed_messages_as_bubbles_too(cx: &mut TestAppContext) {
         cx.update(|cx| cx.set_reduce_motion(true));
         let window = cx.update(|cx| {
             cx.open_window(
@@ -7591,7 +7508,7 @@ mod scroll_tests {
             )
             .unwrap()
         });
-        // (bubbles painted, the "You" headers' left edge, the "Not sent" line is drawn)
+        // (user bubbles painted, the "Not sent" line's bounds)
         let draw = |thread: bool, cx: &mut TestAppContext| {
             window
                 .update(cx, |view, _, cx| {
@@ -7628,27 +7545,16 @@ mod scroll_tests {
                 })
                 .unwrap();
             let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-            (
-                bubbles,
-                visual.debug_bounds("thread-user-post-name"),
-                visual.debug_bounds("mono-pending-failed"),
-            )
+            (bubbles, visual.debug_bounds("mono-pending-failed"))
         };
-        let (bubbles, name, _) = draw(false, cx);
+        let (bubbles, _) = draw(false, cx);
         assert!(bubbles > 0, "a Mono chat keeps the queued bubble");
-        assert!(name.is_none(), "and has no post header");
-        let (bubbles, name, failed) = draw(true, cx);
-        assert_eq!(bubbles, 0, "a thread page draws no bubble for unsent text");
-        let name = name.expect("the unsent message is a post with a name");
+        let (bubbles, failed) = draw(true, cx);
         assert!(
-            f32::from(name.left()) < 100.,
-            "left aligned, not right-aligned: {name:?}"
+            bubbles > 0,
+            "a thread page draws the bubble for unsent text"
         );
-        let failed = failed.expect("the delivery line stays");
-        assert!(
-            f32::from(failed.left()) < 120.,
-            "under the post, not at the right edge: {failed:?}"
-        );
+        assert!(failed.is_some(), "the delivery line stays");
     }
 
     #[gpui::test]

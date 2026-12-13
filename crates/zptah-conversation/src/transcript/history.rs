@@ -127,7 +127,6 @@ impl TranscriptView {
         let mut preview = Self::new();
         preview.chat_layout = self.chat_layout;
         preview.hide_first_prompt = self.hide_first_prompt;
-        preview.thread_posts = self.thread_posts;
         preview.collapse_groups = self.collapse_groups;
         preview.fold_work = self.fold_work;
         preview.file_link_base = self.file_link_base.clone();

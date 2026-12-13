@@ -8,7 +8,7 @@ use super::channel_ui::{
 use super::*;
 use crate::conversation::{MonoComposer, MonoComposerMode, MonoDraftSubmitted};
 use gpui::{EntityId, FontWeight};
-use monocode_core::mono::threads::ThreadStatus;
+use monocode_core::mono::threads::{ThreadSource, ThreadStatus};
 
 /// What a thread page asks of its owner.
 pub enum ThreadPageEvent {
@@ -338,8 +338,16 @@ impl Render for ThreadPage {
                 .into_any_element();
         };
         let mine = viewport.is_none_or(|surface| surface == self.surface);
+        // A thread the user started is its own first prompt: the transcript draws it as the
+        // usual user bubble. Any other origin (a habit, a workflow...) has a root post of its
+        // own, drawn here, and the transcript skips the prompt behind it.
+        let root_in_transcript =
+            mine && row.source == ThreadSource::You && (view.is_some() || row.session_id.is_some());
         if mine && let Some(view) = &view {
-            view.update(cx, |view, cx| view.set_thread_page(true, cx));
+            view.update(cx, |view, cx| {
+                view.set_thread_page(true, cx);
+                view.set_thread_root_hidden(!root_in_transcript, cx);
+            });
             // A search hit scrolls to its reply once the transcript has its rows.
             let wanted = self
                 .owner
@@ -411,42 +419,46 @@ impl Render for ThreadPage {
                 }))
             })
             .child(self.header(Some(row.status), cx))
-            .child(
-                div()
-                    .id("thread-root")
-                    .flex_shrink_0()
-                    .max_h(px(220.))
-                    .overflow_y_scroll()
-                    .px(px(4.))
-                    .child(post_element(
-                        0,
-                        Post {
-                            row: &row,
-                            excerpt: None,
-                            query: "",
-                            selected: false,
-                            separator: None,
-                            mascot: &mono.mascot,
-                            color: mono.color,
-                            thread_row: false,
-                            open: None,
-                        },
-                    )),
-            )
-            .child(
-                div()
-                    .debug_selector(|| "thread-replies-divider".into())
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .px(px(20.))
-                    .py(px(6.))
-                    .text_size(px(12.5))
-                    .text_color(content(0.55))
-                    .child(replies)
-                    .child(div().flex_1().h(px(1.)).bg(content(0.1))),
-            )
+            .when(!root_in_transcript, |d| {
+                d.child(
+                    div()
+                        .id("thread-root")
+                        .flex_shrink_0()
+                        .max_h(px(220.))
+                        .overflow_y_scroll()
+                        .px(px(4.))
+                        .child(post_element(
+                            0,
+                            Post {
+                                row: &row,
+                                excerpt: None,
+                                query: "",
+                                selected: false,
+                                separator: None,
+                                mascot: &mono.mascot,
+                                color: mono.color,
+                                thread_row: false,
+                                open: None,
+                            },
+                        )),
+                )
+            })
+            .when(!root_in_transcript, |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| "thread-replies-divider".into())
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .px(px(20.))
+                        .py(px(6.))
+                        .text_size(px(12.5))
+                        .text_color(content(0.55))
+                        .child(replies)
+                        .child(div().flex_1().h(px(1.)).bg(content(0.1))),
+                )
+            })
             .child(body)
             .children(composer.map(|c| {
                 div()
