@@ -853,16 +853,32 @@ impl Monos {
             && let Some(center) = crate::accounts::get(cx)
         {
             let channel_key = key.clone();
-            subs.push(cx.observe(&center, move |this, _, cx| {
+            // The account the Mono resolves to as of the last look: the book notifies for much
+            // else (usage refreshes, edits), and only a change of this one moves the draft.
+            let last: std::rc::Rc<std::cell::RefCell<Option<String>>> = Default::default();
+            subs.push(cx.observe(&center, move |this, center, cx| {
                 let Some(view) = this.thread_ui.drafts.get(&channel_key).cloned() else {
                     return;
                 };
+                let resolved = {
+                    let view = view.read(cx);
+                    center
+                        .read(cx)
+                        .selected(Kind::from_id(&view.summary.provider), &view.summary.cwd)
+                        .id
+                };
+                if last.borrow().as_ref() == Some(&resolved) {
+                    return;
+                }
                 let defaults = this
                     .roster
                     .get(&channel_key.0)
                     .and_then(|m| m.chat_defaults.clone())
                     .unwrap_or_default();
-                this.apply_defaults_to_draft(&view, &defaults, cx);
+                // Remembered only once the draft took it: one that could not is asked again.
+                if this.apply_defaults_to_draft(&view, &defaults, cx) {
+                    *last.borrow_mut() = Some(resolved);
+                }
             }));
         }
         self.thread_ui.draft_subs.insert(key.clone(), subs);

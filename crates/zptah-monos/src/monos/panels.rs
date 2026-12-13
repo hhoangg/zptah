@@ -2063,11 +2063,28 @@ impl Monos {
         })
         .detach();
     }
+    /// The model a Threads Mono's new threads run: its stored one, unless the account's loaded
+    /// catalog no longer lists it, then the catalog's default (the stored choice is not
+    /// rewritten).
+    pub(super) fn threads_usable_model(
+        &self,
+        mono: &str,
+        kind: Kind,
+        model: Option<String>,
+        cx: &App,
+    ) -> Option<String> {
+        let id = model.as_deref()?;
+        let project = self.threads_project(mono);
+        let profile = self.threads_profile(mono, kind, &project, cx)?;
+        let models = monocode_core::catalog::cached_models_for(kind, &profile).unwrap_or_default();
+        monocode_core::catalog::fallback_for_unlisted(&models, id).or(model)
+    }
     /// The model the Mono's settings show.
     pub fn mono_model_label(&self, cx: &App) -> SharedString {
         if let Some(id) = self.active.as_deref()
             && let Some((kind, model)) = self.threads_choice(id)
         {
+            let model = self.threads_usable_model(id, kind, model, cx);
             return model
                 .map(|model| crate::pickers::cached_model_name(kind, Some(&model)))
                 .unwrap_or_else(|| "Default model".into());
@@ -2083,6 +2100,7 @@ impl Monos {
         let Some((kind, model)) = self.threads_choice(mono) else {
             return Vec::new();
         };
+        let model = self.threads_usable_model(mono, kind, model, cx);
         let project = self.threads_project(mono);
         let Some(profile) = self.threads_profile(mono, kind, &project, cx) else {
             return Vec::new();
@@ -2169,6 +2187,7 @@ impl Monos {
             let Some(account) = self.threads_profile(&id, kind, &project, cx) else {
                 return;
             };
+            let model = self.threads_usable_model(&id, kind, model, cx);
             (kind, model, project, account)
         } else {
             let Some(chat) = self.chat() else {

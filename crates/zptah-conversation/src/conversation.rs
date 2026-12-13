@@ -1572,7 +1572,7 @@ impl Conversation {
         settings.disable_claude_hooks = cx
             .try_global::<crate::prefs::Preferences>()
             .is_some_and(|p| !p.claude_hooks);
-        settings.model = self.model.clone();
+        settings.model = self.effective_model();
         settings.environment.extend(self.app_environment.clone());
         if settings.remote_action.as_ref().is_none_or(|action| {
             (action["type"] == "send"
@@ -2384,8 +2384,31 @@ impl Conversation {
         })
         .detach();
     }
+    /// The model this conversation runs on: the one set, unless the account's loaded catalog no
+    /// longer lists it (the provider withdrew it, so a run would fail with "model not
+    /// supported"), then the catalog's default one. Resolved at use: the stored choice is left
+    /// alone. A catalog that is not loaded (or failed) never replaces a model.
+    pub(crate) fn effective_model(&self) -> Option<String> {
+        let id = self.model.as_deref()?;
+        if self.is_remote() {
+            return Some(id.to_owned());
+        }
+        let cached;
+        let models: &[Model] = if self.catalog.is_empty() {
+            cached = catalog::cached_models_for(
+                Kind::from_id(&self.summary.provider),
+                &self.settings.account,
+            )
+            .unwrap_or_default();
+            &cached
+        } else {
+            &self.catalog
+        };
+        Some(catalog::fallback_for_unlisted(models, id).unwrap_or_else(|| id.to_owned()))
+    }
     fn model_info(&self) -> Option<&Model> {
-        match self.model.as_deref().or(self.resolved_model.as_deref()) {
+        let effective = self.effective_model();
+        match effective.as_deref().or(self.resolved_model.as_deref()) {
             Some(id) => self.catalog.iter().find(|m| m.id == id),
             None => self
                 .catalog
@@ -4823,12 +4846,19 @@ mod menu_tests {
                 view.settings.effort = None;
                 assert_eq!(view.model_label(), "GPT-6.1 Sol");
                 assert_eq!(view.trigger_effort_label().as_deref(), Some("High"));
+                // A saved model the loaded catalog no longer lists is shown, and run, as the
+                // catalog's default; the saved id itself is not rewritten.
                 view.model = Some("gpt-custom-model".into());
-                assert_eq!(view.model_label(), "GPT-custom-model");
-                assert!(
-                    view.model_info().is_none(),
-                    "unknown saved models must not inherit a different model's controls"
+                assert_eq!(view.model_label(), "GPT-6.1 Sol");
+                assert_eq!(
+                    view.model_info().map(|m| m.id.as_str()),
+                    Some("gpt-6.1-sol")
                 );
+                assert_eq!(view.model.as_deref(), Some("gpt-custom-model"));
+                // Without a loaded catalog the saved model keeps its own name and no controls.
+                view.catalog.clear();
+                assert_eq!(view.model_label(), "GPT-custom-model");
+                assert!(view.model_info().is_none());
                 assert!(view.trigger_effort_label().is_none());
             })
             .unwrap();

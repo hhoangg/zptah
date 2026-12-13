@@ -802,8 +802,7 @@ impl Conversation {
     }
     /// The model the composer shows: the one set, else the one it resolves to.
     pub fn mono_shown_model(&self) -> Option<String> {
-        self.model
-            .clone()
+        self.effective_model()
             .or_else(|| self.model_info().map(|m| m.id.clone()))
     }
     /// Test support: the models the composer offers (the catalog is not read in tests).

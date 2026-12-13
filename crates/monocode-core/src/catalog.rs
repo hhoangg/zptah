@@ -257,6 +257,24 @@ pub fn cached_models_for(kind: Kind, account: &crate::accounts::Profile) -> Opti
         .find(|(k, profile, _, _)| *k == kind && profile == account)
         .map(|(_, _, models, _)| models.clone())
 }
+/// The model to run instead of `model` when an account's loaded catalog no longer lists it (a
+/// stored id the provider has since withdrawn): the catalog's default one. `None` while the
+/// catalog is empty (not loaded or failed), when `model` is listed (by id or as an alias), or
+/// when there is nothing to fall back to.
+pub fn fallback_for_unlisted(models: &[Model], model: &str) -> Option<String> {
+    if models.is_empty()
+        || models
+            .iter()
+            .any(|m| m.id == model || m.alias_target.as_deref() == Some(model))
+    {
+        return None;
+    }
+    models
+        .iter()
+        .find(|m| m.default)
+        .or_else(|| models.first())
+        .map(|m| m.id.clone())
+}
 /// Stores a catalog as if it had been discovered, for the app's tests.
 #[cfg(any(test, feature = "test-support"))]
 pub fn seed_cached(kind: Kind, account: &crate::accounts::Profile, models: Vec<Model>) {
@@ -893,6 +911,31 @@ fn query_provider(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unlisted_model_falls_back_to_the_catalogs_default_only_when_it_is_loaded() {
+        let mut listed = vec![
+            model("gpt-6-luna", "Luna"),
+            model("gpt-5.6-luna", "Luna 5.6"),
+        ];
+        // Nothing to compare with: an empty (not loaded or failed) catalog never replaces a model.
+        assert_eq!(fallback_for_unlisted(&[], "gpt-6.2-sol"), None);
+        // Listed models stay, by id or as an alias target.
+        assert_eq!(fallback_for_unlisted(&listed, "gpt-6-luna"), None);
+        listed[1].alias_target = Some("alias-model".into());
+        assert_eq!(fallback_for_unlisted(&listed, "alias-model"), None);
+        // A withdrawn id falls back to the first model without a default flag...
+        assert_eq!(
+            fallback_for_unlisted(&listed, "gpt-6.2-sol").as_deref(),
+            Some("gpt-6-luna")
+        );
+        // ...and to the catalog's default when it has one.
+        listed[1].default = true;
+        assert_eq!(
+            fallback_for_unlisted(&listed, "gpt-6.2-sol").as_deref(),
+            Some("gpt-5.6-luna")
+        );
+    }
 
     #[test]
     fn antigravity_cli_session_lists_base_models_with_efforts() {

@@ -331,6 +331,44 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_model_the_loaded_catalog_no_longer_lists_shows_and_runs_as_the_default(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, _) = composer(cx, MonoComposerMode::Draft);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let listed = |id: &str, default: bool| monocode_core::catalog::Model {
+            id: id.into(),
+            name: id.into(),
+            alias_target: None,
+            efforts: Vec::new(),
+            default_effort: None,
+            fast: false,
+            thinking: false,
+            default,
+            tiers: Vec::new(),
+            controls: Vec::new(),
+        };
+        window
+            .update(visual, |view, _, cx| {
+                view.conversation.update(cx, |c, _| {
+                    c.model = Some("gpt-6.2-sol".into());
+                    // Not loaded: the stored model is kept as it is.
+                    assert_eq!(c.effective_model().as_deref(), Some("gpt-6.2-sol"));
+                    c.set_catalog_for_test(vec![listed("luna", false), listed("luna-2", true)]);
+                    // Loaded without it: the default shows and runs, the stored id is untouched.
+                    assert_eq!(c.effective_model().as_deref(), Some("luna-2"));
+                    assert_eq!(c.mono_shown_model().as_deref(), Some("luna-2"));
+                    assert_eq!(c.mono_model().as_deref(), Some("gpt-6.2-sol"));
+                    assert_eq!(c.mono_model_label().as_ref(), "luna-2");
+                    // A listed model stays.
+                    c.model = Some("luna".into());
+                    assert_eq!(c.effective_model().as_deref(), Some("luna"));
+                });
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
     fn an_empty_draft_does_not_send(cx: &mut TestAppContext) {
         let (window, events) = composer(cx, MonoComposerMode::Draft);
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);

@@ -681,6 +681,7 @@ mod tests {
             "git: Authentication failed for 'https://github.com/a/b.git'",
             "Updated the organization chart",
             "Wrote notes about the organization of the repo",
+            "The 'gpt-6.2-sol' model is not supported when using Codex with a ChatGPT account.",
         ] {
             assert!(!is_account_failure(reason), "{reason}");
         }
