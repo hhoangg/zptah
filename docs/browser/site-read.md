@@ -160,7 +160,7 @@ channel:
 | `mdn.search` | MDN's search API (`developer.mozilla.org/api/v1/search`) | `query` |
 | `openalex.search`, `openalex.work` | OpenAlex (`api.openalex.org/works`) | `query`, `id` (`W...`) |
 | `semanticscholar.search`, `semanticscholar.paper` | the Semantic Scholar Graph API (`api.semanticscholar.org/graph/v1/paper`) | `query`, `id` (a paper id, `DOI:...` or `ARXIV:...`) |
-| `archive.search`, `archive.wayback` | the Internet Archive (`archive.org/advancedsearch.php`, `archive.org/wayback/available`) | `query`, `target` (an address) |
+| `archive.search`, `archive.wayback` | the Internet Archive (`archive.org/advancedsearch.php`, `archive.org/wayback/available`) | `query`, `target` (an address; it is sent to archive.org, so one with a query string, a fragment or a user name is refused) |
 | `tvmaze.search`, `tvmaze.show` | TVmaze (`api.tvmaze.com`) | `query`, `id` |
 | `wttr.current`, `wttr.forecast` | wttr.in (`?format=j1`) | `location` |
 | `lichess.user`, `lichess.top` | Lichess (`lichess.org/api/user/<name>`, `/api/player/top/<n>/<perf>`) | `username`, `perf` (default `blitz`) |
