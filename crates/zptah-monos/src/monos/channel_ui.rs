@@ -839,6 +839,24 @@ impl Monos {
                         done.set(true);
                     }
                 }
+                // The catalog may load after the draft: a stored model it then shows to be
+                // withdrawn is replaced on the draft by the one new threads will run.
+                if reply_key.1.is_channel()
+                    && let Some(d) = this
+                        .roster
+                        .get(&reply_key.0)
+                        .and_then(|m| m.chat_defaults.clone())
+                    && let (Some(kind), Some(stored)) = (
+                        d.harness.as_deref().and_then(Kind::parse),
+                        d.model.as_deref(),
+                    )
+                    && view.read(cx).mono_model().as_deref() == Some(stored)
+                    && this
+                        .threads_model_fallback(kind, stored, None, d.account.as_deref(), cx)
+                        .is_some()
+                {
+                    this.apply_defaults_to_draft(&view, &d, cx);
+                }
                 if this.thread_ui.reply_pending.contains(&reply_key)
                     && this.apply_reply_target(&reply_key, &view, cx)
                 {

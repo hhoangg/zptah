@@ -1521,7 +1521,29 @@ impl Monos {
         };
         let ops = self.threads.ops.clone();
         // A Threads Mono's new sessions start from its clone defaults when no composer chose.
-        let defaults = (!single).then(|| mono.chat_defaults.clone()).flatten();
+        let mut defaults = (!single).then(|| mono.chat_defaults.clone()).flatten();
+        // A model the account withdrew is not started: the session runs the catalog's default
+        // (the stored choices are left as they are).
+        let mut choice = choice;
+        if let Some(c) = choice.as_mut() {
+            self.resolve_choice_model(
+                Some(&c.harness),
+                &mut c.model,
+                &mut c.effort,
+                c.account.as_deref(),
+                cx,
+            );
+        }
+        if let Some(d) = defaults.as_mut() {
+            let (harness, account) = (d.harness.clone(), d.account.clone());
+            self.resolve_choice_model(
+                harness.as_deref(),
+                &mut d.model,
+                &mut d.effort,
+                account.as_deref(),
+                cx,
+            );
+        }
         let work = cx.background_executor().spawn(async move {
             let mut db = locked(&store)?;
             let delivered_of = |db: &monocode_core::store::Store, session: i64| {

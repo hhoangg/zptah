@@ -200,6 +200,8 @@ pub struct ModelControl {
 struct CatalogCache {
     entries: Vec<(Kind, crate::accounts::Profile, Vec<Model>, Instant)>,
     generation: std::collections::HashMap<(Kind, crate::accounts::Profile), u64>,
+    /// Ids of the models a provider hides from its list: they still run.
+    hidden: std::collections::HashMap<(Kind, crate::accounts::Profile), Vec<String>>,
 }
 fn cache() -> &'static Mutex<CatalogCache> {
     static CACHE: OnceLock<Mutex<CatalogCache>> = OnceLock::new();
@@ -257,23 +259,51 @@ pub fn cached_models_for(kind: Kind, account: &crate::accounts::Profile) -> Opti
         .find(|(k, profile, _, _)| *k == kind && profile == account)
         .map(|(_, _, models, _)| models.clone())
 }
-/// The model to run instead of `model` when an account's loaded catalog no longer lists it (a
-/// stored id the provider has since withdrawn): the catalog's default one. `None` while the
-/// catalog is empty (not loaded or failed), when `model` is listed (by id or as an alias), or
-/// when there is nothing to fall back to.
-pub fn fallback_for_unlisted(models: &[Model], model: &str) -> Option<String> {
+/// The catalog's explicit default model to use instead of the stored `model`, when `model` was
+/// withdrawn: absent from the account's loaded catalog, hidden rows included (a hidden model still
+/// runs), and not an alias of a listed one. `None` while the catalog is empty (not loaded or
+/// failed), when it names no default, and for providers whose catalog is not the whole truth.
+pub fn fallback_in<'a>(models: &'a [Model], hidden: &[String], model: &str) -> Option<&'a Model> {
     if models.is_empty()
+        || hidden.iter().any(|id| id == model)
         || models
             .iter()
             .any(|m| m.id == model || m.alias_target.as_deref() == Some(model))
     {
         return None;
     }
-    models
+    models.iter().find(|m| m.default)
+}
+/// [`fallback_in`] over the cached catalog of `kind` for `account` (never queries).
+pub fn unlisted_fallback(
+    kind: Kind,
+    account: &crate::accounts::Profile,
+    model: &str,
+) -> Option<Model> {
+    // Agents may run models their list does not show (switched to mid-session).
+    if kind.is_acp() || kind.is_pi() {
+        return None;
+    }
+    let cache = cache().lock().unwrap_or_else(|e| e.into_inner());
+    let (_, _, models, _) = cache
+        .entries
         .iter()
-        .find(|m| m.default)
-        .or_else(|| models.first())
-        .map(|m| m.id.clone())
+        .find(|(k, profile, _, _)| *k == kind && profile == account)?;
+    let hidden = cache
+        .hidden
+        .get(&(kind, account.clone()))
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    fallback_in(models, hidden, model).cloned()
+}
+/// Test support: the ids of an account's hidden models, as discovery records them.
+#[cfg(any(test, feature = "test-support"))]
+pub fn seed_hidden(kind: Kind, account: &crate::accounts::Profile, ids: Vec<String>) {
+    cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .hidden
+        .insert((kind, account.clone()), ids);
 }
 /// Stores a catalog as if it had been discovered, for the app's tests.
 #[cfg(any(test, feature = "test-support"))]
@@ -315,6 +345,20 @@ pub fn models_for(kind: Kind, account: &crate::accounts::Profile) -> Result<Vec<
     } else {
         &value["response"]["response"]["models"]
     };
+    let hidden: Vec<String> = rows
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["hidden"] == true)
+        .filter_map(|row| {
+            let id = if kind == Kind::Codex {
+                row["model"].as_str().or(row["id"].as_str())
+            } else {
+                row["value"].as_str().or(row["id"].as_str())
+            };
+            id.map(str::to_owned)
+        })
+        .collect();
     let mut models: Vec<_> = if kind == Kind::Fx {
         fx_models(&value)
     } else if kind == Kind::Devin {
@@ -418,6 +462,7 @@ pub fn models_for(kind: Kind, account: &crate::accounts::Profile) -> Result<Vec<
         cache
             .entries
             .push((kind, account.clone(), models.clone(), Instant::now()));
+        cache.hidden.insert((kind, account.clone()), hidden);
     }
     Ok(models)
 }
@@ -913,26 +958,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_unlisted_model_falls_back_to_the_catalogs_default_only_when_it_is_loaded() {
+    fn a_withdrawn_model_falls_back_only_to_an_explicit_default_of_a_loaded_catalog() {
         let mut listed = vec![
             model("gpt-6-luna", "Luna"),
             model("gpt-5.6-luna", "Luna 5.6"),
         ];
-        // Nothing to compare with: an empty (not loaded or failed) catalog never replaces a model.
-        assert_eq!(fallback_for_unlisted(&[], "gpt-6.2-sol"), None);
+        let none: Vec<String> = Vec::new();
+        // An empty (not loaded or failed) catalog never replaces a model.
+        assert!(fallback_in(&[], &none, "gpt-6.2-sol").is_none());
         // Listed models stay, by id or as an alias target.
-        assert_eq!(fallback_for_unlisted(&listed, "gpt-6-luna"), None);
+        assert!(fallback_in(&listed, &none, "gpt-6-luna").is_none());
         listed[1].alias_target = Some("alias-model".into());
-        assert_eq!(fallback_for_unlisted(&listed, "alias-model"), None);
-        // A withdrawn id falls back to the first model without a default flag...
-        assert_eq!(
-            fallback_for_unlisted(&listed, "gpt-6.2-sol").as_deref(),
-            Some("gpt-6-luna")
-        );
-        // ...and to the catalog's default when it has one.
+        assert!(fallback_in(&listed, &none, "alias-model").is_none());
+        // No explicit default: nothing is chosen for the owner.
+        assert!(fallback_in(&listed, &none, "gpt-6.2-sol").is_none());
+        // A hidden model still runs: it is not withdrawn.
         listed[1].default = true;
+        let hidden = vec!["gpt-5.6-terra".to_owned()];
+        assert!(fallback_in(&listed, &hidden, "gpt-5.6-terra").is_none());
+        // A withdrawn id falls back to the catalog's default.
         assert_eq!(
-            fallback_for_unlisted(&listed, "gpt-6.2-sol").as_deref(),
+            fallback_in(&listed, &hidden, "gpt-6.2-sol").map(|m| m.id.as_str()),
             Some("gpt-5.6-luna")
         );
     }

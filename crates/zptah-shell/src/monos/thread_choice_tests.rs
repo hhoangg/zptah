@@ -1822,15 +1822,16 @@ fn the_channel_composer_follows_a_change_of_the_folders_account(cx: &mut TestApp
     assert!(defaults_of(&s, &mono, cx).is_none_or(|d| d.account.is_none()));
 }
 
-fn seed_withdrawn_catalog(account: &str, cx: &mut TestAppContext) {
+/// A Codex catalog without the stored `gpt-6.2-sol`; `with_default` names one explicit default.
+fn seed_withdrawn_catalog(account: &str, with_default: bool, cx: &mut TestAppContext) {
     cx.update(|cx| {
         let profile = crate::accounts::get(cx).unwrap().read(cx).profile(account);
         let model = |id: &str, default: bool| monocode_core::catalog::Model {
             id: id.into(),
             name: id.into(),
             alias_target: None,
-            efforts: Vec::new(),
-            default_effort: None,
+            efforts: vec!["low".into(), "medium".into()],
+            default_effort: Some("medium".into()),
             fast: false,
             thinking: false,
             default,
@@ -1840,44 +1841,135 @@ fn seed_withdrawn_catalog(account: &str, cx: &mut TestAppContext) {
         monocode_core::catalog::seed_cached(
             Kind::Codex,
             &profile,
-            vec![model("gpt-6-luna", true), model("gpt-5.6-luna", false)],
+            vec![
+                model("gpt-6-luna", with_default),
+                model("gpt-5.6-luna", false),
+            ],
         );
     });
 }
 
+/// What a Threads Mono with the stored `gpt-6.2-sol` shows and starts: (settings label, notice,
+/// stored model, channel composer model, new thread's model and effort).
+type Shown = (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    (Option<String>, Option<String>),
+);
+
+fn run_with_stored_sol(s: &Setup, mono: &str, cx: &mut TestAppContext) -> Shown {
+    let channel = draft(s, mono, Slot::MainChannel, cx);
+    let visual = &mut open_settings(s, mono, cx);
+    let label = s
+        .manager
+        .read_with(visual, |m, cx| m.mono_model_label(cx))
+        .to_string();
+    let notice = s
+        .manager
+        .read_with(visual, |m, cx| m.threads_model_notice(mono, cx));
+    let stored = defaults_of(s, mono, visual).and_then(|d| d.model);
+    // The composer follows once the catalog is seen (any change of the draft).
+    s.manager.update(visual, |m, cx| {
+        m.set_threads_defaults(mono, |d| d.access = Some(AccessMode::Auto), cx)
+    });
+    visual.run_until_parked();
+    let shown = channel.read_with(visual, |v, _| v.mono_model());
+    submit(s, mono, "hello", visual);
+    let (_, thread) = nth(s, mono, 0, visual);
+    let ran = thread.read_with(visual, |v, _| (v.mono_model(), v.settings.effort.clone()));
+    (label, notice, stored, shown, ran)
+}
+
+fn set_stored_sol(s: &Setup, mono: &str, account: &str, cx: &mut TestAppContext) {
+    set_mono(
+        s,
+        mono,
+        values("gpt-6.2-sol", "high", AccessMode::Auto, account),
+        cx,
+    );
+}
+
 #[gpui::test]
-fn a_stored_model_the_account_no_longer_lists_is_replaced_by_the_default_at_use(
+fn a_withdrawn_stored_model_is_replaced_by_the_catalogs_explicit_default_for_new_threads(
     cx: &mut TestAppContext,
 ) {
     let (s, mono) = make(cx, ChatType::Threads);
     settled(&s, cx);
     let b = add_codex(&s, "B", cx);
-    seed_withdrawn_catalog(&b, cx);
-    set_mono(
-        &s,
-        &mono,
-        values("gpt-6.2-sol", "low", AccessMode::Auto, &b),
-        cx,
-    );
-    // Settings show the fallback, the stored choice is not rewritten.
-    let visual = &mut open_settings(&s, &mono, cx);
-    let shown = s.manager.read_with(visual, |m, cx| m.mono_model_label(cx));
-    assert_eq!(shown.as_ref(), "gpt-6-luna");
+    seed_withdrawn_catalog(&b, true, cx);
+    set_stored_sol(&s, &mono, &b, cx);
+    let (label, notice, stored, shown, (ran_model, ran_effort)) =
+        run_with_stored_sol(&s, &mono, cx);
+    assert_eq!(label, "gpt-6-luna");
     assert_eq!(
-        defaults_of(&s, &mono, visual)
-            .and_then(|d| d.model)
-            .as_deref(),
+        notice.as_deref(),
+        Some("GPT-6.2-Sol unavailable, using gpt-6-luna")
+    );
+    assert_eq!(
+        stored.as_deref(),
+        Some("gpt-6.2-sol"),
+        "nothing is rewritten"
+    );
+    assert_eq!(
+        shown.as_deref(),
+        Some("gpt-6-luna"),
+        "the composer shows it"
+    );
+    assert_eq!(ran_model.as_deref(), Some("gpt-6-luna"));
+    // `high` is not an effort of the new model: its own default is used.
+    assert_eq!(ran_effort.as_deref(), Some("medium"));
+    // Still the stored one after all of it.
+    assert_eq!(
+        defaults_of(&s, &mono, cx).and_then(|d| d.model).as_deref(),
         Some("gpt-6.2-sol")
     );
-    // A new thread runs, and its composer shows, the default of the account's catalog.
-    submit(&s, &mono, "hello", visual);
-    let (_, thread) = nth(&s, &mono, 0, visual);
-    assert_eq!(
-        thread
-            .read_with(visual, |v, _| v.mono_shown_model())
-            .as_deref(),
-        Some("gpt-6-luna")
-    );
+}
+
+#[gpui::test]
+fn a_hidden_model_is_not_withdrawn(cx: &mut TestAppContext) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    let b = add_codex(&s, "B", cx);
+    seed_withdrawn_catalog(&b, true, cx);
+    cx.update(|cx| {
+        let profile = crate::accounts::get(cx).unwrap().read(cx).profile(&b);
+        monocode_core::catalog::seed_hidden(Kind::Codex, &profile, vec!["gpt-6.2-sol".into()]);
+    });
+    set_stored_sol(&s, &mono, &b, cx);
+    let (label, notice, _, shown, (ran_model, ran_effort)) = run_with_stored_sol(&s, &mono, cx);
+    assert_ne!(label, "gpt-6-luna");
+    assert_eq!(notice, None);
+    assert_eq!(shown.as_deref(), Some("gpt-6.2-sol"));
+    assert_eq!(ran_model.as_deref(), Some("gpt-6.2-sol"));
+    assert_eq!(ran_effort.as_deref(), Some("high"));
+}
+
+#[gpui::test]
+fn a_catalog_without_an_explicit_default_replaces_nothing(cx: &mut TestAppContext) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    let b = add_codex(&s, "B", cx);
+    seed_withdrawn_catalog(&b, false, cx);
+    set_stored_sol(&s, &mono, &b, cx);
+    let (label, notice, _, shown, (ran_model, _)) = run_with_stored_sol(&s, &mono, cx);
+    assert_ne!(label, "gpt-6-luna");
+    assert_eq!(notice, None);
+    assert_eq!(shown.as_deref(), Some("gpt-6.2-sol"));
+    assert_eq!(ran_model.as_deref(), Some("gpt-6.2-sol"));
+}
+
+#[gpui::test]
+fn an_account_without_a_loaded_catalog_replaces_nothing(cx: &mut TestAppContext) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    let b = add_codex(&s, "B", cx);
+    set_stored_sol(&s, &mono, &b, cx);
+    let (_, notice, _, shown, (ran_model, _)) = run_with_stored_sol(&s, &mono, cx);
+    assert_eq!(notice, None);
+    assert_eq!(shown.as_deref(), Some("gpt-6.2-sol"));
+    assert_eq!(ran_model.as_deref(), Some("gpt-6.2-sol"));
 }
 
 #[gpui::test]

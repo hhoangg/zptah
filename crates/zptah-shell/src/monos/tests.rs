@@ -7399,11 +7399,11 @@ fn settings_with_models(s: &Setup, busy: bool, cx: &mut TestAppContext) {
         });
         let mut other = catalog_model("model-b");
         other.default = false;
-        monocode_core::catalog::seed_cached(
-            Kind::Codex,
-            &profile,
-            vec![catalog_model("model-a"), other],
-        );
+        // The cache is shared by the tests of the process: a default here would stand in for
+        // the unlisted models other tests start threads with.
+        let mut first = catalog_model("model-a");
+        first.default = false;
+        monocode_core::catalog::seed_cached(Kind::Codex, &profile, vec![first, other]);
     });
     s.manager.update(cx, |m, cx| {
         m.open_chat(&s.id).unwrap().update(cx, |chat, _| {
