@@ -1257,6 +1257,33 @@ impl Monos {
     }
 
     /// The session of a thread whose view is loaded.
+    /// Why Compact is unavailable for this thread (the tooltip), or `None` when it can start
+    /// (6.1): it needs a session whose view is loaded, idle and with no pending question.
+    pub fn compact_thread_blocked(&self, thread: &str, cx: &App) -> Option<&'static str> {
+        let Some(view) = self
+            .session_of_thread(thread)
+            .and_then(|session| self.chats.get(&session))
+        else {
+            return Some("Nothing to compact yet");
+        };
+        view.read(cx).compact_thread_blocked()
+    }
+
+    /// Compact thread (6.1): the Mono summarizes the thread and it goes on in a fresh provider
+    /// session that starts from that summary. Does nothing while it is blocked.
+    pub fn compact_thread(&mut self, thread: &str, cx: &mut Context<Self>) {
+        if self.compact_thread_blocked(thread, cx).is_some() {
+            return;
+        }
+        let Some(view) = self
+            .session_of_thread(thread)
+            .and_then(|session| self.chats.get(&session).cloned())
+        else {
+            return;
+        };
+        view.update(cx, |view, cx| view.compact_thread(cx));
+    }
+
     pub fn session_of_thread(&self, thread: &str) -> Option<i64> {
         self.threads
             .live
@@ -1602,6 +1629,9 @@ pub struct Applied {
     pub lost_roots: Vec<(String, ThreadSource, String, String)>,
     /// Why a write is waiting for the next save (busy database), if one is.
     pub error: Option<String>,
+    /// The persisted ids of the thread sessions a delete removed: their indexed replies go once,
+    /// after the store is unlocked.
+    pub forgotten: Vec<String>,
 }
 
 /// Applies the writes in order on the connection of the store (called in the writer chain).
@@ -1706,10 +1736,15 @@ fn apply_one(
             if *delete_sessions {
                 applied.deleted.push((mono.clone(), sessions.clone()));
                 for &session in &sessions {
+                    // Read before the delete: a shared store forgets the id with the row.
+                    let persisted = db.persisted_session_id(session).ok();
                     if db.delete(session).is_err() {
                         applied.undeleted.push(session);
                         continue;
                     }
+                    // Its replies are in the search cache; the caller drops them in one go once
+                    // the store is unlocked.
+                    applied.forgotten.extend(persisted);
                     if let Some(checkpoints) = monocode_core::checkpoint::store() {
                         let _ = checkpoints.exclusive(|c| c.forget(&session.to_string()));
                     }

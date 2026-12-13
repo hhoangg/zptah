@@ -104,6 +104,41 @@ pub struct ThreadUi {
     /// Threads whose view a page asked to load and did not get yet (or failed to get), so a
     /// failed load is not asked again by every draw. Cleared when the view is dropped.
     pub view_asked: HashSet<String>,
+    /// Test hooks that hold the end of a background read until the test lets it go.
+    #[cfg(any(test, feature = "test-support"))]
+    pub gates: ReadGates,
+}
+
+/// Which background read of the Threads surface a test holds.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Default)]
+pub struct ReadGates {
+    /// The next page of the channel.
+    pub page: Option<async_channel::Receiver<()>>,
+    /// The thread that needs input, read for a dock click.
+    pub needs_input: Option<async_channel::Receiver<()>>,
+}
+
+/// Lets one held read finish.
+#[cfg(any(test, feature = "test-support"))]
+pub struct ReadRelease(async_channel::Sender<()>);
+
+#[cfg(any(test, feature = "test-support"))]
+impl ReadRelease {
+    pub(super) fn new(sender: async_channel::Sender<()>) -> Self {
+        Self(sender)
+    }
+    pub fn release(self) {
+        let _ = self.0.send_blocking(());
+    }
+}
+
+/// Waits for the gate of a read, when a test holds it.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) async fn pass_gate(gate: Option<async_channel::Receiver<()>>) {
+    if let Some(gate) = gate {
+        let _ = gate.recv().await;
+    }
 }
 
 /// A post of the channel asked to open its thread.

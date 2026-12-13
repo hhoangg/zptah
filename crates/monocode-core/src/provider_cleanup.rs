@@ -53,6 +53,47 @@ pub fn is_uuid(id: &str) -> bool {
         })
 }
 
+/// Whether Claude Code has deleted the session `id` from `home` (`cleanupPeriodDays`): its
+/// `projects` folder reads fine and no project folder holds `<id>.jsonl`. Anything uncertain (no
+/// folder, not readable, not a canonical id) answers `false`, so a resume is still tried.
+pub fn claude_session_gone(home: &Path, cwd: &Path, id: &str) -> bool {
+    if !is_uuid(id) {
+        return false;
+    }
+    // Claude Code keeps a session under the folder named after its working directory; look
+    // there first and scan every project only when it is not found.
+    let slug: String = cwd
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    if home
+        .join("projects")
+        .join(slug)
+        .join(format!("{id}.jsonl"))
+        .exists()
+    {
+        return false;
+    }
+    let Ok(projects) = std::fs::read_dir(home.join("projects")) else {
+        return false;
+    };
+    let mut seen = false;
+    for project in projects {
+        let Ok(project) = project else {
+            return false;
+        };
+        if !project.path().is_dir() {
+            continue;
+        }
+        seen = true;
+        if project.path().join(format!("{id}.jsonl")).exists() {
+            return false;
+        }
+    }
+    seen
+}
+
 /// The CLI that owns on-disk files for this session, if it ever reached it.
 /// Decides whether the delete dialog offers to remove them.
 pub fn files_kind(session: &Session) -> Option<Kind> {
@@ -678,6 +719,49 @@ mod tests {
             pinned: false,
             work_item: None,
         }
+    }
+
+    #[test]
+    fn a_claude_session_is_gone_only_when_the_projects_folder_reads_and_lacks_it() {
+        let fixture = Fixture::new();
+        let home = fixture.home();
+        let gone = id(1);
+        assert!(
+            !claude_session_gone(&home, std::path::Path::new("/work/app"), &gone),
+            "no projects folder is unknown"
+        );
+        std::fs::create_dir_all(home.join("projects")).unwrap();
+        assert!(
+            !claude_session_gone(&home, std::path::Path::new("/work/app"), &gone),
+            "no project folder is unknown"
+        );
+        let project = home.join("projects").join("-Users-me-app");
+        std::fs::create_dir_all(&project).unwrap();
+        assert!(claude_session_gone(
+            &home,
+            std::path::Path::new("/work/app"),
+            &gone
+        ));
+        fixture.file(&project.join(format!("{gone}.jsonl")));
+        assert!(!claude_session_gone(
+            &home,
+            std::path::Path::new("/work/app"),
+            &gone
+        ));
+        assert!(
+            !claude_session_gone(&home, std::path::Path::new("/work/app"), "../memory"),
+            "not an id is never gone"
+        );
+        // The folder named after the working directory answers first, whatever else is there.
+        let other = id(2);
+        let own = home.join("projects").join("-work-app");
+        std::fs::create_dir_all(&own).unwrap();
+        fixture.file(&own.join(format!("{other}.jsonl")));
+        assert!(!claude_session_gone(
+            &home,
+            std::path::Path::new("/work/app"),
+            &other
+        ));
     }
 
     #[test]

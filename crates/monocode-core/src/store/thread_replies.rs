@@ -30,11 +30,14 @@ fn messages_of(rows: &[crate::transcript::Row]) -> (Vec<Message>, bool) {
     (messages, capped)
 }
 
-/// Why one thread was not indexed: its own session (cannot be loaded or is gone) or the search
-/// index itself (busy, corrupt). A pass skips the first and stops at the second, which would
-/// fail the same way for every other thread.
+/// Why one thread was not indexed: its own session (it is gone) or a store that is shared by
+/// every thread, the main database that holds the transcripts or the search index (busy,
+/// corrupt). A pass skips the first and stops at the second, which would fail the same way for
+/// every other thread.
 enum IndexFailure {
     Thread(String),
+    /// The main store failed to read a transcript or its fingerprint.
+    Store(String),
     Index(String),
 }
 
@@ -48,7 +51,7 @@ pub struct ReplyPassError {
 impl IndexFailure {
     fn into_message(self) -> String {
         match self {
-            Self::Thread(message) | Self::Index(message) => message,
+            Self::Thread(message) | Self::Store(message) | Self::Index(message) => message,
         }
     }
 }
@@ -99,9 +102,11 @@ impl Store {
         let persisted = self
             .persisted_session_id(session)
             .map_err(IndexFailure::Thread)?;
+        // A session that is gone fails above; an error of the main store here is not about this
+        // thread, so it ends the pass.
         let fingerprint = self
             .thread_fingerprint(session, &persisted)
-            .map_err(IndexFailure::Thread)?;
+            .map_err(IndexFailure::Store)?;
         if known.is_some_and(|doc| {
             doc.fingerprint == fingerprint
                 && doc.mono_id.as_deref() == Some(mono_id)
@@ -109,9 +114,17 @@ impl Store {
         }) {
             return Ok(false);
         }
-        let (messages, capped) = self
-            .thread_messages(session)
-            .map_err(IndexFailure::Thread)?;
+        let (messages, capped) = match self.thread_messages(session) {
+            Ok(read) => read,
+            // A transcript that cannot be read (bad data) is this thread's; a store that cannot
+            // even answer the fingerprint query fails the same way for every thread.
+            Err(error) => {
+                return Err(match self.thread_fingerprint(session, &persisted) {
+                    Ok(_) => IndexFailure::Thread(error),
+                    Err(_) => IndexFailure::Store(error),
+                })
+            }
+        };
         let doc = Doc {
             fingerprint,
             capped,
@@ -146,7 +159,7 @@ impl Store {
     /// A background pass over the Mono's threads that have a session (`conn` reads
     /// `mono_threads`), in batches by `seq`: indexes every one whose transcript changed since it
     /// was indexed. Returns how many threads were indexed. A thread that cannot be read is
-    /// skipped; an error of the index itself (busy, corrupt) ends the pass with that error, so
+    /// skipped; an error of the index itself or of the main store (busy, corrupt) ends the pass with it, so
     /// it is reported once and not once per thread. The error says how many threads the pass
     /// had indexed by then.
     pub fn refresh_thread_replies(
@@ -166,6 +179,10 @@ impl Store {
             let batch = crate::mono::threads::thread_sessions(conn, mono_id, after, BATCH)
                 .map_err(fail(done))?;
             let Some(last) = batch.last() else {
+                // Every thread was visited: the replies of a thread that has no row any more
+                // (deleted with its Mono) are not found by a search, and go.
+                self.drop_orphan_replies(&index, conn, mono_id, cancel)
+                    .map_err(fail(done))?;
                 return Ok(done);
             };
             after = last.0;
@@ -188,10 +205,59 @@ impl Store {
                     Err(IndexFailure::Thread(error)) => {
                         eprintln!("mono threads: cannot index the replies of {thread}: {error}");
                     }
-                    Err(IndexFailure::Index(error)) => return Err(fail(done)(error)),
+                    Err(IndexFailure::Store(error) | IndexFailure::Index(error)) => {
+                        return Err(fail(done)(error))
+                    }
                 }
             }
         }
+    }
+
+    /// Removes the reply docs of `mono_id` whose thread has no row in `mono_threads`.
+    fn drop_orphan_replies(
+        &self,
+        index: &Index,
+        conn: &rusqlite::Connection,
+        mono_id: &str,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<(), String> {
+        let mut orphans = Vec::new();
+        for (session, thread) in index.thread_docs(mono_id)? {
+            if cancel.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            if crate::mono::threads::get(conn, &thread)?.is_none() {
+                orphans.push(session);
+            }
+        }
+        index.remove(&orphans)
+    }
+
+    /// Drops the indexed replies of every Mono that is not in `known` (a Mono deleted while its
+    /// docs could not be removed, or by an older build). Returns how many docs went.
+    pub fn drop_replies_of_unknown_monos(&self, known: &[String]) -> Result<usize, String> {
+        if self.path == std::path::Path::new(":memory:") {
+            return Ok(0);
+        }
+        let index = Index::open(&self.path, Arc::new(AtomicBool::new(false)))?;
+        let orphans: Vec<String> = index
+            .thread_doc_owners()?
+            .into_iter()
+            .filter(|(mono, _)| !known.contains(mono))
+            .map(|(_, session)| session)
+            .collect();
+        index.remove(&orphans)?;
+        Ok(orphans.len())
+    }
+
+    /// Drops the indexed replies of a deleted thread session, given its persisted id (read before
+    /// the session is deleted: a shared store forgets the id with the row). A store with no cache
+    /// file has nothing to drop.
+    pub fn forget_thread_replies(&self, persisted: &[String]) -> Result<(), String> {
+        if self.path == std::path::Path::new(":memory:") {
+            return Ok(());
+        }
+        Index::open(&self.path, Arc::new(AtomicBool::new(false)))?.remove(persisted)
     }
 
     /// One page of the Mono's thread search: root posts and replies in one query over the reply

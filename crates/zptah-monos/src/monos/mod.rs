@@ -34,7 +34,7 @@ pub mod host;
 pub mod hotkeys;
 #[allow(unused_imports)]
 pub(crate) use zptah_widgets::{color_picker, html};
-mod clone_dialog;
+pub mod clone_dialog;
 mod memory_ui;
 mod mobile;
 mod mobile_browser;
@@ -111,6 +111,8 @@ pub struct OpenInboxSettings;
 pub struct NeedEventSources;
 /// The Mono's emoji settings asked for the shared library: Settings > Monos > Emoji.
 pub struct ShowEmojiLibrary;
+/// A link asked for Settings > Monos (the "Chat type for new Monos" choice).
+pub struct ShowMonosSettings;
 /// The Browser tab saved a new path for npx (empty is automatic): the shell keeps it in the
 /// preferences.
 pub struct NodePathChanged(pub String);
@@ -431,6 +433,7 @@ impl EventEmitter<AskMonoForWorkflow> for Monos {}
 impl EventEmitter<OpenInboxSettings> for Monos {}
 impl EventEmitter<NeedEventSources> for Monos {}
 impl EventEmitter<ShowEmojiLibrary> for Monos {}
+impl EventEmitter<ShowMonosSettings> for Monos {}
 impl EventEmitter<NodePathChanged> for Monos {}
 impl EventEmitter<AgentDockToggled> for Monos {}
 impl EventEmitter<AgentDockMoved> for Monos {}
@@ -1293,6 +1296,18 @@ impl Monos {
                 // goes back to the queue for the next save.
                 let applied = threads::apply_ops(&mut db, &mut taken);
                 threads::requeue(&ops, taken);
+                // The cache of replies has its own file: its docs go with the store unlocked.
+                let reader = if applied.forgotten.is_empty() {
+                    None
+                } else {
+                    db.search_reader().unwrap_or(None)
+                };
+                drop(db);
+                if let Some(reader) = reader
+                    && let Err(error) = reader.forget_thread_replies(&applied.forgotten)
+                {
+                    eprintln!("mono threads: cannot drop the indexed replies: {error}");
+                }
                 (Ok(()), applied)
             });
             let (result, applied) = work.await;
@@ -2513,10 +2528,9 @@ impl Monos {
         true
     }
     pub fn create(&mut self, projects: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
-        self.create_typed(projects, ChatType::Single, window, cx);
+        self.create_typed(projects, self.prefs.mono_new_chat_type, window, cx);
     }
-    /// `create` with the Mono's chat type, fixed from now on (V1). Only a Single Mono is made
-    /// by the UI until the "Chat type for new Monos" setting exists (PR 5).
+    /// `create` with the Mono's chat type, fixed from now on (V1).
     pub fn create_typed(
         &mut self,
         projects: Vec<String>,
@@ -2524,10 +2538,7 @@ impl Monos {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let id = self.roster.create(projects).id.clone();
-        if let Some(mono) = self.roster.get_mut(&id) {
-            mono.chat_type = chat_type;
-        }
+        let id = self.roster.create_with(projects, chat_type).id.clone();
         self.show_new(&id, window, cx);
     }
     /// A Mono just added to the roster: save, open it on its General settings.

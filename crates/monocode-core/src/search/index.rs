@@ -276,22 +276,30 @@ impl Index {
     }
 
     /// Drop every session not in `keep`, except the replies of a Mono thread: they are indexed
-    /// by the thread pass, not by the global search, which would otherwise delete them.
+    /// by the thread pass, not by the global search, which would otherwise delete them. Those
+    /// are removed with their thread (`remove`) and, for any that was missed, by the thread pass
+    /// (`thread_docs`).
     pub fn retain(&self, keep: &HashSet<String>) -> Result<(), String> {
-        for stale in self
+        let stale: Vec<String> = self
             .docs()?
             .into_iter()
             .filter(|(id, doc)| !keep.contains(id) && doc.thread_id.is_none())
             .map(|(id, _)| id)
-        {
+            .collect();
+        self.remove(&stale)
+    }
+
+    /// Drop these sessions: their messages and their docs, each in its own transaction.
+    pub fn remove(&self, sessions: &[String]) -> Result<(), String> {
+        for stale in sessions {
             sql(self.conn.execute_batch("BEGIN IMMEDIATE"))?;
             let result = (|| {
                 sql(self
                     .conn
-                    .execute("DELETE FROM rows WHERE session_id=?1", [&stale]))?;
+                    .execute("DELETE FROM rows WHERE session_id=?1", [stale]))?;
                 sql(self
                     .conn
-                    .execute("DELETE FROM docs WHERE session_id=?1", [&stale]))?;
+                    .execute("DELETE FROM docs WHERE session_id=?1", [stale]))?;
                 Ok::<_, String>(())
             })();
             match result {
@@ -303,6 +311,24 @@ impl Index {
             }
         }
         Ok(())
+    }
+
+    /// The Monos that have indexed thread replies, with their `(session id)` docs.
+    pub fn thread_doc_owners(&self) -> Result<Vec<(String, String)>, String> {
+        let mut query = sql(self.conn.prepare(
+            "SELECT mono_id, session_id FROM docs WHERE mono_id IS NOT NULL AND thread_id IS NOT NULL",
+        ))?;
+        let rows = sql(query.query_map([], |row| Ok((row.get(0)?, row.get(1)?))))?;
+        sql(rows.collect())
+    }
+
+    /// The indexed replies of the threads of one Mono, as `(session id, thread id)`.
+    pub fn thread_docs(&self, mono_id: &str) -> Result<Vec<(String, String)>, String> {
+        let mut query = sql(self.conn.prepare(
+            "SELECT session_id, thread_id FROM docs WHERE mono_id=?1 AND thread_id IS NOT NULL",
+        ))?;
+        let rows = sql(query.query_map([mono_id], |row| Ok((row.get(0)?, row.get(1)?))))?;
+        sql(rows.collect())
     }
 
     /// Ids of the messages whose folded text contains the folded query, as

@@ -964,8 +964,13 @@ impl Monos {
                 .into_iter()
                 .next()
         });
+        #[cfg(any(test, feature = "test-support"))]
+        let gate = self.thread_ui.gates.needs_input.take();
         cx.spawn(async move |this, cx| {
-            let Some(row) = work.await else {
+            let found = work.await;
+            #[cfg(any(test, feature = "test-support"))]
+            super::channel_ui::pass_gate(gate).await;
+            let Some(row) = found else {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
@@ -973,14 +978,18 @@ impl Monos {
                 this.thread_ui.rows.entry(thread.clone()).or_insert(row);
                 // Whether the user moved a panel of the Mono (shown or hidden) since the read
                 // started: nothing is remembered over that choice.
-                let unchanged =
-                    |window: &gpui::WindowHandle<Floating>, view: &Floating| match before
-                        .iter()
-                        .find(|(id, _)| *id == window.window_id())
-                    {
-                        Some((_, moves)) => *moves == view.user_moves,
-                        None => remembered == view.thread,
-                    };
+                // A panel whose walk waits for a page is the user's too: the walk ends on that
+                // panel's thread, so the read must not move it away first.
+                let unchanged = |window: &gpui::WindowHandle<Floating>, view: &Floating| {
+                    let walking = view.thread.as_deref().is_some_and(|thread| {
+                        this.walk_pending_at(&mono, thread, Surface::Floating)
+                    });
+                    !walking
+                        && match before.iter().find(|(id, _)| *id == window.window_id()) {
+                            Some((_, moves)) => *moves == view.user_moves,
+                            None => remembered == view.thread,
+                        }
+                };
                 let (mut any_shown, mut moved) = (false, false);
                 for window in this
                     .floating
@@ -1080,7 +1089,8 @@ impl Monos {
     /// Tauri's floating `create`: add a Mono without opening it in the
     /// workspace, so the panel that asked can show it.
     pub fn create_floating(&mut self, projects: Vec<String>, cx: &mut Context<Self>) -> String {
-        let id = self.roster.create(projects).id.clone();
+        let chat_type = self.prefs.mono_new_chat_type;
+        let id = self.roster.create_with(projects, chat_type).id.clone();
         self.save(cx);
         self.ensure_chat(&id, cx);
         self.changed(cx);

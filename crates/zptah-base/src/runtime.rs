@@ -11,6 +11,8 @@ use std::sync::{
 use std::time::Duration;
 #[cfg(test)]
 mod cloud_location_tests;
+#[cfg(all(test, unix))]
+mod continue_tests;
 pub(crate) mod contributions;
 #[cfg(all(test, unix))]
 mod follow_up_tests;
@@ -59,6 +61,88 @@ pub struct Update {
     pub handoff: Option<Option<monocode_core::agent::Handoff>>,
     pub status: String,
     pub finished: bool,
+}
+/// An update that changes nothing, starting at `start`: a base for the ones that set a field or two.
+fn idle_update(start: usize) -> Update {
+    Update {
+        worktree_cwd: None,
+        commands: None,
+        provider_turn_id: None,
+        turn_ready: false,
+        follow_up_delivered: Vec::new(),
+        follow_up_errors: Vec::new(),
+        delivered: None,
+        start,
+        rows: Vec::new(),
+        provider_id: None,
+        model: None,
+        config_model: None,
+        config_settings: None,
+        title: None,
+        context: None,
+        metrics: None,
+        usage_limit: None,
+        goal: None,
+        background: None,
+        approvals: Vec::new(),
+        approvals_resolved: Vec::new(),
+        questions: Vec::new(),
+        questions_resolved: Vec::new(),
+        handoff: None,
+        status: String::new(),
+        finished: false,
+    }
+}
+/// Whether the provider has deleted the session `id` of this harness (spec 6.2). Only Claude
+/// Code's files can be told apart; Codex and the others answer `false` and rely on the resume
+/// error (see `resume_lost`).
+fn provider_session_gone(
+    harness: &str,
+    account: &monocode_core::accounts::Profile,
+    cwd: &str,
+    id: &str,
+) -> bool {
+    Kind::parse(harness) == Some(Kind::Claude)
+        && account.home(Kind::Claude).is_ok_and(|home| {
+            monocode_core::provider_cleanup::claude_session_gone(
+                &home,
+                std::path::Path::new(cwd),
+                id,
+            )
+        })
+}
+/// Spec 6.2, steps 2 and 4: the provider no longer has the session `gone`. Retires it, makes a
+/// summary of the saved transcript (the deterministic brief when `summarize` cannot) and marks
+/// the point with a "Continued in a new context" row, written to the store and appended to
+/// `transcript`. The turn then starts a fresh provider session whose intro carries the summary.
+/// `covered` is how many rows the summary reads: all of them before a turn, the rows before the
+/// prompt when a turn already wrote its own. Returns the index of the row.
+fn continue_in_new_context(
+    store: &Database,
+    summary: &Session,
+    transcript: &mut Transcript,
+    covered: usize,
+    gone: &str,
+    cancel: &AtomicBool,
+    summarize: impl FnOnce(&[Row]) -> (String, bool),
+) -> Result<usize, String> {
+    use monocode_core::mono::compaction;
+    let (text, _) = summarize(&transcript.rows[..covered.min(transcript.rows.len())]);
+    // A stop during the summary changes nothing: no row, and the session stays as it was.
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Stopped".into());
+    }
+    let at = transcript.rows.len();
+    transcript.begin("mono-card");
+    transcript.rows[at].text = compaction::card(compaction::CONTINUED, &text, at + 1);
+    let mut db = locked(store)?;
+    if let Some(problem) =
+        monocode_core::mono::provider_files::rotate(&db, summary.id, &summary.provider, gone)?
+    {
+        eprintln!("Could not record the missing provider session: {problem}");
+    }
+    db.write_rows(summary.id, at, &transcript.rows[at..])?;
+    Ok(at)
 }
 fn publish(
     tx: &async_channel::Sender<Update>,
@@ -224,6 +308,11 @@ fn run_turn_using(
     let mut usage_limit = None;
     let mut goal_event = None;
     let mut goal_run = false;
+    // The provider session this Mono turn tried to resume (spec 6.2, a resume that fails).
+    let mut resumed: Option<String> = None;
+    // What a fresh session of this Mono is told first (its rules included), when the turn
+    // resumes one: a lost resume retries with it (6.2).
+    let mut fresh_intro = String::new();
     let result = (|| {
         if let Some(reason) = locked(&store)?.edit_recovery_reason(summary.id)? {
             return Err(reason);
@@ -243,6 +332,62 @@ fn run_turn_using(
         transcript = locked(&store)?.load(summary.id)?;
         history_loaded = true;
         turn_start = transcript.rows.len();
+        // Spec 6.2: a Mono thread whose provider session is gone (Claude Code deletes old ones)
+        // continues in a fresh one that starts from a summary of our own transcript.
+        if settings.mono.is_some()
+            && let Some(gone) = provider_id
+                .as_deref()
+                .filter(|id| {
+                    provider_session_gone(&summary.provider, &settings.account, &summary.cwd, id)
+                })
+                .map(str::to_owned)
+        {
+            publish(
+                &tx,
+                &cancel,
+                Update {
+                    status: "Continuing in a new context…".into(),
+                    ..idle_update(transcript.rows.len())
+                },
+            )?;
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Stopped".into());
+            }
+            let covered = transcript.rows.len();
+            let at = continue_in_new_context(
+                &store,
+                &summary,
+                &mut transcript,
+                covered,
+                &gone,
+                &cancel,
+                |rows| {
+                    monocode_core::mono::compaction::summarize(
+                        Kind::from_id(&summary.provider),
+                        std::path::Path::new(&summary.cwd),
+                        settings.model.clone(),
+                        &settings.account,
+                        rows,
+                        cancel.clone(),
+                    )
+                },
+            )?;
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Stopped".into());
+            }
+            provider_id = None;
+            turn_start = transcript.rows.len();
+            publish(
+                &tx,
+                &cancel,
+                Update {
+                    start: at,
+                    rows: transcript.rows[at..].to_vec(),
+                    status: "Connecting…".into(),
+                    ..idle_update(at)
+                },
+            )?;
+        }
         settings.operator_enabled |= settings.operator;
         let mut persisted = settings.clone();
         persisted.handoff = None;
@@ -581,6 +726,20 @@ fn run_turn_using(
                     emoji.as_deref(),
                 ),
             };
+            if provider_id.is_some() {
+                fresh_intro = match chief {
+                    Some(chief) => {
+                        monocode_core::mono::chief::context(chief, &files, false, emoji.as_deref())
+                    }
+                    None => monocode_core::mono::context(
+                        &mono.mono,
+                        &files,
+                        &mono.executable,
+                        false,
+                        emoji.as_deref(),
+                    ),
+                };
+            }
             let fingerprint = monocode_core::mono::files::content_hash(&added);
             mono_fingerprint = Some((fingerprint.clone(), rules.clone()));
             let expected =
@@ -592,7 +751,7 @@ fn run_turn_using(
                 String::new()
             };
             let brief = if provider_id.is_none() && turn_start > 0 {
-                monocode_core::mono::rotation_brief(&transcript.rows[..turn_start])
+                monocode_core::mono::compaction::brief(&transcript.rows[..turn_start])
             } else {
                 String::new()
             };
@@ -731,7 +890,12 @@ fn run_turn_using(
             }
         }
         goal_run = provider::runs_goal(kind, provider_id.as_deref(), &settings);
-        let request = Request {
+        resumed = settings
+            .mono
+            .is_some()
+            .then(|| provider_id.clone())
+            .flatten();
+        let mut request = Request {
             kind,
             binary,
             cwd: settings
@@ -745,323 +909,421 @@ fn run_turn_using(
             settings,
         };
         let mut tool_rows = std::collections::HashMap::new();
-        // The running-work list attributes the provider and its tools to this session.
-        let result = monocode_core::process::owned_by(summary.id, || {
-            provider::run_with_controls(request, cancel.clone(), Some(controls), |events| {
-                // Cancellation freezes the transcript, even while the native
-                // provider drains its interrupt acknowledgement.
-                if cancel.load(Ordering::Relaxed) {
-                    return Err("Stopped".into());
-                }
-                let publications = visual_bridge
-                    .as_ref()
-                    .map(|bridge| bridge.drain())
-                    .unwrap_or_default();
-                if events.is_empty() && publications.is_empty() {
-                    return Ok(());
-                }
-                let mut start = transcript.rows.len();
-                let mut status = "Streaming…".to_string();
-                let mut changed_id = None;
-                let mut model = None;
-                let mut config_model = None;
-                let mut config_settings = None;
-                let mut context_changed = false;
-                let mut metrics = None;
-                let mut background = None;
-                let mut approvals = Vec::new();
-                let mut approvals_resolved = Vec::new();
-                let mut questions = Vec::new();
-                let mut questions_resolved = Vec::new();
-                let mut handoff = None;
-                let mut turn_ready = false;
-                let mut follow_up_delivered = Vec::new();
-                let mut follow_up_errors = Vec::new();
-                let mut boundary = false;
-                let mut commands = None;
-                let mut provider_turn_id = None;
-                for event in events {
-                    match event {
-                        Event::Commands(discovered) => commands = Some(discovered),
-                        Event::TurnId(id) => {
-                            if let Some((_, info)) = &mut turn_receipt {
-                                info.provider_turn_id = Some(id.clone());
-                            }
-                            provider_turn_id = Some(id);
+        let streamed = std::cell::Cell::new(false);
+        let mut controls = Some(controls);
+        let mut retried = false;
+        let result = loop {
+            // The running-work list attributes the provider and its tools to this session.
+            let attempt = monocode_core::process::owned_by(summary.id, || {
+                provider::run_with_controls(
+                    request.clone(),
+                    cancel.clone(),
+                    controls.take(),
+                    |events| {
+                        // Cancellation freezes the transcript, even while the native
+                        // provider drains its interrupt acknowledgement.
+                        if cancel.load(Ordering::Relaxed) {
+                            return Err("Stopped".into());
                         }
-                        Event::Ready => {
-                            turn_ready = true;
-                            boundary = true;
-                            if prepared_handoff.is_some() && !handoff_accepted {
-                                handoff_accepted = true;
-                                handoff = Some(None);
-                                let store = locked(&store)?;
-                                let mut persisted =
-                                    store.agent_settings(summary.id)?.unwrap_or_default();
-                                persisted.handoff = None;
-                                store.save_agent_settings(summary.id, &persisted)?;
-                            }
+                        if events.iter().any(|event| {
+                            matches!(
+                                event,
+                                Event::Text(_)
+                                    | Event::Reasoning(_)
+                                    | Event::Tool(_)
+                                    | Event::FollowUp(_)
+                            )
+                        }) {
+                            streamed.set(true);
                         }
-                        Event::FollowUp(message) => {
-                            let at = transcript.begin("user");
-                            transcript.rows[at].sent_at =
-                                message.sent_at.or(transcript.rows[at].sent_at);
-                            start = start.min(at);
-                            transcript.append(&message.text);
-                            transcript.attach_files(&message.attachments);
-                            // Paint the working receipt with the accepted steer,
-                            // even when the provider has no new output yet.
-                            transcript.begin("assistant");
-                            let turn = transcript
-                                .rows
-                                .iter()
-                                .rposition(Row::is_prompt)
-                                .map_or(0, |at| at + 1);
-                            pending.accept(
-                                &store,
-                                summary.id,
-                                at,
-                                &transcript,
-                                &message.id,
-                                std::time::Instant::now(),
-                            )?;
-                            if let Some((root_turn, root)) = &turn_receipt {
-                                // A steer keeps its send time and model identity,
-                                // while timing/metrics belong to the original run.
-                                let steer = monocode_core::agent::TurnInfo {
-                                    joined_turn: Some(*root_turn),
-                                    provider: root.provider.clone(),
-                                    model: root.model.clone(),
-                                    model_id: root.model_id.clone(),
-                                    provider_turn_id: root.provider_turn_id.clone(),
-                                    ..Default::default()
-                                };
-                                persistence::save_turn_receipt(&store, summary.id, turn, steer)?;
-                            }
-                            accepted_messages.push(message.id.clone());
-                            follow_up_delivered.push(message.id);
+                        let publications = visual_bridge
+                            .as_ref()
+                            .map(|bridge| bridge.drain())
+                            .unwrap_or_default();
+                        if events.is_empty() && publications.is_empty() {
+                            return Ok(());
                         }
-                        Event::FollowUpFailed { id, error } => follow_up_errors.push((id, error)),
-                        Event::BeginAssistant => {
-                            if transcript
-                                .rows
-                                .last()
-                                .is_none_or(|r| r.role != "assistant" || !r.text.is_empty())
-                            {
-                                let at = transcript.begin("assistant");
-                                start = start.min(at);
-                                pending.changed(at);
-                            }
-                        }
-                        Event::Text(text) => {
-                            if transcript.rows.last().is_none_or(|r| r.role != "assistant") {
-                                start = start.min(transcript.begin("assistant"));
-                            }
-                            let at = transcript.append(&text);
-                            start = start.min(at);
-                            pending.changed(at);
-                        }
-                        Event::Reasoning(text) => {
-                            if text.is_empty() {
-                                continue;
-                            }
-                            if transcript.rows.last().is_none_or(|r| r.role != "reasoning") {
-                                start = start.min(transcript.begin("reasoning"));
-                            }
-                            let at = transcript.append(&text);
-                            start = start.min(at);
-                            pending.changed(at);
-                        }
-                        Event::Tool(tool) => {
-                            if tool.is_compaction() {
-                                status = if tool.state == monocode_core::tool::ToolState::Running {
-                                    "Compacting context…"
-                                } else {
-                                    "Working…"
+                        let mut start = transcript.rows.len();
+                        let mut status = "Streaming…".to_string();
+                        let mut changed_id = None;
+                        let mut model = None;
+                        let mut config_model = None;
+                        let mut config_settings = None;
+                        let mut context_changed = false;
+                        let mut metrics = None;
+                        let mut background = None;
+                        let mut approvals = Vec::new();
+                        let mut approvals_resolved = Vec::new();
+                        let mut questions = Vec::new();
+                        let mut questions_resolved = Vec::new();
+                        let mut handoff = None;
+                        let mut turn_ready = false;
+                        let mut follow_up_delivered = Vec::new();
+                        let mut follow_up_errors = Vec::new();
+                        let mut boundary = false;
+                        let mut commands = None;
+                        let mut provider_turn_id = None;
+                        for event in events {
+                            match event {
+                                Event::Commands(discovered) => commands = Some(discovered),
+                                Event::TurnId(id) => {
+                                    if let Some((_, info)) = &mut turn_receipt {
+                                        info.provider_turn_id = Some(id.clone());
+                                    }
+                                    provider_turn_id = Some(id);
                                 }
-                                .into();
-                            }
-                            let ix = *tool_rows
-                                .entry(tool.id.clone())
-                                .or_insert_with(|| transcript.begin("tool"));
-                            transcript.rows[ix].text =
-                                serde_json::to_string(&tool).map_err(|e| e.to_string())?;
-                            start = start.min(ix);
-                            pending.changed(ix);
-                            contributions::record(&store, summary.id, &summary.cwd, &tool);
-                        }
-                        Event::SessionId(id) => {
-                            if provider_id.as_ref() != Some(&id) {
-                                let store = locked(&store)?;
-                                let mut settings =
-                                    store.agent_settings(summary.id)?.unwrap_or_default();
-                                if let Some(pending) = settings.pending_provider_switch.as_mut()
-                                    && pending.from == summary.provider
-                                    && pending.account.id == source_account
-                                {
-                                    pending.provider_id = Some(id.clone());
+                                Event::Ready => {
+                                    turn_ready = true;
+                                    boundary = true;
+                                    if prepared_handoff.is_some() && !handoff_accepted {
+                                        handoff_accepted = true;
+                                        handoff = Some(None);
+                                        let store = locked(&store)?;
+                                        let mut persisted =
+                                            store.agent_settings(summary.id)?.unwrap_or_default();
+                                        persisted.handoff = None;
+                                        store.save_agent_settings(summary.id, &persisted)?;
+                                    }
+                                }
+                                Event::FollowUp(message) => {
+                                    let at = transcript.begin("user");
+                                    transcript.rows[at].sent_at =
+                                        message.sent_at.or(transcript.rows[at].sent_at);
+                                    start = start.min(at);
+                                    transcript.append(&message.text);
+                                    transcript.attach_files(&message.attachments);
+                                    // Paint the working receipt with the accepted steer,
+                                    // even when the provider has no new output yet.
+                                    transcript.begin("assistant");
+                                    let turn = transcript
+                                        .rows
+                                        .iter()
+                                        .rposition(Row::is_prompt)
+                                        .map_or(0, |at| at + 1);
+                                    pending.accept(
+                                        &store,
+                                        summary.id,
+                                        at,
+                                        &transcript,
+                                        &message.id,
+                                        std::time::Instant::now(),
+                                    )?;
+                                    if let Some((root_turn, root)) = &turn_receipt {
+                                        // A steer keeps its send time and model identity,
+                                        // while timing/metrics belong to the original run.
+                                        let steer = monocode_core::agent::TurnInfo {
+                                            joined_turn: Some(*root_turn),
+                                            provider: root.provider.clone(),
+                                            model: root.model.clone(),
+                                            model_id: root.model_id.clone(),
+                                            provider_turn_id: root.provider_turn_id.clone(),
+                                            ..Default::default()
+                                        };
+                                        persistence::save_turn_receipt(
+                                            &store, summary.id, turn, steer,
+                                        )?;
+                                    }
+                                    accepted_messages.push(message.id.clone());
+                                    follow_up_delivered.push(message.id);
+                                }
+                                Event::FollowUpFailed { id, error } => {
+                                    follow_up_errors.push((id, error))
+                                }
+                                Event::BeginAssistant => {
+                                    if transcript
+                                        .rows
+                                        .last()
+                                        .is_none_or(|r| r.role != "assistant" || !r.text.is_empty())
+                                    {
+                                        let at = transcript.begin("assistant");
+                                        start = start.min(at);
+                                        pending.changed(at);
+                                    }
+                                }
+                                Event::Text(text) => {
+                                    if transcript.rows.last().is_none_or(|r| r.role != "assistant")
+                                    {
+                                        start = start.min(transcript.begin("assistant"));
+                                    }
+                                    let at = transcript.append(&text);
+                                    start = start.min(at);
+                                    pending.changed(at);
+                                }
+                                Event::Reasoning(text) => {
+                                    if text.is_empty() {
+                                        continue;
+                                    }
+                                    if transcript.rows.last().is_none_or(|r| r.role != "reasoning")
+                                    {
+                                        start = start.min(transcript.begin("reasoning"));
+                                    }
+                                    let at = transcript.append(&text);
+                                    start = start.min(at);
+                                    pending.changed(at);
+                                }
+                                Event::Tool(tool) => {
+                                    if tool.is_compaction() {
+                                        status = if tool.state
+                                            == monocode_core::tool::ToolState::Running
+                                        {
+                                            "Compacting context…"
+                                        } else {
+                                            "Working…"
+                                        }
+                                        .into();
+                                    }
+                                    let ix = *tool_rows
+                                        .entry(tool.id.clone())
+                                        .or_insert_with(|| transcript.begin("tool"));
+                                    transcript.rows[ix].text =
+                                        serde_json::to_string(&tool).map_err(|e| e.to_string())?;
+                                    start = start.min(ix);
+                                    pending.changed(ix);
+                                    contributions::record(&store, summary.id, &summary.cwd, &tool);
+                                }
+                                Event::SessionId(id) => {
+                                    if provider_id.as_ref() != Some(&id) {
+                                        let store = locked(&store)?;
+                                        let mut settings =
+                                            store.agent_settings(summary.id)?.unwrap_or_default();
+                                        if let Some(pending) =
+                                            settings.pending_provider_switch.as_mut()
+                                            && pending.from == summary.provider
+                                            && pending.account.id == source_account
+                                        {
+                                            pending.provider_id = Some(id.clone());
+                                            store.save_agent_settings(summary.id, &settings)?;
+                                        } else if settings.account.id == source_account
+                                            && store.sessions()?.iter().any(|session| {
+                                                session.id == summary.id
+                                                    && session.provider == summary.provider
+                                            })
+                                        {
+                                            store.provider_id(summary.id, &id)?;
+                                        }
+                                        provider_id = Some(id.clone());
+                                        changed_id = Some(id);
+                                    }
+                                }
+                                Event::Model(id) => model = Some(id),
+                                Event::ConfigChanged {
+                                    model: changed_model,
+                                    model_settings,
+                                } => {
+                                    let store = locked(&store)?;
+                                    let mut settings =
+                                        store.agent_settings(summary.id)?.unwrap_or_default();
+                                    if let Some(pending) = settings.pending_provider_switch.as_mut()
+                                        && pending.from == summary.provider
+                                        && pending.account.id == source_account
+                                    {
+                                        if let Some(id) = &changed_model {
+                                            pending.model = Some(id.clone());
+                                        }
+                                        pending.model_settings.extend(model_settings.clone());
+                                    } else if settings.account.id == source_account
+                                        && store.sessions()?.iter().any(|session| {
+                                            session.id == summary.id
+                                                && session.provider == summary.provider
+                                        })
+                                    {
+                                        if let Some(id) = &changed_model {
+                                            settings.model = Some(id.clone());
+                                        }
+                                        settings.model_settings.extend(model_settings.clone());
+                                    }
                                     store.save_agent_settings(summary.id, &settings)?;
-                                } else if settings.account.id == source_account
-                                    && store.sessions()?.iter().any(|session| {
-                                        session.id == summary.id
-                                            && session.provider == summary.provider
-                                    })
-                                {
-                                    store.provider_id(summary.id, &id)?;
+                                    if changed_model.is_some() {
+                                        model = changed_model.clone();
+                                        config_model = changed_model;
+                                    }
+                                    config_settings
+                                        .get_or_insert_with(std::collections::HashMap::new)
+                                        .extend(model_settings);
                                 }
-                                provider_id = Some(id.clone());
-                                changed_id = Some(id);
+                                Event::Interjection {
+                                    text,
+                                    custom_type,
+                                    severity,
+                                } => {
+                                    let note = monocode_core::transcript::Interjection {
+                                        text,
+                                        custom_type,
+                                        severity,
+                                    };
+                                    let at = transcript.begin("interjection");
+                                    transcript.append(
+                                        &serde_json::to_string(&note).map_err(|e| e.to_string())?,
+                                    );
+                                    start = start.min(at);
+                                    pending.changed(at);
+                                    boundary = true;
+                                }
+                                Event::Metrics(reading) => {
+                                    if let Some((_, info)) = &mut turn_receipt {
+                                        info.metrics = Some(reading);
+                                    }
+                                    metrics = Some(reading);
+                                }
+                                Event::Context { used, window } => {
+                                    context.merge(used, window);
+                                    context_changed = true;
+                                    pending.context_changed();
+                                }
+                                Event::Approval(approval) => {
+                                    status = "Waiting for approval".into();
+                                    approvals.push(approval);
+                                    boundary = true;
+                                }
+                                Event::ApprovalResolved(id) => {
+                                    approvals_resolved.push(id);
+                                    boundary = true;
+                                }
+                                Event::Question(question) => {
+                                    status = "Waiting for your answer".into();
+                                    questions.push(question);
+                                    boundary = true;
+                                }
+                                Event::QuestionResolved(id) => {
+                                    questions_resolved.push(id);
+                                    boundary = true;
+                                }
+                                Event::Status(text) => status = text,
+                                Event::Background(tasks) => background = Some(tasks),
+                                Event::UsageLimited(limit) => usage_limit = Some(limit),
+                                Event::Goal(outcome) => goal_event = Some(outcome),
+                                Event::Done => {
+                                    status = "Ready".into();
+                                    boundary = true;
+                                }
                             }
                         }
-                        Event::Model(id) => model = Some(id),
-                        Event::ConfigChanged {
-                            model: changed_model,
-                            model_settings,
-                        } => {
-                            let store = locked(&store)?;
-                            let mut settings =
-                                store.agent_settings(summary.id)?.unwrap_or_default();
-                            if let Some(pending) = settings.pending_provider_switch.as_mut()
-                                && pending.from == summary.provider
-                                && pending.account.id == source_account
-                            {
-                                if let Some(id) = &changed_model {
-                                    pending.model = Some(id.clone());
-                                }
-                                pending.model_settings.extend(model_settings.clone());
-                            } else if settings.account.id == source_account
-                                && store.sessions()?.iter().any(|session| {
-                                    session.id == summary.id && session.provider == summary.provider
-                                })
-                            {
-                                if let Some(id) = &changed_model {
-                                    settings.model = Some(id.clone());
-                                }
-                                settings.model_settings.extend(model_settings.clone());
-                            }
-                            store.save_agent_settings(summary.id, &settings)?;
-                            if changed_model.is_some() {
-                                model = changed_model.clone();
-                                config_model = changed_model;
-                            }
-                            config_settings
-                                .get_or_insert_with(std::collections::HashMap::new)
-                                .extend(model_settings);
-                        }
-                        Event::Interjection {
-                            text,
-                            custom_type,
-                            severity,
-                        } => {
-                            let note = monocode_core::transcript::Interjection {
-                                text,
-                                custom_type,
-                                severity,
-                            };
-                            let at = transcript.begin("interjection");
-                            transcript
-                                .append(&serde_json::to_string(&note).map_err(|e| e.to_string())?);
+                        for publication in &publications {
+                            let document = serde_json::to_string(&publication.document)
+                                .map_err(|e| e.to_string())?;
+                            let at = transcript.begin("visual");
+                            transcript.append(&document);
                             start = start.min(at);
                             pending.changed(at);
                             boundary = true;
                         }
-                        Event::Metrics(reading) => {
-                            if let Some((_, info)) = &mut turn_receipt {
-                                info.metrics = Some(reading);
+                        let now = std::time::Instant::now();
+                        let publication_result = (|| {
+                            if pending.due(boundary, now) {
+                                pending.flush(&store, summary.id, &transcript, &context, now)?;
                             }
-                            metrics = Some(reading);
-                        }
-                        Event::Context { used, window } => {
-                            context.merge(used, window);
-                            context_changed = true;
-                            pending.context_changed();
-                        }
-                        Event::Approval(approval) => {
-                            status = "Waiting for approval".into();
-                            approvals.push(approval);
-                            boundary = true;
-                        }
-                        Event::ApprovalResolved(id) => {
-                            approvals_resolved.push(id);
-                            boundary = true;
-                        }
-                        Event::Question(question) => {
-                            status = "Waiting for your answer".into();
-                            questions.push(question);
-                            boundary = true;
-                        }
-                        Event::QuestionResolved(id) => {
-                            questions_resolved.push(id);
-                            boundary = true;
-                        }
-                        Event::Status(text) => status = text,
-                        Event::Background(tasks) => background = Some(tasks),
-                        Event::UsageLimited(limit) => usage_limit = Some(limit),
-                        Event::Goal(outcome) => goal_event = Some(outcome),
-                        Event::Done => {
-                            status = "Ready".into();
-                            boundary = true;
-                        }
-                    }
-                }
-                for publication in &publications {
-                    let document =
-                        serde_json::to_string(&publication.document).map_err(|e| e.to_string())?;
-                    let at = transcript.begin("visual");
-                    transcript.append(&document);
-                    start = start.min(at);
-                    pending.changed(at);
-                    boundary = true;
-                }
-                let now = std::time::Instant::now();
-                let publication_result = (|| {
-                    if pending.due(boundary, now) {
-                        pending.flush(&store, summary.id, &transcript, &context, now)?;
-                    }
-                    publish(
-                        &tx,
-                        &cancel,
-                        Update {
-                            worktree_cwd: None,
-                            commands,
-                            provider_turn_id,
-                            turn_ready,
-                            follow_up_delivered,
-                            follow_up_errors,
-                            delivered: None,
-                            start,
-                            rows: transcript.rows[start..].to_vec(),
-                            provider_id: changed_id,
-                            model,
-                            config_model,
-                            config_settings,
-                            title: None,
-                            context: context_changed.then_some(context),
-                            metrics,
-                            usage_limit: None,
-                            goal: None,
-                            background,
-                            approvals,
-                            approvals_resolved,
-                            questions,
-                            questions_resolved,
-                            handoff,
-                            status,
-                            finished: false,
-                        },
-                    )
-                })();
-                // A tool succeeds only after both durable storage and the live
-                // transcript update have accepted the visual.
-                for publication in publications {
-                    let result = publication_result.as_ref().map(|_| {
+                            publish(
+                                &tx,
+                                &cancel,
+                                Update {
+                                    worktree_cwd: None,
+                                    commands,
+                                    provider_turn_id,
+                                    turn_ready,
+                                    follow_up_delivered,
+                                    follow_up_errors,
+                                    delivered: None,
+                                    start,
+                                    rows: transcript.rows[start..].to_vec(),
+                                    provider_id: changed_id,
+                                    model,
+                                    config_model,
+                                    config_settings,
+                                    title: None,
+                                    context: context_changed.then_some(context),
+                                    metrics,
+                                    usage_limit: None,
+                                    goal: None,
+                                    background,
+                                    approvals,
+                                    approvals_resolved,
+                                    questions,
+                                    questions_resolved,
+                                    handoff,
+                                    status,
+                                    finished: false,
+                                },
+                            )
+                        })();
+                        // A tool succeeds only after both durable storage and the live
+                        // transcript update have accepted the visual.
+                        for publication in publications {
+                            let result = publication_result.as_ref().map(|_| {
                         serde_json::json!({"id":publication.document.id,"title":publication.document.title,"saved":true})
                     }).map_err(Clone::clone);
-                    let _ = publication.reply.send(result);
+                            let _ = publication.reply.send(result);
+                        }
+                        publication_result
+                    },
+                )
+            });
+            // Spec 6.2 steps 1 and 3: the provider no longer has the session this Mono turn resumed
+            // and has said nothing yet. Retire it, summarize our own transcript, and run the turn
+            // once more in a fresh session that starts from that summary.
+            if let Err(error) = &attempt
+                && !retried
+                && !streamed.get()
+                && !cancel.load(Ordering::Relaxed)
+                && monocode_core::mono::compaction::resume_lost(error)
+                && let Some(old) = resumed.take()
+            {
+                retried = true;
+                publish(
+                    &tx,
+                    &cancel,
+                    Update {
+                        status: "Continuing in a new context…".into(),
+                        ..idle_update(transcript.rows.len())
+                    },
+                )?;
+                // The empty "working" row of the failed attempt gives its place to the card.
+                if transcript.rows.len() > start + 1
+                    && transcript
+                        .rows
+                        .last()
+                        .is_some_and(|row| row.role == "assistant" && row.text.is_empty())
+                {
+                    transcript.rows.pop();
                 }
-                publication_result
-            })
-        });
+                let at = continue_in_new_context(
+                    &store,
+                    &summary,
+                    &mut transcript,
+                    start,
+                    &old,
+                    &cancel,
+                    |rows| {
+                        monocode_core::mono::compaction::summarize(
+                            kind,
+                            std::path::Path::new(&summary.cwd),
+                            request.settings.model.clone(),
+                            &request.settings.account,
+                            rows,
+                            cancel.clone(),
+                        )
+                    },
+                )?;
+                if cancel.load(Ordering::Relaxed) {
+                    break Err("Stopped".into());
+                }
+                provider_id = None;
+                request.provider_id = None;
+                let brief = monocode_core::mono::compaction::brief(&transcript.rows[..=at]);
+                request.prompt = format!("{fresh_intro}\n\n{brief}\n\n{}", request.prompt);
+                publish(
+                    &tx,
+                    &cancel,
+                    Update {
+                        start: at,
+                        rows: transcript.rows[at..].to_vec(),
+                        status: "Connecting…".into(),
+                        ..idle_update(at)
+                    },
+                )?;
+                continue;
+            }
+            break attempt;
+        };
         if result.is_ok()
             && let Some((fingerprint, rules)) = &mono_fingerprint
         {
@@ -1176,6 +1438,25 @@ fn run_turn_using(
     } else if let Err(error) = result
         && !cancelled
     {
+        // The provider no longer has the session this turn resumed: retire it, so the next send
+        // starts a fresh one from a summary of our own transcript (6.2).
+        let error = match &resumed {
+            Some(id) if monocode_core::mono::compaction::resume_lost(&error) => {
+                let retired = locked(&store).and_then(|db| {
+                    monocode_core::mono::provider_files::rotate(
+                        &db,
+                        summary.id,
+                        &summary.provider,
+                        id,
+                    )
+                });
+                match retired {
+                    Ok(_) => "The provider no longer has this thread's session. Send your message again to continue in a new context.".to_owned(),
+                    Err(_) => error,
+                }
+            }
+            _ => error,
+        };
         let start = final_start.min(transcript.begin("error"));
         transcript.append(&error);
         pending.changed(start);

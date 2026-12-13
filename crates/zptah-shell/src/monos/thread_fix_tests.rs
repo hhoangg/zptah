@@ -950,10 +950,19 @@ fn a_dock_click_on_another_mono_opens_its_waiting_thread_that_is_only_in_the_sto
     );
 }
 
-#[gpui::test]
-fn a_walk_that_waited_for_a_page_is_the_users_move_and_the_store_read_keeps_out_of_it(
-    cx: &mut TestAppContext,
-) {
+/// Which of the two reads that are in flight at once ends first.
+#[derive(Clone, Copy)]
+enum Ends {
+    /// The page the walk waits for, then the store read of the thread that needs input.
+    PageFirst,
+    /// The store read first, then the page.
+    StoreReadFirst,
+}
+
+/// A walk of the user waits for an older page while a dock click reads the thread that needs
+/// input from the store. Each read is held and released by hand, so the order does not depend on
+/// the scheduler. The walk is the user's move: the panel ends on the thread it walked to.
+fn walk_and_store_read(ends: Ends, cx: &mut TestAppContext) {
     let (s, mono) = make(cx, ChatType::Threads);
     settled(&s, cx);
     // The loaded page holds t0051 to t0150; the waiting thread is older and only in the store.
@@ -971,20 +980,53 @@ fn a_walk_that_waited_for_a_page_is_the_users_move_and_the_store_read_keeps_out_
     panel
         .update(cx, |f, _, cx| f.open_thread("t0051".into(), cx))
         .unwrap();
+    let page = s.manager.update(cx, |m, _| m.hold_page_read_for_test());
     let waits = s.manager.update(cx, |m, cx| {
         m.adjacent_thread_from(&mono, "t0051", -1, Surface::Floating, cx)
     });
     assert_eq!(waits, None, "the older page is being read");
     // A dock click starts the read of the waiting thread while the walk is still waiting.
+    let store_read = s
+        .manager
+        .update(cx, |m, _| m.hold_needs_input_read_for_test());
     dock_click(&s, &mono, cx);
     cx.run_until_parked();
-    assert_eq!(
+    assert!(
+        s.manager
+            .read_with(cx, |m, _| m.thread_ui.gates.needs_input.is_none()),
+        "the dock click started the read of the waiting thread"
+    );
+    let shown = |cx: &mut TestAppContext| {
         panel
             .read_with(cx, |f, _| f.shown_thread().map(str::to_owned))
-            .unwrap(),
+            .unwrap()
+    };
+    assert_eq!(shown(cx), Some("t0051".into()), "both reads are still held");
+    let (first, second) = match ends {
+        Ends::PageFirst => (page, store_read),
+        Ends::StoreReadFirst => (store_read, page),
+    };
+    first.release();
+    cx.run_until_parked();
+    second.release();
+    cx.run_until_parked();
+    assert_eq!(
+        shown(cx),
         Some("t0050".into()),
         "the walk of the user is not undone by the read"
     );
+}
+
+#[gpui::test]
+fn a_walk_that_waited_for_a_page_keeps_its_panel_when_the_page_ends_first(cx: &mut TestAppContext) {
+    walk_and_store_read(Ends::PageFirst, cx);
+}
+
+#[gpui::test]
+fn a_walk_that_waited_for_a_page_keeps_its_panel_when_the_store_read_ends_first(
+    cx: &mut TestAppContext,
+) {
+    walk_and_store_read(Ends::StoreReadFirst, cx);
 }
 
 #[gpui::test]

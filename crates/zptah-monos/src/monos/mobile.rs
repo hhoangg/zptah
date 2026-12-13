@@ -273,6 +273,7 @@ impl Monos {
     /// A new Mono from the phone's drawer, with the roster's next mascot and
     /// colour and no projects yet, its chat ready to talk to.
     pub fn mobile_create(&mut self, cx: &mut Context<Self>) -> Result<Value, String> {
+        // Always Single: the phone has no Threads surface (spec 15).
         let id = self.roster.create(Vec::new()).id.clone();
         self.save(cx);
         self.ensure_chat(&id, cx);

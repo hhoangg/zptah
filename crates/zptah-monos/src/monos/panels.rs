@@ -1692,6 +1692,16 @@ impl Monos {
                     .on_click(cx.listener(move |this, _, w, cx|this.open_settings_look(&look,w,cx))))
                 .child(div().id("mono-name-field").debug_selector(||"mono-name-field".into()).mt_3().h(px(32.)).w(px(256.)).max_w_full().px_2().py_1p5()
                     .rounded_md().font_weight(FontWeight::MEDIUM).hover(|s|s.bg(content(0.05))).child(name)))
+            .child(heading("Chat", None))
+            .child(card()
+                .child(setting("Chat type",Some("Set when the Mono was created. Clone the Mono to get a copy with the other chat type."),
+                    div().flex().items_center().gap_3()
+                        .child(div().id("mono-chat-type").debug_selector(||"mono-chat-type".into()).text_size(px(12.)).text_color(content(0.85))
+                            .child(match mono.chat_type {ChatType::Single=>"Single",ChatType::Threads=>"Threads"}))
+                        .child(div().id("mono-chat-type-clone").debug_selector(||"mono-chat-type-clone".into()).role(Role::Button).aria_label("Clone this Mono")
+                            .cursor_pointer().text_size(px(12.)).text_color(accent_color()).hover(|s|s.underline()).child("Clone…")
+                            .on_click(cx.listener({let id=mono.id.clone();move |this,_,w,cx|this.request_clone(&id,w,cx)})))
+                        .into_any_element())))
             .child(heading("Model", None))
             .child(card()
                 .child(setting("Model",Some("What it thinks and replies with."),

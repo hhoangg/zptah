@@ -217,17 +217,26 @@ impl ThreadPage {
                     .flex()
                     .items_center()
                     .gap(px(4.))
-                    .child(
-                        // PR 5 implements it: for now it does nothing.
+                    .child({
+                        // Compact (6.1): enabled while the thread has a session that is idle.
+                        let blocked = self.owner.read(cx).compact_thread_blocked(&self.thread, cx);
+                        let tip = blocked.unwrap_or("Compact thread");
                         icon_button_enabled(
                             "thread-compact",
                             "Compact thread",
                             "chevrons-up-down",
-                            false,
+                            blocked.is_none(),
                         )
                         .debug_selector(|| "thread-compact".into())
-                        .tooltip(|_, cx| cx.new(|_| Tip("Compact thread".into())).into()),
-                    )
+                        .tooltip(move |_, cx| cx.new(|_| Tip(tip.into())).into())
+                        .when(blocked.is_none(), |d| {
+                            d.on_click(cx.listener(|this, _, _, cx| {
+                                let thread = this.thread.clone();
+                                this.owner
+                                    .update(cx, |owner, cx| owner.compact_thread(&thread, cx));
+                            }))
+                        })
+                    })
                     .when(!floating, |d| {
                         d.child(
                             icon_button("thread-close", "Close thread", "close")

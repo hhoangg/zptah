@@ -313,7 +313,10 @@ impl Monos {
             StartTarget::Create { name } => {
                 let new = self
                     .roster
-                    .create(vec![plan.project_path.clone()])
+                    .create_with(
+                        vec![plan.project_path.clone()],
+                        self.prefs.mono_new_chat_type,
+                    )
                     .id
                     .clone();
                 if let Some(mono) = self.roster.get_mut(&new) {

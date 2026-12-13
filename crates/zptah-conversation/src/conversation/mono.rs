@@ -3,6 +3,15 @@ use super::*;
 use gpui::{App, EntityInputHandler};
 use monocode_core::mono::{Message, Mono};
 use std::path::PathBuf;
+/// The stop flag of a running Compact summary: set when the thread's view goes away (the thread is
+/// closed or its Mono is deleted), so the provider call does not outlive it.
+#[derive(Default)]
+pub(super) struct CompactCancel(pub(super) Arc<AtomicBool>);
+impl Drop for CompactCancel {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
 #[derive(Default)]
 pub(super) struct ChatState {
     pub(super) pending: Vec<Message>,
@@ -20,6 +29,14 @@ pub(super) struct ChatState {
     /// The hidden draft session behind a composer that has no thread (the channel's or a
     /// report's reply box): nothing is ever sent to it, so a slash command is refused.
     pub(super) draft: bool,
+    /// Compact thread (6.1): the summary is being made.
+    pub(super) compacting: bool,
+    pub(super) compact_cancel: CompactCancel,
+    /// Why the last Compact did nothing, shown in the thread until the next one starts.
+    pub(super) compact_notice: Option<String>,
+    /// Tests make the summary themselves instead of calling a provider.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) summarizer: Option<super::compact::Summarizer>,
 }
 /// The emoji the Add menu offers where the system has no character palette to open.
 const QUICK_EMOJI: [&str; 8] = ["👍", "❤️", "🙂", "🎉", "👀", "✨", "🙏", "🚀"];
@@ -1243,6 +1260,7 @@ impl Conversation {
                     )
                     .children(self.usage_notice(true, cx))
                     .children(self.auth_notice(cx))
+                    .children(self.compact_notice_row())
                     // The Mono's browser cards (and its "Working in Ardia" rows) sit above the
                     // composer, as in a plain chat: a Mono chat does not use `composer()`.
                     .child(self.browser_shelf(cx))

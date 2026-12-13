@@ -8,6 +8,7 @@ pub mod cards;
 pub mod chief;
 pub mod clone;
 pub mod cloud_api;
+pub mod compaction;
 mod desktop;
 pub mod emoji;
 pub mod files;
@@ -509,18 +510,19 @@ impl Roster {
             .unwrap_or(&COLORS_MONO[self.monos.len() % COLORS_MONO.len()]);
         (mascot, color)
     }
-    /// The one hook for the "Chat type for new Monos" setting (PR 5): Single until then. Used
-    /// by `create` and by Clone Mono.
-    pub(crate) fn new_chat_type(&self) -> ChatType {
-        ChatType::Single
-    }
+    /// A new Single Mono. See [`Roster::create_with`].
     pub fn create(&mut self, projects: Vec<String>) -> &Mono {
+        self.create_with(projects, ChatType::Single)
+    }
+    /// A new Mono of `chat_type`, the "Chat type for new Monos" setting. The type is fixed from
+    /// here on: nothing changes it afterwards.
+    pub fn create_with(&mut self, projects: Vec<String>, chat_type: ChatType) -> &Mono {
         let (mascot, color) = self.fresh_look();
         let mut mono = Mono {
             mascot,
             color,
             projects,
-            chat_type: self.new_chat_type(),
+            chat_type,
             ..Default::default()
         };
         mono.normalize();
@@ -605,6 +607,10 @@ fn load_files_for(root: &Path, id: &str) -> Result<files::AgentFiles, String> {
 /// A Mono's standing rules: who it is, how it talks, and how it reaches the
 /// app. They change only with its projects or the app's location, so
 /// providers that take system instructions get them there, once per process.
+/// The line a Threads Mono's rules end with (spec 8.4): the update queue covers the app tool and
+/// the app UI, not the harness's own file tools.
+pub const THREADS_RULE: &str = "Other threads of yours may run at the same time; change soul, memory and habits only through the app tool.";
+
 pub fn instructions(mono: &Mono, executable: &Path) -> String {
     let cli = format!(
         "{} app",
@@ -655,6 +661,12 @@ Save substantial written reports with artifacts.write, kind document, title, sum
     );
     let rules = if mono.chief_rules {
         format!("{rules}\n\n{}", chief::MONO_RULES)
+    } else {
+        rules
+    };
+    // A Single Mono has one thread, so its rules stay exactly as they were.
+    let rules = if mono.chat_type == ChatType::Threads {
+        format!("{rules}\n\n{THREADS_RULE}")
     } else {
         rules
     };
