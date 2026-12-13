@@ -764,3 +764,97 @@ fn the_thread_hotkeys_work_in_the_floating_panel_too(cx: &mut TestAppContext) {
     panel.run_until_parked();
     assert_eq!(shown(panel), Some("t0001".into()));
 }
+
+#[gpui::test]
+fn the_channel_composer_has_a_gap_above_it_and_lines_up_with_the_last_post(
+    cx: &mut TestAppContext,
+) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    seed_rows(&s, &mono, 3, |_, _| {});
+    reload(&s, &mono, cx);
+    panel(&s, &mono, cx);
+    let visual = &mut VisualTestContext::from_window(s.window.into(), cx);
+    cx_motion(visual);
+    visual.run_until_parked();
+    visual.run_until_parked();
+    let post = bounds_of(visual, "channel-post-t0003");
+    let composer = bounds_of(visual, "channel-composer");
+    let gap = f32::from(composer.top() - post.bottom());
+    assert!(
+        gap >= crate::transcript::BOTTOM_INSET - 1.,
+        "a Single chat keeps {} px under its last row, the channel has {gap}",
+        crate::transcript::BOTTOM_INSET
+    );
+    let (left, right) = (
+        f32::from(post.left() - composer.left()).abs(),
+        f32::from(post.right() - composer.right()).abs(),
+    );
+    assert!(left <= 1. && right <= 1., "edges differ: {left} {right}");
+}
+
+#[gpui::test]
+fn the_floating_thread_page_has_a_gap_above_its_composer_and_lines_up_with_the_root(
+    cx: &mut TestAppContext,
+) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    seed_rows(&s, &mono, 3, |_, _| {});
+    reload(&s, &mono, cx);
+    let floating = float_on(cx, &s.manager, &mono);
+    let visual = &mut VisualTestContext::from_window(floating.into(), cx);
+    visual.run_until_parked();
+    // The floating channel: the last post is above the composer with a gap.
+    let post = bounds_of(visual, "channel-post-t0003");
+    let composer = bounds_of(visual, "channel-composer");
+    assert!(f32::from(composer.top() - post.bottom()) >= crate::transcript::BOTTOM_INSET - 1.);
+    assert!(f32::from(post.left() - composer.left()).abs() <= 1.);
+    assert!(f32::from(post.right() - composer.right()).abs() <= 1.);
+    // The thread page: the composer's padding is the root post's inset.
+    let post = bounds_of(visual, "channel-post-t0002");
+    click(visual, post);
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("mono-thread-page").is_some());
+    let root = bounds_of(visual, "channel-post-t0002");
+    let wrap = bounds_of(visual, "thread-composer");
+    let inner = bounds_of(visual, "mono-composer-wrap");
+    // No transcript here: the page itself leaves a Single chat's gap above the composer.
+    assert!(
+        f32::from(inner.top() - wrap.top()) >= crate::transcript::BOTTOM_INSET - 1.,
+        "no gap above the thread composer"
+    );
+    assert!(f32::from(root.left() - inner.left()).abs() <= 1.);
+    assert!(f32::from(root.right() - inner.right()).abs() <= 1.);
+}
+
+#[gpui::test]
+fn a_thread_page_with_replies_keeps_a_single_chats_gap_above_its_composer(cx: &mut TestAppContext) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    let thread = started(&s, &mono, "ask", cx);
+    let (session, view) = super::thread_tests::nth(&s, &mono, 0, cx);
+    super::thread_tests::finish(&s, &mono, session, &view, cx);
+    view.update(cx, |v, cx| v.mono_post("assistant", "answer".into(), cx))
+        .unwrap();
+    view.update(cx, |v, cx| v.mono_post("user", "hello".into(), cx))
+        .unwrap();
+    cx.run_until_parked();
+    let visual = &mut VisualTestContext::from_window(s.window.into(), cx);
+    cx_motion(visual);
+    s.manager
+        .update(visual, |m, cx| m.show_thread(&thread, None, cx));
+    visual.run_until_parked();
+    visual.run_until_parked();
+    let name = bounds_of(visual, "thread-user-post-name");
+    let page = bounds_of(visual, "mono-thread-page");
+    let composer = bounds_of(visual, "thread-composer");
+    // The reply is a left-aligned post, not a right-aligned bubble.
+    assert!(
+        name.left() < page.center().x,
+        "the user reply is left aligned: {name:?}"
+    );
+    // Its text sits under the name, so the space down to the composer is at least a Single
+    // chat's bottom inset.
+    let gap = f32::from(composer.top() - name.bottom());
+    assert!(gap >= crate::transcript::BOTTOM_INSET - 1., "gap {gap}");
+}

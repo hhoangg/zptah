@@ -150,6 +150,9 @@ pub struct ChatDefaults {
     pub effort: Option<String>,
     /// The id of a provider account, never a label or token.
     pub account: Option<String>,
+    /// Counts the changes of the model or effort made in a Threads Mono's settings, so a thread
+    /// that missed one (unloaded, or running) takes it before its next turn.
+    pub rev: u64,
 }
 
 /// What a Mono's sessions start with when it names no provider, model,

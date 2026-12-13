@@ -193,6 +193,8 @@ pub struct ChatChoice {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub access: monocode_core::agent::AccessMode,
+    /// The account id the session runs on; `None` leaves it to the Mono's own choice.
+    pub account: Option<String>,
 }
 impl ChatChoice {
     /// The choice as the defaults a new session starts from.
@@ -201,7 +203,8 @@ impl ChatChoice {
             harness: Some(self.harness.clone()),
             model: self.model.clone(),
             effort: self.effort.clone(),
-            account: None,
+            account: self.account.clone(),
+            rev: 0,
         }
     }
 }
@@ -223,6 +226,11 @@ pub struct ThreadState {
     pub choices: HashMap<String, ChatChoice>,
     /// Threads open in a view (they stay loaded and count as seen).
     pub pinned: HashSet<i64>,
+    /// Views an account switch started by the app is moving, with the account it moves to: the
+    /// change that ends it is not a choice of the user.
+    pub applying: HashMap<gpui::EntityId, String>,
+    /// The settings revision each loaded thread last applied.
+    pub applied_rev: HashMap<i64, u64>,
     /// The Mono of every thread session seen this run (kept after its view is unloaded).
     pub owners: HashMap<i64, String>,
     /// Threads a routed message went to before their view was loaded: marked unread on load.
@@ -1601,11 +1609,20 @@ impl Monos {
     }
 }
 
+/// The store setting that remembers the settings revision a thread session last applied.
+pub fn rev_key(session: i64) -> String {
+    format!("mono-defaults-rev:{session}")
+}
+
 /// What a thread's session load found.
 pub struct Loaded {
     pub summary: Session,
+    /// The settings revision a loaded thread last applied (a new thread: the Mono's now).
+    pub rev: u64,
     /// Set for a session made now.
     pub settings: Option<Settings>,
+    /// The account a session made now starts on (a thread's: its composer's or its Mono's).
+    pub account: Option<String>,
     pub delivered: Vec<String>,
     pub row: Option<MonoThread>,
 }
@@ -1753,4 +1770,284 @@ fn apply_one(
         }
     }
     Ok(())
+}
+
+/// What a conversation runs on, to compare it with a Threads Mono's chat settings.
+struct RunsOn {
+    provider: String,
+    model: Option<String>,
+    effort: Option<String>,
+    account: String,
+    settled: bool,
+    restoring: bool,
+    has_messages: bool,
+}
+fn runs_on(view: &Conversation) -> RunsOn {
+    RunsOn {
+        provider: view.summary.provider.clone(),
+        model: view.mono_model(),
+        effort: view.settings.effort.clone(),
+        account: view.settings.account.id.clone(),
+        settled: view.mono_settled() && !view.mono_account_switching(),
+        restoring: view.needs_history_restore(),
+        has_messages: view.summary.has_messages,
+    }
+}
+
+/// A Threads Mono's chat settings (`chat_defaults`) are the one source its threads follow: new
+/// threads start from them, the channel draft shows them, and a loaded idle thread moves to them
+/// before its next turn. A choice made in a thread's composer becomes the Mono's choice.
+impl Monos {
+    /// The harness and model a Threads Mono's threads use, from its settings or the app defaults.
+    pub fn threads_choice(&self, mono: &str) -> Option<(Kind, Option<String>)> {
+        let row = self
+            .roster
+            .get(mono)
+            .filter(|m| m.chat_type == ChatType::Threads)?;
+        let set = row.chat_defaults.clone().unwrap_or_default();
+        let kind = set
+            .harness
+            .as_deref()
+            .and_then(Kind::parse)
+            .or_else(|| self.prefs.default_provider.as_deref().and_then(Kind::parse))
+            .unwrap_or(Kind::Codex);
+        let model = set
+            .model
+            .filter(|_| set.harness.as_deref().and_then(Kind::parse) == Some(kind))
+            .or_else(|| self.prefs.default_models.get(kind.id()).cloned());
+        Some((kind, model))
+    }
+    /// Changes a Threads Mono's chat settings from its settings page, saves them and moves its
+    /// idle views to what changed (a model or effort of a thread is otherwise its own).
+    pub fn set_threads_defaults(
+        &mut self,
+        mono: &str,
+        change: impl FnOnce(&mut monocode_core::mono::ChatDefaults),
+        cx: &mut Context<Self>,
+    ) {
+        let Some(row) = self
+            .roster
+            .get_mut(mono)
+            .filter(|m| m.chat_type == ChatType::Threads)
+        else {
+            return;
+        };
+        let before = row.chat_defaults.clone().unwrap_or_default();
+        let mut next = before.clone();
+        change(&mut next);
+        let model = before.harness != next.harness || before.model != next.model;
+        let effort = before.effort != next.effort;
+        if model || effort {
+            next.rev = before.rev + 1;
+        }
+        row.chat_defaults = Some(next.clone());
+        self.save(cx);
+        let account = before.account != next.account;
+        for (session, view) in self.views_of(mono) {
+            if (model || effort) && self.apply_settings_choice(&view, &next, effort, cx) {
+                self.record_rev(session, next.rev, cx);
+            }
+            if account {
+                self.apply_account_to_view(&view, &next, cx);
+            }
+        }
+        for view in self.draft_views(mono) {
+            if model || effort {
+                self.apply_settings_choice(&view, &next, effort, cx);
+            }
+            if account {
+                self.apply_account_to_view(&view, &next, cx);
+            }
+        }
+        self.changed(cx);
+    }
+    fn record_rev(&mut self, session: i64, rev: u64, cx: &mut Context<Self>) {
+        self.threads.applied_rev.insert(session, rev);
+        let store = self.store.clone();
+        cx.background_executor()
+            .spawn(async move {
+                if let Ok(db) = locked(&store) {
+                    let _ = db.save_setting(&rev_key(session), &rev.to_string());
+                }
+            })
+            .detach();
+    }
+    /// A thread that missed a change of the Mono's model or effort (it was unloaded or running)
+    /// takes it before its next turn. A pick made in the thread afterwards is kept.
+    pub(super) fn apply_missed_settings(
+        &mut self,
+        session: i64,
+        view: &Entity<Conversation>,
+        defaults: &monocode_core::mono::ChatDefaults,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(seen) = self.threads.applied_rev.get(&session).copied() else {
+            return;
+        };
+        if seen < defaults.rev && self.apply_settings_choice(view, defaults, false, cx) {
+            self.record_rev(session, defaults.rev, cx);
+        }
+    }
+    /// Moves an idle conversation to the Mono's model and effort. `clear_effort` also resets an
+    /// effort the settings now leave unset. False when the view could not take it now.
+    pub(super) fn apply_settings_choice(
+        &mut self,
+        view: &Entity<Conversation>,
+        defaults: &monocode_core::mono::ChatDefaults,
+        clear_effort: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let now = runs_on(view.read(cx));
+        if !now.settled || now.restoring {
+            return false;
+        }
+        if let Some(kind) = defaults.harness.as_deref().and_then(Kind::parse)
+            && (now.provider != kind.id()
+                || (defaults.model.is_some() && now.model != defaults.model))
+        {
+            let model = defaults.model.clone();
+            if view
+                .update(cx, |v, cx| v.mono_config(kind, model, HashMap::new(), cx))
+                .is_err()
+            {
+                return false;
+            }
+        }
+        let now = runs_on(view.read(cx));
+        let want = match defaults.effort.as_deref() {
+            Some(effort) => Some(effort),
+            None if clear_effort => Some(""),
+            None => None,
+        };
+        if let Some(want) = want
+            && now.effort.as_deref().unwrap_or("") != want
+        {
+            view.update(cx, |v, cx| v.mono_apply_effort(want, cx));
+        }
+        true
+    }
+    /// The model picked in a Threads Mono's settings. Another harness drops the account and
+    /// effort that belonged to the old one; the same harness keeps them.
+    pub fn pick_threads_model(
+        &mut self,
+        mono: &str,
+        harness: Kind,
+        model: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((current, _)) = self.threads_choice(mono) else {
+            return;
+        };
+        self.set_threads_defaults(
+            mono,
+            |d| {
+                if current != harness {
+                    d.account = None;
+                    d.effort = None;
+                }
+                d.harness = Some(harness.id().to_owned());
+                d.model = model;
+            },
+            cx,
+        );
+    }
+    /// Every conversation of a Threads Mono that shows its chat settings: loaded threads and
+    /// the channel drafts.
+    pub(super) fn choice_views(&self, mono: &str) -> Vec<Entity<Conversation>> {
+        let mut views: Vec<_> = self.views_of(mono).into_iter().map(|(_, v)| v).collect();
+        views.extend(self.draft_views(mono));
+        views
+    }
+    /// Moves an idle conversation to the Mono's account. True while an account switch it
+    /// started is still running (the next turn must wait for it).
+    pub(super) fn apply_account_to_view(
+        &mut self,
+        view: &Entity<Conversation>,
+        defaults: &monocode_core::mono::ChatDefaults,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let now = runs_on(view.read(cx));
+        if !now.settled || now.restoring {
+            return false;
+        }
+        if let Some(id) = defaults.account.as_deref()
+            && now.account != id
+            && let Some(center) = crate::accounts::get(cx)
+        {
+            // An earlier switch to it ended without moving the thread: the turn goes on as it is
+            // instead of trying again for ever.
+            if self
+                .threads
+                .applying
+                .get(&view.entity_id())
+                .map(String::as_str)
+                == Some(id)
+            {
+                self.threads.applying.remove(&view.entity_id());
+                return false;
+            }
+            let kind = Kind::from_id(&now.provider);
+            if id == monocode_core::accounts::DEFAULT || center.read(cx).book.exists(kind, id) {
+                let profile = center.read(cx).profile(id);
+                self.threads
+                    .applying
+                    .insert(view.entity_id(), id.to_owned());
+                view.update(cx, |v, cx| {
+                    if now.has_messages {
+                        v.switch_account(profile, cx);
+                    } else {
+                        v.set_blank_account(profile, cx);
+                    }
+                });
+                let switching = view.read(cx).mono_account_switching();
+                if now.has_messages && !switching {
+                    // The switch did not start: nothing will end it.
+                    self.threads.applying.remove(&view.entity_id());
+                }
+                return switching;
+            }
+        }
+        false
+    }
+    /// An account the user picked in a thread's or the draft's composer becomes the Mono's
+    /// account, and the Mono's other idle conversations follow it. A model or effort stays the
+    /// choice of that thread.
+    pub(super) fn adopt_view_choice(
+        &mut self,
+        mono: &str,
+        view: &Entity<Conversation>,
+        what: crate::conversation::Choice,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::conversation::Choice;
+        if what != Choice::Account || !self.is_threads(mono) {
+            return;
+        }
+        let now = runs_on(view.read(cx));
+        // The end of a switch the app started is not a choice: a newer pick wins.
+        if self.threads.applying.get(&view.entity_id()) == Some(&now.account) {
+            self.threads.applying.remove(&view.entity_id());
+            if let Some(defaults) = self.roster.get(mono).and_then(|m| m.chat_defaults.clone()) {
+                self.apply_account_to_view(view, &defaults, cx);
+            }
+            return;
+        }
+        self.threads.applying.remove(&view.entity_id());
+        let Some(row) = self.roster.get_mut(mono) else {
+            return;
+        };
+        let mut next = row.chat_defaults.clone().unwrap_or_default();
+        next.account = Some(now.account.clone());
+        if row.chat_defaults.as_ref() == Some(&next) {
+            return;
+        }
+        row.chat_defaults = Some(next.clone());
+        self.save(cx);
+        for other in self.choice_views(mono) {
+            if other.entity_id() != view.entity_id() {
+                self.apply_account_to_view(&other, &next, cx);
+            }
+        }
+        self.changed(cx);
+    }
 }

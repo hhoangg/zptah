@@ -1637,14 +1637,12 @@ impl Monos {
         let look = mono.id.clone();
         let add = mono.id.clone();
         let reset = mono.id.clone();
-        let chat = self.chat();
-        let model = chat
-            .as_ref()
-            .map(|v| v.read(cx).mono_model_label())
-            .unwrap_or_else(|| "Loading…".into());
-        let provider = chat
-            .as_ref()
-            .map(|v| v.read(cx).summary.provider.clone())
+        let chat = self.settings_chat(cx);
+        let model = self.mono_model_label(cx);
+        let provider = self
+            .threads_choice(&mono.id)
+            .map(|(kind, _)| kind.id().to_owned())
+            .or_else(|| chat.as_ref().map(|v| v.read(cx).summary.provider.clone()))
             .unwrap_or_else(|| "codex".into());
         let mode = chat
             .as_ref()
@@ -1719,13 +1717,13 @@ impl Monos {
                         plain(SharedString::from(format!("mono-option-{}",option.id)),value).debug_selector({let id=format!("mono-option-{}",option.id); move||id.clone()}).child(probe)
                             .on_click(cx.listener(move |this,_,w,cx| {
                                 if option.submenu.is_empty() {
-                                    if let Some(chat)=this.chat() { chat.update(cx,|v,cx|v.mono_pick_model_option(&option.id,cx)); }
+                                    this.pick_mono_option(&option.id,cx);
                                     this.changed(cx);
                                 } else { this.open_model_option(option.label.clone(),option.submenu.clone(),anchor.clone(),w,cx); }
                             })).into_any_element()).border_t_1().border_color(content(0.04)))
                 }))
                 .when(!own_accounts.is_empty(),|d|d.child(setting("Account",Some("The sign-in it thinks and replies with."),
-                    plain(SharedString::from("mono-settings-account"),own_account_label.clone()).aria_label(format!("Account, {own_account_label}"))
+                    plain(SharedString::from("mono-settings-account"),own_account_label.clone()).debug_selector(||"mono-settings-account".into()).aria_label(format!("Account, {own_account_label}"))
                         .child(self.mono_account_anchor.probe()).child(icon("chevron-down",12.))
                         .on_click(cx.listener(|this,_,w,cx|this.open_mono_account_picker(w,cx))).into_any_element())
                     .border_t_1().border_color(content(0.04))))
@@ -1985,20 +1983,113 @@ impl Monos {
                 .into_any_element()
         })
     }
-    fn open_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(chat) = self.chat() else {
+    /// The chat the Mono's settings read from: a Single Mono's own, or for a Threads Mono a
+    /// loaded thread that runs on the Mono's chat settings (its catalog gives the model options).
+    fn settings_chat(&self, cx: &App) -> Option<Entity<Conversation>> {
+        let id = self.active.as_deref()?;
+        let Some((kind, model)) = self.threads_choice(id) else {
+            return self.chat();
+        };
+        self.views_of(id).into_iter().map(|(_, v)| v).find(|v| {
+            let v = v.read(cx);
+            v.summary.provider == kind.id() && (model.is_none() || v.mono_model() == model)
+        })
+    }
+    /// The model the Mono's settings show.
+    pub fn mono_model_label(&self, cx: &App) -> SharedString {
+        if let Some(id) = self.active.as_deref()
+            && let Some((_, model)) = self.threads_choice(id)
+        {
+            return self
+                .settings_chat(cx)
+                .map(|v| v.read(cx).mono_model_label())
+                .or_else(|| model.map(SharedString::from))
+                .unwrap_or_else(|| "Default model".into());
+        }
+        self.chat()
+            .map(|v| v.read(cx).mono_model_label())
+            .unwrap_or_else(|| "Loading…".into())
+    }
+    /// The account profile a Threads Mono's settings name for `kind`, else the project's choice.
+    fn threads_profile(
+        &self,
+        mono: &str,
+        kind: Kind,
+        project: &str,
+        cx: &App,
+    ) -> Option<monocode_core::accounts::Profile> {
+        let center = crate::accounts::get(cx)?.read(cx);
+        let named = self
+            .roster
+            .get(mono)
+            .and_then(|m| m.chat_defaults.as_ref()?.account.clone())
+            .filter(|id| center.book.exists(kind, id));
+        Some(match named {
+            Some(id) => center.profile(&id),
+            None => center.selected(kind, project),
+        })
+    }
+    /// Applies a setting of the Mono's model: to its chat, or for a Threads Mono to every idle
+    /// thread (an effort also becomes the Mono's own, through the thread's `ChoiceChanged`).
+    pub fn pick_mono_option(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(active) = self.active.clone() else {
             return;
         };
-        let view = chat.read(cx);
-        let provider = Kind::from_id(&view.summary.provider);
-        let model = view.mono_model();
-        let project = view.summary.cwd.clone();
-        let account = view.settings.account.clone();
+        // A Single Mono's reply that is still going keeps its settings: its next turn reads them.
+        // A Threads Mono changes only its idle threads.
+        let threads = self.is_threads(&active);
+        if threads && let Some(effort) = id.strip_prefix("effort:") {
+            // Kept on the Mono even when no thread is loaded to take it.
+            let effort = (!effort.is_empty()).then(|| effort.to_owned());
+            self.set_threads_defaults(&active, |d| d.effort = effort, cx);
+            return;
+        }
+        let views = if threads {
+            self.choice_views(&active)
+        } else {
+            self.chat().into_iter().collect()
+        };
+        for view in views {
+            if !threads || view.read(cx).mono_settled() {
+                view.update(cx, |v, cx| v.mono_pick_model_option(id, cx));
+            }
+        }
+    }
+    fn open_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (provider, model, project, account) = if let Some(id) = self.active.clone()
+            && let Some((kind, model)) = self.threads_choice(&id)
+        {
+            let project = self
+                .settings_chat(cx)
+                .map(|v| v.read(cx).summary.cwd.clone())
+                .or_else(|| self.roster.get(&id)?.projects.first().cloned())
+                .or_else(|| std::env::var("HOME").ok())
+                .unwrap_or_default();
+            let Some(account) = self.threads_profile(&id, kind, &project, cx) else {
+                return;
+            };
+            (kind, model, project, account)
+        } else {
+            let Some(chat) = self.chat() else {
+                return;
+            };
+            let view = chat.read(cx);
+            (
+                Kind::from_id(&view.summary.provider),
+                view.mono_model(),
+                view.summary.cwd.clone(),
+                view.settings.account.clone(),
+            )
+        };
         let list = cx.new(|cx| ModelList::new_for(provider, model, &project, account, cx));
         let focus = list.read(cx).search_focus(cx);
         let picked = cx.subscribe(&list, |this, _, picked: &ModelPicked, cx| {
             let before = this.own_provider(cx);
-            if let Some(view) = this.chat()
+            if let Some(id) = this.active.clone()
+                && this.is_threads(&id)
+            {
+                this.pick_threads_model(&id, picked.0, picked.1.clone(), cx);
+            } else if let Some(view) = this.chat()
                 && let Err(e) = view.update(cx, |v, cx| {
                     v.mono_config(picked.0, picked.1.clone(), HashMap::new(), cx)
                 })
@@ -2038,10 +2129,11 @@ impl Monos {
     /// What sessions it starts run on, as its settings show it.
     fn subsession_choice(&self, mono: &Mono, cx: &App) -> SubsessionChoice {
         let set = mono.subsessions.clone().unwrap_or_default();
-        let chat = self.chat();
-        let own = chat
-            .as_ref()
-            .map(|v| v.read(cx).summary.provider.clone())
+        let chat = self.settings_chat(cx);
+        let own = self
+            .threads_choice(&mono.id)
+            .map(|(kind, _)| kind.id().to_owned())
+            .or_else(|| chat.as_ref().map(|v| v.read(cx).summary.provider.clone()))
             .unwrap_or_else(|| "codex".into());
         let kind = Kind::from_id(set.harness.as_deref().unwrap_or(&own));
         let own = Kind::from_id(&own).id();
@@ -2133,20 +2225,39 @@ impl Monos {
             same_provider: kind.id() == own,
         }
     }
+    /// The provider and account id the Mono's chat runs on (a Threads Mono: its chat settings).
+    fn mono_account_now(&self, cx: &App) -> Option<(Kind, String)> {
+        let id = self.active.as_deref()?;
+        if let Some((kind, _)) = self.threads_choice(id) {
+            let project = self
+                .settings_chat(cx)
+                .map(|v| v.read(cx).summary.cwd.clone())
+                .or_else(|| self.roster.get(id)?.projects.first().cloned())
+                .or_else(|| std::env::var("HOME").ok())
+                .unwrap_or_default();
+            return Some((kind, self.threads_profile(id, kind, &project, cx)?.id));
+        }
+        let chat = self.chat()?;
+        let chat = chat.read(cx);
+        Some((
+            Kind::from_id(&chat.summary.provider),
+            chat.settings.account.id.clone(),
+        ))
+    }
     /// The accounts of the Mono's own provider and the label of the one its chat runs on.
     fn mono_account_choice(&self, cx: &App) -> (Vec<(String, String)>, SharedString) {
-        let (Some(chat), Some(center)) = (self.chat(), crate::accounts::get(cx)) else {
+        let (Some((kind, account)), Some(center)) =
+            (self.mono_account_now(cx), crate::accounts::get(cx))
+        else {
             return (Vec::new(), "".into());
         };
-        let chat = chat.read(cx);
-        let kind = Kind::from_id(&chat.summary.provider);
         let rows = center.read(cx).book.list(kind);
         let label = rows
             .iter()
-            .find(|a| a.id == chat.settings.account.id)
+            .find(|a| a.id == account)
             .or_else(|| {
                 // The CLI login is always there, even when the book does not list it yet.
-                (chat.settings.account.id == monocode_core::accounts::DEFAULT)
+                (account == monocode_core::accounts::DEFAULT)
                     .then(|| rows.iter().find(|a| a.is_default()))
                     .flatten()
             })
@@ -2274,10 +2385,9 @@ impl Monos {
         cx.notify();
     }
     fn open_mono_account_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(chat) = self.chat() else {
+        let Some((_, current)) = self.mono_account_now(cx) else {
             return;
         };
-        let current = chat.read(cx).settings.account.id.clone();
         let (rows, _) = self.mono_account_choice(cx);
         let items: Vec<MenuItem> = rows
             .iter()
@@ -2290,6 +2400,14 @@ impl Monos {
         let menu = cx.new(|cx| Menu::new("Account", items, window, cx));
         let picked = cx.subscribe(&menu, |this, _, event: &MenuEvent, cx| {
             if let MenuEvent::Picked(id, _) = event
+                && let Some(value) = id.strip_prefix("account:")
+                && let Some(active) = this.active.clone()
+                && this.is_threads(&active)
+            {
+                // Idle threads, the draft and new threads follow; a running one keeps its account.
+                let value = value.to_owned();
+                this.set_threads_defaults(&active, |d| d.account = Some(value), cx);
+            } else if let MenuEvent::Picked(id, _) = event
                 && let Some(value) = id.strip_prefix("account:")
                 && let Some(view) = this.chat()
                 && let Some(center) = crate::accounts::get(cx)
@@ -2376,10 +2494,8 @@ impl Monos {
             )
         });
         let picked = cx.subscribe(&menu, |this, _, event: &MenuEvent, cx| {
-            if let MenuEvent::Picked(id, _) = event
-                && let Some(chat) = this.chat()
-            {
-                chat.update(cx, |v, cx| v.mono_pick_model_option(id, cx));
+            if let MenuEvent::Picked(id, _) = event {
+                this.pick_mono_option(id, cx);
             }
             this.picker = None;
             this.changed(cx);

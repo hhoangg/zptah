@@ -1502,6 +1502,8 @@ impl Monos {
                         return Ok::<_, String>(threads::Loaded {
                             summary,
                             settings: None,
+                            account: None,
+                            rev: 0,
                             delivered,
                             row,
                         });
@@ -1510,6 +1512,8 @@ impl Monos {
                     Ok(threads::Loaded {
                         summary,
                         settings: Some(settings),
+                        account: None,
+                        rev: 0,
                         delivered: Vec::new(),
                         row: None,
                     })
@@ -1527,9 +1531,17 @@ impl Monos {
                             .mono_session(session)?
                             .ok_or("This thread's saved conversation is unavailable.")?;
                         let delivered = delivered_of(&db, summary.id);
+                        let rev = db
+                            .setting(&threads::rev_key(summary.id))
+                            .ok()
+                            .flatten()
+                            .and_then(|v| v.parse().ok())
+                            .unwrap_or(0);
                         return Ok(threads::Loaded {
                             summary,
                             settings: None,
+                            account: None,
+                            rev,
                             delivered,
                             row: Some(row),
                         });
@@ -1560,9 +1572,18 @@ impl Monos {
                         }
                         db.write_rows(summary.id, 0, &posted.rows)?;
                     }
+                    // A new thread starts on the Mono's settings as they are now.
+                    let rev = defaults.as_ref().map_or(0, |d| d.rev);
+                    let _ = db.save_setting(&threads::rev_key(summary.id), &rev.to_string());
                     Ok(threads::Loaded {
                         summary,
                         settings: Some(settings),
+                        rev,
+                        // The composer's account, else the Mono's own.
+                        account: choice
+                            .as_ref()
+                            .and_then(|c| c.account.clone())
+                            .or_else(|| defaults.as_ref().and_then(|d| d.account.clone())),
                         delivered: Vec::new(),
                         row: Some(row),
                     })
@@ -1615,10 +1636,15 @@ impl Monos {
         let threads::Loaded {
             summary,
             settings,
+            account,
+            rev,
             delivered,
             row,
         } = loaded;
         let session = summary.id;
+        if !single {
+            self.threads.applied_rev.insert(session, rev);
+        }
         let id = id.to_string();
         let fresh = self.threads.fresh.remove(key);
         // A session made now was seeded with the row as the load read it: a report that row
@@ -1640,10 +1666,15 @@ impl Monos {
         }
         mono.outbox.retain(|q| !delivered.contains(&q.id));
         // The clone's chat settings are used for its first session only.
-        let account_choice = (single && settings.is_some())
-            .then(|| mono.chat_defaults.take())
-            .flatten()
-            .and_then(|d| d.account);
+        let account_choice = if single {
+            (settings.is_some())
+                .then(|| mono.chat_defaults.take())
+                .flatten()
+                .and_then(|d| d.account)
+        } else {
+            // A thread's session starts on the account its composer or its Mono chose.
+            account
+        };
         let seen = mono.seen_rows;
         let thread_id = row.as_ref().map(|r| r.id.clone());
         // A new thread stores its row with its session, and a report that got its session now
@@ -1742,6 +1773,13 @@ impl Monos {
         subs.push(cx.subscribe(&view, move |this, _, _: &SessionChanged, cx| {
             this.thread_changed(session, cx);
         }));
+        let source = id.clone();
+        subs.push(cx.subscribe(
+            &view,
+            move |this, view, event: &crate::conversation::ChoiceChanged, cx| {
+                this.adopt_view_choice(&source, &view, event.0, cx);
+            },
+        ));
         let source = id.clone();
         subs.push(cx.subscribe(
             &view,
@@ -2308,6 +2346,17 @@ impl Monos {
         let Some(message) = self.next_thread_message(id, thread.as_deref(), busy) else {
             return;
         };
+        // A Threads Mono's thread runs its next turn on the Mono's account (also a Retry):
+        // an account switch started now ends with a change that dispatches again.
+        if !busy
+            && self.is_threads(id)
+            && let Some(defaults) = self.roster.get(id).and_then(|m| m.chat_defaults.clone())
+        {
+            self.apply_missed_settings(session, &view, &defaults, cx);
+            if self.apply_account_to_view(&view, &defaults, cx) {
+                return;
+            }
+        }
         if view.update(cx, |v, cx| v.mono_dispatch(&message, cx)) && !busy {
             self.inflight.insert(session, message);
             // The next turn starts: the last one's failure no longer shows.

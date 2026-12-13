@@ -772,6 +772,20 @@ impl Conversation {
     pub fn mono_settled(&self) -> bool {
         !self.busy && !self.stopping
     }
+    /// Sets the effort of this conversation for its next turn. Unlike the composer's pick it
+    /// leaves the app's remembered effort alone.
+    pub fn mono_apply_effort(&mut self, effort: &str, cx: &mut Context<Self>) {
+        self.settings
+            .model_settings
+            .retain(|key, _| !is_effort_key(key));
+        self.settings.effort = (!effort.is_empty()).then(|| effort.to_owned());
+        self.save_settings(cx);
+        cx.notify();
+    }
+    /// An account switch is still moving the conversation to its new account.
+    pub fn mono_account_switching(&self) -> bool {
+        self.account_switching
+    }
     /// Gives the conversation a Codex model whose reasoning efforts its settings can pick.
     #[cfg(any(test, feature = "test-support"))]
     pub fn seed_mono_model_for_test(&mut self, id: &str, efforts: &[&str]) {

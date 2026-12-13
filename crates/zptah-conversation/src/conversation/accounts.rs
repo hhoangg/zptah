@@ -11,6 +11,16 @@ pub struct UsageResumed {
     pub automatic: bool,
 }
 impl EventEmitter<UsageResumed> for Conversation {}
+/// The user changed what this conversation runs on (model, effort or account), as opposed to
+/// the app loading it. A Threads Mono keeps the choice as its own chat setting.
+pub struct ChoiceChanged(pub Choice);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    Model,
+    Effort,
+    Account,
+}
+impl EventEmitter<ChoiceChanged> for Conversation {}
 impl Conversation {
     /// Update notifications refresh the account-specific picker after a CLI update.
     pub fn refresh_models_after_harness_update(&mut self, cx: &mut Context<Self>) {
@@ -151,6 +161,7 @@ impl Conversation {
         self.resolved_model = None;
         self.refresh_catalog(cx);
         self.save_settings(cx);
+        cx.emit(ChoiceChanged(Choice::Account));
         cx.emit(SessionChanged);
         cx.notify();
     }
@@ -398,9 +409,12 @@ impl Conversation {
                     || (limited && this.settings.usage_limit.is_none())
                     || this.settings.account.id != old
                     || this.summary.provider_id != expected
-                    || crate::accounts::get(cx)
-                        .is_some_and(|center| !center.read(cx).book.exists(kind, &profile.id))
+                    || (profile.id != monocode_core::accounts::DEFAULT
+                        && crate::accounts::get(cx)
+                            .is_some_and(|center| !center.read(cx).book.exists(kind, &profile.id)))
                 {
+                    // Whoever waited for the switch looks again.
+                    cx.notify();
                     return;
                 }
                 if !carried {
@@ -450,6 +464,7 @@ impl Conversation {
                 this.catalog.clear();
                 this.refresh_catalog(cx);
                 this.save_settings(cx);
+                cx.emit(ChoiceChanged(Choice::Account));
                 if limited {
                     this.resume_usage(cx);
                 } else {

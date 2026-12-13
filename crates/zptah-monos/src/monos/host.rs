@@ -2458,6 +2458,7 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.set_enabled
         self.single_chat(mono)
             .or_else(|| caller.and_then(|c| self.running.get(&c)).map(|r| &r.view))
             .map(|v| v.read(cx).summary.provider.clone())
+            .or_else(|| Some(self.threads_choice(mono)?.0.id().to_owned()))
             .or_else(|| {
                 let session = self.roster.get(mono)?.session_id?;
                 locked(&self.store)

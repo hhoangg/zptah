@@ -2,7 +2,8 @@
 //! conversation and the reply composer. The right panel of the main window and the floating
 //! panel draw the same entity; only the header differs (close X, or `<` back).
 use super::channel_ui::{
-    KEY_CONTEXT, NextThread, Post, PreviousThread, Slot, Surface, post_element, status_pill,
+    COMPOSER_GAP, KEY_CONTEXT, NextThread, Post, PreviousThread, Slot, Surface, post_element,
+    status_pill,
 };
 use super::*;
 use crate::conversation::{MonoComposer, MonoComposerMode, MonoDraftSubmitted};
@@ -338,6 +339,7 @@ impl Render for ThreadPage {
             n => format!("{n} replies"),
         };
         let surface = self.surface;
+        let has_view = mine && view.is_some();
         let body = if !mine {
             let (owner, thread) = (self.owner.clone(), self.thread.clone());
             super::floating::placeholder_with(&mono, elsewhere(surface), move |_, _, cx| {
@@ -417,7 +419,10 @@ impl Render for ThreadPage {
                 div()
                     .flex_shrink_0()
                     .debug_selector(|| "thread-composer".into())
-                    .px(px(10.))
+                    // The root post sits at 4 + 16 px; the composer takes the same edge.
+                    .px(px(20.))
+                    // With a transcript, its own bottom inset is the gap (as in a Single chat).
+                    .pt(px(if has_view { 0. } else { COMPOSER_GAP }))
                     .pb(px(8.))
                     .child(c)
             }))

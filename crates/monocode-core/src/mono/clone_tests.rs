@@ -23,6 +23,7 @@ fn defaults() -> ChatDefaults {
         model: Some("gpt-x".into()),
         effort: Some("high".into()),
         account: Some("acct-1".into()),
+        rev: 0,
     }
 }
 
@@ -528,6 +529,7 @@ fn stored_defaults_read_the_saved_session_settings() {
             model: Some("m1".into()),
             effort: Some("high".into()),
             account: None,
+            rev: 0,
         })
     );
     assert_eq!(stored_defaults(&store, 99_999), None);

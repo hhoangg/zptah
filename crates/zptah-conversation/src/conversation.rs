@@ -67,7 +67,7 @@ use crate::{
     theme::*,
     transcript::TranscriptView,
 };
-pub use accounts::{UsageResumed, auto_resume_tooltip};
+pub use accounts::{Choice, ChoiceChanged, UsageResumed, auto_resume_tooltip};
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, Focusable, MouseButton, Role, SharedString,
     StyleRefinement, Subscription, Window, canvas, div, prelude::*, px,
@@ -2550,6 +2550,7 @@ impl Conversation {
             .model_settings
             .retain(|key, _| !is_effort_key(key));
         self.settings.effort = (!effort.is_empty()).then(|| effort.to_owned());
+        cx.emit(ChoiceChanged(Choice::Effort));
         let provider = self.summary.provider.clone();
         if cx.has_global::<crate::prefs::Preferences>() {
             cx.update_global::<crate::prefs::Preferences, _>(|prefs, _| {
@@ -2805,6 +2806,7 @@ impl Conversation {
         }
         self.refresh_catalog(cx);
         self.save_settings(cx);
+        cx.emit(ChoiceChanged(Choice::Model));
         cx.emit(SessionChanged);
         true
     }

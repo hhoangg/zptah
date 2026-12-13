@@ -138,7 +138,7 @@ impl TranscriptView {
     pub(super) fn split_prompt_width(&mut self, ix: usize, window: &Window) -> Option<Pixels> {
         let row = &self.rows[ix];
         let message = &self.messages[row.message];
-        if !self.chat_layout || message.role != "user" || (row.first && row.last) {
+        if !self.bubbles() || message.role != "user" || (row.first && row.last) {
             return None;
         }
         // A Mono chat's photos sit above the bubble, so only the files left in

@@ -18,6 +18,10 @@ actions!(mono_threads, [NextThread, PreviousThread]);
 pub const KEY_CONTEXT: &str = "MonoThreads";
 /// The widest the channel and its composer grow in the column.
 const COLUMN: f32 = 880.;
+/// The space between the last post (or reply) and the composer below it: what a Single Mono
+/// chat keeps under its last row (the transcript's bottom inset, owner's request; the mockup's
+/// 20 px is smaller).
+pub(crate) const COMPOSER_GAP: f32 = crate::transcript::BOTTOM_INSET;
 
 /// `secondary-shift-]` and `secondary-shift-[` walk the filtered list. They sit in their own
 /// context, so inside the Mono view they win over the tab keys of the workspace.
@@ -86,6 +90,7 @@ pub struct ThreadUi {
     /// The main window's thread page: the thread it shows and its view.
     pub page: Option<(String, Entity<super::thread_page::ThreadPage>)>,
     drafts: HashMap<(String, Slot), Entity<Conversation>>,
+    draft_subs: Vec<Subscription>,
     drafting: HashSet<(String, Slot)>,
     /// The session each shown thread is pinned with.
     pub pins: HashMap<String, i64>,
@@ -700,6 +705,7 @@ impl Monos {
             .map(|b| b.environment(summary.id))
             .unwrap_or_default();
         let store = self.store.clone();
+        let restored = settings.is_none();
         let view = cx.new(|cx| Conversation::new(summary, store, cx));
         view.update(cx, |view, cx| {
             view.configure_mono(mono, root, env, cx);
@@ -715,8 +721,54 @@ impl Monos {
             }
             view.load(cx);
         });
+        // A model or account picked in the draft's composer is the Mono's choice from now on.
+        let source = key.0.clone();
+        let sub = cx.subscribe(
+            &view,
+            move |this, view, event: &crate::conversation::ChoiceChanged, cx| {
+                this.adopt_view_choice(&source, &view, event.0, cx);
+            },
+        );
+        self.thread_ui.draft_subs.push(sub);
+        // A draft restored from the store missed the settings changes made while it was gone:
+        // it takes them once its saved settings are read (the read replaces what is set before).
+        if restored && self.is_threads(&key.0) {
+            let done = std::rc::Rc::new(std::cell::Cell::new(false));
+            let mono = key.0.clone();
+            let sub = cx.observe(&view, move |this, view, cx| {
+                if done.get() || view.read(cx).needs_history_restore() {
+                    return;
+                }
+                done.set(true);
+                if let Some(defaults) = this.roster.get(&mono).and_then(|m| m.chat_defaults.clone())
+                {
+                    this.apply_settings_choice(&view, &defaults, false, cx);
+                    this.apply_account_to_view(&view, &defaults, cx);
+                }
+            });
+            self.thread_ui.draft_subs.push(sub);
+        }
         self.thread_ui.drafts.insert(key, view);
         self.changed(cx);
+    }
+    /// The channel drafts of a Mono.
+    /// Test support: forgets the drafts in memory, as a restart does (their sessions stay).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn forget_drafts_for_test(&mut self) {
+        self.thread_ui.drafts.clear();
+    }
+    /// Test support: the model of the Mono's first draft.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn draft_model_for_test(&self, mono: &str, cx: &App) -> Option<String> {
+        self.draft_views(mono).first()?.read(cx).mono_model()
+    }
+    pub(super) fn draft_views(&self, mono: &str) -> Vec<Entity<Conversation>> {
+        self.thread_ui
+            .drafts
+            .iter()
+            .filter(|((m, _), _)| m == mono)
+            .map(|(_, v)| v.clone())
+            .collect()
     }
 
     /// A message from the channel's composer: a new thread whose session starts with the model,
@@ -735,6 +787,10 @@ impl Monos {
             model: draft.model,
             effort: draft.effort,
             access: draft.access,
+            account: self
+                .roster
+                .get(mono)
+                .and_then(|m| m.chat_defaults.as_ref()?.account.clone()),
         };
         let thread = self.create_thread_with(
             mono,
@@ -780,6 +836,10 @@ impl Monos {
                     model: draft.model,
                     effort: draft.effort,
                     access: draft.access,
+                    account: self
+                        .roster
+                        .get(mono)
+                        .and_then(|m| m.chat_defaults.as_ref()?.account.clone()),
                 },
             );
         }
@@ -1617,14 +1677,24 @@ impl ChannelPanel {
         }
         let composer = self.composer.clone()?;
         Some(
+            // Same 16 px side padding and 880 px column as the posts (mockup `.scroll` and
+            // `.col`), so the composer's edges line up with the post cards. `COMPOSER_GAP` above it is
+            // the space a Single chat keeps under its last row.
             div()
                 .flex_shrink_0()
                 .w_full()
-                .max_w(px(COLUMN))
-                .mx_auto()
-                .px(px(10.))
+                .flex()
+                .justify_center()
+                .px(px(16.))
+                .pt(px(COMPOSER_GAP))
                 .pb(px(8.))
-                .child(composer)
+                .child(
+                    div()
+                        .debug_selector(|| "channel-composer".into())
+                        .w_full()
+                        .max_w(px(COLUMN))
+                        .child(composer),
+                )
                 .into_any_element(),
         )
     }
