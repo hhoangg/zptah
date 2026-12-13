@@ -2075,12 +2075,9 @@ fn a_threads_mono_has_a_heartbeat_without_a_main_session(cx: &mut TestAppContext
         cx.update(|cx| s.manager.read(cx).roster.get(&mono).unwrap().session_id),
         None
     );
-    // The run copies the Mono's first chat; a usage limit on it keeps the fixture from starting
-    // a provider (as the Single heartbeat tests do), so no installed harness is read.
-    let all = idle_threads(&s, &mono, ChatType::Threads, cx);
-    all[0]
-        .1
-        .update(cx, |v, _| v.settings.usage_limit = Some(Default::default()));
+    // The run starts from the Mono's own values, not a loaded thread's; held launches and the
+    // cached-only catalog in tests keep it from starting a provider.
+    idle_threads(&s, &mono, ChatType::Threads, cx);
     let candidates = cx.update(|cx| s.manager.read(cx).heartbeat_candidate_ids(cx));
     assert!(candidates.contains(&mono), "{candidates:?}");
     s.manager.update(cx, |m, cx| {

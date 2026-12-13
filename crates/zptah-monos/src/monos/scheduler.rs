@@ -1695,21 +1695,34 @@ impl Monos {
             return;
         };
         self.ensure_chat(id, cx);
-        // The run takes after the Mono's chat: a Single Mono's permanent thread, else (a Threads
-        // Mono has none) one of its loaded threads, else the Mono's chat defaults.
-        let template = self
-            .single_chat(id)
-            .cloned()
-            .or_else(|| self.views_of(id).into_iter().next().map(|(_, v)| v));
-        let mut inherited = template
-            .as_ref()
-            .map(|v| v.read(cx).settings.clone())
-            .unwrap_or_default();
-        let provider = template
-            .as_ref()
-            .map(|v| v.read(cx).summary.provider.clone())
-            .or_else(|| mono.chat_defaults.as_ref().and_then(|d| d.harness.clone()))
-            .unwrap_or_else(|| "codex".into());
+        // A Single Mono's run takes after its permanent chat. A Threads Mono owns its model,
+        // effort, access and account in its chat defaults: a run starts from those, never from
+        // a loaded thread's own picks.
+        let (mut inherited, provider) = if let Some((kind, model)) = self.threads_choice(id) {
+            let mut settings = monocode_core::agent::Settings {
+                model,
+                effort: self.threads_effort(id),
+                access: self.threads_access(id),
+                ..Default::default()
+            };
+            let project = self.threads_project(id);
+            if let Some(profile) = self.threads_profile(id, kind, &project, cx) {
+                settings.account = profile;
+            }
+            (settings, kind.id().to_string())
+        } else {
+            let template = self.single_chat(id).cloned();
+            let settings = template
+                .as_ref()
+                .map(|v| v.read(cx).settings.clone())
+                .unwrap_or_default();
+            let provider = template
+                .as_ref()
+                .map(|v| v.read(cx).summary.provider.clone())
+                .or_else(|| mono.chat_defaults.as_ref().and_then(|d| d.harness.clone()))
+                .unwrap_or_else(|| "codex".into());
+            (settings, provider)
+        };
         let store = self.store.clone();
         let target = id.to_string();
         let run_name = name.clone();
@@ -1725,7 +1738,12 @@ impl Monos {
                 // The catalog is cached for a few minutes; a miss keeps the Mono's model.
                 let models = Kind::parse(&provider)
                     .and_then(|kind| {
-                        monocode_core::catalog::models_for(kind, &inherited.account).ok()
+                        // Never starts a provider CLI in tests: the cache only.
+                        if cfg!(any(test, feature = "test-support")) {
+                            monocode_core::catalog::cached_models_for(kind, &inherited.account)
+                        } else {
+                            monocode_core::catalog::models_for(kind, &inherited.account).ok()
+                        }
                     })
                     .unwrap_or_default();
                 if let Some((model, effort)) =
@@ -1764,7 +1782,13 @@ impl Monos {
                         settings.mono = None;
                         settings.environment.clear();
                         let mono_id = mono.id.clone();
+                        #[cfg(any(test, feature = "test-support"))]
+                        let hold = this.hold_new_chats;
                         view.update(cx, |v, cx| {
+                            #[cfg(any(test, feature = "test-support"))]
+                            if hold {
+                                v.test_hold_launches();
+                            }
                             v.install_transfer(settings, None, cx);
                             v.configure_mono(mono, root, env, cx);
                         });

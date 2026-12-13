@@ -23,7 +23,7 @@ fn defaults() -> ChatDefaults {
         model: Some("gpt-x".into()),
         effort: Some("high".into()),
         account: Some("acct-1".into()),
-        rev: 0,
+        access: None,
     }
 }
 
@@ -529,7 +529,7 @@ fn stored_defaults_read_the_saved_session_settings() {
             model: Some("m1".into()),
             effort: Some("high".into()),
             account: None,
-            rev: 0,
+            access: None,
         })
     );
     assert_eq!(stored_defaults(&store, 99_999), None);
@@ -590,4 +590,29 @@ fn add_clone_picks_the_look_at_add_time() {
     assert_ne!(clone.mascot, mascot, "the prepared look is already taken");
     let added = roster.add_clone(clone);
     assert_eq!((added.mascot.clone(), added.color), (mascot, color));
+}
+
+#[test]
+fn chat_defaults_load_without_an_access_and_keep_the_one_they_have() {
+    // A roster saved before the access existed.
+    let old: ChatDefaults =
+        serde_json::from_str(r#"{"harness":"codex","model":"m","effort":"low","account":"a"}"#)
+            .unwrap();
+    assert_eq!(old.access, None);
+    // A removed settings revision in an older file is ignored.
+    let older: ChatDefaults = serde_json::from_str(r#"{"model":"m","rev":4}"#).unwrap();
+    assert_eq!(older.model.as_deref(), Some("m"));
+    let set = ChatDefaults {
+        access: Some(crate::agent::AccessMode::ReadOnly),
+        ..defaults()
+    };
+    let text = serde_json::to_string(&set).unwrap();
+    assert!(text.contains(r#""access":"read-only""#), "{text}");
+    assert_eq!(serde_json::from_str::<ChatDefaults>(&text).unwrap(), set);
+    assert!(
+        !serde_json::to_string(&defaults())
+            .unwrap()
+            .contains("access"),
+        "an unset access is not written"
+    );
 }

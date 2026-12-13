@@ -33,7 +33,7 @@ row says so. All final. No code.
 | T16 | Floating panel (440 px): opens on the channel (root posts and main composer, a small filter button instead of the filter bar). Clicking a post swaps the panel to the thread (header with `<` back, Compact, status). The hotkey toggles the panel, which remembers the open thread. `Esc` in a thread goes back to the channel; in the channel it closes the panel. A dock click on a Mono with a thread that needs input opens that thread directly. |
 | T17 | The thread is a new page `Route::Thread` of the Mono details panel on the right (shared with Overview, Sessions, Habits, Documents, Changes, Activity). Opening a session card from a thread opens `Route::Session`, whose header gets "Back to thread". |
 | T18 | UI per the approved mockup: tab bar, sidebar with Monos, center column and composer unchanged. Slack-like posts (avatar, name, time, text, no bubbles); under a post with replies a compact row (Mono avatar, "N replies" link, status pill, unread dot) that on hover expands into a bordered box with "Last reply X ago" and a chevron; no hover toolbar. |
-| T19 | Thread page: header "Thread" + status pill + Compact icon + close X; root post, "N replies" divider, replies, session and question cards, then the composer right under the last reply. The thread composer is the Mono composer (attach, model picker, permission mode, send). |
+| T19 | Thread page: header "Thread" + the thread's account in small type (`Thread · dat`) + status pill + Compact icon + close X; root post, "N replies" divider, replies, session and question cards, then the composer right under the last reply. The thread composer is the Mono composer (attach, model picker with the account as its first row, permission mode, send). |
 | T20 | Filter bar above the channel: chips All threads / Running / Needs input / Unread, a "From" dropdown (All / You / Habit / Heartbeat / Workflow / Other Monos) combinable with the chips, and a search box (T14). |
 | T21 | Confirmed (U1). A message from another Mono (not a reply) creates a root post in the target's channel named after the sending Mono, filtered under "From: Other Monos". |
 | T22 | Native desktop app only. Tests pass on Linux CI and the macOS workflow, with no timing-dependent tests. |
@@ -327,7 +327,7 @@ cursor `(last_activity_at, id)` and a `ThreadCounts {running, needs_input, unrea
 |---|---|
 | `Mono.chat_type` (new) | `ChatType { Single, Threads }`, serde default `Single`, so every saved Mono reads as Single (V4). Set once in `Roster::create` and the clone (section 11) from the "Chat type for new Monos" setting; no code path changes it afterwards. Added to the identity fields reconciled from the desktop preference (`CORE/mono/desktop.rs:9-31`) so it is never lost there. |
 | `Mono.heartbeat_paused` (new) | `bool`, default false. A paused heartbeat keeps `heartbeat_minutes` but is not scheduled. Set by the clone (V6); the Mono's heartbeat setting gets a Resume control. |
-| `Mono.chat_defaults` (new) | `Option<ChatDefaults { harness, model, effort, account }>`. Used once, when the Mono's first session (Single) or its main composer (Threads) is created, instead of today's defaults. Set by the clone (V6). |
+| `Mono.chat_defaults` (new) | `Option<ChatDefaults { harness, model, effort, account, access }>` (every part optional; `access` has a serde default, so rosters saved without it load). **Single:** used once, for the Mono's first session, instead of today's defaults; set by the clone (V6); `access` stays unset (Auto, as today) when the source is a Single Mono, and a clone of a Threads Mono carries the source's access (its Mono-level value). **Threads:** the Mono's own chat settings, kept for good. They are edited in the Mono's settings page (Model, Effort, Account, Permissions rows) and in the channel's main composer (what is picked there is the Mono's). A new thread (a message, a report thread's first reply or a run thread) starts with these values as they are at that moment and keeps its own from then on (6.3). |
 | `Mono.session_id` | Single: the permanent thread's session, as today (phone, reset). Threads: always None. |
 | `Mono.outbox: Vec<Message>` | `Message` gets `thread: Option<String>`; None resolves through `resolve_target` (the permanent thread for Single). |
 | `Mono.pending_reports`, `quiet_reports` | Single: unchanged, posted into the permanent thread as today (`mono_post`). Threads: never used; reports become root threads (section 7). |
@@ -391,8 +391,8 @@ today (one turn at a time, steering, internal messages wait for idle).
 - `chat_changed` runs per thread view: clears that thread's `inflight`, updates `last_reply_ms`,
   `replies`, `failed`, `seen_rows` (when the thread is visible), then `peer_turn_finished` and
   `check_completions` for that thread.
-- Each thread keeps its own model, effort and access, saved on its session row as any session.
-  New threads take the main composer's current choice.
+- Each thread keeps its own model, effort, access and account, saved on its session as any session
+  (6.3). New threads take the Mono's values as they are at that moment.
 - Habit and heartbeat runs keep the app-wide "one run at a time" rule of the scheduler
   (`MONOS/scheduler.rs:1565`); that rule is about scheduled runs, not threads.
 
@@ -416,6 +416,7 @@ and the automatic rotation, and uses the same summary code for 6.2.
 6. The summary turn needs a live provider session. When it is gone (6.2), Compact builds the
    summary from the app's own transcript instead, as in 6.2.
 
+
 ### 6.2 Threads whose provider session is gone (U6, both types)
 
 Claude Code deletes its session files after `cleanupPeriodDays` (about 30 days by default), so
@@ -435,6 +436,41 @@ still continue:
    call fails, the app falls back to the deterministic `rotation_brief` (`CORE/mono.rs:642-690`), so
    the reply never fails for this reason.
 4. A `mono-system` row "Continued in a new context" marks the point in the transcript. No dialog.
+
+### 6.3 Model, effort, access and account of a Threads Mono
+
+The Mono has its own model, effort, access and account (`Mono.chat_defaults`, 5.2). A thread has its
+own too, and the two only meet when a thread is created.
+
+- **New thread.** A user message, a report thread's first reply and a run thread are created with the
+  Mono's values at that moment. The main composer shows the Mono's values and a message from it
+  starts its thread with them.
+- **Inside a thread** the user changes model, effort, access and account in the thread composer
+  (thread page and floating panel). That changes this thread only, from its next turn: never the
+  Mono, never another thread. A model, effort or access pick applies to the thread's next turn (a
+  turn that runs keeps what it started with). An account pick is refused while a turn runs or an
+  account switch is moving the thread (`mono_settled`, `account_switching`).
+- **Changing the Mono** (its settings page, or the main composer, whose picks are the Mono's) affects
+  only threads created afterwards and the main composers. A thread that exists, idle or running,
+  is never touched. There is no revision, no "missed change" and no catching up on the next turn.
+- **Settings page.** The Model, Effort, Account and Permissions rows of a Threads Mono read and write
+  the Mono's values and show them with no thread loaded. Fast, Thinking, the service tier and the
+  provider's own controls are not Mono values: they are picked in each thread's composer, and an effort
+  picked in the settings page does not touch the effort the app remembers for the provider.
+- **Account row.** The first row of the model picker menu of a Threads Mono's composers (thread page,
+  floating thread view, main composer) is `Account <label>` with the provider's accounts as its submenu.
+  It is offered when the provider has more than one account. In a thread it applies to that thread
+  for its next turn; in the main composer it is the Mono's account. A Single chat has no such row.
+- **Switch account.** When a thread's message failed on an account error (the organization refused the
+  account, its sign-in is missing or expired, its usage limit is reached) the failed message shows
+  `Retry  Switch account  Discard`, and Switch account only when the thread has at least two accounts to
+  choose from (the picker row's rule). Switch account opens the same account list over the model pill;
+  picking an account does not retry: the message stays failed until the user clicks Retry, which then
+  runs on the thread's new account. A failure of another thread is never retried by it.
+- **Provider session.** Switching a thread's account does not move its provider session. The session is
+  not found under the new account, so the next turn takes the gone-session path (6.2): it continues
+  in a new context from a summary of the saved transcript (a "Continued in a new context" card) instead
+  of failing.
 
 ## 7. Event routing
 
@@ -580,7 +616,10 @@ The surface depends on the Mono's chat type (V3):
 - Main composer: the Mono composer (attach, model, access, send) with the placeholder "Message <Mono>
   (each message starts a new thread)". It is extracted from `mono_composer_box` (`CONV/mono.rs:1390-1535`)
   into a reusable widget bound to a draft (no session), so the channel and every thread use the
-  same code.
+  same code. The main composer shows the Mono's own model, effort, access and account (6.3) and
+  what is picked in it is the Mono's. Its model picker menu starts with the `Account <label>` row
+  (submenu: the provider's accounts), shown when the provider has more than one account. A reply
+  composer of a report thread without a session is that thread's own: its picks are not the Mono's.
 - Empty channel: the existing Mono greeting.
 
 ### 10.2 Filter bar (Threads)
@@ -599,7 +638,14 @@ The surface depends on the Mono's chat type (V3):
 
 - New `Route::Thread(String)` in `MONOS/panels.rs` with `key()` and a `route_page` arm; matches in
   `overview.rs` updated. Opening a thread opens the right panel if it was closed.
-- Header: "Thread", status pill, Compact icon (tooltip "Compact thread"), close X.
+- Header: "Thread", the account the thread runs on in small muted type (`Thread · dat`, shown when
+  the provider has more than one account), status pill, Compact icon (tooltip "Compact thread"),
+  close X. The floating panel's thread view has the same header with `<` instead of the X.
+- Composer: the thread's own model, effort, access and account. The model picker menu starts with the
+  `Account <label>` row; picking an account applies to this thread's next turn only and is refused
+  while a turn runs (6.3). A message that failed on an account error shows `Retry  Switch account  Discard`
+  (Switch account with at least two accounts); Switch account opens the account list over the model
+  pill, and Retry is an explicit click afterwards.
 - Body: root post, "N replies" divider, the thread session's transcript in Mono mode (the first
   user row hidden), session and question cards, browser shelf, then the composer right under the
   last reply ("Reply to thread..."). It is the thread's `Conversation` drawn by `render_mono`
@@ -676,7 +722,7 @@ Single: unchanged. Threads:
 | Habits (`habits.json`) | Same job. Every habit gets `enabled = false` (paused); `runs`, `running_since`, `run_requested`, `last_run_at`, `last_outcome` and `last_error` are cleared; `next_run_at` is recomputed when the user resumes it. |
 | Heartbeat config | `heartbeat_minutes` copied, `heartbeat_paused = true`. `heartbeat.json` (run state) is not copied. |
 | Browser settings | `Mono.browser` (enabled, Ardia profile and its name, allowed and blocked origins, level) and the Mono's `mono_browser_rules` row (lines, hash, confirmation). |
-| Harness, model, effort, account | From the source's current chat settings (Single: its permanent thread's session; Threads: its main composer), into `Mono.chat_defaults` of the clone. |
+| Harness, model, effort, account | From the source's current chat settings (Single: its permanent thread's session; Threads: the source's own `Mono.chat_defaults`, 6.3), into `Mono.chat_defaults` of the clone. Access is copied for a Threads source only. |
 | Projects, sessions it starts | `projects`, `subsessions`, `show_started_sessions_in_sidebar`, `use_sidebar_folders`. |
 | Other Mono settings | `background`, `emoji`, `badge_emoji`, `accept_peer_messages`, `hidden`. |
 

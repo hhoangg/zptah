@@ -393,6 +393,7 @@ fn the_choice_of_a_reply_draft_does_not_wait_in_the_map_when_the_thread_is_loade
                 model: Some("model-x".into()),
                 effort: None,
                 access: Default::default(),
+                account: monocode_core::accounts::DEFAULT.into(),
             },
             cx,
         )
@@ -417,6 +418,7 @@ fn the_choice_of_a_reply_draft_does_not_wait_in_the_map_when_the_thread_is_loade
                 model: None,
                 effort: None,
                 access: Default::default(),
+                account: monocode_core::accounts::DEFAULT.into(),
             },
             cx,
         )

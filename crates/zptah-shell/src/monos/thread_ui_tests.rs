@@ -673,6 +673,11 @@ fn the_main_composer_starts_a_thread_with_the_chosen_model(cx: &mut TestAppConte
     draft.update(visual, |c, _| {
         c.seed_mono_model_for_test("model-x", &["high", "low"])
     });
+    // What the composer shows is the Mono's: an unset effort would be low.
+    s.manager.update(visual, |m, cx| {
+        m.set_threads_defaults(&mono, |d| d.effort = Some("high".into()), cx)
+    });
+    visual.run_until_parked();
     visual.update(|window, cx| channel.update(cx, |p, cx| p.focus_composer(window, cx)));
     visual.simulate_input("plan the launch");
     visual.simulate_keystrokes("enter");

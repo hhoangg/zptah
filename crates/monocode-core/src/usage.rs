@@ -118,6 +118,21 @@ impl Limit {
                 .is_some_and(|at| now >= at.saturating_add(30_000))
     }
 }
+
+/// Whether a failed turn's reason is about the account it ran on rather than the message: the
+/// organization refused it (`oauth_org_not_allowed`), its sign-in is missing or expired, or its
+/// usage limit is reached. Another account may succeed where this one failed.
+pub fn is_account_failure(reason: &str) -> bool {
+    static PATTERN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let pattern = PATTERN.get_or_init(|| {
+        regex::Regex::new(
+            r"(?i)oauth_org_not_allowed|organization[^.]*(?:not allowed|disabled|disallowed)|not (?:logged|signed) in|log ?in required|sign[ -]?in required|please (?:log|sign) ?in|(?:authentication|auth)[ _](?:failed|error|required)|unauthori[sz]ed|invalid (?:api key|x-api-key|credentials)|invalid_api_key|token (?:has )?(?:expired|been revoked)|oauth token revoked|run /login|credentials (?:expired|missing)|account (?:was )?(?:removed|disabled|suspended)",
+        )
+        .unwrap()
+    });
+    Limit::from_error(reason).is_some() || pattern.is_match(reason)
+}
+
 /// What an armed limit is waiting for before it resumes by itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AutoResume {
@@ -626,6 +641,30 @@ mod tests {
         assert!(Limit::from_error("You've hit your session limit · resets 5:30pm").is_some());
         assert!(Limit::from_error("429: rate limit exceeded, retry in 3 seconds").is_none());
         assert!(Limit::from_error("Network timeout").is_none());
+    }
+    #[test]
+    fn an_account_failure_is_told_from_one_about_the_message() {
+        for reason in [
+            "oauth_org_not_allowed",
+            "Your organization is not allowed to use this client",
+            "Not logged in - please run /login",
+            "authentication failed",
+            "Invalid API key",
+            "You've hit your session limit · resets 5:30pm",
+            "usage_limit_reached",
+            "OAuth token revoked · Please run /login",
+            "Credit balance is too low",
+        ] {
+            assert!(is_account_failure(reason), "{reason}");
+        }
+        for reason in [
+            "Codex exited",
+            "Network timeout",
+            "429: rate limit exceeded, retry in 3 seconds",
+            "File not found: a.rs",
+        ] {
+            assert!(!is_account_failure(reason), "{reason}");
+        }
     }
     #[test]
     fn auto_resume_state_names_what_an_armed_limit_waits_for() {

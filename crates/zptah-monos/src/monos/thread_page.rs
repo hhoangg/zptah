@@ -184,8 +184,21 @@ impl ThreadPage {
         Some(composer)
     }
 
+    /// The account the thread runs on, when its provider has more than one to choose from.
+    fn account_label(&self, cx: &App) -> Option<String> {
+        let owner = self.owner.read(cx);
+        let view = owner
+            .session_of_thread(&self.thread)
+            .and_then(|session| owner.chats.get(&session))?
+            .read(cx);
+        (view.mono_account_rows(cx).len() > 1)
+            .then(|| view.mono_account_label(cx))
+            .flatten()
+    }
+
     fn header(&self, status: Option<ThreadStatus>, cx: &mut Context<Self>) -> AnyElement {
         let floating = self.surface == Surface::Floating;
+        let account = self.account_label(cx);
         div()
             .id("thread-page-header")
             .debug_selector(|| "thread-page-header".into())
@@ -211,6 +224,18 @@ impl ThreadPage {
                     .text_size(px(16.))
                     .child("Thread"),
             )
+            .when_some(account, |d, label| {
+                d.child(
+                    div()
+                        .id("thread-account")
+                        .debug_selector(|| "thread-account".into())
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.))
+                        .text_color(content(0.5))
+                        .child(format!("· {label}")),
+                )
+            })
             .when_some(status, |d, status| d.child(status_pill(status)))
             .child(
                 div()

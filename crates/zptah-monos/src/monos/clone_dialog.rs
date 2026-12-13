@@ -108,7 +108,7 @@ impl Monos {
             model: chat.settings.model.clone(),
             effort: chat.settings.effort.clone(),
             account: (account != monocode_core::accounts::DEFAULT).then_some(account),
-            rev: 0,
+            access: None,
         })
     }
 

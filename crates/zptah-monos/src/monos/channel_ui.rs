@@ -66,6 +66,11 @@ pub(super) fn draft_setting(mono: &str, slot_key: &str) -> String {
     format!("mono-draft-session:{mono}:{slot_key}")
 }
 impl Slot {
+    /// The Mono's main composers: what is picked there is the Mono's own choice. The composers of
+    /// a thread's reply are not: their picks belong to that thread.
+    pub(super) fn is_channel(self) -> bool {
+        matches!(self, Self::MainChannel | Self::Floating)
+    }
     fn key(self) -> &'static str {
         match self {
             Self::MainChannel => "main",
@@ -90,7 +95,8 @@ pub struct ThreadUi {
     /// The main window's thread page: the thread it shows and its view.
     pub page: Option<(String, Entity<super::thread_page::ThreadPage>)>,
     drafts: HashMap<(String, Slot), Entity<Conversation>>,
-    draft_subs: Vec<Subscription>,
+    /// What listens to each draft, dropped with it.
+    draft_subs: HashMap<(String, Slot), Vec<Subscription>>,
     drafting: HashSet<(String, Slot)>,
     /// The session each shown thread is pinned with.
     pub pins: HashMap<String, i64>,
@@ -563,6 +569,7 @@ impl Monos {
         ui.panels.remove(mono);
         ui.remembered.remove(mono);
         ui.drafts.retain(|(owner, _), _| owner != mono);
+        ui.draft_subs.retain(|(owner, _), _| owner != mono);
         ui.drafting.retain(|(owner, _)| owner != mono);
         ui.page = None;
         ui.back_to_thread = None;
@@ -706,12 +713,32 @@ impl Monos {
             .unwrap_or_default();
         let store = self.store.clone();
         let restored = settings.is_none();
+        // A new draft shows the Mono's own account (a restored one takes it once it is read).
+        let kind = Kind::parse(&summary.provider);
+        let account = self
+            .roster
+            .get(&key.0)
+            .filter(|m| m.chat_type == ChatType::Threads)
+            .and_then(|m| m.chat_defaults.as_ref()?.account.clone())
+            .and_then(|id| {
+                let center = crate::accounts::get(cx)?.read(cx);
+                (id == monocode_core::accounts::DEFAULT || center.book.exists(kind?, &id))
+                    .then(|| center.profile(&id))
+            });
+        let saved_store = store.clone();
         let view = cx.new(|cx| Conversation::new(summary, store, cx));
         view.update(cx, |view, cx| {
             view.configure_mono(mono, root, env, cx);
             if let Some(mut settings) = settings {
                 if settings.account.id == monocode_core::accounts::DEFAULT {
                     settings.account = view.settings.account.clone();
+                }
+                if let Some(profile) = account {
+                    settings.account = profile;
+                    let (id, provider) = (view.summary.id, view.summary.provider.clone());
+                    if let Ok(db) = locked(&saved_store) {
+                        let _ = db.configure_agent(id, &provider, &settings);
+                    }
                 }
                 let config = view.settings.mono.take();
                 let env = std::mem::take(&mut view.settings.environment);
@@ -721,47 +748,64 @@ impl Monos {
             }
             view.load(cx);
         });
-        // A model or account picked in the draft's composer is the Mono's choice from now on.
-        let source = key.0.clone();
-        let sub = cx.subscribe(
-            &view,
-            move |this, view, event: &crate::conversation::ChoiceChanged, cx| {
-                this.adopt_view_choice(&source, &view, event.0, cx);
-            },
-        );
-        self.thread_ui.draft_subs.push(sub);
-        // A draft restored from the store missed the settings changes made while it was gone:
-        // it takes them once its saved settings are read (the read replaces what is set before).
-        if restored && self.is_threads(&key.0) {
+        // What is picked in a channel composer is the Mono's own choice from now on. A thread's
+        // reply composer keeps its picks for that thread.
+        let mut subs = Vec::new();
+        if key.1.is_channel() {
+            let source = key.0.clone();
+            subs.push(cx.subscribe(
+                &view,
+                move |this, view, event: &crate::conversation::ChoiceChanged, cx| {
+                    this.adopt_draft_choice(&source, &view, event.0, cx);
+                },
+            ));
+        }
+        // A Threads Mono's composers offer its account in the model picker.
+        let threads = self.is_threads(&key.0);
+        view.update(cx, |view, cx| view.set_account_row(threads, cx));
+        // A draft restored from the store missed the changes made to the Mono's values while it
+        // was gone: it takes them once its saved settings are read (the read replaces what is
+        // set before).
+        if restored && threads {
             let done = std::rc::Rc::new(std::cell::Cell::new(false));
             let mono = key.0.clone();
-            let sub = cx.observe(&view, move |this, view, cx| {
+            subs.push(cx.observe(&view, move |this, view, cx| {
                 if done.get() || view.read(cx).needs_history_restore() {
                     return;
                 }
                 done.set(true);
                 if let Some(defaults) = this.roster.get(&mono).and_then(|m| m.chat_defaults.clone())
                 {
-                    this.apply_settings_choice(&view, &defaults, false, cx);
-                    this.apply_account_to_view(&view, &defaults, cx);
+                    this.apply_defaults_to_draft(&view, &defaults, cx);
                 }
-            });
-            self.thread_ui.draft_subs.push(sub);
+            }));
         }
+        self.thread_ui.draft_subs.insert(key.clone(), subs);
         self.thread_ui.drafts.insert(key, view);
         self.changed(cx);
     }
-    /// The channel drafts of a Mono.
     /// Test support: forgets the drafts in memory, as a restart does (their sessions stay).
     #[cfg(any(test, feature = "test-support"))]
     pub fn forget_drafts_for_test(&mut self) {
         self.thread_ui.drafts.clear();
+        self.thread_ui.draft_subs.clear();
+    }
+    /// Test support: the draft of a Mono at a place.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn draft_for_test(&self, mono: &str, slot: Slot) -> Option<Entity<Conversation>> {
+        self.thread_ui.drafts.get(&(mono.to_owned(), slot)).cloned()
+    }
+    /// Test support: how many drafts and draft listeners are held.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn draft_counts_for_test(&self) -> (usize, usize) {
+        (self.thread_ui.drafts.len(), self.thread_ui.draft_subs.len())
     }
     /// Test support: the model of the Mono's first draft.
     #[cfg(any(test, feature = "test-support"))]
     pub fn draft_model_for_test(&self, mono: &str, cx: &App) -> Option<String> {
         self.draft_views(mono).first()?.read(cx).mono_model()
     }
+    /// The drafts (composer conversations) of a Mono.
     pub(super) fn draft_views(&self, mono: &str) -> Vec<Entity<Conversation>> {
         self.thread_ui
             .drafts
@@ -782,15 +826,21 @@ impl Monos {
         if !self.is_threads(mono) {
             return None;
         }
+        // The channel's composer shows the Mono's values (what is picked there is the Mono's), so
+        // the thread starts with the Mono's values as they are now.
+        let own = self
+            .roster
+            .get(mono)
+            .and_then(|m| m.chat_defaults.clone())
+            .unwrap_or_default();
+        let same_harness = own.harness.as_deref().is_none_or(|h| h == draft.harness);
+        let own_effort = self.threads_effort(mono);
         let choice = threads::ChatChoice {
             harness: draft.harness,
-            model: draft.model,
-            effort: draft.effort,
-            access: draft.access,
-            account: self
-                .roster
-                .get(mono)
-                .and_then(|m| m.chat_defaults.as_ref()?.account.clone()),
+            model: own.model.filter(|_| same_harness).or(draft.model),
+            effort: own_effort.filter(|_| same_harness).or(draft.effort),
+            access: own.access.unwrap_or(draft.access),
+            account: own.account.filter(|_| same_harness).or(Some(draft.account)),
         };
         let thread = self.create_thread_with(
             mono,
@@ -831,15 +881,13 @@ impl Monos {
         if self.session_of_thread(thread).is_none() && !self.loading_chats.contains(thread) {
             self.threads.choices.insert(
                 thread.to_owned(),
+                // A reply draft is this thread's own composer: what it shows is what the thread gets.
                 threads::ChatChoice {
                     harness: draft.harness,
                     model: draft.model,
                     effort: draft.effort,
                     access: draft.access,
-                    account: self
-                        .roster
-                        .get(mono)
-                        .and_then(|m| m.chat_defaults.as_ref()?.account.clone()),
+                    account: Some(draft.account),
                 },
             );
         }

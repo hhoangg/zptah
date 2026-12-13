@@ -3137,3 +3137,50 @@ fn rows_are_built_again_while_the_prompt_rises(cx: &mut TestAppContext) {
     tick(visual);
     assert!(state(window, visual).0, "hosted again after the rise");
 }
+
+#[gpui::test]
+fn a_failed_message_offers_switch_account_only_for_an_account_error_in_a_thread(
+    cx: &mut TestAppContext,
+) {
+    let window = chat_mode(cx, true);
+    let pending = |error: &str| {
+        vec![PendingMessage {
+            id: "q".into(),
+            text: "Write the document".into(),
+            error: Some(error.into()),
+            sent_at: None,
+            attachments: Vec::new(),
+        }]
+    };
+    let offered = |window: gpui::WindowHandle<TranscriptView>,
+                   on: bool,
+                   error: &str,
+                   cx: &mut TestAppContext| {
+        window
+            .update(cx, |view, _, cx| {
+                view.patch(0, vec![row("user", "hello")], cx);
+                view.set_switch_account(on, cx);
+                view.set_pending(pending(error), cx);
+            })
+            .unwrap();
+        render(window, cx);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        (
+            visual.debug_bounds("mono-pending-switch-account").is_some(),
+            visual.debug_bounds("mono-pending-message").is_some(),
+        )
+    };
+    assert_eq!(
+        offered(window, true, "oauth_org_not_allowed", cx),
+        (true, true),
+        "an account error in a thread"
+    );
+    assert!(
+        !offered(window, true, "Codex exited", cx).0,
+        "an error about the message"
+    );
+    assert!(
+        !offered(window, false, "oauth_org_not_allowed", cx).0,
+        "a chat that does not pick its account per conversation"
+    );
+}

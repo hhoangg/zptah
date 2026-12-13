@@ -215,7 +215,7 @@ fn the_first_session_of_a_clone_uses_its_chat_defaults_once(cx: &mut TestAppCont
             model: Some("model-x".into()),
             effort: Some("high".into()),
             account: None,
-            rev: 0,
+            access: None,
         },
         visual,
     );
@@ -247,7 +247,7 @@ fn an_unknown_harness_falls_back_to_the_default_provider_without_its_model(
             model: Some("model-x".into()),
             effort: Some("high".into()),
             account: None,
-            rev: 0,
+            access: None,
         },
         visual,
     );
@@ -269,7 +269,7 @@ fn a_clone_of_a_mono_whose_chat_is_not_loaded_reads_the_saved_session(cx: &mut T
             model: Some("model-x".into()),
             effort: Some("high".into()),
             account: None,
-            rev: 0,
+            access: None,
         },
         visual,
     );

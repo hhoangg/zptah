@@ -127,7 +127,7 @@ pub fn stored_defaults(store: &crate::store::Store, session: i64) -> Option<Chat
         model: settings.model,
         effort: settings.effort,
         account: Some(settings.account.id).filter(|id| id != crate::accounts::DEFAULT),
-        rev: 0,
+        access: None,
     })
 }
 

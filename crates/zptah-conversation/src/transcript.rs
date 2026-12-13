@@ -152,6 +152,9 @@ pub enum MonoResponseAction {
         id: String,
         remove: bool,
     },
+    /// Switch account on a message that failed on an account error: the conversation opens its
+    /// account list.
+    SwitchAccount,
 }
 impl gpui::EventEmitter<MonoResponseAction> for TranscriptView {}
 
@@ -860,6 +863,8 @@ pub struct TranscriptView {
     /// A thread page: user turns are Slack-style posts (a "You" header, left aligned, no
     /// bubble) instead of the chat's right-aligned bubble. Set with `hide_first_prompt`.
     thread_posts: bool,
+    /// A message that failed on an account error offers Switch account next to Retry.
+    switch_account: bool,
     anchor_prompts: bool,
     hide_first_prompt: bool,
     smooth_reveal: bool,
@@ -1050,6 +1055,18 @@ impl TranscriptView {
         self.list.scroll_to_reveal_item(ix);
         cx.notify();
         true
+    }
+    /// Failed messages with an account error offer Switch account (a Mono thread's composer).
+    /// Test support: whether a failed account error offers Switch account.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn switch_account_for_test(&self) -> bool {
+        self.switch_account
+    }
+    pub fn set_switch_account(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.switch_account != on {
+            self.switch_account = on;
+            cx.notify();
+        }
     }
     /// A thread page draws the root post itself: the session's first user row takes no room.
     pub fn set_hide_first_prompt(&mut self, hide: bool, cx: &mut Context<Self>) {
@@ -2374,7 +2391,13 @@ impl TranscriptView {
             rise = 16. * (1. - t);
         }
         let retry = message.id.clone();
+        let switch = message.id.clone();
         let discard = message.id.clone();
+        let account_error = self.switch_account
+            && message
+                .error
+                .as_deref()
+                .is_some_and(monocode_core::usage::is_account_failure);
         let attachments = attachments::Attachment::from_paths(&message.attachments);
         let attachment_body = (!attachments.is_empty())
             .then(|| self.attachment_row(&attachments, &format!("pending-{}", message.id), cx));
@@ -2478,6 +2501,25 @@ impl TranscriptView {
                                             })
                                         })),
                                 )
+                                .when(account_error, |d| {
+                                    d.child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "mono-pending-switch-account-{switch}"
+                                            )))
+                                            .debug_selector(|| "mono-pending-switch-account".into())
+                                            .role(Role::Button)
+                                            .rounded(px(4.))
+                                            .px_1()
+                                            .py(px(2.))
+                                            .text_color(content(0.7))
+                                            .hover(|s| s.bg(content(0.08)))
+                                            .child("Switch account")
+                                            .on_click(cx.listener(|_, _, _, cx| {
+                                                cx.emit(MonoResponseAction::SwitchAccount)
+                                            })),
+                                    )
+                                })
                                 .child(
                                     div()
                                         .id(SharedString::from(format!(
@@ -2942,6 +2984,7 @@ impl TranscriptView {
             perf_scroll: Default::default(),
             chat_layout: true,
             thread_posts: false,
+            switch_account: false,
             anchor_prompts: true,
             hide_first_prompt: false,
             smooth_reveal: true,

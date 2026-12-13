@@ -11,17 +11,104 @@ pub struct UsageResumed {
     pub automatic: bool,
 }
 impl EventEmitter<UsageResumed> for Conversation {}
-/// The user changed what this conversation runs on (model, effort or account), as opposed to
-/// the app loading it. A Threads Mono keeps the choice as its own chat setting.
+/// What this conversation runs on changed (model, effort, access or account). The channel
+/// composer of a Threads Mono listens to it: what is picked there is the Mono's own choice. A
+/// thread's composer is not listened to, its picks stay with the thread.
 pub struct ChoiceChanged(pub Choice);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choice {
     Model,
     Effort,
+    Access,
     Account,
 }
 impl EventEmitter<ChoiceChanged> for Conversation {}
 impl Conversation {
+    /// The accounts of this conversation's provider as (id, label), the one it runs on first
+    /// flagged. Empty when the provider has no accounts to choose from.
+    pub fn mono_account_rows(&self, cx: &App) -> Vec<(String, String, bool)> {
+        let kind = Kind::from_id(&self.summary.provider);
+        if self.is_remote() || !monocode_core::accounts::supports_profiles(kind) {
+            return Vec::new();
+        }
+        crate::accounts::get(cx)
+            .map(|center| {
+                center
+                    .read(cx)
+                    .book
+                    .list(kind)
+                    .into_iter()
+                    .map(|a| {
+                        let current = a.id == self.settings.account.id;
+                        (a.id, a.label, current)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+    /// The label of the account this conversation runs on (`None` when the provider has none).
+    pub fn mono_account_label(&self, cx: &App) -> Option<String> {
+        let rows = self.mono_account_rows(cx);
+        rows.iter()
+            .find(|(_, _, current)| *current)
+            .or_else(|| {
+                // The CLI login is always there, even when the book does not list it yet.
+                (self.settings.account.id == monocode_core::accounts::DEFAULT)
+                    .then(|| {
+                        rows.iter()
+                            .find(|(id, _, _)| id == monocode_core::accounts::DEFAULT)
+                    })
+                    .flatten()
+            })
+            .map(|(_, label, _)| label.clone())
+    }
+    /// Whether the account may change now: never in the middle of a turn, a switch or an edit.
+    pub fn mono_account_ready(&self) -> bool {
+        !self.busy && !self.stopping && !self.account_switching && !self.editing_last_turn.pending()
+    }
+    /// A Mono thread's own account pick, for its next turn. The provider session is not moved
+    /// to the new account: it is not found there, and the turn continues in a new context from
+    /// a summary of the saved transcript (the gone-session path of the runtime) instead of
+    /// failing. A usage limit of the old account is lifted, not resumed: Retry runs on the new account.
+    /// False when it cannot change now.
+    pub fn mono_pick_account(&mut self, profile: Profile, cx: &mut Context<Self>) -> bool {
+        if self.settings.account.id == profile.id {
+            return true;
+        }
+        if !self.mono_account_ready() {
+            return false;
+        }
+        if self.needs_history_restore() {
+            self.defer_history_action(
+                move |this, cx| {
+                    this.mono_pick_account(profile, cx);
+                },
+                cx,
+            );
+            return true;
+        }
+        // A usage limit of the old account does not hold the new one. The hold is lifted
+        // without resuming: the failed message waits for an explicit Retry, which runs on the
+        // new account (a resume would re-run it and every other thread's failure).
+        if self.settings.usage_limit.take().is_some() {
+            self.status = "Ready".into();
+        }
+        if !self.summary.has_messages {
+            self.set_blank_account(profile, cx);
+            return true;
+        }
+        self.settings.account = profile;
+        self.attach_account(cx);
+        self.sync_completion_account(cx);
+        self.catalog.clear();
+        self.resolved_model = None;
+        self.refresh_catalog(cx);
+        self.save_settings(cx);
+        cx.emit(ChoiceChanged(Choice::Account));
+        cx.emit(SessionChanged);
+        cx.notify();
+        true
+    }
     /// Update notifications refresh the account-specific picker after a CLI update.
     pub fn refresh_models_after_harness_update(&mut self, cx: &mut Context<Self>) {
         monocode_core::catalog::invalidate(

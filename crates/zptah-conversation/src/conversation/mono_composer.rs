@@ -7,8 +7,8 @@
 //!
 //! - [`MonoComposerMode::Draft`]: the channel's main composer of a Threads Mono. The backing
 //!   conversation is never launched. Sending does not reach a session: the composer takes the
-//!   text and attachments and emits [`MonoDraftSubmitted`] with the chosen model, effort and
-//!   access. The caller starts a thread from it.
+//!   text and attachments and emits [`MonoDraftSubmitted`] with the chosen model, effort,
+//!   access and account. The caller starts a thread from it.
 //! - [`MonoComposerMode::Thread`]: the composer of an open thread. The backing conversation is
 //!   the thread's session, and sending goes through the conversation's own `MonoSubmitted`
 //!   event, as in a Single Mono. Only the placeholder differs.
@@ -39,6 +39,8 @@ pub struct MonoDraftSubmitted {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub access: AccessMode,
+    /// The id of the account the composer shows (never a label or token).
+    pub account: String,
 }
 
 /// The composer widget. Create it with [`MonoComposer::new`] after the backing conversation has
@@ -68,14 +70,16 @@ impl MonoComposer {
             cx.subscribe(
                 &conversation,
                 |this, conversation, event: &mono::Submitted, cx| {
-                    let (harness, model, effort, access) = conversation.read_with(cx, |c, _| {
-                        (
-                            c.summary.provider.clone(),
-                            c.model.clone(),
-                            c.settings.effort.clone(),
-                            c.settings.access,
-                        )
-                    });
+                    let (harness, model, effort, access, account) =
+                        conversation.read_with(cx, |c, _| {
+                            (
+                                c.summary.provider.clone(),
+                                c.model.clone(),
+                                c.settings.effort.clone(),
+                                c.settings.access,
+                                c.settings.account.id.clone(),
+                            )
+                        });
                     cx.emit(MonoDraftSubmitted {
                         text: event.text.clone(),
                         attachments: event.attachments.clone(),
@@ -83,6 +87,7 @@ impl MonoComposer {
                         model,
                         effort,
                         access,
+                        account,
                     });
                     cx.notify();
                     let _ = this;
