@@ -997,6 +997,28 @@ impl Conversation {
         }
         false
     }
+    /// A remote prompt (any turn, a user's or an automated one) is being dispatched to the
+    /// Host of a session whose tunnel answers, so a turn is about to use the running sandbox
+    /// anyway: put the Docker sandbox's Git credential back into its cache when it is stale
+    /// (see `CloudApi::refresh_git_credential`). It runs ssh only after the listing says Running
+    /// and no user or in-flight stop is recorded, so it never resumes a stopped sandbox; it is
+    /// throttled (5 minutes), single-flight, backs off after failures and does nothing for
+    /// other sessions. Fire and forget: it never blocks or fails the send, shows
+    /// nothing, and an error is dropped (it carries no token).
+    pub(super) fn refresh_cloud_credential(&self, cx: &mut Context<Self>) {
+        if !self.remote_state.online || !self.is_cloud_session() {
+            return;
+        }
+        let store = self.store.clone();
+        let id = self.summary.id;
+        cx.background_executor()
+            .spawn(async move {
+                if let Ok(api) = monocode_core::mono::cloud_api::CloudApi::shared(&store) {
+                    let _ = api.refresh_git_credential(id);
+                }
+            })
+            .detach();
+    }
     pub(super) fn remote_draft_action(&mut self, send: bool, cx: &mut Context<Self>) {
         if self.busy || self.stopping || self.remote_state.pending || !self.remote_state.online {
             return;

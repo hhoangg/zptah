@@ -1,9 +1,10 @@
 import type { BrowserApproval } from "@monoptah/protocol";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ARM_DELAY_MS } from "./ApprovalCard";
-import { BrowserApprovalCardView } from "./BrowserApprovalCard";
+import { BROWSER_APPROVAL_MAX_BACKOFF_MS, BROWSER_APPROVAL_POLL_MS, BrowserApprovalCardView, createBrowserApprovalInterval } from "./BrowserApprovalCard";
 
 const card = (over: Partial<BrowserApproval> = {}): BrowserApproval => ({
   id: "c1",
@@ -64,5 +65,46 @@ describe("BrowserApprovalCardView", () => {
     arm();
     for (const button of screen.getAllByRole("button")) expect(button).toBeDisabled();
     expect(screen.getByText("Off here.")).toBeInTheDocument();
+  });
+});
+
+describe("approval poll backoff through a real QueryClient", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("keeps doubling over consecutive failures up to the cap, and starts over after a success", async () => {
+    vi.useFakeTimers();
+    const client = new QueryClient();
+    let failing = true;
+    let calls = 0;
+    const observer = new QueryObserver(client, {
+      queryKey: ["approvals"],
+      queryFn: async () => {
+        calls += 1;
+        if (failing) throw new Error("busy");
+        return { cards: [] };
+      },
+      retry: false,
+      staleTime: 0,
+      refetchInterval: createBrowserApprovalInterval(),
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toBe(1);
+    const expectNextPollAfter = async (ms: number) => {
+      const before = calls;
+      await vi.advanceTimersByTimeAsync(ms - 1);
+      expect(calls).toBe(before);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(calls).toBe(before + 1);
+    };
+    for (const gap of [6000, 12000, 24000, BROWSER_APPROVAL_MAX_BACKOFF_MS, BROWSER_APPROVAL_MAX_BACKOFF_MS]) await expectNextPollAfter(gap);
+    failing = false;
+    await expectNextPollAfter(BROWSER_APPROVAL_MAX_BACKOFF_MS);
+    await expectNextPollAfter(BROWSER_APPROVAL_POLL_MS);
+    failing = true;
+    await expectNextPollAfter(BROWSER_APPROVAL_POLL_MS);
+    await expectNextPollAfter(6000);
+    unsubscribe();
+    client.clear();
   });
 });
