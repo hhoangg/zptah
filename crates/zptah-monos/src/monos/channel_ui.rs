@@ -406,20 +406,31 @@ fn thread_row(post: &Post, group: SharedString) -> gpui::Stateful<gpui::Div> {
         .child(status_pill(row.status))
         .when(row.reply_count > 0, |d| {
             let ago = browser_ui::ago(row.last_activity_at);
+            // Hidden with `invisible`, which keeps their place and so cannot change the row's
+            // layout between prepaint and paint. `display: none` here crashed (a hover style that
+            // sets `display` reads a different hover state in the two phases).
             d.child(
                 div()
-                    .hidden()
-                    .group_hover(group.clone(), |s| s.flex())
+                    .invisible()
+                    .group_hover(group.clone(), |s| s.visible())
                     .text_size(px(12.5))
                     .text_color(content(0.5))
-                    .child(format!("Last reply {ago}")),
+                    .child(
+                        div()
+                            .debug_selector(|| "thread-row-last-reply".into())
+                            .child(format!("Last reply {ago}")),
+                    ),
             )
             .child(
                 div()
-                    .hidden()
+                    .invisible()
                     .ml_auto()
-                    .group_hover(group.clone(), |s| s.flex())
-                    .child(icon("chevron-right", 14.)),
+                    .group_hover(group.clone(), |s| s.visible())
+                    .child(
+                        div()
+                            .debug_selector(|| "thread-row-chevron".into())
+                            .child(icon("chevron-right", 14.)),
+                    ),
             )
         })
 }
