@@ -28,12 +28,19 @@ fn envelope(text: &str) -> Value {
     serde_json::from_str(&text[start..]).unwrap_or_else(|e| panic!("{e}: {text}"))
 }
 
-#[test]
-fn every_bundled_read_passes_the_flow_classifier_and_returns_its_fixture_items() {
+/// How many tests share the bundled adapters. One test over all of them took 157 s on the Windows
+/// runner (the limit of a test is 180 s) and grows with every adapter, so each test runs the
+/// adapters whose position in the registry is its `shard` modulo `SHARDS`, and the shards run in
+/// parallel.
+const SHARDS: usize = 8;
+
+/// Runs the adapters of one shard; `bundled_reads_cover_every_adapter` checks that the shards
+/// together are all of them.
+fn run_shard(shard: usize) {
     let registry = Registry::bundled();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/mono/browser/sites/fixtures");
     let mut ran = 0;
-    for adapter in registry.all() {
+    for adapter in registry.all().skip(shard).step_by(SHARDS) {
         let dir = root.join(adapter.command.replacen('.', "/", 1));
         let meta: Value =
             serde_json::from_str(&std::fs::read_to_string(dir.join("meta.json")).unwrap()).unwrap();
@@ -94,6 +101,38 @@ fn every_bundled_read_passes_the_flow_classifier_and_returns_its_fixture_items()
         );
         ran += 1;
     }
-    assert_eq!(ran, registry.all().count());
+    assert_eq!(ran, registry.all().skip(shard).step_by(SHARDS).count());
+}
+
+#[test]
+fn bundled_reads_cover_every_adapter() {
+    let registry = Registry::bundled();
+    let covered: usize = (0..SHARDS)
+        .map(|s| registry.all().skip(s).step_by(SHARDS).count())
+        .sum();
+    assert_eq!(covered, registry.all().count());
     assert!(registry.all().any(|a| a.channels == [ChannelKind::Browser]));
+}
+
+macro_rules! shards {
+    ($($name:ident => $n:literal),* $(,)?) => {
+        const _: () = assert!(SHARDS == [$($n),*].len());
+        $(
+            #[test]
+            fn $name() {
+                run_shard($n);
+            }
+        )*
+    };
+}
+
+shards! {
+    every_bundled_read_passes_the_flow_classifier_and_returns_its_fixture_items_part_1 => 0,
+    every_bundled_read_passes_the_flow_classifier_and_returns_its_fixture_items_part_2 => 1,
+    every_bundled_read_passes_the_flow_classifier_and_returns_its_fixture_items_part_3 => 2,
+    every_bundled_read_passes_the_flow_classifier_and_returns_its_fixture_items_part_4 => 3,
+    every_bundled_read_passes_the_flow_classifier_and_returns_its_fixture_items_part_5 => 4,
+    every_bundled_read_passes_the_flow_classifier_and_returns_its_fixture_items_part_6 => 5,
+    every_bundled_read_passes_the_flow_classifier_and_returns_its_fixture_items_part_7 => 6,
+    every_bundled_read_passes_the_flow_classifier_and_returns_its_fixture_items_part_8 => 7,
 }
