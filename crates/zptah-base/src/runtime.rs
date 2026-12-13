@@ -582,10 +582,18 @@ fn run_turn_using(
                 ),
             };
             let fingerprint = monocode_core::mono::files::content_hash(&added);
-            mono_fingerprint = Some((fingerprint.clone(), rules.clone()));
-            let expected =
-                serde_json::json!({"provider":provider_id,"hash":fingerprint,"rules":rules})
-                    .to_string();
+            // A compaction since the last turn replaced the details, the checkpoint among them:
+            // the count differs from the one the receipt holds, so the context is sent again.
+            // A new provider session (a handoff, a rotation) has no provider id and always gets it.
+            let compactions =
+                monocode_core::mono::checkpoint::compactions(&transcript.rows[..turn_start]);
+            mono_fingerprint = Some((fingerprint.clone(), rules.clone(), compactions));
+            let expected = monocode_core::mono::checkpoint::receipt(
+                provider_id.as_deref(),
+                &fingerprint,
+                &rules,
+                compactions,
+            );
             let intro = if provider_id.is_none() || receipt.as_deref() != Some(&expected) {
                 added
             } else {
@@ -1063,12 +1071,16 @@ fn run_turn_using(
             })
         });
         if result.is_ok()
-            && let Some((fingerprint, rules)) = &mono_fingerprint
+            && let Some((fingerprint, rules, compactions)) = &mono_fingerprint
         {
             locked(&store)?.save_setting(
                 &format!("mono-context:{}", summary.id),
-                &serde_json::json!({"provider":provider_id,"hash":fingerprint,"rules":rules})
-                    .to_string(),
+                &monocode_core::mono::checkpoint::receipt(
+                    provider_id.as_deref(),
+                    fingerprint,
+                    rules,
+                    *compactions,
+                ),
             )?;
         }
         if result.is_ok()

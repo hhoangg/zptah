@@ -175,6 +175,16 @@ impl Shell {
         if !Conversation::mobile_runnable(&command) {
             return Err(policy::Code::Unsupported.failure());
         }
+        // A Mono's chat only compacts, and through the Monos manager: it saves the checkpoint first.
+        if let Target::Mono(mono) = &target {
+            let monos = self
+                .monos
+                .clone()
+                .filter(|_| command == "compact")
+                .ok_or_else(|| policy::Code::UnsupportedTarget.failure())?;
+            monos.update(cx, |monos, cx| monos.request_compact(mono, cx))?;
+            return Ok(json!({"command": command}));
+        }
         let Target::Session(id) = target else {
             return Err(policy::Code::UnsupportedTarget.failure());
         };

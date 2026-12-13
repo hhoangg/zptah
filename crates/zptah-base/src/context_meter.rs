@@ -58,3 +58,42 @@ pub fn ring(ratio: f32) -> impl IntoElement {
         .size_full(),
     )
 }
+
+/// How far the conversation is into the whole window (`used`, 0 to 1), with a tick where the
+/// harness compacts (`tick`, 0 to 1 of the same bar). `warn` turns the fill amber.
+pub fn bar(used: f32, tick: Option<f32>, warn: bool) -> impl IntoElement {
+    let fill_color = if warn {
+        gpui::rgb(0xfbbf24).into()
+    } else {
+        content(0.55)
+    };
+    div()
+        .relative()
+        .w_full()
+        .h(px(4.))
+        .rounded_full()
+        .bg(content(0.12))
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .h_full()
+                .w(gpui::relative(used.clamp(0., 1.)))
+                .rounded_full()
+                .bg(fill_color),
+        )
+        .when_some(tick, |d, tick| {
+            d.child(
+                div()
+                    .debug_selector(|| "context-threshold-tick".into())
+                    .absolute()
+                    .top(px(-2.))
+                    .left(gpui::relative(tick.clamp(0., 1.)))
+                    .w(px(2.))
+                    .h(px(8.))
+                    .rounded_full()
+                    .bg(content(0.8)),
+            )
+        })
+}
