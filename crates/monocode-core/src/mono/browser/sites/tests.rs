@@ -479,6 +479,7 @@ fn wayback_refuses_an_address_that_could_carry_a_secret_to_archive_org() {
         "user@example.com",
         "https://example.com/a b",
         "",
+        &format!("example.com/{}", "a".repeat(300)),
     ] {
         assert!(a.check_args(&json!({"target": bad})).is_err(), "{bad}");
     }
