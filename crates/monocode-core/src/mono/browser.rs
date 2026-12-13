@@ -80,7 +80,15 @@ pub fn uploads_available() -> bool {
 impl MonoBrowser {
     /// The gate's rules for this setting: the one place the setting becomes a [`gate::Policy`].
     pub fn policy(&self) -> gate::Policy {
-        gate::Policy::ardia(self.trust, self.blocked_origins.clone())
+        self.policy_with_trust(self.trust)
+    }
+    /// The gate's rules with the trust level capped by the Mono's autonomy (its Browser class,
+    /// see [`super::autonomy::browser_cap`]). What the running gate is given.
+    pub fn policy_for(&self, autonomy: &super::autonomy::Autonomy) -> gate::Policy {
+        self.policy_with_trust(super::autonomy::browser_cap(self.trust, autonomy))
+    }
+    fn policy_with_trust(&self, trust: BrowserLevel) -> gate::Policy {
+        gate::Policy::ardia(trust, self.blocked_origins.clone())
             .with_allowed_origins(self.allowed_origins.clone())
             .with_uploads(uploads_available())
             .with_site(self.site.clone())
@@ -696,7 +704,11 @@ fn attach_ardia(
         // folder, so everything under it is writable by the Mono (see `private_staging_dir`).
         staging_dir: ardia::upstream::private_staging_dir(),
     });
-    let gate = match servers.gate_for_ardia(&ctx.mono.id, upstream, browser.policy()) {
+    let gate = match servers.gate_for_ardia(
+        &ctx.mono.id,
+        upstream,
+        browser.policy_for(&ctx.mono.autonomy),
+    ) {
         Ok(gate) => gate,
         Err(error) => {
             return Attach::Unavailable(format!("the browser gate failed to start: {error}"))

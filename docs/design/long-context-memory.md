@@ -55,6 +55,8 @@ Some of these ideas (event-sourced entries, confidence marks, recall output desi
 
 ## P2: autonomy, playbooks, actions, audit
 
+Autonomy levels are implemented; see [`docs/native/mono-autonomy.md`](../native/mono-autonomy.md).
+
 - **Autonomy levels.** Observe (read and report only), Propose (prepare the change and ask; act on approval, using the existing propose card that the model cannot confirm itself), Act (do it and report). Set per Mono and per task category (for example review fixes = Act, VPS upgrade = Propose); existing `BrowserLevel` maps into the browser category. Enforcement sits at the single `app_call` choke point, with each action declaring a category (an undeclared action fails CI and defaults to Propose).
 - **Hard rules always on at every level.** Never merge, payments always ask, never type passwords or OTP, no force-push, no data deletion, no widening access. This turns rules that live as prose in the soul into visible settings.
 - **Promotion suggestions.** From approval history (for example 20+ proposals in 30 days, 95%+ approved unedited, no recent rejection) the UI may suggest "let this Mono act on X". Never automatic. This needs its own security review.

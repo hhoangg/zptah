@@ -537,12 +537,31 @@ export const MonoBrowserStatusSchema = z.looseObject({
 });
 export type MonoBrowserStatus = z.infer<typeof MonoBrowserStatusSchema>;
 
+/** The autonomy levels, lowest first (`mono::autonomy::Level`). */
+export const MONO_AUTONOMY_LEVELS = ["observe", "propose", "act"] as const;
+export const MonoAutonomyLevelSchema = z.enum(MONO_AUTONOMY_LEVELS);
+export type MonoAutonomyLevel = z.infer<typeof MonoAutonomyLevelSchema>;
+/**
+ * A Mono's autonomy as `mono.profile` reports it: its level, every class of app action with its level (`own`: set apart
+ * from the level), the task categories the user named and the hard rules that hold at every level. A device may only
+ * lower it through `mono.update` `autonomy`; a raise is refused by the desktop. A malformed block reads as absent.
+ */
+export const MonoAutonomySchema = z.looseObject({
+  level: MonoAutonomyLevelSchema,
+  classes: z.array(z.looseObject({ id: z.string(), label: z.string(), hint: z.string(), level: MonoAutonomyLevelSchema, own: z.boolean() })),
+  tasks: z.array(z.looseObject({ name: z.string(), level: MonoAutonomyLevelSchema })),
+  hardRules: z.array(z.looseObject({ id: z.string(), title: z.string(), enforced: z.string() })),
+  levels: z.array(z.looseObject({ id: MonoAutonomyLevelSchema, label: z.string(), hint: z.string() })),
+});
+export type MonoAutonomy = z.infer<typeof MonoAutonomySchema>;
+
 export const MonoProfileResultSchema = z.looseObject({
   resetFiles: z.object({ label: z.string(), supported: z.boolean(), note: z.string().optional() }).optional().catch(undefined),
   // The heartbeat (0 = off) and the intervals the desktop offers, and whether other Monos may message this one.
   heartbeatMinutes: z.number().int().nonnegative().optional().catch(undefined),
   heartbeatIntervals: z.array(z.number().int().positive()).optional().catch(undefined),
   acceptPeerMessages: z.boolean().optional().catch(undefined),
+  autonomy: MonoAutonomySchema.optional().catch(undefined),
   browser: MonoBrowserStatusSchema.optional().catch(undefined),
 });
 export type MonoProfileResult = z.infer<typeof MonoProfileResultSchema>;
@@ -1149,6 +1168,14 @@ export const METHODS = {
       heartbeatMinutes: z.union([z.literal(0), z.literal(15), z.literal(30), z.literal(60), z.literal(120)]).optional(),
       // Whether other Monos may message this one (`monos.send`).
       acceptPeerMessages: z.boolean().optional(),
+      // Lowers the Mono's autonomy (a class set to null follows the level; tasks replace the list). A raise is refused.
+      autonomy: z
+        .object({
+          level: MonoAutonomyLevelSchema.optional(),
+          classes: z.record(z.string(), MonoAutonomyLevelSchema.nullable()).optional(),
+          tasks: z.array(z.object({ name: z.string().min(1).max(40), level: MonoAutonomyLevelSchema })).max(12).optional(),
+        })
+        .optional(),
       addProject: z.string().optional(),
       removeProject: z.string().optional(),
     }),

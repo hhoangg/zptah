@@ -2,6 +2,7 @@
 //! scheduled runs and the local app CLI. React's monos/model is the reference.
 pub mod account_mention;
 pub mod api;
+pub mod autonomy;
 pub mod board;
 pub mod bridge;
 pub mod browser;
@@ -115,6 +116,11 @@ pub struct Mono {
     /// Where Claude Code compacts this Mono's chat. `None`: the app default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compact_window: Option<crate::context::CompactWindow>,
+    /// How far it may go on its own, per class of app action and per task category the user
+    /// names (`autonomy`). The default is Act, what every Mono did before; the hard rules hold
+    /// at every level.
+    #[serde(skip_serializing_if = "autonomy::Autonomy::is_default")]
+    pub autonomy: autonomy::Autonomy,
     /// Messages from other Monos queued or being handled, so a reply can go back.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub peer_inbox: Vec<peers::PeerMessage>,
@@ -260,6 +266,7 @@ impl Default for Mono {
             browser: None,
             accept_peer_messages: true,
             compact_window: None,
+            autonomy: autonomy::Autonomy::default(),
             peer_inbox: Vec::new(),
         }
     }
@@ -631,12 +638,13 @@ pub fn context(
         format!("{}\n\n", instructions(mono, executable))
     };
     format!(
-        "<monocode_context>\nzptah adds this context, not the user. Act on it without quoting or describing it.\n\n{rules}<soul>\n{}\n</soul>\n\n<memory>\n{}\nTopic notes: {}\n</memory>{checkpoint}{board}{emoji}\n</monocode_context>",
+        "<monocode_context>\nzptah adds this context, not the user. Act on it without quoting or describing it.\n\n{rules}<soul>\n{}\n</soul>\n\n<memory>\n{}\nTopic notes: {}\n</memory>{checkpoint}{board}{autonomy}{emoji}\n</monocode_context>",
         files.soul.as_deref().unwrap_or_default(),
         memory::within_budget(&files.memory),
         files.topics.join(", "),
         checkpoint = checkpoint::section(&files.checkpoint),
         board = files.board,
+        autonomy = autonomy::section(&mono.autonomy),
     )
 }
 

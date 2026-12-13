@@ -27,6 +27,7 @@ pub enum SettingsSection {
     Emoji,
     Browser,
     SiteAdapters,
+    Autonomy,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Route {
@@ -78,6 +79,42 @@ pub(super) fn button(
         .text_color(content(0.8))
         .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
         .child(label)
+}
+/// A row of chips of which one is selected: the auto-compact window and the autonomy levels.
+/// Each choice is its value, a number that keeps its element id unique, and its label.
+pub(super) fn chips<T: Copy + PartialEq + 'static, const N: usize>(
+    id: &'static str,
+    current: T,
+    choices: [(T, usize, &'static str); N],
+    cx: &mut Context<Monos>,
+    pick: impl Fn(&mut Monos, T, &mut Context<Monos>) + Clone + 'static,
+) -> AnyElement {
+    div()
+        .flex()
+        .gap_1()
+        .children(choices.into_iter().map(|(choice, key, label)| {
+            let selected = current == choice;
+            let pick = pick.clone();
+            div()
+                .id((id, key))
+                .debug_selector(move || format!("{id}-{key}"))
+                .role(Role::Button)
+                .aria_label(label)
+                .aria_selected(selected)
+                .px_2()
+                .py_0p5()
+                .rounded_md()
+                .text_size(px(12.))
+                .border_1()
+                .border_color(content(if selected { 0.2 } else { 0.06 }))
+                .when(selected, |d| d.bg(content(0.08)).text_color(content(1.)))
+                .when(!selected, |d| {
+                    d.text_color(content(0.55)).hover(|s| s.bg(content(0.05)))
+                })
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| pick(this, choice, cx)))
+        }))
+        .into_any_element()
 }
 /// The 36 x 20 switch every settings page draws; the caller adds the click.
 pub(super) fn switch_track(
@@ -1557,6 +1594,7 @@ impl Monos {
             SettingsSection::Emoji => self.emoji_page(mono, window, cx),
             SettingsSection::Browser => self.browser_page(mono, window, cx),
             SettingsSection::SiteAdapters => self.browser_sites_page(mono, cx),
+            SettingsSection::Autonomy => self.autonomy_page(mono, cx),
         };
         self.bind_settings_blurs(window, cx);
         let weak = cx.weak_entity();
@@ -1564,6 +1602,7 @@ impl Monos {
             (SettingsSection::General, "General", "settings"),
             (SettingsSection::Soul, "Soul", "sparkles"),
             (SettingsSection::Memory, "Memory", "sticky-note"),
+            (SettingsSection::Autonomy, "Autonomy", "shield"),
             (SettingsSection::Emoji, "Emoji", "smile"),
             (SettingsSection::Browser, "Browser", "globe"),
             (SettingsSection::SiteAdapters, "Site adapters", "globe"),
@@ -1807,50 +1846,33 @@ impl Monos {
     }
     fn compact_window_choices(&self, mono: &Mono, cx: &mut Context<Self>) -> AnyElement {
         use monocode_core::context::CompactWindow;
-        let current = mono.compact_window;
-        div()
-            .flex()
-            .gap_1()
-            .children(
-                [
-                    (None, "Default"),
-                    (Some(CompactWindow::Standard), "400K"),
-                    (Some(CompactWindow::Full), "1M"),
-                ]
-                .into_iter()
-                .map(|(choice, label)| {
-                    let selected = current == choice;
-                    div()
-                        .id((
-                            "mono-compact-window",
-                            choice.map_or(0, |c| c.tokens() as usize),
-                        ))
-                        .role(Role::Button)
-                        .aria_label(label)
-                        .aria_selected(selected)
-                        .px_2()
-                        .py_0p5()
-                        .rounded_md()
-                        .text_size(px(12.))
-                        .border_1()
-                        .border_color(content(if selected { 0.2 } else { 0.06 }))
-                        .when(selected, |d| d.bg(content(0.08)).text_color(content(1.)))
-                        .when(!selected, |d| {
-                            d.text_color(content(0.55)).hover(|s| s.bg(content(0.05)))
-                        })
-                        .child(label)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(id) = this.active.clone()
-                                && let Some(m) = this.roster.get_mut(&id)
-                            {
-                                m.compact_window = choice;
-                                this.save(cx);
-                                cx.notify();
-                            }
-                        }))
-                }),
-            )
-            .into_any_element()
+        chips(
+            "mono-compact-window",
+            mono.compact_window,
+            [
+                (None, 0, "Default"),
+                (
+                    Some(CompactWindow::Standard),
+                    CompactWindow::Standard.tokens() as usize,
+                    "400K",
+                ),
+                (
+                    Some(CompactWindow::Full),
+                    CompactWindow::Full.tokens() as usize,
+                    "1M",
+                ),
+            ],
+            cx,
+            |this, choice, cx| {
+                if let Some(id) = this.active.clone()
+                    && let Some(m) = this.roster.get_mut(&id)
+                {
+                    m.compact_window = choice;
+                    this.save(cx);
+                    cx.notify();
+                }
+            },
+        )
     }
     fn heartbeat_intervals(&self, mono: &Mono, cx: &mut Context<Self>) -> AnyElement {
         let enabled = mono.heartbeat_minutes > 0;

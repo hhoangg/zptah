@@ -1,6 +1,7 @@
 //! Mono workspaces: one runtime per identity, shared by the rail, title tabs,
 //! overview, settings and floating windows.
 pub mod ask_sweep;
+mod autonomy_ui;
 pub use zptah_base::avatar;
 pub mod browser_approval;
 pub mod browser_ardia;
