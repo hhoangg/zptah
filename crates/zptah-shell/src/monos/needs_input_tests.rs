@@ -375,3 +375,37 @@ fn sessions_list_and_read_say_what_waits(cx: &mut TestAppContext) {
     assert_eq!(page["waitingForInput"], true);
     assert_eq!(page["pendingInput"]["kind"], "question");
 }
+
+#[gpui::test]
+fn approving_a_merge_prompt_asks_the_owner_first(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    cx.executor().allow_parking();
+    let (id, controls) = launched(&s, "start", cx);
+    let mut merge = approval("merge");
+    merge.title = "Run gh pr merge?".into();
+    merge.detail = "gh pr merge 12 --squash".into();
+    ask_permission(&s, id, merge, cx);
+    // The Mono acts on its own (Act), but approving the session's merge is merging: a card.
+    let reply = answer(
+        &s,
+        "approve-merge",
+        json!({"sessionId":id,"approve":true}),
+        cx,
+    )
+    .unwrap();
+    assert_eq!(reply["status"], "waitingForApproval", "{reply}");
+    assert!(controls.try_recv().is_err(), "nothing reached the session");
+    // Denying it needs no card.
+    let reply = answer(
+        &s,
+        "deny-merge",
+        json!({"sessionId":id,"approve":false}),
+        cx,
+    )
+    .unwrap();
+    assert_eq!(reply["result"], "denied");
+    assert!(matches!(
+        controls.try_recv().unwrap().decision,
+        Decision::Deny
+    ));
+}
