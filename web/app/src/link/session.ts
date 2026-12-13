@@ -144,6 +144,8 @@ export interface RequestOptions {
   /** Command id (1 to 128 chars). Default: a fresh random id. */
   id?: string;
   signal?: AbortSignal;
+  /** Read guard (requestGuard.ts): skip the cached answer (a refetch of data already shown). Ignored by the session. */
+  fresh?: boolean;
 }
 
 export interface WatchOptions extends RequestOptions {

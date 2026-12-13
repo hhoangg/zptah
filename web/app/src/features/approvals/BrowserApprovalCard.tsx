@@ -17,6 +17,19 @@ import { cn } from "@/lib/utils";
 import { APPROVAL_CONNECTING_REASON, APPROVAL_LINK_NOT_READY_REASON, APPROVAL_READ_ONLY_REASON, ARM_DELAY_MS } from "./ApprovalCard";
 
 export const BROWSER_APPROVAL_POLL_MS = 3000;
+export const BROWSER_APPROVAL_MAX_BACKOFF_MS = 30_000;
+
+/**
+ * Delay before the next poll. TanStack evaluates it after a fetch settles and never cancels a fetch in flight, and the read guard shares identical in-flight reads, so polls do not pile up. After an error the
+ * delay doubles per consecutive failure (a `busy` with `retryAfter` waits at least that long), up to 30 s.
+ */
+export function browserApprovalPollMs(error: unknown, failures: number): number {
+  if (!error) return BROWSER_APPROVAL_POLL_MS;
+  const asked = (error as { retryAfter?: unknown }).retryAfter;
+  const floor = typeof asked === "number" && asked > 0 ? asked * 1000 : 0;
+  const backoff = BROWSER_APPROVAL_POLL_MS * 2 ** Math.min(Math.max(failures, 1), 4);
+  return Math.min(BROWSER_APPROVAL_MAX_BACKOFF_MS, Math.max(floor, backoff));
+}
 export const BROWSER_APPROVALS_OFF_REASON = "Answering from here is off. Turn on remote approvals in zptah on your computer, or answer there.";
 export const BROWSER_APPROVAL_FAILED = "Could not send the answer. The card stays open on the computer.";
 const MAX_LINE_CHARS = 400;
@@ -122,7 +135,7 @@ export function BrowserApprovalCardView({ cards, onAnswer, disabledReason, class
 export function BrowserApprovalCard({ monoId, className }: { monoId: string; className?: string }) {
   const permission = useLinkState((state) => state.permission);
   const status = useLinkState((state) => state.status);
-  const query = useLinkQuery("mono.browserApprovals", { monoId }, { refetchInterval: BROWSER_APPROVAL_POLL_MS, retry: false, staleTime: 0 });
+  const query = useLinkQuery("mono.browserApprovals", { monoId }, { refetchInterval: (q) => browserApprovalPollMs(q.state.status === "error" ? q.state.error : null, q.state.fetchFailureCount), retry: false, staleTime: 0 });
   const answer = useLinkMutation("mono.answerBrowserApproval");
   const cards = query.data?.cards ?? [];
   if (cards.length === 0) return null;

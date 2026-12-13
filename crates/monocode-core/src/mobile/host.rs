@@ -228,6 +228,87 @@ fn reply_wait(method: &str) -> Duration {
     }
 }
 const MAX_PENDING: usize = 16;
+/// Reads (every method not in [`WRITE_METHODS`]) may hold this many of the [`MAX_PENDING`] slots together, so the rest
+/// stay free for the user's own actions: a burst of cheap reads must never make `conversation.send` busy.
+const MAX_PENDING_READS: usize = 12;
+/// Reads one device may have in flight, so a single tab cannot fill [`MAX_PENDING_READS`].
+const MAX_READS_PER_DEVICE: usize = 8;
+/// User-initiated writes: they only count against [`MAX_PENDING`], never against the read budget.
+const WRITE_METHODS: &[&str] = &[
+    "conversation.send",
+    "session.start",
+    "session.answerQuestion",
+    "session.keepQuestionOpen",
+    "session.answerApproval",
+    "session.cancel",
+    "mono.answerBrowserApproval",
+    "session.resumeUsage",
+    "session.resumeUsageAtReset",
+    "session.configure",
+    "commands.run",
+    "session.rename",
+    "session.delete",
+    "session.archive",
+    "mono.update",
+    "mono.reset",
+    "mono.create",
+    "mono.delete",
+    "mono.saveFile",
+    "mono.browserUpdate",
+    "cloud.stop",
+    "cloud.resume",
+    "cloud.retryStart",
+    "cloud.keepRunning",
+    "chief.proposal.send",
+    "chief.proposal.cancel",
+    "project.gitAction",
+];
+
+fn is_write(method: &str) -> bool {
+    WRITE_METHODS.contains(&method)
+}
+
+/// One read in flight: counts against the read budget and its device's cap until dropped.
+struct ReadSlot {
+    total: Arc<AtomicUsize>,
+    devices: Arc<Mutex<HashMap<String, usize>>>,
+    device: String,
+}
+
+impl ReadSlot {
+    fn take(
+        total: &Arc<AtomicUsize>,
+        devices: &Arc<Mutex<HashMap<String, usize>>>,
+        device: &str,
+    ) -> Option<Self> {
+        let mut map = devices.lock().unwrap_or_else(|e| e.into_inner());
+        if map.get(device).copied().unwrap_or(0) >= MAX_READS_PER_DEVICE
+            || total.load(Ordering::SeqCst) >= MAX_PENDING_READS
+        {
+            return None;
+        }
+        *map.entry(device.to_string()).or_insert(0) += 1;
+        total.fetch_add(1, Ordering::SeqCst);
+        Some(Self {
+            total: total.clone(),
+            devices: devices.clone(),
+            device: device.to_string(),
+        })
+    }
+}
+
+impl Drop for ReadSlot {
+    fn drop(&mut self) {
+        let mut map = self.devices.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(count) = map.get_mut(&self.device) {
+            *count -= 1;
+            if *count == 0 {
+                map.remove(&self.device);
+            }
+        }
+        self.total.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 const MAX_WATCHES_PER_DEVICE: usize = 4;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -574,6 +655,9 @@ pub struct MobileHost {
     /// Only read to migrate an identity an earlier version saved in the keychain.
     keychain: Arc<dyn IdentityKeychain>,
     pending: Arc<AtomicUsize>,
+    /// Reads in flight, all devices, and per device (see [`ReadSlot`]).
+    reads: Arc<AtomicUsize>,
+    device_reads: Arc<Mutex<HashMap<String, usize>>>,
     shut_down: Arc<AtomicBool>,
     /// The web link's client task, status and pending grants.
     web: super::web_link::WebLink,
@@ -741,6 +825,8 @@ impl MobileHost {
             identity_load: Arc::default(),
             keychain,
             pending: Arc::default(),
+            reads: Arc::default(),
+            device_reads: Arc::default(),
             shut_down: Arc::default(),
             web: super::web_link::WebLink::default(),
             selection: Arc::new(SelectionState::new()),
@@ -1517,6 +1603,12 @@ impl MobileHost {
             None
         };
         let counted = prepare_slot.is_none();
+        // A read also needs a place in the read budget; released when this call ends, on every path.
+        let _read_slot = if counted && !is_write(method) {
+            Some(ReadSlot::take(&self.reads, &self.device_reads, &device.id).ok_or_else(busy)?)
+        } else {
+            None
+        };
         if counted && self.pending.fetch_add(1, Ordering::SeqCst) >= MAX_PENDING {
             self.pending.fetch_sub(1, Ordering::SeqCst);
             return Err(busy());
@@ -5183,6 +5275,98 @@ mod tests {
             .unwrap();
         answering.await.unwrap();
         std::fs::remove_dir_all(host.path.parent().unwrap()).unwrap();
+    }
+
+    /// Pairs a host with two web devices that may control, and answers every request the app would get.
+    fn read_budget_host() -> MobileHost {
+        let (host, events, _phone) = paired();
+        host.set_flags_for_test(true, true);
+        for (id, fingerprint) in [("wa", "web-a"), ("wb", "web-b")] {
+            let mut row = web_row(id, fingerprint);
+            row.permission = Permission::Control;
+            host.add_device_for_test(row);
+        }
+        tokio::spawn(async move {
+            while let Ok(Event::Request(request)) = events.recv().await {
+                request.reply(Ok(Value::Null));
+            }
+        });
+        host
+    }
+
+    fn web_call(method: &str) -> Value {
+        json!({"version":VERSION,"id":"x","method":method,"params":{}})
+    }
+
+    #[tokio::test]
+    async fn a_full_read_budget_still_admits_a_write() {
+        let host = read_budget_host();
+        let held: Vec<ReadSlot> = (0..MAX_PENDING_READS)
+            .map(|i| ReadSlot::take(&host.reads, &host.device_reads, &format!("d{i}")).unwrap())
+            .collect();
+        host.pending.store(MAX_PENDING_READS, Ordering::SeqCst);
+        let failure = host
+            .handle_web("web-a", web_call("models.list"))
+            .await
+            .unwrap_err();
+        assert_eq!(failure.code.as_deref(), Some("busy"));
+        for method in [
+            "conversation.send",
+            "session.answerQuestion",
+            "session.cancel",
+            "session.resumeUsage",
+            "session.rename",
+        ] {
+            assert!(
+                host.handle_web("web-a", web_call(method)).await.is_ok(),
+                "{method}"
+            );
+        }
+        assert_eq!(host.pending.load(Ordering::SeqCst), MAX_PENDING_READS);
+        drop(held);
+        assert_eq!(host.reads.load(Ordering::SeqCst), 0);
+        assert!(host.device_reads.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn one_device_cannot_fill_the_read_budget() {
+        let host = read_budget_host();
+        let held: Vec<ReadSlot> = (0..MAX_READS_PER_DEVICE)
+            .map(|_| ReadSlot::take(&host.reads, &host.device_reads, "wa").unwrap())
+            .collect();
+        let failure = host
+            .handle_web("web-a", web_call("mono.emoji"))
+            .await
+            .unwrap_err();
+        assert_eq!(failure.code.as_deref(), Some("busy"));
+        assert!(host
+            .handle_web("web-b", web_call("mono.emoji"))
+            .await
+            .is_ok());
+        assert!(host
+            .handle_web("web-a", web_call("conversation.send"))
+            .await
+            .is_ok());
+        drop(held);
+        assert!(host
+            .handle_web("web-a", web_call("mono.emoji"))
+            .await
+            .is_ok());
+        assert_eq!(host.reads.load(Ordering::SeqCst), 0);
+        assert_eq!(host.pending.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn the_total_cap_refuses_a_write_too() {
+        let host = read_budget_host();
+        host.pending.store(MAX_PENDING, Ordering::SeqCst);
+        let failure = host
+            .handle_web("web-a", web_call("conversation.send"))
+            .await
+            .unwrap_err();
+        assert_eq!(failure.code.as_deref(), Some("busy"));
+        assert_eq!(host.pending.load(Ordering::SeqCst), MAX_PENDING);
+        assert_eq!(host.reads.load(Ordering::SeqCst), 0);
     }
 
     /// Every refusal the host words reaches a web device with its stable code,
