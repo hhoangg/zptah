@@ -1138,6 +1138,18 @@ impl Monos {
             self.app_call_ready(call, mono, window, cx);
             return;
         }
+        // The nightly check reads untrusted PR and session text, so it writes nothing at all, its
+        // own notes (soul, memory, board) included: it only reports.
+        if nightly && !matches!(autonomy::kind_of(&call.action), Some(autonomy::Kind::Read)) {
+            let reason = mono::playbook::NIGHTLY_REFUSED.to_owned();
+            let mut entry = draft(None).with(now_ms(), Outcome::Refused);
+            entry.result = Some(reason.clone());
+            if logged {
+                self.audit(entry, cx);
+            }
+            self.finish_call(call, Err(reason), cx);
+            return;
+        }
         // A call the app would refuse anyway is refused with its own reason, and never asks.
         if let Some(reason) = self.refused_before_asking(&call, cx) {
             let mut entry = draft(None).with(now_ms(), Outcome::Refused);

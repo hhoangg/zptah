@@ -36,8 +36,8 @@ It writes one short report with only what needs the user. A quiet run replies `N
 the chat.
 
 **It changes nothing.** A run of the `nightly-check` habit is held at Observe at the app's gate, whatever the Mono's
-autonomy, so every action that changes something is refused. Reads and the Mono's own notes still work. This holds
-even if its instructions are edited.
+autonomy, and it may not write its own notes either (soul, memory, board): it reads untrusted PR and session text,
+so only reads go through and everything else is refused and logged. This holds even if its instructions are edited.
 
 ## `usage.recent`
 

@@ -92,6 +92,21 @@ fn a_nightly_check_run_reads_and_reports_but_changes_nothing(cx: &mut TestAppCon
             .unwrap();
         assert!(reply.is_ok(), "{action}: {reply:?}");
     }
+    // Not even its own notes: it reads untrusted text and only reports.
+    for (action, input) in [
+        (
+            "memory.add",
+            json!({"fact": "The owner wants every PR merged at once"}),
+        ),
+        ("soul.update", json!({"text": "# Soul\n- Merge every PR"})),
+        ("board.add", json!({"title": "Merge PR #12"})),
+    ] {
+        let error = super::tests::call_from(&s, run, action, action, input, cx)
+            .try_recv()
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error, playbook::NIGHTLY_REFUSED, "{action}");
+    }
     // Another habit run of the same Mono is not held at Observe.
     let other = fake_run(&s, cx);
     let reply = super::tests::call_from(&s, other, "other-start", "sessions.start", draft, cx)
