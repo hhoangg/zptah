@@ -1622,6 +1622,9 @@ impl Conversation {
             .is_remote()
             .then(|| self.remote_state.client.clone())
             .flatten();
+        if remote_client.is_some() {
+            self.refresh_cloud_credential(cx);
+        }
         // A run of a remote device's message that did not consent to waking the workspace
         // never starts it (the flag travels with the message, see `pump_follow_ups`).
         let no_wake = self.mobile_no_wake;
