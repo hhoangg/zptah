@@ -1,0 +1,14 @@
+{
+  "did": "did:plc:abcdefghijklmnopqrstuvwx",
+  "handle": "ada.example.com",
+  "displayName": "Ada Example",
+  "description": "Writes parsers.\nOpinions are my own.",
+  "avatar": "https://cdn.bsky.app/img/avatar/plain/did:plc:abcdefghijklmnopqrstuvwx/avatar@jpeg",
+  "associated": { "lists": 1, "feedgens": 0, "starterPacks": 0, "labeler": false },
+  "labels": [],
+  "createdAt": "2024-05-02T10:00:00.000Z",
+  "indexedAt": "2026-12-10T19:41:59.347Z",
+  "followersCount": 3120,
+  "followsCount": 215,
+  "postsCount": 936
+}

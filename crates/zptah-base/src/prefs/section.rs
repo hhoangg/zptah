@@ -20,6 +20,10 @@ pub enum Section {
     Skills,
     Monos,
     Chief,
+    /// Settings > Browser > Site adapters: which structured site reads (`site_read`) run for all
+    /// Monos. A Mono's own page holds only its exceptions.
+    #[serde(rename = "site-adapters")]
+    SiteAdapters,
     /// The services that feed the Inbox (it was the Inbox page).
     Integrations,
     /// Project settings, worktrees and the archive.
@@ -104,7 +108,7 @@ impl<'de> Deserialize<'de> for Section {
 
 impl Section {
     /// Every page, in search order.
-    pub const ALL: [Section; 15] = [
+    pub const ALL: [Section; 16] = [
         Section::General,
         Section::Remote,
         Section::Devices,
@@ -119,6 +123,7 @@ impl Section {
         Section::Integrations,
         Section::Projects,
         Section::Chief,
+        Section::SiteAdapters,
         Section::Advanced,
     ];
     /// Opens a Settings page by the id a link, command or saved value carries: a page id or an
@@ -168,6 +173,7 @@ impl Section {
             Section::Skills => "skills",
             Section::Monos => "monos",
             Section::Chief => "chief",
+            Section::SiteAdapters => "site-adapters",
             Section::Integrations => "integrations",
             Section::Projects => "projects",
             Section::Advanced => "advanced",
@@ -191,6 +197,7 @@ impl Section {
             Section::Skills => "Skills",
             Section::Monos => "Monos",
             Section::Chief => "Chief",
+            Section::SiteAdapters => "Site adapters",
             Section::Integrations => "Integrations",
             Section::Projects => "Projects",
             Section::Advanced => "Advanced",
@@ -225,6 +232,9 @@ impl Section {
             Section::Monos => "The resident agent beside your tabs, and which projects have one.",
             Section::Chief => {
                 "Experimental. An assistant above your Monos that proposes commands for your sessions."
+            }
+            Section::SiteAdapters => {
+                "The reads a Mono can make in one call from common sites, for all Monos: which adapters and public channels run, their defaults and their health."
             }
             Section::Integrations => {
                 "Services that feed the Inbox: connect GitHub, GitLab, Jira and more."
@@ -265,6 +275,9 @@ impl Section {
             Section::Skills => "skill instructions prompt",
             Section::Monos => "mono resident agent mascot claim project title bar emoji library",
             Section::Chief => "chief assistant commands send propose soul memory experimental",
+            Section::SiteAdapters => {
+                "browser site read adapters structured github hacker news arxiv youtube reddit wikipedia stack overflow npm pypi crates lobsters dev.to bluesky v2ex public channel health check ardia"
+            }
             Section::Integrations => {
                 "inbox github gitlab linear jira clickup atlassian azure devops connect token integration sources"
             }
@@ -291,6 +304,7 @@ impl Section {
             Section::Skills => "sparkles",
             Section::Monos => "ghost",
             Section::Chief => "sparkles",
+            Section::SiteAdapters => "globe",
             Section::Integrations => "inbox-hi",
             Section::Projects => "folder-tree",
             Section::Advanced => "settings",

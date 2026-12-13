@@ -1,0 +1,55 @@
+{
+  "batchcomplete": true,
+  "continue": { "gsroffset": 3, "continue": "gsroffset||" },
+  "query": {
+    "pages": [
+      {
+        "pageid": 24004,
+        "ns": 0,
+        "title": "Parsing",
+        "index": 1,
+        "extract": "Parsing is the process of analysing a string of symbols according to the rules of a formal grammar. The term comes from the Latin pars, meaning part.",
+        "contentmodel": "wikitext",
+        "pagelanguage": "en",
+        "touched": "2026-12-10T16:36:24Z",
+        "lastrevid": 1300000001,
+        "length": 48210,
+        "fullurl": "https://en.wikipedia.org/wiki/Parsing",
+        "editurl": "https://en.wikipedia.org/w/index.php?title=Parsing&action=edit",
+        "canonicalurl": "https://en.wikipedia.org/wiki/Parsing",
+        "description": "Analysis of a string of symbols against a grammar"
+      },
+      {
+        "pageid": 551203,
+        "ns": 0,
+        "title": "Parser combinator",
+        "index": 3,
+        "extract": "In computer programming, a parser combinator is a higher-order function that accepts several parsers as input and returns a new parser as its output.",
+        "contentmodel": "wikitext",
+        "pagelanguage": "en",
+        "touched": "2026-12-08T07:18:24Z",
+        "lastrevid": 1300000002,
+        "length": 15883,
+        "fullurl": "https://en.wikipedia.org/wiki/Parser_combinator",
+        "editurl": "https://en.wikipedia.org/w/index.php?title=Parser_combinator&action=edit",
+        "canonicalurl": "https://en.wikipedia.org/wiki/Parser_combinator",
+        "description": "Higher-order function used in parsing"
+      },
+      {
+        "pageid": 1822007,
+        "ns": 0,
+        "title": "Recursive descent parser",
+        "index": 2,
+        "extract": "In computer science, a recursive descent parser is a kind of top-down parser built from a set of mutually recursive procedures.",
+        "contentmodel": "wikitext",
+        "pagelanguage": "en",
+        "touched": "2026-12-05T11:02:44Z",
+        "lastrevid": 1300000003,
+        "length": 30441,
+        "fullurl": "https://en.wikipedia.org/wiki/Recursive_descent_parser",
+        "editurl": "https://en.wikipedia.org/w/index.php?title=Recursive_descent_parser&action=edit",
+        "canonicalurl": "https://en.wikipedia.org/wiki/Recursive_descent_parser"
+      }
+    ]
+  }
+}

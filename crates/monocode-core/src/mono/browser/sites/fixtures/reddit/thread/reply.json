@@ -1,0 +1,100 @@
+[
+  {
+    "kind": "Listing",
+    "data": {
+      "after": null,
+      "dist": 1,
+      "children": [
+        {
+          "kind": "t3",
+          "data": {
+            "subreddit": "rust",
+            "selftext": "I wrote a small incremental parser. It reuses the parts of the tree that did not change.",
+            "title": "Announcing tinyparse 2.0, an incremental parser crate",
+            "name": "t3_1k2a3b",
+            "id": "1k2a3b",
+            "score": 412,
+            "created_utc": 1797000000.0,
+            "author": "ada_dev",
+            "num_comments": 87,
+            "permalink": "/r/rust/comments/1k2a3b/announcing_tinyparse_20_an_incremental_parser/",
+            "url": "https://www.reddit.com/r/rust/comments/1k2a3b/announcing_tinyparse_20_an_incremental_parser/"
+          }
+        }
+      ],
+      "before": null
+    }
+  },
+  {
+    "kind": "Listing",
+    "data": {
+      "after": null,
+      "dist": null,
+      "children": [
+        {
+          "kind": "t1",
+          "data": {
+            "subreddit": "rust",
+            "id": "m1a1x",
+            "name": "t1_m1a1x",
+            "author": "bob_codes",
+            "body": "Nice work. How does it compare with a full reparse on large files?",
+            "score": 57,
+            "created_utc": 1797003600.0,
+            "depth": 0,
+            "parent_id": "t3_1k2a3b",
+            "permalink": "/r/rust/comments/1k2a3b/announcing_tinyparse_20_an_incremental_parser/m1a1x/",
+            "replies": {
+              "kind": "Listing",
+              "data": {
+                "children": [
+                  {
+                    "kind": "t1",
+                    "data": {
+                      "id": "m1a2y",
+                      "author": "ada_dev",
+                      "body": "About 20x faster on a 5 MB file, numbers are in the README.",
+                      "score": 31,
+                      "created_utc": 1797005400.0,
+                      "depth": 1,
+                      "permalink": "/r/rust/comments/1k2a3b/announcing_tinyparse_20_an_incremental_parser/m1a2y/",
+                      "replies": ""
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "kind": "t1",
+          "data": {
+            "subreddit": "rust",
+            "id": "m1b3z",
+            "name": "t1_m1b3z",
+            "author": "cy_writes",
+            "body": "Is there a `no_std` build?",
+            "score": 12,
+            "created_utc": 1797010800.0,
+            "depth": 0,
+            "parent_id": "t3_1k2a3b",
+            "permalink": "/r/rust/comments/1k2a3b/announcing_tinyparse_20_an_incremental_parser/m1b3z/",
+            "replies": ""
+          }
+        },
+        {
+          "kind": "more",
+          "data": {
+            "count": 82,
+            "name": "t1_m9z9z",
+            "id": "m9z9z",
+            "parent_id": "t3_1k2a3b",
+            "depth": 0,
+            "children": ["m9z9z", "m9y8y"]
+          }
+        }
+      ],
+      "before": null
+    }
+  }
+]

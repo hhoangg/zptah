@@ -1,0 +1,11 @@
+[
+  {
+    "title": "Parsing",
+    "type": "standard",
+    "description": "Analysis of a string of symbols against a grammar",
+    "extract": "Parsing is the process of analysing a string of symbols, in natural language, computer languages or data structures, according to the rules of a formal grammar.",
+    "url": "https://en.wikipedia.org/wiki/Parsing",
+    "updated": "2026-12-09T14:47:05Z",
+    "thumbnail": "https://upload.wikimedia.org/wikipedia/commons/thumb/a/aa/Parse_tree.svg/330px-Parse_tree.svg.png"
+  }
+]

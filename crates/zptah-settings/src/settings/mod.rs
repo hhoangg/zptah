@@ -430,6 +430,8 @@ pub struct SettingsView {
     emoji_library: Option<Entity<crate::emoji_library::EmojiLibraryView>>,
     /// The Chief page, once the app has installed it.
     chief: Option<AnyView>,
+    /// The Site adapters page, once the app has installed it.
+    site_adapters: Option<AnyView>,
     _subscriptions: Vec<Subscription>,
 }
 impl EventEmitter<SettingsEvent> for SettingsView {}
@@ -603,6 +605,7 @@ impl SettingsView {
             import: pages::ImportState::default(),
             emoji_library,
             chief: None,
+            site_adapters: None,
             _subscriptions: subscriptions,
         };
         this.refresh_import();
@@ -875,6 +878,11 @@ impl SettingsView {
     /// Installs the Chief's page, which the Monos manager draws and changes.
     pub fn set_chief_settings(&mut self, view: AnyView, cx: &mut Context<Self>) {
         self.chief = Some(view);
+        cx.notify();
+    }
+    /// Installs the Site adapters page, which the Monos manager draws and changes.
+    pub fn set_site_adapters(&mut self, view: AnyView, cx: &mut Context<Self>) {
+        self.site_adapters = Some(view);
         cx.notify();
     }
     /// Settings > Monos > Emoji: the Monos page, scrolled to the emoji library.

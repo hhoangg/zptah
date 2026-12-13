@@ -1,0 +1,4 @@
+{
+  "channel": "public",
+  "url": "https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=parser&gsrlimit=10&prop=extracts%7Cinfo%7Cdescription&exintro=1&explaintext=1&exsentences=2&exlimit=max&inprop=url&format=json&formatversion=2"
+}

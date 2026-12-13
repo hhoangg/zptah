@@ -1,0 +1,4 @@
+{
+  "channel": "public",
+  "url": "https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile?actor=ada.example.com"
+}

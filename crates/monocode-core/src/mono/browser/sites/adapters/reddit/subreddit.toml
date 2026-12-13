@@ -1,0 +1,53 @@
+schema = 1
+command = "reddit.subreddit"
+version = "1.0.0"
+summary = "Posts of a subreddit: title, author, score, comments and link"
+origins = ["www.reddit.com"]
+login = "none"
+channel = ["public"]
+required = ["id", "title"]
+
+[limit]
+default = 25
+max = 100
+
+[args.name]
+type = "string"
+pattern = '[A-Za-z0-9_]{2,21}'
+description = "The subreddit name without r/, such as rust"
+
+[args.sort]
+type = "string"
+pattern = 'hot|new|top|rising|controversial'
+default = "hot"
+description = "hot, new, top, rising or controversial"
+
+[args.time]
+type = "string"
+pattern = 'hour|day|week|month|year|all'
+default = "all"
+description = "The period for top and controversial: hour, day, week, month, year or all"
+
+[public]
+kind = "http"
+url = "https://www.reddit.com/r/{name}/{sort}.json?limit={limit}&raw_json=1&t={time}"
+select = "$.data.children[*]"
+map = { id = "$.data.id", title = "$.data.title", author = "$.data.author", subreddit = "$.data.subreddit", score = "$.data.score", comments = "$.data.num_comments", created_utc = "$.data.created_utc", url = "$.data.permalink", link = "$.data.url", flair = "$.data.link_flair_text", nsfw = "$.data.over_18" }
+
+[fields]
+id = "string"
+title = "string"
+author = "string"
+subreddit = "string"
+score = "int"
+comments = "int"
+created_utc = "int"
+url = "url"
+link = "url"
+flair = "string"
+nsfw = "bool"
+
+[check]
+args = { name = "rust" }
+min_count = 3
+required = ["id", "title", "score"]

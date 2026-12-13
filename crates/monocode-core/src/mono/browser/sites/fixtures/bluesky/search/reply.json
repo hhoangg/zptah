@@ -1,0 +1,39 @@
+{
+  "cursor": "3",
+  "hitsTotal": 1200,
+  "posts": [
+    {
+      "uri": "at://did:plc:abcdefghijklmnopqrstuvwx/app.bsky.feed.post/3aaaaaaaaaaa2",
+      "cid": "bafyreiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "author": { "did": "did:plc:abcdefghijklmnopqrstuvwx", "handle": "ada.example.com", "displayName": "Ada Example" },
+      "record": { "$type": "app.bsky.feed.post", "text": "tinyparse 2.0 is out. Incremental parsing, 20x faster on big files.", "createdAt": "2026-12-11T08:00:00.000Z", "langs": ["en"] },
+      "replyCount": 4,
+      "repostCount": 12,
+      "likeCount": 140,
+      "quoteCount": 2,
+      "indexedAt": "2026-12-11T08:00:01.000Z"
+    },
+    {
+      "uri": "at://did:plc:bcdefghijklmnopqrstuvwxy/app.bsky.feed.post/3bbbbbbbbbbbb2",
+      "cid": "bafyreibbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "author": { "did": "did:plc:bcdefghijklmnopqrstuvwxy", "handle": "bob.example.com" },
+      "record": { "$type": "app.bsky.feed.post", "text": "Anyone using Rust for a language server?", "createdAt": "2026-12-10T21:30:00.000Z" },
+      "replyCount": 9,
+      "repostCount": 1,
+      "likeCount": 33,
+      "quoteCount": 0,
+      "indexedAt": "2026-12-10T21:30:02.000Z"
+    },
+    {
+      "uri": "at://did:plc:cdefghijklmnopqrstuvwxyz/app.bsky.feed.post/3cccccccccccc2",
+      "cid": "bafyreicccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "author": { "did": "did:plc:cdefghijklmnopqrstuvwxyz", "handle": "cy.example.com", "displayName": "Cy" },
+      "record": { "$type": "app.bsky.feed.post", "text": "Borrow checker finally clicked today.", "createdAt": "2026-12-09T18:45:00.000Z", "langs": ["en"] },
+      "replyCount": 0,
+      "repostCount": 0,
+      "likeCount": 8,
+      "quoteCount": 0,
+      "indexedAt": "2026-12-09T18:45:01.000Z"
+    }
+  ]
+}

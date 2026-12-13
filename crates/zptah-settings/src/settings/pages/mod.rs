@@ -63,8 +63,8 @@ impl SettingsView {
             Section::Mcp => self.mcp_page(cx),
             Section::Skills => self.skills_page(cx),
             // These pages are drawn by zptah-monos and registered with `SettingsPages`. The Agent
-            // Dock is a card of the Monos page.
-            Section::Monos | Section::Chief => self.registered_page(cx),
+            // Dock is a card of the Monos page, and Site adapters is the page of Browser.
+            Section::Monos | Section::Chief | Section::SiteAdapters => self.registered_page(cx),
             Section::Integrations => self.integrations_page(cx),
             // Settings > Projects holds project settings, worktrees and the archive.
             Section::Projects => self.projects_page(cx),
