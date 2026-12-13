@@ -341,6 +341,11 @@ pub const HARD_RULES: [HardRule; 6] = [
     NO_WIDENING,
 ];
 
+/// The hard rule with this id (`HardRule::id`), as the audit trail records it.
+pub fn rule_by_id(id: &str) -> Option<&'static HardRule> {
+    HARD_RULES.iter().find(|rule| rule.id == id)
+}
+
 fn merge_pattern() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {

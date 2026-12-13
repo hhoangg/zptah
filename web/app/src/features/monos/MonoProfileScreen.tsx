@@ -162,6 +162,17 @@ function Overview({ desktopId, monoId, name, profile }: { desktopId: string; mon
           <span className="text-meta text-muted-text">Work it tracks, apart from Today</span>
           <Icon name="chevronRight" size={16} />
         </Link>
+        <Link
+          to="/d/$desktopId/monos/$monoId/profile/log"
+          params={{ desktopId, monoId }}
+          className="flex min-h-12 items-center gap-3 rounded-card bg-surface px-3 hover:bg-selection"
+          data-testid="mono-action-log-link"
+        >
+          <Icon name="list" size={18} />
+          <span className="min-w-0 flex-1 truncate text-row">Action log</span>
+          <span className="text-meta text-muted-text">What it changed and who approved it</span>
+          <Icon name="chevronRight" size={16} />
+        </Link>
       </section>
 
       <Group title="Contributions">

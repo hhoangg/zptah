@@ -105,7 +105,7 @@ pub fn answer(mono_id: &str, card_id: &str, decision: &str) -> Result<(), Refuse
     if answer != UserAnswer::Deny && !answerable_remotely(&card) {
         return Err(Refused::OnTheComputer);
     }
-    if queue.answer(card_id, answer) {
+    if queue.answer_from(card_id, answer, super::approval::Answerer::Device) {
         Ok(())
     } else {
         Err(Refused::NotFound)

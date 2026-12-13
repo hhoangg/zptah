@@ -154,6 +154,15 @@ const fixtures: Record<MethodName, { params: unknown; result: unknown }> = {
   "mono.profile": { params: { monoId: "m1" }, result: { id: "m1" } },
   "mono.file": { params: { monoId: "m1", file: "soul" }, result: { text: "soul", hash: "abc" } },
   "mono.board": { params: { monoId: "m1" }, result: { items: [], open: 0, closed: 0 } },
+  "mono.actionLog": {
+    params: { monoId: "m1", outcome: "refused" },
+    result: {
+      entries: [{ seq: 1, at: 1, action: "terminals.send", class: "terminals", classLabel: "Terminals", level: "observe", levelLabel: "Observe", outcome: "refused", outcomeLabel: "Refused", what: "type into a terminal" }],
+      more: false,
+      classes: [{ id: "terminals", label: "Terminals" }],
+      outcomes: [{ id: "refused", label: "Refused" }],
+    },
+  },
   "mono.boardUpdate": {
     params: { monoId: "m1", id: "t1", action: "priority", priority: "high" },
     result: {
@@ -886,6 +895,22 @@ describe("chief.machines", () => {
   });
   it("takes no parameters", () => {
     expect(METHODS["chief.machines"].params.safeParse({}).success).toBe(true);
+  });
+});
+
+describe("mono.actionLog", () => {
+  it("is a read on the app transport", () => {
+    expect(METHODS["mono.actionLog"].class).toBe("read");
+    expect(METHODS["mono.actionLog"].transport).toBe("app");
+  });
+
+  it("takes only known outcomes and a bounded page", () => {
+    const params = METHODS["mono.actionLog"].params;
+    expect(params.safeParse({ monoId: "m1", class: "sessions", outcome: "done", before: 9, limit: 200 }).success).toBe(true);
+    expect(params.safeParse({ monoId: "m1", outcome: "approved" }).success).toBe(false);
+    expect(params.safeParse({ monoId: "m1", limit: 201 }).success).toBe(false);
+    expect(params.safeParse({ monoId: "m1", before: 0 }).success).toBe(false);
+    expect(params.safeParse({ class: "sessions" }).success).toBe(false);
   });
 });
 

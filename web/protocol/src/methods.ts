@@ -671,6 +671,41 @@ export const MonoBoardSchema = z.looseObject({
 });
 export type MonoBoardItem = z.infer<typeof MonoBoardItemSchema>;
 
+// A Mono's audit trail (`mono.actionLog`): every action of the Mono that changed something, newest first, with what,
+// why, based on what, the autonomy level and who approved it and when. Rows are append-only on the desktop and masked
+// there (no secrets); the device only reads them.
+export const MONO_ACTION_OUTCOMES = ["done", "failed", "refused", "waiting", "declined", "expired"] as const;
+export const MonoActionOutcomeSchema = z.enum(MONO_ACTION_OUTCOMES);
+export const MonoActionEntrySchema = z.looseObject({
+  seq: z.number().int(),
+  at: z.number(),
+  action: z.string(),
+  class: z.string(),
+  classLabel: z.string(),
+  level: MonoAutonomyLevelSchema,
+  levelLabel: z.string(),
+  outcome: MonoActionOutcomeSchema,
+  outcomeLabel: z.string(),
+  approver: z.enum(["autonomy", "computer", "device", "chief"]).optional(),
+  approverLabel: z.string().optional(),
+  approvedAt: z.number().optional(),
+  what: z.string(),
+  why: z.string().optional(),
+  basedOn: z.string().optional(),
+  task: z.string().optional(),
+  rule: z.string().optional(),
+  ruleTitle: z.string().optional(),
+  result: z.string().optional(),
+});
+const MonoActionChoiceSchema = z.looseObject({ id: z.string(), label: z.string() });
+export const MonoActionLogSchema = z.looseObject({
+  entries: z.array(MonoActionEntrySchema),
+  more: z.boolean(),
+  classes: z.array(MonoActionChoiceSchema),
+  outcomes: z.array(MonoActionChoiceSchema),
+});
+export type MonoActionEntry = z.infer<typeof MonoActionEntrySchema>;
+
 export const METHODS = {
   // The `/` menu (capability `slashCommands`)
   "commands.list": method({
@@ -1153,6 +1188,19 @@ export const METHODS = {
       body: z.string().max(2000).optional(),
     }),
     result: MonoBoardSchema,
+  }),
+  // A selected Mono's audit trail, read only (see MonoActionLogSchema).
+  "mono.actionLog": method({
+    class: "read",
+    transport: "app",
+    params: z.object({
+      monoId: z.string().min(1).max(256),
+      class: z.string().min(1).max(32).optional(),
+      outcome: MonoActionOutcomeSchema.optional(),
+      before: z.number().int().positive().optional(),
+      limit: z.number().int().positive().max(200).optional(),
+    }),
+    result: MonoActionLogSchema,
   }),
   "mono.create": method({ class: "control", transport: "app", params: Empty, result: z.looseObject({ monoId: z.string() }) }),
   "mono.update": method({

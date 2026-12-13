@@ -492,6 +492,7 @@ pub const METHODS: &[Entry] = &[
     // reprioritizing, deleting an item or leaving the Mono a note is Control, as the user.
     app("mono.board", Class::Read),
     app("mono.boardUpdate", Class::Control),
+    app("mono.actionLog", Class::Read),
     app("mono.emoji", Class::Read),
     app("mono.saveFile", Class::Denied),
     // A Mono's open browser approval cards (`mono::browser::trust::remote`). Listing is a read;

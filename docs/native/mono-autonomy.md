@@ -68,3 +68,26 @@ before the action reads its input; it is used for the card and the audit trail.
   by the app (`Autonomy::only_lowers`). Raising is done on the computer.
 - The Mono's context carries an `<autonomy>` block with its levels, task categories and the hard rules. It changes
   only when the settings do, so the prompt cache is kept.
+
+## Audit trail
+
+Every app action of a Mono that changes something writes rows to the Mono's action log
+(`crates/monocode-core/src/mono/action_log.rs`, table `mono_actions_log`). Reads are not logged; the Mono's own state
+(memory, board, checkpoint) is, under "Its own notes".
+
+- A row says what was done (the action in words and its target), why and based on what (the call's `intent`), the
+  task category, the autonomy level it ran at, the hard rule that made it ask, the approval card, a short result, and
+  who let it run and when: no approval needed (its level allowed it), the owner on the computer, the owner on a paired
+  device, or the owner on a Chief card.
+- Outcomes: done, failed, refused (Observe, or no card could be shown), waiting for you (a card opened), declined,
+  no answer (the card timed out or was withdrawn). A card writes its waiting row when it opens and a second row when
+  it ends, so nothing waits in memory for an answer.
+- Append-only: the table's triggers abort every UPDATE and DELETE, so the app cannot change or remove a row. A row is
+  written off the UI thread and never blocks or fails the action; a read-only store drops it.
+- No secrets: every text is masked with the terminal-output redaction (vendor tokens, private keys, `password=...`)
+  and clipped before it is written.
+- Desktop: the Mono panel's "Action log" tab, filtered by class and outcome, newest first, with "Show older".
+- PWA: the Mono's profile > Action log (`mono.actionLog`, a read for any device whose selection holds the Mono),
+  filtered by class and outcome.
+
+Browser actions keep their own trail (Settings > Browser), which this log does not repeat.

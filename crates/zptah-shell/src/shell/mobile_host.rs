@@ -1502,6 +1502,7 @@ impl Shell {
             }
             "mono.file" | "mono.saveFile" => self.mobile_mono_file(request, cx),
             "mono.board" | "mono.boardUpdate" => self.mobile_mono_board(request, cx),
+            "mono.actionLog" => self.mobile_mono_action_log(request, cx),
             "chief.profile" | "chief.proposals" | "chief.machines" => {
                 self.mobile_chief_read(request, cx)
             }
@@ -4268,6 +4269,21 @@ impl Shell {
         cx.spawn(async move |_, _| request.reply(work.await.map_err(Failure::from)))
             .detach();
     }
+    /// `mono.actionLog`: a selected Mono's audit trail, read only, filtered by class and outcome.
+    fn mobile_mono_action_log(&mut self, request: Request, cx: &mut Context<Self>) {
+        let id = string(&request.params, "monoId").unwrap_or_default();
+        if !in_selection(&request.device.monos, &id) {
+            return request.reply(Err(not_selected()));
+        }
+        let Some(monos) = self.monos.clone() else {
+            return request.reply(Err("Mono is no longer available".into()));
+        };
+        let work = monos.update(cx, |monos, cx| {
+            monos.mobile_action_log(&id, &request.params, cx)
+        });
+        cx.spawn(async move |_, _| request.reply(work.await.map_err(Failure::from)))
+            .detach();
+    }
     fn mobile_mono_file(&mut self, request: Request, cx: &mut Context<Self>) {
         let id = string(&request.params, "monoId").unwrap_or_default();
         if !in_selection(&request.device.monos, &id) {
@@ -5653,6 +5669,7 @@ mod tests {
                     "mono.profile",
                     "mono.board",
                     "mono.boardUpdate",
+                    "mono.actionLog",
                     "mono.update",
                     "mono.delete",
                     "mono.reset",

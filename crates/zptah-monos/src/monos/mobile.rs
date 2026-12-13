@@ -517,6 +517,29 @@ impl Monos {
         })
     }
 
+    /// `mono.actionLog`: the Mono's audit trail, newest first, filtered by `{class?, outcome?,
+    /// before?, limit?}`, read off the UI thread. Nothing can change a row from here.
+    pub fn mobile_action_log(
+        &mut self,
+        id: &str,
+        params: &Value,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<Result<Value, String>> {
+        if self.roster.get(id).is_none() {
+            return gpui::Task::ready(Err("Mono is no longer available".into()));
+        }
+        let filter = match mono::action_log::Filter::from_params(params) {
+            Ok(filter) => filter,
+            Err(error) => return gpui::Task::ready(Err(error)),
+        };
+        let store = self.store.clone();
+        let target = id.to_owned();
+        cx.background_executor().spawn(async move {
+            let entries = locked(&store)?.mono_actions(&target, &filter)?;
+            Ok(mono::action_log::page_json(&entries, filter.limit))
+        })
+    }
+
     /// The soul or memory whole, as the phone's editor opens it, or saved over
     /// the text it opened: a save whose `expectedHash` no longer matches is
     /// refused, so the phone never overwrites what the Mono wrote meanwhile.

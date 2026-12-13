@@ -165,6 +165,64 @@ export const CHIEF_FIXTURE_RELAY_TEXT = "Run the parser tests and report";
 /** The conversations of Monos and of the Chief are not coding sessions: they stay out of the session lists. */
 /** What the mock answers for a Mono's browser settings: off, one known profile, raising not allowed. */
 /** A small task board: one item waiting for the user, one waiting on CI, one closed. */
+// A Mono's audit trail: an act that ran on its own, one approved on a paired device, one refused at Observe.
+const mockMonoActionLog = () => {
+  const at = 1_783_684_800_000;
+  const choice = (id: string, label: string) => ({ id, label });
+  return {
+    entries: [
+      {
+        seq: 3,
+        at,
+        action: "terminals.send",
+        class: "terminals",
+        classLabel: "Terminals",
+        level: "observe",
+        levelLabel: "Observe",
+        outcome: "refused",
+        outcomeLabel: "Refused",
+        what: "type into a terminal: npm test",
+        result: "Autonomy: Terminals are set to Observe for this Mono.",
+      },
+      {
+        seq: 2,
+        at: at - 60_000,
+        action: "habits.add",
+        class: "habits",
+        classLabel: "Habits",
+        level: "propose",
+        levelLabel: "Propose",
+        outcome: "done",
+        outcomeLabel: "Done",
+        approver: "device",
+        approverLabel: "You, on a paired device",
+        approvedAt: at - 30_000,
+        what: "run habits.add: Morning digest",
+        why: "You asked for a daily summary",
+        basedOn: "Your message this morning",
+      },
+      {
+        seq: 1,
+        at: at - 120_000,
+        action: "sessions.send",
+        class: "sessions",
+        classLabel: "Coding sessions",
+        level: "act",
+        levelLabel: "Act",
+        outcome: "done",
+        outcomeLabel: "Done",
+        approver: "autonomy",
+        approverLabel: "No approval needed",
+        what: "send a message to session 12: Fix the lint error",
+        task: "review fixes",
+      },
+    ],
+    more: false,
+    classes: [choice("sessions", "Coding sessions"), choice("terminals", "Terminals"), choice("habits", "Habits"), choice("own", "Its own notes")],
+    outcomes: [choice("done", "Done"), choice("failed", "Failed"), choice("refused", "Refused"), choice("waiting", "Waiting for you"), choice("declined", "Declined"), choice("expired", "No answer")],
+  };
+};
+
 const mockMonoBoard = () => {
   const at = 1_783_684_800_000;
   return {
@@ -1479,6 +1537,7 @@ export const FIXTURE_HANDLERS: { [M in MethodName]: HandlerOf<M> } = {
     return { hash: p.hash, mime: "image/png", encoding: "base64", data: MONO_EMOJI_PNG_BASE64 };
   },
   "mono.file": (p) => ({ text: `Example ${p.file} text.`, hash: "example-hash-0001" }),
+  "mono.actionLog": () => mockMonoActionLog(),
   "mono.board": () => mockMonoBoard(),
   "mono.boardUpdate": () => mockMonoBoard(),
   "mono.create": () => ({ monoId: "mono-created" }),

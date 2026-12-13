@@ -248,3 +248,109 @@ fn the_settings_page_sets_levels_and_lists_the_hard_rules(cx: &mut TestAppContex
     assert_eq!(autonomy.class_level(Class::Terminals), Level::Observe);
     assert_eq!(autonomy.class_level(Class::Sessions), Level::Propose);
 }
+
+fn log_rows(s: &Setup) -> Vec<monocode_core::mono::action_log::Entry> {
+    let filter = monocode_core::mono::action_log::Filter {
+        limit: 50,
+        ..Default::default()
+    };
+    locked(&s.store)
+        .unwrap()
+        .mono_actions(&s.id, &filter)
+        .unwrap()
+}
+
+#[gpui::test]
+fn the_action_log_records_what_why_and_who_approved_and_the_tab_filters_it(
+    cx: &mut TestAppContext,
+) {
+    use monocode_core::mono::action_log::{Approver, Outcome};
+    let s = setup(cx);
+    cx.executor().allow_parking();
+    set(&s, cx, |a| {
+        a.classes.insert(Class::Habits, Level::Propose);
+    });
+    let mut input = habit();
+    input["intent"] = json!({"why":"a digest each morning","basedOn":"the user's message"});
+    let reply = call(&s, "log-add", "habits.add", input, cx)
+        .try_recv()
+        .unwrap()
+        .unwrap();
+    let card = reply["approvalId"].as_str().unwrap().to_owned();
+    let queue = approval::queue_for(&s.id);
+    wait_for(cx, |_| queue.pending().iter().any(|c| c.id == card));
+    // Answered from a paired device: the row says so.
+    assert!(queue.answer_from(&card, UserAnswer::AllowOnce, approval::Answerer::Device));
+    wait_for(cx, |_| {
+        log_rows(&s)
+            .iter()
+            .any(|e| e.outcome == Outcome::Done && e.action == "habits.add")
+    });
+    let rows = log_rows(&s);
+    let done = rows.iter().find(|e| e.outcome == Outcome::Done).unwrap();
+    assert_eq!(done.approver, Some(Approver::Device));
+    assert!(done.approved_at.is_some());
+    assert_eq!(done.level, Level::Propose);
+    assert_eq!(done.why.as_deref(), Some("a digest each morning"));
+    assert_eq!(done.based_on.as_deref(), Some("the user's message"));
+    assert_eq!(done.card.as_deref(), Some(card.as_str()));
+    assert!(
+        rows.iter()
+            .any(|e| e.outcome == Outcome::Waiting && e.card.as_deref() == Some(card.as_str())),
+        "the open card is a row of its own"
+    );
+
+    // Observe refuses and the refusal is a row; a read is not.
+    set(&s, cx, |a| {
+        a.classes.clear();
+        a.level = Level::Observe;
+    });
+    assert!(
+        call(&s, "log-refused", "habits.add", habit(), cx)
+            .try_recv()
+            .unwrap()
+            .is_err()
+    );
+    assert!(
+        call(&s, "log-read", "habits.list", json!({}), cx)
+            .try_recv()
+            .unwrap()
+            .is_ok()
+    );
+    wait_for(cx, |_| {
+        log_rows(&s).iter().any(|e| e.outcome == Outcome::Refused)
+    });
+    let rows = log_rows(&s);
+    assert!(rows.iter().all(|e| e.action != "habits.list"));
+    let refused = rows.iter().find(|e| e.outcome == Outcome::Refused).unwrap();
+    assert_eq!(refused.level, Level::Observe);
+    let done_seq = rows
+        .iter()
+        .find(|e| e.outcome == Outcome::Done)
+        .unwrap()
+        .seq;
+
+    // The Action log tab shows both and filters by outcome.
+    s.window
+        .update(cx, |_, _, cx| {
+            s.manager.update(cx, |m, cx| {
+                m.settings = None;
+                cx.notify();
+            })
+        })
+        .unwrap();
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let mut visual = VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    click(&mut visual, "mono-overview-Log");
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    let row = |seq: i64| Box::leak(format!("mono-action-{seq}").into_boxed_str()) as &'static str;
+    assert!(visual.debug_bounds(row(done_seq)).is_some());
+    assert!(visual.debug_bounds(row(refused.seq)).is_some());
+    click(&mut visual, "action-log-outcome-3");
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds(row(refused.seq)).is_some());
+    assert!(visual.debug_bounds(row(done_seq)).is_none());
+}

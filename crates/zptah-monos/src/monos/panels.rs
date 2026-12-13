@@ -13,6 +13,8 @@ pub enum OverviewTab {
     Overview,
     /// The Mono's task board ("Mono tasks"), next to the Overview that holds Today.
     Board,
+    /// The Mono's audit trail ("Action log", `mono::action_log`).
+    Log,
     Sessions,
     Habits,
     Documents,
@@ -91,6 +93,7 @@ pub(super) fn chips<T: Copy + PartialEq + 'static, const N: usize>(
 ) -> AnyElement {
     div()
         .flex()
+        .flex_wrap()
         .gap_1()
         .children(choices.into_iter().map(|(choice, key, label)| {
             let selected = current == choice;
@@ -1047,6 +1050,7 @@ impl Monos {
                 "file-diff",
                 self.project_changes.count(&mono.id),
             ),
+            (OverviewTab::Log, "Action log", "shield", 0),
         ];
         div()
             .id("mono-overview-tabs")
@@ -1075,6 +1079,7 @@ impl Monos {
                     OverviewTab::Documents => "mono-overview-Documents",
                     OverviewTab::Habits => "mono-overview-Habits",
                     OverviewTab::Changes => "mono-overview-Changes",
+                    OverviewTab::Log => "mono-overview-Log",
                     OverviewTab::Activity => unreachable!(),
                 };
                 crate::project_tabs::tab_button(
@@ -1143,6 +1148,7 @@ impl Monos {
             OverviewTab::Habits => self.habits_list(mono, cx),
             OverviewTab::Documents => self.document_list(mono, cx),
             OverviewTab::Changes => self.changes_list(mono, cx),
+            OverviewTab::Log => self.action_log_page(mono, cx),
             OverviewTab::Activity => self.activity_view(mono, cx),
         };
         div()
