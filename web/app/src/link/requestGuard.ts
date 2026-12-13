@@ -4,7 +4,11 @@
 // - stable answers (models, commands, emoji, profile) are cached for a TTL, and dropped on reconnect and after a
 //   write of the same family;
 // - at most `maxConcurrent` guarded reads are on the wire (the per-Mono fan-out waits its turn);
-// - after a `busy` answer, guarded reads fail locally with the same `busy` until `retryAfter` has passed.
+// - after a `busy` answer, guarded reads fail locally with the same `busy` until `retryAfter` has passed
+//   (a `fresh` read, the user's own Refresh, is sent anyway).
+// Only real writes (a method whose class in the protocol table is not `read`) invalidate; a read the guard does not
+// cover (conversation.read, project.files, ...) never clears a cache.
+import { METHODS } from "@monoptah/protocol";
 import { LinkRequestError, type RequestOptions } from "./session.ts";
 
 type Send = (method: string, params: unknown, options: RequestOptions) => Promise<unknown>;
@@ -18,6 +22,12 @@ export const GUARDED_READS: Readonly<Record<string, number>> = {
   "mono.profile": 0,
   "mono.browserApprovals": 0,
 };
+
+/** Reads that must not wait behind the others in the queue: the approval poll answers a person waiting for a card. They are still deduped. */
+const PRIORITY_READS: ReadonlySet<string> = new Set(["mono.browserApprovals"]);
+
+/** Cached answers kept per method (least recently used leave first), so 24 h of emoji cannot grow without bound. */
+export const MAX_CACHE_ENTRIES_PER_METHOD = 500;
 
 /** A write whose method starts with `writes` drops the cached reads whose method starts with any of `drops`. */
 const INVALIDATED_BY: ReadonlyArray<{ writes: string; drops: readonly string[] }> = [
@@ -46,11 +56,33 @@ export interface RequestGuardOptions {
 }
 
 interface Shared {
+  method: string;
   promise: Promise<unknown>;
   /** Callers still waiting for this read. */
   refs: number;
   /** Set while the read waits for a slot: drops it from the queue. */
   cancelQueued: (() => void) | null;
+  /** Aborted when the last caller leaves, so the transport stops waiting and the slot comes back. */
+  controller: AbortController;
+  /** False once a write that can change this answer was sent or finished: the answer is still returned, never cached. */
+  cacheable: boolean;
+  /** A `fresh` caller wants this read: it is sent even while the method cools down after a `busy`. */
+  fresh: boolean;
+}
+
+interface CacheEntry {
+  value: unknown;
+  expires: number;
+}
+
+/** Whether a call changes something on the desktop. A method the protocol table does not know counts as a write. */
+function isWrite(method: string, params: unknown): boolean {
+  if (!Object.hasOwn(METHODS, method)) return true;
+  const { class: kind } = METHODS[method as keyof typeof METHODS];
+  if (kind === "read" || kind === "unsupportedWeb") return false;
+  // `accounts.usage` is a poll until it carries `refresh: true` (the user's own Refresh).
+  if (method === "accounts.usage") return (params as { refresh?: unknown } | null)?.refresh === true;
+  return true;
 }
 
 export class RequestGuard {
@@ -58,7 +90,8 @@ export class RequestGuard {
   readonly #now: () => number;
   readonly #max: number;
   readonly #inflight = new Map<string, Shared>();
-  readonly #cache = new Map<string, { value: unknown; expires: number }>();
+  /** Per method, in least recently used order. */
+  readonly #cache = new Map<string, Map<string, CacheEntry>>();
   readonly #queue: Array<() => void> = [];
   #active = 0;
   /** Per method: a `busy` on one read method does not block the others. */
@@ -72,10 +105,18 @@ export class RequestGuard {
     this.#max = options.maxConcurrent ?? MAX_CONCURRENT_GUARDED_READS;
   }
 
+  /** Cached answers held now (for tests and diagnostics). */
+  get cacheSize(): number {
+    let size = 0;
+    for (const bucket of this.#cache.values()) size += bucket.size;
+    return size;
+  }
+
   /** Drops every cached answer (reconnect, revoke). In-flight reads finish but are not cached. */
   clear(): void {
     this.#epoch += 1;
     this.#cache.clear();
+    for (const shared of this.#inflight.values()) shared.cacheable = false;
     this.#inflight.clear();
     this.#busy.clear();
   }
@@ -85,26 +126,60 @@ export class RequestGuard {
     if (ttl === undefined) return this.#write(method, params, options);
     const key = `${method}\u0000${stableStringify(params)}`;
     // `fresh`: a refetch or invalidate of a query that already has data must see the desktop, not the cache.
-    const cached = options.fresh ? undefined : this.#cache.get(key);
-    if (cached) {
-      if (cached.expires > this.#now()) return Promise.resolve(cached.value);
-      this.#cache.delete(key);
+    const fresh = options.fresh === true;
+    if (!fresh) {
+      const cached = this.#cacheGet(method, key);
+      if (cached !== undefined) return Promise.resolve(cached.value);
     }
     let shared = this.#inflight.get(key);
     if (!shared) {
-      const cooling = this.#cooldown(method);
-      if (cooling) return Promise.reject(cooling);
-      const created: Shared = { promise: Promise.resolve(), refs: 0, cancelQueued: null };
+      if (!fresh) {
+        const cooling = this.#cooldown(method);
+        if (cooling) return Promise.reject(cooling);
+      }
+      const created: Shared = { method, promise: Promise.resolve(), refs: 0, cancelQueued: null, controller: new AbortController(), cacheable: true, fresh };
       created.promise = this.#run(key, method, params, ttl, created);
       shared = created;
       this.#inflight.set(key, created);
+    } else if (fresh) {
+      shared.fresh = true;
     }
     shared.refs += 1;
     const entry = shared;
     return withAbort(entry.promise, options.signal, () => {
       entry.refs -= 1;
-      if (entry.refs === 0) entry.cancelQueued?.();
+      if (entry.refs > 0) return;
+      // Nobody waits any more: leave the table now so the next request starts a new read instead of joining this one.
+      if (this.#inflight.get(key) === entry) this.#inflight.delete(key);
+      entry.cancelQueued?.();
+      entry.controller.abort();
     });
+  }
+
+  #cacheGet(method: string, key: string): CacheEntry | undefined {
+    const bucket = this.#cache.get(method);
+    const entry = bucket?.get(key);
+    if (!bucket || !entry) return undefined;
+    bucket.delete(key);
+    if (entry.expires <= this.#now()) return undefined;
+    bucket.set(key, entry);
+    return entry;
+  }
+
+  #cacheSet(method: string, key: string, value: unknown, ttl: number): void {
+    let bucket = this.#cache.get(method);
+    if (!bucket) {
+      bucket = new Map();
+      this.#cache.set(method, bucket);
+    }
+    const now = this.#now();
+    for (const [other, entry] of bucket) if (entry.expires <= now) bucket.delete(other);
+    bucket.delete(key);
+    bucket.set(key, { value, expires: now + ttl });
+    for (const oldest of bucket.keys()) {
+      if (bucket.size <= MAX_CACHE_ENTRIES_PER_METHOD) break;
+      bucket.delete(oldest);
+    }
   }
 
   #cooldown(method: string): LinkRequestError | null {
@@ -118,46 +193,68 @@ export class RequestGuard {
     return new LinkRequestError(busy.error.message, "busy", Math.max(1, Math.ceil(left / 1000)));
   }
 
-  async #write(method: string, params: unknown, options: RequestOptions): Promise<unknown> {
-    const result = await this.#send(method, params, options);
+  /** Drops the cached reads a write of `method` can change, and keeps the reads already in flight from caching or being joined. */
+  #invalidate(method: string): void {
     for (const rule of INVALIDATED_BY) {
       if (!method.startsWith(rule.writes)) continue;
-      for (const key of [...this.#cache.keys()]) {
-        if (rule.drops.some((prefix) => key.startsWith(prefix))) this.#cache.delete(key);
+      for (const prefix of rule.drops) {
+        for (const name of [...this.#cache.keys()]) if (name.startsWith(prefix)) this.#cache.delete(name);
+        for (const [key, shared] of [...this.#inflight]) {
+          if (!shared.method.startsWith(prefix)) continue;
+          shared.cacheable = false;
+          this.#inflight.delete(key);
+        }
       }
     }
-    return result;
+  }
+
+  async #write(method: string, params: unknown, options: RequestOptions): Promise<unknown> {
+    // Only a real write invalidates. Invalidate when it is sent (reads in flight started before it) and when it ends
+    // (reads started while it ran may have seen the old state), also when it fails: it may have been applied.
+    const changes = isWrite(method, params);
+    if (changes) this.#invalidate(method);
+    try {
+      return await this.#send(method, params, options);
+    } finally {
+      if (changes) this.#invalidate(method);
+    }
   }
 
   async #run(key: string, method: string, params: unknown, ttl: number, shared: Shared): Promise<unknown> {
     const epoch = this.#epoch;
-    try {
-      await this.#acquire(shared);
-    } catch (error) {
-      this.#drop(key, epoch, shared);
-      throw error;
+    const queued = !PRIORITY_READS.has(method);
+    if (queued) {
+      try {
+        await this.#acquire(shared);
+      } catch (error) {
+        this.#drop(key, shared);
+        throw error;
+      }
     }
     try {
+      if (shared.controller.signal.aborted) throw new LinkRequestError("The request was aborted", "aborted");
       // The cooldown may have started while this read waited in the queue.
-      const cooling = this.#cooldown(method);
+      const cooling = shared.fresh ? null : this.#cooldown(method);
       if (cooling) throw cooling;
-      const value = await this.#send(method, params, {});
-      if (ttl > 0 && epoch === this.#epoch) this.#cache.set(key, { value, expires: this.#now() + ttl });
+      const value = await this.#send(method, params, { signal: shared.controller.signal });
+      // The user's Refresh got through: the desktop is not busy for this method any more.
+      if (shared.fresh && epoch === this.#epoch) this.#busy.delete(method);
+      if (ttl > 0 && epoch === this.#epoch && shared.cacheable) this.#cacheSet(method, key, value, ttl);
       return value;
     } catch (error) {
-      if (error instanceof LinkRequestError && error.code === "busy" && epoch === this.#epoch && !this.#busy.has(method)) {
+      if (error instanceof LinkRequestError && error.code === "busy" && epoch === this.#epoch && (shared.fresh || !this.#busy.has(method))) {
         const ms = Math.min(MAX_BUSY_COOLDOWN_MS, error.retryAfter !== undefined ? error.retryAfter * 1000 : DEFAULT_BUSY_COOLDOWN_MS);
         this.#busy.set(method, { until: this.#now() + ms, error });
       }
       throw error;
     } finally {
-      this.#release();
-      this.#drop(key, epoch, shared);
+      if (queued) this.#release();
+      this.#drop(key, shared);
     }
   }
 
-  #drop(key: string, epoch: number, shared: Shared): void {
-    if (epoch === this.#epoch && this.#inflight.get(key) === shared) this.#inflight.delete(key);
+  #drop(key: string, shared: Shared): void {
+    if (this.#inflight.get(key) === shared) this.#inflight.delete(key);
   }
 
   #acquire(shared: Shared): Promise<void> {

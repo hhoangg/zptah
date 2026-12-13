@@ -228,44 +228,49 @@ fn reply_wait(method: &str) -> Duration {
     }
 }
 const MAX_PENDING: usize = 16;
-/// Reads (every method not in [`WRITE_METHODS`]) may hold this many of the [`MAX_PENDING`] slots together, so the rest
+/// Reads (every method [`is_write`] refuses) may hold this many of the [`MAX_PENDING`] slots together, so the rest
 /// stay free for the user's own actions: a burst of cheap reads must never make `conversation.send` busy.
 const MAX_PENDING_READS: usize = 12;
 /// Reads one device may have in flight, so a single tab cannot fill [`MAX_PENDING_READS`].
 const MAX_READS_PER_DEVICE: usize = 8;
-/// User-initiated writes: they only count against [`MAX_PENDING`], never against the read budget.
-const WRITE_METHODS: &[&str] = &[
-    "conversation.send",
-    "session.start",
-    "session.answerQuestion",
-    "session.keepQuestionOpen",
-    "session.answerApproval",
-    "session.cancel",
-    "mono.answerBrowserApproval",
-    "session.resumeUsage",
-    "session.resumeUsageAtReset",
-    "session.configure",
-    "commands.run",
-    "session.rename",
-    "session.delete",
-    "session.archive",
-    "mono.update",
-    "mono.reset",
-    "mono.create",
-    "mono.delete",
-    "mono.saveFile",
-    "mono.browserUpdate",
-    "cloud.stop",
-    "cloud.resume",
-    "cloud.retryStart",
-    "cloud.keepRunning",
-    "chief.proposal.send",
-    "chief.proposal.cancel",
-    "project.gitAction",
-];
+/// Whether a call is a user action: it only counts against [`MAX_PENDING`], never against the read budget.
+///
+/// Derived from the permission table, so a method added there can never be forgotten here: every app method whose class
+/// is not `Read` (or `UnsupportedWeb`) is a write. Two exceptions follow the call, not the table: `accounts.usage` is a
+/// poll (a read) until it carries `refresh: true`, the user's own Refresh. `visual.dispatch` is a `Read` in the table
+/// (it runs in the device's own sandbox and changes nothing on the desktop), so it is a read here too.
+fn is_write(method: &str, params: &Value) -> bool {
+    let Some(entry) = policy::entry(method) else {
+        return false;
+    };
+    match entry.class {
+        policy::Class::Read | policy::Class::UnsupportedWeb => false,
+        policy::Class::Param if method == "accounts.usage" => params["refresh"] == true,
+        policy::Class::Param
+        | policy::Class::Control
+        | policy::Class::Terminal
+        | policy::Class::Denied => true,
+    }
+}
 
-fn is_write(method: &str) -> bool {
-    WRITE_METHODS.contains(&method)
+/// One slot of [`MAX_PENDING`], held while a call waits for the app. Released on drop, so a call whose task is aborted
+/// (a tab closed, the link dropped) frees it like one that finished.
+struct PendingSlot(Arc<AtomicUsize>);
+
+impl PendingSlot {
+    fn take(pending: &Arc<AtomicUsize>) -> Option<Self> {
+        if pending.fetch_add(1, Ordering::SeqCst) >= MAX_PENDING {
+            pending.fetch_sub(1, Ordering::SeqCst);
+            return None;
+        }
+        Some(Self(pending.clone()))
+    }
+}
+
+impl Drop for PendingSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// One read in flight: counts against the read budget and its device's cap until dropped.
@@ -1604,15 +1609,17 @@ impl MobileHost {
         };
         let counted = prepare_slot.is_none();
         // A read also needs a place in the read budget; released when this call ends, on every path.
-        let _read_slot = if counted && !is_write(method) {
+        let _read_slot = if counted && !is_write(method, &params) {
             Some(ReadSlot::take(&self.reads, &self.device_reads, &device.id).ok_or_else(busy)?)
         } else {
             None
         };
-        if counted && self.pending.fetch_add(1, Ordering::SeqCst) >= MAX_PENDING {
-            self.pending.fetch_sub(1, Ordering::SeqCst);
-            return Err(busy());
-        }
+        // Released when this call ends, on every path, including when its task is aborted while it awaits the reply.
+        let pending_slot = if counted {
+            Some(PendingSlot::take(&self.pending).ok_or_else(busy)?)
+        } else {
+            None
+        };
         let (reply, receive) = oneshot::channel();
         let sent = self
             .events
@@ -1633,9 +1640,7 @@ impl MobileHost {
         } else {
             Err(Failure::from("Desktop is unavailable"))
         };
-        if counted {
-            self.pending.fetch_sub(1, Ordering::SeqCst);
-        }
+        drop(pending_slot);
         // The app wrote its own audit line for the calls it audits, and only a reply proves it
         // got this one: a request that was never delivered, or whose reply channel was dropped,
         // leaves the host's line as the only record.
@@ -5367,6 +5372,120 @@ mod tests {
         assert_eq!(failure.code.as_deref(), Some("busy"));
         assert_eq!(host.pending.load(Ordering::SeqCst), MAX_PENDING);
         assert_eq!(host.reads.load(Ordering::SeqCst), 0);
+    }
+
+    /// The write set follows the permission table: every app method that is not a read is a user action.
+    #[test]
+    fn every_non_read_app_method_is_a_write() {
+        for method in APP_METHODS {
+            let entry = policy::entry(method).expect("every app method has a class");
+            let table_write = !matches!(
+                entry.class,
+                policy::Class::Read | policy::Class::UnsupportedWeb | policy::Class::Param
+            );
+            assert_eq!(
+                is_write(method, &json!({})),
+                table_write || matches!(*method, "session.start" | "project.gitAction"),
+                "{method}"
+            );
+        }
+        for method in [
+            "folder.create",
+            "folder.rename",
+            "folder.move",
+            "folder.delete",
+            "chief.proposal.edit",
+            "chief.update",
+            "cloud.moveToCloud",
+            "cloud.moveToLocal",
+            "cloud.cancelMove",
+            "desktop.update",
+            "cloudSettings.update",
+            "cloudSettings.removePlan",
+            "cloudSettings.removeAccount",
+            "mono.browserSettings",
+            "mono.answerBrowserApproval",
+        ] {
+            assert!(is_write(method, &json!({})), "{method}");
+        }
+        // Reads, `visual.dispatch` included: it runs in the device's own sandbox and changes nothing on the desktop.
+        for method in [
+            "visual.dispatch",
+            "conversation.read",
+            "mono.emoji",
+            "mono.browserApprovals",
+            "accounts.usage",
+        ] {
+            assert!(!is_write(method, &json!({})), "{method}");
+        }
+        // A usage poll is a read; the user's Refresh is not.
+        assert!(is_write("accounts.usage", &json!({"refresh": true})));
+        assert!(!is_write("accounts.usage", &json!({"refresh": false})));
+    }
+
+    #[tokio::test]
+    async fn a_full_read_budget_still_admits_the_other_user_actions() {
+        let host = read_budget_host();
+        let held: Vec<ReadSlot> = (0..MAX_PENDING_READS)
+            .map(|i| ReadSlot::take(&host.reads, &host.device_reads, &format!("d{i}")).unwrap())
+            .collect();
+        for method in [
+            "folder.create",
+            "folder.rename",
+            "folder.move",
+            "folder.delete",
+            "chief.proposal.edit",
+            "chief.update",
+        ] {
+            assert!(
+                host.handle_web("web-a", web_call(method)).await.is_ok(),
+                "{method}"
+            );
+        }
+        drop(held);
+    }
+
+    /// A tab that closes, or a link that drops, aborts the task awaiting the app. The slot it held must come back.
+    #[tokio::test]
+    async fn an_aborted_call_frees_its_pending_slot() {
+        let (host, events, _phone) = paired();
+        host.set_flags_for_test(true, true);
+        let mut row = web_row("wa", "web-a");
+        row.permission = Permission::Control;
+        host.add_device_for_test(row);
+        for method in ["conversation.send", "models.list"] {
+            for _ in 0..MAX_PENDING * 2 {
+                let mut call = Box::pin(host.handle_web("web-a", web_call(method)));
+                let waiting = std::future::poll_fn(|cx| {
+                    std::task::Poll::Ready(
+                        std::future::Future::poll(call.as_mut(), cx).is_pending(),
+                    )
+                })
+                .await;
+                assert!(waiting, "{method} should be waiting for the app");
+                assert_eq!(host.pending.load(Ordering::SeqCst), 1);
+                // The request reached the app, which never answers; keep it so the reply channel stays open.
+                let Ok(Event::Request(request)) = events.recv().await else {
+                    panic!("expected a request");
+                };
+                assert_eq!(request.method, method);
+                drop(call);
+                assert_eq!(host.pending.load(Ordering::SeqCst), 0, "{method}");
+                assert_eq!(host.reads.load(Ordering::SeqCst), 0, "{method}");
+                drop(request);
+            }
+        }
+        // The desktop still answers: nothing leaked.
+        let answering = tokio::spawn(async move {
+            while let Ok(Event::Request(request)) = events.recv().await {
+                request.reply(Ok(Value::Null));
+            }
+        });
+        assert!(host
+            .handle_web("web-a", web_call("models.list"))
+            .await
+            .is_ok());
+        answering.abort();
     }
 
     /// Every refusal the host words reaches a web device with its stable code,

@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
-import { RequestGuard } from "./requestGuard.ts";
-import { LinkRequestError } from "./session.ts";
+import { MAX_CACHE_ENTRIES_PER_METHOD, RequestGuard } from "./requestGuard.ts";
+import { LinkRequestError, type RequestOptions } from "./session.ts";
 import { BROWSER_APPROVAL_MAX_BACKOFF_MS, BROWSER_APPROVAL_POLL_MS, browserApprovalPollMs } from "@/features/approvals/BrowserApprovalCard.tsx";
 
 function deferred<T>() {
@@ -177,5 +177,203 @@ describe("browserApprovalPollMs", () => {
     expect(browserApprovalPollMs(new Error("x"), 2)).toBe(12000);
     expect(browserApprovalPollMs(new LinkRequestError("busy", "busy", 20), 1)).toBe(20000);
     expect(browserApprovalPollMs(new Error("x"), 99)).toBe(BROWSER_APPROVAL_MAX_BACKOFF_MS);
+  });
+});
+
+/** A `send` that answers from a list of deferred values and rejects with `aborted` when its signal fires, like the session. */
+function abortableSend() {
+  const calls: Array<{ method: string; params: unknown; options: RequestOptions; reply: ReturnType<typeof deferred<unknown>> }> = [];
+  const send = vi.fn((method: string, params: unknown, options: RequestOptions) => {
+    const reply = deferred<unknown>();
+    calls.push({ method, params, options, reply });
+    options.signal?.addEventListener("abort", () => reply.reject(new LinkRequestError("The request was aborted", "aborted")), { once: true });
+    return reply.promise;
+  });
+  return { send, calls };
+}
+
+const flush = async () => {
+  for (let i = 0; i < 5; i += 1) await Promise.resolve();
+};
+
+describe("RequestGuard abort and invalidation", () => {
+  it("an aborted read that was not sent yet is not joined by the refetch that follows", async () => {
+    const { send, calls } = abortableSend();
+    const guard = new RequestGuard(send);
+    const ctl = new AbortController();
+    const old = guard.request("mono.profile", { monoId: "m" }, { signal: ctl.signal });
+    ctl.abort();
+    const refetch = guard.request("mono.profile", { monoId: "m" }, { fresh: true });
+    await expect(old).rejects.toMatchObject({ code: "aborted" });
+    await flush();
+    expect(calls.at(-1)!.options.signal?.aborted).toBe(false);
+    calls.at(-1)!.reply.resolve({ ok: 2 });
+    await expect(refetch).resolves.toEqual({ ok: 2 });
+  });
+
+  it("an aborted read already sent is not joined by the refetch that follows", async () => {
+    const { send, calls } = abortableSend();
+    const guard = new RequestGuard(send);
+    const ctl = new AbortController();
+    const old = guard.request("mono.profile", { monoId: "m" }, { signal: ctl.signal });
+    await flush();
+    expect(send).toHaveBeenCalledTimes(1);
+    ctl.abort();
+    const refetch = guard.request("mono.profile", { monoId: "m" }, { fresh: true });
+    await expect(old).rejects.toMatchObject({ code: "aborted" });
+    await flush();
+    expect(send).toHaveBeenCalledTimes(2);
+    calls[1]!.reply.resolve({ ok: 2 });
+    await expect(refetch).resolves.toEqual({ ok: 2 });
+  });
+
+  it("the abort reaches the transport and frees the slot, but only when the last caller leaves", async () => {
+    const { send, calls } = abortableSend();
+    const guard = new RequestGuard(send, { maxConcurrent: 1 });
+    const a = new AbortController();
+    const b = new AbortController();
+    const first = guard.request("mono.emoji", { monoId: "m", hash: "a" }, { signal: a.signal });
+    const second = guard.request("mono.emoji", { monoId: "m", hash: "a" }, { signal: b.signal });
+    const next = guard.request("mono.emoji", { monoId: "m", hash: "b" }, {});
+    await flush();
+    expect(send).toHaveBeenCalledTimes(1);
+    a.abort();
+    await expect(first).rejects.toMatchObject({ code: "aborted" });
+    expect(calls[0]!.options.signal?.aborted).toBe(false);
+    b.abort();
+    await expect(second).rejects.toMatchObject({ code: "aborted" });
+    expect(calls[0]!.options.signal?.aborted).toBe(true);
+    await flush();
+    // The slot is free again: the read that waited behind it went out.
+    expect(send).toHaveBeenCalledTimes(2);
+    calls[1]!.reply.resolve(1);
+    await expect(next).resolves.toBe(1);
+  });
+
+  it("a write sent while a read is in flight keeps that read out of the cache and out of the next request", async () => {
+    const { send, calls } = abortableSend();
+    const guard = new RequestGuard(send);
+    const read = guard.request("models.list", {}, {});
+    await flush();
+    const write = guard.request("session.configure", { a: 1 }, {});
+    await flush();
+    // Started after the write was sent: it must not share the read that began before.
+    const after = guard.request("models.list", {}, {});
+    await flush();
+    expect(calls.map((c) => c.method)).toEqual(["models.list", "session.configure", "models.list"]);
+    calls[0]!.reply.resolve({ models: "old" });
+    await expect(read).resolves.toEqual({ models: "old" });
+    calls[1]!.reply.resolve({});
+    await write;
+    calls[2]!.reply.resolve({ models: "new" });
+    await expect(after).resolves.toEqual({ models: "new" });
+    // Neither answer was cached: the first began before the write, the second while it ran.
+    const later = guard.request("models.list", {}, {});
+    await flush();
+    expect(send).toHaveBeenCalledTimes(4);
+    calls[3]!.reply.resolve({ models: "latest" });
+    await expect(later).resolves.toEqual({ models: "latest" });
+  });
+
+  it("a read that was in flight when a write finished does not fill the cache", async () => {
+    const { send, calls } = abortableSend();
+    const guard = new RequestGuard(send);
+    const read = guard.request("commands.list", {}, {});
+    await flush();
+    const write = guard.request("commands.run", { a: 1 }, {});
+    await flush();
+    calls[1]!.reply.resolve({});
+    await write;
+    calls[0]!.reply.resolve({ commands: "old" });
+    await read;
+    const again = guard.request("commands.list", {}, {});
+    await flush();
+    expect(send).toHaveBeenCalledTimes(3);
+    calls[2]!.reply.resolve({ commands: "new" });
+    await expect(again).resolves.toEqual({ commands: "new" });
+  });
+
+  it("reads the guard does not cover never clear a cache; a real write and a usage refresh do", async () => {
+    const send = vi.fn(async () => ({}));
+    const guard = new RequestGuard(send);
+    await guard.request("models.list", {}, {});
+    await guard.request("commands.list", {}, {});
+    for (const method of ["conversation.read", "conversation.older", "project.files", "project.search", "project.changes", "accounts.usage", "cloud.instances", "visual.dispatch"]) {
+      await guard.request(method, {}, {});
+    }
+    expect(send).toHaveBeenCalledTimes(2 + 8);
+    await guard.request("models.list", {}, {});
+    await guard.request("commands.list", {}, {});
+    expect(send).toHaveBeenCalledTimes(10);
+    await guard.request("accounts.usage", { refresh: true }, {});
+    await guard.request("models.list", {}, {});
+    expect(send).toHaveBeenCalledTimes(12);
+    await guard.request("commands.list", {}, {});
+    expect(send).toHaveBeenCalledTimes(12);
+    await guard.request("session.cancel", { conversationId: "c" }, {});
+    await guard.request("commands.list", {}, {});
+    expect(send).toHaveBeenCalledTimes(14);
+  });
+});
+
+describe("RequestGuard busy cooldown, priority and cache bound", () => {
+  it("a fresh read is sent during the cooldown, and its answer ends the cooldown", async () => {
+    const t = 0;
+    let busy = true;
+    const send = vi.fn(async () => {
+      if (busy) throw new LinkRequestError("Desktop is busy", "busy", 5);
+      return { ok: 1 };
+    });
+    const guard = new RequestGuard(send, { now: () => t });
+    await expect(guard.request("models.list", {}, {})).rejects.toMatchObject({ code: "busy" });
+    await expect(guard.request("models.list", {}, {})).rejects.toMatchObject({ code: "busy" });
+    expect(send).toHaveBeenCalledTimes(1);
+    busy = false;
+    await expect(guard.request("models.list", {}, { fresh: true })).resolves.toEqual({ ok: 1 });
+    expect(send).toHaveBeenCalledTimes(2);
+    // Answered, so the next plain read is not refused locally (it is served from the cache the fresh read filled).
+    await expect(guard.request("models.list", {}, {})).resolves.toEqual({ ok: 1 });
+    await expect(guard.request("commands.list", {}, {})).resolves.toEqual({ ok: 1 });
+  });
+
+  it("an approval poll does not wait behind a full queue but is still deduped", async () => {
+    const { send, calls } = abortableSend();
+    const guard = new RequestGuard(send, { maxConcurrent: 2 });
+    void guard.request("mono.emoji", { monoId: "m", hash: "a" }, {});
+    void guard.request("mono.emoji", { monoId: "m", hash: "b" }, {});
+    void guard.request("mono.emoji", { monoId: "m", hash: "c" }, {});
+    const poll = guard.request("mono.browserApprovals", { monoId: "m" }, {});
+    void guard.request("mono.browserApprovals", { monoId: "m" }, {});
+    await flush();
+    expect(calls.map((c) => c.method).sort()).toEqual(["mono.browserApprovals", "mono.emoji", "mono.emoji"]);
+    calls.find((c) => c.method === "mono.browserApprovals")!.reply.resolve({ cards: [] });
+    await expect(poll).resolves.toEqual({ cards: [] });
+  });
+
+  it("keeps at most MAX_CACHE_ENTRIES_PER_METHOD answers per method, least recently used first", async () => {
+    const send = vi.fn(async () => 1);
+    const guard = new RequestGuard(send);
+    const emoji = (n: number) => guard.request("mono.emoji", { monoId: "m", hash: `h${n}` }, {});
+    for (let n = 0; n < MAX_CACHE_ENTRIES_PER_METHOD; n += 1) await emoji(n);
+    expect(guard.cacheSize).toBe(MAX_CACHE_ENTRIES_PER_METHOD);
+    await emoji(0); // a hit: now the most recently used
+    expect(send).toHaveBeenCalledTimes(MAX_CACHE_ENTRIES_PER_METHOD);
+    await emoji(MAX_CACHE_ENTRIES_PER_METHOD);
+    expect(guard.cacheSize).toBe(MAX_CACHE_ENTRIES_PER_METHOD);
+    await emoji(0);
+    expect(send).toHaveBeenCalledTimes(MAX_CACHE_ENTRIES_PER_METHOD + 1);
+    await emoji(1); // the oldest left
+    expect(send).toHaveBeenCalledTimes(MAX_CACHE_ENTRIES_PER_METHOD + 2);
+  });
+
+  it("drops expired answers when it stores a new one", async () => {
+    let t = 0;
+    const send = vi.fn(async () => 1);
+    const guard = new RequestGuard(send, { now: () => t });
+    for (const hash of ["a", "b", "c"]) await guard.request("mono.emoji", { monoId: "m", hash }, {});
+    expect(guard.cacheSize).toBe(3);
+    t = 25 * 60 * 60_000;
+    await guard.request("mono.emoji", { monoId: "m", hash: "d" }, {});
+    expect(guard.cacheSize).toBe(1);
   });
 });
