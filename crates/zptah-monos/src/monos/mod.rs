@@ -937,6 +937,7 @@ impl Monos {
             today: Default::default(),
         };
         this.load_thread_counts();
+        this.load_reply_picks(cx);
         this.prefill_thread_sessions(cx);
         this.watch_emoji_library(cx);
         this.sweep_asks(cx);
@@ -1455,7 +1456,11 @@ impl Monos {
         // The composer's choice is used by this call or by no call: it never waits in the map
         // after an early return (the thread is loaded, loading, or its Mono is gone).
         let choice = match &open {
-            threads::OpenThread::Thread(thread) => self.threads.choices.remove(thread),
+            threads::OpenThread::Thread(thread) => self
+                .threads
+                .choices
+                .remove(thread)
+                .or_else(|| self.reply_pick(thread)),
             threads::OpenThread::Single => None,
         };
         // A reset is deleting the conversation this would open; it makes the
@@ -1684,6 +1689,8 @@ impl Monos {
                     thread: row.id.clone(),
                     session,
                 });
+                // The session is made: the pick of its reply composer is not kept any more.
+                self.forget_reply_pick(&row.id, cx);
             }
         }
         let mut live_row = row.clone();

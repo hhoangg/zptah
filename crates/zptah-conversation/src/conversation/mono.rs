@@ -800,6 +800,17 @@ impl Conversation {
     pub fn mono_model(&self) -> Option<String> {
         self.model.clone()
     }
+    /// The model the composer shows: the one set, else the one it resolves to.
+    pub fn mono_shown_model(&self) -> Option<String> {
+        self.model
+            .clone()
+            .or_else(|| self.model_info().map(|m| m.id.clone()))
+    }
+    /// Test support: the models the composer offers (the catalog is not read in tests).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_catalog_for_test(&mut self, models: Vec<monocode_core::catalog::Model>) {
+        self.catalog = models;
+    }
     pub fn branch_name(&self) -> Option<&str> {
         self.branch.as_deref()
     }

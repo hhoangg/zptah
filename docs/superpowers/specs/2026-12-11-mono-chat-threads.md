@@ -467,6 +467,16 @@ own too, and the two only meet when a thread is created.
   choose from (the picker row's rule). Switch account opens the same account list over the model pill;
   picking an account does not retry: the message stays failed until the user clicks Retry, which then
   runs on the thread's new account. A failure of another thread is never retried by it.
+- **Usage-limit banner.** In a Threads Mono's thread the banner's "Choose another account" switches
+  only that thread's account and lifts the limit hold, like Switch account above. It does not resend:
+  the user presses Retry. A Single chat keeps the banner's resume on the new account.
+- **Reply composers.** A reply composer (thread page, floating thread view) is one draft per place,
+  shared by the report threads shown there, so its picks are kept per thread. When it shows a thread
+  it takes that thread's own pick, or else the Mono's current values; an untouched one follows a
+  change of the Mono. A pick made in it is stored for the thread it was made for (the store setting
+  `mono-thread-choice:{thread id}`), so it never reaches another thread, survives changes of the Mono
+  and a restart, and is removed once the thread has its session. The thread's first reply starts its
+  session from that pick, or from the Mono's values when there is none.
 - **Provider session.** Switching a thread's account does not move its provider session. The session is
   not found under the new account, so the next turn takes the gone-session path (6.2): it continues
   in a new context from a summary of the saved transcript (a "Continued in a new context" card) instead

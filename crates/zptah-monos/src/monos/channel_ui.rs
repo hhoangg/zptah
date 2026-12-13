@@ -62,6 +62,20 @@ pub enum Slot {
 /// The `Slot::key` of every slot, for the cleanup of a deleted Mono's drafts.
 pub(super) const SLOT_KEYS: [&str; 4] = ["main", "thread", "floating", "floating-thread"];
 /// The setting that remembers the draft session of a Mono and a slot key.
+pub(super) fn reply_pick_setting(thread: &str) -> String {
+    format!("mono-thread-choice:{thread}")
+}
+fn parse_reply_pick(text: &str) -> Option<threads::ChatChoice> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let text_of = |k: &str| value.get(k)?.as_str().map(str::to_owned);
+    Some(threads::ChatChoice {
+        harness: text_of("harness")?,
+        model: text_of("model"),
+        effort: text_of("effort"),
+        access: serde_json::from_value(value.get("access")?.clone()).ok()?,
+        account: text_of("account"),
+    })
+}
 pub(super) fn draft_setting(mono: &str, slot_key: &str) -> String {
     format!("mono-draft-session:{mono}:{slot_key}")
 }
@@ -98,6 +112,17 @@ pub struct ThreadUi {
     /// What listens to each draft, dropped with it.
     draft_subs: HashMap<(String, Slot), Vec<Subscription>>,
     drafting: HashSet<(String, Slot)>,
+    /// The thread each reply composer shows now (it is one draft per place, shared by the
+    /// report threads shown there).
+    reply_shown: HashMap<(String, Slot), String>,
+    /// Reply composers that still wait to take the values of their thread.
+    reply_pending: HashSet<(String, Slot)>,
+    /// What was picked in a reply composer, by thread id (`None`: nothing stored). The store
+    /// keeps it under `reply_pick_setting` until the thread has its session.
+    reply_picks: HashMap<String, Option<super::threads::ChatChoice>>,
+    /// The picks are read from the store once, in the background; drawing never asks the store.
+    reply_picks_started: bool,
+    reply_picks_loaded: bool,
     /// The session each shown thread is pinned with.
     pub pins: HashMap<String, i64>,
     /// Which surface drew a thread last, for the one-viewport rule.
@@ -557,6 +582,7 @@ impl Monos {
     }
     /// Starts the first read of a Mono's channel the first time it is shown.
     pub(super) fn ensure_channel(&mut self, mono: &str, cx: &mut Context<Self>) {
+        self.load_reply_picks(cx);
         if !self.threads.channels.get(mono).is_some_and(|c| c.started) {
             self.load_first_page(mono, cx);
         }
@@ -573,6 +599,22 @@ impl Monos {
         ui.drafting.retain(|(owner, _)| owner != mono);
         ui.page = None;
         ui.back_to_thread = None;
+        // The picks of its threads (the writer deletes their settings with the Mono's rows).
+        let mut threads: Vec<String> = ui
+            .reply_shown
+            .iter()
+            .filter(|((owner, _), _)| owner == mono)
+            .map(|(_, thread)| thread.clone())
+            .collect();
+        if let Some(channel) = self.threads.channels.get(mono) {
+            threads.extend(channel.loaded.iter().map(|r| r.id.clone()));
+            threads.extend(channel.hits.iter().map(|h| h.thread.id.clone()));
+        }
+        for thread in threads {
+            ui.reply_picks.remove(&thread);
+        }
+        ui.reply_shown.retain(|(owner, _), _| owner != mono);
+        ui.reply_pending.retain(|(owner, _)| owner != mono);
         self.threads.channels.remove(mono);
     }
 
@@ -645,6 +687,9 @@ impl Monos {
         };
         let (store, prefs) = (self.store.clone(), self.prefs.clone());
         let setting = draft_setting(mono, slot.key());
+        // What the background step creates the session from; the Mono's values are read again
+        // when the draft is attached.
+        let snapshot = row.chat_defaults.clone();
         let work = cx.background_executor().spawn(async move {
             let db = locked(&store)?;
             if let Some(saved) = db
@@ -661,7 +706,7 @@ impl Monos {
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
-            let _ = this.update(cx, |this, cx| this.draft_ready(key, result, cx));
+            let _ = this.update(cx, |this, cx| this.draft_ready(key, snapshot, result, cx));
         })
         .detach();
         None
@@ -670,6 +715,7 @@ impl Monos {
     fn draft_ready(
         &mut self,
         key: (String, Slot),
+        snapshot: Option<monocode_core::mono::ChatDefaults>,
         result: Result<(Session, Option<Settings>), String>,
         cx: &mut Context<Self>,
     ) {
@@ -748,35 +794,54 @@ impl Monos {
             }
             view.load(cx);
         });
-        // What is picked in a channel composer is the Mono's own choice from now on. A thread's
-        // reply composer keeps its picks for that thread.
+        // What is picked in a channel composer is the Mono's own choice from now on. What is
+        // picked in a thread's reply composer is that thread's own.
         let mut subs = Vec::new();
-        if key.1.is_channel() {
-            let source = key.0.clone();
-            subs.push(cx.subscribe(
-                &view,
-                move |this, view, event: &crate::conversation::ChoiceChanged, cx| {
+        let source = key.0.clone();
+        let slot = key.1;
+        subs.push(cx.subscribe(
+            &view,
+            move |this, view, event: &crate::conversation::ChoiceChanged, cx| {
+                if slot.is_channel() {
                     this.adopt_draft_choice(&source, &view, event.0, cx);
-                },
-            ));
-        }
+                } else {
+                    this.adopt_reply_pick(&(source.clone(), slot), &view, cx);
+                }
+            },
+        ));
         // A Threads Mono's composers offer its account in the model picker.
         let threads = self.is_threads(&key.0);
         view.update(cx, |view, cx| view.set_account_row(threads, cx));
         // A draft restored from the store missed the changes made to the Mono's values while it
         // was gone: it takes them once its saved settings are read (the read replaces what is
         // set before).
-        if restored && threads {
-            let done = std::rc::Rc::new(std::cell::Cell::new(false));
-            let mono = key.0.clone();
+        // A new draft was made from the Mono's values as they were when it was asked for: when
+        // they changed meanwhile it takes the current ones, as a restored channel draft does.
+        let stale =
+            !restored && self.roster.get(&key.0).map(|m| &m.chat_defaults) != Some(&snapshot);
+        if threads {
+            let channel_once = key.1.is_channel() && (restored || stale);
+            let done = std::rc::Rc::new(std::cell::Cell::new(!channel_once));
+            let reply_key = key.clone();
             subs.push(cx.observe(&view, move |this, view, cx| {
-                if done.get() || view.read(cx).needs_history_restore() {
+                if view.read(cx).needs_history_restore() {
                     return;
                 }
-                done.set(true);
-                if let Some(defaults) = this.roster.get(&mono).and_then(|m| m.chat_defaults.clone())
+                if !done.get() {
+                    let defaults = this
+                        .roster
+                        .get(&reply_key.0)
+                        .and_then(|m| m.chat_defaults.clone());
+                    // Only a draft that took the values is done: one that was not settled yet
+                    // is asked again at its next change.
+                    if defaults.is_none_or(|d| this.apply_defaults_to_draft(&view, &d, cx)) {
+                        done.set(true);
+                    }
+                }
+                if this.thread_ui.reply_pending.contains(&reply_key)
+                    && this.apply_reply_target(&reply_key, &view, cx)
                 {
-                    this.apply_defaults_to_draft(&view, &defaults, cx);
+                    this.thread_ui.reply_pending.remove(&reply_key);
                 }
             }));
         }
@@ -789,6 +854,8 @@ impl Monos {
     pub fn forget_drafts_for_test(&mut self) {
         self.thread_ui.drafts.clear();
         self.thread_ui.draft_subs.clear();
+        self.thread_ui.reply_shown.clear();
+        self.thread_ui.reply_pending.clear();
     }
     /// Test support: the draft of a Mono at a place.
     #[cfg(any(test, feature = "test-support"))]
@@ -805,12 +872,21 @@ impl Monos {
     pub fn draft_model_for_test(&self, mono: &str, cx: &App) -> Option<String> {
         self.draft_views(mono).first()?.read(cx).mono_model()
     }
-    /// The drafts (composer conversations) of a Mono.
+    /// The composers of a Mono that follow its values: the channel ones, and a reply composer
+    /// whose thread has no pick of its own.
     pub(super) fn draft_views(&self, mono: &str) -> Vec<Entity<Conversation>> {
         self.thread_ui
             .drafts
             .iter()
-            .filter(|((m, _), _)| m == mono)
+            .filter(|((m, slot), _)| {
+                m == mono
+                    && (slot.is_channel()
+                        || !self
+                            .thread_ui
+                            .reply_shown
+                            .get(&(m.clone(), *slot))
+                            .is_some_and(|thread| self.reply_pick(thread).is_some()))
+            })
             .map(|(_, v)| v.clone())
             .collect()
     }
@@ -828,20 +904,7 @@ impl Monos {
         }
         // The channel's composer shows the Mono's values (what is picked there is the Mono's), so
         // the thread starts with the Mono's values as they are now.
-        let own = self
-            .roster
-            .get(mono)
-            .and_then(|m| m.chat_defaults.clone())
-            .unwrap_or_default();
-        let same_harness = own.harness.as_deref().is_none_or(|h| h == draft.harness);
-        let own_effort = self.threads_effort(mono);
-        let choice = threads::ChatChoice {
-            harness: draft.harness,
-            model: own.model.filter(|_| same_harness).or(draft.model),
-            effort: own_effort.filter(|_| same_harness).or(draft.effort),
-            access: own.access.unwrap_or(draft.access),
-            account: own.account.filter(|_| same_harness).or(Some(draft.account)),
-        };
+        let choice = self.mono_choice(mono, &draft);
         let thread = self.create_thread_with(
             mono,
             ThreadSource::You,
@@ -867,6 +930,294 @@ impl Monos {
         Some(thread)
     }
 
+    /// What a new session of a Threads Mono starts with: the Mono's own values as they are now,
+    /// where a part is unset what `draft` shows.
+    fn mono_choice(&self, mono: &str, draft: &MonoDraftSubmitted) -> threads::ChatChoice {
+        let own = self
+            .roster
+            .get(mono)
+            .and_then(|m| m.chat_defaults.clone())
+            .unwrap_or_default();
+        let same_harness = own.harness.as_deref().is_none_or(|h| h == draft.harness);
+        let own_effort = self.threads_effort(mono);
+        threads::ChatChoice {
+            harness: draft.harness.clone(),
+            model: own
+                .model
+                .filter(|_| same_harness)
+                .or_else(|| draft.model.clone()),
+            effort: own_effort
+                .filter(|_| same_harness)
+                .or_else(|| draft.effort.clone()),
+            access: own.access.unwrap_or(draft.access),
+            account: own
+                .account
+                .filter(|_| same_harness)
+                .or_else(|| Some(draft.account.clone())),
+        }
+    }
+
+    /// What was picked in the reply composer of `thread`, from memory (the picks are loaded
+    /// once by `load_reply_picks`; drawing never reads the store).
+    pub(super) fn reply_pick(&self, thread: &str) -> Option<threads::ChatChoice> {
+        self.thread_ui.reply_picks.get(thread)?.clone()
+    }
+
+    /// Reads every stored pick on the background executor, once. A pick made or forgotten
+    /// meanwhile wins over what the store held when the read started.
+    pub(super) fn load_reply_picks(&mut self, cx: &mut Context<Self>) {
+        if self.thread_ui.reply_picks_started {
+            return;
+        }
+        self.thread_ui.reply_picks_started = true;
+        let store = self.store.clone();
+        let work = cx.background_executor().spawn(async move {
+            // A pick made meanwhile is in memory, and wins over what is read here.
+            let db = locked(&store).ok()?;
+            db.settings_with_key_prefix(&reply_pick_setting("")).ok()
+        });
+        cx.spawn(async move |this, cx| {
+            let stored = work.await;
+            let _ = this.update(cx, |this, cx| {
+                for (thread, text) in stored.unwrap_or_default() {
+                    if let Some(choice) = parse_reply_pick(&text) {
+                        this.thread_ui
+                            .reply_picks
+                            .entry(thread)
+                            .or_insert(Some(choice));
+                    }
+                }
+                this.thread_ui.reply_picks_loaded = true;
+                this.changed(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Test support: forgets the picks in memory and reads them from the store again, as a
+    /// restart does.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn reload_reply_picks_for_test(&mut self, cx: &mut Context<Self>) {
+        self.thread_ui.reply_picks.clear();
+        self.thread_ui.reply_picks_started = false;
+        self.thread_ui.reply_picks_loaded = false;
+        self.load_reply_picks(cx);
+    }
+    /// Test support: writes a setting straight into the store.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn save_setting_for_test(&self, key: &str, value: &str) {
+        if let Ok(db) = locked(&self.store) {
+            let _ = db.save_setting(key, value);
+        }
+    }
+    /// Test support: opens a thread's view as a routed message does.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn open_thread_for_test(&mut self, mono: &str, thread: &str, cx: &mut Context<Self>) {
+        self.open_thread(mono, threads::OpenThread::Thread(thread.to_owned()), cx);
+    }
+    /// Test support: the pick of a thread in memory and in the store.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn reply_pick_for_test(
+        &self,
+        thread: &str,
+    ) -> (Option<threads::ChatChoice>, Option<String>) {
+        let stored = locked(&self.store)
+            .ok()
+            .and_then(|db| db.setting(&reply_pick_setting(thread)).ok().flatten());
+        (self.reply_pick(thread), stored)
+    }
+
+    fn remember_reply_pick(
+        &mut self,
+        thread: &str,
+        choice: threads::ChatChoice,
+        cx: &mut Context<Self>,
+    ) {
+        let value = serde_json::json!({
+            "harness": choice.harness,
+            "model": choice.model,
+            "effort": choice.effort,
+            "access": choice.access,
+            "account": choice.account,
+        });
+        self.push_thread_op(threads::ThreadOp::SetReplyPick {
+            thread: thread.to_owned(),
+            value: Some(value.to_string()),
+        });
+        self.thread_ui
+            .reply_picks
+            .insert(thread.to_owned(), Some(choice));
+        self.flush_thread_ops(cx);
+    }
+
+    /// The thread has its session: its pick is not kept any more.
+    pub(super) fn forget_reply_pick(&mut self, thread: &str, cx: &mut Context<Self>) {
+        let known = self.thread_ui.reply_picks_loaded
+            && self
+                .thread_ui
+                .reply_picks
+                .get(thread)
+                .is_none_or(|pick| pick.is_none());
+        self.thread_ui.reply_picks.insert(thread.to_owned(), None);
+        if known {
+            return;
+        }
+        self.push_thread_op(threads::ThreadOp::SetReplyPick {
+            thread: thread.to_owned(),
+            value: None,
+        });
+        self.flush_thread_ops(cx);
+    }
+
+    /// A reply composer shows `thread`: it takes that thread's pick, or the Mono's values.
+    pub fn show_reply_draft(
+        &mut self,
+        mono: &str,
+        slot: Slot,
+        thread: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let key = (mono.to_owned(), slot);
+        self.thread_ui
+            .reply_shown
+            .insert(key.clone(), thread.to_owned());
+        let Some(view) = self.thread_ui.drafts.get(&key).cloned() else {
+            return;
+        };
+        if self.apply_reply_target(&key, &view, cx) {
+            self.thread_ui.reply_pending.remove(&key);
+        } else {
+            self.thread_ui.reply_pending.insert(key);
+        }
+    }
+
+    /// The values a reply composer should show: its thread's pick, else the Mono's.
+    fn reply_target(
+        &self,
+        key: &(String, Slot),
+        cx: &App,
+    ) -> Option<monocode_core::mono::ChatDefaults> {
+        let pick = self
+            .thread_ui
+            .reply_shown
+            .get(key)
+            .and_then(|thread| self.reply_pick(thread));
+        match pick {
+            Some(pick) => Some(pick.defaults()),
+            None => {
+                // An unset part of the Mono's values is what its channel composer resolves it to.
+                let mut target = self
+                    .roster
+                    .get(&key.0)?
+                    .chat_defaults
+                    .clone()
+                    .unwrap_or_default();
+                let channel = [Slot::MainChannel, Slot::Floating]
+                    .into_iter()
+                    .find_map(|slot| self.thread_ui.drafts.get(&(key.0.clone(), slot)));
+                if let Some(channel) = channel {
+                    let now = channel.read(cx);
+                    target
+                        .harness
+                        .get_or_insert_with(|| now.summary.provider.clone());
+                    if target.model.is_none() {
+                        target.model = now.mono_model();
+                    }
+                    target.access.get_or_insert(now.settings.access);
+                    target
+                        .account
+                        .get_or_insert_with(|| now.settings.account.id.clone());
+                }
+                Some(target)
+            }
+        }
+    }
+
+    /// Moves a reply composer to its target. False when the composer could not take it now.
+    fn apply_reply_target(
+        &mut self,
+        key: &(String, Slot),
+        view: &Entity<Conversation>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match self.reply_target(key, cx) {
+            Some(target) => self.apply_defaults_to_draft(view, &target, cx),
+            None => true,
+        }
+    }
+
+    /// A change in a reply composer. When it differs from what the composer should show it is
+    /// the user's pick for the thread it shows, kept for that thread alone.
+    fn adopt_reply_pick(
+        &mut self,
+        key: &(String, Slot),
+        view: &Entity<Conversation>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(thread) = self.thread_ui.reply_shown.get(key).cloned() else {
+            return;
+        };
+        if self.thread_ui.reply_pending.contains(key) {
+            return;
+        }
+        let Some(target) = self.reply_target(key, cx) else {
+            return;
+        };
+        let now = view.read(cx);
+        if !now.mono_settled() || now.mono_account_switching() || now.needs_history_restore() {
+            return;
+        }
+        // Without a pick of its own the target is the Mono's values, filled from its channel
+        // composer: while that one is not settled the target is not either.
+        if self.reply_pick(&thread).is_none()
+            && self
+                .thread_ui
+                .drafts
+                .iter()
+                .filter(|((m, slot), _)| m == &key.0 && slot.is_channel())
+                .any(|(_, v)| {
+                    let v = v.read(cx);
+                    !v.mono_settled() || v.mono_account_switching() || v.needs_history_restore()
+                })
+        {
+            return;
+        }
+        // A pick is complete: a part the composer shows without having it set is filled from
+        // what it shows, so the thread runs on what the composer showed.
+        let current = threads::ChatChoice {
+            harness: now.summary.provider.clone(),
+            model: now.mono_shown_model(),
+            effort: now.settings.effort.clone().or_else(|| Some("low".into())),
+            access: now.settings.access,
+            account: Some(now.settings.account.id.clone()),
+        };
+        // The composer takes an account only when the book has it: a Mono's other account is
+        // not a part this composer could show, so it is not a difference either.
+        let kind = Kind::from_id(&current.harness);
+        let takes = |id: &String| {
+            id == monocode_core::accounts::DEFAULT
+                || crate::accounts::get(cx).is_some_and(|c| c.read(cx).book.exists(kind, id))
+        };
+        let same = target
+            .harness
+            .as_deref()
+            .is_none_or(|h| h == current.harness)
+            && target
+                .model
+                .as_ref()
+                .is_none_or(|m| Some(m) == current.model.as_ref())
+            && target.effort.as_deref().unwrap_or("low")
+                == current.effort.as_deref().unwrap_or("low")
+            && target.access.is_none_or(|a| a == current.access)
+            && target
+                .account
+                .as_ref()
+                .is_none_or(|a| !takes(a) || Some(a) == current.account.as_ref());
+        if !same {
+            self.remember_reply_pick(&thread, current, cx);
+        }
+    }
+
     /// The first reply to a report thread that has no session yet: it creates the session with
     /// what the composer shows.
     pub fn submit_reply_draft(
@@ -878,18 +1229,11 @@ impl Monos {
     ) {
         // The choice makes the session of a thread that has none: a thread whose view is loaded
         // or loading already has its session, and nothing would take the choice.
+        let pick = self.reply_pick(thread);
         if self.session_of_thread(thread).is_none() && !self.loading_chats.contains(thread) {
-            self.threads.choices.insert(
-                thread.to_owned(),
-                // A reply draft is this thread's own composer: what it shows is what the thread gets.
-                threads::ChatChoice {
-                    harness: draft.harness,
-                    model: draft.model,
-                    effort: draft.effort,
-                    access: draft.access,
-                    account: Some(draft.account),
-                },
-            );
+            // The thread's own pick, else the Mono's values as they are now.
+            let choice = pick.unwrap_or_else(|| self.mono_choice(mono, &draft));
+            self.threads.choices.insert(thread.to_owned(), choice);
         }
         let attachments = draft
             .attachments

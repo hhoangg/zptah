@@ -496,9 +496,8 @@ impl Conversation {
                     || (limited && this.settings.usage_limit.is_none())
                     || this.settings.account.id != old
                     || this.summary.provider_id != expected
-                    || (profile.id != monocode_core::accounts::DEFAULT
-                        && crate::accounts::get(cx)
-                            .is_some_and(|center| !center.read(cx).book.exists(kind, &profile.id)))
+                    || crate::accounts::get(cx)
+                        .is_some_and(|center| !center.read(cx).book.exists(kind, &profile.id))
                 {
                     // Whoever waited for the switch looks again.
                     cx.notify();

@@ -169,6 +169,12 @@ pub enum ThreadOp {
         thread: String,
         unread: bool,
     },
+    /// A reply composer's pick for a thread without a session is stored (`Some`: the JSON text)
+    /// or removed (`None`).
+    SetReplyPick {
+        thread: String,
+        value: Option<String>,
+    },
     /// The Mono was deleted: its rows go, and the sessions they owned when `delete_sessions`
     /// (a Single Mono's chat session stays saved and hidden).
     DeleteMono {
@@ -1707,6 +1713,13 @@ fn apply_one(
         ThreadOp::SetUnread { thread, unread } => {
             store::set_unread(conn, thread, *unread)?;
         }
+        ThreadOp::SetReplyPick { thread, value } => {
+            let key = super::channel_ui::reply_pick_setting(thread);
+            match value {
+                Some(value) => db.save_setting(&key, value)?,
+                None => db.delete_setting(&key)?,
+            }
+        }
         ThreadOp::SetRoot {
             thread,
             text,
@@ -1728,6 +1741,10 @@ fn apply_one(
             delete_sessions,
         } => {
             let mut sessions = sessions.clone();
+            // The replies' picks of its threads go with it (read before the rows go).
+            for thread in store::thread_ids_of(conn, mono)? {
+                let _ = db.delete_setting(&super::channel_ui::reply_pick_setting(&thread));
+            }
             sessions.extend(store::delete_mono_rows(conn, mono)?);
             if *delete_sessions {
                 // The hidden sessions behind the Mono's composers go with it.

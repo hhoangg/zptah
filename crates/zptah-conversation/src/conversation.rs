@@ -2481,7 +2481,12 @@ impl Conversation {
                 let kind = Kind::from_id(&self.summary.provider);
                 if center.read(cx).book.exists(kind, id) {
                     let profile = center.read(cx).profile(id);
-                    self.switch_account(profile, cx);
+                    if self.mono_ui.account_row {
+                        // A Threads Mono's thread: the pick lifts the hold, Retry runs it.
+                        self.mono_pick_account(profile, cx);
+                    } else {
+                        self.switch_account(profile, cx);
+                    }
                 }
             }
             return;

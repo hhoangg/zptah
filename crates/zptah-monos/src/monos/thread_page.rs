@@ -157,6 +157,14 @@ impl ThreadPage {
                 (draft, MonoComposerMode::ThreadDraft)
             }
         };
+        if session.is_none() {
+            // The draft is shared by the report threads of this surface: it takes this thread's
+            // values.
+            let (mono, slot, thread) = (self.mono.clone(), self.slot(), self.thread.clone());
+            self.owner.update(cx, |owner, cx| {
+                owner.show_reply_draft(&mono, slot, &thread, cx)
+            });
+        }
         let key = conversation.entity_id();
         if let Some((cached, composer)) = &self.composer
             && *cached == key

@@ -9,6 +9,7 @@ use super::workflows_ui::tests::click;
 use super::*;
 use crate::conversation::MonoDraftSubmitted;
 use crate::monos::channel_ui::Slot;
+use crate::monos::threads::ChatChoice;
 use gpui::{TestAppContext, VisualTestContext};
 use monocode_core::agent::AccessMode;
 use monocode_core::mono::{ChatDefaults, ChatType};
@@ -1233,4 +1234,444 @@ fn an_unset_effort_is_low_in_settings_the_draft_a_new_thread_and_a_run(cx: &mut 
     });
     cx.run_until_parked();
     assert_eq!(own(&channel, cx).1.as_deref(), Some("low"), "after a pick");
+}
+
+// ---- review fixes: reply composers, usage banner, stale draft ----
+
+fn report(s: &Setup, mono: &str, title: &str, cx: &mut TestAppContext) -> String {
+    let thread = s.manager.update(cx, |m, cx| {
+        m.create_report_thread_for_test(
+            mono,
+            monocode_core::mono::threads::ThreadSource::Habit,
+            title,
+            monocode_core::mono::threads::RootBody {
+                text: "Report".into(),
+                ..Default::default()
+            },
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    thread
+}
+
+fn view_of(s: &Setup, mono: &str, thread: &str, cx: &mut TestAppContext) -> Entity<Conversation> {
+    let all = views(s, mono, cx);
+    all.into_iter()
+        .find(|(session, _)| thread_id(s, *session, cx).as_deref() == Some(thread))
+        .expect("the thread has its session")
+        .1
+}
+
+fn show_reply(s: &Setup, mono: &str, slot: Slot, thread: &str, cx: &mut TestAppContext) {
+    s.manager
+        .update(cx, |m, cx| m.show_reply_draft(mono, slot, thread, cx));
+    cx.run_until_parked();
+}
+
+fn reply_submitted(reply: &Entity<Conversation>, cx: &mut TestAppContext) -> MonoDraftSubmitted {
+    reply.read_with(cx, |v, _| MonoDraftSubmitted {
+        text: "more".into(),
+        attachments: Vec::new(),
+        harness: v.summary.provider.clone(),
+        model: v.mono_model(),
+        effort: v.settings.effort.clone(),
+        access: v.settings.access,
+        account: v.settings.account.id.clone(),
+    })
+}
+
+#[gpui::test]
+fn a_reply_composers_pick_belongs_to_its_thread_and_survives_the_mono_and_a_restart(
+    cx: &mut TestAppContext,
+) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    let b = add_codex(&s, "B", cx);
+    // The Mono has a model of its own, so a pick holds one too.
+    set_mono(
+        &s,
+        &mono,
+        values("model-a", "low", AccessMode::Auto, "default"),
+        cx,
+    );
+    let thread_a = report(&s, &mono, "Habit \u{b7} A", cx);
+    let thread_b = report(&s, &mono, "Habit \u{b7} B", cx);
+    let channel = draft(&s, &mono, Slot::MainChannel, cx);
+    let reply = draft(&s, &mono, Slot::MainThread, cx);
+    let mono_values = own(&channel, cx);
+    show_reply(&s, &mono, Slot::MainThread, &thread_a, cx);
+    reply.update(cx, |v, cx| v.choose_menu_for_test("access:full-access", cx));
+    cx.run_until_parked();
+    let picked = own(&reply, cx);
+    assert_eq!(picked.2, AccessMode::FullAccess);
+    // Another thread on the same surface shows the Mono's values, not A's pick.
+    show_reply(&s, &mono, Slot::MainThread, &thread_b, cx);
+    assert_eq!(own(&reply, cx), mono_values, "B shows the Mono's values");
+    // B's first reply starts with them.
+    let submitted = reply_submitted(&reply, cx);
+    s.manager.update(cx, |m, cx| {
+        m.submit_reply_draft(&mono, &thread_b, submitted, cx)
+    });
+    cx.run_until_parked();
+    let (_, started) = nth(&s, &mono, 0, cx);
+    assert_eq!(
+        own(&started, cx).2,
+        mono_values.2,
+        "B uses the Mono's values"
+    );
+    // The Mono changes in its settings, then in its channel composer.
+    set_mono(
+        &s,
+        &mono,
+        values("model-b", "high", AccessMode::ReadOnly, &b),
+        cx,
+    );
+    channel.update(cx, |v, cx| v.choose_menu_for_test("effort:medium", cx));
+    cx.run_until_parked();
+    show_reply(&s, &mono, Slot::MainThread, &thread_a, cx);
+    assert_eq!(own(&reply, cx), picked, "A keeps its pick");
+    // A restart: the drafts come back from the store and A still has it.
+    s.manager.update(cx, |m, cx| {
+        m.forget_drafts_for_test();
+        m.reload_reply_picks_for_test(cx);
+    });
+    cx.run_until_parked();
+    let reply = draft(&s, &mono, Slot::MainThread, cx);
+    show_reply(&s, &mono, Slot::MainThread, &thread_a, cx);
+    assert_eq!(own(&reply, cx), picked, "also after a restart");
+    let submitted = reply_submitted(&reply, cx);
+    s.manager.update(cx, |m, cx| {
+        m.submit_reply_draft(&mono, &thread_a, submitted, cx)
+    });
+    cx.run_until_parked();
+    let started = view_of(&s, &mono, &thread_a, cx);
+    assert_eq!(own(&started, cx).2, AccessMode::FullAccess);
+}
+
+#[gpui::test]
+fn an_untouched_reply_composer_follows_a_change_of_the_mono(cx: &mut TestAppContext) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    let b = add_codex(&s, "B", cx);
+    let thread = report(&s, &mono, "Habit \u{b7} A", cx);
+    let reply = draft(&s, &mono, Slot::MainThread, cx);
+    show_reply(&s, &mono, Slot::MainThread, &thread, cx);
+    let changed = values("model-b", "high", AccessMode::ReadOnly, &b);
+    set_mono(&s, &mono, changed.clone(), cx);
+    cx.run_until_parked();
+    assert_eq!(own(&reply, cx), changed);
+}
+
+#[gpui::test]
+fn a_draft_made_while_the_mono_changes_shows_the_current_values(cx: &mut TestAppContext) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    let b = add_codex(&s, "B", cx);
+    s.manager.update(cx, |m, cx| {
+        m.ensure_draft(&mono, Slot::Floating, cx);
+    });
+    // The Mono changes after the draft was asked for and before it is attached.
+    set_mono(
+        &s,
+        &mono,
+        values("model-b", "high", AccessMode::ReadOnly, &b),
+        cx,
+    );
+    let made = draft(&s, &mono, Slot::Floating, cx);
+    cx.run_until_parked();
+    assert_eq!(
+        own(&made, cx),
+        values("model-b", "high", AccessMode::ReadOnly, &b)
+    );
+}
+
+fn usage_limited_thread(
+    s: &Setup,
+    mono: &str,
+    cx: &mut TestAppContext,
+) -> (Entity<Conversation>, String) {
+    let (_, view) = idle_with_history(s, mono, cx);
+    let thread = thread_id(s, nth(s, mono, 0, cx).0, cx);
+    let message = fail_message(s, mono, thread, "mine", cx);
+    view.update(cx, |v, _| {
+        v.settings.usage_limit = Some(monocode_core::usage::Limit::default());
+    });
+    (view, message)
+}
+
+#[gpui::test]
+fn the_usage_banners_account_pick_in_a_thread_waits_for_retry(cx: &mut TestAppContext) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    let b = add_codex(&s, "B", cx);
+    let (view, message) = usage_limited_thread(&s, &mono, cx);
+    let before = view.read_with(cx, |v, _| v.test_launched());
+    view.update(cx, |v, cx| {
+        v.choose_menu_for_test(&format!("usage-account:{b}"), cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(account_of(&view, cx), b);
+    assert!(view.read_with(cx, |v, _| v.settings.usage_limit.is_none()));
+    assert_eq!(
+        view.read_with(cx, |v, _| v.test_launched()),
+        before,
+        "nothing was launched by the pick"
+    );
+    s.manager
+        .update(cx, |m, cx| m.queue_changed(&mono, &message, false, cx));
+    cx.run_until_parked();
+    assert!(
+        view.read_with(cx, |v, _| v.test_launched())
+            .contains(&"mine".to_owned()),
+        "Retry ran it on the new account"
+    );
+    assert_eq!(account_of(&view, cx), b);
+}
+
+#[gpui::test]
+fn the_usage_banners_account_pick_in_a_single_chat_still_resumes(cx: &mut TestAppContext) {
+    let (s, mono) = make(cx, ChatType::Single);
+    settled(&s, cx);
+    let b = add_codex(&s, "B", cx);
+    let view = cx.update(|cx| s.manager.read(cx).open_chat(&mono).unwrap());
+    let message = fail_message(&s, &mono, None, "mine", cx);
+    view.update(cx, |v, _| {
+        v.set_busy_for_test(false);
+        v.settings.usage_limit = Some(monocode_core::usage::Limit::default());
+    });
+    view.update(cx, |v, cx| {
+        v.choose_menu_for_test(&format!("usage-account:{b}"), cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(account_of(&view, cx), b);
+    assert!(
+        s.manager.read_with(cx, |m, _| m
+            .roster
+            .get(&mono)
+            .unwrap()
+            .outbox
+            .iter()
+            .all(|q| q.id != message || q.error.is_none())),
+        "the switch resumed the failed message at once"
+    );
+}
+
+// ---- review fixes, round 2 ----
+
+fn pick_access(
+    s: &Setup,
+    mono: &str,
+    thread: &str,
+    cx: &mut TestAppContext,
+) -> Entity<Conversation> {
+    let reply = draft(s, mono, Slot::MainThread, cx);
+    show_reply(s, mono, Slot::MainThread, thread, cx);
+    reply.update(cx, |v, cx| v.choose_menu_for_test("access:full-access", cx));
+    cx.run_until_parked();
+    reply
+}
+
+fn pick_of(s: &Setup, thread: &str, cx: &mut TestAppContext) -> (Option<ChatChoice>, bool) {
+    let (memory, stored) = s
+        .manager
+        .read_with(cx, |m, _| m.reply_pick_for_test(thread));
+    (memory, stored.is_some())
+}
+
+#[gpui::test]
+fn drawing_a_reply_composer_never_reads_the_store_for_a_pick(cx: &mut TestAppContext) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    let thread = report(&s, &mono, "Habit \u{b7} A", cx);
+    let reply = draft(&s, &mono, Slot::MainThread, cx);
+    let before = own(&reply, cx);
+    // A pick that appears in the store behind the app's back is not looked up while drawing.
+    s.manager.read_with(cx, |m, _| {
+        m.save_setting_for_test(
+            &format!("mono-thread-choice:{thread}"),
+            r#"{"harness":"codex","model":"sneaky","effort":"high","access":"full-access","account":"default"}"#,
+        )
+    });
+    show_reply(&s, &mono, Slot::MainThread, &thread, cx);
+    assert_eq!(own(&reply, cx), before);
+    assert_eq!(pick_of(&s, &thread, cx).0, None);
+}
+
+#[gpui::test]
+fn a_report_thread_opened_by_routing_uses_its_pick_and_the_key_goes_with_the_session(
+    cx: &mut TestAppContext,
+) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    let thread = report(&s, &mono, "Habit \u{b7} A", cx);
+    pick_access(&s, &mono, &thread, cx);
+    assert!(pick_of(&s, &thread, cx).1, "the pick is stored");
+    // A routed message, not the reply composer, gives the thread its session.
+    s.manager.update(cx, |m, cx| {
+        m.enqueue_in(
+            &mono,
+            Some(thread.clone()),
+            mono::new_id(),
+            "More?".into(),
+            Vec::new(),
+            false,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let started = view_of(&s, &mono, &thread, cx);
+    assert_eq!(own(&started, cx).2, AccessMode::FullAccess);
+    assert_eq!(pick_of(&s, &thread, cx), (None, false), "the key is gone");
+}
+
+#[gpui::test]
+fn the_pick_stays_until_the_session_is_attached(cx: &mut TestAppContext) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    let thread = report(&s, &mono, "Habit \u{b7} A", cx);
+    let reply = pick_access(&s, &mono, &thread, cx);
+    // Nothing opens a thread whose Mono is gone: its pick is not lost by a failed open.
+    s.manager.update(cx, |m, cx| {
+        m.open_thread_for_test("no-such-mono", &thread, cx)
+    });
+    cx.run_until_parked();
+    assert!(
+        pick_of(&s, &thread, cx).0.is_some(),
+        "a failed open keeps it"
+    );
+    let submitted = reply_submitted(&reply, cx);
+    s.manager.update(cx, |m, cx| {
+        m.submit_reply_draft(&mono, &thread, submitted, cx)
+    });
+    assert!(
+        pick_of(&s, &thread, cx).0.is_some(),
+        "the submit alone does not drop it"
+    );
+    cx.run_until_parked();
+    assert_eq!(pick_of(&s, &thread, cx), (None, false));
+    assert_eq!(
+        own(&view_of(&s, &mono, &thread, cx), cx).2,
+        AccessMode::FullAccess
+    );
+}
+
+#[gpui::test]
+fn a_pick_is_complete_so_the_thread_runs_on_what_the_composer_showed(cx: &mut TestAppContext) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    let thread = report(&s, &mono, "Habit \u{b7} A", cx);
+    // The composer has a catalog whose default model it shows while none is set.
+    draft(&s, &mono, Slot::MainThread, cx).update(cx, |v, _| {
+        v.set_catalog_for_test(vec![monocode_core::catalog::Model {
+            id: "model-a".into(),
+            name: "model-a".into(),
+            alias_target: None,
+            efforts: vec!["low".into(), "high".into()],
+            default_effort: None,
+            fast: false,
+            thinking: false,
+            default: true,
+            tiers: Vec::new(),
+            controls: Vec::new(),
+        }])
+    });
+    let reply = pick_access(&s, &mono, &thread, cx);
+    let shown = reply.read_with(cx, |v, _| v.mono_shown_model());
+    assert_eq!(
+        shown.as_deref(),
+        Some("model-a"),
+        "the composer shows the catalog's"
+    );
+    assert_eq!(reply.read_with(cx, |v, _| v.mono_model()), None);
+    let pick = pick_of(&s, &thread, cx).0.expect("a pick");
+    assert_eq!(
+        pick.model, shown,
+        "the pick holds the model the composer shows"
+    );
+    assert!(pick.effort.is_some() && pick.account.is_some());
+    s.manager.update(cx, |m, cx| {
+        m.enqueue_in(
+            &mono,
+            Some(thread.clone()),
+            mono::new_id(),
+            "More?".into(),
+            Vec::new(),
+            false,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let started = view_of(&s, &mono, &thread, cx);
+    assert_eq!(started.read_with(cx, |v, _| v.mono_shown_model()), shown);
+    assert_eq!(own(&started, cx).1, pick.effort);
+}
+
+#[gpui::test]
+fn deleting_a_mono_removes_the_picks_of_its_threads(cx: &mut TestAppContext) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    let thread = report(&s, &mono, "Habit \u{b7} A", cx);
+    pick_access(&s, &mono, &thread, cx);
+    assert!(pick_of(&s, &thread, cx).1);
+    s.manager.update(cx, |m, cx| m.remove_mono(&mono, cx));
+    cx.run_until_parked();
+    assert_eq!(pick_of(&s, &thread, cx), (None, false));
+}
+
+#[gpui::test]
+fn an_account_the_composer_cannot_take_is_not_a_pick(cx: &mut TestAppContext) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    let b = add_codex(&s, "B", cx);
+    let thread = report(&s, &mono, "Habit \u{b7} A", cx);
+    let reply = draft(&s, &mono, Slot::MainThread, cx);
+    // The Mono's account is not in the book (it was removed there).
+    s.window
+        .update(cx, |_, _, cx| {
+            crate::accounts::get(cx).unwrap().update(cx, |center, cx| {
+                center.book.remove(Kind::Codex, &b).unwrap();
+                cx.notify();
+            })
+        })
+        .unwrap();
+    show_reply(&s, &mono, Slot::MainThread, &thread, cx);
+    set_mono(
+        &s,
+        &mono,
+        values("model-b", "high", AccessMode::ReadOnly, &b),
+        cx,
+    );
+    cx.run_until_parked();
+    assert_eq!(own(&reply, cx).0.as_deref(), Some("model-b"));
+    assert_eq!(own(&reply, cx).3, "default", "the account is not taken");
+    assert_eq!(
+        pick_of(&s, &thread, cx),
+        (None, false),
+        "the Mono's own values are no pick"
+    );
+}
+
+#[gpui::test]
+fn a_shown_replys_pick_and_composer_ignore_the_monos_changes(cx: &mut TestAppContext) {
+    let (s, mono) = make(cx, ChatType::Threads);
+    settled(&s, cx);
+    let b = add_codex(&s, "B", cx);
+    let thread = report(&s, &mono, "Habit \u{b7} A", cx);
+    let channel = draft(&s, &mono, Slot::MainChannel, cx);
+    let reply = pick_access(&s, &mono, &thread, cx);
+    let picked = own(&reply, cx);
+    let stored = pick_of(&s, &thread, cx);
+    assert!(stored.0.is_some());
+    // The Mono changes in Settings and in its channel composer while A is still shown.
+    set_mono(
+        &s,
+        &mono,
+        values("model-b", "high", AccessMode::ReadOnly, &b),
+        cx,
+    );
+    channel.update(cx, |v, cx| v.choose_menu_for_test("effort:medium", cx));
+    cx.run_until_parked();
+    assert_eq!(own(&reply, cx), picked, "A's composer is unchanged");
+    assert_eq!(pick_of(&s, &thread, cx), stored, "A's pick is unchanged");
 }
