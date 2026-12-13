@@ -214,6 +214,13 @@ impl StopWatches {
     pub(super) fn followed(&self) -> usize {
         self.watches.len()
     }
+    /// Makes the watch of `key` a settled `StillRunning` verdict with no stop in flight.
+    pub(super) fn settle_still_running(&mut self, key: &str) {
+        let watch = self.watches.get_mut(key).unwrap();
+        watch.requested_ms = None;
+        watch.stopping_since_ms = None;
+        watch.settled = Some(StopReport::StillRunning("fixture".into()));
+    }
     /// How many sandboxes have a count of consecutive "down" listings.
     pub(super) fn down_counted(&self) -> usize {
         self.down.len()
@@ -258,6 +265,21 @@ impl CloudSessions {
                 },
             );
         }
+    }
+
+    /// Whether a Stop of `cloud` is still in flight in this process: accepted and not yet
+    /// settled by a listing, or listed as stopping. A settled verdict (such as `StillRunning`)
+    /// is not a stop in flight.
+    pub(super) fn stop_followed(&self, cloud: &CloudRef) -> bool {
+        self.stops
+            .lock()
+            .map(|watches| {
+                watches
+                    .watches
+                    .get(&cloud.key())
+                    .is_some_and(|w| w.requested_ms.is_some() || w.stopping_since_ms.is_some())
+            })
+            .unwrap_or(false)
     }
 
     /// Forgets what was noted about `cloud` (it is gone, or the user resumed it).

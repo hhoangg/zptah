@@ -321,6 +321,70 @@ fn options_are_checked_and_an_adapters_own_default_clears_them() {
 }
 
 #[test]
+fn a_mono_can_set_the_adapters_own_default_over_a_different_global_one() {
+    let list = Adapter::load(LIST).unwrap();
+    let reg = registry();
+    let mut global = SiteRules::default();
+    global.set_option(&list, "limit", "4").unwrap();
+    // The Mono sets the adapter's own default (3): that is not "follow the global 4".
+    let mut mono = SiteRules::default();
+    mono.set_option_over(&global, &list, "limit", "3").unwrap();
+    assert_eq!(mono.options["zrules.list"]["limit"], "3");
+    assert_eq!(
+        mono.exceptions(&global, &reg).options,
+        [("zrules.list".to_owned(), "limit".to_owned())]
+    );
+    mono.keep_exceptions(&global, &reg);
+    assert_eq!(mono.option(&global, "zrules.list", "limit"), Some("3"));
+    // The value the global rules say (even spelled differently) is no exception, and an empty
+    // value follows the global rules again.
+    mono.set_option_over(&global, &list, "limit", " 04 ")
+        .unwrap();
+    assert!(mono.options.is_empty(), "same as the global value");
+    mono.set_option_over(&global, &list, "limit", "5").unwrap();
+    mono.set_option_over(&global, &list, "limit", "").unwrap();
+    assert!(mono.options.is_empty(), "empty follows the global value");
+    // With no global value the adapter's own default is the one to equal.
+    let none = SiteRules::default();
+    let mut mono = SiteRules::default();
+    mono.set_option_over(&none, &list, "limit", "3").unwrap();
+    assert!(mono.options.is_empty());
+    // A bad value is still refused.
+    assert!(mono.set_option_over(&global, &list, "limit", "9").is_err());
+}
+
+#[test]
+fn private_list_reads_carry_a_warning_and_public_ones_do_not() {
+    use crate::mono::browser::sites::rules::read_warning;
+    let reg = Registry::bundled();
+    let warned = [
+        "linkedin.connections",
+        "instagram.saved",
+        "reddit.saved",
+        "reddit.upvoted",
+        "twitter.bookmarks",
+    ];
+    for command in warned {
+        let adapter = reg
+            .get(command)
+            .unwrap_or_else(|| panic!("{command} is bundled"));
+        assert!(!adapter.default_on, "{command} ships off");
+        assert!(
+            read_warning(command).is_some_and(|w| w.starts_with("Private:")),
+            "{command}"
+        );
+    }
+    for command in [
+        "hn.top",
+        "linkedin.profile",
+        "reddit.thread",
+        "twitter.search",
+    ] {
+        assert!(read_warning(command).is_none(), "{command}");
+    }
+}
+
+#[test]
 fn normalize_drops_unknown_commands_channels_and_bad_options() {
     let mut rules = SiteRules {
         reads_off: true,
